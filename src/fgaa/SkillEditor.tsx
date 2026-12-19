@@ -1,5 +1,8 @@
 import './skillEditor.css';
 import { SimulationPanel } from './SimulationPanel';
+import { FgoBattleStageEditor, type LiveSimulationHookProps } from './FgoBattleStageEditor';
+import { useEditorPreferences } from './editorPreferences';
+import { useLiveBattleSimulation } from './useLiveBattleSimulation';
 import type { FgaConfig } from './battleLibrary';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -31,18 +34,7 @@ const historyColor = (action: Action) =>
           : '#616161';
 type SkillChoice = { type: 'servantSkill' | 'masterSkill' | 'commandSpell'; skill: string };
 
-export function SkillEditor({
-  command,
-  name,
-  onChanged,
-  onClose,
-  onUndo,
-  onRedo,
-  canUndo,
-  canRedo,
-  configuration,
-  onImportSimulation,
-}: {
+export interface SkillEditorProps {
   command: string;
   name: string;
   onChanged(command: string): void;
@@ -53,7 +45,33 @@ export function SkillEditor({
   canRedo: boolean;
   configuration?: FgaConfig;
   onImportSimulation?(value: FgaConfig): void;
-}) {
+  liveSim?: LiveSimulationHookProps;
+}
+
+export function SkillEditor(props: SkillEditorProps) {
+  const [editorPrefs] = useEditorPreferences();
+  const autoLiveSim = useLiveBattleSimulation({
+    configuration: props.configuration,
+    onWriteBackCommand: props.onChanged,
+  });
+  if (!editorPrefs.classicSkillEditor) {
+    return <FgoBattleStageEditor {...props} liveSim={props.liveSim ?? autoLiveSim} />;
+  }
+  return <ClassicSkillEditor {...props} />;
+}
+
+function ClassicSkillEditor({
+  command,
+  name,
+  onChanged,
+  onClose,
+  onUndo,
+  onRedo,
+  canUndo,
+  canRedo,
+  configuration,
+  onImportSimulation,
+}: SkillEditorProps) {
   const { t } = useTranslation('fgaa');
   const [simulating, setSimulating] = useState(false);
   const parsed = useMemo(() => {

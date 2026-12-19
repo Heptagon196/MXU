@@ -2,7 +2,40 @@ import { getChaldeaWindow } from './chaldeaSettings';
 import { chaldeaRegions, type ChaldeaRegion } from './chaldeaConfig';
 
 export type CatalogKind = 'servant' | 'craftEssence' | 'commandCode' | 'item' | 'mysticCode' | 'quest' | 'skill';
-export interface CatalogSkillChoice { id: number; slot: number; name: string; strengthStatus: number }
+export type SkillTargetMode =
+  | 'none'
+  | 'ally'
+  | 'choice2'
+  | 'choice3'
+  | 'np_type_change'
+  | 'transform'
+  | 'order_change';
+export interface CatalogSkillChoice {
+  id: number;
+  slot: number;
+  name: string;
+  strengthStatus: number;
+  icon?: string | null;
+  coolDown?: number[];
+  detail?: string;
+  targetMode?: SkillTargetMode;
+  needsAlly?: boolean;
+  choiceOptions?: string[];
+  card?: number;
+  ruby?: string;
+  npType?: string;
+}
+export interface CatalogMysticCodeSkill {
+  slot: number;
+  id: number;
+  name: string;
+  icon: string | null;
+  coolDown: number[];
+  detail: string;
+  targetMode: SkillTargetMode;
+  needsAlly: boolean;
+  isOrderChange: boolean;
+}
 export interface CatalogClassBoard { id: number; name: string; grand: boolean; squares: { id: number; name: string; level: number }[] }
 export interface CatalogExtraPassive { id: number; name: string; events: string[]; minBond: number; hidden: boolean }
 export interface CatalogAllowedExtraSkill { id: number; name: string; eventId: number; eventName: string; groupId: number }
@@ -23,6 +56,17 @@ export interface CatalogEntry {
   rarity?: number;
   cost?: number;
   classId?: number;
+  classIcon?: string | null;
+  cards?: number[];
+  statusIcons?: string[];
+  commandIcons?: string[];
+  narrowFigure?: string | null;
+  equipFace?: string | null;
+  masterFace?: string | null;
+  masterFaceMale?: string | null;
+  masterFaceFemale?: string | null;
+  masterFigure?: string | null;
+  skills?: CatalogMysticCodeSkill[];
   category?: string;
   warId?: number;
   questType?: string;
@@ -57,6 +101,11 @@ const integer = (v: unknown, min = 0): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= min;
 const integers = (v: unknown): v is number[] => Array.isArray(v) && v.every(n => integer(n, 1));
 
+const nullableString = (v: unknown): v is string | null => v === null || typeof v === 'string';
+const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(s => typeof s === 'string');
+const nonNegIntegers = (v: unknown): v is number[] => Array.isArray(v) && v.every(n => integer(n, 0));
+const skillTargetModes = new Set<string>(['none', 'ally', 'choice2', 'choice3', 'np_type_change', 'transform', 'order_change']);
+
 export function validateCatalogResult(value: unknown, query: CatalogQuery): CatalogResult {
   if (!record(value) || value.kind !== query.kind || value.region !== query.region ||
       !chaldeaRegions.includes(value.region as ChaldeaRegion) || !integer(value.dataVersion, 1) ||
@@ -71,14 +120,34 @@ export function validateCatalogResult(value: unknown, query: CatalogQuery): Cata
     if (!record(row) || !integer(row.id, 1) || seen.has(row.id) || typeof row.name !== 'string' ||
         typeof row.originalName !== 'string' || typeof row.translated !== 'boolean' ||
         !Array.isArray(row.aliases) || !row.aliases.every(a => typeof a === 'string') ||
-        !(row.icon === null || typeof row.icon === 'string') ||
+        !nullableString(row.icon) ||
         ['maxLevel', 'collectionNo', 'rarity', 'cost', 'classId', 'warId', 'transformId'].some(key => key in row && !integer(row[key])) ||
         ['skillType', 'category', 'questType'].some(key => key in row && typeof row[key] !== 'string') ||
+        ['classIcon', 'narrowFigure', 'equipFace', 'masterFace', 'masterFaceMale', 'masterFaceFemale', 'masterFigure'].some(key => key in row && !nullableString(row[key])) ||
+        ['statusIcons', 'commandIcons'].some(key => key in row && !strings(row[key])) ||
+        ('cards' in row && !nonNegIntegers(row.cards)) ||
         ['phases', 'phasesWithEnemies'].some(key => key in row && !integers(row[key])) ||
         ['skillChoices', 'npChoices'].some(key => key in row && (!Array.isArray(row[key]) ||
           !row[key].every(choice => record(choice) && integer(choice.id, 1) && integer(choice.slot, 1) &&
-            typeof choice.name === 'string' && integer(choice.strengthStatus)))))
+            typeof choice.name === 'string' && integer(choice.strengthStatus) &&
+            (!('icon' in choice) || nullableString(choice.icon)) &&
+            (!('coolDown' in choice) || nonNegIntegers(choice.coolDown)) &&
+            (!('detail' in choice) || typeof choice.detail === 'string') &&
+            (!('targetMode' in choice) || (typeof choice.targetMode === 'string' && skillTargetModes.has(choice.targetMode))) &&
+            (!('needsAlly' in choice) || typeof choice.needsAlly === 'boolean') &&
+            (!('choiceOptions' in choice) || strings(choice.choiceOptions)) &&
+            (!('card' in choice) || integer(choice.card, 0)) &&
+            (!('ruby' in choice) || typeof choice.ruby === 'string') &&
+            (!('npType' in choice) || typeof choice.npType === 'string')))))
       throw new Error('invalid_catalog_entry');
+    if ('skills' in row) {
+      if (!Array.isArray(row.skills) || !row.skills.every(skill =>
+        record(skill) && integer(skill.slot, 1) && integer(skill.id, 1) && typeof skill.name === 'string' &&
+        nullableString(skill.icon) && nonNegIntegers(skill.coolDown) && typeof skill.detail === 'string' &&
+        typeof skill.targetMode === 'string' && skillTargetModes.has(skill.targetMode) &&
+        typeof skill.needsAlly === 'boolean' && typeof skill.isOrderChange === 'boolean'))
+        throw new Error('invalid_catalog_entry');
+    }
     if ('allowedExtraSkills' in row) {
       if (!Array.isArray(row.allowedExtraSkills)) throw new Error('invalid_catalog_entry');
       const keys=new Set<string>();

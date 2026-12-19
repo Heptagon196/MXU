@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildFormationRoster } from './actionRoster';
 import type { CatalogEntry } from './chaldeaCatalog';
+import { FgoAssetImage } from './FgoAssetImage';
 import type { Formation } from './formation';
 import type { PartyEditorConfig } from './partyEditorConfig';
 import {
@@ -1097,6 +1098,12 @@ export function FormationTurnWorkspace({
                   <strong>
                     W{step.address.wave + 1} T{step.address.turn + 1} #{step.address.actionIndex + 1}
                   </strong>{' '}
+                  {step.actor?.svtId && entries[`servant:${step.actor.svtId}`]?.icon && (
+                    <FgoAssetImage
+                      src={entries[`servant:${step.actor.svtId}`]?.icon}
+                      className="fgo-mini-avatar"
+                    />
+                  )}
                   <code>{step.action.type}</code>{' '}
                   {step.action.type === 'servantSkill' && (
                     <span>
@@ -1356,9 +1363,19 @@ export function FormationTurnWorkspace({
           </div>
 
           <div className="formation-hand-grid">
-            {handConfig.cards.map((card, cardIdx) => (
+            {handConfig.cards.map((card, cardIdx) => {
+              const ownerMember = allTesterMembers.find((m) => m.instanceId === card.ownerInstanceId);
+              const ownerEntry = ownerMember?.svtId ? entries[`servant:${ownerMember.svtId}`] : undefined;
+              return (
               <div key={cardIdx} className="formation-hand-card">
-                <strong>{t('formation.workspace.turns.handTester.cardSlot', { number: cardIdx + 1 })}</strong>
+                <div className="fgo-hand-card-preview" data-color={card.color}>
+                  <FgoAssetImage
+                    src={ownerEntry?.commandIcons?.[0]}
+                    fallbackSrc={ownerEntry?.icon}
+                    className="fgo-mini-avatar"
+                  />
+                  <strong>{t('formation.workspace.turns.handTester.cardSlot', { number: cardIdx + 1 })}</strong>
+                </div>
                 <select
                   aria-label={`hand-card-${cardIdx + 1}-owner`}
                   value={card.ownerInstanceId ?? ''}
@@ -1416,7 +1433,8 @@ export function FormationTurnWorkspace({
                   <option value="unknown">{t('formation.workspace.turns.handTester.unknownState')}</option>
                 </select>
               </div>
-            ))}
+              );
+            })}
           </div>
 
           <div className="formation-cond-row" style={{ marginTop: 8 }}>

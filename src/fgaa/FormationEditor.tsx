@@ -10,6 +10,8 @@ import { FormationSupportFilter } from './FormationSupportFilter';
 import { FormationTurnWorkspace } from './FormationTurnWorkspace';
 import { FormationWorkspaceCheck } from './FormationWorkspaceCheck';
 import { CatalogPicker } from './CatalogPicker';
+import { SkillEditor } from './SkillEditor';
+import { FgoAssetImage } from './FgoAssetImage';
 import { queryChaldeaCatalog, type CatalogEntry, type CatalogKind } from './chaldeaCatalog';
 import type { ChaldeaRegion } from './chaldeaConfig';
 import { emptyFormation, chooseFormationServant, chooseFormationCe, swapFormationSlots, servantStatRanges, type Formation } from './formation';
@@ -80,9 +82,11 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
   const [dragError, setDragError] = useState<string | null>(null);
   const [memberOpen, setMemberOpen] = useState(false);
   const [memberTab, setMemberTab] = useState('attributes');
+  const [battleStageOpen, setBattleStageOpen] = useState(false);
   const [formSwitchTargetId, setFormSwitchTargetId] = useState<number | null>(null);
   const [mcClearOpen, setMcClearOpen] = useState(false);
   const closePage = () => {
+    if (battleStageOpen) { setBattleStageOpen(false); return; }
     if (formSwitchTargetId !== null) { setFormSwitchTargetId(null); return; }
     if (mcClearOpen) { setMcClearOpen(false); return; }
     if (memberOpen) { setMemberOpen(false); return; }
@@ -308,44 +312,106 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
       )}
       <div className="formation-ranks"><strong>{t('formation.front')}</strong><strong>{t('formation.back')}</strong></div>
       <div className="formation-team">
-        {draft.slots.map((member, index) => <article key={index} data-active={active === index} data-support={draft.supportSlot === index}>
-          <button className="formation-position" onClick={() => openMember(index)} aria-pressed={active === index}>
-            {t('formation.position', { number: index + 1 })}
-            {draft.supportSlot === index && (
-              <b>
-                {slotMetas[index]?.memberType === 'story_npc'
-                  ? t('formation.storyNpc')
-                  : t('formation.support')}
-              </b>
-            )}
-          </button>
-          <button
-            className="formation-portrait"
-            draggable
-            data-drag-kind="member"
-            onDragStart={() => { setDragError(null); setDragState({ kind: 'member', from: index }); }}
-            onDragOver={(e) => { if (dragState?.kind === 'member') e.preventDefault(); }}
-            onDrop={(e) => { e.preventDefault(); handleDropSwap('member', index); }}
-            onDragEnd={() => setDragState(null)}
-            onClick={() => { openMember(index); }}
-            aria-label={t('formation.chooseServant', { number: index + 1 })}
-          >
-            {image('servant', member.svtId)}<small>{name('servant', member.svtId)}</small>
-          </button>
-          <button
-            className="formation-equip"
-            draggable
-            data-drag-kind="ce"
-            onDragStart={() => { setDragError(null); setDragState({ kind: 'ce', from: index }); }}
-            onDragOver={(e) => { if (dragState?.kind === 'ce') e.preventDefault(); }}
-            onDrop={(e) => { e.preventDefault(); handleDropSwap('ce', index); }}
-            onDragEnd={() => setDragState(null)}
-            onClick={() => { openMember(index, 'equipment'); }}
-            aria-label={t('formation.chooseCe', { number: index + 1 })}
-          >
-            {image('craftEssence', member.ceId)}<small>{name('craftEssence', member.ceId)}</small>
-          </button>
-        </article>)}
+        {draft.slots.map((member, index) => {
+          const activeSvtId = member.transformId || member.svtId;
+          const svtEntry = activeSvtId ? entries[`servant:${activeSvtId}`] : undefined;
+          const ceEntry = member.ceId ? entries[`craftEssence:${member.ceId}`] : undefined;
+          const isSupport = draft.supportSlot === index;
+          const isStoryNpc = isSupport && slotMetas[index]?.memberType === 'story_npc';
+          const skillText = member.skillLvs.map((v) => (v == null ? '-' : String(v))).join('/');
+          const svtCost = isSupport ? 0 : svtEntry?.cost ?? null;
+          const ceCost = isSupport ? 0 : ceEntry?.cost ?? null;
+          const deckCards = svtEntry?.cards && svtEntry.cards.length > 0 ? svtEntry.cards : [];
+          return (
+            <article
+              key={index}
+              className="fgo-party-card"
+              data-rank={index < 3 ? 'front' : 'back'}
+              data-active={active === index}
+              data-support={isSupport}
+            >
+              <button className="formation-position" onClick={() => openMember(index)} aria-pressed={active === index}>
+                <span>{t('formation.position', { number: index + 1 })}</span>
+                {isSupport && (
+                  <b className="fgo-party-card-support-tag">
+                    {isStoryNpc ? t('formation.storyNpc') : t('formation.support')}
+                  </b>
+                )}
+              </button>
+              <button
+                className="formation-portrait"
+                draggable
+                data-drag-kind="member"
+                onDragStart={() => { setDragError(null); setDragState({ kind: 'member', from: index }); }}
+                onDragOver={(e) => { if (dragState?.kind === 'member') e.preventDefault(); }}
+                onDrop={(e) => { e.preventDefault(); handleDropSwap('member', index); }}
+                onDragEnd={() => setDragState(null)}
+                onClick={() => { openMember(index); }}
+                aria-label={t('formation.chooseServant', { number: index + 1 })}
+              >
+                {svtEntry?.classIcon && (
+                  <FgoAssetImage src={svtEntry.classIcon} className="fgo-party-class-badge" />
+                )}
+                {typeof svtEntry?.rarity === 'number' && svtEntry.rarity > 0 && (
+                  <span className="fgo-party-stars" aria-hidden="true">
+                    {'★'.repeat(Math.min(svtEntry.rarity, 5))}
+                  </span>
+                )}
+                <FgoAssetImage
+                  src={svtEntry?.narrowFigure}
+                  fallbackSrc={svtEntry?.icon}
+                  className="fgo-party-portrait-img"
+                  fallback={<span aria-hidden="true">＋</span>}
+                />
+                <div className="fgo-party-portrait-overlay">
+                  {member.svtId !== null && (
+                    <div className="fgo-party-skills-np">
+                      <span>{skillText}</span>
+                      {member.tdLv !== null && <span>NP{member.tdLv}</span>}
+                    </div>
+                  )}
+                  <small>{name('servant', member.svtId)}</small>
+                </div>
+              </button>
+              <button
+                className="formation-equip"
+                draggable
+                data-drag-kind="ce"
+                onDragStart={() => { setDragError(null); setDragState({ kind: 'ce', from: index }); }}
+                onDragOver={(e) => { if (dragState?.kind === 'ce') e.preventDefault(); }}
+                onDrop={(e) => { e.preventDefault(); handleDropSwap('ce', index); }}
+                onDragEnd={() => setDragState(null)}
+                onClick={() => { openMember(index, 'equipment'); }}
+                aria-label={t('formation.chooseCe', { number: index + 1 })}
+              >
+                {member.ceLimitBreak && <span className="fgo-party-mlb-star">✦ MLB</span>}
+                <FgoAssetImage
+                  src={ceEntry?.equipFace}
+                  fallbackSrc={ceEntry?.icon}
+                  fallback={<span aria-hidden="true">＋</span>}
+                />
+                <small>{name('craftEssence', member.ceId)}</small>
+              </button>
+              <div className="fgo-party-stat-strip">
+                <span>{member.lv !== null ? `Lv.${member.lv}` : 'Lv.—'}</span>
+                {deckCards.length > 0 && (
+                  <span className="fgo-party-deck-pips" aria-hidden="true">
+                    {deckCards.slice(0, 5).map((card, ci) => (
+                      <span key={ci} className="fgo-deck-pip" data-card={card} />
+                    ))}
+                  </span>
+                )}
+                <span>
+                  {isSupport
+                    ? 'COST 0'
+                    : svtCost !== null || ceCost !== null
+                      ? `${svtCost ?? '?'}+${ceCost ?? 0}`
+                      : '—'}
+                </span>
+              </div>
+            </article>
+          );
+        })}
       </div>
       <section className="formation-cost-bar" aria-label={t('formation.cost.title')}>
         <div className="formation-cost-row">
@@ -452,6 +518,13 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
         )}
       </section>
       <section className="formation-master">
+        {draft.mysticCode.id && (
+          <FgoAssetImage
+            src={entries[`mysticCode:${draft.mysticCode.id}`]?.masterFace}
+            fallbackSrc={entries[`mysticCode:${draft.mysticCode.id}`]?.icon}
+            className="fgo-master-bar-avatar"
+          />
+        )}
         <button onClick={() => setPicker('mysticCode')}>{t('formation.master')}：{name('mysticCode', draft.mysticCode.id)}</button>
         <label>{t('formation.masterLevel')}<input type="number" min={1} max={10} value={draft.mysticCode.level ?? ''} placeholder={t('formation.unconfirmed')}
           onChange={e => { const n = e.target.value === '' ? null : Number(e.target.value); if (n === null || Number.isInteger(n) && n >= 1 && n <= 10) edit(v => { v.mysticCode.level = n; }); }} /></label>
@@ -463,6 +536,13 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
         {draft.mysticCode.id === null && (
           <span className="formation-muted">{t('formation.mysticCodeClear.unsetSimHint')}</span>
         )}
+        <button
+          type="button"
+          className="confirm ml-auto"
+          onClick={() => setBattleStageOpen(true)}
+        >
+          {t('skill.battleOpenInParty')}
+        </button>
       </section>
       </>}
       {!memberOpen && workspaceTab === 'turns' && (
@@ -630,6 +710,29 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
         </>}
       </section>}
     </div>
+    {battleStageOpen && (
+      <SkillEditor
+        name={String(legacyConfig?.autoskill_name ?? t('formation.title'))}
+        command={snapshot.skillCommand}
+        configuration={{
+          ...effectiveLegacyConfig,
+          fgaa_chaldea: {
+            ...(typeof effectiveLegacyConfig.fgaa_chaldea === 'object' && effectiveLegacyConfig.fgaa_chaldea
+              ? (effectiveLegacyConfig.fgaa_chaldea as Record<string, unknown>)
+              : {}),
+            version: 1,
+            region,
+            formation: draft,
+          },
+        }}
+        onChanged={(nextCommand) => commit((s) => { s.skillCommand = nextCommand; })}
+        onClose={() => setBattleStageOpen(false)}
+        onUndo={() => setCursor((c) => Math.max(0, c - 1))}
+        onRedo={() => setCursor((c) => Math.min(history.length - 1, c + 1))}
+        canUndo={cursor > 0}
+        canRedo={cursor < history.length - 1}
+      />
+    )}
     {picker && <CatalogPicker kind={picker} region={region} selected={(() => { const id = picker === 'servant' ? slot.svtId : picker === 'craftEssence' ? (equipTarget === 'normal' ? slot.ceId : slot[equipTarget]?.id) : picker === 'commandCode' ? slot.commandCodeIds?.[codeCard] : draft.mysticCode.id; return id ? [id] : []; })()}
       onClose={() => setPicker(null)} onApply={(ids, dataVersion) => {
         const id = ids[0] ?? null;

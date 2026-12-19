@@ -12,16 +12,62 @@ export interface SimulationEnvironment {
   commandSpells?: number;
 }
 export interface SimulationIssue { path: string; code: string }
+export interface SimulationAllyState {
+  id: number;
+  hp: number;
+  np: number;
+  maxHp?: number;
+  skillCooldowns?: number[];
+  buffIcons?: string[];
+}
+export interface SimulationEnemyState {
+  id: number;
+  hp: number;
+  maxHp?: number;
+  charge?: number;
+  maxCharge?: number;
+  classId?: number;
+  hpBars?: number;
+  buffIcons?: string[];
+}
 export interface SimulationState {
   snapshotId: string; dataVersion: number; wave: number; turn: number; failed: boolean; finished: boolean; won: boolean;
   stars: number;
   enemyCounts?: number[];
   commandSpells?: number;
+  masterSkillCooldowns?: number[];
   cards: { actor: number; card: number | 'np'; cardType: number; available: boolean }[];
-  allies: ({id:number;hp:number;np:number}|null)[];
-  enemies: ({id:number;hp:number}|null)[];
+  allies: (SimulationAllyState | null)[];
+  enemies: (SimulationEnemyState | null)[];
   trace: unknown[];
   logs: {type:string;message:string}[];
+}
+export interface QuestEnemyPreview {
+  deckId: number;
+  npcId: number;
+  svtId: number;
+  name: string;
+  icon: string | null;
+  classId: number;
+  classIcon: string | null;
+  lv: number;
+  hp: number;
+  chargeTurn: number;
+  hpBars: number;
+  isRare: boolean;
+}
+export interface QuestStagePreview {
+  wave: number;
+  enemies: QuestEnemyPreview[];
+}
+export interface QuestBattlePreview {
+  questId: number;
+  phase: number;
+  region: string;
+  questName: string;
+  enemyHash: string | null;
+  battleBgUrl: string | null;
+  stages: QuestStagePreview[];
 }
 export interface SimulationAssumption { code: string; [key: string]: unknown }
 export interface SimulationPreparation {
@@ -68,7 +114,7 @@ export function validateSimulationPreparation(value: unknown): SimulationPrepara
 }
 
 /** No download deadline or automatic mutating retries. Cancellation is explicit. */
-export function simulationRequest(operation: 'prepare' | 'start' | 'step' | 'cancel' | 'questVariants' | 'questEnvironment', parameters: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+export function simulationRequest(operation: 'prepare' | 'start' | 'step' | 'cancel' | 'questVariants' | 'questEnvironment' | 'questBattlePreview', parameters: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const target = getChaldeaWindow();
     if (!target) { reject(Error('module_unavailable')); return; }
@@ -102,4 +148,77 @@ export function simulationRequest(operation: 'prepare' | 'start' | 'step' | 'can
 
 export async function prepareSimulation(configuration: FgaConfig, environment: SimulationEnvironment, signal?: AbortSignal) {
   return validateSimulationPreparation(await simulationRequest('prepare', { configuration: structuredClone(configuration), environment }, signal));
+}
+
+export function validateQuestBattlePreview(value: unknown): QuestBattlePreview {
+  const integer = (v: unknown, min = 0): v is number =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= min;
+  const nullableString = (v: unknown): v is string | null => v === null || typeof v === 'string';
+  if (
+    !record(value) ||
+    !integer(value.questId, 1) ||
+    !integer(value.phase, 1) ||
+    typeof value.region !== 'string' ||
+    typeof value.questName !== 'string' ||
+    !(value.enemyHash === null || value.enemyHash === undefined || typeof value.enemyHash === 'string') ||
+    !nullableString(value.battleBgUrl ?? null) ||
+    !Array.isArray(value.stages) ||
+    !value.stages.every(
+      (stage) =>
+        record(stage) &&
+        integer(stage.wave, 1) &&
+        Array.isArray(stage.enemies) &&
+        stage.enemies.every(
+          (enemy) =>
+            record(enemy) &&
+            integer(enemy.deckId, 0) &&
+            integer(enemy.npcId, -1) &&
+            integer(enemy.svtId, 0) &&
+            typeof enemy.name === 'string' &&
+            nullableString(enemy.icon ?? null) &&
+            integer(enemy.classId, 0) &&
+            nullableString(enemy.classIcon ?? null) &&
+            integer(enemy.lv, 0) &&
+            integer(enemy.hp, 0) &&
+            integer(enemy.chargeTurn, 0) &&
+            integer(enemy.hpBars, 1) &&
+            typeof enemy.isRare === 'boolean',
+        ),
+    )
+  ) {
+    throw Error('invalid_quest_battle_preview');
+  }
+  return structuredClone({
+    ...value,
+    enemyHash: value.enemyHash ?? null,
+    battleBgUrl: value.battleBgUrl ?? null,
+  }) as unknown as QuestBattlePreview;
+}
+
+const questPreviewCache = new Map<string, QuestBattlePreview>();
+
+export async function fetchQuestBattlePreview(
+  params: { region: string; questId: number; phase: number; enemyHash?: string | null },
+  signal?: AbortSignal,
+): Promise<QuestBattlePreview> {
+  const key = `${params.region}:${params.questId}:${params.phase}:${params.enemyHash ?? ''}`;
+  const cached = questPreviewCache.get(key);
+  if (cached) return structuredClone(cached);
+  const raw = await simulationRequest(
+    'questBattlePreview',
+    {
+      region: params.region,
+      questId: params.questId,
+      phase: params.phase,
+      ...(params.enemyHash ? { enemyHash: params.enemyHash } : {}),
+    },
+    signal,
+  );
+  const validated = validateQuestBattlePreview(raw);
+  questPreviewCache.set(key, validated);
+  return structuredClone(validated);
+}
+
+export function clearQuestBattlePreviewCache(): void {
+  questPreviewCache.clear();
 }
