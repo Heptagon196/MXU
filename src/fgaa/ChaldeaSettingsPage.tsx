@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { CloudDownload, Globe, Filter, Hand, RefreshCw } from 'lucide-react';
 import {
   SettingsNavRow,
+  SettingsPaneLayout,
   SettingsSectionBlock,
   SettingsStickySaveBar,
   SettingsSubpageHeader,
@@ -34,10 +35,17 @@ export function ChaldeaSettingsPage({
   embedded?: boolean;
 }) {
   const { t } = useTranslation('fgaa');
+  const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
   const [values, setValues] = useState<ChaldeaSettings>();
   const [status, setStatus] = useState('loading');
   const [attempt, setAttempt] = useState(0);
   const [subGroup, setSubGroup] = useState<ChaldeaGroupKey | null>(null);
+
+  useEffect(() => {
+    if (status !== 'saved') return;
+    const timer = window.setTimeout(() => setStatus(''), 2500);
+    return () => window.clearTimeout(timer);
+  }, [status]);
 
   useEffect(() => {
     if (!active || status === 'dirty' || status === 'saving') return;
@@ -107,38 +115,38 @@ export function ChaldeaSettingsPage({
   if (subGroup && values) {
     const keys = chaldeaGroups[subGroup];
     return (
-      <div className="space-y-4">
+      <SettingsPaneLayout footer={saveBar}>
         <SettingsSubpageHeader
+          headerId="settings:chaldea-sub"
+          depth={2}
           title={t(`chaldeaSettings.${subGroup}`)}
           backLabel={t('globals.chaldea')}
           onBack={() => setSubGroup(null)}
         />
-        <div className="space-y-4 px-1">
-          <SettingsSectionBlock
-            title={t(`chaldeaSettings.${subGroup}`)}
-            description={t(`chaldeaSettings.${subGroup}Detail`)}
-          >
-            {keys.map((key) => (
-              <SettingsSwitchRow
-                key={key}
-                title={t(`chaldeaSettings.fields.${key}`)}
-                checked={values[key]}
-                disabled={status === 'saving' || status === 'loading'}
-                onChange={(checked) => {
-                  setValues({ ...values, [key]: checked });
-                  setStatus('dirty');
-                }}
-              />
-            ))}
-          </SettingsSectionBlock>
-          {saveBar}
-        </div>
-      </div>
+        <SettingsSectionBlock
+          title={android ? undefined : t(`chaldeaSettings.${subGroup}`)}
+          description={t(`chaldeaSettings.${subGroup}Detail`)}
+        >
+          {keys.map((key) => (
+            <SettingsSwitchRow
+              key={key}
+              title={t(`chaldeaSettings.fields.${key}`)}
+              checked={values[key]}
+              disabled={status === 'saving' || status === 'loading'}
+              onChange={(checked) => {
+                setValues({ ...values, [key]: checked });
+                setStatus('dirty');
+              }}
+            />
+          ))}
+        </SettingsSectionBlock>
+      </SettingsPaneLayout>
     );
   }
 
   return (
-    <div className={embedded ? 'space-y-4' : 'p-4 space-y-4 max-w-3xl'}>
+    <SettingsPaneLayout footer={saveBar}>
+      <div className={embedded ? 'space-y-4' : 'space-y-4 max-w-3xl'}>
       {/* Quick Data Update Trigger */}
       <SettingsSectionBlock title={t('chaldeaSettings.updates')} description={t('chaldeaSettings.detail')}>
         <div className="flex flex-wrap items-center justify-between gap-3 p-4">
@@ -192,8 +200,7 @@ export function ChaldeaSettingsPage({
           )}
         </div>
       )}
-
-      {saveBar}
-    </div>
+      </div>
+    </SettingsPaneLayout>
   );
 }

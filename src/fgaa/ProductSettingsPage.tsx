@@ -1,16 +1,14 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Swords, BookOpen, Sparkles } from 'lucide-react';
+import { SettingsPage as FrameworkSettings } from '@/components/SettingsPage';
 import { GlobalSettingsPage, type FgaSubView } from './GlobalSettingsPage';
 import { ChaldeaSettingsPage } from './ChaldeaSettingsPage';
 import { AiSettingsSection } from './ai/AiSettingsSection';
 import { AndroidRuntimeStatusPanel } from './AndroidRuntimeStatusPanel';
-const FrameworkSettings = lazy(async () => ({
-  default: (await import('@/components/SettingsPage')).SettingsPage,
-}));
 
 export function ProductSettingsPage({ active, onClose }: { active: boolean; onClose(): void }) {
-  const { t } = useTranslation('fgaa');
+  useTranslation('fgaa');
   const android = '__FGAA_ANDROID__' in window;
   const [fgaSubView, setFgaSubView] = useState<FgaSubView | null>(null);
   const sections = useMemo(
@@ -53,16 +51,14 @@ export function ProductSettingsPage({ active, onClose }: { active: boolean; onCl
   );
   return (
     <div className="h-full min-h-0 flex flex-col">
-      <Suspense fallback={<p role="status" className="p-4 text-sm text-text-secondary">{t('globals.loading')}</p>}>
-        <FrameworkSettings
-          embedded
-          active={active}
-          onClose={onClose}
-          extraSections={sections}
-          maintenanceExtra={android ? <AndroidRuntimeStatusPanel mode="maintenance" /> : undefined}
-          onJumpFgaSubView={(sub) => setFgaSubView(sub as FgaSubView)}
-        />
-      </Suspense>
+      <FrameworkSettings
+        embedded
+        active={active}
+        onClose={onClose}
+        extraSections={sections}
+        maintenanceExtra={android ? <AndroidRuntimeStatusPanel mode="maintenance" /> : undefined}
+        onJumpFgaSubView={(sub) => setFgaSubView(sub as FgaSubView)}
+      />
     </div>
   );
 }

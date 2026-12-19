@@ -40,6 +40,7 @@ test('Mobile settings uses hierarchical drill-down hub and search', async ({ pag
   if (await skipBtn.isVisible().catch(() => false)) await skipBtn.click();
 
   await page.locator('#fgaa-mobile-menu-button').click();
+  await page.locator('#fgaa-drawer-section-settings').click();
   await page.locator('#fgaa-drawer-settings').click();
 
   const root = page.locator('#fgaa-page-settings');
@@ -47,10 +48,12 @@ test('Mobile settings uses hierarchical drill-down hub and search', async ({ pag
   await expect(root.locator('#settings-cat-fgaa-ai')).toBeVisible();
   await expect(root.locator('#settings-cat-fgaa-chaldea')).toBeVisible();
 
-  // Search jump into fine-tune nested subpage
+  // Search jump into fine-tune nested subpage: strictly ONE topbar with Back + Reset action
   await root.locator('#fgaa-settings-search').fill('微调');
   await root.getByRole('button', { name: /微调/ }).first().click();
-  await expect(root.getByText('重置全部微调设置')).toBeVisible();
+  await expect(page.locator('header.fgaa-mobile-topbar')).toHaveCount(1);
+  await expect(page.locator('#fgaa-mobile-back-button')).toBeVisible();
+  await expect(page.locator('header.fgaa-mobile-topbar').getByRole('button', { name: '重置全部微调设置' })).toBeVisible();
 
   await page.screenshot({ path: 'test-results/settings-layout-390.png' });
 });

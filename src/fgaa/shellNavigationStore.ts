@@ -43,13 +43,27 @@ const initialChaldeaData: ChaldeaDataState = {
   moduleMissing: false,
 };
 
+export interface MobileSubHeader {
+  id: string;
+  depth?: number;
+  title: string;
+  onBack: () => void;
+  rightAction?: {
+    label: string;
+    onClick: () => void;
+    disabled?: boolean;
+  };
+}
+
 interface ShellNavigationState {
   page: ProductPage;
   assistantSubTab: AssistantSubTab;
   chaldeaRoute: ChaldeaSubRoute;
   chaldeaData: ChaldeaDataState;
   drawerOpen: boolean;
-  drawerContextSlot: HTMLElement | null;
+  battleDrawerSlot: HTMLElement | null;
+  settingsDrawerSlot: HTMLElement | null;
+  mobileSubHeaderStack: MobileSubHeader[];
   setPage: (page: ProductPage) => void;
   setAssistantSubTab: (tab: AssistantSubTab) => void;
   openScheduleTab: () => void;
@@ -58,7 +72,11 @@ interface ShellNavigationState {
   skipChaldeaStartupDownload: () => void;
   setDrawerOpen: (open: boolean) => void;
   closeDrawer: () => void;
-  setDrawerContextSlot: (slot: HTMLElement | null) => void;
+  setBattleDrawerSlot: (slot: HTMLElement | null) => void;
+  setSettingsDrawerSlot: (slot: HTMLElement | null) => void;
+  pushMobileSubHeader: (entry: MobileSubHeader) => void;
+  removeMobileSubHeader: (id: string) => void;
+  clearMobileSubHeaders: () => void;
   resetForPlatform: () => void;
 }
 
@@ -68,8 +86,14 @@ export const useShellNavigationStore = create<ShellNavigationState>((set) => ({
   chaldeaRoute: 'servants',
   chaldeaData: initialChaldeaData,
   drawerOpen: false,
-  drawerContextSlot: null,
-  setPage: (page) => set({ page }),
+  battleDrawerSlot: null,
+  settingsDrawerSlot: null,
+  mobileSubHeaderStack: [],
+  setPage: (page) =>
+    set((state) => ({
+      page,
+      mobileSubHeaderStack: page === state.page ? state.mobileSubHeaderStack : [],
+    })),
   setAssistantSubTab: (assistantSubTab) => set({ assistantSubTab }),
   openScheduleTab: () => set({ page: 'assistant', assistantSubTab: 'plans', drawerOpen: false }),
   setChaldeaRoute: (chaldeaRoute) => set({ chaldeaRoute }),
@@ -94,11 +118,28 @@ export const useShellNavigationStore = create<ShellNavigationState>((set) => ({
     })),
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
   closeDrawer: () => set({ drawerOpen: false }),
-  setDrawerContextSlot: (drawerContextSlot) => set({ drawerContextSlot }),
+  setBattleDrawerSlot: (battleDrawerSlot) => set({ battleDrawerSlot }),
+  setSettingsDrawerSlot: (settingsDrawerSlot) => set({ settingsDrawerSlot }),
+  pushMobileSubHeader: (entry) =>
+    set((state) => {
+      const idx = state.mobileSubHeaderStack.findIndex((item) => item.id === entry.id);
+      const next =
+        idx >= 0
+          ? state.mobileSubHeaderStack.map((item, i) => (i === idx ? entry : item))
+          : [...state.mobileSubHeaderStack, entry];
+      next.sort((a, b) => (a.depth ?? 0) - (b.depth ?? 0));
+      return { mobileSubHeaderStack: next };
+    }),
+  removeMobileSubHeader: (id) =>
+    set((state) => ({
+      mobileSubHeaderStack: state.mobileSubHeaderStack.filter((item) => item.id !== id),
+    })),
+  clearMobileSubHeaders: () => set({ mobileSubHeaderStack: [] }),
   resetForPlatform: () =>
     set({
       page: isAndroidRuntime() ? 'chaldea' : 'automation',
       assistantSubTab: 'chat',
       drawerOpen: false,
+      mobileSubHeaderStack: [],
     }),
 }));

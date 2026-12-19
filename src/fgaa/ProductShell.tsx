@@ -5,10 +5,13 @@ import {
   BookOpen,
   CalendarClock,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   FlaskConical,
   ListChecks,
+  ListTodo,
   Menu,
+  MessageSquare,
   Package,
   ScrollText,
   Settings,
@@ -91,17 +94,53 @@ export function ProductShell({
   const android = '__FGAA_ANDROID__' in window;
   const page = useShellNavigationStore((state) => state.page);
   const setPage = useShellNavigationStore((state) => state.setPage);
+  const assistantSubTab = useShellNavigationStore((state) => state.assistantSubTab);
+  const setAssistantSubTab = useShellNavigationStore((state) => state.setAssistantSubTab);
   const openScheduleTab = useShellNavigationStore((state) => state.openScheduleTab);
   const chaldeaRoute = useShellNavigationStore((state) => state.chaldeaRoute);
   const chaldeaData = useShellNavigationStore((state) => state.chaldeaData);
   const drawerOpen = useShellNavigationStore((state) => state.drawerOpen);
   const setDrawerOpen = useShellNavigationStore((state) => state.setDrawerOpen);
   const closeDrawer = useShellNavigationStore((state) => state.closeDrawer);
-  const setDrawerContextSlot = useShellNavigationStore((state) => state.setDrawerContextSlot);
+  const setBattleDrawerSlot = useShellNavigationStore((state) => state.setBattleDrawerSlot);
+  const setSettingsDrawerSlot = useShellNavigationStore((state) => state.setSettingsDrawerSlot);
+  const mobileSubHeaderStack = useShellNavigationStore((state) => state.mobileSubHeaderStack);
+  const activeSubHeader =
+    mobileSubHeaderStack.length > 0
+      ? mobileSubHeaderStack[mobileSubHeaderStack.length - 1]
+      : null;
   const skipChaldeaStartupDownload = useShellNavigationStore(
     (state) => state.skipChaldeaStartupDownload,
   );
-  const [chaldeaMenuExpanded, setChaldeaMenuExpanded] = useState(true);
+
+  type SidebarSection = 'chaldea' | 'workspace' | 'battle' | 'settings';
+  const defaultSectionForPage = (target: ProductPage): SidebarSection | null => {
+    switch (target) {
+      case 'chaldea':
+        return 'chaldea';
+      case 'automation':
+      case 'assistant':
+        return 'workspace';
+      case 'battle':
+        return 'battle';
+      case 'settings':
+        return 'settings';
+      default:
+        return null;
+    }
+  };
+  const [expandedSections, setExpandedSections] = useState<Record<SidebarSection, boolean>>(() => {
+    const activeSec = defaultSectionForPage(page);
+    return {
+      chaldea: activeSec === 'chaldea',
+      workspace: activeSec === 'workspace',
+      battle: activeSec === 'battle',
+      settings: activeSec === 'settings',
+    };
+  });
+  const toggleSidebarSection = (section: SidebarSection) => {
+    setExpandedSections((prev) => ({ ...prev, [section]: !prev[section] }));
+  };
 
   useEffect(() => {
     if (android && !['chaldea', 'automation', 'battle', 'assistant', 'logs', 'settings'].includes(page)) {
@@ -110,8 +149,27 @@ export function ProductShell({
   }, [android, page, setPage]);
 
   useEffect(() => {
-    if (page === 'chaldea') setChaldeaMenuExpanded(true);
+    const activeSec = defaultSectionForPage(page);
+    setExpandedSections({
+      chaldea: activeSec === 'chaldea',
+      workspace: activeSec === 'workspace',
+      battle: activeSec === 'battle',
+      settings: activeSec === 'settings',
+    });
   }, [page]);
+
+  // Android hardware/gesture Back (dispatched as Escape by MainActivity) pops nested sub-pages.
+  useEffect(() => {
+    if (!android || !activeSubHeader) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      activeSubHeader.onBack();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [android, activeSubHeader]);
 
   const currentPage = useAppStore((state) => state.currentPage);
   useEffect(() => {
@@ -206,23 +264,57 @@ export function ProductShell({
     >
       {!android && <TitleBar />}
 
-      {/* Mobile fixed top app bar with unified global sidebar trigger */}
+      {/* Mobile fixed top app bar — ALWAYS a single unified bar (handles both root menu and nested back navigation) */}
       {android && (
-        <header className="fgaa-mobile-topbar flex shrink-0 items-center gap-2 border-b border-border bg-bg-secondary px-2 py-1.5">
-          <button
-            type="button"
-            id="fgaa-mobile-menu-button"
-            aria-label={t('openMenu')}
-            aria-expanded={drawerOpen}
-            onClick={() => setDrawerOpen(true)}
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-primary hover:bg-bg-hover active:bg-bg-active transition-colors"
-          >
-            <Menu size={20} />
-          </button>
+        <header className="fgaa-mobile-topbar flex shrink-0 items-center gap-1.5 border-b border-border bg-bg-secondary px-2 py-1">
+          {activeSubHeader ? (
+            <button
+              type="button"
+              id="fgaa-mobile-back-button"
+              aria-label={t('mobileShell.backToWorkspace')}
+              onClick={activeSubHeader.onBack}
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-primary hover:bg-bg-hover active:bg-bg-active transition-colors"
+            >
+              <ChevronLeft size={22} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              id="fgaa-mobile-menu-button"
+              aria-label={t('openMenu')}
+              aria-expanded={drawerOpen}
+              onClick={() => setDrawerOpen(true)}
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-primary hover:bg-bg-hover active:bg-bg-active transition-colors"
+            >
+              <Menu size={20} />
+            </button>
+          )}
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold text-text-primary">
-            {mobileTopTitle}
+            {activeSubHeader ? activeSubHeader.title : mobileTopTitle}
           </h1>
-          {chaldeaData.phase === 'downloading' && chaldeaData.skipped && (
+          {activeSubHeader?.rightAction && (
+            <button
+              type="button"
+              disabled={activeSubHeader.rightAction.disabled}
+              onClick={activeSubHeader.rightAction.onClick}
+              className="shrink-0 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover disabled:opacity-50"
+            >
+              {activeSubHeader.rightAction.label}
+            </button>
+          )}
+          {activeSubHeader && (
+            <button
+              type="button"
+              id="fgaa-mobile-menu-button"
+              aria-label={t('openMenu')}
+              aria-expanded={drawerOpen}
+              onClick={() => setDrawerOpen(true)}
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-bg-hover active:bg-bg-active transition-colors"
+            >
+              <Menu size={19} />
+            </button>
+          )}
+          {!activeSubHeader && chaldeaData.phase === 'downloading' && chaldeaData.skipped && (
             <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">
               <RefreshCw size={11} className="animate-spin" />
               {typeof chaldeaData.progress === 'number'
@@ -269,7 +361,7 @@ export function ProductShell({
         </div>
       )}
 
-      {/* Unified Global Sidebar (Mobile): consolidates Battle list, Chaldea sub-engine, Settings TOC, Logs, and Settings */}
+      {/* Unified Global Sidebar (Mobile): ALWAYS contains all sections; auto-expands the active page's group */}
       {android && (
         <NavigationDrawer
           open={drawerOpen}
@@ -277,29 +369,23 @@ export function ProductShell({
           title={t('mobileShell.sidebarTitle')}
         >
           <div className="flex h-full flex-col">
-            {/* Contextual section portaled by active page (Battle config list / Settings TOC) */}
-            <div
-              ref={setDrawerContextSlot}
-              id="fgaa-global-drawer-context"
-              className="empty:hidden border-b border-border"
-            />
-
-            {/* Chaldea sub-engine section merged from Chaldea's standalone Drawer */}
-            <div className="border-b border-border p-3">
-              <button
-                type="button"
-                aria-expanded={chaldeaMenuExpanded}
-                onClick={() => setChaldeaMenuExpanded((v) => !v)}
-                className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs font-semibold uppercase tracking-wider text-text-secondary hover:bg-bg-hover"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <BookOpen size={14} className="text-accent" />
-                  {t('mobileShell.chaldeaEngine')}
-                </span>
-                {chaldeaMenuExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              </button>
-              {chaldeaMenuExpanded && (
-                <div className="mt-1.5 space-y-0.5">
+            <div className="flex-1 divide-y divide-border/80">
+              {/* 1. Chaldea sub-engine */}
+              <div className="p-2.5">
+                <button
+                  type="button"
+                  id="fgaa-drawer-section-chaldea"
+                  aria-expanded={expandedSections.chaldea}
+                  onClick={() => toggleSidebarSection('chaldea')}
+                  className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-wider text-text-secondary hover:bg-bg-hover"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <BookOpen size={15} className="text-accent" />
+                    <span>{t('mobileShell.chaldeaEngine')}</span>
+                  </span>
+                  {expandedSections.chaldea ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                </button>
+                <div className={expandedSections.chaldea ? 'mt-1 space-y-0.5' : 'hidden'}>
                   {CHALDEA_SUB_ROUTES.map((route) => {
                     const RouteIcon = chaldeaRouteIcons[route];
                     const active = page === 'chaldea' && chaldeaRoute === route;
@@ -310,7 +396,7 @@ export function ProductShell({
                         id={`fgaa-drawer-chaldea-${route}`}
                         aria-current={active ? 'page' : undefined}
                         onClick={() => handleSelectChaldeaRoute(route)}
-                        className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm transition-colors ${
+                        className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
                           active
                             ? 'bg-accent/15 font-medium text-accent'
                             : 'text-text-primary hover:bg-bg-hover'
@@ -322,23 +408,139 @@ export function ProductShell({
                     );
                   })}
                 </div>
-              )}
+              </div>
+
+              {/* 2. Tasks & AI Assistant */}
+              <div className="p-2.5">
+                <button
+                  type="button"
+                  id="fgaa-drawer-section-workspace"
+                  aria-expanded={expandedSections.workspace}
+                  onClick={() => toggleSidebarSection('workspace')}
+                  className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-wider text-text-secondary hover:bg-bg-hover"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Sparkles size={15} className="text-emerald-500" />
+                    <span>任务与 AI 助手</span>
+                  </span>
+                  {expandedSections.workspace ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                </button>
+                <div className={expandedSections.workspace ? 'mt-1 space-y-0.5' : 'hidden'}>
+                  <button
+                    type="button"
+                    id="fgaa-drawer-automation"
+                    aria-current={page === 'automation' ? 'page' : undefined}
+                    onClick={() => handleNavigate('automation')}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                      page === 'automation'
+                        ? 'bg-accent/15 font-medium text-accent'
+                        : 'text-text-primary hover:bg-bg-hover'
+                    }`}
+                  >
+                    <ListChecks size={16} className="shrink-0" />
+                    <span>{t('mobileTabs.automation')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="fgaa-drawer-ai-chat"
+                    aria-current={page === 'assistant' && assistantSubTab === 'chat' ? 'page' : undefined}
+                    onClick={() => {
+                      setAssistantSubTab('chat');
+                      handleNavigate('assistant');
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                      page === 'assistant' && assistantSubTab === 'chat'
+                        ? 'bg-accent/15 font-medium text-accent'
+                        : 'text-text-primary hover:bg-bg-hover'
+                    }`}
+                  >
+                    <MessageSquare size={16} className="shrink-0" />
+                    <span>{t('ai.tabs.chat')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="fgaa-drawer-schedule"
+                    aria-current={page === 'assistant' && assistantSubTab === 'plans' ? 'page' : undefined}
+                    onClick={openScheduleTab}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                      page === 'assistant' && assistantSubTab === 'plans'
+                        ? 'bg-accent/15 font-medium text-accent'
+                        : 'text-text-primary hover:bg-bg-hover'
+                    }`}
+                  >
+                    <CalendarClock size={16} className="shrink-0" />
+                    <span>{t('mobileShell.scheduleEntry')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="fgaa-drawer-ai-tasks"
+                    aria-current={page === 'assistant' && assistantSubTab === 'tasks' ? 'page' : undefined}
+                    onClick={() => {
+                      setAssistantSubTab('tasks');
+                      handleNavigate('assistant');
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                      page === 'assistant' && assistantSubTab === 'tasks'
+                        ? 'bg-accent/15 font-medium text-accent'
+                        : 'text-text-primary hover:bg-bg-hover'
+                    }`}
+                  >
+                    <ListTodo size={16} className="shrink-0" />
+                    <span>{t('ai.tabs.tasks')}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 3. Battle Config Library (ALWAYS mounted & populated via portal) */}
+              <div className="p-2.5">
+                <button
+                  type="button"
+                  id="fgaa-drawer-section-battle"
+                  aria-expanded={expandedSections.battle}
+                  onClick={() => toggleSidebarSection('battle')}
+                  className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-wider text-text-secondary hover:bg-bg-hover"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Swords size={15} className="text-amber-500" />
+                    <span>{t('mobileShell.contextBattleList')}</span>
+                    <span className="rounded-full bg-bg-tertiary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary">
+                      {library.entries.length}
+                    </span>
+                  </span>
+                  {expandedSections.battle ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                </button>
+                <div
+                  ref={setBattleDrawerSlot}
+                  id="fgaa-global-drawer-battle"
+                  className={expandedSections.battle ? 'mt-1' : 'hidden'}
+                />
+              </div>
+
+              {/* 4. Settings Categories (ALWAYS mounted & populated via portal) */}
+              <div className="p-2.5">
+                <button
+                  type="button"
+                  id="fgaa-drawer-section-settings"
+                  aria-expanded={expandedSections.settings}
+                  onClick={() => toggleSidebarSection('settings')}
+                  className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-wider text-text-secondary hover:bg-bg-hover"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Settings size={15} className="text-text-secondary" />
+                    <span>{t('mobileShell.settingsEntry')}</span>
+                  </span>
+                  {expandedSections.settings ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                </button>
+                <div
+                  ref={setSettingsDrawerSlot}
+                  id="fgaa-global-drawer-settings"
+                  className={expandedSections.settings ? 'mt-1' : 'hidden'}
+                />
+              </div>
             </div>
 
-            {/* Global tools & system entries */}
-            <div className="mt-auto space-y-1 p-3">
-              <div className="px-2 pb-1 text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                {t('mobileShell.toolsSection')}
-              </div>
-              <button
-                type="button"
-                id="fgaa-drawer-schedule"
-                onClick={openScheduleTab}
-                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm text-text-primary hover:bg-bg-hover transition-colors"
-              >
-                <CalendarClock size={16} className="shrink-0 text-text-secondary" />
-                <span>{t('mobileShell.scheduleEntry')}</span>
-              </button>
+            {/* Pinned bottom entry: Run Logs */}
+            <div className="shrink-0 border-t border-border p-2.5">
               <button
                 type="button"
                 id="fgaa-drawer-logs"
@@ -352,20 +554,6 @@ export function ProductShell({
               >
                 <ScrollText size={16} className="shrink-0" />
                 <span>{t('mobileShell.logsEntry')}</span>
-              </button>
-              <button
-                type="button"
-                id="fgaa-drawer-settings"
-                aria-current={page === 'settings' ? 'page' : undefined}
-                onClick={() => handleNavigate('settings')}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm transition-colors ${
-                  page === 'settings'
-                    ? 'bg-accent/15 font-medium text-accent'
-                    : 'text-text-primary hover:bg-bg-hover'
-                }`}
-              >
-                <Settings size={16} className="shrink-0" />
-                <span>{t('mobileShell.settingsEntry')}</span>
               </button>
             </div>
           </div>

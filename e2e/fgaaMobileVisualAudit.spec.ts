@@ -43,7 +43,7 @@ test('Mobile visual tour across all redesigned FGAA pages (390x844)', async ({ p
   await page.screenshot({ path: 'test-results/audit-04-screenshot-modal.png' });
   await page.keyboard.press('Escape');
 
-  // 5. Global Sidebar (from Battle page so contextual Battle list is also visible!)
+  // 5. Global Sidebar from Battle page (Battle expanded; Chaldea/Tasks/Settings collapsed & present)
   await page.getByRole('tab', { name: '战斗', exact: true }).click();
   await page.locator('#fgaa-mobile-menu-button').click();
   await expect(page.getByRole('dialog', { name: '导航菜单', exact: true })).toBeVisible();
@@ -62,32 +62,54 @@ test('Mobile visual tour across all redesigned FGAA pages (390x844)', async ({ p
   await page.waitForTimeout(220);
   await page.screenshot({ path: 'test-results/audit-07-ai-schedule.png' });
 
-  // 8. Settings Level 1 Hub
+  // 8. Settings Level 1 Hub (via expanding Settings section in Global Sidebar)
   await page.locator('#fgaa-mobile-menu-button').click();
+  await page.locator('#fgaa-drawer-section-settings').click();
   await page.locator('#fgaa-drawer-settings').click();
   await expect(page.locator('#settings-cat-fgaa-fga')).toBeVisible();
   await page.screenshot({ path: 'test-results/audit-08-settings-hub.png' });
 
-  // 9. Settings Search
-  await page.locator('#fgaa-settings-search').fill('微调');
-  await page.screenshot({ path: 'test-results/audit-09-settings-search.png' });
-  await page.locator('#fgaa-settings-search').fill('');
-
-  // 10. Settings Level 2: FGA Automation
-  await page.locator('#settings-cat-fgaa-fga').click();
-  await expect(page.getByText('战斗与停止条件')).toBeVisible();
-  await page.screenshot({ path: 'test-results/audit-10-settings-fga.png' });
-
-  // 11. Settings Level 2: AI Assistant
-  await page.getByRole('button', { name: '设置', exact: true }).click();
+  // 9. Settings Level 2: AI Assistant -> add provider, save, drill into Level 3 "规划与执行模型"
   await page.locator('#settings-cat-fgaa-ai').click();
   await expect(page.getByText('启用 AI 助手')).toBeVisible();
-  await page.screenshot({ path: 'test-results/audit-11-settings-ai.png' });
+  await page.getByRole('button', { name: /添加服务/ }).click();
+  await page.getByRole('button', { name: /保存 AI 设置/ }).click();
+  await page.getByRole('button', { name: /规划与执行模型/ }).click();
+  // Verify SINGLE topbar (title = 规划与执行模型, no stacked headers)
+  await expect(page.locator('header.fgaa-mobile-topbar h1')).toHaveText('规划与执行模型');
+  await expect(page.locator('header.fgaa-mobile-topbar')).toHaveCount(1);
+  await page.screenshot({ path: 'test-results/audit-11-settings-ai-models.png' });
 
-  // 12. Settings Search jump -> Level 4 Fine-tune
-  await page.getByRole('button', { name: '设置', exact: true }).click();
+  // Verify Save bar docks to true bottom when dirty (not mid-screen!)
+  await page.locator('#fgaa-page-settings select').nth(1).selectOption({ index: 1 });
+  const saveBtn = page.getByRole('button', { name: /保存 AI 设置/ });
+  await expect(saveBtn).toBeVisible();
+  const saveBox = (await saveBtn.boundingBox())!;
+  const navBox = (await page.getByRole('tablist').boundingBox())!;
+  expect(saveBox.y + saveBox.height).toBeGreaterThan(navBox.y - 60);
+  await page.screenshot({ path: 'test-results/audit-11b-settings-ai-dirty-footer.png' });
+  await saveBtn.click();
+
+  // Verify Global Sidebar on Settings page auto-expands Settings section!
+  await page.locator('#fgaa-mobile-menu-button').click();
+  await expect(page.locator('#fgaa-drawer-section-settings')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#fgaa-drawer-section-battle')).toHaveAttribute('aria-expanded', 'false');
+  await page.waitForTimeout(220);
+  await page.screenshot({ path: 'test-results/audit-05b-sidebar-on-settings.png' });
+  await page.keyboard.press('Escape');
+
+  // Verify AI Assistant tab now immediately shows "AI 助手已就绪" (NO "尚未配置 AI 模型"!)
+  await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
+  await page.locator('#fgaa-ai-tab-chat').click();
+  await expect(page.getByText(/AI 助手已就绪/)).toBeVisible();
+  await page.screenshot({ path: 'test-results/audit-07b-ai-ready.png' });
+
+  // 12. Back to Settings -> Search jump -> Level 4 Fine-tune
+  await page.locator('#fgaa-mobile-menu-button').click();
+  await page.locator('#fgaa-drawer-section-settings').click();
+  await page.locator('#fgaa-drawer-settings').click();
   await page.locator('#fgaa-settings-search').fill('微调');
   await page.getByRole('button', { name: /微调/ }).first().click();
-  await expect(page.getByText('重置全部微调设置')).toBeVisible();
+  await expect(page.locator('header.fgaa-mobile-topbar h1')).toHaveText('微调');
   await page.screenshot({ path: 'test-results/audit-12-settings-finetune.png' });
 });

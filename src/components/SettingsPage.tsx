@@ -26,6 +26,7 @@ import { ModalPortal } from './ui/Modal';
 import {
   SettingsCollapsibleCard,
   SettingsNavRow,
+  SettingsPaneLayout,
   SettingsSectionBlock,
   SettingsSubpageHeader,
   settingsInputClass,
@@ -227,7 +228,8 @@ export function SettingsPage({
     setCurrentPage,
   } = useAppStore();
 
-  const drawerContextSlot = useShellNavigationStore((s) => s.drawerContextSlot);
+  const settingsDrawerSlot = useShellNavigationStore((s) => s.settingsDrawerSlot);
+  const setShellPage = useShellNavigationStore((s) => s.setPage);
   const closeGlobalDrawer = useShellNavigationStore((s) => s.closeDrawer);
 
   // 自定义强调色编辑状态
@@ -529,10 +531,11 @@ export function SettingsPage({
       if (categoryId === 'fgaa-fga' && fgaSubView) {
         onJumpFgaSubView?.(fgaSubView);
       }
+      if (android) setShellPage('settings');
       setDrawerOpen(false);
       closeGlobalDrawer();
     },
-    [onJumpFgaSubView, closeGlobalDrawer],
+    [onJumpFgaSubView, android, setShellPage, closeGlobalDrawer],
   );
 
   const groupMeta: { id: 'core' | 'app' | 'system'; title: string }[] = [
@@ -545,19 +548,22 @@ export function SettingsPage({
     const extra = extraSections.find((item) => item.id === categoryId);
     if (extra) return extra.content;
 
+    let body: ReactNode = null;
     switch (categoryId) {
       case 'appearance':
-        return (
+        body = (
           <AppearanceSection
             onOpenCreateAccentModal={openCreateAccentModal}
             onOpenEditAccentModal={openEditAccentModal}
             onDeleteAccent={handleDeleteAccent}
           />
         );
+        break;
       case 'general':
-        return <GeneralSection />;
+        body = <GeneralSection />;
+        break;
       case 'task-settings':
-        return (
+        body = (
           <div className="space-y-4">
             {settingsSections.map((section) => (
               <TaskSettingsSection
@@ -568,8 +574,9 @@ export function SettingsPage({
             ))}
           </div>
         );
+        break;
       case 'maintenance':
-        return (
+        body = (
           <div className="space-y-4">
             {projectInterface?.mirrorchyan_rid && <UpdateSection />}
             {maintenanceExtra}
@@ -584,8 +591,9 @@ export function SettingsPage({
             </SettingsCollapsibleCard>
           </div>
         );
+        break;
       case 'connectivity':
-        return (
+        body = (
           <div className="space-y-4">
             <SettingsCollapsibleCard
               title={t('webserver.title')}
@@ -607,11 +615,15 @@ export function SettingsPage({
             </SettingsCollapsibleCard>
           </div>
         );
+        break;
       case 'about':
-        return <AboutSection />;
+        body = <AboutSection />;
+        break;
       default:
         return null;
     }
+
+    return <SettingsPaneLayout>{body}</SettingsPaneLayout>;
   };
 
   const activeCategoryMeta = categories.find((c) => c.id === selectedCategory);
@@ -643,37 +655,38 @@ export function SettingsPage({
   );
 
   const categoryJumpList = (
-    <div className="space-y-1 p-2">
-      <div className="px-2 pb-1 text-xs font-semibold uppercase tracking-wider text-text-secondary">
-        {t('fgaa:mobileShell.contextSettingsToc')}
-      </div>
+    <div className="space-y-0.5">
       <button
         type="button"
+        id="fgaa-drawer-settings"
         onClick={() => {
           setSelectedCategory(null);
+          if (android) setShellPage('settings');
+          setDrawerOpen(false);
           closeGlobalDrawer();
         }}
         className={clsx(
-          'flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors',
-          selectedCategory === null
+          'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors',
+          active && selectedCategory === null
             ? 'bg-accent/15 font-medium text-accent'
             : 'text-text-primary hover:bg-bg-hover',
         )}
       >
         <LayoutGrid className="h-4 w-4 shrink-0" />
-        <span>全部设置分类</span>
+        <span>全部设置与搜索</span>
       </button>
       {categories.map((item) => {
         const Icon = item.icon;
-        const isActive = selectedCategory === item.id;
+        const isActive = active && selectedCategory === item.id;
         return (
           <button
             key={item.id}
             type="button"
+            id={`fgaa-drawer-settings-${item.id}`}
             aria-current={isActive ? 'location' : undefined}
             onClick={() => openCategory(item.id)}
             className={clsx(
-              'flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors',
+              'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors',
               isActive
                 ? 'bg-accent/15 font-medium text-accent'
                 : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
@@ -712,8 +725,8 @@ export function SettingsPage({
         </div>
       )}
 
-      {/* Portal Settings TOC into the unified Global Sidebar on Android */}
-      {android && active && drawerContextSlot && createPortal(categoryJumpList, drawerContextSlot)}
+      {/* Portal Settings categories ALWAYS into the unified Global Sidebar on Android */}
+      {android && settingsDrawerSlot && createPortal(categoryJumpList, settingsDrawerSlot)}
 
       {/* Non-Android narrow standalone drawer fallback */}
       {isMobile && !android && (
@@ -801,66 +814,71 @@ export function SettingsPage({
         )}
 
         {/* Right / Main Settings Canvas */}
-        <div className="min-w-0 flex-1 overflow-y-auto">
+        <div className="min-w-0 flex-1 flex flex-col overflow-hidden">
           {isMobile && selectedCategory === null ? (
             /* Level 1: Native Mobile Settings Category Hub + Instant Search */
-            <div className="mx-auto max-w-2xl space-y-5 p-4 pb-8">
-              {searchBar}
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <div className="mx-auto max-w-2xl space-y-5 p-4 pb-8">
+                {searchBar}
 
-              {searchQuery.trim() ? (
-                <SettingsSectionBlock title={`搜索结果 (${searchHits.length})`}>
-                  {searchHits.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-text-muted">
-                      没有找到与「{searchQuery}」匹配的设置项
-                    </div>
-                  ) : (
-                    searchHits.map((hit) => (
-                      <SettingsNavRow
-                        key={hit.key}
-                        icon={hit.icon}
-                        iconTone={hit.iconTone}
-                        title={hit.title}
-                        subtitle={hit.path}
-                        onClick={() => openCategory(hit.categoryId, hit.fgaSubView)}
-                      />
-                    ))
-                  )}
-                </SettingsSectionBlock>
-              ) : (
-                groupMeta.map((grp) => {
-                  const items = categories.filter((c) => c.group === grp.id);
-                  if (!items.length) return null;
-                  return (
-                    <SettingsSectionBlock key={grp.id} title={grp.title}>
-                      {items.map((item) => (
+                {searchQuery.trim() ? (
+                  <SettingsSectionBlock title={`搜索结果 (${searchHits.length})`}>
+                    {searchHits.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-text-muted">
+                        没有找到与「{searchQuery}」匹配的设置项
+                      </div>
+                    ) : (
+                      searchHits.map((hit) => (
                         <SettingsNavRow
-                          key={item.id}
-                          id={`settings-cat-${item.id}`}
-                          icon={item.icon}
-                          iconTone={item.iconTone}
-                          title={item.label}
-                          subtitle={item.subtitle}
-                          onClick={() => openCategory(item.id)}
+                          key={hit.key}
+                          icon={hit.icon}
+                          iconTone={hit.iconTone}
+                          title={hit.title}
+                          subtitle={hit.path}
+                          onClick={() => openCategory(hit.categoryId, hit.fgaSubView)}
                         />
-                      ))}
-                    </SettingsSectionBlock>
-                  );
-                })
-              )}
+                      ))
+                    )}
+                  </SettingsSectionBlock>
+                ) : (
+                  groupMeta.map((grp) => {
+                    const items = categories.filter((c) => c.group === grp.id);
+                    if (!items.length) return null;
+                    return (
+                      <SettingsSectionBlock key={grp.id} title={grp.title}>
+                        {items.map((item) => (
+                          <SettingsNavRow
+                            key={item.id}
+                            id={`settings-cat-${item.id}`}
+                            icon={item.icon}
+                            iconTone={item.iconTone}
+                            title={item.label}
+                            subtitle={item.subtitle}
+                            onClick={() => openCategory(item.id)}
+                          />
+                        ))}
+                      </SettingsSectionBlock>
+                    );
+                  })
+                )}
+              </div>
             </div>
           ) : (
-            /* Level 2: Focused Category Detail View */
-            <div className="flex min-h-full flex-col">
+            /* Level 2: Focused Category Detail View (full-height flex so inner SettingsPaneLayout docks footer cleanly) */
+            <div className="flex h-full min-h-0 flex-1 flex-col">
               {isMobile && activeCategoryMeta && (
                 <SettingsSubpageHeader
+                  headerId="settings:cat"
+                  depth={1}
+                  active={active}
                   title={activeCategoryMeta.label}
                   backLabel={t('settings.title')}
                   onBack={() => setSelectedCategory(null)}
                 />
               )}
-              <div className="mx-auto w-full max-w-3xl flex-1 p-4 sm:p-6">
-                {!isMobile && activeCategoryMeta && (
-                  <div className="mb-5 space-y-1">
+              {!isMobile && activeCategoryMeta && (
+                <div className="shrink-0 border-b border-border/70 bg-bg-primary px-6 py-4">
+                  <div className="mx-auto max-w-3xl space-y-0.5">
                     <h2 className="flex items-center gap-2 text-lg font-semibold text-text-primary">
                       <activeCategoryMeta.icon className="h-5 w-5 text-accent" />
                       <span>{activeCategoryMeta.label}</span>
@@ -869,7 +887,9 @@ export function SettingsPage({
                       <p className="text-xs text-text-secondary">{activeCategoryMeta.subtitle}</p>
                     )}
                   </div>
-                )}
+                </div>
+              )}
+              <div className="min-h-0 flex-1 overflow-hidden">
                 {selectedCategory && renderCategoryContent(selectedCategory)}
               </div>
             </div>

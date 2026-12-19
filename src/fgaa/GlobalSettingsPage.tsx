@@ -11,6 +11,7 @@ import { useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
 import {
   SettingsControlRow,
   SettingsNavRow,
+  SettingsPaneLayout,
   SettingsSectionBlock,
   SettingsStickySaveBar,
   SettingsSubpageHeader,
@@ -25,6 +26,7 @@ import { AndroidPrivilegeSettings } from './AndroidPrivilegeSettings';
 import { AndroidRuntimeStatusPanel } from './AndroidRuntimeStatusPanel';
 import { FineTuneField } from './FineTuneField';
 import { StorageSettings } from './StorageSettings';
+import { useEditorPreferences } from './editorPreferences';
 import { fineTuneSpecs } from './fineTune';
 import {
   bounds,
@@ -50,6 +52,7 @@ export function GlobalSettingsPage({
 }) {
   const { t } = useTranslation('fgaa');
   const { values, blocked, saving, loading, save, retry } = useFgaaSettingsStore();
+  const [editorPrefs, updateEditorPrefs] = useEditorPreferences();
   const android = '__FGAA_ANDROID__' in window;
   const [subView, setSubView] = useState<FgaSubView>('root');
   useEffect(() => {
@@ -82,6 +85,12 @@ export function GlobalSettingsPage({
     window.addEventListener('beforeunload', preventLoss);
     return () => window.removeEventListener('beforeunload', preventLoss);
   }, [dirty, recovery]);
+
+  useEffect(() => {
+    if (status !== 'saved' || dirty) return;
+    const timer = window.setTimeout(() => setStatus(''), 2500);
+    return () => window.clearTimeout(timer);
+  }, [status, dirty]);
 
   const handleSave = async () => {
     try {
@@ -241,34 +250,43 @@ export function GlobalSettingsPage({
     />
   );
 
+  const handleResetFineTune = () => {
+    setResetVersion((v) => v + 1);
+    const defaultsPatch: Partial<GlobalSettings> = {};
+    for (const group of fineTuneGroups) {
+      for (const k of globalGroups[group] as GlobalKey[]) {
+        if (fineTuneSpecs[k]) {
+          (defaultsPatch as Record<string, number>)[k] = Number(globalDefaults[k]);
+        }
+      }
+    }
+    setDraft((prev) => ({ ...(prev ?? values), ...defaultsPatch }));
+    setDirty(true);
+    setStatus('');
+  };
+
   // Level 4: Fine-tune parameters (29 items grouped by clean pills)
   if (subView === 'fineTune') {
     const activeKeys = (globalGroups[tuningGroup] ?? []) as GlobalKey[];
     return (
-      <div className="space-y-4">
+      <SettingsPaneLayout footer={saveBar}>
         <SettingsSubpageHeader
+          headerId="settings:fga-finetune"
+          depth={3}
           title={t('globals.fineTune')}
           backLabel={t('globals.groups.advanced')}
           onBack={() => setSubView('advanced')}
+          mobileRightAction={{
+            label: t('globals.resetFineTune'),
+            disabled: saving,
+            onClick: handleResetFineTune,
+          }}
           right={
             <button
               type="button"
               className={settingsSecondaryButtonClass}
               disabled={saving}
-              onClick={() => {
-                setResetVersion((v) => v + 1);
-                const defaultsPatch: Partial<GlobalSettings> = {};
-                for (const group of fineTuneGroups) {
-                  for (const k of globalGroups[group] as GlobalKey[]) {
-                    if (fineTuneSpecs[k]) {
-                      (defaultsPatch as Record<string, number>)[k] = Number(globalDefaults[k]);
-                    }
-                  }
-                }
-                setDraft((prev) => ({ ...(prev ?? values), ...defaultsPatch }));
-                setDirty(true);
-                setStatus('');
-              }}
+              onClick={handleResetFineTune}
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>{t('globals.resetFineTune')}</span>
@@ -276,7 +294,7 @@ export function GlobalSettingsPage({
           }
         />
 
-        <div className="flex gap-1.5 overflow-x-auto px-1 pb-1">
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
           {fineTuneGroups.map((group) => (
             <button
               key={group}
@@ -294,48 +312,45 @@ export function GlobalSettingsPage({
           ))}
         </div>
 
-        <div className="space-y-4 px-1">
-          <SettingsSectionBlock title={t(`globals.groups.${tuningGroup}`)}>
-            {activeKeys.map(renderFieldRow)}
-          </SettingsSectionBlock>
-          {saveBar}
-        </div>
-      </div>
+        <SettingsSectionBlock title={t(`globals.groups.${tuningGroup}`)}>
+          {activeKeys.map(renderFieldRow)}
+        </SettingsSectionBlock>
+      </SettingsPaneLayout>
     );
   }
 
   // Level 3: Storage Directory
   if (subView === 'storage') {
     return (
-      <div className="space-y-4">
+      <SettingsPaneLayout>
         <SettingsSubpageHeader
+          headerId="settings:fga-sub"
+          depth={2}
           title={t('globals.groups.storage')}
           backLabel={t('globals.fga')}
           onBack={() => setSubView('root')}
         />
-        <div className="px-1">
-          <StorageSettings />
-        </div>
-      </div>
+        <StorageSettings />
+      </SettingsPaneLayout>
     );
   }
 
   // Level 3: Android Runtime, Permissions, Input, Capture, Screensaver
   if (subView === 'android') {
     return (
-      <div className="space-y-4">
+      <SettingsPaneLayout>
         <SettingsSubpageHeader
+          headerId="settings:fga-sub"
+          depth={2}
           title="Android 运行时与权限"
           backLabel={t('globals.fga')}
           onBack={() => setSubView('root')}
         />
-        <div className="space-y-4 px-1">
-          <AndroidPrivilegeSettings />
-          <AndroidInputSettings />
-          <AndroidCaptureSettings />
-          <AndroidRuntimeStatusPanel mode="runtime" />
-        </div>
-      </div>
+        <AndroidPrivilegeSettings />
+        <AndroidInputSettings />
+        <AndroidCaptureSettings />
+        <AndroidRuntimeStatusPanel mode="runtime" />
+      </SettingsPaneLayout>
     );
   }
 
@@ -343,28 +358,27 @@ export function GlobalSettingsPage({
   if (subView === 'advanced') {
     const advancedKeys = (globalGroups.advanced ?? []) as GlobalKey[];
     return (
-      <div className="space-y-4">
+      <SettingsPaneLayout footer={saveBar}>
         <SettingsSubpageHeader
+          headerId="settings:fga-sub"
+          depth={2}
           title={t('globals.groups.advanced')}
           backLabel={t('globals.fga')}
           onBack={() => setSubView('root')}
         />
-        <div className="space-y-4 px-1">
-          <SettingsSectionBlock title="细粒度调节">
-            <SettingsNavRow
-              icon={SlidersHorizontal}
-              iconTone="amber"
-              title={t('globals.fineTune')}
-              subtitle="助战、战斗、指令卡、点击延迟与刷池等 29 项高级微调参数"
-              onClick={() => setSubView('fineTune')}
-            />
-          </SettingsSectionBlock>
-          <SettingsSectionBlock title={t('globals.groups.advanced')}>
-            {advancedKeys.map(renderFieldRow)}
-          </SettingsSectionBlock>
-          {saveBar}
-        </div>
-      </div>
+        <SettingsSectionBlock title="细粒度调节">
+          <SettingsNavRow
+            icon={SlidersHorizontal}
+            iconTone="amber"
+            title={t('globals.fineTune')}
+            subtitle="助战、战斗、指令卡、点击延迟与刷池等 29 项高级微调参数"
+            onClick={() => setSubView('fineTune')}
+          />
+        </SettingsSectionBlock>
+        <SettingsSectionBlock title={android ? '高级开关' : t('globals.groups.advanced')}>
+          {advancedKeys.map(renderFieldRow)}
+        </SettingsSectionBlock>
+      </SettingsPaneLayout>
     );
   }
 
@@ -372,7 +386,8 @@ export function GlobalSettingsPage({
   const battleKeys = (globalGroups.battle ?? []) as GlobalKey[];
 
   return (
-    <div className={embedded ? 'space-y-4' : 'p-4 space-y-4 max-w-3xl'}>
+    <SettingsPaneLayout footer={saveBar}>
+      <div className={embedded ? 'space-y-4' : 'space-y-4 max-w-3xl'}>
       {recovery && (
         <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-text-primary space-y-2">
           <p>{t('settingsRecoveryHint')}</p>
@@ -398,6 +413,16 @@ export function GlobalSettingsPage({
         description={t('globals.detail')}
       >
         {battleKeys.map(renderFieldRow)}
+      </SettingsSectionBlock>
+
+      {/* Battle Editor Interface Preferences (stored independently of FGA engine parameters) */}
+      <SettingsSectionBlock title={t('skill.editorUiGroup')}>
+        <SettingsSwitchRow
+          title={t('skill.classicEditorLabel')}
+          subtitle={t('skill.classicEditorDesc')}
+          checked={editorPrefs.classicSkillEditor}
+          onChange={(checked) => updateEditorPrefs({ classicSkillEditor: checked })}
+        />
       </SettingsSectionBlock>
 
       {/* Nested Sub-Categories */}
@@ -426,8 +451,7 @@ export function GlobalSettingsPage({
           onClick={() => setSubView('advanced')}
         />
       </SettingsSectionBlock>
-
-      {saveBar}
-    </div>
+      </div>
+    </SettingsPaneLayout>
   );
 }

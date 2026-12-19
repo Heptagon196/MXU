@@ -369,7 +369,7 @@ export function AiAssistantPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg-primary text-text-primary">
-      <div className="flex items-center gap-1 border-b border-border bg-bg-secondary px-3 py-2">
+      <div className="flex items-center gap-1 overflow-x-auto border-b border-border bg-bg-secondary px-2.5 py-2">
         {(
           [
             { id: 'chat', icon: MessageSquare, label: t('ai.tabs.chat') },
@@ -385,26 +385,26 @@ export function AiAssistantPage() {
               setSubTab(id);
               if (id === 'plans') setPlans(sharedPlanStore.list(activeScope));
             }}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition-colors ${
+            className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs sm:text-sm transition-colors ${
               subTab === id
                 ? 'bg-accent/15 text-accent font-medium'
                 : 'text-text-secondary hover:bg-bg-tertiary'
             }`}
           >
-            <Icon className="h-4 w-4" />
+            <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
             <span>{label}</span>
             {id === 'tasks' && tasks.length > 0 && (
-              <span className="rounded-full bg-bg-tertiary px-1.5 text-xs">{tasks.length}</span>
+              <span className="rounded-full bg-bg-tertiary px-1.5 text-[11px]">{tasks.length}</span>
             )}
             {id === 'plans' && scheduleBadgeCount > 0 && (
-              <span className="rounded-full bg-bg-tertiary px-1.5 text-xs">
+              <span className="rounded-full bg-bg-tertiary px-1.5 text-[11px]">
                 {scheduleBadgeCount}
               </span>
             )}
           </button>
         ))}
-        <div className="ml-auto flex items-center gap-1.5 text-xs text-text-secondary">
-          <span>区服</span>
+        <div className="ml-auto flex shrink-0 items-center gap-1 text-xs text-text-secondary pl-1">
+          <span className="hidden sm:inline whitespace-nowrap">区服</span>
           <select
             aria-label="当前区服"
             value={regionOverride ?? ''}
@@ -412,9 +412,9 @@ export function AiAssistantPage() {
               const v = e.target.value;
               setRegionOverride(v ? (v as AiRegion) : null);
             }}
-            className="rounded border border-border bg-bg-primary px-2 py-1 text-xs text-text-primary"
+            className="rounded-lg border border-border bg-bg-primary px-2 py-1 text-xs text-text-primary"
           >
-            <option value="">自动 ({detectedRegion})</option>
+            <option value="">{detectedRegion}</option>
             {ALL_GAME_REGIONS.map((r) => (
               <option key={r} value={r}>
                 {r}

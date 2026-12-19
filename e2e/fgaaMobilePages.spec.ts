@@ -42,12 +42,18 @@ for (const viewport of [
     await page.keyboard.press('Escape');
     await expect(page.locator('#fgaa-mobile-screenshot-modal')).toHaveCount(0);
 
-    // Battle page portals its config list into the ONE global sidebar
+    // Battle page: global sidebar contains ALL sections, auto-expanding Battle and collapsing others
     await page.getByRole('tab', { name: '战斗', exact: true }).click();
     await page.locator('#fgaa-mobile-menu-button').click();
     const drawer = page.getByRole('dialog', { name: '导航菜单', exact: true });
     await expect(drawer).toBeVisible();
+    await expect(drawer.locator('#fgaa-drawer-section-battle')).toHaveAttribute('aria-expanded', 'true');
+    await expect(drawer.locator('#fgaa-drawer-section-chaldea')).toHaveAttribute('aria-expanded', 'false');
+    await expect(drawer.locator('#fgaa-drawer-section-workspace')).toHaveAttribute('aria-expanded', 'false');
+    await expect(drawer.locator('#fgaa-drawer-section-settings')).toHaveAttribute('aria-expanded', 'false');
     await expect(drawer.getByRole('button', { name: /导出全部/ })).toBeVisible();
+    // User can manually expand Chaldea right from Battle page!
+    await drawer.locator('#fgaa-drawer-section-chaldea').click();
     await expect(drawer.locator('#fgaa-drawer-chaldea-servants')).toBeVisible();
 
     // Dedicated Run Logs page via global sidebar

@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, type LucideIcon } from 'lucide-react';
 import clsx from 'clsx';
 import { SwitchButton, SwitchInput } from '@/components/FormControls';
+import { useShellNavigationStore } from '@/fgaa/shellNavigationStore';
 
 export const settingsInputClass =
   'w-full min-h-[40px] rounded-xl border border-border bg-bg-primary px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:cursor-not-allowed disabled:opacity-60 transition-colors';
@@ -15,29 +16,115 @@ export const settingsSecondaryButtonClass =
 export const settingsPrimaryButtonClass =
   'inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-transparent bg-accent px-4 py-2 text-xs font-medium text-white hover:opacity-95 active:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 transition-opacity';
 
+/**
+ * Registers a nested settings header into ProductShell's SINGLE mobile top bar on Android
+ * (avoiding stacked header bars), while rendering an inline breadcrumb header on desktop.
+ */
+export function useMobileTopBarHeader(
+  id: string,
+  active: boolean,
+  title: string,
+  onBack: () => void,
+  rightAction?: { label: string; onClick: () => void; disabled?: boolean },
+  depth = 1,
+) {
+  const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
+  const rightClickRef = useRef(rightAction?.onClick);
+  rightClickRef.current = rightAction?.onClick;
+  const rightLabel = rightAction?.label;
+  const rightDisabled = rightAction?.disabled;
+
+  useEffect(() => {
+    if (!android || !active) return;
+    const store = useShellNavigationStore.getState();
+    store.pushMobileSubHeader({
+      id,
+      depth,
+      title,
+      onBack: () => onBackRef.current(),
+      rightAction: rightLabel
+        ? {
+            label: rightLabel,
+            disabled: rightDisabled,
+            onClick: () => rightClickRef.current?.(),
+          }
+        : undefined,
+    });
+    return () => {
+      useShellNavigationStore.getState().removeMobileSubHeader(id);
+    };
+  }, [android, active, id, depth, title, rightLabel, rightDisabled]);
+}
+
 export function SettingsSubpageHeader({
+  headerId,
+  depth = 2,
+  active,
   title,
   backLabel,
   onBack,
   right,
+  mobileRightAction,
 }: {
+  headerId?: string;
+  depth?: number;
+  active?: boolean;
   title: string;
   backLabel: string;
   onBack: () => void;
   right?: ReactNode;
+  mobileRightAction?: { label: string; onClick: () => void; disabled?: boolean };
 }) {
+  const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
+  const settingsPageActive = useShellNavigationStore((s) => s.page === 'settings');
+  const isActive = active ?? settingsPageActive;
+  useMobileTopBarHeader(
+    headerId ?? `sub:${title}`,
+    android && isActive,
+    title,
+    onBack,
+    mobileRightAction,
+    depth,
+  );
+
+  // On Android, the single fixed ProductShell TopBar owns the back button and title.
+  if (android) return null;
+
   return (
-    <div className="sticky top-0 z-20 flex items-center gap-2 border-b border-border bg-bg-secondary/95 px-3 py-2.5 backdrop-blur">
+    <div className="mb-2 flex items-center gap-2 border-b border-border pb-3">
       <button
         type="button"
         onClick={onBack}
-        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2 py-1 text-sm font-medium text-accent hover:bg-bg-hover transition-colors"
+        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1 text-sm font-medium text-accent hover:bg-bg-hover transition-colors"
       >
         <ChevronLeft className="h-4 w-4 shrink-0" />
-        <span className="max-w-[110px] truncate">{backLabel}</span>
+        <span className="max-w-[120px] truncate">{backLabel}</span>
       </button>
       <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-text-primary">{title}</h2>
       {right && <div className="shrink-0">{right}</div>}
+    </div>
+  );
+}
+
+/**
+ * Full-height flex wrapper so scrollable settings body fills available height
+ * and the save bar pins to the true bottom of the screen (never floating mid-screen).
+ */
+export function SettingsPaneLayout({
+  children,
+  footer,
+}: {
+  children: ReactNode;
+  footer?: ReactNode;
+}) {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-3xl space-y-4 p-4 pb-6">{children}</div>
+      </div>
+      {footer}
     </div>
   );
 }
@@ -223,6 +310,11 @@ export function SettingsCollapsibleCard({
   );
 }
 
+/**
+ * Bottom-docked save bar (intended for SettingsPaneLayout's `footer` slot).
+ * Only shows the save button when there are actual unsaved changes or an error;
+ * shows a lightweight status strip briefly when saved.
+ */
 export function SettingsStickySaveBar({
   dirty,
   saving,
@@ -240,9 +332,10 @@ export function SettingsStickySaveBar({
   onSave?: () => void;
   extraAction?: ReactNode;
 }) {
-  if (!dirty && !statusText && !saving) return null;
+  const showSaveAction = dirty || isError || Boolean(saving);
+  if (!showSaveAction && !statusText) return null;
   return (
-    <div className="sticky bottom-0 z-20 -mx-4 mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border bg-bg-secondary/95 px-4 py-3 backdrop-blur">
+    <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-t border-border bg-bg-secondary/95 px-4 py-2.5 backdrop-blur">
       <span
         role="status"
         className={clsx(
@@ -252,17 +345,19 @@ export function SettingsStickySaveBar({
       >
         {statusText}
       </span>
-      <div className="flex items-center gap-2">
-        {extraAction}
-        <button
-          type={onSave ? 'button' : 'submit'}
-          disabled={saving}
-          onClick={onSave}
-          className={settingsPrimaryButtonClass}
-        >
-          {saveLabel}
-        </button>
-      </div>
+      {showSaveAction && (
+        <div className="flex items-center gap-2">
+          {extraAction}
+          <button
+            type={onSave ? 'button' : 'submit'}
+            disabled={saving}
+            onClick={onSave}
+            className={settingsPrimaryButtonClass}
+          >
+            {saveLabel}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

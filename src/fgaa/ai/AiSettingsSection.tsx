@@ -12,6 +12,7 @@ import {
 import {
   SettingsControlRow,
   SettingsNavRow,
+  SettingsPaneLayout,
   SettingsSectionBlock,
   SettingsStickySaveBar,
   SettingsSubpageHeader,
@@ -56,12 +57,14 @@ type AiSubView = 'root' | 'models' | 'advanced';
 
 export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) {
   const { t } = useTranslation('fgaa');
+  const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
   const [subView, setSubView] = useState<AiSubView>('root');
   const [config, setConfig] = useState<AiHostConfig>(DEFAULT_AI_HOST_CONFIG);
   const [caps, setCaps] = useState<AiRuntimeCapabilities | null>(null);
   const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
   const [testResults, setTestResults] = useState<Record<string, AiConnectionTestResult>>({});
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -70,28 +73,45 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
     void getAiRuntimeCapabilities().then(setCaps).catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!statusMessage || statusError || dirty) return;
+    const timer = window.setTimeout(() => setStatusMessage(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [statusMessage, statusError, dirty]);
+
   const patchConfig = (updater: (prev: AiHostConfig) => AiHostConfig) => {
     setConfig(updater);
     setDirty(true);
     setStatusMessage(null);
+    setStatusError(false);
   };
 
   const updateProvider = (id: string, patch: Partial<AiProviderConfig>) => {
     patchConfig((prev) => ({
       ...prev,
       providers: prev.providers.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+      plannerModel:
+        patch.model !== undefined && prev.plannerModel?.providerId === id
+          ? { ...prev.plannerModel, model: patch.model }
+          : prev.plannerModel,
+      executorModel:
+        patch.model !== undefined && prev.executorModel?.providerId === id
+          ? { ...prev.executorModel, model: patch.model }
+          : prev.executorModel,
     }));
   };
 
   const handleSave = async () => {
     setBusy(true);
     setStatusMessage(null);
+    setStatusError(false);
     try {
       const saved = await saveAiHostConfig(config);
       setConfig(saved);
       setDirty(false);
       setStatusMessage(t('ai.settings.saved'));
     } catch (error) {
+      setStatusError(true);
       setStatusMessage(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
@@ -102,14 +122,18 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
     const key = secretInputs[providerId]?.trim() ?? '';
     if (!key) return;
     setBusy(true);
+    setStatusError(false);
     try {
-      const saved = await saveAiHostConfig(config);
+      const nextConfig: AiHostConfig =
+        !config.enabled && config.providers.length > 0 ? { ...config, enabled: true } : config;
+      const saved = await saveAiHostConfig(nextConfig);
       const updated = await setAiProviderSecret(providerId, key);
       setConfig({ ...saved, providers: updated.providers });
       setSecretInputs((prev) => ({ ...prev, [providerId]: '' }));
       setDirty(false);
       setStatusMessage(t('ai.settings.apiKeySaved'));
     } catch (error) {
+      setStatusError(true);
       setStatusMessage(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
@@ -148,6 +172,7 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
     <SettingsStickySaveBar
       dirty={dirty}
       saving={busy}
+      isError={statusError}
       statusText={statusMessage ?? (dirty ? t('unsaved') : undefined)}
       saveLabel={t('ai.settings.save')}
       onSave={() => void handleSave()}
@@ -156,155 +181,157 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
 
   if (subView === 'models') {
     return (
-      <div className="space-y-4">
+      <SettingsPaneLayout footer={saveBar}>
         <SettingsSubpageHeader
+          headerId="settings:ai-sub"
+          depth={2}
           title={t('ai.settings.dualModel')}
           backLabel={t('globals.ai')}
           onBack={() => setSubView('root')}
         />
-        <div className="space-y-4 px-1">
-          {config.providers.length === 0 ? (
-            <p className="rounded-2xl border border-dashed border-border bg-bg-secondary p-4 text-xs text-text-secondary">
-              请先返回上一页添加至少一个 API 服务。
-            </p>
-          ) : (
-            <SettingsSectionBlock title={t('ai.settings.dualModel')}>
-              <SettingsControlRow
-                stacked
-                title={t('ai.settings.plannerModel')}
-                control={
-                  <select
-                    className={`${settingsSelectClass} w-full`}
-                    value={config.plannerModel?.providerId ?? config.providers[0]?.id ?? ''}
-                    onChange={(e) => {
-                      const p = config.providers.find((x) => x.id === e.target.value);
-                      if (!p) return;
-                      patchConfig((prev) => ({
-                        ...prev,
-                        plannerModel: { providerId: p.id, model: p.model },
-                      }));
-                    }}
-                  >
-                    {config.providers.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.model})
-                      </option>
-                    ))}
-                  </select>
-                }
-              />
-              <SettingsControlRow
-                stacked
-                title={t('ai.settings.executorModel')}
-                control={
-                  <select
-                    className={`${settingsSelectClass} w-full`}
-                    value={config.executorModel?.providerId ?? '__follow__'}
-                    onChange={(e) => {
-                      if (e.target.value === '__follow__') {
-                        patchConfig((prev) => ({ ...prev, executorModel: null }));
-                        return;
-                      }
-                      const p = config.providers.find((x) => x.id === e.target.value);
-                      if (!p) return;
-                      patchConfig((prev) => ({
-                        ...prev,
-                        executorModel: { providerId: p.id, model: p.model },
-                      }));
-                    }}
-                  >
-                    <option value="__follow__">{t('ai.settings.followPlanner')}</option>
-                    {config.providers.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.model})
-                      </option>
-                    ))}
-                  </select>
-                }
-              />
-            </SettingsSectionBlock>
-          )}
-          {saveBar}
-        </div>
-      </div>
+        {config.providers.length === 0 ? (
+          <p className="rounded-2xl border border-dashed border-border bg-bg-secondary p-4 text-xs text-text-secondary">
+            请先返回上一页添加至少一个 API 服务。
+          </p>
+        ) : (
+          <SettingsSectionBlock
+            title={android ? undefined : t('ai.settings.dualModel')}
+            description="分别为规划思考与具体执行步骤指定默认模型"
+          >
+            <SettingsControlRow
+              stacked
+              title={t('ai.settings.plannerModel')}
+              control={
+                <select
+                  className={`${settingsSelectClass} w-full`}
+                  value={config.plannerModel?.providerId ?? config.providers[0]?.id ?? ''}
+                  onChange={(e) => {
+                    const p = config.providers.find((x) => x.id === e.target.value);
+                    if (!p) return;
+                    patchConfig((prev) => ({
+                      ...prev,
+                      plannerModel: { providerId: p.id, model: p.model },
+                    }));
+                  }}
+                >
+                  {config.providers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.model})
+                    </option>
+                  ))}
+                </select>
+              }
+            />
+            <SettingsControlRow
+              stacked
+              title={t('ai.settings.executorModel')}
+              control={
+                <select
+                  className={`${settingsSelectClass} w-full`}
+                  value={config.executorModel?.providerId ?? '__follow__'}
+                  onChange={(e) => {
+                    if (e.target.value === '__follow__') {
+                      patchConfig((prev) => ({ ...prev, executorModel: null }));
+                      return;
+                    }
+                    const p = config.providers.find((x) => x.id === e.target.value);
+                    if (!p) return;
+                    patchConfig((prev) => ({
+                      ...prev,
+                      executorModel: { providerId: p.id, model: p.model },
+                    }));
+                  }}
+                >
+                  <option value="__follow__">{t('ai.settings.followPlanner')}</option>
+                  {config.providers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.model})
+                    </option>
+                  ))}
+                </select>
+              }
+            />
+          </SettingsSectionBlock>
+        )}
+      </SettingsPaneLayout>
     );
   }
 
   if (subView === 'advanced') {
     return (
-      <div className="space-y-4">
+      <SettingsPaneLayout footer={saveBar}>
         <SettingsSubpageHeader
+          headerId="settings:ai-sub"
+          depth={2}
           title="高级设置与运行能力"
           backLabel={t('globals.ai')}
           onBack={() => setSubView('root')}
         />
-        <div className="space-y-4 px-1">
-          <SettingsSectionBlock title="自动上下文压缩">
-            <SettingsSwitchRow
-              title="启用自动上下文压缩"
-              subtitle="默认开启；本地原文完整保留，优先本地缩减发送内容。"
-              checked={config.autoCompactionEnabled !== false}
-              onChange={(checked) =>
-                patchConfig((prev) => ({ ...prev, autoCompactionEnabled: checked }))
-              }
-            />
-            <SettingsControlRow
-              title="保守上下文窗口上限 (tokens)"
-              subtitle="服务商未声明上下文窗口时采用此安全上限。"
-              control={
-                <input
-                  type="number"
-                  min={2048}
-                  max={1000000}
-                  step={1024}
-                  className={`${settingsInputClass} !w-28 text-right`}
-                  value={config.defaultContextWindowTokens ?? 16384}
-                  onChange={(e) =>
-                    patchConfig((prev) => ({
-                      ...prev,
-                      defaultContextWindowTokens: Math.max(2048, Number(e.target.value) || 16384),
-                    }))
-                  }
-                />
-              }
-            />
-          </SettingsSectionBlock>
+        <SettingsSectionBlock title="自动上下文压缩">
+          <SettingsSwitchRow
+            title="启用自动上下文压缩"
+            subtitle="默认开启；本地原文完整保留，优先本地缩减发送内容。"
+            checked={config.autoCompactionEnabled !== false}
+            onChange={(checked) =>
+              patchConfig((prev) => ({ ...prev, autoCompactionEnabled: checked }))
+            }
+          />
+          <SettingsControlRow
+            title="保守上下文窗口上限 (tokens)"
+            subtitle="服务商未声明上下文窗口时采用此安全上限。"
+            control={
+              <input
+                type="number"
+                min={2048}
+                max={1000000}
+                step={1024}
+                className={`${settingsInputClass} !w-28 text-right`}
+                value={config.defaultContextWindowTokens ?? 16384}
+                onChange={(e) =>
+                  patchConfig((prev) => ({
+                    ...prev,
+                    defaultContextWindowTokens: Math.max(2048, Number(e.target.value) || 16384),
+                  }))
+                }
+              />
+            }
+          />
+        </SettingsSectionBlock>
 
-          {caps && (
-            <SettingsSectionBlock title={t('ai.settings.capabilities')}>
-              <div className="space-y-2 p-4 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-secondary">运行平台</span>
-                  <span className="font-mono text-text-primary">{caps.platform}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-secondary">核心引擎</span>
-                  <span className="font-mono text-text-primary">Pi Core {caps.piCoreVersion}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-secondary">凭据存储</span>
-                  <span className="font-mono text-text-primary">{caps.credentialBackend}</span>
-                </div>
-                <p
-                  className={`pt-1 ${
-                    caps.backgroundHeadlessPiReady ? 'text-emerald-500' : 'text-amber-500'
-                  }`}
-                >
-                  {caps.backgroundHeadlessPiReady
-                    ? t('ai.settings.bgReady')
-                    : t('ai.settings.bgUnavailable')}
-                </p>
+        {caps && (
+          <SettingsSectionBlock title={t('ai.settings.capabilities')}>
+            <div className="space-y-2 p-4 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-text-secondary">运行平台</span>
+                <span className="font-mono text-text-primary">{caps.platform}</span>
               </div>
-            </SettingsSectionBlock>
-          )}
-          {saveBar}
-        </div>
-      </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-text-secondary">核心引擎</span>
+                <span className="font-mono text-text-primary">Pi Core {caps.piCoreVersion}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-text-secondary">凭据存储</span>
+                <span className="font-mono text-text-primary">{caps.credentialBackend}</span>
+              </div>
+              <p
+                className={`pt-1 ${
+                  caps.backgroundHeadlessPiReady ? 'text-emerald-500' : 'text-amber-500'
+                }`}
+              >
+                {caps.backgroundHeadlessPiReady
+                  ? t('ai.settings.bgReady')
+                  : t('ai.settings.bgUnavailable')}
+              </p>
+            </div>
+          </SettingsSectionBlock>
+        )}
+      </SettingsPaneLayout>
     );
   }
 
   return (
-    <div className={embedded ? 'space-y-4' : 'p-4 space-y-4 max-w-3xl'}>
+    <SettingsPaneLayout footer={saveBar}>
+      <div className={embedded ? 'space-y-4' : 'space-y-4 max-w-3xl'}>
       {/* Core Enable Toggle */}
       <SettingsSectionBlock title={t('ai.settings.title')}>
         <SettingsSwitchRow
@@ -324,10 +351,16 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
           <button
             type="button"
             onClick={() =>
-              patchConfig((prev) => ({
-                ...prev,
-                providers: [...prev.providers, makeNewProvider(prev.providers.length)],
-              }))
+              patchConfig((prev) => {
+                const created = makeNewProvider(prev.providers.length);
+                const firstProvider = prev.providers.length === 0;
+                return {
+                  ...prev,
+                  enabled: firstProvider ? true : prev.enabled,
+                  providers: [...prev.providers, created],
+                  plannerModel: prev.plannerModel ?? { providerId: created.id, model: created.model },
+                };
+              })
             }
             className={settingsPrimaryButtonClass}
           >
@@ -509,8 +542,7 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
           onClick={() => setSubView('advanced')}
         />
       </SettingsSectionBlock>
-
-      {saveBar}
-    </div>
+      </div>
+    </SettingsPaneLayout>
   );
 }

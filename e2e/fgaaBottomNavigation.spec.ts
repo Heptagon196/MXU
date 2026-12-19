@@ -33,19 +33,25 @@ for (const viewport of [
       await expect(tab.locator('.fgaa-navigation-label')).toBeVisible();
     }
 
-    // Settings moved out of bottom bar into global sidebar opened from fixed topbar
+    // Settings moved out of bottom bar into unified global sidebar (all sections always present)
     await page.locator('#fgaa-mobile-menu-button').click();
     const drawer = page.getByRole('dialog', { name: '导航菜单', exact: true });
     await expect(drawer).toBeVisible();
+    // On Chaldea page, only Chaldea section is expanded by default; Settings section is collapsed until tapped
+    await expect(drawer.locator('#fgaa-drawer-section-chaldea')).toHaveAttribute('aria-expanded', 'true');
+    await expect(drawer.locator('#fgaa-drawer-section-battle')).toHaveAttribute('aria-expanded', 'false');
+    await expect(drawer.locator('#fgaa-drawer-section-settings')).toHaveAttribute('aria-expanded', 'false');
+    await drawer.locator('#fgaa-drawer-section-settings').click();
     await drawer.locator('#fgaa-drawer-settings').click();
     await expect(drawer).not.toBeVisible();
 
     const content = (await page.locator('#fgaa-page-settings').boundingBox())!;
     expect(content.y + content.height).toBeLessThanOrEqual(bounds.y + 1);
 
-    // Hierarchical mobile settings hub + drill-down into FGA
+    // Hierarchical mobile settings hub + drill-down into FGA (single topbar!)
     await page.locator('#settings-cat-fgaa-fga').click();
     await expect(page.getByText('战斗与停止条件')).toBeVisible();
+    await expect(page.locator('#fgaa-mobile-back-button')).toBeVisible();
 
     // Switch via bottom bar to Battle
     await page.getByRole('tab', { name: '战斗', exact: true }).click();

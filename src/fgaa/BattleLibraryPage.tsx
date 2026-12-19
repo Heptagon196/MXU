@@ -17,11 +17,12 @@ import { ConfigSubpage } from './ConfigSubpage';
 const button = formButtonClass;
 const serverOrder = ['', 'En', 'En BFGO', 'Jp', 'Jp BFGO', 'Cn', 'Tw', 'Kr'];
 
-export function BattleLibraryPage({ active = true }: { active?: boolean }) {
+export function BattleLibraryPage({ active: _active = true }: { active?: boolean }) {
   const { t } = useTranslation('fgaa');
   const state = useBattleStore();
   const android = '__FGAA_ANDROID__' in window;
-  const drawerContextSlot = useShellNavigationStore((s) => s.drawerContextSlot);
+  const battleDrawerSlot = useShellNavigationStore((s) => s.battleDrawerSlot);
+  const setShellPage = useShellNavigationStore((s) => s.setPage);
   const closeGlobalDrawer = useShellNavigationStore((s) => s.closeDrawer);
   const fileInput = useRef<HTMLInputElement>(null);
   const [importError, setImportError] = useState<string | null>(null);
@@ -119,7 +120,13 @@ export function BattleLibraryPage({ active = true }: { active?: boolean }) {
         <button
           className={button}
           disabled={state.blocked}
-          onClick={() => state.add({ autoskill_name: t('newName'), autoskill_cmd: '' })}
+          onClick={() => {
+            state.add({ autoskill_name: t('newName'), autoskill_cmd: '' });
+            if (android) {
+              setShellPage('battle');
+              closeGlobalDrawer();
+            }
+          }}
         >
           <Plus size={15} />
           {t('new')}
@@ -127,7 +134,13 @@ export function BattleLibraryPage({ active = true }: { active?: boolean }) {
         <button
           className={button}
           disabled={state.blocked || importing}
-          onClick={() => fileInput.current?.click()}
+          onClick={() => {
+            if (android) {
+              setShellPage('battle');
+              closeGlobalDrawer();
+            }
+            fileInput.current?.click();
+          }}
         >
           <Upload size={15} />
           {t('import')}
@@ -264,7 +277,7 @@ export function BattleLibraryPage({ active = true }: { active?: boolean }) {
                             ? ids.filter((id) => id !== entry.id)
                             : [...ids, entry.id],
                         )
-                      : (state.select(entry.id), closeGlobalDrawer())
+                      : (state.select(entry.id), android && setShellPage('battle'), closeGlobalDrawer())
                   }
                   aria-pressed={
                     selecting ? checkedIds.includes(entry.id) : entry.id === state.selectedId
@@ -447,17 +460,7 @@ export function BattleLibraryPage({ active = true }: { active?: boolean }) {
       )}
       <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
         {android
-          ? active &&
-            drawerContextSlot &&
-            createPortal(
-              <div className="p-2">
-                <div className="px-2 pb-1.5 text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                  {t('mobileShell.contextBattleList')}
-                </div>
-                {navigation}
-              </div>,
-              drawerContextSlot,
-            )
+          ? battleDrawerSlot && createPortal(navigation, battleDrawerSlot)
           : navigation}
 
         <main className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 fga-config-surface">
