@@ -28,6 +28,11 @@ import {
   type ConditionalValidationIssue,
 } from './conditionalBattle';
 import { parseCommand } from './skillPlan';
+import {
+  checkSupportCandidateResources,
+  type LocalTemplateInventory,
+  type SupportResourceGateReport,
+} from './supportResourceCheck';
 
 export type WorkspaceTab = 'party' | 'turns' | 'check';
 export type EquipDragSlotKind = 'normal' | 'bondEffect' | 'extra';
@@ -64,6 +69,7 @@ export interface WorkspaceCheckReport {
   skillPlanError: string | null;
   conditionalIssues: ConditionalValidationIssue[];
   liveCapabilityCheck: CapabilityCheckResult | null;
+  resourceCheck: SupportResourceGateReport | null;
   blocking: WorkspaceCheckIssue[];
   simulationGaps: WorkspaceCheckIssue[];
   warnings: WorkspaceCheckIssue[];
@@ -176,11 +182,13 @@ export function buildWorkspaceCheckReport({
   partyEditor,
   legacyConfig,
   catalog,
+  templateInventory = null,
 }: {
   formation: Formation;
   partyEditor: PartyEditorConfig;
   legacyConfig?: FgaConfig;
   catalog: PartyCatalogLookup;
+  templateInventory?: LocalTemplateInventory | null;
 }): WorkspaceCheckReport {
   const metas = partyEditor.slots ?? defaultSlotMeta(formation.supportSlot);
   const cost = calculatePartyCost(
@@ -215,9 +223,25 @@ export function buildWorkspaceCheckReport({
     liveCapabilityCheck = checkConditionalPlanCapabilities(conditionalState.value, 'live');
   }
 
+  let resourceCheck: SupportResourceGateReport | null = null;
+  if (templateInventory && support.activeCriteria) {
+    resourceCheck = checkSupportCandidateResources(support.activeCriteria, templateInventory);
+  }
+
   const blocking: WorkspaceCheckIssue[] = [];
   const simulationGaps: WorkspaceCheckIssue[] = [];
   const warnings: WorkspaceCheckIssue[] = [];
+
+  if (resourceCheck && !resourceCheck.canLaunch) {
+    for (const missing of resourceCheck.missingResources) {
+      blocking.push({
+        category: 'blocking',
+        code: 'support_resource_missing',
+        detail: `${missing.slot} #${missing.entityId} (${missing.status}; repair: ${missing.repairEntry})`,
+        jump: { tab: 'party', slotIndex: formation.supportSlot, memberTab: 'supportFilter' },
+      });
+    }
+  }
 
   // Runtime-unsupported guard
   if (runtimeGuard.blocked) {
@@ -340,6 +364,7 @@ export function buildWorkspaceCheckReport({
     skillPlanError,
     conditionalIssues,
     liveCapabilityCheck,
+    resourceCheck,
     blocking,
     simulationGaps,
     warnings,

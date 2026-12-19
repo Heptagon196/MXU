@@ -59,6 +59,19 @@ class DiagnosticsExportArgs {
     var stopReason = ""
 }
 
+@InvokeArg
+class RepairResourcesArgs {
+    var bundlePath = ""
+}
+
+@InvokeArg
+class CheckResourceUpdateArgs {
+    var manual = false
+    var updateSourceUrl = ""
+    var chaldeaDataVersion = ""
+    var maaRuntimeVersion = ""
+}
+
 /** Native libraries are installed by Android, independently of app data/resources. */
 @TauriPlugin
 class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
@@ -548,6 +561,124 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.resolve(JSObject(payload.toString()))
             } catch (error: Exception) {
                 invoke.reject(error.message ?: "Unable to export diagnostics")
+            }
+        }.start()
+    }
+
+    private fun resourceRepairManager(): AndroidResourceRepairManager {
+        val dataDir = java.io.File(activity.applicationInfo.dataDir).toPath()
+        return AndroidResourceRepairManager(
+            resourcesRoot = dataDir.resolve("automation-resources"),
+            userDataRoot = dataDir.resolve("data"),
+            currentAppVersion = BuildConfig.VERSION_NAME,
+            currentAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull().orEmpty().ifEmpty { "arm64-v8a" },
+            isTaskRunning = { NativeFgaBridge.isRunning() },
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun apkSigningFingerprint(): String = runCatching {
+        val pm = activity.packageManager
+        val pkgName = activity.packageName
+        val certs: Array<android.content.pm.Signature>? = if (android.os.Build.VERSION.SDK_INT >= 28) {
+            val info = pm.getPackageInfo(pkgName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+            info.signingInfo?.let { if (it.hasMultipleSigners()) it.apkContentsSigners else it.signingCertificateHistory }
+        } else {
+            pm.getPackageInfo(pkgName, android.content.pm.PackageManager.GET_SIGNATURES).signatures
+        }
+        val first = certs?.firstOrNull()?.toByteArray() ?: return@runCatching ""
+        StorageBoundaryPolicy.sha256Hex(first)
+    }.getOrDefault("")
+
+    private fun currentComponentVersions(
+        chaldeaDataVersion: String = "",
+        maaRuntimeVersion: String = "",
+    ): AndroidComponentVersions {
+        val manager = resourceRepairManager()
+        val activeResVersion = manager.currentPointer()?.activeVersion.orEmpty()
+        return AndroidComponentVersions(
+            apkVersion = BuildConfig.VERSION_NAME,
+            apkVersionCode = BuildConfig.VERSION_CODE,
+            abi = android.os.Build.SUPPORTED_ABIS.firstOrNull().orEmpty(),
+            signingFingerprint = apkSigningFingerprint(),
+            maaRuntimeVersion = maaRuntimeVersion,
+            automationResourceVersion = activeResVersion,
+            chaldeaDataVersion = chaldeaDataVersion,
+        )
+    }
+
+    @Command
+    fun componentVersions(invoke: Invoke) {
+        Thread {
+            try {
+                val versions = currentComponentVersions()
+                invoke.resolve(JSObject(versions.toJson().toString()))
+            } catch (error: Exception) {
+                invoke.reject(error.message ?: "Unable to read component versions")
+            }
+        }.start()
+    }
+
+    @Command
+    fun repairAutomationResources(invoke: Invoke) {
+        val args = invoke.parseArgs(RepairResourcesArgs::class.java)
+        Thread {
+            try {
+                val manager = resourceRepairManager()
+                if (NativeFgaBridge.isRunning()) {
+                    val existing = manager.currentPointer()
+                    val blocked = ResourceRepairResult.Blocked(
+                        code = "task_running_repair_blocked",
+                        message = "Stop the running automation task before repairing or updating resources",
+                        activeVersion = existing?.activeVersion,
+                        previousGoodVersion = existing?.previousGoodVersion,
+                    )
+                    invoke.resolve(JSObject(blocked.toJson().toString()))
+                    return@Thread
+                }
+                val bundleFile = java.io.File(args.bundlePath)
+                require(args.bundlePath.isNotBlank() && bundleFile.isFile) {
+                    "Automation resource repair bundle is missing"
+                }
+                val source = ZipResourceBundleSource(openBytes = { bundleFile.readBytes() })
+                val result = manager.repairOrInstall(source)
+                invoke.resolve(JSObject(result.toJson().toString()))
+            } catch (error: Exception) {
+                invoke.reject(error.message ?: "Unable to repair automation resources")
+            }
+        }.start()
+    }
+
+    @Command
+    fun rollbackAutomationResources(invoke: Invoke) {
+        Thread {
+            try {
+                val result = resourceRepairManager().rollback()
+                invoke.resolve(JSObject(result.toJson().toString()))
+            } catch (error: Exception) {
+                invoke.reject(error.message ?: "Unable to roll back automation resources")
+            }
+        }.start()
+    }
+
+    @Command
+    fun checkAutomationResourceUpdate(invoke: Invoke) {
+        val args = invoke.parseArgs(CheckResourceUpdateArgs::class.java)
+        Thread {
+            try {
+                val local = currentComponentVersions(
+                    chaldeaDataVersion = args.chaldeaDataVersion,
+                    maaRuntimeVersion = args.maaRuntimeVersion,
+                )
+                val source = UpdateSourceConfig(manifestUrl = args.updateSourceUrl.ifBlank { null })
+                val result = if (args.manual) {
+                    AndroidComponentVersionRegistry.checkManually(source, local)
+                } else {
+                    AndroidComponentVersionRegistry.checkOnStartup(source, local)
+                }
+                invoke.resolve(JSObject(result.toJson().toString()))
+            } catch (error: Exception) {
+                invoke.reject(error.message ?: "Unable to check automation resource updates")
             }
         }.start()
     }
