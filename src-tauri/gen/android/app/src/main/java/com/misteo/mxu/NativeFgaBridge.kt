@@ -19,6 +19,8 @@ object NativeFgaBridge {
     private lateinit var applicationContext: Context
     private val running = AtomicBoolean(false)
     @Volatile private var activeInstance: String? = null
+    @Volatile var lastTaskPhase: String = "idle"; private set
+    @Volatile var lastStopReason: String = ""; private set
     private class ActiveControl(val instanceId: String, val taskId: Long, val action: FgaRunAction) {
         @Volatile var paused = false
         @Volatile var pending = false
@@ -92,6 +94,8 @@ object NativeFgaBridge {
             name: String, parameter: String, recognitionId: Long): Boolean {
         if (context == 0L || !running.compareAndSet(false, true)) return false
         activeInstance = instanceId
+        lastTaskPhase = "running"
+        lastStopReason = ""
         val detection = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(parameter).jsonObject["mode"]?.jsonPrimitive?.content == "Detect"
         }.getOrDefault(false)
@@ -124,11 +128,18 @@ object NativeFgaBridge {
                         }
                     }
                 }
+                if (event["event"]?.jsonPrimitive?.content == "finished") {
+                    val status = event["payload"]?.jsonObject?.get("status")?.jsonPrimitive?.content.orEmpty()
+                    val reason = event["payload"]?.jsonObject?.get("details")?.jsonObject?.get("message")?.jsonPrimitive?.content.orEmpty()
+                    lastTaskPhase = status.ifEmpty { "finished" }
+                    lastStopReason = DiagnosticsSanitizer.sanitizeText(reason)
+                }
                 if (event["event"]?.jsonPrimitive?.content == "runState") {
                     activeControl?.let { current ->
                         current.paused = event["payload"]?.jsonObject?.get("state")?.jsonPrimitive?.content == "paused"
                         current.pending = false
                     }
+                    lastTaskPhase = event["payload"]?.jsonObject?.get("state")?.jsonPrimitive?.content ?: lastTaskPhase
                     LocalInputService.instance?.refreshRunControls()
                 }
                 emit(instanceId, event.toString())
@@ -143,6 +154,7 @@ object NativeFgaBridge {
         } finally {
             activeControl = null
             activeInstance = null; running.set(false)
+            ScreensaverRuntime.onTaskEnded()
             LocalInputService.instance?.refreshRunControls()
         }
     }

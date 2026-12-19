@@ -9,6 +9,7 @@ import {
   clearSupportCeSlot,
   editPartyEditorConfig,
   emptyExtendedSupportCriteria,
+  emptyPartyEditorConfig,
   evaluatePartyEditorRuntimeGuard,
   formatScorePair,
   importCompatSkillLevel,
@@ -23,6 +24,11 @@ import {
   validateExtendedSupportCriteria,
   validatePartySupportSlots,
 } from '../src/fgaa/partyEditorConfig.ts';
+import {
+  buildWorkspaceCheckReport,
+  swapPartyCraftEssences,
+  swapPartyMembers,
+} from '../src/fgaa/partyWorkspace.ts';
 import {
   createFgaInterface,
   fgaTaskOverride,
@@ -532,4 +538,141 @@ test('buildCriteriaFromSimulationSlot reports diffs when only CE candidates or b
   assert.equal(preview.diffs[1].after, 'np50');
   assert.equal(preview.diffs[2].before, null);
   assert.equal(preview.diffs[2].after, '9401000');
+});
+
+test('workspace drag swaps distinguish full member vs CE-only swaps and enforce multi-candidate and bond-slot guards', () => {
+  const formation = emptyFormation();
+  formation.supportSlot = 2;
+  formation.slots[0].svtId = 504500;
+  formation.slots[0].ceId = 9400340;
+  formation.slots[0].ceLv = 100;
+  formation.slots[0].ceLimitBreak = true;
+  formation.slots[1].svtId = 406000;
+  formation.slots[1].ceId = 9400010;
+  formation.slots[1].ceLv = 20;
+  formation.slots[1].ceLimitBreak = false;
+  formation.slots[2].svtId = 105600;
+  formation.slots[2].ceId = 9400500;
+
+  const editor = emptyPartyEditorConfig(2);
+
+  // Full member swap moves servant, CE, supportSlot, instanceId, and memberType together.
+  const memberSwapped = swapPartyMembers(formation, editor, 0, 2);
+  assert.equal(memberSwapped.ok, true);
+  if (!memberSwapped.ok) throw new Error('unreachable');
+  assert.equal(memberSwapped.formation.supportSlot, 0);
+  assert.equal(memberSwapped.formation.slots[0].svtId, 105600);
+  assert.equal(memberSwapped.formation.slots[2].svtId, 504500);
+  assert.equal(memberSwapped.partyEditor.slots![0].instanceId, 'slot-3');
+  assert.equal(memberSwapped.partyEditor.slots![0].memberType, 'player_support');
+
+  // CE-only swap between two own slots swaps ONLY ceId/ceLv/ceLimitBreak, leaving servants untouched.
+  const ceSwapped = swapPartyCraftEssences(formation, editor, 0, 1);
+  assert.equal(ceSwapped.ok, true);
+  if (!ceSwapped.ok) throw new Error('unreachable');
+  assert.equal(ceSwapped.formation.slots[0].svtId, 504500);
+  assert.equal(ceSwapped.formation.slots[0].ceId, 9400010);
+  assert.equal(ceSwapped.formation.slots[0].ceLv, 20);
+  assert.equal(ceSwapped.formation.slots[0].ceLimitBreak, false);
+  assert.equal(ceSwapped.formation.slots[1].svtId, 406000);
+  assert.equal(ceSwapped.formation.slots[1].ceId, 9400340);
+  assert.equal(ceSwapped.formation.slots[1].ceLv, 100);
+  assert.equal(ceSwapped.formation.slots[1].ceLimitBreak, true);
+
+  // Bond-effect slot cannot be swapped.
+  const bondBlocked = swapPartyCraftEssences(formation, editor, 0, 2, { toEquipSlot: 'bondEffect' });
+  assert.equal(bondBlocked.ok, false);
+  if (bondBlocked.ok) throw new Error('unreachable');
+  assert.equal(bondBlocked.reason, 'bond_effect_slot_cannot_swap');
+
+  // Multi-candidate support CE cannot be dropped onto an own slot (no silent truncation).
+  editor.supportSource = 'formation';
+  editor.formationSupportCriteria = emptyExtendedSupportCriteria({
+    normalCeCandidates: [
+      { ceId: 9400340, requireMlb: true },
+      { ceId: 9400010, requireMlb: false },
+    ],
+  });
+  const multiBlocked = swapPartyCraftEssences(formation, editor, 2, 0);
+  assert.equal(multiBlocked.ok, false);
+  if (multiBlocked.ok) throw new Error('unreachable');
+  assert.equal(multiBlocked.reason, 'cannot_truncate_multi_candidate_ce_onto_own_slot');
+
+  // When supportSource === 'legacy', stale inactive formationSupportCriteria does NOT block CE swaps.
+  editor.supportSource = 'legacy';
+  const legacySwap = swapPartyCraftEssences(formation, editor, 2, 0);
+  assert.equal(legacySwap.ok, true);
+  if (!legacySwap.ok) throw new Error('unreachable');
+  assert.equal(legacySwap.formation.slots[0].ceId, 9400500);
+  assert.equal(legacySwap.formation.slots[2].ceId, 9400340);
+
+  // Extra (slot 3 rewardEquip) CE swaps properly swap rewardEquip without touching normal slot-1 ceId!
+  formation.slots[0].rewardEquip = { id: 901, level: 80, limitBreak: true };
+  formation.slots[1].rewardEquip = { id: 902, level: 20, limitBreak: false };
+  const extraSwap = swapPartyCraftEssences(formation, editor, 0, 1, {
+    fromEquipSlot: 'extra',
+    toEquipSlot: 'extra',
+  });
+  assert.equal(extraSwap.ok, true);
+  if (!extraSwap.ok) throw new Error('unreachable');
+  assert.equal(extraSwap.formation.slots[0].ceId, 9400340); // Normal CE untouched!
+  assert.equal(extraSwap.formation.slots[1].ceId, 9400010); // Normal CE untouched!
+  assert.deepEqual(extraSwap.formation.slots[0].rewardEquip, { id: 902, level: 20, limitBreak: false });
+  assert.deepEqual(extraSwap.formation.slots[1].rewardEquip, { id: 901, level: 80, limitBreak: true });
+
+  // Cross-slot normal <-> extra swap also swaps cleanly and turns null rewardEquip into null.
+  formation.slots[1].rewardEquip = null;
+  const crossSwap = swapPartyCraftEssences(formation, editor, 0, 1, {
+    fromEquipSlot: 'normal',
+    toEquipSlot: 'extra',
+  });
+  assert.equal(crossSwap.ok, true);
+  if (!crossSwap.ok) throw new Error('unreachable');
+  assert.equal(crossSwap.formation.slots[0].ceId, null);
+  assert.deepEqual(crossSwap.formation.slots[1].rewardEquip, { id: 9400340, level: 100, limitBreak: true });
+});
+
+test('buildWorkspaceCheckReport aggregates COST, support guard, roster conflicts, and conditional battle issues with jump targets', () => {
+  const formation = emptyFormation();
+  formation.supportSlot = 2;
+  formation.slots[0].svtId = 504500;
+  formation.slots[0].ceId = 9400340;
+  formation.slots[2].svtId = null; // Unspecified support -> simulation gap + conflict on 'g' skill!
+
+  const editor = emptyPartyEditorConfig(2);
+  editor.costLimit = 10; // Over limit (16 + 12 = 28 > 10)
+  editor.supportSource = 'formation';
+  editor.formationSupportCriteria = emptyExtendedSupportCriteria({ classScore: 0 });
+  editor.conditionalBattle = {
+    version: 1,
+    turns: [
+      {
+        id: 't1',
+        wave: 1,
+        turn: 1,
+        actions: [
+          { id: 'p', type: 'pickCards', slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }] },
+          { id: 'dead', type: 'masterSkill', skillSlot: 1 },
+        ],
+      },
+    ],
+  };
+
+  const report = buildWorkspaceCheckReport({
+    formation,
+    partyEditor: editor,
+    legacyConfig: { autoskill_cmd: 'g' },
+    catalog: {
+      'servant:504500': { id: 504500, name: 'Castoria', originalName: 'Castoria', translated: true, aliases: [], icon: null, rarity: 5, classId: 5 },
+      'craftEssence:9400340': { id: 9400340, name: 'Black Grail', originalName: 'Black Grail', translated: true, aliases: [], icon: null, rarity: 5 },
+    },
+  });
+
+  const blockingCodes = new Set(report.blocking.map((i) => i.code));
+  assert.ok(blockingCodes.has('runtime_unsupported_guard'));
+  assert.ok(blockingCodes.has('unspecified_support_action'));
+  assert.ok(blockingCodes.has('unreachable_after_pick_cards'));
+  assert.ok(report.simulationGaps.some((i) => i.code === 'support_servant_unconfirmed_for_simulation'));
+  assert.ok(report.warnings.some((i) => i.code === 'party_cost_over_limit'));
+  assert.equal(report.cost.overflowAmount, 18);
 });

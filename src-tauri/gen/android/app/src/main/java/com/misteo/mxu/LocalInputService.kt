@@ -76,6 +76,7 @@ class LocalInputService : AccessibilityService() {
     fun cancelAndDiscardPending(reason: String, onDone: (String?) -> Unit = {}) {
         main.post {
             if (instance !== this) { onDone(null); return@post }
+            TapRuntimeTelemetry.collector.onTouchesCancelled(0, android.os.SystemClock.elapsedRealtime())
             if (pending != null) {
                 generation += 1
                 timeout?.let { main.removeCallbacks(it) }
@@ -214,9 +215,22 @@ class LocalInputService : AccessibilityService() {
                         touchWidth = size.widthPixels
                         touchHeight = size.heightPixels
                         touchOrientation = currentRotation
+                        TapRuntimeTelemetry.collector.onTouchEvent(
+                            displayId = 0,
+                            contact = args.contact,
+                            method = args.method,
+                            x = args.x,
+                            y = args.y,
+                            nowMs = android.os.SystemClock.elapsedRealtime(),
+                            connectionMode = TapConnectionMode.NORMAL,
+                            focusState = TapFocusState.UNKNOWN,
+                        )
                         finish(null, token)
                     }
-                    override fun onCancelled(gestureDescription: GestureDescription?) { finish("Continuous touch cancelled", token, true) }
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        TapRuntimeTelemetry.collector.onTouchesCancelled(0, android.os.SystemClock.elapsedRealtime())
+                        finish("Continuous touch cancelled", token, true)
+                    }
                 }) {
                     // Keep the submitted continuation for release even if its callback is lost.
                     contacts.clear(); contacts.putAll(next)

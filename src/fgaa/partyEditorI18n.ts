@@ -1,5 +1,44 @@
 export const partyEditorZhCN = {
   formation: {
+    workspace: {
+      tabs: {
+        party: '编队',
+        turns: '回合',
+        check: '检查与模拟',
+      },
+      dragHint: '拖动头像交换整个成员，拖动礼装只交换礼装及满破状态（每次拖动对应一次撤销）。',
+      dragErrors: {
+        bond_effect_slot_cannot_swap: '第 2 格羁绊效果禁止与其他礼装互换。',
+        cannot_truncate_multi_candidate_ce_onto_own_slot: '自有成员仅支持单张礼装，禁止拖入多候选助战礼装后静默截断。',
+        invalid_slot_index: '无效的槽位编号。',
+      },
+      turns: {
+        title: '回合时间线与条件分支',
+        skillCmdEmpty: '当前未配置 FGA 技能指令（可在主界面技能编辑器填写）。',
+        skillCmdLabel: '当前技能指令：{{cmd}}',
+        timelineSteps: '换人站位推演（共 {{count}} 步）',
+        stepActor: '施术者：{{actor}}',
+        stepSwap: '换人：位置 {{front}} ↔ 候补 {{sub}}',
+        stepNp: '宝具：{{actors}}',
+        conflictCount: '发现 {{count}} 处站位/身份冲突',
+        conditionalTitle: '条件战斗指令（扩展草稿）',
+        conditionalNone: '未配置条件战斗分支。',
+        conditionalUnsupported: '当前条件战斗树版本或结构暂不支持编辑，原数据已保留。',
+        conditionalSummary: '已配置 {{turns}} 个条件回合，静态检查问题 {{issues}} 项。',
+        loadMedusaFixture: '载入冠位剑美杜莎参考示例',
+        clearConditional: '清空条件分支',
+      },
+      check: {
+        title: '检查与模拟审查',
+        blockingTitle: '阻止执行（{{count}}）',
+        simulationGapsTitle: '模拟缺项（{{count}}）',
+        warningsTitle: '一般提醒（{{count}}）',
+        allClear: '未发现问题。',
+        jumpToIssue: '定位',
+        liveCapabilitiesOk: '条件分支所引用的判断对象均支持实战核验（仍需等待扩展执行器上线）。',
+        liveCapabilitiesMissing: '存在 {{count}} 项仅支持模拟／样例的条件，不能直接用于实战。',
+      },
+    },
     tabs: {
       supportFilter: '助战筛选',
     },
@@ -104,6 +143,45 @@ export const partyEditorZhCN = {
 
 export const partyEditorEnUS = {
   formation: {
+    workspace: {
+      tabs: {
+        party: 'Party',
+        turns: 'Turns',
+        check: 'Check & Review',
+      },
+      dragHint: 'Drag portrait to swap whole member; drag CE to swap CE & MLB only (each drag is one undo step).',
+      dragErrors: {
+        bond_effect_slot_cannot_swap: 'Slot 2 bond effect cannot be swapped with CE slots.',
+        cannot_truncate_multi_candidate_ce_onto_own_slot: 'Own slots support only one CE; multi-candidate support CEs cannot be silently truncated.',
+        invalid_slot_index: 'Invalid slot index.',
+      },
+      turns: {
+        title: 'Turn timeline & conditional branches',
+        skillCmdEmpty: 'No FGA skill command configured yet (edit via main Skill Editor).',
+        skillCmdLabel: 'Skill command: {{cmd}}',
+        timelineSteps: 'Swap-resolved timeline ({{count}} step(s))',
+        stepActor: 'Actor: {{actor}}',
+        stepSwap: 'Order change: Front {{front}} ↔ Sub {{sub}}',
+        stepNp: 'NP: {{actors}}',
+        conflictCount: '{{count}} roster/identity conflict(s)',
+        conditionalTitle: 'Conditional battle plan (extended draft)',
+        conditionalNone: 'No conditional battle branches configured.',
+        conditionalUnsupported: 'This conditional battle tree version/shape cannot be edited; raw data is preserved.',
+        conditionalSummary: '{{turns}} conditional turn(s), {{issues}} static validation issue(s).',
+        loadMedusaFixture: 'Load Grand Saber Medusa reference fixture',
+        clearConditional: 'Clear conditional branches',
+      },
+      check: {
+        title: 'Check & simulation review',
+        blockingTitle: 'Blocking issues ({{count}})',
+        simulationGapsTitle: 'Simulation gaps ({{count}})',
+        warningsTitle: 'Warnings ({{count}})',
+        allClear: 'No issues found.',
+        jumpToIssue: 'Go to',
+        liveCapabilitiesOk: 'All referenced conditions are live-capable (extended executor still required).',
+        liveCapabilitiesMissing: '{{count}} condition(s) are simulation/sample-only and cannot run live.',
+      },
+    },
     tabs: {
       supportFilter: 'Support filter',
     },

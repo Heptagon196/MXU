@@ -38,6 +38,7 @@ object VirtualNativeCapture {
     private var lastFrameAtMs = 0L
     private var lastFrameWallMs = 0L
     private var frameAgeMs = -1L
+    private var lastPublishedSequence = 0L
     private val geometryGuard = CaptureGeometryGuard()
 
     fun isDraining(): Boolean = synchronized(lock) { drainingCount > 0 }
@@ -70,6 +71,8 @@ object VirtualNativeCapture {
                     val epoch = geometryGuard.startSession(key)
                     val nowMono = SystemClock.elapsedRealtime()
                     geometryGuard.onFrameCaptured(key, epoch, first.sequence, nowMono)
+                    lastPublishedSequence = first.sequence
+                    TapRuntimeTelemetry.collector.onFrameObserved(lease.displayId, frameChanged = true, nowMs = nowMono)
                     updateDiagnosticsLocked(firstStatus, nowMono)
                     Producer(key, lease, generation, nowMono).also {
                         producer = it
@@ -105,6 +108,9 @@ object VirtualNativeCapture {
                                     "Virtual capture session changed"
                                 }
                                 val nowMono = SystemClock.elapsedRealtime()
+                                val frameChanged = frame.sequence != lastPublishedSequence
+                                lastPublishedSequence = frame.sequence
+                                TapRuntimeTelemetry.collector.onFrameObserved(owner.key.displayId, frameChanged = frameChanged, nowMs = nowMono)
                                 geometryGuard.onFrameCaptured(owner.key, geometryGuard.geometryEpoch, frame.sequence, nowMono)
                                 updateDiagnosticsLocked(snapshot, nowMono)
                             }
@@ -117,7 +123,7 @@ object VirtualNativeCapture {
                             val message = failure.message ?: "Virtual capture failed"
                             error = message
                             classifyErrorLocked(message)
-                            stopLocked()
+                            stopLocked(fault = true)
                         }
                     }
                 }
@@ -189,13 +195,16 @@ object VirtualNativeCapture {
         }
     }
 
-    private fun stopLocked() {
+    private fun stopLocked(fault: Boolean = false) {
         revision++
         starting = false
         val previous = producer
         producer = null
+        lastPublishedSequence = 0L
         geometryGuard.stop()
+        if (fault) ScreensaverRuntime.onErrorOrFault() else ScreensaverRuntime.onVirtualDisplayStopped()
         if (previous != null) {
+            TapRuntimeTelemetry.collector.onTouchesCancelled(previous.key.displayId, SystemClock.elapsedRealtime())
             NativeFrameBridge.clear(previous.key.captureSession)
             drainingCount++
             Thread({
@@ -260,11 +269,27 @@ object VirtualNativeCapture {
             "Virtual input permission revoked"
         }
         current.lease.touch(args)
+        val parsedFocusMode = runCatching { VirtualDisplayFocusMode.valueOf(focusMode) }.getOrNull()
+        val connMode = TapTimingPolicy.resolveConnectionMode(isVirtualDisplay = true, virtualFocusMode = parsedFocusMode)
+        val focusState = TapTimingPolicy.resolveFocusState(connMode, parsedFocusMode)
+        TapRuntimeTelemetry.collector.onTouchEvent(
+            displayId = current.key.displayId,
+            contact = args.contact,
+            method = args.method,
+            x = args.x,
+            y = args.y,
+            nowMs = SystemClock.elapsedRealtime(),
+            connectionMode = connMode,
+            focusState = focusState,
+        )
     }
 
     fun releaseTouches(generation: Long) = synchronized(inputLock) {
         if (NativeFrameBridge.releaseRequired(generation)) {
-            producer?.lease?.cancel()
+            producer?.let {
+                TapRuntimeTelemetry.collector.onTouchesCancelled(it.key.displayId, SystemClock.elapsedRealtime())
+                it.lease.cancel()
+            }
         }
         Unit
     }

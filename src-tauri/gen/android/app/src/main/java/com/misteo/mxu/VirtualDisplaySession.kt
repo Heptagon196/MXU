@@ -133,6 +133,7 @@ object VirtualDisplaySession {
         health: CaptureHealthState,
         recovery: CaptureRecoveryAction,
     ): JSObject {
+        if (reason.isNotEmpty()) ScreensaverRuntime.onErrorOrFault() else ScreensaverRuntime.onVirtualDisplayStopped()
         VirtualNativeCapture.stop()
         VirtualSessionService.stop()
         epoch++

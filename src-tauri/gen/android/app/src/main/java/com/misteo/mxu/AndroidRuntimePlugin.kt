@@ -46,6 +46,19 @@ class VirtualTouchArgs {
     var width = 0; var height = 0
 }
 
+@InvokeArg
+class TapTimingExperimentArgs {
+    var mode = "BASELINE"
+}
+
+@InvokeArg
+class DiagnosticsExportArgs {
+    var includeScreenshot = false
+    var resourceVersion = ""
+    var taskPhase = ""
+    var stopReason = ""
+}
+
 /** Native libraries are installed by Android, independently of app data/resources. */
 @TauriPlugin
 class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
@@ -378,5 +391,201 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
             if (error == null) invoke.resolve() else invoke.reject(error)
         }
     }
+
+    @Command
+    fun tapTelemetryStatus(invoke: Invoke) {
+        try {
+            invoke.resolve(JSObject(TapRuntimeTelemetry.collector.summary().toJson().toString()))
+        } catch (error: Exception) {
+            invoke.reject(error.message)
+        }
+    }
+
+    @Command
+    fun setTapTimingExperiment(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(TapTimingExperimentArgs::class.java)
+            val mode = TapTimingMode.valueOf(args.mode.trim().uppercase())
+            TapRuntimeTelemetry.collector.setExperimentMode(mode)
+            invoke.resolve(JSObject(TapRuntimeTelemetry.collector.summary().toJson().toString()))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unsupported tap timing experiment mode")
+        }
+    }
+
+    @Command
+    fun resetTapTelemetry(invoke: Invoke) {
+        try {
+            TapRuntimeTelemetry.collector.reset()
+            invoke.resolve(JSObject(TapRuntimeTelemetry.collector.summary().toJson().toString()))
+        } catch (error: Exception) {
+            invoke.reject(error.message)
+        }
+    }
+
+    @Command
+    fun screensaverStatus(invoke: Invoke) {
+        activity.runOnUiThread {
+            try {
+                invoke.resolve(JSObject(ScreensaverRuntime.statusJson().toString()))
+            } catch (error: Exception) {
+                invoke.reject(error.message)
+            }
+        }
+    }
+
+    @Command
+    fun screensaverStart(invoke: Invoke) {
+        activity.runOnUiThread {
+            try {
+                val snapshot = ScreensaverRuntime.activate(activity)
+                invoke.resolve(JSObject(snapshot.toJson().toString()))
+            } catch (error: Exception) {
+                invoke.reject(error.message)
+            }
+        }
+    }
+
+    @Command
+    fun screensaverStop(invoke: Invoke) {
+        activity.runOnUiThread {
+            try {
+                val snapshot = ScreensaverRuntime.deactivate(ScreensaverExitReason.USER_WAKE)
+                invoke.resolve(JSObject(snapshot.toJson().toString()))
+            } catch (error: Exception) {
+                invoke.reject(error.message)
+            }
+        }
+    }
+
+    @Command
+    fun exportDiagnostics(invoke: Invoke) {
+        val args = invoke.parseArgs(DiagnosticsExportArgs::class.java)
+        Thread {
+            try {
+                val virtualCapture = VirtualNativeCapture.status()
+                val localCapture = LocalCaptureService.status()
+                val virtualService = runCatching { VirtualDisplaySession.status() }.getOrNull()
+                val virtualDisplay = virtualService?.optJSONObject("display")
+                val virtualCaptureActive = virtualCapture.optBoolean("active", false)
+                val usingVirtual = virtualCaptureActive ||
+                    (virtualDisplay != null && virtualDisplay.optInt("displayId", -1) > 0)
+                val usingLocal = !usingVirtual && localCapture.optBoolean("active", false)
+
+                val authorizationMode = when {
+                    usingVirtual -> "shizuku_virtual_display"
+                    usingLocal -> "media_projection_accessibility"
+                    LocalInputService.instance != null -> "accessibility_only"
+                    else -> "none"
+                }
+
+                val focusModeName = virtualDisplay?.optString("focusMode")
+                    ?.ifEmpty { virtualCapture.optString("focusMode") }
+                    ?: virtualCapture.optString("focusMode")
+                val requestedFocusModeName = virtualDisplay?.optString("requestedFocusMode").orEmpty()
+                val focusMode = runCatching { VirtualDisplayFocusMode.valueOf(focusModeName) }.getOrNull()
+                val requestedFocusMode = runCatching { VirtualDisplayFocusMode.valueOf(requestedFocusModeName) }.getOrNull()
+
+                val healthSource = when {
+                    virtualCaptureActive -> virtualCapture
+                    usingVirtual && virtualDisplay != null -> virtualDisplay
+                    else -> localCapture
+                }
+                val healthState = runCatching {
+                    CaptureHealthState.valueOf(healthSource.optString("healthState"))
+                }.getOrDefault(CaptureHealthState.DISCONNECTED)
+                val recoveryAction = runCatching {
+                    CaptureRecoveryAction.valueOf(healthSource.optString("recoveryAction"))
+                }.getOrDefault(CaptureRecoveryAction.NONE)
+
+                val screenshot = if (args.includeScreenshot) {
+                    buildOptionalDiagnosticsScreenshot(usingVirtual, virtualDisplay?.optLong("generation", 0L) ?: 0L)
+                } else {
+                    null
+                }
+
+                val resolvedDisplayId = if (usingVirtual) {
+                    virtualCapture.optInt("display_id", -1).takeIf { it > 0 }
+                        ?: virtualDisplay?.optInt("displayId", -1) ?: -1
+                } else if (usingLocal) {
+                    0
+                } else {
+                    -1
+                }
+                val resolvedGameTaskState = virtualCapture.optString("gameTaskState")
+                    .ifEmpty { virtualDisplay?.optString("gameTaskState").orEmpty() }
+
+                val input = AndroidDiagnosticsInput(
+                    exportedAtWallMs = System.currentTimeMillis(),
+                    appVersionName = BuildConfig.VERSION_NAME,
+                    appVersionCode = BuildConfig.VERSION_CODE,
+                    resourceVersion = args.resourceVersion,
+                    abi = android.os.Build.SUPPORTED_ABIS.firstOrNull().orEmpty(),
+                    androidSdkInt = android.os.Build.VERSION.SDK_INT,
+                    androidRelease = android.os.Build.VERSION.RELEASE.orEmpty(),
+                    authorizationMode = authorizationMode,
+                    focusMode = focusMode,
+                    requestedFocusMode = requestedFocusMode,
+                    focusModeReason = virtualDisplay?.optString("focusModeReason").orEmpty(),
+                    displayId = resolvedDisplayId,
+                    captureWidth = healthSource.optInt("width", 0),
+                    captureHeight = healthSource.optInt("height", 0),
+                    captureOrientation = healthSource.optInt("orientation", 0),
+                    lastFrameAtMs = healthSource.optLong("lastFrameAtMs", 0L),
+                    lastFrameWallMs = healthSource.optLong("lastFrameWallMs", 0L),
+                    frameAgeMs = healthSource.optLong("frameAgeMs", -1L),
+                    healthState = healthState,
+                    recoveryAction = recoveryAction,
+                    gameTaskState = resolvedGameTaskState,
+                    taskPhase = args.taskPhase.ifBlank { NativeFgaBridge.lastTaskPhase },
+                    stopReason = args.stopReason.ifBlank { NativeFgaBridge.lastStopReason.ifBlank { healthSource.optString("error") } },
+                    screensaverActive = ScreensaverRuntime.controller.isActive(),
+                    tapTelemetry = TapRuntimeTelemetry.collector.summary(),
+                    includeScreenshot = args.includeScreenshot,
+                    screenshot = screenshot,
+                )
+                val payload = AndroidDiagnosticsExporter.buildJson(input)
+                invoke.resolve(JSObject(payload.toString()))
+            } catch (error: Exception) {
+                invoke.reject(error.message ?: "Unable to export diagnostics")
+            }
+        }.start()
+    }
+
+    private fun buildOptionalDiagnosticsScreenshot(
+        usingVirtual: Boolean,
+        virtualGeneration: Long,
+    ): DiagnosticsScreenshotAttachment? = runCatching {
+        val (w, h, bgr) = if (usingVirtual && virtualGeneration > 0L) {
+            val frame = VirtualDisplaySession.frame(virtualGeneration)
+            Triple(frame.width, frame.height, frame.bgr)
+        } else {
+            val frame = LocalCaptureService.latestFrame()
+            Triple(frame.width, frame.height, frame.bgr)
+        }
+        val colors = IntArray(w * h) { i ->
+            val offset = i * 3
+            (0xff shl 24) or ((bgr[offset + 2].toInt() and 255) shl 16) or
+                ((bgr[offset + 1].toInt() and 255) shl 8) or (bgr[offset].toInt() and 255)
+        }
+        val bitmap = android.graphics.Bitmap.createBitmap(colors, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val out = java.io.ByteArrayOutputStream()
+        try {
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+        } finally {
+            bitmap.recycle()
+        }
+        val pngBytes = out.toByteArray()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(pngBytes)
+            .joinToString("") { "%02x".format(it) }
+        DiagnosticsScreenshotAttachment(
+            width = w,
+            height = h,
+            mimeType = "image/png",
+            byteLength = pngBytes.size,
+            sha256 = digest,
+            base64Data = android.util.Base64.encodeToString(pngBytes, android.util.Base64.NO_WRAP),
+        )
+    }.getOrNull()
 }
 

@@ -199,6 +199,7 @@ class LocalCaptureService : Service() {
                     check(NativeFrameBridge.publish(expectedSession, imageWidth, imageHeight, pixels)) {
                         "Unable to publish native capture frame"
                     }
+                    TapRuntimeTelemetry.collector.onFrameObserved(displayId = 0, frameChanged = true, nowMs = nowMono)
                     frame = Frame(
                         width = imageWidth,
                         height = imageHeight,

@@ -7,12 +7,21 @@ import { FormationAllowedSkills } from './FormationAllowedSkills';
 import { FormationExtraPassives } from './FormationExtraPassives';
 import { FormationClassBoards } from './FormationClassBoards';
 import { FormationSupportFilter } from './FormationSupportFilter';
+import { FormationTurnWorkspace } from './FormationTurnWorkspace';
+import { FormationWorkspaceCheck } from './FormationWorkspaceCheck';
 import { CatalogPicker } from './CatalogPicker';
 import { queryChaldeaCatalog, type CatalogEntry, type CatalogKind } from './chaldeaCatalog';
 import type { ChaldeaRegion } from './chaldeaConfig';
 import { emptyFormation, chooseFormationServant, chooseFormationCe, swapFormationSlots, servantStatRanges, type Formation } from './formation';
 import { swapSlotMeta } from './actionRoster';
 import { calculatePartyCost } from './partyCost';
+import {
+  buildWorkspaceCheckReport,
+  swapPartyCraftEssences,
+  swapPartyMembers,
+  type WorkspaceCheckJump,
+  type WorkspaceTab,
+} from './partyWorkspace';
 import {
   addSupportCeCandidate,
   defaultSlotMeta,
@@ -49,11 +58,14 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
   });
   const [cursor, setCursor] = useState(0);
   const [active, setActive] = useState(0);
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('party');
+  const [dragState, setDragState] = useState<{ kind: 'member' | 'ce'; from: number } | null>(null);
+  const [dragError, setDragError] = useState<string | null>(null);
   const [memberOpen, setMemberOpen] = useState(false);
   const [memberTab, setMemberTab] = useState('attributes');
   const closePage = () => memberOpen ? setMemberOpen(false) : onClose();
   useModalFocusTrap({ containerRef: root, onEscape: closePage });
-  const openMember = (index: number, tab = 'attributes') => { setActive(index); setMemberTab(tab); setMemberOpen(true); };
+  const openMember = (index: number, tab = 'attributes') => { setWorkspaceTab('party'); setActive(index); setMemberTab(tab); setMemberOpen(true); };
 
   const [picker, setPicker] = useState<'servant' | 'craftEssence' | 'mysticCode' | 'commandCode' | null>(null);
   const [supportPicker, setSupportPicker] = useState<'servant' | 'normalCe' | 'extraCe' | null>(null);
@@ -123,6 +135,40 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
     slotMetas.map((m) => m.memberType),
   );
   const supportSummary = resolveEffectiveSupportSummary(legacyConfig ?? {}, partyEditor);
+  const checkReport = buildWorkspaceCheckReport({
+    formation: draft,
+    partyEditor,
+    legacyConfig,
+    catalog: entries,
+  });
+  const handleDropSwap = (targetKind: 'member' | 'ce', targetIndex: number) => {
+    if (!dragState) return;
+    const source = dragState;
+    setDragState(null);
+    if (source.from === targetIndex) return;
+    if (source.kind !== targetKind) return;
+    const result =
+      source.kind === 'member'
+        ? swapPartyMembers(draft, partyEditor, source.from, targetIndex)
+        : swapPartyCraftEssences(draft, partyEditor, source.from, targetIndex);
+    if (!result.ok) {
+      setDragError(result.reason);
+      return;
+    }
+    setDragError(null);
+    commit((s) => {
+      s.formation = result.formation;
+      s.partyEditor = result.partyEditor;
+    });
+  };
+  const handleCheckJump = (jump: WorkspaceCheckJump) => {
+    setWorkspaceTab(jump.tab);
+    if (jump.slotIndex !== undefined) {
+      openMember(jump.slotIndex, jump.memberTab ?? 'attributes');
+    } else {
+      setMemberOpen(false);
+    }
+  };
   return <ModalPortal><div ref={root} className="fgaa-formation" data-member-open={memberOpen} role="dialog" aria-modal="true" aria-label={t('formation.title')}
     onContextMenu={event => { if (!picker && !supportPicker) { event.preventDefault(); closePage(); } }}>
     <header>
@@ -133,8 +179,27 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
       {!memberOpen && <button onClick={() => onSave(null)}>{t('formation.remove')}</button>}
       <button className="confirm" onClick={() => onSave(draft, version, partyEditor)}>{t('formation.save')}</button>
     </header>
+    {!memberOpen && (
+      <nav className="formation-workspace-tabs" aria-label={t('formation.title')}>
+        {(['party', 'turns', 'check'] as const).map((tab) => (
+          <button
+            key={tab}
+            aria-current={workspaceTab === tab ? 'page' : undefined}
+            onClick={() => setWorkspaceTab(tab)}
+          >
+            {t(`formation.workspace.tabs.${tab}`)}
+            {tab === 'check' && checkReport.blocking.length > 0 && ` (${checkReport.blocking.length})`}
+          </button>
+        ))}
+      </nav>
+    )}
     <div className="fgaa-formation-scroll">
-      {!memberOpen && <><p className="formation-notice">{t('formation.description')}</p>
+      {!memberOpen && workspaceTab === 'party' && <><p className="formation-notice">{t('formation.description')} {t('formation.workspace.dragHint')}</p>
+      {dragError && (
+        <p role="alert" className="formation-warning">
+          {t(`formation.workspace.dragErrors.${dragError}`, { defaultValue: dragError })}
+        </p>
+      )}
       <div className="formation-ranks"><strong>{t('formation.front')}</strong><strong>{t('formation.back')}</strong></div>
       <div className="formation-team">
         {draft.slots.map((member, index) => <article key={index} data-active={active === index} data-support={draft.supportSlot === index}>
@@ -148,10 +213,30 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
               </b>
             )}
           </button>
-          <button className="formation-portrait" onClick={() => { openMember(index); }} aria-label={t('formation.chooseServant', { number: index + 1 })}>
+          <button
+            className="formation-portrait"
+            draggable
+            data-drag-kind="member"
+            onDragStart={() => { setDragError(null); setDragState({ kind: 'member', from: index }); }}
+            onDragOver={(e) => { if (dragState?.kind === 'member') e.preventDefault(); }}
+            onDrop={(e) => { e.preventDefault(); handleDropSwap('member', index); }}
+            onDragEnd={() => setDragState(null)}
+            onClick={() => { openMember(index); }}
+            aria-label={t('formation.chooseServant', { number: index + 1 })}
+          >
             {image('servant', member.svtId)}<small>{name('servant', member.svtId)}</small>
           </button>
-          <button className="formation-equip" onClick={() => { openMember(index, 'equipment'); }} aria-label={t('formation.chooseCe', { number: index + 1 })}>
+          <button
+            className="formation-equip"
+            draggable
+            data-drag-kind="ce"
+            onDragStart={() => { setDragError(null); setDragState({ kind: 'ce', from: index }); }}
+            onDragOver={(e) => { if (dragState?.kind === 'ce') e.preventDefault(); }}
+            onDrop={(e) => { e.preventDefault(); handleDropSwap('ce', index); }}
+            onDragEnd={() => setDragState(null)}
+            onClick={() => { openMember(index, 'equipment'); }}
+            aria-label={t('formation.chooseCe', { number: index + 1 })}
+          >
             {image('craftEssence', member.ceId)}<small>{name('craftEssence', member.ceId)}</small>
           </button>
         </article>)}
@@ -261,6 +346,19 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
           onChange={e => { const n = e.target.value === '' ? null : Number(e.target.value); if (n === null || Number.isInteger(n) && n >= 1 && n <= 10) edit(v => { v.mysticCode.level = n; }); }} /></label>
       </section>
       </>}
+      {!memberOpen && workspaceTab === 'turns' && (
+        <FormationTurnWorkspace
+          formation={draft}
+          partyEditor={partyEditor}
+          skillCommand={String(legacyConfig?.autoskill_cmd ?? '')}
+          entries={entries}
+          report={checkReport}
+          onCommit={commit}
+        />
+      )}
+      {!memberOpen && workspaceTab === 'check' && (
+        <FormationWorkspaceCheck report={checkReport} onJump={handleCheckJump} />
+      )}
       {memberOpen && <section className="formation-details" aria-label={t('formation.details')}>
         <div className="formation-tools">
           <h2>{t('formation.position', { number: active + 1 })}</h2>

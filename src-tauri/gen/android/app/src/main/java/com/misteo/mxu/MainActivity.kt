@@ -28,6 +28,12 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    ScreensaverRuntime.attachActivity(this) {
+      appWebView?.evaluateJavascript(
+        "window.dispatchEvent(new CustomEvent('fgaa-screensaver-wake'))",
+        null,
+      )
+    }
     if (Build.VERSION.SDK_INT >= 28) {
       window.attributes = window.attributes.apply {
         layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30)
@@ -69,7 +75,18 @@ class MainActivity : TauriActivity() {
     })
   }
 
+  override fun onResume() {
+    super.onResume()
+    ScreensaverRuntime.onActivityResumed(this)
+  }
+
+  override fun onPause() {
+    ScreensaverRuntime.onActivityPaused(this)
+    super.onPause()
+  }
+
   override fun onDestroy() {
+    ScreensaverRuntime.onActivityDestroyed(this)
     appWebView = null
     super.onDestroy()
   }
