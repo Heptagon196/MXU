@@ -11,6 +11,7 @@ mod fgaa_android_host;
 mod fgaa_android_frames;
 #[cfg(any(target_os = "android", test))]
 mod fgaa_android_input;
+mod fgaa_ai;
 mod fgaa_display;
 mod fgaa_overlay_launcher;
 mod fgaa_overlay_options;
@@ -435,6 +436,15 @@ pub fn run() {
             fgaa_storage::fgaa_read_document,
             fgaa_storage::fgaa_save_document,
             fgaa_skill_validation::fgaa_validate_skill,
+            fgaa_ai::fgaa_ai_load_config,
+            fgaa_ai::fgaa_ai_save_config,
+            fgaa_ai::fgaa_ai_set_provider_secret,
+            fgaa_ai::fgaa_ai_delete_provider_secret,
+            fgaa_ai::fgaa_ai_test_connection,
+            fgaa_ai::fgaa_ai_proxy_chat,
+            fgaa_ai::fgaa_ai_proxy_cancel,
+            fgaa_ai::fgaa_ai_usage_stats,
+            fgaa_ai::fgaa_ai_runtime_capabilities,
             commands::log_secrets::register_log_secrets,
             #[cfg(target_os = "macos")]
             commands::system::wait_for_schedule_minute,

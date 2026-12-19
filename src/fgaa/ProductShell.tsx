@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
-import { Home, BookOpen, ListChecks, Swords, Settings } from 'lucide-react';
+import { Home, BookOpen, ListChecks, Swords, Settings, Sparkles } from 'lucide-react';
 import './i18n';
 import './productShell.css';
 import { BattleLibraryPage } from './BattleLibraryPage';
 import { ProductSettingsPage } from './ProductSettingsPage';
+import { AiAssistantPage } from './ai/AiAssistantPage';
 import { useBattleStore } from './battleStore';
 import { useAppStore } from '@/stores/appStore';
 import { useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
@@ -19,6 +20,7 @@ const allPages = [
   { id: 'automation', icon: ListChecks },
   { id: 'battle', icon: Swords },
   { id: 'chaldea', icon: BookOpen },
+  { id: 'assistant', icon: Sparkles },
   { id: 'settings', icon: Settings },
 ] as const;
 type Page = (typeof allPages)[number]['id'];
@@ -43,7 +45,9 @@ export function ProductShell({ children }: { children: (automationVisible: boole
   }, []);
   const { t } = useTranslation('fgaa');
   const android = '__FGAA_ANDROID__' in window;
-  const pages = allPages.filter(item => android || item.id !== 'home');
+  const pages = allPages.filter(item =>
+    android ? item.id !== 'assistant' : item.id !== 'home',
+  );
   const [page, setPage] = useState<Page>(android ? 'home' : 'automation');
   const currentPage = useAppStore((state) => state.currentPage);
   useEffect(() => {
@@ -88,6 +92,20 @@ export function ProductShell({ children }: { children: (automationVisible: boole
   return (
     <div className={`fgaa-product-shell h-full flex flex-col bg-bg-primary text-text-primary ${'__FGAA_ANDROID__' in window ? 'fgaa-product-shell-mobile' : ''}`}>
       {!('__FGAA_ANDROID__' in window) && <TitleBar />}
+      {android && (
+        <div className="flex items-center justify-between border-b border-border bg-bg-secondary px-3 py-1.5 text-xs">
+          <span className="font-medium text-text-primary">FGAA</span>
+          <button
+            type="button"
+            id="fgaa-android-assistant-entry"
+            onClick={() => setPage(page === 'assistant' ? 'home' : 'assistant')}
+            className={`inline-flex items-center gap-1 rounded px-2 py-1 ${page === 'assistant' ? 'bg-bg-active text-accent' : 'text-text-secondary hover:bg-bg-hover'}`}
+          >
+            <Sparkles size={14} />
+            <span>{t('aiTab')}</span>
+          </button>
+        </div>
+      )}
       <nav
         role="tablist"
         aria-label={t('navigation')}
@@ -122,7 +140,7 @@ export function ProductShell({ children }: { children: (automationVisible: boole
             className={`inline-flex shrink-0 whitespace-nowrap items-center gap-2 rounded-md px-4 py-2 text-sm transition-colors ${page === id ? 'bg-bg-active text-accent' : 'text-text-secondary hover:bg-bg-hover'}`}
           >
             <Icon size={16} />
-            <span className="fgaa-navigation-label">{t(id === 'settings' ? 'globalSettingsTab' : id)}</span>
+            <span className="fgaa-navigation-label">{t(id === 'settings' ? 'globalSettingsTab' : id === 'assistant' ? 'aiTab' : id)}</span>
             {id === 'battle' && dirty && <span className="fgaa-navigation-dirty" aria-label={t('unsaved')}>•</span>}
           </button>
         ))}
@@ -171,6 +189,15 @@ export function ProductShell({ children }: { children: (automationVisible: boole
         <ChaldeaPage
           active={page === 'chaldea'}
         />
+      </div>
+      <div
+        id="fgaa-page-assistant"
+        role="tabpanel"
+        aria-labelledby="fgaa-tab-assistant"
+        hidden={page !== 'assistant'}
+        className="flex-1 min-h-0"
+      >
+        <AiAssistantPage />
       </div>
     </div>
   );

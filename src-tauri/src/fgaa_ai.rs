@@ -1,0 +1,1326 @@
+use crate::fgaa_storage::{atomic_write, storage_root};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
+use std::time::{Duration, Instant};
+
+const AI_CONFIG_VERSION: u32 = 1;
+const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
+#[cfg(all(windows, not(test)))]
+const CREDENTIAL_PREFIX: &str = "io.github.heptagon196.fgaa:ai:";
+
+static CONFIG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static IN_FLIGHT: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+static USAGE_STATS: OnceLock<Mutex<AiUsageAccumulator>> = OnceLock::new();
+
+fn config_lock() -> &'static Mutex<()> {
+    CONFIG_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn in_flight_map() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+    IN_FLIGHT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn usage_accumulator() -> &'static Mutex<AiUsageAccumulator> {
+    USAGE_STATS.get_or_init(|| Mutex::new(AiUsageAccumulator::default()))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiUsageBucket {
+    pub requests: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    pub unknown_usage_requests: u64,
+    pub total_duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiUsageAccumulator {
+    pub total: AiUsageBucket,
+    pub by_provider: HashMap<String, AiUsageBucket>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiModelSelection {
+    pub provider_id: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProviderConfig {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub allow_account_summary: bool,
+    #[serde(default)]
+    pub supports_tools: Option<bool>,
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
+    #[serde(default)]
+    pub has_api_key: bool,
+    #[serde(default)]
+    pub api_key_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiHostConfig {
+    pub version: u32,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub providers: Vec<AiProviderConfig>,
+    #[serde(default)]
+    pub planner_model: Option<AiModelSelection>,
+    #[serde(default)]
+    pub executor_model: Option<AiModelSelection>,
+    #[serde(default = "default_max_tool_rounds")]
+    pub max_tool_rounds: u32,
+    #[serde(default = "default_max_simulations")]
+    pub max_simulations_per_request: u32,
+    #[serde(default)]
+    pub enable_external_mcp: bool,
+}
+
+fn default_max_tool_rounds() -> u32 {
+    12
+}
+
+fn default_max_simulations() -> u32 {
+    320
+}
+
+impl Default for AiHostConfig {
+    fn default() -> Self {
+        Self {
+            version: AI_CONFIG_VERSION,
+            enabled: false,
+            providers: Vec::new(),
+            planner_model: None,
+            executor_model: None,
+            max_tool_rounds: default_max_tool_rounds(),
+            max_simulations_per_request: default_max_simulations(),
+            enable_external_mcp: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProxyChatRequest {
+    pub request_id: String,
+    pub provider_id: String,
+    pub model: Option<String>,
+    pub messages: Vec<Value>,
+    #[serde(default)]
+    pub tools: Option<Vec<Value>>,
+    #[serde(default)]
+    pub tool_choice: Option<Value>,
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProxyToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProxyUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    pub known: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProxyChatResponse {
+    pub request_id: String,
+    pub provider_id: String,
+    pub model: String,
+    pub content: String,
+    pub tool_calls: Vec<AiProxyToolCall>,
+    pub finish_reason: String,
+    pub usage: AiProxyUsage,
+    pub duration_ms: u64,
+    pub status_code: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiConnectionTestResult {
+    pub ok: bool,
+    pub status_code: u16,
+    pub duration_ms: u64,
+    pub supports_tools: Option<bool>,
+    pub model_echo: Option<String>,
+    pub error_code: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiRuntimeCapabilities {
+    pub platform: String,
+    pub pi_core_version: String,
+    pub credential_backend: String,
+    pub foreground_pi_ready: bool,
+    pub background_headless_pi_ready: bool,
+    pub background_status_reason: String,
+    pub host_proxy_transport: bool,
+}
+
+fn validate_provider_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid AI provider id".into());
+    }
+    Ok(())
+}
+
+fn validate_base_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("AI provider baseUrl cannot be empty".into());
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "Invalid AI provider baseUrl".to_string())?;
+    let scheme = parsed.scheme();
+    let host = parsed.host_str().unwrap_or_default();
+    let is_loopback = host == "localhost" || host == "127.0.0.1" || host == "::1";
+    if scheme != "https" && !(scheme == "http" && is_loopback) {
+        return Err("AI provider baseUrl must use https:// (or http:// for localhost)".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn build_chat_completions_url(base_url: &str) -> String {
+    let clean = base_url.trim().trim_end_matches('/');
+    if clean.ends_with("/chat/completions") {
+        clean.to_string()
+    } else if clean.ends_with("/v1") {
+        format!("{clean}/chat/completions")
+    } else {
+        format!("{clean}/v1/chat/completions")
+    }
+}
+
+pub fn make_secret_hint(secret: &str) -> Option<String> {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 4 {
+        return Some("****".into());
+    }
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    Some(format!("****{suffix}"))
+}
+
+pub fn redact_secret_from_text(text: &str, secret: Option<&str>) -> String {
+    let mut output = text.to_string();
+    if let Some(key) = secret {
+        let trimmed = key.trim();
+        if trimmed.len() >= 4 {
+            output = output.replace(trimmed, "[REDACTED_API_KEY]");
+        }
+    }
+    output
+}
+
+fn config_path(root: &Path) -> PathBuf {
+    root.join("data").join("fgaa").join("ai-config.json")
+}
+
+fn vault_path(root: &Path) -> PathBuf {
+    root.join("data").join("fgaa").join("ai-secrets.vault")
+}
+
+// ---------- Secret Storage (OS Credential Store on Windows, restricted host file fallback) ----------
+
+#[cfg(all(windows, not(test)))]
+mod secret_store {
+    use super::CREDENTIAL_PREFIX;
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr;
+
+    const CRED_TYPE_GENERIC: u32 = 1;
+    const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+
+    #[repr(C)]
+    struct CredentialW {
+        flags: u32,
+        cred_type: u32,
+        target_name: *mut u16,
+        comment: *mut u16,
+        last_written_low: u32,
+        last_written_high: u32,
+        credential_blob_size: u32,
+        credential_blob: *mut u8,
+        persist: u32,
+        attribute_count: u32,
+        attributes: *mut std::ffi::c_void,
+        target_alias: *mut u16,
+        user_name: *mut u16,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn CredWriteW(credential: *const CredentialW, flags: u32) -> i32;
+        fn CredReadW(
+            target_name: *const u16,
+            cred_type: u32,
+            flags: u32,
+            credential: *mut *mut CredentialW,
+        ) -> i32;
+        fn CredDeleteW(target_name: *const u16, cred_type: u32, flags: u32) -> i32;
+        fn CredFree(buffer: *mut std::ffi::c_void);
+    }
+
+    fn to_wide(value: &str) -> Vec<u16> {
+        OsStr::new(value)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    pub fn backend_name() -> &'static str {
+        "windows_credential_manager"
+    }
+
+    pub fn write_secret(_root: &Path, provider_id: &str, secret: &str) -> Result<(), String> {
+        let mut target = to_wide(&format!("{CREDENTIAL_PREFIX}{provider_id}"));
+        let mut user = to_wide("fgaa-ai-provider");
+        let mut bytes = secret.as_bytes().to_vec();
+        let cred = CredentialW {
+            flags: 0,
+            cred_type: CRED_TYPE_GENERIC,
+            target_name: target.as_mut_ptr(),
+            comment: ptr::null_mut(),
+            last_written_low: 0,
+            last_written_high: 0,
+            credential_blob_size: bytes.len() as u32,
+            credential_blob: bytes.as_mut_ptr(),
+            persist: CRED_PERSIST_LOCAL_MACHINE,
+            attribute_count: 0,
+            attributes: ptr::null_mut(),
+            target_alias: ptr::null_mut(),
+            user_name: user.as_mut_ptr(),
+        };
+        let ok = unsafe { CredWriteW(&cred, 0) };
+        if ok == 0 {
+            return Err("Failed to write AI credential to Windows Credential Manager".into());
+        }
+        Ok(())
+    }
+
+    pub fn read_secret(_root: &Path, provider_id: &str) -> Result<Option<String>, String> {
+        let target = to_wide(&format!("{CREDENTIAL_PREFIX}{provider_id}"));
+        let mut out: *mut CredentialW = ptr::null_mut();
+        let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut out) };
+        if ok == 0 || out.is_null() {
+            return Ok(None);
+        }
+        let result = unsafe {
+            let cred = &*out;
+            if cred.credential_blob.is_null() || cred.credential_blob_size == 0 {
+                Ok(None)
+            } else {
+                let slice =
+                    std::slice::from_raw_parts(cred.credential_blob, cred.credential_blob_size as usize);
+                String::from_utf8(slice.to_vec())
+                    .map(Some)
+                    .map_err(|_| "Corrupted credential encoding".to_string())
+            }
+        };
+        unsafe { CredFree(out as *mut std::ffi::c_void) };
+        result
+    }
+
+    pub fn delete_secret(_root: &Path, provider_id: &str) -> Result<(), String> {
+        let target = to_wide(&format!("{CREDENTIAL_PREFIX}{provider_id}"));
+        unsafe {
+            let _ = CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(not(windows), test))]
+mod secret_store {
+    use super::vault_path;
+    use crate::fgaa_storage::atomic_write;
+    use std::collections::HashMap;
+    use std::fs;
+    use std::path::Path;
+
+    pub fn backend_name() -> &'static str {
+        #[cfg(target_os = "android")]
+        {
+            "android_private_host_vault"
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            "host_private_vault"
+        }
+    }
+
+    fn load_map(root: &Path) -> Result<HashMap<String, String>, String> {
+        let path = vault_path(root);
+        if !path.exists() {
+            return Ok(HashMap::new());
+        }
+        let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        serde_json::from_str(&raw).map_err(|_| "Corrupted AI secret vault".to_string())
+    }
+
+    fn save_map(root: &Path, map: &HashMap<String, String>) -> Result<(), String> {
+        let path = vault_path(root);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let payload = serde_json::to_string(map).map_err(|e| e.to_string())?;
+        atomic_write(&path, &payload)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
+    pub fn write_secret(root: &Path, provider_id: &str, secret: &str) -> Result<(), String> {
+        let mut map = load_map(root)?;
+        map.insert(provider_id.to_string(), secret.to_string());
+        save_map(root, &map)
+    }
+
+    pub fn read_secret(root: &Path, provider_id: &str) -> Result<Option<String>, String> {
+        let map = load_map(root)?;
+        Ok(map.get(provider_id).cloned())
+    }
+
+    pub fn delete_secret(root: &Path, provider_id: &str) -> Result<(), String> {
+        let mut map = load_map(root)?;
+        map.remove(provider_id);
+        save_map(root, &map)
+    }
+}
+
+fn load_config_from(root: &Path) -> Result<AiHostConfig, String> {
+    let path = config_path(root);
+    let mut cfg = if path.exists() {
+        let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
+        if meta.len() > MAX_CONFIG_BYTES as u64 {
+            return Err("AI config too large".into());
+        }
+        let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let parsed: AiHostConfig = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        if parsed.version != AI_CONFIG_VERSION {
+            return Err(format!("Unsupported AI config version: {}", parsed.version));
+        }
+        parsed
+    } else {
+        AiHostConfig::default()
+    };
+
+    for provider in &mut cfg.providers {
+        let secret = secret_store::read_secret(root, &provider.id)?;
+        provider.has_api_key = secret.as_deref().is_some_and(|s| !s.trim().is_empty());
+        provider.api_key_hint = secret.as_deref().and_then(make_secret_hint);
+    }
+    Ok(cfg)
+}
+
+fn save_config_to(root: &Path, mut cfg: AiHostConfig) -> Result<AiHostConfig, String> {
+    if cfg.version == 0 {
+        cfg.version = AI_CONFIG_VERSION;
+    }
+    if cfg.version != AI_CONFIG_VERSION {
+        return Err(format!("Unsupported AI config version: {}", cfg.version));
+    }
+    cfg.max_tool_rounds = cfg.max_tool_rounds.clamp(1, 64);
+    cfg.max_simulations_per_request = cfg.max_simulations_per_request.clamp(1, 2000);
+
+    let mut seen = std::collections::HashSet::new();
+    for provider in &mut cfg.providers {
+        validate_provider_id(&provider.id)?;
+        if !seen.insert(provider.id.clone()) {
+            return Err(format!("Duplicate AI provider id: {}", provider.id));
+        }
+        provider.base_url = validate_base_url(&provider.base_url)?;
+        provider.name = provider.name.trim().to_string();
+        provider.model = provider.model.trim().to_string();
+        // Never persist secret material or stale key flags into JSON config.
+        provider.has_api_key = false;
+        provider.api_key_hint = None;
+    }
+
+    let path = config_path(root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let encoded = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
+    atomic_write(&path, &encoded)?;
+    load_config_from(root)
+}
+
+fn record_usage(
+    provider_id: &str,
+    succeeded: bool,
+    cancelled: bool,
+    usage: Option<&AiProxyUsage>,
+    duration_ms: u64,
+) {
+    if let Ok(mut guard) = usage_accumulator().lock() {
+        let update = |bucket: &mut AiUsageBucket| {
+            bucket.requests += 1;
+            bucket.total_duration_ms += duration_ms;
+            if cancelled {
+                bucket.cancelled += 1;
+            } else if succeeded {
+                bucket.succeeded += 1;
+            } else {
+                bucket.failed += 1;
+            }
+            if let Some(u) = usage {
+                if u.known {
+                    bucket.prompt_tokens += u.prompt_tokens;
+                    bucket.completion_tokens += u.completion_tokens;
+                    bucket.total_tokens += u.total_tokens;
+                } else {
+                    bucket.unknown_usage_requests += 1;
+                }
+            }
+        };
+        update(&mut guard.total);
+        let entry = guard
+            .by_provider
+            .entry(provider_id.to_string())
+            .or_default();
+        update(entry);
+    }
+}
+
+fn classify_http_error(status: u16, body: &str, secret: Option<&str>) -> String {
+    let safe_body = redact_secret_from_text(body, secret);
+    let snippet: String = safe_body.chars().take(240).collect();
+    match status {
+        401 | 403 => format!("AI_AUTH_ERROR ({status}): API key rejected or unauthorized. {snippet}"),
+        429 => format!("AI_RATE_LIMIT ({status}): Rate limit or quota exceeded. {snippet}"),
+        408 | 504 => format!("AI_TIMEOUT ({status}): Upstream model timed out. {snippet}"),
+        500..=599 => format!("AI_UPSTREAM_ERROR ({status}): Upstream service error. {snippet}"),
+        _ => format!("AI_HTTP_ERROR ({status}): {snippet}"),
+    }
+}
+
+async fn execute_proxy_chat(
+    root: &Path,
+    request: AiProxyChatRequest,
+) -> Result<AiProxyChatResponse, String> {
+    if request.request_id.trim().is_empty() {
+        return Err("requestId cannot be empty".into());
+    }
+    validate_provider_id(&request.provider_id)?;
+
+    let (provider, secret) = {
+        let _guard = config_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = load_config_from(root)?;
+        let provider = cfg
+            .providers
+            .into_iter()
+            .find(|p| p.id == request.provider_id)
+            .ok_or_else(|| format!("AI provider not found: {}", request.provider_id))?;
+        let secret = secret_store::read_secret(root, &provider.id)?;
+        (provider, secret)
+    };
+
+    let model = request
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&provider.model)
+        .to_string();
+    if model.is_empty() {
+        return Err("AI model cannot be empty".into());
+    }
+
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut inflight = in_flight_map().lock().unwrap_or_else(|e| e.into_inner());
+        inflight.insert(request.request_id.clone(), cancel_flag.clone());
+    }
+
+    let started = Instant::now();
+    let timeout = Duration::from_millis(request.timeout_ms.unwrap_or(60_000).clamp(1_000, 180_000));
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("AI_NETWORK_ERROR: {e}"))?;
+
+    let mut body = json!({
+        "model": model,
+        "messages": request.messages,
+        "stream": false,
+    });
+    if let Some(tools) = &request.tools {
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(tools.clone());
+            if let Some(choice) = &request.tool_choice {
+                body["tool_choice"] = choice.clone();
+            }
+        }
+    }
+    if let Some(temp) = request.temperature {
+        body["temperature"] = json!(temp);
+    }
+    if let Some(max_tokens) = request.max_tokens {
+        body["max_tokens"] = json!(max_tokens);
+    }
+
+    let endpoint = build_chat_completions_url(&provider.base_url);
+    let mut builder = client
+        .post(&endpoint)
+        .header("Content-Type", "application/json");
+    if let Some(key) = secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        builder = builder.header("Authorization", format!("Bearer {key}"));
+    }
+
+    let send_future = builder.json(&body).send();
+    let cancel_check = cancel_flag.clone();
+    let response_result = tokio::select! {
+        res = send_future => res,
+        _ = async {
+            loop {
+                if cancel_check.load(Ordering::SeqCst) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        } => {
+            if let Ok(mut inflight) = in_flight_map().lock() {
+                inflight.remove(&request.request_id);
+            }
+            let elapsed = started.elapsed().as_millis() as u64;
+            record_usage(&request.provider_id, false, true, None, elapsed);
+            return Err("AI_CANCELLED: Request cancelled by user".into());
+        }
+    };
+
+    if let Ok(mut inflight) = in_flight_map().lock() {
+        inflight.remove(&request.request_id);
+    }
+
+    if cancel_flag.load(Ordering::SeqCst) {
+        let elapsed = started.elapsed().as_millis() as u64;
+        record_usage(&request.provider_id, false, true, None, elapsed);
+        return Err("AI_CANCELLED: Request cancelled by user".into());
+    }
+
+    let response = match response_result {
+        Ok(resp) => resp,
+        Err(err) => {
+            let elapsed = started.elapsed().as_millis() as u64;
+            record_usage(&request.provider_id, false, false, None, elapsed);
+            let safe = redact_secret_from_text(&err.to_string(), secret.as_deref());
+            return Err(format!("AI_NETWORK_ERROR: {safe}"));
+        }
+    };
+
+    let status_code = response.status().as_u16();
+    let text = match response.text().await {
+        Ok(t) => t,
+        Err(err) => {
+            let elapsed = started.elapsed().as_millis() as u64;
+            record_usage(&request.provider_id, false, false, None, elapsed);
+            let safe = redact_secret_from_text(&err.to_string(), secret.as_deref());
+            return Err(format!("AI_NETWORK_ERROR: {safe}"));
+        }
+    };
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    if !(200..300).contains(&status_code) {
+        record_usage(&request.provider_id, false, false, None, duration_ms);
+        return Err(classify_http_error(status_code, &text, secret.as_deref()));
+    }
+
+    let parsed: Value = serde_json::from_str(&text).map_err(|_| {
+        record_usage(&request.provider_id, false, false, None, duration_ms);
+        "AI_PARSE_ERROR: Invalid JSON response from model endpoint".to_string()
+    })?;
+
+    let choice = parsed
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| {
+            record_usage(&request.provider_id, false, false, None, duration_ms);
+            "AI_PARSE_ERROR: Missing choices[0] in model response".to_string()
+        })?;
+
+    let message = choice.get("message").unwrap_or(&Value::Null);
+    let content = match message.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    };
+
+    let mut tool_calls = Vec::new();
+    if let Some(calls) = message.get("tool_calls").and_then(|v| v.as_array()) {
+        for (idx, call) in calls.iter().enumerate() {
+            let id = call
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("call_{idx}"));
+            let func = call.get("function").unwrap_or(&Value::Null);
+            let name = func
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let arguments = match func.get("arguments") {
+                Some(Value::String(s)) => s.clone(),
+                Some(other) => other.to_string(),
+                None => "{}".to_string(),
+            };
+            if !name.is_empty() {
+                tool_calls.push(AiProxyToolCall {
+                    id,
+                    name,
+                    arguments,
+                });
+            }
+        }
+    }
+
+    let finish_reason = choice
+        .get("finish_reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or(if tool_calls.is_empty() {
+            "stop"
+        } else {
+            "tool_calls"
+        })
+        .to_string();
+
+    let usage = if let Some(u) = parsed.get("usage").filter(|v| v.is_object()) {
+        let prompt = u.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        let completion = u
+            .get("completion_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let total = u
+            .get("total_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(prompt + completion);
+        AiProxyUsage {
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            total_tokens: total,
+            known: true,
+        }
+    } else {
+        AiProxyUsage {
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+            known: false,
+        }
+    };
+
+    record_usage(&request.provider_id, true, false, Some(&usage), duration_ms);
+
+    let echoed_model = parsed
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or(model);
+
+    Ok(AiProxyChatResponse {
+        request_id: request.request_id,
+        provider_id: request.provider_id,
+        model: echoed_model,
+        content,
+        tool_calls,
+        finish_reason,
+        usage,
+        duration_ms,
+        status_code,
+    })
+}
+
+async fn execute_test_connection(
+    base_url: &str,
+    model: &str,
+    api_key: Option<&str>,
+) -> AiConnectionTestResult {
+    let started = Instant::now();
+    let validated_url = match validate_base_url(base_url) {
+        Ok(u) => u,
+        Err(msg) => {
+            return AiConnectionTestResult {
+                ok: false,
+                status_code: 0,
+                duration_ms: 0,
+                supports_tools: None,
+                model_echo: None,
+                error_code: Some("INVALID_URL".into()),
+                message: msg,
+            };
+        }
+    };
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return AiConnectionTestResult {
+                ok: false,
+                status_code: 0,
+                duration_ms: started.elapsed().as_millis() as u64,
+                supports_tools: None,
+                model_echo: None,
+                error_code: Some("NETWORK_ERROR".into()),
+                message: e.to_string(),
+            };
+        }
+    };
+
+    let endpoint = build_chat_completions_url(&validated_url);
+    let probe_body = json!({
+        "model": model.trim(),
+        "messages": [{"role": "user", "content": "ping"}],
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "fgaa_capability_probe",
+                "description": "Capability check probe",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            }
+        }],
+        "max_tokens": 16,
+        "stream": false
+    });
+
+    let mut req = client
+        .post(&endpoint)
+        .header("Content-Type", "application/json");
+    if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+
+    match req.json(&probe_body).send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            let elapsed = started.elapsed().as_millis() as u64;
+            if (200..300).contains(&status) {
+                let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                let model_echo = parsed
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                return AiConnectionTestResult {
+                    ok: true,
+                    status_code: status,
+                    duration_ms: elapsed,
+                    supports_tools: Some(true),
+                    model_echo,
+                    error_code: None,
+                    message: "Connected (tools supported)".into(),
+                };
+            }
+            // Retry without tools when provider rejects tool schema (400/422)
+            if status == 400 || status == 422 {
+                let plain_body = json!({
+                    "model": model.trim(),
+                    "messages": [{"role": "user", "content": "ping"}],
+                    "max_tokens": 16,
+                    "stream": false
+                });
+                let mut retry = client
+                    .post(&endpoint)
+                    .header("Content-Type", "application/json");
+                if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+                    retry = retry.header("Authorization", format!("Bearer {key}"));
+                }
+                if let Ok(r2) = retry.json(&plain_body).send().await {
+                    let s2 = r2.status().as_u16();
+                    let t2 = r2.text().await.unwrap_or_default();
+                    let e2 = started.elapsed().as_millis() as u64;
+                    if (200..300).contains(&s2) {
+                        let parsed: Value = serde_json::from_str(&t2).unwrap_or(Value::Null);
+                        return AiConnectionTestResult {
+                            ok: true,
+                            status_code: s2,
+                            duration_ms: e2,
+                            supports_tools: Some(false),
+                            model_echo: parsed
+                                .get("model")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string()),
+                            error_code: None,
+                            message: "Connected (text-only; tool calling unsupported)".into(),
+                        };
+                    }
+                }
+            }
+            AiConnectionTestResult {
+                ok: false,
+                status_code: status,
+                duration_ms: elapsed,
+                supports_tools: None,
+                model_echo: None,
+                error_code: Some(if status == 401 || status == 403 {
+                    "AUTH_ERROR".into()
+                } else if status == 429 {
+                    "RATE_LIMIT".into()
+                } else {
+                    format!("HTTP_{status}")
+                }),
+                message: classify_http_error(status, &text, api_key),
+            }
+        }
+        Err(err) => AiConnectionTestResult {
+            ok: false,
+            status_code: 0,
+            duration_ms: started.elapsed().as_millis() as u64,
+            supports_tools: None,
+            model_echo: None,
+            error_code: Some("NETWORK_ERROR".into()),
+            message: redact_secret_from_text(&err.to_string(), api_key),
+        },
+    }
+}
+
+// ---------- Tauri Commands ----------
+
+#[tauri::command]
+pub async fn fgaa_ai_load_config() -> Result<AiHostConfig, String> {
+    tokio::task::spawn_blocking(|| {
+        let _guard = config_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let root = storage_root()?;
+        load_config_from(&root)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn fgaa_ai_save_config(config: AiHostConfig) -> Result<AiHostConfig, String> {
+    tokio::task::spawn_blocking(move || {
+        let _guard = config_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let root = storage_root()?;
+        save_config_to(&root, config)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn fgaa_ai_set_provider_secret(
+    provider_id: String,
+    api_key: String,
+) -> Result<AiHostConfig, String> {
+    tokio::task::spawn_blocking(move || {
+        validate_provider_id(&provider_id)?;
+        let _guard = config_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let root = storage_root()?;
+        if api_key.trim().is_empty() {
+            secret_store::delete_secret(&root, &provider_id)?;
+        } else {
+            secret_store::write_secret(&root, &provider_id, api_key.trim())?;
+        }
+        load_config_from(&root)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn fgaa_ai_delete_provider_secret(provider_id: String) -> Result<AiHostConfig, String> {
+    tokio::task::spawn_blocking(move || {
+        validate_provider_id(&provider_id)?;
+        let _guard = config_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let root = storage_root()?;
+        secret_store::delete_secret(&root, &provider_id)?;
+        load_config_from(&root)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn fgaa_ai_test_connection(
+    provider_id: Option<String>,
+    base_url: String,
+    model: String,
+    ephemeral_api_key: Option<String>,
+) -> Result<AiConnectionTestResult, String> {
+    let secret = if let Some(key) = ephemeral_api_key.filter(|s| !s.trim().is_empty()) {
+        Some(key)
+    } else if let Some(pid) = provider_id.filter(|s| !s.trim().is_empty()) {
+        validate_provider_id(&pid)?;
+        tokio::task::spawn_blocking(move || {
+            let root = storage_root()?;
+            secret_store::read_secret(&root, &pid)
+        })
+        .await
+        .map_err(|e| e.to_string())??
+    } else {
+        None
+    };
+
+    Ok(execute_test_connection(&base_url, &model, secret.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn fgaa_ai_proxy_chat(request: AiProxyChatRequest) -> Result<AiProxyChatResponse, String> {
+    let root = tokio::task::spawn_blocking(storage_root)
+        .await
+        .map_err(|e| e.to_string())??;
+    execute_proxy_chat(&root, request).await
+}
+
+#[tauri::command]
+pub async fn fgaa_ai_proxy_cancel(request_id: String) -> Result<bool, String> {
+    let map = in_flight_map().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(flag) = map.get(&request_id) {
+        flag.store(true, Ordering::SeqCst);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub async fn fgaa_ai_usage_stats() -> Result<AiUsageAccumulator, String> {
+    let guard = usage_accumulator().lock().unwrap_or_else(|e| e.into_inner());
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+pub async fn fgaa_ai_runtime_capabilities() -> Result<AiRuntimeCapabilities, String> {
+    #[cfg(target_os = "android")]
+    let (platform, bg_ready, bg_reason) = (
+        "android".to_string(),
+        false,
+        "foreground_webview_verified_headless_js_runtime_not_enabled".to_string(),
+    );
+    #[cfg(target_os = "windows")]
+    let (platform, bg_ready, bg_reason) = (
+        "windows".to_string(),
+        true,
+        "desktop_host_proxy_ready".to_string(),
+    );
+    #[cfg(not(any(target_os = "android", target_os = "windows")))]
+    let (platform, bg_ready, bg_reason) = (
+        std::env::consts::OS.to_string(),
+        true,
+        "desktop_host_proxy_ready".to_string(),
+    );
+
+    Ok(AiRuntimeCapabilities {
+        platform,
+        pi_core_version: "1.10.0".to_string(),
+        credential_backend: secret_store::backend_name().to_string(),
+        foreground_pi_ready: true,
+        background_headless_pi_ready: bg_ready,
+        background_status_reason: bg_reason,
+        host_proxy_transport: true,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        extract::State,
+        http::{HeaderMap, StatusCode},
+        routing::post,
+        Json, Router,
+    };
+    use tempfile::tempdir;
+
+    #[test]
+    fn config_never_persists_or_returns_plaintext_api_key() {
+        let dir = tempdir().unwrap();
+        let cfg = AiHostConfig {
+            version: 1,
+            enabled: true,
+            providers: vec![AiProviderConfig {
+                id: "openai-main".into(),
+                name: "OpenAI Compatible".into(),
+                base_url: "https://api.example.com/v1".into(),
+                model: "gpt-4o-mini".into(),
+                models: vec!["gpt-4o-mini".into()],
+                allow_account_summary: false,
+                supports_tools: Some(true),
+                supports_vision: Some(false),
+                has_api_key: false,
+                api_key_hint: None,
+            }],
+            planner_model: Some(AiModelSelection {
+                provider_id: "openai-main".into(),
+                model: "gpt-4o-mini".into(),
+            }),
+            executor_model: None,
+            max_tool_rounds: 10,
+            max_simulations_per_request: 200,
+            enable_external_mcp: false,
+        };
+        let saved = save_config_to(dir.path(), cfg).unwrap();
+        assert!(!saved.providers[0].has_api_key);
+
+        let raw_secret = "sk-test-secret-token-9876";
+        secret_store::write_secret(dir.path(), "openai-main", raw_secret).unwrap();
+
+        let loaded = load_config_from(dir.path()).unwrap();
+        assert!(loaded.providers[0].has_api_key);
+        assert_eq!(loaded.providers[0].api_key_hint.as_deref(), Some("****9876"));
+
+        let on_disk = fs::read_to_string(config_path(dir.path())).unwrap();
+        assert!(!on_disk.contains(raw_secret));
+        let serialized_for_ui = serde_json::to_string(&loaded).unwrap();
+        assert!(!serialized_for_ui.contains(raw_secret));
+    }
+
+    #[test]
+    fn redact_removes_secret_from_error_messages() {
+        let msg = redact_secret_from_text(
+            "failed with Bearer sk-secret-123456 on upstream",
+            Some("sk-secret-123456"),
+        );
+        assert!(!msg.contains("sk-secret-123456"));
+        assert!(msg.contains("[REDACTED_API_KEY]"));
+    }
+
+    #[tokio::test]
+    async fn host_proxy_handles_success_auth_failure_rate_limit_and_cancellation() {
+        let dir = tempdir().unwrap();
+
+        #[derive(Clone)]
+        struct MockState {
+            expected_key: String,
+        }
+
+        async fn handler(
+            State(state): State<MockState>,
+            headers: HeaderMap,
+            Json(body): Json<Value>,
+        ) -> (StatusCode, Json<Value>) {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if auth != format!("Bearer {}", state.expected_key) {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": { "message": format!("bad key {auth}") } })),
+                );
+            }
+            let prompt = body["messages"][0]["content"].as_str().unwrap_or("");
+            if prompt == "trigger-429" {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({ "error": { "message": "quota exceeded" } })),
+                );
+            }
+            if prompt == "trigger-slow" {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "model": body["model"],
+                    "choices": [{
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "battle.validate",
+                                    "arguments": "{\"draftId\":\"d1\"}"
+                                }
+                            }]
+                        }
+                    }],
+                    "usage": {
+                        "prompt_tokens": 42,
+                        "completion_tokens": 18,
+                        "total_tokens": 60
+                    }
+                })),
+            )
+        }
+
+        let app = Router::new()
+            .route("/v1/chat/completions", post(handler))
+            .with_state(MockState {
+                expected_key: "sk-valid-key-4321".into(),
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = AiHostConfig {
+            version: 1,
+            enabled: true,
+            providers: vec![AiProviderConfig {
+                id: "mock-local".into(),
+                name: "Mock Local".into(),
+                base_url: format!("http://127.0.0.1:{}", addr.port()),
+                model: "mock-gpt".into(),
+                models: vec!["mock-gpt".into()],
+                allow_account_summary: false,
+                supports_tools: None,
+                supports_vision: None,
+                has_api_key: false,
+                api_key_hint: None,
+            }],
+            ..AiHostConfig::default()
+        };
+        save_config_to(dir.path(), cfg).unwrap();
+
+        // 1. Invalid key -> 401 without leaking key
+        secret_store::write_secret(dir.path(), "mock-local", "sk-wrong-key-0000").unwrap();
+        let err = execute_proxy_chat(
+            dir.path(),
+            AiProxyChatRequest {
+                request_id: "req-401".into(),
+                provider_id: "mock-local".into(),
+                model: None,
+                messages: vec![json!({"role":"user","content":"hello"})],
+                tools: None,
+                tool_choice: None,
+                temperature: None,
+                max_tokens: None,
+                timeout_ms: Some(5000),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.starts_with("AI_AUTH_ERROR"));
+        assert!(!err.contains("sk-wrong-key-0000"));
+
+        // 2. Valid key -> tool call + usage parsed
+        secret_store::write_secret(dir.path(), "mock-local", "sk-valid-key-4321").unwrap();
+        let ok = execute_proxy_chat(
+            dir.path(),
+            AiProxyChatRequest {
+                request_id: "req-ok".into(),
+                provider_id: "mock-local".into(),
+                model: None,
+                messages: vec![json!({"role":"user","content":"verify"})],
+                tools: Some(vec![json!({
+                    "type":"function",
+                    "function":{"name":"battle.validate","parameters":{"type":"object"}}
+                })]),
+                tool_choice: None,
+                temperature: None,
+                max_tokens: None,
+                timeout_ms: Some(5000),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok.tool_calls.len(), 1);
+        assert_eq!(ok.tool_calls[0].name, "battle.validate");
+        assert!(ok.usage.known);
+        assert_eq!(ok.usage.total_tokens, 60);
+
+        // 3. Rate limit -> 429
+        let err429 = execute_proxy_chat(
+            dir.path(),
+            AiProxyChatRequest {
+                request_id: "req-429".into(),
+                provider_id: "mock-local".into(),
+                model: None,
+                messages: vec![json!({"role":"user","content":"trigger-429"})],
+                tools: None,
+                tool_choice: None,
+                temperature: None,
+                max_tokens: None,
+                timeout_ms: Some(5000),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err429.starts_with("AI_RATE_LIMIT"));
+
+        // 4. Cancellation while in-flight
+        let root_clone = dir.path().to_path_buf();
+        let handle = tokio::spawn(async move {
+            execute_proxy_chat(
+                &root_clone,
+                AiProxyChatRequest {
+                    request_id: "req-cancel".into(),
+                    provider_id: "mock-local".into(),
+                    model: None,
+                    messages: vec![json!({"role":"user","content":"trigger-slow"})],
+                    tools: None,
+                    tool_choice: None,
+                    temperature: None,
+                    max_tokens: None,
+                    timeout_ms: Some(10_000),
+                },
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let cancelled = fgaa_ai_proxy_cancel("req-cancel".into()).await.unwrap();
+        assert!(cancelled);
+        let cancel_err = handle.await.unwrap().unwrap_err();
+        assert!(cancel_err.starts_with("AI_CANCELLED"));
+    }
+}
