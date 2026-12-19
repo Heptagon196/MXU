@@ -1,3 +1,10 @@
+import {
+  CHALDEA_SUB_ROUTES,
+  useShellNavigationStore,
+  type ChaldeaDataPhase,
+  type ChaldeaSubRoute,
+} from './shellNavigationStore';
+
 export const chaldeaGroups = {
   updates: [
     'autoUpdateData',
@@ -25,7 +32,52 @@ export function validateChaldeaSettings(value: unknown): ChaldeaSettings {
   return data as ChaldeaSettings;
 }
 let moduleWindow: Window | null = null;
+let pendingRoute: ChaldeaSubRoute | null = null;
 export function getChaldeaWindow(): Window | null { return moduleWindow; }
+
+export function navigateChaldeaRoute(route: ChaldeaSubRoute) {
+  useShellNavigationStore.getState().setChaldeaRoute(route);
+  pendingRoute = route;
+  if (!moduleWindow) return;
+  moduleWindow.postMessage(
+    JSON.stringify({
+      type: 'fgaa.chaldea.navigate',
+      version: 1,
+      route,
+    }),
+    window.location.origin,
+  );
+}
+
+export function sendChaldeaDataAction(
+  action: 'refresh' | 'skip' | 'cancel' | 'setMirror',
+  mirror?: boolean,
+) {
+  if (action === 'skip') {
+    useShellNavigationStore.getState().skipChaldeaStartupDownload();
+  }
+  if (!moduleWindow) return;
+  moduleWindow.postMessage(
+    JSON.stringify({
+      type: 'fgaa.chaldea.data.action',
+      version: 1,
+      action,
+      ...(typeof mirror === 'boolean' ? { mirror } : {}),
+    }),
+    window.location.origin,
+  );
+}
+
+const validDataPhases = new Set<ChaldeaDataPhase>([
+  'idle',
+  'checking',
+  'downloading',
+  'ready',
+  'offline',
+  'error',
+  'paused',
+]);
+
 let stopAppearanceSync: (() => void) | undefined;
 export function bindChaldeaWindow(value: Window | null) {
   stopAppearanceSync?.();
@@ -34,11 +86,13 @@ export function bindChaldeaWindow(value: Window | null) {
   const sync = () => {
     const root = document.documentElement;
     const style = getComputedStyle(root);
+    const mobile = '__FGAA_ANDROID__' in window;
     value.postMessage(
       JSON.stringify({
         type: 'fgaa.chaldea.appearance',
         version: 1,
-        mobile: '__FGAA_ANDROID__' in window,
+        mobile,
+        hostNavigation: mobile,
         dark: root.classList.contains('dark'),
         accent: style.getPropertyValue('--color-accent').trim(),
         background: style.getPropertyValue('--color-bg-primary').trim(),
@@ -56,7 +110,31 @@ export function bindChaldeaWindow(value: Window | null) {
       return;
     try {
       const data = JSON.parse(event.data);
-      if (data.type === 'fgaa.chaldea.ready' && data.version === 1) sync();
+      if (data.type === 'fgaa.chaldea.ready' && data.version === 1) {
+        sync();
+        if (pendingRoute) {
+          navigateChaldeaRoute(pendingRoute);
+        }
+      } else if (
+        data.type === 'fgaa.chaldea.route' &&
+        data.version === 1 &&
+        typeof data.route === 'string' &&
+        (CHALDEA_SUB_ROUTES as readonly string[]).includes(data.route)
+      ) {
+        useShellNavigationStore.getState().setChaldeaRoute(data.route as ChaldeaSubRoute);
+      } else if (
+        data.type === 'fgaa.chaldea.data.state' &&
+        data.version === 1 &&
+        typeof data.phase === 'string' &&
+        validDataPhases.has(data.phase as ChaldeaDataPhase)
+      ) {
+        useShellNavigationStore.getState().updateChaldeaData({
+          phase: data.phase as ChaldeaDataPhase,
+          progress: typeof data.progress === 'number' ? data.progress : null,
+          detail: typeof data.detail === 'string' ? data.detail : '',
+          mirror: typeof data.mirror === 'boolean' ? data.mirror : null,
+        });
+      }
     } catch {
       /* Ignore unrelated module output. */
     }

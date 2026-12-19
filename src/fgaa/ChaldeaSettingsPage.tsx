@@ -1,17 +1,44 @@
-import { primaryButtonClass } from '@/components/FormControls';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { SwitchInput } from '@/components/FormControls';
-import { SettingsGroup } from '@/components/ui/SettingsGroup';
-import { chaldeaGroups, requestChaldeaSettings, type ChaldeaSettings } from './chaldeaSettings';
+import { CloudDownload, Globe, Filter, Hand, RefreshCw } from 'lucide-react';
+import {
+  SettingsNavRow,
+  SettingsSectionBlock,
+  SettingsStickySaveBar,
+  SettingsSubpageHeader,
+  SettingsSwitchRow,
+  settingsPrimaryButtonClass,
+  settingsSecondaryButtonClass,
+} from '@/components/settings/SettingsPrimitives';
+import {
+  chaldeaGroups,
+  requestChaldeaSettings,
+  sendChaldeaDataAction,
+  type ChaldeaSettings,
+} from './chaldeaSettings';
 
-export function ChaldeaSettingsPage({ active, embedded = false }: { active: boolean; embedded?: boolean }) {
+type ChaldeaGroupKey = keyof typeof chaldeaGroups;
+
+const groupIcons: Record<ChaldeaGroupKey, typeof CloudDownload> = {
+  updates: CloudDownload,
+  mirrors: Globe,
+  filters: Filter,
+  interaction: Hand,
+};
+
+export function ChaldeaSettingsPage({
+  active,
+  embedded = false,
+}: {
+  active: boolean;
+  embedded?: boolean;
+}) {
   const { t } = useTranslation('fgaa');
   const [values, setValues] = useState<ChaldeaSettings>();
   const [status, setStatus] = useState('loading');
   const [attempt, setAttempt] = useState(0);
-  const [category, setCategory] = useState('updates');
-  const content = useRef<HTMLDivElement>(null);
+  const [subGroup, setSubGroup] = useState<ChaldeaGroupKey | null>(null);
+
   useEffect(() => {
     if (!active || status === 'dirty' || status === 'saving') return;
     let current = true;
@@ -32,6 +59,7 @@ export function ChaldeaSettingsPage({ active, embedded = false }: { active: bool
     // Refresh on entering the category, preserving an unsaved form across categories.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, attempt]);
+
   useEffect(() => {
     const preventLoss = (event: BeforeUnloadEvent) => {
       if (status === 'dirty' || status === 'saving') {
@@ -42,89 +70,130 @@ export function ChaldeaSettingsPage({ active, embedded = false }: { active: bool
     window.addEventListener('beforeunload', preventLoss);
     return () => window.removeEventListener('beforeunload', preventLoss);
   }, [status]);
-  return (
-    <section className={`fga-settings-layout ${embedded ? 'fga-settings-embedded' : ''}`}>
-      {!embedded && <nav className="fga-global-tabs" aria-label={t('globals.categories')}>
-        {Object.keys(chaldeaGroups).map((group) => (
+
+  const handleSave = async () => {
+    if (!values) return;
+    setStatus('saving');
+    try {
+      setValues(await requestChaldeaSettings(values));
+      setStatus('saved');
+    } catch {
+      setStatus('error');
+    }
+  };
+
+  const saveBar = (
+    <SettingsStickySaveBar
+      dirty={status === 'dirty'}
+      saving={status === 'saving'}
+      isError={status === 'error'}
+      statusText={status ? t(`chaldeaSettings.${status}`) : undefined}
+      saveLabel={t('chaldeaSettings.save')}
+      onSave={() => void handleSave()}
+      extraAction={
+        status === 'error' ? (
           <button
-            key={group}
             type="button"
-            aria-pressed={category === group}
-            onClick={() => {
-              setCategory(group);
-              content.current
-                ?.querySelector(`#chaldea-settings-${group}`)
-                ?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-            }}
+            className={settingsSecondaryButtonClass}
+            onClick={() => setAttempt((v) => v + 1)}
           >
-            {t(`chaldeaSettings.${group}`)}
-          </button>
-        ))}
-      </nav>}
-      <div ref={content} className="fga-settings-content space-y-5">
-        <div>
-          <p className="mt-2 text-sm text-text-secondary">{t('chaldeaSettings.detail')}</p>
-        </div>
-        {values && (
-          <form
-            className="space-y-6"
-            onSubmit={async (event) => {
-              event.preventDefault();
-              setStatus('saving');
-              try {
-                setValues(await requestChaldeaSettings(values));
-                setStatus('saved');
-              } catch {
-                setStatus('error');
-              }
-            }}
-          >
-            {Object.entries(chaldeaGroups).map(([group, keys]) => (
-              <section key={group} id={`chaldea-settings-${group}`} className="scroll-mt-6">
-                <SettingsGroup
-                  key={group}
-                  title={t(`chaldeaSettings.${group}`)}
-                  disabled={status === 'saving' || status === 'loading'}
-                >
-                  <p className="mb-4 text-sm text-text-secondary">
-                    {t(`chaldeaSettings.${group}Detail`)}
-                  </p>
-                  <div className="divide-y divide-border">
-                    {keys.map((key) => (
-                      <label
-                        key={key}
-                        className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0 text-sm text-text-primary"
-                      >
-                        {t(`chaldeaSettings.fields.${key}`)}
-                        <SwitchInput
-                          checked={values[key]}
-                          onChange={(event) => {
-                            setValues({ ...values, [key]: event.target.checked });
-                            setStatus('dirty');
-                          }}
-                        />
-                      </label>
-                    ))}
-                  </div>
-                </SettingsGroup>
-              </section>
-            ))}
-            <button
-              disabled={status === 'saving' || status === 'loading'}
-              className={primaryButtonClass}
-              type="submit"
-            >
-              {t('chaldeaSettings.save')}
-            </button>
-          </form>
-        )}
-        <p role="status">{status && t(`chaldeaSettings.${status}`)}</p>
-        {status === 'error' && (
-          <button className="text-accent" onClick={() => setAttempt((value) => value + 1)}>
             {t('chaldeaRetry')}
           </button>
-        )}
+        ) : undefined
+      }
+    />
+  );
+
+  if (subGroup && values) {
+    const keys = chaldeaGroups[subGroup];
+    return (
+      <div className="space-y-4">
+        <SettingsSubpageHeader
+          title={t(`chaldeaSettings.${subGroup}`)}
+          backLabel={t('globals.chaldea')}
+          onBack={() => setSubGroup(null)}
+        />
+        <div className="space-y-4 px-1">
+          <SettingsSectionBlock
+            title={t(`chaldeaSettings.${subGroup}`)}
+            description={t(`chaldeaSettings.${subGroup}Detail`)}
+          >
+            {keys.map((key) => (
+              <SettingsSwitchRow
+                key={key}
+                title={t(`chaldeaSettings.fields.${key}`)}
+                checked={values[key]}
+                disabled={status === 'saving' || status === 'loading'}
+                onChange={(checked) => {
+                  setValues({ ...values, [key]: checked });
+                  setStatus('dirty');
+                }}
+              />
+            ))}
+          </SettingsSectionBlock>
+          {saveBar}
+        </div>
       </div>
-    </section>
+    );
+  }
+
+  return (
+    <div className={embedded ? 'space-y-4' : 'p-4 space-y-4 max-w-3xl'}>
+      {/* Quick Data Update Trigger */}
+      <SettingsSectionBlock title={t('chaldeaSettings.updates')} description={t('chaldeaSettings.detail')}>
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-text-primary">立即检查 Chaldea 游戏数据</div>
+            <p className="mt-0.5 text-xs text-text-secondary">
+              启动应用时会自动同步；也可在此手动触发重新拉取。
+            </p>
+          </div>
+          <button
+            type="button"
+            className={settingsPrimaryButtonClass}
+            onClick={() => sendChaldeaDataAction('refresh')}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>检查更新</span>
+          </button>
+        </div>
+      </SettingsSectionBlock>
+
+      {values ? (
+        <SettingsSectionBlock title="分类设置">
+          {(Object.keys(chaldeaGroups) as ChaldeaGroupKey[]).map((group) => {
+            const keys = chaldeaGroups[group];
+            const enabledCount = keys.filter((k) => values[k]).length;
+            return (
+              <SettingsNavRow
+                key={group}
+                id={`chaldea-nav-${group}`}
+                icon={groupIcons[group]}
+                iconTone={group === 'updates' ? 'accent' : group === 'mirrors' ? 'emerald' : 'slate'}
+                title={t(`chaldeaSettings.${group}`)}
+                subtitle={t(`chaldeaSettings.${group}Detail`)}
+                badge={`${enabledCount}/${keys.length}`}
+                onClick={() => setSubGroup(group)}
+              />
+            );
+          })}
+        </SettingsSectionBlock>
+      ) : (
+        <div className="rounded-2xl border border-border bg-bg-secondary p-4 text-sm text-text-secondary space-y-2">
+          <p role="status">{status && t(`chaldeaSettings.${status}`)}</p>
+          {status === 'error' && (
+            <button
+              type="button"
+              className={settingsSecondaryButtonClass}
+              onClick={() => setAttempt((value) => value + 1)}
+            >
+              {t('chaldeaRetry')}
+            </button>
+          )}
+        </div>
+      )}
+
+      {saveBar}
+    </div>
   );
 }

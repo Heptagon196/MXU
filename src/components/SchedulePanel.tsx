@@ -319,6 +319,117 @@ function PolicyCard({
   );
 }
 
+/** 嵌入式定时执行策略列表（供 AI 助手「定时」引擎页与桌面端弹出面板共用） */
+export function SchedulePolicyEditor({ instanceId }: { instanceId: string }) {
+  const { t } = useTranslation();
+  const instances = useAppStore((state) => state.instances);
+  const updateInstance = useAppStore((state) => state.updateInstance);
+  const [expandedPolicyId, setExpandedPolicyId] = useState<string | null>(null);
+
+  const instance = instances.find((item) => item.id === instanceId);
+  const policies = instance?.schedulePolicies || [];
+  const anyEnabled = policies.some((p) => p.enabled);
+
+  const handleAddPolicy = useCallback(() => {
+    const newPolicy: SchedulePolicy = {
+      id: generateId(),
+      name: `${t('schedule.defaultPolicyName')} ${policies.length + 1}`,
+      enabled: true,
+      weekdays: [1, 2, 3, 4, 5],
+      times: ['08:00'],
+    };
+    updateInstance(instanceId, {
+      schedulePolicies: [...policies, newPolicy],
+    });
+    setExpandedPolicyId(newPolicy.id);
+  }, [instanceId, policies, t, updateInstance]);
+
+  const handleUpdatePolicy = useCallback(
+    (policyId: string, updates: Partial<SchedulePolicy>) => {
+      const updatedPolicies = policies.map((p) => (p.id === policyId ? { ...p, ...updates } : p));
+      updateInstance(instanceId, { schedulePolicies: updatedPolicies });
+    },
+    [instanceId, policies, updateInstance],
+  );
+
+  const handleDeletePolicy = useCallback(
+    (policyId: string) => {
+      const updatedPolicies = policies.filter((p) => p.id !== policyId);
+      updateInstance(instanceId, { schedulePolicies: updatedPolicies });
+      if (expandedPolicyId === policyId) {
+        setExpandedPolicyId(null);
+      }
+    },
+    [instanceId, policies, expandedPolicyId, updateInstance],
+  );
+
+  const handleToggleAll = useCallback(() => {
+    if (policies.length === 0) return;
+    const nextEnabled = !anyEnabled;
+    const updatedPolicies = policies.map((p) => ({ ...p, enabled: nextEnabled }));
+    updateInstance(instanceId, { schedulePolicies: updatedPolicies });
+  }, [anyEnabled, instanceId, policies, updateInstance]);
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-text-secondary">
+          {policies.filter((p) => p.enabled).length} / {policies.length} {t('schedule.enable')}
+        </span>
+        <div className="flex items-center gap-2">
+          {policies.length > 0 && (
+            <button
+              type="button"
+              onClick={handleToggleAll}
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors"
+            >
+              {anyEnabled ? (
+                <ToggleRight className="h-4 w-4 text-accent" />
+              ) : (
+                <ToggleLeft className="h-4 w-4 text-text-muted" />
+              )}
+              <span>{anyEnabled ? t('schedule.disableAll') : t('schedule.enableAll')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleAddPolicy}
+            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 transition-opacity"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t('schedule.addPolicy')}</span>
+          </button>
+        </div>
+      </div>
+
+      {policies.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-border bg-bg-secondary/50 px-4 py-6 text-center">
+          <Clock className="mx-auto mb-2 h-7 w-7 text-text-muted" />
+          <p className="text-sm text-text-secondary">{t('schedule.noPolicies')}</p>
+          <p className="mt-1 text-xs text-text-muted">{t('schedule.noPoliciesHint')}</p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {policies.map((policy) => (
+            <PolicyCard
+              key={policy.id}
+              policy={policy}
+              onUpdate={(updates) => handleUpdatePolicy(policy.id, updates)}
+              onDelete={() => handleDeletePolicy(policy.id)}
+              isExpanded={expandedPolicyId === policy.id}
+              onToggleExpand={() =>
+                setExpandedPolicyId(expandedPolicyId === policy.id ? null : policy.id)
+              }
+            />
+          ))}
+        </div>
+      )}
+
+      <p className="text-xs text-text-muted">{t('schedule.hint')}</p>
+    </div>
+  );
+}
+
 export function SchedulePanel({ instanceId, onClose }: SchedulePanelProps) {
   const { t } = useTranslation();
   const panelRef = useRef<HTMLDivElement>(null);

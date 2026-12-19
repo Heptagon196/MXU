@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { bindChaldeaWindow } from './chaldeaSettings';
+import { useShellNavigationStore } from './shellNavigationStore';
 
 /** Load the bundled Chaldea app once; switching product tabs preserves its state. */
 export function ChaldeaPage({ active }: { active: boolean }) {
   const { t } = useTranslation('fgaa');
   const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'missing'>('idle');
   const [attempt, setAttempt] = useState(0);
+  const updateChaldeaData = useShellNavigationStore((s) => s.updateChaldeaData);
   useEffect(() => {
     if (state === 'ready') return;
     const controller = new AbortController();
     setState('loading');
+    updateChaldeaData({ moduleMissing: false });
     fetch('/chaldea/index.html', { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok || !(await response.text()).includes('data-fgaa="true"'))
@@ -18,7 +21,10 @@ export function ChaldeaPage({ active }: { active: boolean }) {
         setState('ready');
       })
       .catch(() => {
-        if (!controller.signal.aborted) setState('missing');
+        if (!controller.signal.aborted) {
+          setState('missing');
+          updateChaldeaData({ moduleMissing: true, phase: 'idle' });
+        }
       });
     return () => controller.abort();
     // The first successful probe owns the iframe for this application session.

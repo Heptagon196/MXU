@@ -292,3 +292,45 @@ test('AI-4: plan confirmation, draft rejection, reminder deduplication, predicte
   const snapStore = new AccountSnapshotStore();
   assert.equal(snapStore.getOrCreate(scope).version, 1);
 });
+
+test('AI-4 Schedule engine tools: list, upsert, toggle, and delete MAA schedule policies', async () => {
+  const { createFgaaAiRuntime } = await import('../../src/fgaa/ai/createFgaaAiRuntime');
+  const runtime = createFgaaAiRuntime();
+  const scope: ProfileScope = { profileId: 'sched_acc', region: 'CN' };
+  const ctx = {
+    scope,
+    sessionScope: 'chat' as const,
+    artifacts: runtime.orchestrator.artifacts,
+    allowedTools: new Set(['schedule.list', 'schedule.upsert', 'schedule.toggle', 'schedule.delete']),
+  };
+
+  const before = await runtime.orchestrator.registry.invoke('schedule.list', {}, ctx);
+  assert.equal(before.status, 'ok');
+  assert.equal((before.data as { total: number }).total, 0);
+
+  const created = await runtime.orchestrator.registry.invoke(
+    'schedule.upsert',
+    { name: '每日早晚清体', weekdays: [1, 2, 3, 4, 5], times: ['08:00', '20:30'], enabled: true },
+    ctx,
+  );
+  assert.equal(created.status, 'ok');
+  const policyId = (created.data as { policy: { id: string } }).policy.id;
+
+  const listed = await runtime.orchestrator.registry.invoke('schedule.list', {}, ctx);
+  assert.equal((listed.data as { total: number; enabled: number }).total, 1);
+  assert.equal((listed.data as { total: number; enabled: number }).enabled, 1);
+
+  const toggled = await runtime.orchestrator.registry.invoke(
+    'schedule.toggle',
+    { policyId, enabled: false },
+    ctx,
+  );
+  assert.equal(toggled.status, 'ok');
+  const afterToggle = await runtime.orchestrator.registry.invoke('schedule.list', {}, ctx);
+  assert.equal((afterToggle.data as { enabled: number }).enabled, 0);
+
+  const deleted = await runtime.orchestrator.registry.invoke('schedule.delete', { policyId }, ctx);
+  assert.equal(deleted.status, 'ok');
+  const afterDelete = await runtime.orchestrator.registry.invoke('schedule.list', {}, ctx);
+  assert.equal((afterDelete.data as { total: number }).total, 0);
+});

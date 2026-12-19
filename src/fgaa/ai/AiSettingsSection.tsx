@@ -1,6 +1,26 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Trash2, KeyRound, CheckCircle2, AlertCircle } from 'lucide-react';
+import {
+  Plus,
+  Trash2,
+  KeyRound,
+  CheckCircle2,
+  AlertCircle,
+  Cpu,
+  SlidersHorizontal,
+} from 'lucide-react';
+import {
+  SettingsControlRow,
+  SettingsNavRow,
+  SettingsSectionBlock,
+  SettingsStickySaveBar,
+  SettingsSubpageHeader,
+  SettingsSwitchRow,
+  settingsInputClass,
+  settingsPrimaryButtonClass,
+  settingsSecondaryButtonClass,
+  settingsSelectClass,
+} from '@/components/settings/SettingsPrimitives';
 import {
   deleteAiProviderSecret,
   getAiRuntimeCapabilities,
@@ -32,13 +52,17 @@ function makeNewProvider(index: number): AiProviderConfig {
   };
 }
 
+type AiSubView = 'root' | 'models' | 'advanced';
+
 export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) {
   const { t } = useTranslation('fgaa');
+  const [subView, setSubView] = useState<AiSubView>('root');
   const [config, setConfig] = useState<AiHostConfig>(DEFAULT_AI_HOST_CONFIG);
   const [caps, setCaps] = useState<AiRuntimeCapabilities | null>(null);
   const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
   const [testResults, setTestResults] = useState<Record<string, AiConnectionTestResult>>({});
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -46,8 +70,14 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
     void getAiRuntimeCapabilities().then(setCaps).catch(() => {});
   }, []);
 
+  const patchConfig = (updater: (prev: AiHostConfig) => AiHostConfig) => {
+    setConfig(updater);
+    setDirty(true);
+    setStatusMessage(null);
+  };
+
   const updateProvider = (id: string, patch: Partial<AiProviderConfig>) => {
-    setConfig((prev) => ({
+    patchConfig((prev) => ({
       ...prev,
       providers: prev.providers.map((p) => (p.id === id ? { ...p, ...patch } : p)),
     }));
@@ -59,6 +89,7 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
     try {
       const saved = await saveAiHostConfig(config);
       setConfig(saved);
+      setDirty(false);
       setStatusMessage(t('ai.settings.saved'));
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : String(error));
@@ -76,6 +107,7 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
       const updated = await setAiProviderSecret(providerId, key);
       setConfig({ ...saved, providers: updated.providers });
       setSecretInputs((prev) => ({ ...prev, [providerId]: '' }));
+      setDirty(false);
       setStatusMessage(t('ai.settings.apiKeySaved'));
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : String(error));
@@ -112,278 +144,373 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
     }
   };
 
+  const saveBar = (
+    <SettingsStickySaveBar
+      dirty={dirty}
+      saving={busy}
+      statusText={statusMessage ?? (dirty ? t('unsaved') : undefined)}
+      saveLabel={t('ai.settings.save')}
+      onSave={() => void handleSave()}
+    />
+  );
+
+  if (subView === 'models') {
+    return (
+      <div className="space-y-4">
+        <SettingsSubpageHeader
+          title={t('ai.settings.dualModel')}
+          backLabel={t('globals.ai')}
+          onBack={() => setSubView('root')}
+        />
+        <div className="space-y-4 px-1">
+          {config.providers.length === 0 ? (
+            <p className="rounded-2xl border border-dashed border-border bg-bg-secondary p-4 text-xs text-text-secondary">
+              请先返回上一页添加至少一个 API 服务。
+            </p>
+          ) : (
+            <SettingsSectionBlock title={t('ai.settings.dualModel')}>
+              <SettingsControlRow
+                stacked
+                title={t('ai.settings.plannerModel')}
+                control={
+                  <select
+                    className={`${settingsSelectClass} w-full`}
+                    value={config.plannerModel?.providerId ?? config.providers[0]?.id ?? ''}
+                    onChange={(e) => {
+                      const p = config.providers.find((x) => x.id === e.target.value);
+                      if (!p) return;
+                      patchConfig((prev) => ({
+                        ...prev,
+                        plannerModel: { providerId: p.id, model: p.model },
+                      }));
+                    }}
+                  >
+                    {config.providers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.model})
+                      </option>
+                    ))}
+                  </select>
+                }
+              />
+              <SettingsControlRow
+                stacked
+                title={t('ai.settings.executorModel')}
+                control={
+                  <select
+                    className={`${settingsSelectClass} w-full`}
+                    value={config.executorModel?.providerId ?? '__follow__'}
+                    onChange={(e) => {
+                      if (e.target.value === '__follow__') {
+                        patchConfig((prev) => ({ ...prev, executorModel: null }));
+                        return;
+                      }
+                      const p = config.providers.find((x) => x.id === e.target.value);
+                      if (!p) return;
+                      patchConfig((prev) => ({
+                        ...prev,
+                        executorModel: { providerId: p.id, model: p.model },
+                      }));
+                    }}
+                  >
+                    <option value="__follow__">{t('ai.settings.followPlanner')}</option>
+                    {config.providers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.model})
+                      </option>
+                    ))}
+                  </select>
+                }
+              />
+            </SettingsSectionBlock>
+          )}
+          {saveBar}
+        </div>
+      </div>
+    );
+  }
+
+  if (subView === 'advanced') {
+    return (
+      <div className="space-y-4">
+        <SettingsSubpageHeader
+          title="高级设置与运行能力"
+          backLabel={t('globals.ai')}
+          onBack={() => setSubView('root')}
+        />
+        <div className="space-y-4 px-1">
+          <SettingsSectionBlock title="自动上下文压缩">
+            <SettingsSwitchRow
+              title="启用自动上下文压缩"
+              subtitle="默认开启；本地原文完整保留，优先本地缩减发送内容。"
+              checked={config.autoCompactionEnabled !== false}
+              onChange={(checked) =>
+                patchConfig((prev) => ({ ...prev, autoCompactionEnabled: checked }))
+              }
+            />
+            <SettingsControlRow
+              title="保守上下文窗口上限 (tokens)"
+              subtitle="服务商未声明上下文窗口时采用此安全上限。"
+              control={
+                <input
+                  type="number"
+                  min={2048}
+                  max={1000000}
+                  step={1024}
+                  className={`${settingsInputClass} !w-28 text-right`}
+                  value={config.defaultContextWindowTokens ?? 16384}
+                  onChange={(e) =>
+                    patchConfig((prev) => ({
+                      ...prev,
+                      defaultContextWindowTokens: Math.max(2048, Number(e.target.value) || 16384),
+                    }))
+                  }
+                />
+              }
+            />
+          </SettingsSectionBlock>
+
+          {caps && (
+            <SettingsSectionBlock title={t('ai.settings.capabilities')}>
+              <div className="space-y-2 p-4 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-text-secondary">运行平台</span>
+                  <span className="font-mono text-text-primary">{caps.platform}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-text-secondary">核心引擎</span>
+                  <span className="font-mono text-text-primary">Pi Core {caps.piCoreVersion}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-text-secondary">凭据存储</span>
+                  <span className="font-mono text-text-primary">{caps.credentialBackend}</span>
+                </div>
+                <p
+                  className={`pt-1 ${
+                    caps.backgroundHeadlessPiReady ? 'text-emerald-500' : 'text-amber-500'
+                  }`}
+                >
+                  {caps.backgroundHeadlessPiReady
+                    ? t('ai.settings.bgReady')
+                    : t('ai.settings.bgUnavailable')}
+                </p>
+              </div>
+            </SettingsSectionBlock>
+          )}
+          {saveBar}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={embedded ? 'space-y-4' : 'p-4 space-y-4 max-w-3xl'}>
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <h2 className="text-base font-semibold text-text-primary">{t('ai.settings.title')}</h2>
-          <p className="text-xs text-text-secondary mt-0.5">{t('ai.settings.enableHint')}</p>
-        </div>
-        <label className="inline-flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={config.enabled}
-            onChange={(e) => setConfig((prev) => ({ ...prev, enabled: e.target.checked }))}
-          />
-          <span>{t('ai.settings.enable')}</span>
-        </label>
-      </div>
+      {/* Core Enable Toggle */}
+      <SettingsSectionBlock title={t('ai.settings.title')}>
+        <SettingsSwitchRow
+          title={t('ai.settings.enable')}
+          subtitle={t('ai.settings.enableHint')}
+          checked={config.enabled}
+          onChange={(checked) => patchConfig((prev) => ({ ...prev, enabled: checked }))}
+        />
+      </SettingsSectionBlock>
 
-      {caps && (
-        <div className="rounded border border-border bg-bg-secondary p-3 text-xs space-y-1">
-          <div className="font-medium text-text-primary">{t('ai.settings.capabilities')}</div>
-          <div className="text-text-secondary">
-            平台：{caps.platform} · Pi Core {caps.piCoreVersion} · 凭据库：{caps.credentialBackend}
-          </div>
-          <div className={caps.backgroundHeadlessPiReady ? 'text-emerald-500' : 'text-amber-500'}>
-            {caps.backgroundHeadlessPiReady ? t('ai.settings.bgReady') : t('ai.settings.bgUnavailable')}
-          </div>
-        </div>
-      )}
-
-      {/* Providers list */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-medium text-text-primary">{t('ai.settings.providers')}</h3>
+      {/* Providers List */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between px-1">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+            {t('ai.settings.providers')}
+          </h3>
           <button
             type="button"
             onClick={() =>
-              setConfig((prev) => ({
+              patchConfig((prev) => ({
                 ...prev,
                 providers: [...prev.providers, makeNewProvider(prev.providers.length)],
               }))
             }
-            className="inline-flex items-center gap-1 rounded border border-border px-2.5 py-1 text-xs hover:bg-bg-tertiary"
+            className={settingsPrimaryButtonClass}
           >
             <Plus className="h-3.5 w-3.5" />
             <span>{t('ai.settings.addProvider')}</span>
           </button>
         </div>
 
-        {config.providers.map((provider) => {
-          const testRes = testResults[provider.id];
-          return (
-            <div key={provider.id} className="rounded-lg border border-border bg-bg-secondary p-3 space-y-2.5">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                <label className="text-xs space-y-1">
-                  <span className="text-text-secondary">{t('ai.settings.providerName')}</span>
-                  <input
-                    className="w-full rounded border border-border bg-bg-primary px-2 py-1 text-sm"
-                    value={provider.name}
-                    onChange={(e) => updateProvider(provider.id, { name: e.target.value })}
-                  />
-                </label>
-                <label className="text-xs space-y-1">
-                  <span className="text-text-secondary">{t('ai.settings.baseUrl')}</span>
-                  <input
-                    className="w-full rounded border border-border bg-bg-primary px-2 py-1 text-sm"
-                    value={provider.baseUrl}
-                    onChange={(e) => updateProvider(provider.id, { baseUrl: e.target.value })}
-                  />
-                </label>
-                <label className="text-xs space-y-1">
-                  <span className="text-text-secondary">{t('ai.settings.model')}</span>
-                  <input
-                    className="w-full rounded border border-border bg-bg-primary px-2 py-1 text-sm"
-                    value={provider.model}
-                    onChange={(e) =>
-                      updateProvider(provider.id, {
-                        model: e.target.value,
-                        models: e.target.value.trim() ? [e.target.value.trim()] : [],
-                      })
-                    }
-                  />
-                </label>
-              </div>
-
-              <div className="flex flex-wrap items-end gap-2">
-                <label className="flex-1 min-w-[200px] text-xs space-y-1">
-                  <span className="text-text-secondary flex items-center gap-1">
-                    <KeyRound className="h-3.5 w-3.5" />
-                    {t('ai.settings.apiKey')} ({provider.hasApiKey ? provider.apiKeyHint ?? t('ai.settings.apiKeySaved') : t('ai.settings.apiKeyMissing')})
-                  </span>
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    placeholder="sk-..."
-                    className="w-full rounded border border-border bg-bg-primary px-2 py-1 text-sm"
-                    value={secretInputs[provider.id] ?? ''}
-                    onChange={(e) =>
-                      setSecretInputs((prev) => ({ ...prev, [provider.id]: e.target.value }))
-                    }
-                  />
-                </label>
-                <button
-                  type="button"
-                  disabled={busy || !secretInputs[provider.id]?.trim()}
-                  onClick={() => void handleSaveKey(provider.id)}
-                  className="rounded border border-border px-2.5 py-1.5 text-xs hover:bg-bg-tertiary disabled:opacity-50"
-                >
-                  {t('ai.settings.saveKey')}
-                </button>
-                {provider.hasApiKey && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleClearKey(provider.id)}
-                    className="rounded border border-border px-2.5 py-1.5 text-xs hover:bg-bg-tertiary"
-                  >
-                    {t('ai.settings.clearKey')}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleTest(provider)}
-                  className="rounded border border-border px-2.5 py-1.5 text-xs hover:bg-bg-tertiary"
-                >
-                  {t('ai.settings.testConnection')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setConfig((prev) => ({
-                      ...prev,
-                      providers: prev.providers.filter((p) => p.id !== provider.id),
-                    }))
-                  }
-                  aria-label="删除服务"
-                  className="rounded border border-border p-1.5 text-xs text-red-500 hover:bg-bg-tertiary"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              <label className="inline-flex items-center gap-2 text-xs text-text-secondary">
-                <input
-                  type="checkbox"
-                  checked={provider.allowAccountSummary}
-                  onChange={(e) =>
-                    updateProvider(provider.id, { allowAccountSummary: e.target.checked })
-                  }
-                />
-                <span>{t('ai.settings.allowAccountSummary')}</span>
-              </label>
-
-              {testRes && (
-                <div
-                  className={`flex items-center gap-1.5 text-xs ${testRes.ok ? 'text-emerald-500' : 'text-red-500'}`}
-                >
-                  {testRes.ok ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                  ) : (
-                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <span>
-                    {testRes.message} ({testRes.durationMs}ms)
-                  </span>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Dual model role mapping (only two selectors per spec) */}
-      {config.providers.length > 0 && (
-        <div className="rounded-lg border border-border bg-bg-secondary p-3 space-y-2">
-          <h3 className="text-sm font-medium text-text-primary">{t('ai.settings.dualModel')}</h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <label className="text-xs space-y-1">
-              <span className="text-text-secondary">{t('ai.settings.plannerModel')}</span>
-              <select
-                className="w-full rounded border border-border bg-bg-primary px-2 py-1.5 text-sm"
-                value={config.plannerModel?.providerId ?? config.providers[0]?.id ?? ''}
-                onChange={(e) => {
-                  const p = config.providers.find((x) => x.id === e.target.value);
-                  if (!p) return;
-                  setConfig((prev) => ({
-                    ...prev,
-                    plannerModel: { providerId: p.id, model: p.model },
-                  }));
-                }}
-              >
-                {config.providers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.model})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="text-xs space-y-1">
-              <span className="text-text-secondary">{t('ai.settings.executorModel')}</span>
-              <select
-                className="w-full rounded border border-border bg-bg-primary px-2 py-1.5 text-sm"
-                value={config.executorModel?.providerId ?? '__follow__'}
-                onChange={(e) => {
-                  if (e.target.value === '__follow__') {
-                    setConfig((prev) => ({ ...prev, executorModel: null }));
-                    return;
-                  }
-                  const p = config.providers.find((x) => x.id === e.target.value);
-                  if (!p) return;
-                  setConfig((prev) => ({
-                    ...prev,
-                    executorModel: { providerId: p.id, model: p.model },
-                  }));
-                }}
-              >
-                <option value="__follow__">{t('ai.settings.followPlanner')}</option>
-                {config.providers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.model})
-                  </option>
-                ))}
-              </select>
-            </label>
+        {config.providers.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-border bg-bg-secondary/60 p-5 text-center text-xs text-text-secondary">
+            尚未添加服务商。点击上方「{t('ai.settings.addProvider')}」接入 OpenAI 兼容接口。
           </div>
-        </div>
-      )}
+        ) : (
+          <div className="space-y-3">
+            {config.providers.map((provider) => {
+              const testRes = testResults[provider.id];
+              return (
+                <div
+                  key={provider.id}
+                  className="overflow-hidden rounded-2xl border border-border bg-bg-secondary divide-y divide-border/70"
+                >
+                  <div className="flex items-center justify-between gap-2 px-4 py-3">
+                    <span className="truncate text-sm font-semibold text-text-primary">
+                      {provider.name || '未命名服务'}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                          provider.hasApiKey
+                            ? 'bg-emerald-500/15 text-emerald-500'
+                            : 'bg-bg-tertiary text-text-secondary'
+                        }`}
+                      >
+                        {provider.hasApiKey
+                          ? provider.apiKeyHint ?? t('ai.settings.apiKeySaved')
+                          : t('ai.settings.apiKeyMissing')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchConfig((prev) => ({
+                            ...prev,
+                            providers: prev.providers.filter((p) => p.id !== provider.id),
+                          }))
+                        }
+                        aria-label="删除服务"
+                        className="rounded-lg p-1.5 text-error hover:bg-error/10 transition-colors"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
 
-      <div className="rounded-lg border border-border bg-bg-secondary p-3 space-y-2">
-        <h3 className="text-sm font-medium text-text-primary">自动上下文压缩</h3>
-        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-          <label className="inline-flex items-center gap-2 text-text-secondary">
-            <input
-              type="checkbox"
-              checked={config.autoCompactionEnabled !== false}
-              onChange={(e) =>
-                setConfig((prev) => ({ ...prev, autoCompactionEnabled: e.target.checked }))
-              }
-            />
-            <span>启用自动上下文压缩（默认开启；本地原文完整保留，优先本地缩减）</span>
-          </label>
-          <label className="inline-flex items-center gap-2 text-text-secondary">
-            <span>未声明窗口时的保守上限 (tokens)</span>
-            <input
-              type="number"
-              min={2048}
-              max={1000000}
-              step={1024}
-              className="w-28 rounded border border-border bg-bg-primary px-2 py-1 text-xs"
-              value={config.defaultContextWindowTokens ?? 16384}
-              onChange={(e) =>
-                setConfig((prev) => ({
-                  ...prev,
-                  defaultContextWindowTokens: Math.max(2048, Number(e.target.value) || 16384),
-                }))
-              }
-            />
-          </label>
-        </div>
-      </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-4">
+                    <label className="space-y-1 text-xs">
+                      <span className="text-text-secondary">{t('ai.settings.providerName')}</span>
+                      <input
+                        className={settingsInputClass}
+                        value={provider.name}
+                        onChange={(e) => updateProvider(provider.id, { name: e.target.value })}
+                      />
+                    </label>
+                    <label className="space-y-1 text-xs">
+                      <span className="text-text-secondary">{t('ai.settings.baseUrl')}</span>
+                      <input
+                        className={settingsInputClass}
+                        value={provider.baseUrl}
+                        onChange={(e) => updateProvider(provider.id, { baseUrl: e.target.value })}
+                      />
+                    </label>
+                    <label className="space-y-1 text-xs">
+                      <span className="text-text-secondary">{t('ai.settings.model')}</span>
+                      <input
+                        className={settingsInputClass}
+                        value={provider.model}
+                        onChange={(e) =>
+                          updateProvider(provider.id, {
+                            model: e.target.value,
+                            models: e.target.value.trim() ? [e.target.value.trim()] : [],
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
 
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleSave()}
-          className="rounded bg-accent px-3 py-1.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
-        >
-          {t('ai.settings.save')}
-        </button>
-        {statusMessage && <span className="text-xs text-text-secondary">{statusMessage}</span>}
-      </div>
+                  <div className="space-y-2.5 p-4">
+                    <label className="block space-y-1 text-xs">
+                      <span className="flex items-center gap-1 text-text-secondary">
+                        <KeyRound className="h-3.5 w-3.5" />
+                        {t('ai.settings.apiKey')}
+                      </span>
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        placeholder="sk-..."
+                        className={settingsInputClass}
+                        value={secretInputs[provider.id] ?? ''}
+                        onChange={(e) =>
+                          setSecretInputs((prev) => ({ ...prev, [provider.id]: e.target.value }))
+                        }
+                      />
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={busy || !secretInputs[provider.id]?.trim()}
+                        onClick={() => void handleSaveKey(provider.id)}
+                        className={settingsPrimaryButtonClass}
+                      >
+                        {t('ai.settings.saveKey')}
+                      </button>
+                      {provider.hasApiKey && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleClearKey(provider.id)}
+                          className={settingsSecondaryButtonClass}
+                        >
+                          {t('ai.settings.clearKey')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleTest(provider)}
+                        className={settingsSecondaryButtonClass}
+                      >
+                        {t('ai.settings.testConnection')}
+                      </button>
+                    </div>
+                    {testRes && (
+                      <div
+                        className={`flex items-center gap-1.5 text-xs ${
+                          testRes.ok ? 'text-emerald-500' : 'text-error'
+                        }`}
+                      >
+                        {testRes.ok ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>
+                          {testRes.message} ({testRes.durationMs}ms)
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <SettingsSwitchRow
+                    title={t('ai.settings.allowAccountSummary')}
+                    checked={provider.allowAccountSummary}
+                    onChange={(checked) =>
+                      updateProvider(provider.id, { allowAccountSummary: checked })
+                    }
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Drill-down subpages for secondary/advanced AI settings */}
+      <SettingsSectionBlock title="更多选项">
+        <SettingsNavRow
+          icon={Cpu}
+          iconTone="accent"
+          title={t('ai.settings.dualModel')}
+          subtitle="分别指定规划模型与执行模型"
+          badge={config.executorModel ? '双模型' : '单模型'}
+          onClick={() => setSubView('models')}
+        />
+        <SettingsNavRow
+          icon={SlidersHorizontal}
+          iconTone="slate"
+          title="高级设置与运行能力"
+          subtitle="上下文自动压缩、窗口上限与宿主凭据库状态"
+          badge={config.autoCompactionEnabled !== false ? '压缩开启' : '已关闭'}
+          onClick={() => setSubView('advanced')}
+        />
+      </SettingsSectionBlock>
+
+      {saveBar}
     </div>
   );
 }

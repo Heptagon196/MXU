@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { formButtonClass, formInputClass } from '@/components/FormControls';
+import {
+  SettingsCollapsibleCard,
+  SettingsSectionBlock,
+  SettingsSwitchRow,
+  settingsInputClass,
+  settingsPrimaryButtonClass,
+  settingsSecondaryButtonClass,
+} from '@/components/settings/SettingsPrimitives';
 import { useAppStore } from '@/stores/appStore';
 import { useFgaaRuntimeStore } from '@/stores/fgaaRuntimeStore';
 import {
@@ -24,7 +31,11 @@ import {
   type VirtualCaptureDiagnosticsViewModel,
 } from './androidRuntimeDiagnostics';
 
-export function AndroidRuntimeStatusPanel() {
+export function AndroidRuntimeStatusPanel({
+  mode = 'all',
+}: {
+  mode?: 'runtime' | 'maintenance' | 'all';
+}) {
   const { t } = useTranslation('fgaa');
   const instanceId = useAppStore((state) => state.activeInstanceId);
   const latestRun = useFgaaRuntimeStore((state) => {
@@ -61,7 +72,6 @@ export function AndroidRuntimeStatusPanel() {
   useEffect(() => {
     aliveRef.current = true;
     void refresh();
-    // Startup check stays silent when unconfigured_silent (showBanner === false).
     void checkAutomationResourceUpdate({ manual: false })
       .then((res) => {
         if (aliveRef.current) setUpdateCheck(res);
@@ -190,227 +200,238 @@ export function AndroidRuntimeStatusPanel() {
   };
 
   const frameAgeText = formatFrameAgeMs(capture?.frameAgeMs ?? null);
+  const showRuntime = mode === 'all' || mode === 'runtime';
+  const showMaintenance = mode === 'all' || mode === 'maintenance';
 
   return (
-    <section
-      className="fga-config-card space-y-3"
-      aria-label={t('androidRuntimePanel.title')}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">{t('androidRuntimePanel.title')}</h3>
-        <button
-          type="button"
-          className={formButtonClass}
-          disabled={busy}
-          onClick={() => void refresh()}
-        >
-          {t('androidRuntimePanel.refresh')}
-        </button>
-      </div>
-
-      {/* M1 Focus Mode & Capture Health */}
-      <div className="space-y-1 text-xs">
-        <p className="fga-config-preference">
-          <span>{t('androidRuntimePanel.focusMode')}</span>
-          <strong>
-            {capture
-              ? t(`androidRuntimePanel.focusModes.${capture.focusBadge.mode}`, {
-                  defaultValue: capture.focusBadge.mode,
-                })
-              : t('androidRuntimePanel.checking')}
-          </strong>
-        </p>
-        {capture?.focusBadge.showCompatibleFirstTapHint && (
-          <details className="rounded-lg border border-border bg-bg-tertiary p-2 text-xs">
-            <summary className="cursor-pointer font-medium">
-              {t('androidRuntimePanel.compatibleHintTitle')}
-            </summary>
-            <p className="mt-1 text-text-secondary">
-              {t('androidRuntimePanel.compatibleHintBody')}
-            </p>
-          </details>
-        )}
-        <p className="fga-config-preference" role="status">
-          <span>{t('androidRuntimePanel.captureHealth')}</span>
-          <span>
-            {capture?.healthState ?? 'UNKNOWN'}
-            {frameAgeText ? ` · ${t('androidRuntimePanel.frameAge', { age: frameAgeText })}` : ''}
-          </span>
-        </p>
-        {capture?.isStaleOrDisconnected && (
-          <p role="alert" className="text-amber-600">
-            {t('androidRuntimePanel.recoveryPrompt', { action: capture.recoveryAction })}
-          </p>
-        )}
-      </div>
-
-      {/* M2 In-App Screensaver */}
-      <div className="space-y-2 border-t border-border pt-2">
-        <h4 className="text-xs font-medium">{t('androidRuntimePanel.screensaverTitle')}</h4>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            className={formButtonClass}
-            disabled={busy || !screensaver?.canActivate || screensaver.active}
-            onClick={() => void handleScreensaver(true)}
-          >
-            {t('androidRuntimePanel.screensaverStart')}
-          </button>
-          {screensaver?.active && (
-            <button
-              type="button"
-              className={formButtonClass}
-              disabled={busy}
-              onClick={() => void handleScreensaver(false)}
-            >
-              {t('androidRuntimePanel.screensaverStop')}
-            </button>
-          )}
-        </div>
-        <p className="text-xs text-text-secondary">
-          {screensaver?.active
-            ? t('androidRuntimePanel.screensaverActive')
-            : screensaver?.canActivate
-              ? t('androidRuntimePanel.screensaverReady')
-              : t('androidRuntimePanel.screensaverUnavailable')}
-        </p>
-      </div>
-
-      {/* M2 Sanitized Diagnostics Export */}
-      <div className="space-y-2 border-t border-border pt-2">
-        <h4 className="text-xs font-medium">{t('androidRuntimePanel.diagnosticsTitle')}</h4>
-        <label className="flex items-center gap-2 text-xs">
-          <input
-            type="checkbox"
-            checked={includeScreenshot}
-            onChange={(e) => setIncludeScreenshot(e.target.checked)}
-          />
-          <span>{t('androidRuntimePanel.includeScreenshot')}</span>
-        </label>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            className={formButtonClass}
-            disabled={busy}
-            onClick={() => void handleExportDiagnostics()}
-          >
-            {t('androidRuntimePanel.exportDiagnostics')}
-          </button>
-          {diagnostics && (
-            <button
-              type="button"
-              className={formButtonClass}
-              onClick={() => {
-                void navigator.clipboard
-                  ?.writeText(JSON.stringify(diagnostics, null, 2))
-                  .then(() => setCopied(true))
-                  .catch(() => {});
-              }}
-            >
-              {copied ? t('androidRuntimePanel.copied') : t('androidRuntimePanel.copyDiagnostics')}
-            </button>
-          )}
-        </div>
-        {diagnosticsError && (
-          <p role="alert" className="text-xs text-red-600">
-            {diagnosticsError}
-          </p>
-        )}
-        {diagnostics && (
-          <div className="space-y-1">
-            <p className="text-xs text-text-secondary">
-              {diagnostics.sanitizationVerified
-                ? t('androidRuntimePanel.sanitizedOk')
-                : t('androidRuntimePanel.sanitizedWarn')}
-            </p>
-            <pre className="max-h-40 overflow-auto rounded-lg border border-border bg-bg-tertiary p-2 text-xs select-text">
-              {JSON.stringify(diagnostics, null, 2)}
-            </pre>
-          </div>
-        )}
-      </div>
-
-      {/* M5 Component Versions, Update Check & Resource Repair */}
-      <div className="space-y-2 border-t border-border pt-2">
-        <h4 className="text-xs font-medium">{t('androidRuntimePanel.versionsTitle')}</h4>
-        <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-          {(
-            [
-              'apkVersion',
-              'abi',
-              'signingFingerprint',
-              'maaRuntimeVersion',
-              'automationResourceVersion',
-              'chaldeaDataVersion',
-            ] as const
-          ).map((key) => (
-            <div key={key} className="contents">
-              <dt className="text-text-secondary">{t(`androidRuntimePanel.versions.${key}`)}</dt>
-              <dd className="truncate font-mono">{versions?.[key] ?? '—'}</dd>
+    <div className="space-y-4" aria-label={t('androidRuntimePanel.title')}>
+      {showRuntime && (
+        <>
+          <SettingsSectionBlock title={t('androidRuntimePanel.title')}>
+            <div className="space-y-3 p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm text-text-secondary">
+                  {t('androidRuntimePanel.focusMode')}
+                </span>
+                <span className="rounded-full bg-bg-tertiary px-2.5 py-0.5 text-xs font-medium text-text-primary">
+                  {capture
+                    ? t(`androidRuntimePanel.focusModes.${capture.focusBadge.mode}`, {
+                        defaultValue: capture.focusBadge.mode,
+                      })
+                    : t('androidRuntimePanel.checking')}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2" role="status">
+                <span className="text-sm text-text-secondary">
+                  {t('androidRuntimePanel.captureHealth')}
+                </span>
+                <span className="text-xs font-mono text-text-primary">
+                  {capture?.healthState ?? 'UNKNOWN'}
+                  {frameAgeText ? ` · ${t('androidRuntimePanel.frameAge', { age: frameAgeText })}` : ''}
+                </span>
+              </div>
+              {capture?.isStaleOrDisconnected && (
+                <p role="alert" className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-500">
+                  {t('androidRuntimePanel.recoveryPrompt', { action: capture.recoveryAction })}
+                </p>
+              )}
+              {capture?.focusBadge.showCompatibleFirstTapHint && (
+                <details className="rounded-xl border border-border bg-bg-primary p-3 text-xs">
+                  <summary className="cursor-pointer font-medium text-text-primary">
+                    {t('androidRuntimePanel.compatibleHintTitle')}
+                  </summary>
+                  <p className="mt-1.5 text-text-secondary">
+                    {t('androidRuntimePanel.compatibleHintBody')}
+                  </p>
+                </details>
+              )}
+              <div>
+                <button
+                  type="button"
+                  className={settingsSecondaryButtonClass}
+                  disabled={busy}
+                  onClick={() => void refresh()}
+                >
+                  {t('androidRuntimePanel.refresh')}
+                </button>
+              </div>
             </div>
-          ))}
-        </dl>
+          </SettingsSectionBlock>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            className={formButtonClass}
-            disabled={busy}
-            onClick={() => void handleManualUpdateCheck()}
-          >
-            {t('androidRuntimePanel.checkUpdate')}
-          </button>
-        </div>
+          <SettingsSectionBlock title={t('androidRuntimePanel.screensaverTitle')}>
+            <div className="space-y-3 p-4">
+              <p className="text-xs text-text-secondary leading-relaxed">
+                {screensaver?.active
+                  ? t('androidRuntimePanel.screensaverActive')
+                  : screensaver?.canActivate
+                    ? t('androidRuntimePanel.screensaverReady')
+                    : t('androidRuntimePanel.screensaverUnavailable')}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className={settingsPrimaryButtonClass}
+                  disabled={busy || !screensaver?.canActivate || screensaver.active}
+                  onClick={() => void handleScreensaver(true)}
+                >
+                  {t('androidRuntimePanel.screensaverStart')}
+                </button>
+                {screensaver?.active && (
+                  <button
+                    type="button"
+                    className={settingsSecondaryButtonClass}
+                    disabled={busy}
+                    onClick={() => void handleScreensaver(false)}
+                  >
+                    {t('androidRuntimePanel.screensaverStop')}
+                  </button>
+                )}
+              </div>
+            </div>
+          </SettingsSectionBlock>
+        </>
+      )}
 
-        {updateCheck?.showBanner && (
-          <p role="status" className="rounded-lg border border-border bg-bg-tertiary p-2 text-xs">
-            {t(`androidRuntimePanel.updateStatuses.${updateCheck.status}`, {
-              defaultValue: updateCheck.status,
-              version: updateCheck.candidateVersion ?? '',
-            })}
-            {updateCheck.reason ? ` (${updateCheck.reason})` : ''}
-          </p>
-        )}
+      {showMaintenance && (
+        <>
+          <SettingsSectionBlock title={t('androidRuntimePanel.versionsTitle')}>
+            <div className="space-y-3 p-4">
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                {(
+                  [
+                    'apkVersion',
+                    'abi',
+                    'signingFingerprint',
+                    'maaRuntimeVersion',
+                    'automationResourceVersion',
+                    'chaldeaDataVersion',
+                  ] as const
+                ).map((key) => (
+                  <div key={key} className="flex items-center justify-between gap-2 rounded-lg bg-bg-primary px-3 py-2">
+                    <dt className="text-text-secondary">{t(`androidRuntimePanel.versions.${key}`)}</dt>
+                    <dd className="max-w-[55%] truncate font-mono text-text-primary">
+                      {versions?.[key] ?? '—'}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className={settingsPrimaryButtonClass}
+                  disabled={busy}
+                  onClick={() => void handleManualUpdateCheck()}
+                >
+                  {t('androidRuntimePanel.checkUpdate')}
+                </button>
+              </div>
+              {updateCheck?.showBanner && (
+                <p role="status" className="rounded-xl border border-border bg-bg-primary p-3 text-xs text-text-secondary">
+                  {t(`androidRuntimePanel.updateStatuses.${updateCheck.status}`, {
+                    defaultValue: updateCheck.status,
+                    version: updateCheck.candidateVersion ?? '',
+                  })}
+                  {updateCheck.reason ? ` (${updateCheck.reason})` : ''}
+                </p>
+              )}
+            </div>
+          </SettingsSectionBlock>
 
-        <div className="space-y-2">
-          <input
-            type="text"
-            className={formInputClass}
-            value={bundlePath}
-            disabled={busy || !repairUi.canRepair}
-            placeholder={t('androidRuntimePanel.bundlePathPlaceholder')}
-            onChange={(e) => setBundlePath(e.target.value)}
-          />
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className={formButtonClass}
-              disabled={busy || !repairUi.canRepair || !bundlePath.trim()}
-              onClick={() => void handleRepair()}
-            >
-              {t('androidRuntimePanel.repairResources')}
-            </button>
-            <button
-              type="button"
-              className={formButtonClass}
-              disabled={busy || !repairUi.canRollback}
-              onClick={() => void handleRollback()}
-            >
-              {t('androidRuntimePanel.rollbackResources')}
-            </button>
-          </div>
-          {repairUi.blockReason === 'task_running_repair_blocked' && (
-            <p role="alert" className="text-xs text-amber-600">
-              {t('androidRuntimePanel.taskRunningRepairBlocked')}
-            </p>
-          )}
-          {actionMessage && (
-            <p role="status" className="text-xs text-text-secondary">
-              {actionMessage}
-            </p>
-          )}
-        </div>
-      </div>
-    </section>
+          <SettingsCollapsibleCard title={t('androidRuntimePanel.diagnosticsTitle')}>
+            <SettingsSwitchRow
+              title={t('androidRuntimePanel.includeScreenshot')}
+              checked={includeScreenshot}
+              onChange={setIncludeScreenshot}
+            />
+            <div className="space-y-3 p-4">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className={settingsPrimaryButtonClass}
+                  disabled={busy}
+                  onClick={() => void handleExportDiagnostics()}
+                >
+                  {t('androidRuntimePanel.exportDiagnostics')}
+                </button>
+                {diagnostics && (
+                  <button
+                    type="button"
+                    className={settingsSecondaryButtonClass}
+                    onClick={() => {
+                      void navigator.clipboard
+                        ?.writeText(JSON.stringify(diagnostics, null, 2))
+                        .then(() => setCopied(true))
+                        .catch(() => {});
+                    }}
+                  >
+                    {copied
+                      ? t('androidRuntimePanel.copied')
+                      : t('androidRuntimePanel.copyDiagnostics')}
+                  </button>
+                )}
+              </div>
+              {diagnosticsError && (
+                <p role="alert" className="text-xs text-error">
+                  {diagnosticsError}
+                </p>
+              )}
+              {diagnostics && (
+                <div className="space-y-2">
+                  <p className="text-xs text-text-secondary">
+                    {diagnostics.sanitizationVerified
+                      ? t('androidRuntimePanel.sanitizedOk')
+                      : t('androidRuntimePanel.sanitizedWarn')}
+                  </p>
+                  <pre className="max-h-48 overflow-auto rounded-xl border border-border bg-bg-primary p-3 text-xs select-text">
+                    {JSON.stringify(diagnostics, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </div>
+          </SettingsCollapsibleCard>
+
+          <SettingsCollapsibleCard title={t('androidRuntimePanel.repairResources')}>
+            <div className="space-y-3 p-4">
+              <input
+                type="text"
+                className={settingsInputClass}
+                value={bundlePath}
+                disabled={busy || !repairUi.canRepair}
+                placeholder={t('androidRuntimePanel.bundlePathPlaceholder')}
+                onChange={(e) => setBundlePath(e.target.value)}
+              />
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className={settingsPrimaryButtonClass}
+                  disabled={busy || !repairUi.canRepair || !bundlePath.trim()}
+                  onClick={() => void handleRepair()}
+                >
+                  {t('androidRuntimePanel.repairResources')}
+                </button>
+                <button
+                  type="button"
+                  className={settingsSecondaryButtonClass}
+                  disabled={busy || !repairUi.canRollback}
+                  onClick={() => void handleRollback()}
+                >
+                  {t('androidRuntimePanel.rollbackResources')}
+                </button>
+              </div>
+              {repairUi.blockReason === 'task_running_repair_blocked' && (
+                <p role="alert" className="text-xs text-amber-500">
+                  {t('androidRuntimePanel.taskRunningRepairBlocked')}
+                </p>
+              )}
+              {actionMessage && (
+                <p role="status" className="text-xs text-text-secondary">
+                  {actionMessage}
+                </p>
+              )}
+            </div>
+          </SettingsCollapsibleCard>
+        </>
+      )}
+    </div>
   );
 }

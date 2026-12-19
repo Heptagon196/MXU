@@ -4,39 +4,52 @@ for (const viewport of [
   { width: 390, height: 844 },
   { width: 844, height: 390 },
 ]) {
-  test(`Android standard bottom navigation reserves space at ${viewport.width}`, async ({ page }) => {
+  test(`Android 4-tab bottom navigation & global sidebar at ${viewport.width}`, async ({ page }) => {
     await page.setViewportSize(viewport);
-    await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
+    await page.addInitScript(() => {
+      localStorage.setItem('mxu-language', 'zh-CN');
+      Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
+    });
     await page.goto('/');
-    await page.evaluate(() => Object.defineProperty(window, '__FGAA_ANDROID__', { value: true }));
-    await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+
     const nav = page.getByRole('tablist');
     await expect(nav).toHaveClass(/fgaa-product-navigation-bottom/);
     await expect(page.getByTestId('window-titlebar')).toHaveCount(0);
+
+    // Exact 4-tab order: Chaldea -> 任务 -> 战斗 -> AI 助手 (default active: Chaldea)
+    const tabs = await nav.getByRole('tab').all();
+    expect(tabs.length).toBe(4);
+    const labels = await Promise.all(tabs.map((tab) => tab.getAttribute('aria-label')));
+    expect(labels).toEqual(['Chaldea', '任务', '战斗', 'AI 助手']);
+    await expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+
     const bounds = (await nav.boundingBox())!;
-    const content = (await page.locator('#fgaa-page-settings').boundingBox())!;
     expect(bounds.y).toBeGreaterThan(viewport.height / 2);
-    expect(content.y + content.height).toBeLessThanOrEqual(bounds.y + 1);
     expect(bounds.y + bounds.height).toBeCloseTo(viewport.height, 0);
-    await expect(nav).not.toHaveClass(/k-toolbar/);
-    const label = nav.locator('.fgaa-navigation-label').first();
-    if (viewport.height > viewport.width) await expect(label).toBeHidden();
-    else await expect(label).toBeVisible();
     expect(bounds.x).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width);
-    for (const tab of await nav.getByRole('tab').all()) {
+    for (const tab of tabs) {
       expect((await tab.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await expect(tab.locator('.fgaa-navigation-label')).toBeVisible();
     }
-    await page.getByRole('button', { name: /打开.*导航/ }).click();
-    await page.getByRole('navigation',{name:'设置',exact:true}).getByRole('button',{name:'FGA',exact:true}).click();
-    const save = page.locator('.fga-global-settings button[type="submit"]');
-    await save.scrollIntoViewIfNeeded();
-    await expect(save).toBeVisible();
-    const saveBounds = (await save.boundingBox())!;
-    expect(saveBounds.y + saveBounds.height).toBeLessThanOrEqual(bounds.y);
-    await save.click({ trial: true });
-    await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
-    await expect(page.getByRole('tab', { name: '战斗配置', exact: true })).toHaveAttribute(
+
+    // Settings moved out of bottom bar into global sidebar opened from fixed topbar
+    await page.locator('#fgaa-mobile-menu-button').click();
+    const drawer = page.getByRole('dialog', { name: '导航菜单', exact: true });
+    await expect(drawer).toBeVisible();
+    await drawer.locator('#fgaa-drawer-settings').click();
+    await expect(drawer).not.toBeVisible();
+
+    const content = (await page.locator('#fgaa-page-settings').boundingBox())!;
+    expect(content.y + content.height).toBeLessThanOrEqual(bounds.y + 1);
+
+    // Hierarchical mobile settings hub + drill-down into FGA
+    await page.locator('#settings-cat-fgaa-fga').click();
+    await expect(page.getByText('战斗与停止条件')).toBeVisible();
+
+    // Switch via bottom bar to Battle
+    await page.getByRole('tab', { name: '战斗', exact: true }).click();
+    await expect(page.getByRole('tab', { name: '战斗', exact: true })).toHaveAttribute(
       'aria-selected',
       'true',
     );

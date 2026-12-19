@@ -46,18 +46,23 @@ export function LoadingScreen({
       )}
 
       <div className="flex-1 flex flex-col items-center justify-center p-8">
-        <div className="max-w-md w-full space-y-6 text-center">
-          {/* Logo/标题 */}
-          <div className="space-y-2">
-            <h1 className="text-3xl font-bold text-text-primary">{displayTitle}</h1>
-            <p className="text-text-secondary">{displaySubtitle}</p>
+        <div className="max-w-sm w-full space-y-5 text-center">
+          {/* 统一品牌启动视觉 */}
+          <div className="flex flex-col items-center space-y-2.5">
+            <img
+              src="/fgaa-icon.svg"
+              alt={displayTitle}
+              className="w-[72px] h-[72px] rounded-[18px] p-2.5 bg-bg-secondary border border-border shadow-md"
+            />
+            <h1 className="text-2xl font-bold tracking-wide text-text-primary">{displayTitle}</h1>
+            <p className="text-xs text-text-secondary">{displaySubtitle}</p>
           </div>
 
           {/* 加载状态 - 路径检查中或正常加载中 */}
           {loadingState === 'loading' && !showBadPathModal && (
-            <div className="flex flex-col items-center gap-3 py-8">
-              <Loader2 className="w-8 h-8 animate-spin text-accent" />
-              <p className="text-text-secondary">{t('loadingScreen.loadingInterface')}</p>
+            <div className="flex flex-col items-center gap-3 py-4">
+              <Loader2 className="w-6 h-6 animate-spin text-accent" />
+              <p className="text-xs text-text-secondary">{t('loadingScreen.loadingInterface')}</p>
             </div>
           )}
 

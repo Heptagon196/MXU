@@ -14,7 +14,7 @@ import {
 import { ExternalMcpGateway } from './externalMcpBridge';
 import { IncidentRecorder } from './incidentRecorder';
 import { LongTermPlanStore } from './longTermPlanner';
-import { registerPlannerTools, type PlannerDataset } from './plannerTools';
+import { registerPlannerTools, type PlannerDataset, type SchedulePolicyAdapter } from './plannerTools';
 import { SandboxWorkspaceManager } from './sandboxWorkspace';
 import {
   registerRecoveryAndTraceTools,
@@ -61,6 +61,7 @@ export function createFgaaAiRuntime(options?: {
   battleDataset?: BattleToolDataset;
   plannerDataset?: PlannerDataset;
   gameController?: RecordingGameController;
+  scheduleAdapter?: SchedulePolicyAdapter;
 }): FgaaAiRuntimeBundle {
   const orchestrator = new FgaaAiOrchestrator();
   const memoryStore = new AccountMemoryStore();
@@ -88,6 +89,7 @@ export function createFgaaAiRuntime(options?: {
       permanentQuests: [],
       dataVersion: '2026.12',
     },
+    scheduleAdapter: options?.scheduleAdapter,
   });
   registerDailyAutomationTools(orchestrator.registry, dailyManager);
   registerRecoveryAndTraceTools(orchestrator.registry, recoveryController);

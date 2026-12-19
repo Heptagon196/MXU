@@ -187,7 +187,7 @@ interface AppShellProps {
   settingsInProductShell?: boolean;
   titleBarInProductShell?: boolean;
   automationVisible?: boolean;
-  mobileSurface?: 'home' | 'automation';
+  mobileSurface?: 'automation';
 }
 
 function AppContent({
@@ -214,6 +214,7 @@ function AppContent({
   const isMobile = useIsMobile();
   const useInstanceRail = useMediaQuery('(min-width: 1200px)');
   const [mobileNavSlot, setMobileNavSlot] = useState<HTMLDivElement | null>(null);
+  const [mobileScreenshotOpen, setMobileScreenshotOpen] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
 
   // 启用 MAA 回调日志监听
@@ -2039,7 +2040,7 @@ function AppContent({
 
   // 计算显示标题（根据 ProjectInterface V2 协议）
   const getDisplayTitle = () => {
-    if (!projectInterface) return { title: 'MXU', subtitle: 'MaaFramework 下一代通用 GUI' };
+    if (!projectInterface) return { title: 'FGAA', subtitle: 'FGO Automation & Assistant' };
 
     const langKey = getInterfaceLangKey(language);
     const translations = interfaceTranslations[langKey];
@@ -2106,8 +2107,8 @@ function AppContent({
           </Suspense>
         )}
 
-        {/* 新用户引导覆盖层 - 仅在右侧面板可见时显示 */}
-        {automationVisible && !onboardingCompleted && !rightPanelCollapsed && currentPage === 'main' && (
+        {/* 新用户引导覆盖层 - 仅在桌面端右侧面板可见时显示 */}
+        {automationVisible && !mobileSurface && !onboardingCompleted && !rightPanelCollapsed && currentPage === 'main' && (
           <Suspense fallback={null}>
             <LazyOnboardingOverlay />
           </Suspense>
@@ -2149,12 +2150,10 @@ function AppContent({
         )}
 
         <div className={`flex flex-1 min-h-0 min-w-0 ${useInstanceRail && !mobileSurface ? 'flex-row' : 'flex-col'}`}>
-          {mobileSurface !== 'home' && (
-            <TabBar
-              orientation={useInstanceRail && !mobileSurface ? 'vertical' : 'horizontal'}
-              leading={isMobile && <div className="contents" ref={setMobileNavSlot} />}
-            />
-          )}
+          <TabBar
+            orientation={useInstanceRail && !mobileSurface ? 'vertical' : 'horizontal'}
+            leading={isMobile && <div className="contents" ref={setMobileNavSlot} />}
+          />
 
           {currentPage !== 'main' && !(currentPage === 'settings' && settingsInProductShell) ? (
             <>
@@ -2171,19 +2170,23 @@ function AppContent({
               </div>
             </>
           ) : mobileSurface ? (
-            <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid={`android-${mobileSurface}`}>
-              <div hidden={mobileSurface !== 'home'} className="flex-1 min-h-0 flex flex-col overflow-hidden p-2 gap-3">
-                <div className="shrink-0 min-h-0 max-h-[60%] overflow-y-auto space-y-3">
-                  <ConnectionPanel />
-                  <ScreenshotPanel />
-                </div>
-                <LogsPanel />
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="android-automation">
+              <div className="shrink-0 border-b border-border bg-bg-secondary/70 px-2.5 py-2">
+                <ConnectionPanel
+                  compactMobile
+                  onOpenScreenshot={() => setMobileScreenshotOpen(true)}
+                />
               </div>
-              <div hidden={mobileSurface !== 'automation'} className="h-full min-h-0 flex flex-col">
+              <div className="flex-1 min-h-0 flex flex-col">
                 <TaskList />
                 {showAddTaskPanel && <AddTaskPanel />}
                 {toolbar}
               </div>
+              <ScreenshotPanel
+                modalMode
+                modalOpen={mobileScreenshotOpen}
+                onCloseModal={() => setMobileScreenshotOpen(false)}
+              />
             </div>
           ) : isMobile ? (
             /* 移动端竖屏布局：单列纵向堆叠 */

@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
+import {
+  settingsPrimaryButtonClass,
+  settingsSecondaryButtonClass,
+  SettingsSectionBlock,
+} from '@/components/settings/SettingsPrimitives';
 
 type CaptureStatus = {
   active: boolean;
@@ -18,6 +23,7 @@ export function AndroidCaptureSettings() {
   const [revision, setRevision] = useState(0);
   const generation = useRef(0);
   const operation = useRef(false);
+
   useEffect(() => {
     let alive = true;
     const refresh = async () => {
@@ -71,24 +77,71 @@ export function AndroidCaptureSettings() {
     }
   };
 
-  const state = error ? 'error' : !status ? 'checking' : status.requesting ? 'requesting'
-    : status.active ? (status.width > 0 && status.height > 0 ? 'active' : 'waitingFrame')
-      : status.error ? 'ended' : 'inactive';
+  const state = error
+    ? 'error'
+    : !status
+      ? 'checking'
+      : status.requesting
+        ? 'requesting'
+        : status.active
+          ? status.width > 0 && status.height > 0
+            ? 'active'
+            : 'waitingFrame'
+          : status.error
+            ? 'ended'
+            : 'inactive';
+
   return (
-    <section className="fga-config-card" aria-label={t('androidCapture.title')}>
-      <h3 className="fga-config-preference">{t('androidCapture.title')}</h3>
-      <p className="fga-config-preference" role="status">{t(`androidCapture.${state}`)}</p>
-      {status?.active && status.width > 0 && (
-        <p className="fga-config-preference">{t('androidInput.display', status)}</p>
-      )}
-      <p className="fga-config-preference">{t('androidCapture.description')}</p>
-      <button type="button" className="fga-config-preference"
-        disabled={busy || !status || status.active || status.requesting}
-        onClick={() => void changeCapture('start')}>{t('androidCapture.start')}</button>
-      <button type="button" className="fga-config-preference" disabled={busy}
-        onClick={() => void changeCapture('stop')}>{t('androidCapture.stop')}</button>
-      <button type="button" className="fga-config-preference" disabled={busy}
-        onClick={() => setRevision(value => value + 1)}>{t('androidCapture.refresh')}</button>
-    </section>
+    <SettingsSectionBlock title={t('androidCapture.title')}>
+      <div className="space-y-3 p-4" aria-label={t('androidCapture.title')}>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm font-medium text-text-primary">{t('androidCapture.title')}</span>
+          <span
+            role="status"
+            className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+              state === 'active'
+                ? 'bg-emerald-500/15 text-emerald-500'
+                : state === 'error' || state === 'ended'
+                  ? 'bg-error/15 text-error'
+                  : 'bg-bg-tertiary text-text-secondary'
+            }`}
+          >
+            {t(`androidCapture.${state}`)}
+          </span>
+        </div>
+        {status?.active && status.width > 0 && (
+          <p className="text-xs text-text-secondary">{t('androidInput.display', status)}</p>
+        )}
+        <p className="text-xs text-text-secondary leading-relaxed">
+          {t('androidCapture.description')}
+        </p>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button
+            type="button"
+            className={settingsPrimaryButtonClass}
+            disabled={busy || !status || status.active || status.requesting}
+            onClick={() => void changeCapture('start')}
+          >
+            {t('androidCapture.start')}
+          </button>
+          <button
+            type="button"
+            className={settingsSecondaryButtonClass}
+            disabled={busy}
+            onClick={() => void changeCapture('stop')}
+          >
+            {t('androidCapture.stop')}
+          </button>
+          <button
+            type="button"
+            className={settingsSecondaryButtonClass}
+            disabled={busy}
+            onClick={() => setRevision((value) => value + 1)}
+          >
+            {t('androidCapture.refresh')}
+          </button>
+        </div>
+      </div>
+    </SettingsSectionBlock>
   );
 }

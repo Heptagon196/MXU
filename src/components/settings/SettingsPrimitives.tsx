@@ -1,0 +1,268 @@
+import { useState, type ReactNode } from 'react';
+import { ChevronDown, ChevronLeft, ChevronRight, type LucideIcon } from 'lucide-react';
+import clsx from 'clsx';
+import { SwitchButton, SwitchInput } from '@/components/FormControls';
+
+export const settingsInputClass =
+  'w-full min-h-[40px] rounded-xl border border-border bg-bg-primary px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:cursor-not-allowed disabled:opacity-60 transition-colors';
+
+export const settingsSelectClass =
+  'min-h-[40px] rounded-xl border border-border bg-bg-primary px-3 py-2 text-sm text-text-primary focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:cursor-not-allowed disabled:opacity-60 transition-colors';
+
+export const settingsSecondaryButtonClass =
+  'inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3.5 py-2 text-xs font-medium text-text-primary hover:bg-bg-hover active:bg-bg-active disabled:cursor-not-allowed disabled:opacity-50 transition-colors';
+
+export const settingsPrimaryButtonClass =
+  'inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-transparent bg-accent px-4 py-2 text-xs font-medium text-white hover:opacity-95 active:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 transition-opacity';
+
+export function SettingsSubpageHeader({
+  title,
+  backLabel,
+  onBack,
+  right,
+}: {
+  title: string;
+  backLabel: string;
+  onBack: () => void;
+  right?: ReactNode;
+}) {
+  return (
+    <div className="sticky top-0 z-20 flex items-center gap-2 border-b border-border bg-bg-secondary/95 px-3 py-2.5 backdrop-blur">
+      <button
+        type="button"
+        onClick={onBack}
+        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2 py-1 text-sm font-medium text-accent hover:bg-bg-hover transition-colors"
+      >
+        <ChevronLeft className="h-4 w-4 shrink-0" />
+        <span className="max-w-[110px] truncate">{backLabel}</span>
+      </button>
+      <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-text-primary">{title}</h2>
+      {right && <div className="shrink-0">{right}</div>}
+    </div>
+  );
+}
+
+export function SettingsSectionBlock({
+  title,
+  description,
+  children,
+}: {
+  title?: string;
+  description?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="space-y-2">
+      {(title || description) && (
+        <div className="px-1 space-y-0.5">
+          {title && (
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+              {title}
+            </h3>
+          )}
+          {description && <p className="text-xs text-text-muted">{description}</p>}
+        </div>
+      )}
+      <div className="overflow-hidden rounded-2xl border border-border bg-bg-secondary divide-y divide-border/70">
+        {children}
+      </div>
+    </section>
+  );
+}
+
+export function SettingsNavRow({
+  id,
+  icon: Icon,
+  iconTone = 'accent',
+  title,
+  subtitle,
+  badge,
+  onClick,
+}: {
+  id?: string;
+  icon: LucideIcon;
+  iconTone?: 'accent' | 'emerald' | 'amber' | 'slate' | 'rose';
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  onClick: () => void;
+}) {
+  const toneClasses: Record<typeof iconTone, string> = {
+    accent: 'bg-accent/12 text-accent',
+    emerald: 'bg-emerald-500/12 text-emerald-500',
+    amber: 'bg-amber-500/12 text-amber-500',
+    slate: 'bg-bg-tertiary text-text-secondary',
+    rose: 'bg-rose-500/12 text-rose-500',
+  };
+  return (
+    <button
+      id={id}
+      type="button"
+      onClick={onClick}
+      className="flex min-h-[58px] w-full items-center gap-3 px-4 py-3 text-left hover:bg-bg-hover/70 active:bg-bg-active/60 transition-colors"
+    >
+      <span
+        className={clsx(
+          'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl',
+          toneClasses[iconTone],
+        )}
+      >
+        <Icon className="h-[18px] w-[18px]" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium text-text-primary">{title}</span>
+        {subtitle && (
+          <span className="mt-0.5 block truncate text-xs text-text-secondary">{subtitle}</span>
+        )}
+      </span>
+      {badge && (
+        <span className="shrink-0 rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-medium text-text-secondary">
+          {badge}
+        </span>
+      )}
+      <ChevronRight className="h-4 w-4 shrink-0 text-text-muted" />
+    </button>
+  );
+}
+
+export function SettingsSwitchRow({
+  title,
+  subtitle,
+  checked,
+  onChange,
+  disabled,
+  name,
+}: {
+  title: string;
+  subtitle?: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+  name?: string;
+}) {
+  return (
+    <div className="flex min-h-[52px] items-center justify-between gap-4 px-4 py-3">
+      <div className="min-w-0 flex-1">
+        <div className="text-sm text-text-primary">{title}</div>
+        {subtitle && <p className="mt-0.5 text-xs text-text-secondary">{subtitle}</p>}
+      </div>
+      {name ? (
+        <SwitchInput
+          name={name}
+          checked={checked}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.checked)}
+        />
+      ) : (
+        <SwitchButton value={checked} onChange={onChange} disabled={disabled} aria-label={title} />
+      )}
+    </div>
+  );
+}
+
+export function SettingsControlRow({
+  title,
+  subtitle,
+  control,
+  stacked = false,
+}: {
+  title: string;
+  subtitle?: string;
+  control: ReactNode;
+  stacked?: boolean;
+}) {
+  return (
+    <div
+      className={clsx(
+        'px-4 py-3',
+        stacked ? 'space-y-2' : 'flex min-h-[52px] items-center justify-between gap-4',
+      )}
+    >
+      <div className="min-w-0 flex-1">
+        <div className="text-sm text-text-primary">{title}</div>
+        {subtitle && <p className="mt-0.5 text-xs text-text-secondary">{subtitle}</p>}
+      </div>
+      <div className={stacked ? 'w-full' : 'shrink-0'}>{control}</div>
+    </div>
+  );
+}
+
+export function SettingsCollapsibleCard({
+  title,
+  subtitle,
+  defaultOpen = false,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="overflow-hidden rounded-2xl border border-border bg-bg-secondary">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-[52px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-bg-hover/70 transition-colors"
+      >
+        <div className="min-w-0">
+          <div className="text-sm font-medium text-text-primary">{title}</div>
+          {subtitle && <div className="mt-0.5 text-xs text-text-secondary">{subtitle}</div>}
+        </div>
+        <ChevronDown
+          className={clsx(
+            'h-4 w-4 shrink-0 text-text-secondary transition-transform duration-150',
+            open && 'rotate-180',
+          )}
+        />
+      </button>
+      {open && <div className="border-t border-border/70 divide-y divide-border/70">{children}</div>}
+    </div>
+  );
+}
+
+export function SettingsStickySaveBar({
+  dirty,
+  saving,
+  statusText,
+  isError = false,
+  saveLabel,
+  onSave,
+  extraAction,
+}: {
+  dirty: boolean;
+  saving?: boolean;
+  statusText?: string;
+  isError?: boolean;
+  saveLabel: string;
+  onSave?: () => void;
+  extraAction?: ReactNode;
+}) {
+  if (!dirty && !statusText && !saving) return null;
+  return (
+    <div className="sticky bottom-0 z-20 -mx-4 mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border bg-bg-secondary/95 px-4 py-3 backdrop-blur">
+      <span
+        role="status"
+        className={clsx(
+          'text-xs font-medium',
+          isError ? 'text-error' : dirty ? 'text-amber-500' : 'text-emerald-500',
+        )}
+      >
+        {statusText}
+      </span>
+      <div className="flex items-center gap-2">
+        {extraAction}
+        <button
+          type={onSave ? 'button' : 'submit'}
+          disabled={saving}
+          onClick={onSave}
+          className={settingsPrimaryButtonClass}
+        >
+          {saveLabel}
+        </button>
+      </div>
+    </div>
+  );
+}

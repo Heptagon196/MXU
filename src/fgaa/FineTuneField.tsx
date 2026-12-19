@@ -14,7 +14,7 @@ export function FineTuneField({
   name: GlobalKey;
   initialValue: number;
   resetVersion: number;
-  onEdited(): void;
+  onEdited(nextValue?: number): void;
 }) {
   const { t } = useTranslation('fgaa');
   const [value, setValue] = useState(String(initialValue));
@@ -25,7 +25,8 @@ export function FineTuneField({
   const label = t(`globals.fields.${name}`);
   const change = (next: string) => {
     setValue(next);
-    onEdited();
+    const parsed = Number(next);
+    onEdited(next !== '' && !Number.isNaN(parsed) ? parsed : undefined);
   };
   useEffect(() => {
     if (lastReset.current !== resetVersion) {
@@ -54,8 +55,9 @@ export function FineTuneField({
         <input
           type="range"
           aria-label={t('globals.fieldSlider', { name: label })}
+          className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full accent-accent"
           style={{
-            background: `linear-gradient(to right, var(--fga-config-primary) ${Math.min(100, Math.max(0, ((numeric - min) / (max - min)) * 100))}%, var(--fga-config-line) 0)`,
+            background: `linear-gradient(to right, var(--color-accent) ${Math.min(100, Math.max(0, ((numeric - min) / (max - min)) * 100))}%, var(--color-border) 0)`,
           }}
           min={min}
           max={max}

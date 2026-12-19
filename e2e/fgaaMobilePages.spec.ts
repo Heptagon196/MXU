@@ -1,34 +1,65 @@
 import { test, expect } from '@playwright/test';
 import { createFgaInterface } from '../src/fgaa/taskInterface';
 
-for (const viewport of [{ width: 390, height: 844 }, { width: 1000, height: 600 }]) {
-  test(`Android separates Home and uses page drawers at ${viewport.width}`, async ({ page }) => {
+for (const viewport of [
+  { width: 390, height: 844 },
+  { width: 1000, height: 600 },
+]) {
+  test(`Android unified sidebar, tasks connection bar, screenshot modal, schedule & logs page at ${viewport.width}`, async ({
+    page,
+  }) => {
     await page.setViewportSize(viewport);
-    await page.route('**/api/interface', route => route.fulfill({ json: { interface: createFgaInterface(), translations: {}, basePath: '', dataPath: '/fixture' } }));
-    await page.route('**/api/config', route => route.fulfill({ status: 404 }));
-    await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
+    await page.route('**/api/interface', (route) =>
+      route.fulfill({
+        json: { interface: createFgaInterface(), translations: {}, basePath: '', dataPath: '/fixture' },
+      }),
+    );
+    await page.route('**/api/config', (route) => route.fulfill({ status: 404 }));
+    await page.addInitScript(() => {
+      localStorage.setItem('mxu-language', 'zh-CN');
+      Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
+    });
     await page.goto('/');
-    await page.getByRole('button', { name: '跳过（DEV）', exact: true }).click();
-    await page.evaluate(() => Object.defineProperty(window, '__FGAA_ANDROID__', { value: true }));
-    await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
-    const menu = page.getByRole('button', { name: '打开导航菜单', exact: true });
-    await menu.click();
-    const drawer = page.getByRole('dialog', { name: '战斗配置', exact: true });
+
+    // Default landing page is Chaldea (tab 0)
+    await expect(page.getByRole('tab', { name: 'Chaldea', exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+
+    // Tasks page: compact connection bar above TaskList + screenshot modal
+    await page.getByRole('tab', { name: '任务', exact: true }).click();
+    await expect(page.getByTestId('android-automation')).toBeVisible();
+    await expect(page.locator('#fgaa-mode-local')).toBeVisible();
+    await expect(page.locator('#fgaa-mode-virtual')).toBeVisible();
+    await expect(page.locator('#fgaa-mobile-connection-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    await expect(page.locator('#fgaa-mobile-screenshot-modal')).toHaveCount(0);
+    await page.locator('#fgaa-mobile-screenshot-button').click();
+    await expect(page.locator('#fgaa-mobile-screenshot-modal')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#fgaa-mobile-screenshot-modal')).toHaveCount(0);
+
+    // Battle page portals its config list into the ONE global sidebar
+    await page.getByRole('tab', { name: '战斗', exact: true }).click();
+    await page.locator('#fgaa-mobile-menu-button').click();
+    const drawer = page.getByRole('dialog', { name: '导航菜单', exact: true });
     await expect(drawer).toBeVisible();
     await expect(drawer.getByRole('button', { name: /导出全部/ })).toBeVisible();
-    await page.keyboard.press('Escape');
+    await expect(drawer.locator('#fgaa-drawer-chaldea-servants')).toBeVisible();
+
+    // Dedicated Run Logs page via global sidebar
+    await drawer.locator('#fgaa-drawer-logs').click();
     await expect(drawer).not.toBeVisible();
-    await page.getByRole('tab', { name: '全局设置', exact: true }).click();
-    await expect(page.getByRole('navigation', { name: '设置', exact: true })).not.toBeVisible();
-    await page.locator('#fgaa-page-settings header button, #fgaa-page-settings button[aria-label]').first().click();
-    await page.getByRole('navigation', { name: '设置', exact: true }).getByRole('button', { name: 'FGA', exact: true }).click();
-    await expect(page.getByRole('dialog')).not.toBeVisible();
-    await page.getByRole('tab', { name: '首页', exact: true }).click();
-    await expect(page.getByTestId('android-home')).toBeVisible();
-    await expect(page.getByRole('button', { name: '开始任务', exact: true })).not.toBeVisible();
-    await page.getByRole('tab', { name: '自动化', exact: true }).click();
-    await expect(page.getByTestId('android-automation')).toBeVisible();
-    await expect(page.locator('#logs-panel')).not.toBeVisible();
+    await expect(page.locator('#fgaa-page-logs')).toBeVisible();
+
+    // AI Assistant Schedule ("定时") engine via bottom bar
+    await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
+    await page.locator('#fgaa-ai-tab-plans').click();
+    await expect(page.getByText('定时执行策略')).toBeVisible();
+
     await page.screenshot({ path: `test-results/android-pages-${viewport.width}.png` });
   });
 }

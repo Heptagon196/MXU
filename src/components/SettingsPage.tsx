@@ -1,5 +1,7 @@
 import { NavigationDrawer } from '@/fgaa/NavigationDrawer';
-import { preferredScrollBehavior } from '@/utils/scroll';
+import { useShellNavigationStore } from '@/fgaa/shellNavigationStore';
+import { globalGroups, fineTuneGroups } from '@/fgaa/globalSettings';
+import { chaldeaGroups } from '@/fgaa/chaldeaSettings';
 import { PiDescription } from './PiContent';
 import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -7,10 +9,7 @@ import { useIsMobile } from '@/hooks/useIsMobile';
 import { useTranslation } from 'react-i18next';
 import {
   Paintbrush,
-  Keyboard,
   Settings2,
-  Download,
-  Bug,
   Info,
   Menu,
   LayoutGrid,
@@ -18,10 +17,19 @@ import {
   Globe,
   ArrowLeft,
   X,
+  Search,
+  Activity,
   type LucideIcon,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { ModalPortal } from './ui/Modal';
+import {
+  SettingsCollapsibleCard,
+  SettingsNavRow,
+  SettingsSectionBlock,
+  SettingsSubpageHeader,
+  settingsInputClass,
+} from './settings/SettingsPrimitives';
 
 import { useAppStore } from '@/stores/appStore';
 import { getInterfaceLangKey } from '@/i18n';
@@ -41,19 +49,52 @@ import {
   WebServerSection,
 } from './settings';
 
+interface ExtraSection {
+  id: string;
+  labelKey: string;
+  subtitle?: string;
+  icon: LucideIcon;
+  iconTone?: 'accent' | 'emerald' | 'amber' | 'slate' | 'rose';
+  group?: 'core' | 'app' | 'system';
+  content: ReactNode;
+}
+
 interface SettingsPageProps {
   embedded?: boolean;
+  active?: boolean;
   onClose?: () => void;
-  extraSections?: { id: string; labelKey: string; icon: LucideIcon; content: ReactNode }[];
+  extraSections?: ExtraSection[];
+  maintenanceExtra?: ReactNode;
+  onJumpFgaSubView?: (subView: string) => void;
   mobileNavSlot?: HTMLElement | null;
 }
-const NO_EXTRA_SECTIONS: NonNullable<SettingsPageProps['extraSections']> = [];
-const SECTION_SCROLL_OFFSET = 16;
+
+const NO_EXTRA_SECTIONS: ExtraSection[] = [];
 
 interface RenderSettingsSection extends InterfaceSettingSection {
   resolvedLabel: string;
   resolvedDescription?: string;
   resolvedIcon?: string;
+}
+
+interface CategoryItem {
+  id: string;
+  group: 'core' | 'app' | 'system';
+  icon: LucideIcon;
+  iconTone: 'accent' | 'emerald' | 'amber' | 'slate' | 'rose';
+  label: string;
+  subtitle: string;
+  keywords: string[];
+}
+
+interface SearchHit {
+  key: string;
+  title: string;
+  path: string;
+  categoryId: string;
+  fgaSubView?: string;
+  icon: LucideIcon;
+  iconTone: 'accent' | 'emerald' | 'amber' | 'slate' | 'rose';
 }
 
 function resolveSettingsText(
@@ -89,7 +130,7 @@ function useResolvedIcon(basePath: string, icon?: string): string | undefined {
 
 function TaskOptionCard({ optionKey }: { optionKey: string }) {
   return (
-    <div className="rounded-lg border border-border/60 bg-bg-primary/60 p-3">
+    <div className="rounded-xl border border-border/60 bg-bg-primary/60 p-3">
       <OptionEditor optionKey={optionKey} globalScope />
     </div>
   );
@@ -114,7 +155,7 @@ function TaskSettingsSection({
       id={`section-${section.name}`}
       open={expanded}
       onToggle={(e) => setExpanded((e.currentTarget as HTMLDetailsElement).open)}
-      className="rounded-xl border border-border bg-bg-secondary overflow-hidden"
+      className="rounded-2xl border border-border bg-bg-secondary overflow-hidden"
     >
       <summary className="list-none cursor-pointer select-none px-4 py-3 flex items-center justify-between gap-3 hover:bg-bg-hover transition-colors">
         <div className="flex items-center gap-3 min-w-0">
@@ -156,10 +197,19 @@ function TaskSettingsSection({
   );
 }
 
+function normalizeTargetSection(target: string): string {
+  if (target === 'update' || target === 'debug') return 'maintenance';
+  if (target === 'hotkeys' || target === 'webserver') return 'connectivity';
+  return target;
+}
+
 export function SettingsPage({
   onClose,
   embedded = false,
+  active = true,
   extraSections = NO_EXTRA_SECTIONS,
+  maintenanceExtra,
+  onJumpFgaSubView,
   mobileNavSlot,
 }: SettingsPageProps) {
   const { t } = useTranslation();
@@ -177,6 +227,9 @@ export function SettingsPage({
     setCurrentPage,
   } = useAppStore();
 
+  const drawerContextSlot = useShellNavigationStore((s) => s.drawerContextSlot);
+  const closeGlobalDrawer = useShellNavigationStore((s) => s.closeDrawer);
+
   // 自定义强调色编辑状态
   const [isAccentModalOpen, setIsAccentModalOpen] = useState(false);
   const [editingAccent, setEditingAccent] = useState<CustomAccent | null>(null);
@@ -184,25 +237,21 @@ export function SettingsPage({
   const [undoDeletedAccent, setUndoDeletedAccent] = useState<CustomAccent | null>(null);
   const undoTimerRef = useRef<number | null>(null);
 
-  // 打开创建模态框
   const openCreateAccentModal = useCallback(() => {
     setEditingAccent(null);
     setIsAccentModalOpen(true);
   }, []);
 
-  // 打开编辑模态框
   const openEditAccentModal = useCallback((accent: CustomAccent) => {
     setEditingAccent(accent);
     setIsAccentModalOpen(true);
   }, []);
 
-  // 关闭模态框
   const handleCloseAccentModal = useCallback(() => {
     setIsAccentModalOpen(false);
     setEditingAccent(null);
   }, []);
 
-  // 保存强调色
   const handleSaveAccent = useCallback(
     (accent: CustomAccent) => {
       if (editingAccent) {
@@ -214,17 +263,14 @@ export function SettingsPage({
     [editingAccent, addCustomAccent, updateCustomAccent],
   );
 
-  // 执行删除
   const performDeleteCustomAccent = useCallback(
     (id: string) => {
       const accent = customAccents.find((a) => a.id === id);
       if (!accent) return;
-
       if (undoTimerRef.current) {
         window.clearTimeout(undoTimerRef.current);
         undoTimerRef.current = null;
       }
-
       removeCustomAccent(id);
       setUndoDeletedAccent(accent);
       undoTimerRef.current = window.setTimeout(() => {
@@ -235,7 +281,6 @@ export function SettingsPage({
     [customAccents, removeCustomAccent],
   );
 
-  // 处理删除（可能需要确认）
   const handleDeleteAccent = useCallback(
     (id: string) => {
       if (confirmBeforeDelete) {
@@ -247,7 +292,6 @@ export function SettingsPage({
     [confirmBeforeDelete, performDeleteCustomAccent],
   );
 
-  // 撤销删除
   const handleUndoDeleteAccent = useCallback(() => {
     if (!undoDeletedAccent) return;
     if (undoTimerRef.current) {
@@ -268,7 +312,6 @@ export function SettingsPage({
   const settingsSections = useMemo<RenderSettingsSection[]>(() => {
     const sections = projectInterface?.setting || [];
     const langMap = interfaceTranslations[langKey] || {};
-
     return sections.map((section) => ({
       ...section,
       resolvedLabel: resolveSettingsText(section.label, section.name, langMap),
@@ -277,319 +320,560 @@ export function SettingsPage({
     }));
   }, [projectInterface?.setting, interfaceTranslations, langKey]);
 
-  // 目录索引配置
-  const tocItems = useMemo(() => {
-    const items: { id: string; icon: LucideIcon; labelKey: string }[] = [{ id: 'appearance', icon: Paintbrush, labelKey: 'settings.appearance' }];
-    if (settingsSections.length > 0) {
-      items.push({ id: 'task-settings', icon: LayoutGrid, labelKey: 'settings.taskSettings' });
-    }
-    items.push({ id: 'general', icon: Settings2, labelKey: 'settings.general' });
-    items.push({ id: 'hotkeys', icon: Keyboard, labelKey: 'settings.hotkeys' });
-    items.push({ id: 'webserver', icon: Globe, labelKey: 'webserver.title' });
-    if (projectInterface?.mirrorchyan_rid) {
-      items.push({ id: 'update', icon: Download, labelKey: 'mirrorChyan.title' });
-    }
-    items.push(...extraSections.map(({ id, icon, labelKey }) => ({ id, icon, labelKey })));
-    items.push(
-      { id: 'debug', icon: Bug, labelKey: 'debug.title' },
-      { id: 'about', icon: Info, labelKey: 'about.title' },
-    );
-    return items;
-  }, [projectInterface?.mirrorchyan_rid, settingsSections.length, extraSections]);
-
-  // 当前高亮的 section
-  const [activeSection, setActiveSection] = useState('appearance');
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const narrow = useIsMobile();
   const android = '__FGAA_ANDROID__' in window;
-  const isMobile = android || !!mobileNavSlot || (!embedded && narrow);
+  const isMobile = android || !!mobileNavSlot || narrow;
+
+  // Build structured hierarchical categories
+  const categories = useMemo<CategoryItem[]>(() => {
+    const list: CategoryItem[] = [];
+    for (const extra of extraSections) {
+      list.push({
+        id: extra.id,
+        group: extra.group ?? 'core',
+        icon: extra.icon,
+        iconTone: extra.iconTone ?? 'accent',
+        label: t(extra.labelKey),
+        subtitle: extra.subtitle ?? '',
+        keywords: [t(extra.labelKey), extra.subtitle ?? '', extra.id],
+      });
+    }
+    list.push({
+      id: 'appearance',
+      group: 'app',
+      icon: Paintbrush,
+      iconTone: 'accent',
+      label: t('settings.appearance'),
+      subtitle: '明暗主题、强调色、皮肤、背景与刘海屏',
+      keywords: ['外观', '主题', '暗色', '浅色', '强调色', '皮肤', '背景', '刘海', 'appearance', 'theme', 'accent'],
+    });
+    list.push({
+      id: 'general',
+      group: 'app',
+      icon: Settings2,
+      iconTone: 'slate',
+      label: t('settings.general'),
+      subtitle: '语言、启动行为、删除确认与通知偏好',
+      keywords: ['常规', '通用', '语言', '启动', '通知', '确认', 'general', 'language'],
+    });
+    if (settingsSections.length > 0) {
+      list.push({
+        id: 'task-settings',
+        group: 'app',
+        icon: LayoutGrid,
+        iconTone: 'emerald',
+        label: t('settings.taskSettings'),
+        subtitle: '项目接口定义的全局任务选项',
+        keywords: ['任务设置', '全局选项', ...settingsSections.map((s) => s.resolvedLabel)],
+      });
+    }
+    list.push({
+      id: 'maintenance',
+      group: 'system',
+      icon: Activity,
+      iconTone: 'amber',
+      label: '更新与诊断',
+      subtitle: '更新检查、组件版本、脱敏诊断、资源修复与调试日志',
+      keywords: ['更新', '诊断', '日志', '调试', '修复', '回滚', '版本', 'update', 'debug', 'diagnostics', 'repair'],
+    });
+    list.push({
+      id: 'connectivity',
+      group: 'system',
+      icon: Globe,
+      iconTone: 'slate',
+      label: '网络与快捷工具',
+      subtitle: `${t('webserver.title')} · ${t('settings.hotkeys')}`,
+      keywords: ['web', '服务', '远程', '快捷键', '热键', 'hotkey', 'webserver'],
+    });
+    list.push({
+      id: 'about',
+      group: 'system',
+      icon: Info,
+      iconTone: 'slate',
+      label: t('about.title'),
+      subtitle: '版本信息、致谢与开源许可',
+      keywords: ['关于', '版本', '许可', '开源', 'about', 'license'],
+    });
+    return list;
+  }, [extraSections, settingsSections, t]);
+
+  // Mobile defaults to Level 1 Hub (null); Desktop defaults to first category
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(() =>
+    isMobile ? null : categories[0]?.id ?? 'appearance',
+  );
+  const [searchQuery, setSearchQuery] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
-  const navRef = useRef<HTMLElement>(null);
-
-  const closeDrawer = useCallback(() => {
-    setDrawerOpen(false);
-    menuButtonRef.current?.focus({ preventScroll: true });
-  }, []);
 
   useEffect(() => {
-    if (!drawerOpen) return;
-    if (!isMobile) {
-      setDrawerOpen(false);
-      return;
+    if (!isMobile && selectedCategory === null && categories[0]) {
+      setSelectedCategory(categories[0].id);
     }
-    navRef.current?.querySelector<HTMLButtonElement>('[aria-current]')?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeDrawer();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [isMobile, drawerOpen, closeDrawer]);
+  }, [isMobile, selectedCategory, categories]);
 
-  // 为最后一个分区保留足够的滚动空间，并随容器尺寸变化更新。
-  useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
-
-    const updateScrollHeight = () => {
-      container.style.setProperty('--settings-scroll-height', `${container.clientHeight}px`);
-    };
-    updateScrollHeight();
-
-    const observer = new ResizeObserver(updateScrollHeight);
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, []);
-
-  // 滚动到指定 section
-  const scrollToSection = useCallback(
-    (sectionId: string) => {
-      const element = document.getElementById(`section-${sectionId}`);
-      if (element && scrollContainerRef.current) {
-        const container = scrollContainerRef.current;
-        // 尺寸变化后的观察器回调可能尚未执行，定位前同步补足滚动空间。
-        container.style.setProperty('--settings-scroll-height', `${container.clientHeight}px`);
-        const elementTop = element.offsetTop - container.offsetTop;
-        container.scrollTo({
-          top: elementTop - SECTION_SCROLL_OFFSET,
-          behavior: preferredScrollBehavior(),
-        });
-      }
-      if (drawerOpen) closeDrawer();
-    },
-    [drawerOpen, closeDrawer],
-  );
-
-  // 由外部（如更新气泡里的加速下载入口）指定的目标分区，进入设置页后自动滚过去
   useEffect(() => {
     if (!settingsTargetSection) return;
+    const normalized = normalizeTargetSection(settingsTargetSection);
+    if (categories.some((c) => c.id === normalized)) {
+      setSelectedCategory(normalized);
+    }
+    setSettingsTargetSection(null);
+  }, [settingsTargetSection, setSettingsTargetSection, categories]);
 
-    const target = settingsTargetSection;
-    setActiveSection(target);
-    // 等一帧让页面切换后的布局稳定，否则 offsetTop 可能还没到位。
-    // 清空必须放在回调里：若提前清空，依赖变化会让 cleanup 在这一帧结束前取消掉 rAF。
-    const raf = requestAnimationFrame(() => {
-      scrollToSection(target);
-      setSettingsTargetSection(null);
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [settingsTargetSection, setSettingsTargetSection, scrollToSection]);
+  // Search index covering categories, nested subcategories, FGA fields & Chaldea fields
+  const searchHits = useMemo<SearchHit[]>(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const hits: SearchHit[] = [];
 
-  // 监听滚动，更新当前高亮的 section
-  useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
+    for (const cat of categories) {
+      const hay = `${cat.label} ${cat.subtitle} ${cat.keywords.join(' ')}`.toLowerCase();
+      if (hay.includes(q)) {
+        hits.push({
+          key: `cat:${cat.id}`,
+          title: cat.label,
+          path: cat.subtitle,
+          categoryId: cat.id,
+          icon: cat.icon,
+          iconTone: cat.iconTone,
+        });
+      }
+    }
 
-    const handleScroll = () => {
-      const sections = tocItems
-        .map((item) => ({
-          id: item.id,
-          element: document.getElementById(`section-${item.id}`),
-        }))
-        .filter((s) => s.element);
-
-      const scrollTop = container.scrollTop;
-
-      for (let i = sections.length - 1; i >= 0; i--) {
-        const section = sections[i];
-        if (section.element) {
-          const sectionTop = section.element.offsetTop - container.offsetTop;
-          if (scrollTop >= sectionTop - 100) {
-            setActiveSection(section.id);
-            break;
+    const fgaCat = categories.find((c) => c.id === 'fgaa-fga');
+    if (fgaCat) {
+      const nestedEntries: { title: string; sub: string; kw: string }[] = [
+        { title: t('fgaa:globals.groups.storage'), sub: 'storage', kw: '存储 目录 助战图库 录像 storage' },
+        { title: t('fgaa:globals.groups.advanced'), sub: 'advanced', kw: '高级 advanced' },
+        { title: t('fgaa:globals.fineTune'), sub: 'fineTune', kw: '微调 参数 延迟 滑动 助战 fine tune' },
+        ...(android
+          ? [{ title: 'Android 运行时与权限', sub: 'android', kw: 'android shizuku 无障碍 截屏 屏保 权限 独立屏' }]
+          : []),
+      ];
+      for (const item of nestedEntries) {
+        if (`${item.title} ${item.kw}`.toLowerCase().includes(q)) {
+          hits.push({
+            key: `fga-sub:${item.sub}`,
+            title: item.title,
+            path: `${fgaCat.label} → ${item.title}`,
+            categoryId: 'fgaa-fga',
+            fgaSubView: item.sub,
+            icon: fgaCat.icon,
+            iconTone: fgaCat.iconTone,
+          });
+        }
+      }
+      for (const [group, keys] of Object.entries(globalGroups)) {
+        const subView =
+          group === 'battle'
+            ? 'root'
+            : group === 'advanced'
+              ? 'advanced'
+              : (fineTuneGroups as readonly string[]).includes(group)
+                ? 'fineTune'
+                : 'root';
+        for (const key of keys) {
+          const fieldLabel = t(`fgaa:globals.fields.${key}`, { defaultValue: key });
+          if (`${fieldLabel} ${key}`.toLowerCase().includes(q)) {
+            hits.push({
+              key: `fga-field:${key}`,
+              title: fieldLabel,
+              path: `${fgaCat.label} → ${t(`fgaa:globals.groups.${group}`)}`,
+              categoryId: 'fgaa-fga',
+              fgaSubView: subView,
+              icon: fgaCat.icon,
+              iconTone: fgaCat.iconTone,
+            });
           }
         }
       }
-    };
+    }
 
-    container.addEventListener('scroll', handleScroll);
-    return () => container.removeEventListener('scroll', handleScroll);
-  }, [tocItems]);
+    const chaldeaCat = categories.find((c) => c.id === 'fgaa-chaldea');
+    if (chaldeaCat) {
+      for (const [group, keys] of Object.entries(chaldeaGroups)) {
+        for (const key of keys) {
+          const fieldLabel = t(`fgaa:chaldeaSettings.fields.${key}`, { defaultValue: key });
+          if (`${fieldLabel} ${key}`.toLowerCase().includes(q)) {
+            hits.push({
+              key: `chaldea-field:${key}`,
+              title: fieldLabel,
+              path: `${chaldeaCat.label} → ${t(`fgaa:chaldeaSettings.${group}`)}`,
+              categoryId: 'fgaa-chaldea',
+              icon: chaldeaCat.icon,
+              iconTone: chaldeaCat.iconTone,
+            });
+          }
+        }
+      }
+    }
+
+    return hits
+      .sort((a, b) => {
+        const score = (hit: SearchHit) => {
+          const title = hit.title.toLowerCase();
+          if (title === q) return 0;
+          if (title.startsWith(q)) return 1;
+          if (title.includes(q)) return 2;
+          return 3;
+        };
+        return score(a) - score(b);
+      })
+      .slice(0, 24);
+  }, [searchQuery, categories, t, android]);
+
+  const openCategory = useCallback(
+    (categoryId: string, fgaSubView?: string) => {
+      setSelectedCategory(categoryId);
+      setSearchQuery('');
+      if (categoryId === 'fgaa-fga' && fgaSubView) {
+        onJumpFgaSubView?.(fgaSubView);
+      }
+      setDrawerOpen(false);
+      closeGlobalDrawer();
+    },
+    [onJumpFgaSubView, closeGlobalDrawer],
+  );
+
+  const groupMeta: { id: 'core' | 'app' | 'system'; title: string }[] = [
+    { id: 'core', title: '核心功能' },
+    { id: 'app', title: '外观与常规' },
+    { id: 'system', title: '系统与维护' },
+  ];
+
+  const renderCategoryContent = (categoryId: string) => {
+    const extra = extraSections.find((item) => item.id === categoryId);
+    if (extra) return extra.content;
+
+    switch (categoryId) {
+      case 'appearance':
+        return (
+          <AppearanceSection
+            onOpenCreateAccentModal={openCreateAccentModal}
+            onOpenEditAccentModal={openEditAccentModal}
+            onDeleteAccent={handleDeleteAccent}
+          />
+        );
+      case 'general':
+        return <GeneralSection />;
+      case 'task-settings':
+        return (
+          <div className="space-y-4">
+            {settingsSections.map((section) => (
+              <TaskSettingsSection
+                key={section.name}
+                section={section}
+                projectInterface={projectInterface}
+              />
+            ))}
+          </div>
+        );
+      case 'maintenance':
+        return (
+          <div className="space-y-4">
+            {projectInterface?.mirrorchyan_rid && <UpdateSection />}
+            {maintenanceExtra}
+            <SettingsCollapsibleCard
+              title={t('debug.title')}
+              subtitle="运行日志导出、开发者诊断与底层选项"
+              defaultOpen={!android}
+            >
+              <div className="p-4">
+                <DebugSection />
+              </div>
+            </SettingsCollapsibleCard>
+          </div>
+        );
+      case 'connectivity':
+        return (
+          <div className="space-y-4">
+            <SettingsCollapsibleCard
+              title={t('webserver.title')}
+              subtitle="局域网 WebUI 远程访问服务"
+              defaultOpen={!android}
+            >
+              <div className="p-4">
+                <WebServerSection />
+              </div>
+            </SettingsCollapsibleCard>
+            <SettingsCollapsibleCard
+              title={t('settings.hotkeys')}
+              subtitle="桌面端全局启动与停止快捷键"
+              defaultOpen={!android}
+            >
+              <div className="p-4">
+                <HotkeySection />
+              </div>
+            </SettingsCollapsibleCard>
+          </div>
+        );
+      case 'about':
+        return <AboutSection />;
+      default:
+        return null;
+    }
+  };
+
+  const activeCategoryMeta = categories.find((c) => c.id === selectedCategory);
+
+  const searchBar = (
+    <div className="relative">
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
+      <input
+        id="fgaa-settings-search"
+        type="text"
+        role="searchbox"
+        value={searchQuery}
+        onChange={(e) => setSearchQuery(e.target.value)}
+        placeholder="搜索设置项（如：微调、密钥、镜像、主题、屏保…）"
+        aria-label="搜索设置"
+        className={`${settingsInputClass} pl-9 pr-9`}
+      />
+      {searchQuery && (
+        <button
+          type="button"
+          aria-label="清除搜索"
+          onClick={() => setSearchQuery('')}
+          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  );
+
+  const categoryJumpList = (
+    <div className="space-y-1 p-2">
+      <div className="px-2 pb-1 text-xs font-semibold uppercase tracking-wider text-text-secondary">
+        {t('fgaa:mobileShell.contextSettingsToc')}
+      </div>
+      <button
+        type="button"
+        onClick={() => {
+          setSelectedCategory(null);
+          closeGlobalDrawer();
+        }}
+        className={clsx(
+          'flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors',
+          selectedCategory === null
+            ? 'bg-accent/15 font-medium text-accent'
+            : 'text-text-primary hover:bg-bg-hover',
+        )}
+      >
+        <LayoutGrid className="h-4 w-4 shrink-0" />
+        <span>全部设置分类</span>
+      </button>
+      {categories.map((item) => {
+        const Icon = item.icon;
+        const isActive = selectedCategory === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            aria-current={isActive ? 'location' : undefined}
+            onClick={() => openCategory(item.id)}
+            className={clsx(
+              'flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors',
+              isActive
+                ? 'bg-accent/15 font-medium text-accent'
+                : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+            )}
+          >
+            <Icon className="h-4 w-4 shrink-0" />
+            <span className="truncate">{item.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
     <div data-skin-slot="settings" className="flex-1 min-h-0 flex flex-col bg-bg-primary">
-      {mobileNavSlot ? (
-        <>
-          <h1 className="sr-only">{t('settings.title')}</h1>
-          {createPortal(
+      {/* Standalone header only when not embedded in ProductShell */}
+      {!embedded && (
+        <div className="flex items-center gap-3 px-4 py-3 bg-bg-secondary border-b border-border">
+          {isMobile && !android && (
             <button
               ref={menuButtonRef}
-              type="button"
-              className={clsx(
-                'shrink-0 p-2 rounded-md transition-colors',
-                drawerOpen ? 'bg-accent/10 text-accent' : 'hover:bg-bg-hover text-text-secondary',
-              )}
-              aria-expanded={drawerOpen}
-              aria-controls="settings-nav"
-              aria-label={t(drawerOpen ? 'settings.closeNav' : 'settings.openNav')}
-              onClick={() => setDrawerOpen(!drawerOpen)}
+              onClick={() => setDrawerOpen(true)}
+              className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
+              aria-label={t('settings.openNav')}
             >
-              {drawerOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-            </button>,
-            mobileNavSlot,
+              <Menu className="w-5 h-5 text-text-secondary" />
+            </button>
           )}
-        </>
-      ) : (
-        (!embedded || android) && (
-          <div className="flex items-center gap-3 px-4 py-3 bg-bg-secondary border-b border-border">
-            {isMobile && (
-              <button
-                ref={menuButtonRef}
-                onClick={() => setDrawerOpen(true)}
-                className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
-                title={t('settings.openNav')}
-                aria-label={t('settings.openNav')}
-              >
-                <Menu className="w-5 h-5 text-text-secondary" />
-              </button>
-            )}
-            {!android && (
-              <button
-                onClick={onClose ?? (() => setCurrentPage('main'))}
-                className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
-              >
-                <ArrowLeft className="w-5 h-5 text-text-secondary" />
-              </button>
-            )}
-            <h1 className="text-lg font-semibold text-text-primary">{t('settings.title')}</h1>
-          </div>
-        )
+          <button
+            onClick={onClose ?? (() => setCurrentPage('main'))}
+            className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
+          >
+            <ArrowLeft className="w-5 h-5 text-text-secondary" />
+          </button>
+          <h1 className="text-lg font-semibold text-text-primary">{t('settings.title')}</h1>
+        </div>
       )}
 
-      {/* 主体区域：左侧目录 + 右侧内容 */}
-      <div className="flex-1 flex overflow-hidden relative">
+      {/* Portal Settings TOC into the unified Global Sidebar on Android */}
+      {android && active && drawerContextSlot && createPortal(categoryJumpList, drawerContextSlot)}
+
+      {/* Non-Android narrow standalone drawer fallback */}
+      {isMobile && !android && (
+        <NavigationDrawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          title={t('settings.title')}
+        >
+          {categoryJumpList}
+        </NavigationDrawer>
+      )}
+
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {/* Desktop left category rail */}
         {!isMobile && (
           <nav
-            ref={navRef}
             id="settings-nav"
             aria-label={t('settings.title')}
-            className="w-48 lg:w-56 overflow-y-auto flex-shrink-0 border-r border-border p-3 space-y-1 bg-bg-secondary"
+            className="w-64 shrink-0 overflow-y-auto border-r border-border bg-bg-secondary p-3 space-y-4"
           >
-            {tocItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeSection === item.id;
-              return (
-                <button
-                  key={item.id}
-                  aria-current={isActive ? 'location' : undefined}
-                  onClick={() => scrollToSection(item.id)}
-                  className={clsx(
-                    'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left',
-                    isActive
-                      ? 'bg-accent-light text-text-primary font-semibold'
-                      : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
-                  )}
-                >
-                  <Icon className="w-4 h-4 flex-shrink-0" />
-                  <span className="truncate">{t(item.labelKey)}</span>
-                </button>
-              );
-            })}
+            {searchBar}
+            {searchQuery.trim() ? (
+              <div className="space-y-1">
+                {searchHits.length === 0 ? (
+                  <p className="px-2 py-4 text-center text-xs text-text-muted">未找到匹配的设置项</p>
+                ) : (
+                  searchHits.map((hit) => {
+                    const HitIcon = hit.icon;
+                    return (
+                      <button
+                        key={hit.key}
+                        type="button"
+                        onClick={() => openCategory(hit.categoryId, hit.fgaSubView)}
+                        className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-bg-hover transition-colors"
+                      >
+                        <HitIcon className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+                        <span className="min-w-0">
+                          <span className="block truncate text-xs font-medium text-text-primary">
+                            {hit.title}
+                          </span>
+                          <span className="block truncate text-[11px] text-text-muted">
+                            {hit.path}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            ) : (
+              groupMeta.map((grp) => {
+                const items = categories.filter((c) => c.group === grp.id);
+                if (!items.length) return null;
+                return (
+                  <div key={grp.id} className="space-y-1">
+                    <div className="px-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                      {grp.title}
+                    </div>
+                    {items.map((item) => {
+                      const Icon = item.icon;
+                      const isActive = selectedCategory === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-current={isActive ? 'location' : undefined}
+                          onClick={() => openCategory(item.id)}
+                          className={clsx(
+                            'w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm transition-colors text-left',
+                            isActive
+                              ? 'bg-accent/15 text-accent font-semibold'
+                              : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+                          )}
+                        >
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })
+            )}
           </nav>
         )}
 
-        {isMobile && (
-          <NavigationDrawer open={drawerOpen} onClose={closeDrawer} title={t('settings.title')}>
-            <nav ref={navRef} id="settings-nav" aria-label={t('settings.title')} className="p-4 space-y-1">
-              {tocItems.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeSection === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    aria-current={isActive ? 'location' : undefined}
-                    onClick={() => scrollToSection(item.id)}
-                    className={clsx(
-                      'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left',
-                      isActive
-                        ? 'bg-accent-light text-text-primary font-semibold'
-                        : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
-                    )}
-                  >
-                    <Icon className="w-4 h-4 flex-shrink-0" />
-                    <span className="truncate">{t(item.labelKey)}</span>
-                  </button>
-                );
-              })}
-            </nav>
-          </NavigationDrawer>
-        )}
+        {/* Right / Main Settings Canvas */}
+        <div className="min-w-0 flex-1 overflow-y-auto">
+          {isMobile && selectedCategory === null ? (
+            /* Level 1: Native Mobile Settings Category Hub + Instant Search */
+            <div className="mx-auto max-w-2xl space-y-5 p-4 pb-8">
+              {searchBar}
 
-        {/* 右侧设置内容 */}
-        <div
-          className="min-w-0 flex-1 overflow-y-auto"
-          ref={scrollContainerRef}
-          inert={isMobile && drawerOpen}
-        >
-          <div
-            className={
-              embedded
-                ? 'settings-sections w-full p-6 space-y-8'
-                : 'settings-sections max-w-3xl mx-auto px-3 sm:px-6 py-6 space-y-8'
-            }
-          >
-            {/* 外观设置 */}
-            <AppearanceSection
-              onOpenCreateAccentModal={openCreateAccentModal}
-              onOpenEditAccentModal={openEditAccentModal}
-              onDeleteAccent={handleDeleteAccent}
-            />
-
-            {/* 任务设置（来自 interface.settings） */}
-            {settingsSections.length > 0 && (
-              <section id="section-task-settings" className="space-y-4 scroll-mt-6">
-                <div className="flex items-center gap-2">
-                  <LayoutGrid className="w-5 h-5 text-accent" />
-                  <h2 className="text-lg font-semibold text-text-primary">
-                    {t('settings.taskSettings')}
-                  </h2>
-                </div>
-                <div className="space-y-4">
-                  {settingsSections.map((section) => (
-                    <TaskSettingsSection
-                      key={section.name}
-                      section={section}
-                      projectInterface={projectInterface}
-                    />
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {/* 通用设置 */}
-            <GeneralSection />
-
-            {/* 快捷键设置 */}
-            <HotkeySection />
-
-            {/* Web 服务设置 */}
-            <WebServerSection />
-
-            {/* MirrorChyan 更新设置 */}
-            <UpdateSection />
-
-            {extraSections.map(({ id, labelKey, icon: Icon, content }) => (
-              <section key={id} id={`section-${id}`} className="space-y-4 scroll-mt-6">
-                <h2 className="flex items-center gap-2 text-lg font-semibold text-text-primary">
-                  <Icon className="w-5 h-5 text-accent" />{t(labelKey)}
-                </h2>
-                {content}
-              </section>
-            ))}
-
-            {/* 调试 */}
-            <DebugSection />
-
-            {/* 关于 */}
-            <div
-              style={{
-                // 扣除内容容器 p-6 的底部内边距和滚动定位时的顶部留白。
-                minHeight: `calc(var(--settings-scroll-height, 0px) - 1.5rem - ${SECTION_SCROLL_OFFSET}px)`,
-              }}
-            >
-              <AboutSection />
+              {searchQuery.trim() ? (
+                <SettingsSectionBlock title={`搜索结果 (${searchHits.length})`}>
+                  {searchHits.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-text-muted">
+                      没有找到与「{searchQuery}」匹配的设置项
+                    </div>
+                  ) : (
+                    searchHits.map((hit) => (
+                      <SettingsNavRow
+                        key={hit.key}
+                        icon={hit.icon}
+                        iconTone={hit.iconTone}
+                        title={hit.title}
+                        subtitle={hit.path}
+                        onClick={() => openCategory(hit.categoryId, hit.fgaSubView)}
+                      />
+                    ))
+                  )}
+                </SettingsSectionBlock>
+              ) : (
+                groupMeta.map((grp) => {
+                  const items = categories.filter((c) => c.group === grp.id);
+                  if (!items.length) return null;
+                  return (
+                    <SettingsSectionBlock key={grp.id} title={grp.title}>
+                      {items.map((item) => (
+                        <SettingsNavRow
+                          key={item.id}
+                          id={`settings-cat-${item.id}`}
+                          icon={item.icon}
+                          iconTone={item.iconTone}
+                          title={item.label}
+                          subtitle={item.subtitle}
+                          onClick={() => openCategory(item.id)}
+                        />
+                      ))}
+                    </SettingsSectionBlock>
+                  );
+                })
+              )}
             </div>
-          </div>
+          ) : (
+            /* Level 2: Focused Category Detail View */
+            <div className="flex min-h-full flex-col">
+              {isMobile && activeCategoryMeta && (
+                <SettingsSubpageHeader
+                  title={activeCategoryMeta.label}
+                  backLabel={t('settings.title')}
+                  onBack={() => setSelectedCategory(null)}
+                />
+              )}
+              <div className="mx-auto w-full max-w-3xl flex-1 p-4 sm:p-6">
+                {!isMobile && activeCategoryMeta && (
+                  <div className="mb-5 space-y-1">
+                    <h2 className="flex items-center gap-2 text-lg font-semibold text-text-primary">
+                      <activeCategoryMeta.icon className="h-5 w-5 text-accent" />
+                      <span>{activeCategoryMeta.label}</span>
+                    </h2>
+                    {activeCategoryMeta.subtitle && (
+                      <p className="text-xs text-text-secondary">{activeCategoryMeta.subtitle}</p>
+                    )}
+                  </div>
+                )}
+                {selectedCategory && renderCategoryContent(selectedCategory)}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

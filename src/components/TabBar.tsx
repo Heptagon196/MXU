@@ -669,10 +669,12 @@ export function TabBar({
             {rail && <span>{t('recentlyClosed.title')}</span>}
           </button>
         )}
-        <button {...pageButtonProps('dashboard')} title={t('dashboard.toggle')}>
-          <LayoutGrid className="w-4 h-4" />
-          {rail && <span>{t('dashboard.title')}</span>}
-        </button>
+        {!('__FGAA_ANDROID__' in window) && (
+          <button {...pageButtonProps('dashboard')} title={t('dashboard.toggle')}>
+            <LayoutGrid className="w-4 h-4" />
+            {rail && <span>{t('dashboard.title')}</span>}
+          </button>
+        )}
         <button
           onClick={toggleTheme}
           className="p-2 rounded-md hover:bg-bg-hover transition-colors"
@@ -693,10 +695,12 @@ export function TabBar({
             </span>
           )}
         </button>
-        <button {...pageButtonProps('settings')} title={t('titleBar.settings')}>
-          <Settings className="w-4 h-4" />
-          {rail && <span>{t('titleBar.settings')}</span>}
-        </button>
+        {!('__FGAA_ANDROID__' in window) && (
+          <button {...pageButtonProps('settings')} title={t('titleBar.settings')}>
+            <Settings className="w-4 h-4" />
+            {rail && <span>{t('titleBar.settings')}</span>}
+          </button>
+        )}
       </div>
 
       {/* 右键菜单 */}

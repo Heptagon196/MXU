@@ -1,5 +1,5 @@
 export const aiZhCN = {
-  aiTab: '助手',
+  aiTab: 'AI 助手',
   globals: {
     ai: 'AI 助手',
   },
@@ -7,13 +7,13 @@ export const aiZhCN = {
     title: 'AI 助手',
     tabs: {
       chat: '对话',
-      plans: '长期计划',
+      plans: '定时',
       tasks: '长任务中心',
     },
     settings: {
       title: 'AI 服务与模型',
       enable: '启用 AI 助手',
-      enableHint: '关闭或未配置 API 时，长期计划、库存、模拟器、本地恢复与错误报告仍完整可用。',
+      enableHint: '关闭或未配置 API 时，定时引擎、库存、模拟器、本地恢复与错误报告仍完整可用。',
       providers: '自有 API 服务列表',
       addProvider: '添加服务',
       providerName: '服务名称',
@@ -40,10 +40,10 @@ export const aiZhCN = {
       saved: 'AI 设置已保存',
     },
     chat: {
-      placeholder: '描述目标、贴入攻略或让助手验证当前打法…',
+      placeholder: '描述目标、安排定时任务、贴入攻略或让助手验证当前打法…',
       send: '发送',
       stop: '停止',
-      noProviderHint: '尚未配置 AI 模型。可先在「全局设置 → AI 助手」添加 OpenAI 兼容服务，或直接使用本地长期计划与工具。',
+      noProviderHint: '尚未配置 AI 模型。可先在「设置 → AI 助手」添加 OpenAI 兼容服务，或直接使用本地定时与工具。',
       guessYouAsk: '猜你想问',
       refreshRecs: '换一批',
       dismissRecs: '暂不推荐',
@@ -57,13 +57,18 @@ export const aiZhCN = {
       collapse: '收起',
     },
     plans: {
-      empty: '暂无已确认的长期计划。确认草稿后将在此管理时间线、缺口与本地提醒。',
+      scheduleSectionTitle: '定时执行策略',
+      scheduleSectionHint: '按星期与时间点自动启动任务，AI 助手可直接读取与编排。',
+      planSectionTitle: '周期刷本与养成计划',
+      planSectionHint: '由 AI 助手或本地工具生成的周期计划、素材缺口与提醒。',
+      addToSchedule: '添加定时执行',
+      empty: '暂无周期计划。与 AI 助手确认计划草稿后将在此统一管理时间线、缺口与定时提醒。',
     },
   },
 };
 
 export const aiEnUS = {
-  aiTab: 'Assistant',
+  aiTab: 'AI',
   globals: {
     ai: 'AI Assistant',
   },
@@ -71,13 +76,13 @@ export const aiEnUS = {
     title: 'AI Assistant',
     tabs: {
       chat: 'Chat',
-      plans: 'Long-Term Plans',
+      plans: 'Schedule',
       tasks: 'Task Center',
     },
     settings: {
       title: 'AI Providers & Models',
       enable: 'Enable AI Assistant',
-      enableHint: 'Plans, inventory, simulator, local recovery and error reports remain fully available without an API.',
+      enableHint: 'Schedule engine, inventory, simulator, local recovery and error reports remain fully available without an API.',
       providers: 'Configured API Providers',
       addProvider: 'Add Provider',
       providerName: 'Name',
@@ -104,10 +109,10 @@ export const aiEnUS = {
       saved: 'AI settings saved',
     },
     chat: {
-      placeholder: 'Describe your goal, paste a guide, or verify a battle plan…',
+      placeholder: 'Describe your goal, set up schedules, paste a guide, or verify a battle plan…',
       send: 'Send',
       stop: 'Stop',
-      noProviderHint: 'No AI provider configured yet. Add an OpenAI-compatible endpoint in Settings -> AI Assistant, or use local plans & tools.',
+      noProviderHint: 'No AI provider configured yet. Add an OpenAI-compatible endpoint in Settings -> AI Assistant, or use local Schedule & tools.',
       guessYouAsk: 'Suggested Questions',
       refreshRecs: 'Refresh',
       dismissRecs: 'Hide',
@@ -121,7 +126,12 @@ export const aiEnUS = {
       collapse: 'Collapse',
     },
     plans: {
-      empty: 'No confirmed long-term plans yet. Confirmed drafts appear here with timelines and local reminders.',
+      scheduleSectionTitle: 'Scheduled Execution Policies',
+      scheduleSectionHint: 'Trigger tasks automatically by weekday and time. Accessible by the AI Assistant.',
+      planSectionTitle: 'Periodic Farming & Growth Plans',
+      planSectionHint: 'Plans, material deficits, and reminders generated locally or via AI.',
+      addToSchedule: 'Add to schedule',
+      empty: 'No periodic plans yet. Confirmed drafts appear here with timelines and schedule reminders.',
     },
   },
 };

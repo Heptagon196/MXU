@@ -1,14 +1,142 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/fgaa-icon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MXU</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>FGAA</title>
+    <style>
+      :root {
+        --fgaa-boot-bg: #f6f7f9;
+        --fgaa-boot-surface: #ffffff;
+        --fgaa-boot-border: #d8dee6;
+        --fgaa-boot-fg: #1b2532;
+        --fgaa-boot-muted: #566374;
+        --fgaa-boot-accent: #2563eb;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --fgaa-boot-bg: #191c21;
+          --fgaa-boot-surface: #24282f;
+          --fgaa-boot-border: #3a414b;
+          --fgaa-boot-fg: #f1f3f6;
+          --fgaa-boot-muted: #a6b1bf;
+          --fgaa-boot-accent: #60a5fa;
+        }
+      }
+      html, body, #root {
+        height: 100%;
+        margin: 0;
+        background: var(--fgaa-boot-bg);
+        color: var(--fgaa-boot-fg);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      .fgaa-boot-screen {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 32px 24px;
+        box-sizing: border-box;
+        background: var(--fgaa-boot-bg);
+      }
+      .fgaa-boot-brand {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 14px;
+        max-width: 320px;
+        width: 100%;
+        text-align: center;
+      }
+      .fgaa-boot-icon {
+        width: 72px;
+        height: 72px;
+        border-radius: 18px;
+        padding: 10px;
+        box-sizing: border-box;
+        background: var(--fgaa-boot-surface);
+        border: 1px solid var(--fgaa-boot-border);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+      }
+      .fgaa-boot-title {
+        margin: 0;
+        font-size: 24px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+      }
+      .fgaa-boot-sub {
+        margin: -6px 0 0;
+        font-size: 13px;
+        color: var(--fgaa-boot-muted);
+      }
+      .fgaa-boot-track {
+        width: 180px;
+        height: 4px;
+        border-radius: 999px;
+        background: var(--fgaa-boot-border);
+        overflow: hidden;
+        margin-top: 8px;
+      }
+      .fgaa-boot-bar {
+        width: 45%;
+        height: 100%;
+        border-radius: 999px;
+        background: var(--fgaa-boot-accent);
+        animation: fgaa-boot-slide 1.2s ease-in-out infinite;
+      }
+      .fgaa-boot-status {
+        margin: 0;
+        font-size: 12px;
+        color: var(--fgaa-boot-muted);
+      }
+      .fgaa-boot-error {
+        display: none;
+        width: 100%;
+        margin-top: 12px;
+        padding: 14px 16px;
+        border-radius: 12px;
+        border: 1px solid rgba(239, 68, 68, 0.35);
+        background: rgba(239, 68, 68, 0.08);
+        color: #ef4444;
+        font-size: 13px;
+        box-sizing: border-box;
+      }
+      .fgaa-boot-retry {
+        margin-top: 10px;
+        padding: 8px 18px;
+        border-radius: 8px;
+        border: 0;
+        background: var(--fgaa-boot-accent);
+        color: #ffffff;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      @keyframes fgaa-boot-slide {
+        0% { transform: translateX(-100%); }
+        100% { transform: translateX(260%); }
+      }
+    </style>
   </head>
 
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="fgaa-boot-screen" id="fgaa-boot-screen" role="status" aria-live="polite">
+        <div class="fgaa-boot-brand">
+          <img class="fgaa-boot-icon" src="/fgaa-icon.svg" alt="FGAA" />
+          <h1 class="fgaa-boot-title">FGAA</h1>
+          <p class="fgaa-boot-sub">FGO Automation &amp; Assistant</p>
+          <div class="fgaa-boot-track" id="fgaa-boot-track"><div class="fgaa-boot-bar"></div></div>
+          <p class="fgaa-boot-status" id="fgaa-boot-status">正在准备运行环境…</p>
+          <div class="fgaa-boot-error" id="fgaa-boot-error" role="alert">
+            <div id="fgaa-boot-error-text"></div>
+            <button type="button" class="fgaa-boot-retry" id="fgaa-boot-retry">重新启动</button>
+          </div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -67,6 +67,7 @@ import { resolveI18nText } from '@/services/contentResolver';
 import { getInterfaceLangKey } from '@/i18n';
 import { PermissionModal } from './toolbar/PermissionModal';
 import { ScheduleButton } from './toolbar/ScheduleButton';
+import { useShellNavigationStore } from '@/fgaa/shellNavigationStore';
 import { BuiltinSkinCompanion } from './skins/BuiltinSkinCompanion';
 import {
   startGlobalCallbackListener,
@@ -1711,7 +1712,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           enabledCount={instance?.schedulePolicies?.filter((p) => p.enabled).length || 0}
           scheduleExecution={instance ? scheduleExecutions[instance.id] : null}
           showPanel={showSchedulePanel}
-          onToggle={() => setShowSchedulePanel(!showSchedulePanel)}
+          onToggle={() => {
+            if (isAndroidNativeHost()) {
+              useShellNavigationStore.getState().openScheduleTab();
+              return;
+            }
+            setShowSchedulePanel(!showSchedulePanel);
+          }}
         />
 
         {/* 定时执行面板 */}

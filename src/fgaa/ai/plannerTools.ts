@@ -1,3 +1,4 @@
+import type { SchedulePolicy } from '@/types/interface';
 import type { AccountSnapshotStore } from './accountSnapshot';
 import {
   allocateInventory,
@@ -7,6 +8,70 @@ import {
   type PlanStep,
 } from './longTermPlanner';
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
+
+export interface ScheduleInstanceSummary {
+  instanceId: string;
+  instanceName: string;
+  policies: SchedulePolicy[];
+}
+
+export interface SchedulePolicyAdapter {
+  listInstances(): ScheduleInstanceSummary[];
+  upsertPolicy(
+    instanceId: string,
+    policy: Omit<SchedulePolicy, 'id'> & { id?: string },
+  ): SchedulePolicy;
+  togglePolicy(instanceId: string, policyId: string, enabled: boolean): SchedulePolicy | null;
+  deletePolicy(instanceId: string, policyId: string): boolean;
+}
+
+export function createInMemoryScheduleAdapter(): SchedulePolicyAdapter {
+  const store = new Map<string, { name: string; policies: SchedulePolicy[] }>([
+    ['default', { name: '默认实例', policies: [] }],
+  ]);
+  return {
+    listInstances: () =>
+      [...store.entries()].map(([instanceId, item]) => ({
+        instanceId,
+        instanceName: item.name,
+        policies: item.policies.map((p) => ({ ...p, weekdays: [...p.weekdays], times: [...p.times] })),
+      })),
+    upsertPolicy: (instanceId, policy) => {
+      const targetId = instanceId || 'default';
+      const entry = store.get(targetId) ?? { name: targetId, policies: [] };
+      const id = policy.id || `sched_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const next: SchedulePolicy = {
+        id,
+        name: policy.name,
+        enabled: policy.enabled,
+        weekdays: [...new Set(policy.weekdays)].sort((a, b) => a - b),
+        times: [...new Set(policy.times)].sort((a, b) => a.localeCompare(b)),
+      };
+      const idx = entry.policies.findIndex((p) => p.id === id);
+      if (idx >= 0) entry.policies[idx] = next;
+      else entry.policies.push(next);
+      store.set(targetId, entry);
+      return next;
+    },
+    togglePolicy: (instanceId, policyId, enabled) => {
+      const entry = store.get(instanceId);
+      if (!entry) return null;
+      const target = entry.policies.find((p) => p.id === policyId);
+      if (!target) return null;
+      target.enabled = enabled;
+      return { ...target };
+    },
+    deletePolicy: (instanceId, policyId) => {
+      const entry = store.get(instanceId);
+      if (!entry) return false;
+      const before = entry.policies.length;
+      entry.policies = entry.policies.filter((p) => p.id !== policyId);
+      return entry.policies.length < before;
+    },
+  };
+}
+
+const MINUTE_TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
 export interface PlannerDataset {
   events: EventScheduleItem[];
@@ -28,9 +93,11 @@ export function registerPlannerTools(
     snapshotStore: AccountSnapshotStore;
     planStore: LongTermPlanStore;
     dataset: PlannerDataset;
+    scheduleAdapter?: SchedulePolicyAdapter;
   },
 ): void {
   const nowIso = () => deps.dataset.nowIso?.() ?? new Date().toISOString();
+  const scheduleAdapter = deps.scheduleAdapter ?? createInMemoryScheduleAdapter();
 
   registry.register({
     name: 'calendar.search',
@@ -533,9 +600,148 @@ export function registerPlannerTools(
       );
       return {
         status: 'ok',
-        summary: `已重算计划「${plan.title}」的 ${recalculated.length} 项素材缺口`,
+        summary: `已重算定时计划「${plan.title}」的 ${recalculated.length} 项素材缺口`,
         data: { planId: plan.planId, snapshotVersion: snap.version, recalculated },
       };
+    },
+  });
+
+  // Unified Schedule engine tools (exposing MAA SchedulePolicies to AI Assistant)
+  registry.register({
+    name: 'schedule.list',
+    label: '查看定时执行策略',
+    description: 'List all configured execution schedules (weekdays, times, enabled state) across instances.',
+    effect: 'local_read',
+    allowedScopes: ['chat', 'mcp'],
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    execute: (): StructuredToolOutput => {
+      const instances = scheduleAdapter.listInstances();
+      const total = instances.reduce((sum, inst) => sum + inst.policies.length, 0);
+      const enabled = instances.reduce(
+        (sum, inst) => sum + inst.policies.filter((p) => p.enabled).length,
+        0,
+      );
+      return {
+        status: 'ok',
+        summary: `共有 ${total} 条定时策略（已启用 ${enabled} 条）`,
+        data: { instances, total, enabled },
+      };
+    },
+  });
+
+  registry.register({
+    name: 'schedule.upsert',
+    label: '创建或修改定时执行策略',
+    description:
+      'Create or update a scheduled execution policy (weekdays 0-6, HH:mm times, enabled) in the Schedule engine.',
+    effect: 'draft_write',
+    allowedScopes: ['chat'],
+    serial: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        instanceId: { type: 'string' },
+        policyId: { type: 'string' },
+        name: { type: 'string' },
+        weekdays: { type: 'array', items: { type: 'number' } },
+        times: { type: 'array', items: { type: 'string' } },
+        enabled: { type: 'boolean' },
+      },
+      required: ['name', 'weekdays', 'times'],
+      additionalProperties: false,
+    },
+    execute: (params): StructuredToolOutput => {
+      const instances = scheduleAdapter.listInstances();
+      const targetInstanceId =
+        (params.instanceId ? String(params.instanceId) : instances[0]?.instanceId) || 'default';
+      const rawWeekdays = Array.isArray(params.weekdays)
+        ? params.weekdays.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+        : [];
+      const rawTimes = Array.isArray(params.times)
+        ? params.times.map(String).filter((t) => MINUTE_TIME_RE.test(t))
+        : [];
+      if (rawWeekdays.length === 0 || rawTimes.length === 0) {
+        return {
+          status: 'failed',
+          summary: '定时策略需要至少一个有效星期 (0-6) 和 HH:mm 时间点',
+        };
+      }
+      const saved = scheduleAdapter.upsertPolicy(targetInstanceId, {
+        id: params.policyId ? String(params.policyId) : undefined,
+        name: String(params.name).trim() || 'AI 定时策略',
+        weekdays: rawWeekdays,
+        times: rawTimes,
+        enabled: params.enabled !== false,
+      });
+      return {
+        status: 'ok',
+        summary: `已保存定时策略「${saved.name}」（${saved.times.join(', ')}）`,
+        data: { instanceId: targetInstanceId, policy: saved },
+      };
+    },
+  });
+
+  registry.register({
+    name: 'schedule.toggle',
+    label: '启停定时执行策略',
+    description: 'Enable or disable an existing scheduled execution policy by policyId.',
+    effect: 'draft_write',
+    allowedScopes: ['chat'],
+    serial: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        instanceId: { type: 'string' },
+        policyId: { type: 'string' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['policyId', 'enabled'],
+      additionalProperties: false,
+    },
+    execute: (params): StructuredToolOutput => {
+      const instances = scheduleAdapter.listInstances();
+      const targetInstanceId =
+        (params.instanceId ? String(params.instanceId) : instances[0]?.instanceId) || 'default';
+      const updated = scheduleAdapter.togglePolicy(
+        targetInstanceId,
+        String(params.policyId),
+        Boolean(params.enabled),
+      );
+      if (!updated) {
+        return { status: 'failed', summary: `未找到定时策略 ${params.policyId}` };
+      }
+      return {
+        status: 'ok',
+        summary: `已${updated.enabled ? '启用' : '停用'}定时策略「${updated.name}」`,
+        data: { instanceId: targetInstanceId, policy: updated },
+      };
+    },
+  });
+
+  registry.register({
+    name: 'schedule.delete',
+    label: '删除定时执行策略',
+    description: 'Delete a scheduled execution policy by policyId.',
+    effect: 'draft_write',
+    allowedScopes: ['chat'],
+    serial: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        instanceId: { type: 'string' },
+        policyId: { type: 'string' },
+      },
+      required: ['policyId'],
+      additionalProperties: false,
+    },
+    execute: (params): StructuredToolOutput => {
+      const instances = scheduleAdapter.listInstances();
+      const targetInstanceId =
+        (params.instanceId ? String(params.instanceId) : instances[0]?.instanceId) || 'default';
+      const removed = scheduleAdapter.deletePolicy(targetInstanceId, String(params.policyId));
+      return removed
+        ? { status: 'ok', summary: `已删除定时策略 ${params.policyId}`, data: { removed: true } }
+        : { status: 'failed', summary: `未找到定时策略 ${params.policyId}` };
     },
   });
 }

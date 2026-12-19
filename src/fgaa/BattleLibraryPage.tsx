@@ -1,9 +1,10 @@
-import { NavigationDrawer } from './NavigationDrawer';
+import { createPortal } from 'react-dom';
 import { primaryButtonClass } from '@/components/FormControls';
 import { formButtonClass } from '@/components/FormControls';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Menu, Copy, Download, Plus, Save, Upload, Trash2 } from 'lucide-react';
+import { Copy, Download, Plus, Save, Upload, Trash2 } from 'lucide-react';
+import { useShellNavigationStore } from './shellNavigationStore';
 import { BattleIdentity } from './BattleIdentity';
 import { exportFga, importFga } from './battleLibrary';
 import { useBattleStore } from './battleStore';
@@ -16,11 +17,12 @@ import { ConfigSubpage } from './ConfigSubpage';
 const button = formButtonClass;
 const serverOrder = ['', 'En', 'En BFGO', 'Jp', 'Jp BFGO', 'Cn', 'Tw', 'Kr'];
 
-export function BattleLibraryPage() {
+export function BattleLibraryPage({ active = true }: { active?: boolean }) {
   const { t } = useTranslation('fgaa');
   const state = useBattleStore();
   const android = '__FGAA_ANDROID__' in window;
-  const [navigationOpen, setNavigationOpen] = useState(false);
+  const drawerContextSlot = useShellNavigationStore((s) => s.drawerContextSlot);
+  const closeGlobalDrawer = useShellNavigationStore((s) => s.closeDrawer);
   const fileInput = useRef<HTMLInputElement>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
@@ -262,7 +264,7 @@ export function BattleLibraryPage() {
                             ? ids.filter((id) => id !== entry.id)
                             : [...ids, entry.id],
                         )
-                      : (state.select(entry.id), setNavigationOpen(false))
+                      : (state.select(entry.id), closeGlobalDrawer())
                   }
                   aria-pressed={
                     selecting ? checkedIds.includes(entry.id) : entry.id === state.selectedId
@@ -326,9 +328,13 @@ export function BattleLibraryPage() {
           canRedo={Boolean(state.redoStacks[selected.id]?.length)}
         />
       )}
-      <header className="flex flex-wrap items-center gap-2 border-b border-border p-4">
-        {android && <button className="p-3 rounded-md hover:bg-bg-hover" aria-label={t('openMenu')} onClick={() => setNavigationOpen(true)}><Menu size={20}/></button>}
-        <h1 className="mr-auto text-base font-semibold">{t('battle')}</h1>
+      <header className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
+        {!android && <h1 className="mr-auto text-base font-semibold">{t('battle')}</h1>}
+        {android && (
+          <span className="mr-auto truncate text-sm font-medium text-text-primary">
+            {data ? field('autoskill_name') || t('newName') : t('battle')}
+          </span>
+        )}
         <span className="text-xs text-text-muted" role="status">
           {t(
             state.loading
@@ -440,7 +446,19 @@ export function BattleLibraryPage() {
         </div>
       )}
       <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
-        {android ? <NavigationDrawer open={navigationOpen} onClose={() => setNavigationOpen(false)} title={t('battle')}>{navigation}</NavigationDrawer> : navigation}
+        {android
+          ? active &&
+            drawerContextSlot &&
+            createPortal(
+              <div className="p-2">
+                <div className="px-2 pb-1.5 text-xs font-semibold uppercase tracking-wider text-text-secondary">
+                  {t('mobileShell.contextBattleList')}
+                </div>
+                {navigation}
+              </div>,
+              drawerContextSlot,
+            )
+          : navigation}
 
         <main className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 fga-config-surface">
           {!data ? (
