@@ -22,6 +22,7 @@ import { isDesktopTauri } from '@/utils/paths';
 import { SwitchButton } from '@/components/FormControls';
 import { DesktopOnlyWrapper } from '@/components/ui/DesktopOnlyWrapper';
 import { FrameRateSelector } from '../FrameRateSelector';
+import { DisplayCutoutSetting } from './DisplayCutoutSetting';
 
 export function GeneralSection() {
   const { t } = useTranslation();
@@ -297,6 +298,7 @@ export function GeneralSection() {
       </DesktopOnlyWrapper>
 
       {/* ⑥ 显示选项预览 */}
+      {'__FGAA_ANDROID__' in window && <DisplayCutoutSetting />}
       <div className="bg-bg-secondary rounded-xl p-4 border border-border">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">

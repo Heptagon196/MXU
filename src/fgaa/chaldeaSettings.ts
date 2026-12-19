@@ -7,6 +7,8 @@ export const chaldeaGroups = {
     'alertUploadUserData',
   ],
   mirrors: ['api', 'worker', 'data', 'atlasApi', 'atlasAsset'],
+  filters: ['autoResetFilter'],
+  interaction: ['enableMouseDrag', 'globalSelection', 'forceEdgeSwipePopGesture'],
 } as const;
 export type ChaldeaKey = (typeof chaldeaGroups)[keyof typeof chaldeaGroups][number];
 export type ChaldeaSettings = Record<ChaldeaKey, boolean>;
@@ -23,6 +25,7 @@ export function validateChaldeaSettings(value: unknown): ChaldeaSettings {
   return data as ChaldeaSettings;
 }
 let moduleWindow: Window | null = null;
+export function getChaldeaWindow(): Window | null { return moduleWindow; }
 let stopAppearanceSync: (() => void) | undefined;
 export function bindChaldeaWindow(value: Window | null) {
   stopAppearanceSync?.();
@@ -35,6 +38,7 @@ export function bindChaldeaWindow(value: Window | null) {
       JSON.stringify({
         type: 'fgaa.chaldea.appearance',
         version: 1,
+        mobile: '__FGAA_ANDROID__' in window,
         dark: root.classList.contains('dark'),
         accent: style.getPropertyValue('--color-accent').trim(),
         background: style.getPropertyValue('--color-bg-primary').trim(),
@@ -63,9 +67,11 @@ export function bindChaldeaWindow(value: Window | null) {
     attributeFilter: ['style', 'class'],
   });
   window.addEventListener('message', ready);
+  window.addEventListener('resize', sync);
   stopAppearanceSync = () => {
     observer.disconnect();
     window.removeEventListener('message', ready);
+    window.removeEventListener('resize', sync);
   };
   sync();
 }

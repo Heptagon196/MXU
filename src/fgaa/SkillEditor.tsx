@@ -1,4 +1,6 @@
 import './skillEditor.css';
+import { SimulationPanel } from './SimulationPanel';
+import type { FgaConfig } from './battleLibrary';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowLeft, Check, Undo2, Redo2, Trash2, RotateCcw, FastForward } from 'lucide-react';
@@ -38,6 +40,8 @@ export function SkillEditor({
   onRedo,
   canUndo,
   canRedo,
+  configuration,
+  onImportSimulation,
 }: {
   command: string;
   name: string;
@@ -47,8 +51,11 @@ export function SkillEditor({
   onRedo(): void;
   canUndo: boolean;
   canRedo: boolean;
+  configuration?: FgaConfig;
+  onImportSimulation?(value: FgaConfig): void;
 }) {
   const { t } = useTranslation('fgaa');
+  const [simulating, setSimulating] = useState(false);
   const parsed = useMemo(() => {
     try {
       return { plan: parseCommand(command), error: false };
@@ -155,12 +162,15 @@ export function SkillEditor({
       );
   return (
     <ModalPortal>
+      {simulating && configuration && onImportSimulation && <SimulationPanel configuration={configuration}
+        onClose={()=>setSimulating(false)} onEditConfiguration={()=>{setSimulating(false);onClose();}} onImport={onImportSimulation} />}
       <div
         ref={root}
         role="dialog"
         aria-modal="true"
         aria-label={t('skill.title')}
         className="fga-skill-editor fixed inset-0 z-50 flex min-h-0 flex-col"
+        data-native-insets={'__FGAA_ANDROID__' in window ? 'true' : undefined}
         onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -174,6 +184,7 @@ export function SkillEditor({
           </button>
         </div>
         <header inert={resetting} className="fga-editor-header">
+          {configuration && onImportSimulation && <button className="fga-button" onClick={()=>setSimulating(true)}>{t('simulation.title')}</button>}
           {stage === 'main' && !choice ? (
             <div className="fga-enemies" role="group" aria-label={t('skill.enemyTargets')}>
               {'123'.split('').map((target) => (

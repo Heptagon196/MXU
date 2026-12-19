@@ -1,24 +1,65 @@
+import { NavigationDrawer } from './NavigationDrawer';
 import { primaryButtonClass } from '@/components/FormControls';
-import { SelectInput } from '@/components/ui/SelectInput';
-import { formButtonClass, formInputClass } from '@/components/FormControls';
-import { useEffect, useRef, useState } from 'react';
+import { formButtonClass } from '@/components/FormControls';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Copy, Download, Plus, Save, Upload } from 'lucide-react';
-import { TextInput } from '@/components/FormControls';
+import { Menu, Copy, Download, Plus, Save, Upload, Trash2 } from 'lucide-react';
+import { BattleIdentity } from './BattleIdentity';
 import { exportFga, importFga } from './battleLibrary';
 import { useBattleStore } from './battleStore';
 import { SkillEditor } from './SkillEditor';
 import { enterSkillDisplay } from './skillDisplay';
 import { BattleSettings } from './BattleSettings';
+import { exportBattleFile, exportBattleFiles, type BatchExportResult } from './exportBattle';
+import { ConfigSubpage } from './ConfigSubpage';
 
 const button = formButtonClass;
+const serverOrder = ['', 'En', 'En BFGO', 'Jp', 'Jp BFGO', 'Cn', 'Tw', 'Kr'];
 
 export function BattleLibraryPage() {
   const { t } = useTranslation('fgaa');
   const state = useBattleStore();
+  const android = '__FGAA_ANDROID__' in window;
+  const [navigationOpen, setNavigationOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportStatus, setExportStatus] = useState<'saved' | 'failed' | null>(null);
+  const [batchExportResult, setBatchExportResult] = useState<BatchExportResult | null>(null);
   const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState<{ ids: string[]; name: string } | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [serverFilter, setServerFilter] = useState<string | null>(null);
+  const serverOf = (entry: (typeof state.library.entries)[number]) =>
+    String(entry.data.battle_config_server ?? '');
+  const rank = (server: string) =>
+    serverOrder.includes(server) ? serverOrder.indexOf(server) : serverOrder.length;
+  const sortedEntries = [...state.library.entries].sort(
+    (a, b) =>
+      rank(serverOf(a)) - rank(serverOf(b)) ||
+      serverOf(a).localeCompare(serverOf(b)) ||
+      String(a.data.autoskill_name ?? '').localeCompare(
+        String(b.data.autoskill_name ?? ''),
+        undefined,
+        { sensitivity: 'base' },
+      ),
+  );
+  const servers = [...new Set(sortedEntries.map(serverOf))];
+  const activeServer =
+    serverFilter !== null && servers.includes(serverFilter) ? serverFilter : null;
+  const visibleEntries = sortedEntries.filter(
+    (entry) => activeServer === null || serverOf(entry) === activeServer,
+  );
+  const allVisibleChecked =
+    visibleEntries.length > 0 && visibleEntries.every((entry) => checkedIds.includes(entry.id));
+  const serverLabel = (server: string) =>
+    t(`settings.options.${server || 'Any'}`, { defaultValue: server });
+  const checkedEntries = state.library.entries.filter((entry) => checkedIds.includes(entry.id));
+  const hiddenCheckedCount = checkedEntries.filter(
+    (entry) => !visibleEntries.some((visible) => visible.id === entry.id),
+  ).length;
   const displaySession = useRef<Promise<() => Promise<void>> | null>(null);
   const openEditor = () => {
     displaySession.current = enterSkillDisplay();
@@ -36,50 +77,43 @@ export function BattleLibraryPage() {
     },
     [],
   );
-  const [section, setSection] = useState<'skills' | 'settings'>('skills');
   const selected = state.library.entries.find((entry) => entry.id === state.selectedId);
   const data = selected?.data;
-  const party = String(data?.autoskill_party ?? '-1');
   const field = (key: string) => String(data?.[key] ?? '');
-  const exportSelected = () => {
-    if (!data) return;
-    const url = URL.createObjectURL(new Blob([exportFga(data)], { type: 'application/json' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${
-      field('autoskill_name')
-        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-        .slice(0, 80) || 'battle'
-    }.fga`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const exportSelected = async () => {
+    if (!data || exporting) return;
+    setExporting(true);
+    setExportStatus(null);
+    setBatchExportResult(null);
+    try {
+      const result = await exportBattleFile(field('autoskill_name'), exportFga(data));
+      if (result === 'saved') setExportStatus('saved');
+    } catch {
+      setExportStatus('failed');
+    } finally {
+      setExporting(false);
+    }
   };
-  return (
-    <div className="h-full min-h-0 flex flex-col text-text-primary">
-      {editing && selected && (
-        <SkillEditor
-          key={selected.id}
-          name={field('autoskill_name')}
-          command={field('autoskill_cmd')}
-          onChanged={(value) => state.update({ autoskill_cmd: value })}
-          onClose={closeEditor}
-          onUndo={state.undo}
-          onRedo={state.redo}
-          canUndo={Boolean(state.undoStacks[selected.id]?.length)}
-          canRedo={Boolean(state.redoStacks[selected.id]?.length)}
-        />
-      )}
-      <header className="flex flex-wrap items-center gap-2 border-b border-border p-4">
-        <h1 className="mr-auto text-base font-semibold">{t('battle')}</h1>
-        <span className="text-xs text-text-muted" role="status">
-          {t(
-            state.loading
-              ? 'globals.loading'
-              : state.dirty || state.recoveryDraft
-                ? 'unsaved'
-                : 'saved',
-          )}
-        </span>
+  const exportBatch = async () => {
+    const entries = selecting ? checkedEntries : state.library.entries;
+    if (exporting || !entries.length) return;
+    const files = entries.map((entry) => ({
+      name: String(entry.data.autoskill_name || t('newName')),
+      content: exportFga(entry.data),
+    }));
+    setExporting(true);
+    setExportStatus(null);
+    setBatchExportResult(null);
+    try {
+      const result = await exportBattleFiles(files);
+      if (!result.cancelled) setBatchExportResult(result);
+    } catch {
+      setExportStatus('failed');
+    } finally {
+      setExporting(false);
+    }
+  };
+  const managementActions = <>
         <button
           className={button}
           disabled={state.blocked}
@@ -90,12 +124,221 @@ export function BattleLibraryPage() {
         </button>
         <button
           className={button}
-          disabled={state.blocked}
+          disabled={state.blocked || importing}
           onClick={() => fileInput.current?.click()}
         >
           <Upload size={15} />
           {t('import')}
         </button>
+  </>;
+  const navigation = (
+        <aside className={android ? "p-2" : "max-h-48 sm:max-h-none sm:w-64 shrink-0 overflow-y-auto border-b sm:border-b-0 sm:border-r border-border p-2"}>
+          <div className="mb-2 flex flex-wrap gap-2">
+            {android && managementActions}
+            <button
+              type="button"
+              className={button}
+              disabled={
+                exporting ||
+                state.blocked ||
+                !(selecting ? checkedEntries.length : state.library.entries.length)
+              }
+              onClick={exportBatch}
+            >
+              <Download size={15} />
+              {t(selecting ? 'exportSelectedBattles' : 'exportAllBattles')}
+            </button>
+            <button
+              type="button"
+              className={button}
+              disabled={!state.library.entries.length}
+              aria-pressed={selecting}
+              onClick={() => {
+                setSelecting(!selecting);
+                setCheckedIds([]);
+              }}
+            >
+              {t(selecting ? 'finishBattleSelection' : 'selectBattles')}
+            </button>
+            {selecting && (
+              <>
+                <button
+                  type="button"
+                  className={button}
+                  onClick={() =>
+                    setCheckedIds((ids) =>
+                      allVisibleChecked
+                        ? ids.filter((id) => !visibleEntries.some((entry) => entry.id === id))
+                        : [...new Set([...ids, ...visibleEntries.map((entry) => entry.id)])],
+                    )
+                  }
+                >
+                  {t(
+                    activeServer !== null
+                      ? allVisibleChecked
+                        ? 'clearVisibleBattleSelection'
+                        : 'selectVisibleBattles'
+                      : allVisibleChecked
+                        ? 'clearBattleSelection'
+                        : 'selectAllBattles',
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className={button}
+                  disabled={
+                    !checkedEntries.length || state.blocked || state.loading || state.saving
+                  }
+                  onClick={() =>
+                    setDeleting({
+                      ids: checkedEntries.map((entry) => entry.id),
+                      name: checkedEntries
+                        .map((entry) => String(entry.data.autoskill_name || t('newName')))
+                        .join('、'),
+                    })
+                  }
+                >
+                  {t('deleteSelectedBattles', { count: checkedEntries.length })}
+                </button>
+              </>
+            )}
+          </div>
+          {servers.some(Boolean) && (
+            <div
+              role="group"
+              aria-label={t('battleServerFilter')}
+              className="mb-2 flex gap-1 overflow-x-auto pb-1"
+            >
+              {[null, ...servers.filter(Boolean)].map((server) => (
+                <button
+                  type="button"
+                  key={server ?? 'all'}
+                  className={`${button} shrink-0 ${activeServer === server ? 'bg-bg-active text-accent' : ''}`}
+                  aria-pressed={activeServer === server}
+                  onClick={() => setServerFilter(server)}
+                >
+                  {server === null ? t('allBattleServers') : serverLabel(server)}
+                </button>
+              ))}
+            </div>
+          )}
+          {selecting && hiddenCheckedCount > 0 && (
+            <p className="mb-2 text-xs text-text-secondary">
+              {t('hiddenBattleSelection', { count: hiddenCheckedCount })}
+            </p>
+          )}
+          {visibleEntries.map((entry, index) => (
+            <Fragment key={entry.id}>
+              {activeServer === null &&
+                servers.length > 1 &&
+                (index === 0 || serverOf(visibleEntries[index - 1]) !== serverOf(entry)) && (
+                  <h2 className="sticky top-0 z-10 bg-bg-secondary px-3 py-2 text-xs font-semibold text-text-secondary">
+                    {serverLabel(serverOf(entry))}
+                  </h2>
+                )}
+              <div key={entry.id} className="flex items-center gap-2">
+                {selecting && (
+                  <input
+                    type="checkbox"
+                    aria-label={t('selectBattleNamed', {
+                      name: String(entry.data.autoskill_name || t('newName')),
+                    })}
+                    checked={checkedIds.includes(entry.id)}
+                    onChange={(event) =>
+                      setCheckedIds((ids) =>
+                        event.target.checked
+                          ? [...ids, entry.id]
+                          : ids.filter((id) => id !== entry.id),
+                      )
+                    }
+                  />
+                )}
+                <button
+                  key={entry.id}
+                  onClick={() =>
+                    selecting
+                      ? setCheckedIds((ids) =>
+                          ids.includes(entry.id)
+                            ? ids.filter((id) => id !== entry.id)
+                            : [...ids, entry.id],
+                        )
+                      : (state.select(entry.id), setNavigationOpen(false))
+                  }
+                  aria-pressed={
+                    selecting ? checkedIds.includes(entry.id) : entry.id === state.selectedId
+                  }
+                  className={`mb-1 w-full rounded-md px-3 py-3 text-left text-sm ${(selecting ? checkedIds.includes(entry.id) : entry.id === state.selectedId) ? 'bg-bg-active text-accent' : 'hover:bg-bg-hover'}`}
+                >
+                  <span className="block truncate">
+                    {String(entry.data.autoskill_name || t('newName'))}
+                  </span>
+                  <span className="mt-1 block truncate font-mono text-[10px] text-text-muted">
+                    {String(entry.data.autoskill_cmd || t('noCommand'))}
+                  </span>
+                </button>
+              </div>
+            </Fragment>
+          ))}
+        </aside>
+  );
+  return (
+    <div className="h-full min-h-0 flex flex-col text-text-primary">
+      {deleting && (
+        <ConfigSubpage
+          compact
+          title={t('deleteBattle')}
+          onClose={() => setDeleting(null)}
+          footer={
+            <>
+              <button type="button" className={button} onClick={() => setDeleting(null)}>
+                {t('skill.cancel')}
+              </button>
+              <button
+                type="button"
+                className={primaryButtonClass}
+                disabled={state.blocked || state.loading || state.saving}
+                onClick={() => {
+                  state.removeMany(deleting.ids);
+                  setCheckedIds((ids) => ids.filter((id) => !deleting.ids.includes(id)));
+                  setDeleting(null);
+                }}
+              >
+                {t('confirmDeleteBattle')}
+              </button>
+            </>
+          }
+        >
+          <p className="p-4">{t('deleteBattleMessage', { name: deleting.name })}</p>
+        </ConfigSubpage>
+      )}
+      {editing && selected && (
+        <SkillEditor
+          key={selected.id}
+          name={field('autoskill_name')}
+          command={field('autoskill_cmd')}
+          configuration={selected.data}
+          onImportSimulation={(value)=>{closeEditor();state.add(value);}}
+          onChanged={(value) => state.update({ autoskill_cmd: value })}
+          onClose={closeEditor}
+          onUndo={state.undo}
+          onRedo={state.redo}
+          canUndo={Boolean(state.undoStacks[selected.id]?.length)}
+          canRedo={Boolean(state.redoStacks[selected.id]?.length)}
+        />
+      )}
+      <header className="flex flex-wrap items-center gap-2 border-b border-border p-4">
+        {android && <button className="p-3 rounded-md hover:bg-bg-hover" aria-label={t('openMenu')} onClick={() => setNavigationOpen(true)}><Menu size={20}/></button>}
+        <h1 className="mr-auto text-base font-semibold">{t('battle')}</h1>
+        <span className="text-xs text-text-muted" role="status">
+          {t(
+            state.loading
+              ? 'globals.loading'
+              : state.dirty || state.recoveryDraft
+                ? 'unsaved'
+                : 'saved',
+          )}
+        </span>
+        {!android && managementActions}
         <button
           className={primaryButtonClass}
           disabled={state.blocked || state.saving || !state.dirty}
@@ -107,23 +350,65 @@ export function BattleLibraryPage() {
         <input
           ref={fileInput}
           type="file"
-          accept=".fga,.json"
+          multiple
+          disabled={state.blocked || importing}
+          accept={
+            '__FGAA_ANDROID__' in window
+              ? 'application/json,application/octet-stream'
+              : '.fga,.json'
+          }
           className="hidden"
           aria-label={t('import')}
           onChange={async (event) => {
-            const file = event.target.files?.[0];
+            const files = Array.from(event.target.files ?? []);
             event.target.value = '';
-            if (!file) return;
+            if (!files.length || importing) return;
+            setImporting(true);
+            setImportError(null);
+            const failures: string[] = [];
             try {
-              if (file.size > 2 * 1024 * 1024) throw new Error('fileTooLarge');
-              state.add(importFga(await file.text()));
-              setImportError(null);
-            } catch (error) {
-              setImportError(String(error));
+              for (const file of files) {
+                try {
+                  if (file.size > 2 * 1024 * 1024) throw new Error('fileTooLarge');
+                  const config = importFga(await file.text());
+                  if (useBattleStore.getState().blocked) throw new Error('storageUnavailable');
+                  state.add(config);
+                } catch {
+                  failures.push(file.name);
+                }
+              }
+              if (failures.length) {
+                setImportError(
+                  t('importBatchFailure', {
+                    imported: files.length - failures.length,
+                    failed: failures.length,
+                    files: failures.join('、'),
+                  }),
+                );
+              }
+            } finally {
+              setImporting(false);
             }
           }}
         />
       </header>
+      {batchExportResult && (
+        <p
+          role={batchExportResult.failed.length ? 'alert' : 'status'}
+          className="mx-4 mt-3 text-sm"
+        >
+          {t('exportBatchResult', {
+            saved: batchExportResult.saved,
+            failed: batchExportResult.failed.length,
+          })}
+          {batchExportResult.failed.length > 0 && ` ${batchExportResult.failed.join('、')}`}
+        </p>
+      )}
+      {exportStatus && (
+        <p role={exportStatus === 'failed' ? 'alert' : 'status'} className="mx-4 mt-3 text-sm">
+          {t(exportStatus === 'saved' ? 'exportSaved' : 'exportFailed')}
+        </p>
+      )}
       {(state.error || importError) && (
         <div
           role="alert"
@@ -155,24 +440,9 @@ export function BattleLibraryPage() {
         </div>
       )}
       <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
-        <aside className="max-h-48 sm:max-h-none sm:w-64 shrink-0 overflow-y-auto border-b sm:border-b-0 sm:border-r border-border p-2">
-          {state.library.entries.map((entry) => (
-            <button
-              key={entry.id}
-              onClick={() => state.select(entry.id)}
-              aria-pressed={entry.id === state.selectedId}
-              className={`mb-1 w-full rounded-md px-3 py-3 text-left text-sm ${entry.id === state.selectedId ? 'bg-bg-active text-accent' : 'hover:bg-bg-hover'}`}
-            >
-              <span className="block truncate">
-                {String(entry.data.autoskill_name || t('newName'))}
-              </span>
-              <span className="mt-1 block truncate font-mono text-[10px] text-text-muted">
-                {String(entry.data.autoskill_cmd || t('noCommand'))}
-              </span>
-            </button>
-          ))}
-        </aside>
-        <main className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6">
+        {android ? <NavigationDrawer open={navigationOpen} onClose={() => setNavigationOpen(false)} title={t('battle')}>{navigation}</NavigationDrawer> : navigation}
+
+        <main className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 fga-config-surface">
           {!data ? (
             <p className="text-sm text-text-muted">{t('empty')}</p>
           ) : (
@@ -204,80 +474,34 @@ export function BattleLibraryPage() {
                   <Copy size={15} />
                   {t('copy')}
                 </button>
-                <button className={button} onClick={exportSelected}>
+                <button className={button} disabled={exporting} onClick={exportSelected}>
                   <Download size={15} />
                   {t('export')}
                 </button>
-              </div>
-              <div className="flex gap-2" role="group" aria-label={t('battle')}>
                 <button
+                  type="button"
                   className={button}
-                  aria-pressed={section === 'skills'}
-                  onClick={() => {
-                    setSection('skills');
-                    openEditor();
-                  }}
+                  disabled={state.blocked || state.loading || state.saving}
+                  onClick={() =>
+                    setDeleting({
+                      ids: [selected!.id],
+                      name: field('autoskill_name') || t('newName'),
+                    })
+                  }
                 >
-                  {t('skill.title')}
-                </button>
-                <button
-                  className={button}
-                  aria-pressed={section === 'settings'}
-                  onClick={() => setSection('settings')}
-                >
-                  {t('settings.title')}
+                  <Trash2 size={15} />
+                  {t('deleteBattle')}
                 </button>
               </div>
-              <label className="block space-y-2 text-xs text-text-secondary">
-                {t('name')}
-                <TextInput
-                  value={field('autoskill_name')}
-                  onChange={(value) => state.update({ autoskill_name: value })}
-                />
-              </label>
-              <div hidden={section !== 'settings'} className="space-y-5">
-                <label className="block space-y-2 text-xs text-text-secondary">
-                  {t('party')}
-                  <SelectInput
-                    aria-label={t('party')}
-                    className="w-full"
-                    value={party}
-                    onValueChange={(value) => state.update({ autoskill_party: value })}
-                  >
-                    <option value="-1">{t('currentParty')}</option>
-                    {Array.from({ length: 15 }, (_, i) => (
-                      <option key={i} value={String(i)}>
-                        {t('partyNumber', { number: i + 1 })}
-                      </option>
-                    ))}
-                    {!Array.from({ length: 16 }, (_, i) => String(i - 1)).includes(party) && (
-                      <option value={party}>{t('unknownParty', { value: party })}</option>
-                    )}
-                  </SelectInput>
-                </label>
-                <label className="block space-y-2 text-xs text-text-secondary">
-                  {t('notes')}
-                  <textarea
-                    className={`${formInputClass} block w-full`}
-                    rows={4}
-                    value={field('autoskill_notes')}
-                    onChange={(event) => state.update({ autoskill_notes: event.target.value })}
-                  />
-                </label>
+              <BattleIdentity
+                key={selected!.id}
+                data={data}
+                onChanged={state.update}
+                onOpenSkills={openEditor}
+              />
+              <div className="space-y-5">
                 <BattleSettings key={selected!.id} data={data} onChanged={state.update} />
               </div>
-              <div hidden={section !== 'skills'}>
-                <button className={primaryButtonClass} onClick={openEditor}>
-                  {t('skill.open')}
-                </button>
-                <p className="mt-2 text-sm text-text-secondary">{t('skill.fullscreenHint')}</p>
-              </div>
-              <section className="rounded-lg border border-border bg-bg-secondary p-4">
-                <h2 className="text-sm font-medium">{t('command')}</h2>
-                <pre className="my-3 whitespace-pre-wrap break-all text-xs">
-                  {field('autoskill_cmd') || t('noCommand')}
-                </pre>
-              </section>
               <p className="text-xs text-text-muted">{t('localStorage')}</p>
             </div>
           )}

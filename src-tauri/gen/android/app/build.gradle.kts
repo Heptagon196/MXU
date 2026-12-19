@@ -16,11 +16,17 @@ val tauriProperties = Properties().apply {
 android {
     compileSdk = 36
     namespace = "com.misteo.mxu"
+    compileOptions {
+        isCoreLibraryDesugaringEnabled = true
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.misteo.mxu"
         minSdk = 24
         targetSdk = 36
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
@@ -45,12 +51,15 @@ android {
             )
         }
     }
-    kotlinOptions {
-        jvmTarget = "1.8"
-    }
+    packaging { jniLibs.useLegacyPackaging = true }
     buildFeatures {
         buildConfig = true
+        aidl = true
     }
+}
+
+kotlin {
+    compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8) }
 }
 
 rust {
@@ -58,6 +67,18 @@ rust {
 }
 
 dependencies {
+    // Shared FGA storage/recording uses java.nio.file and java.time on API 24+.
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+    implementation(fileTree("../../../../../../engine/host/build/android-runtime") {
+        include("host-android-core.jar", "scripts.jar", "libautomata.jar")
+    })
+    implementation("com.google.dagger:hilt-core:2.60.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
+    implementation(files("fgaa-libs/opencv-4.11.0.jar"))
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")
@@ -67,4 +88,21 @@ dependencies {
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
 }
 
-apply(from = "tauri.build.gradle.kts")
+// Resolve the generated script as a File. Lint's Kotlin FIR script resolver
+// crashes on apply(from = String) (Android issue 430991549).
+apply(from = file("tauri.build.gradle.kts"))
+
+// AIDL embeds its Windows command line in a Java comment. A path segment starting
+// with backslash-u is still parsed as a Unicode escape by javac, even in comments.
+tasks.configureEach {
+    if (name.startsWith("compile") && name.endsWith("Aidl")) doLast {
+        outputs.files.asFileTree.matching { include("**/*.java") }.forEach { generated ->
+            val source = generated.readText()
+            val end = source.indexOf("*/")
+            if (source.startsWith("/*") && end >= 0) {
+                val normalized = source.substring(0, end).replace('\\', '/') + source.substring(end)
+                if (normalized != source) generated.writeText(normalized)
+            }
+        }
+    }
+}

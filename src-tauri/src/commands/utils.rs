@@ -71,30 +71,57 @@ pub fn emit_state_changed(app: &AppHandle, instance_id: &str, kind: &str) {
     }
 }
 
-/// 处理 MaaFramework 任务回调，在 Rust 侧更新 TaskRunState（单一真相来源）
-///
-/// 应在 tasker sink 中调用，在 `emit_callback_event` 之前处理任务状态变更。
-/// 负责跟踪 Tasker.Task.Starting / Succeeded / Failed，并在所有任务完成后
-/// 更新 `overall_status` 并发射 `tasks-completed` 事件。
-pub fn handle_task_callback(
+/// Normalize explicit cancellation for both single-task and queue entry points.
+pub fn dispatch_task_callback(
     maa_state: &Arc<MaaState>,
     app: &AppHandle,
     instance_id: &str,
     message: &str,
     details: &str,
 ) {
+    let effective_message = {
+        let instances = maa_state.instances.lock().ok();
+        let instance = instances.as_ref().and_then(|all| all.get(instance_id));
+        instance.map_or(message, |instance| {
+            crate::task_cancellation::callback_message(&instance.task_run_state, message, details)
+        })
+    };
+    let effective_message =
+        handle_task_callback(maa_state, app, instance_id, effective_message, details);
+    emit_callback_event(app, effective_message, details);
+}
+
+/// 处理 MaaFramework 任务回调，在 Rust 侧更新 TaskRunState（单一真相来源）
+///
+/// 应在 tasker sink 中调用，在 `emit_callback_event` 之前处理任务状态变更。
+/// 负责跟踪 Tasker.Task.Starting / Succeeded / Failed，并在所有任务完成后
+/// 更新 `overall_status` 并发射 `tasks-completed` 事件。
+/// 返回与状态判定一致的回调名称，供前端日志使用。
+pub fn handle_task_callback<'a>(
+    maa_state: &Arc<MaaState>,
+    app: &AppHandle,
+    instance_id: &str,
+    message: &'a str,
+    details: &str,
+) -> &'a str {
     let is_started = message == "Tasker.Task.Starting";
     let mut is_succeeded = message == "Tasker.Task.Succeeded";
     let is_failed = message == "Tasker.Task.Failed";
 
     if !is_started && !is_succeeded && !is_failed {
-        return;
+        return message;
     }
 
     let parsed = serde_json::from_str::<serde_json::Value>(details).ok();
+    // Maa's internal stop command is not a user task. Its success must not
+    // overwrite the failed/stopped outcome of the task it just interrupted.
+    if parsed.as_ref().and_then(|v| v["entry"].as_str()) == Some("MaaTaskerPostStop") {
+        return message;
+    }
+    let mut effective_message = message;
     let task_id: i64 = match parsed.as_ref().and_then(|v| v["task_id"].as_i64()) {
         Some(id) => id,
-        None => return,
+        None => return message,
     };
 
     if !is_started
@@ -108,7 +135,7 @@ pub fn handle_task_callback(
         let completed = {
             let instances = match maa_state.instances.lock() {
                 Ok(instances) => instances,
-                Err(_) => return,
+                Err(_) => return message,
             };
             instances
                 .get(instance_id)
@@ -118,8 +145,9 @@ pub fn handle_task_callback(
         };
         if is_failed || !completed {
             is_succeeded = false;
+            effective_message = "Tasker.Task.Failed";
             if stop_fgaa_queue(maa_state, app, instance_id, task_id) {
-                return;
+                return effective_message;
             }
         }
     }
@@ -127,15 +155,18 @@ pub fn handle_task_callback(
     let all_done = {
         let mut instances = match maa_state.instances.lock() {
             Ok(g) => g,
-            Err(_) => return,
+            Err(_) => return effective_message,
         };
         let instance = match instances.get_mut(instance_id) {
             Some(i) => i,
-            None => return,
+            None => return effective_message,
         };
         let state = &mut instance.task_run_state;
-        if state.fgaa_cancelled_ids.contains(&task_id) {
-            return;
+        if crate::fgaa_queue::is_historical(state, task_id)
+            || state.fgaa_cancelled_ids.contains(&task_id)
+            || state.user_cancelled_ids.contains(&task_id)
+        {
+            return effective_message;
         }
 
         if is_started {
@@ -165,7 +196,7 @@ pub fn handle_task_callback(
             });
 
             if all_completed {
-                let has_failed = state.statuses.values().any(|s| s == "failed");
+                let has_failed = !is_succeeded || state.statuses.values().any(|s| s == "failed");
                 state.overall_status =
                     Some(if has_failed { "Failed" } else { "Succeeded" }.to_string());
                 instance.task_ids.clear();
@@ -198,6 +229,7 @@ pub fn handle_task_callback(
             );
         }
     }
+    effective_message
 }
 
 /// Stop only a currently tracked FGA run. Late child EOF cannot stop its replacement.
@@ -220,6 +252,7 @@ pub(crate) fn stop_fgaa_queue(
         let Some(tasker) = instance.tasker.as_ref() else {
             return false;
         };
+        instance.revoke_native_input();
         if let Err(error) = tasker.post_stop() {
             log::error!("Could not stop interrupted FGA queue: {}", error);
             return false;

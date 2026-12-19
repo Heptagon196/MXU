@@ -37,6 +37,7 @@ import type {
   SelectedTask,
 } from '@/types/interface';
 import type { ConnectionStatus, TaskStatus } from '@/types/maa';
+import { readRefillMemory, updateRefillMemory } from '@/fgaa/refillMemory';
 import { getMxuSpecialTask, isMxuSpecialTask, MXU_SPECIAL_TASKS } from '@/types/specialTasks';
 import {
   getPretaskItems,
@@ -510,6 +511,7 @@ export const useAppStore = create<AppState>()(
                 t.enabled,
               ),
               optionValues: t.optionValues,
+              fgaaRefillCounts: t.fgaaRefillCounts,
               expanded: t.expanded,
               collapsedOptions: t.collapsedOptions,
             })),
@@ -893,7 +895,8 @@ export const useAppStore = create<AppState>()(
             selectedTasks: i.selectedTasks.map((t) => {
               if (t.id !== taskId) return t;
 
-              const newOptionValues = { ...t.optionValues, [optionKey]: value };
+              const nextTask = pi?.name === 'FGAA' ? updateRefillMemory(t, optionKey, value) : t;
+              const newOptionValues = { ...nextTask.optionValues, [optionKey]: value };
 
               // 当选项值改变时，初始化新的嵌套选项
               if (pi?.option) {
@@ -929,7 +932,7 @@ export const useAppStore = create<AppState>()(
                 }
               }
 
-              return { ...t, optionValues: newOptionValues };
+              return { ...nextTask, optionValues: newOptionValues };
             }),
           };
         }),
@@ -1386,6 +1389,7 @@ export const useAppStore = create<AppState>()(
               enabled: t.enabled,
               enabledByController: t.enabledByController,
               optionValues: mergedValues,
+              fgaaRefillCounts: t.fgaaRefillCounts === undefined ? undefined : readRefillMemory(t.fgaaRefillCounts),
               expanded: prevExpandedByTask.get(t.id) ?? t.expanded ?? false,
               collapsedOptions: prevCollapsedByTask.get(t.id) ?? t.collapsedOptions,
             };
@@ -1910,6 +1914,8 @@ export const useAppStore = create<AppState>()(
               taskStatus[instanceId] = 'Succeeded';
             } else if (trs.overallStatus === 'Failed') {
               taskStatus[instanceId] = 'Failed';
+            } else if (trs.overallStatus === 'Stopped') {
+              taskStatus[instanceId] = 'Stopped';
             }
           }
         }
@@ -2184,6 +2190,7 @@ export const useAppStore = create<AppState>()(
           enabled: t.enabled,
           enabledByController: t.enabledByController ? { ...t.enabledByController } : undefined,
           optionValues: restoreOptionValuesFromConfig(t.optionValues, pi, pi?.name),
+          fgaaRefillCounts: t.fgaaRefillCounts === undefined ? undefined : readRefillMemory(t.fgaaRefillCounts),
           expanded: t.expanded ?? false,
           collapsedOptions: t.collapsedOptions ? { ...t.collapsedOptions } : undefined,
         })),
@@ -2461,6 +2468,7 @@ function generateConfig(): MxuConfig {
             t.enabled,
           ),
           optionValues: t.optionValues,
+          fgaaRefillCounts: t.fgaaRefillCounts,
           expanded: t.expanded,
           collapsedOptions: t.collapsedOptions,
         })),

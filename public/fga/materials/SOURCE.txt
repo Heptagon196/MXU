@@ -1,0 +1,4 @@
+Unmodified FGA app/src/main/res/drawable/material images.
+Mapping: util/ImageLoader.kt at the revision pinned in upstreams.lock.json.
+https://github.com/Fate-Grand-Automata/FGA
+Regenerate with tools/generate-material-catalog.py.

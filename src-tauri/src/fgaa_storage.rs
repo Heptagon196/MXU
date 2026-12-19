@@ -8,7 +8,7 @@ use std::{
 static STORAGE_LOCK: Mutex<()> = Mutex::new(());
 const MAX_SIZE: usize = 32 * 1024 * 1024;
 
-fn storage_root() -> Result<PathBuf, String> {
+pub(crate) fn storage_root() -> Result<PathBuf, String> {
     // Commands may arrive before setup has published the mobile directories.
     // Run only on the blocking pool: never call the Android path plugin here.
     #[cfg(mobile)]
@@ -58,7 +58,7 @@ fn read(path: &Path) -> Result<Option<String>, String> {
     Ok(Some(value))
 }
 
-fn atomic_write(path: &Path, value: &str) -> Result<(), String> {
+pub(crate) fn atomic_write(path: &Path, value: &str) -> Result<(), String> {
     let temporary = path.with_extension("tmp");
     let mut file = fs::File::create(&temporary).map_err(|e| e.to_string())?;
     file.write_all(value.as_bytes())

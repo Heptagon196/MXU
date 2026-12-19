@@ -1,3 +1,4 @@
+import { isAndroidNativeHost, useAndroidConnectionStore } from '@/fgaa/androidConnection';
 // MaaFramework 服务层
 // 封装 Tauri 命令调用，提供前端友好的 API
 
@@ -332,6 +333,7 @@ export const maaService = {
         instanceId,
         config,
       });
+      if (config.type === 'AndroidNative') useAndroidConnectionStore.setState({ ownerId: instanceId });
       log.info('控制器连接请求已发送, ctrlId:', ctrlId);
       return ctrlId;
     } catch (err) {
@@ -938,6 +940,10 @@ export const maaService = {
         };
       }
 
+      if (isAndroidNativeHost()) {
+        const ownerId = Object.entries(instances).find(([, value]) => value.connected)?.[0];
+        if (ownerId) useAndroidConnectionStore.setState({ ownerId });
+      }
       return {
         instances,
         cachedAdbDevices: states.cached_adb_devices,

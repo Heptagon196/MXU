@@ -8,7 +8,7 @@ export function ChaldeaPage({ active }: { active: boolean }) {
   const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'missing'>('idle');
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (!active || state === 'ready') return;
+    if (state === 'ready') return;
     const controller = new AbortController();
     setState('loading');
     fetch('/chaldea/index.html', { signal: controller.signal })
@@ -23,11 +23,12 @@ export function ChaldeaPage({ active }: { active: boolean }) {
     return () => controller.abort();
     // The first successful probe owns the iframe for this application session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, attempt]);
+  }, [attempt]);
   if (state === 'ready')
     return (
       <iframe
         title={t('chaldea')}
+        tabIndex={active ? 0 : -1}
         src="/chaldea/index.html"
         className="h-full w-full border-0"
         onLoad={(event) => bindChaldeaWindow(event.currentTarget.contentWindow)}

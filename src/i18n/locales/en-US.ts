@@ -63,6 +63,9 @@ export default {
     themeDark: 'Dark',
     accentColor: 'Accent Color',
     themeSystem: 'System',
+    avoidDisplayCutout: 'Avoid display cutout',
+    avoidDisplayCutoutHint: 'Reserve space beside a camera cutout or notch. Off by default; applies immediately, including full-screen editors.',
+    displayCutoutError: 'Could not read or save display settings. Please retry.',
     showOptionPreview: 'Show Option Preview',
     showOptionPreviewHint: 'Display quick preview of options in the task list',
     openLogDir: 'Open Log Directory',
@@ -297,6 +300,7 @@ export default {
       running: 'Running',
       succeeded: 'Completed',
       failed: 'Failed',
+      stopped: 'Stopped',
     },
     // Task compatibility
     incompatibleController: 'Not supported by current controller',
@@ -518,6 +522,7 @@ export default {
         'Try deleting the resource directory and reinstalling (overwrite) before retrying.',
       // Task messages
       taskStarting: 'Task started: {{name}}',
+      taskCancelled: 'Task stopped: {{name}}',
       taskSucceeded: 'Task completed: {{name}}',
       taskFailed: 'Task failed: {{name}}',
       stopTask: 'Stop Task',

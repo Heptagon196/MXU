@@ -287,6 +287,7 @@ export default {
       running: '실행 중',
       succeeded: '완료',
       failed: '실패',
+      stopped: '중지됨',
     },
     // 작업 호환성
     incompatibleController: '현재 컨트롤러에서 지원되지 않음',
@@ -508,6 +509,7 @@ export default {
       resourceFailedHint: '해당 리소스 디렉터리를 삭제한 뒤 덮어쓰기 재설치 후 다시 시도해 보세요.',
       // 작업 메시지
       taskStarting: '작업 시작: {{name}}',
+      taskCancelled: '작업 중지됨: {{name}}',
       taskSucceeded: '작업 완료: {{name}}',
       taskFailed: '작업 실패: {{name}}',
       stopTask: '작업 중지',

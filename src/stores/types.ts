@@ -26,7 +26,7 @@ import type {
 import type { AccentColor, CustomAccent } from '@/themes';
 
 /** 单个任务的运行状态 */
-export type TaskRunStatus = 'idle' | 'pending' | 'running' | 'succeeded' | 'failed';
+export type TaskRunStatus = 'idle' | 'pending' | 'running' | 'succeeded' | 'failed' | 'stopped';
 
 /** 日志条目类型 */
 export type LogType = 'info' | 'success' | 'warning' | 'error' | 'agent' | 'focus';

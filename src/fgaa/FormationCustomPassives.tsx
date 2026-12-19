@@ -1,0 +1,41 @@
+import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { ChaldeaRegion } from './chaldeaConfig';
+import type { FormationSlot } from './formation';
+import { CatalogPicker } from './CatalogPicker';
+import { queryChaldeaCatalog, type CatalogEntry } from './chaldeaCatalog';
+
+type Skills = NonNullable<FormationSlot['customPassives']>;
+export function FormationCustomPassives({selected,region,onChange,onVersion}:{selected:Skills;region:ChaldeaRegion;onChange(value:Skills):void;onVersion(version:number):void}) {
+  const {t}=useTranslation('fgaa');
+  const [open,setOpen]=useState(false);
+  const [entries,setEntries]=useState<Record<number,CatalogEntry>>({});
+  const signature=JSON.stringify(selected.map(s=>s.id));
+  useEffect(()=>{
+    const controller=new AbortController();
+    setEntries({});
+    const ids=JSON.parse(signature) as number[];
+    for(let offset=0;offset<ids.length;offset+=100) {
+      void queryChaldeaCatalog({kind:'skill',region,ids:ids.slice(offset,offset+100),limit:100},controller.signal)
+        .then(result=>{if(!controller.signal.aborted)setEntries(previous=>({...previous,...Object.fromEntries(result.entries.map(e=>[e.id,e]))}));})
+        .catch(()=>{ /* Preserve IDs and levels while data is unavailable. */ });
+    }
+    return ()=>controller.abort();
+  },[signature,region]);
+  return <details className="formation-boards formation-custom-passives">
+    <summary>{t('formation.customPassives')} · {selected.length}</summary>
+    <p>{t('formation.customPassiveHint')}</p>
+    <div className="formation-tools"><button onClick={()=>setOpen(true)}>{t('formation.customPassiveSelect')}</button>
+      <button disabled={!selected.length} onClick={()=>onChange([])}>{t('formation.boardClear')}</button></div>
+    <div className="formation-board-grid">{selected.map(skill=><div key={skill.id}>
+      <span>{entries[skill.id]?.name??`ID ${skill.id}`} · {skill.id}</span>
+      <label>{t('formation.customPassiveLevel',{id:skill.id})}<input type="number" min={1} max={entries[skill.id]?.maxLevel??2147483647}
+        value={skill.level??''} onChange={e=>{const level=e.target.value===''?null:Number(e.target.value);if(level!==null&&(!Number.isSafeInteger(level)||level<1||level>2147483647))return;
+          onChange(selected.map(s=>s.id===skill.id?{...s,level}:s));}}/></label>
+      <button onClick={()=>onChange(selected.filter(s=>s.id!==skill.id))}>{t('formation.customPassiveRemove',{id:skill.id})}</button>
+    </div>)}</div>
+    {open&&<CatalogPicker kind="skill" region={region} selected={selected.map(s=>s.id)} multiple onClose={()=>setOpen(false)} onApply={(ids,version)=>{
+      onChange(ids.map(id=>selected.find(s=>s.id===id)??{id,level:null}));onVersion(version);setOpen(false);
+    }}/>}
+  </details>;
+}

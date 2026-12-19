@@ -16,6 +16,7 @@ export interface SchedulePolicy {
 
 // 保存的任务配置
 export interface SavedTask {
+  fgaaRefillCounts?: Record<string, string>;
   id: string;
   taskName: string; // 对应 interface 中的 task.name
   customName?: string; // 用户自定义名称

@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Rust calls this object by JNI class/method name; JNA resolves C entry points
+# from interface method names. Keep both boundaries intact in release builds.
+-keep class com.misteo.mxu.NativeFgaBridge { *; }
+-keep interface io.github.fgaa.host.** extends com.sun.jna.Library { *; }
+-keep interface io.github.fgaa.host.** extends com.sun.jna.Callback { *; }
+-keep class com.misteo.mxu.VirtualDisplayService { *; }
+-keep class com.misteo.mxu.IVirtualDisplayService$Stub { *; }

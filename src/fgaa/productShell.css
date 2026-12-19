@@ -1,0 +1,32 @@
+/* Mobile navigation participates in layout; pages end above the bottom bar. */
+.fgaa-product-navigation-bottom {
+  order: 1;
+  width: 100%;
+  min-height: 64px;
+  padding: 4px 8px max(4px, env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--color-border);
+  border-bottom: 0;
+  gap: 0;
+  overflow: visible;
+}
+.fgaa-product-navigation-bottom > button {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 56px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px;
+  font-size: 12px;
+}
+.fgaa-product-navigation-bottom > button > svg { width: 24px; height: 24px; }
+.fgaa-product-navigation-bottom .fgaa-navigation-dirty { position: absolute; top: 2px; right: 25%; }
+@media (orientation: portrait) {
+  .fgaa-product-navigation-bottom .fgaa-navigation-label { display: none; }
+}
+
+@keyframes fgaa-drawer-enter { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+@media (prefers-reduced-motion: no-preference) {
+  .fgaa-navigation-drawer[open] { animation: fgaa-drawer-enter 180ms ease-out; }
+}

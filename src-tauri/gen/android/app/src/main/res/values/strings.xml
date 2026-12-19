@@ -1,4 +1,40 @@
 <resources>
-    <string name="app_name">FGAA</string>
-    <string name="main_activity_title">FGAA</string>
+    <string name="app_name" translatable="false">FGAA</string>
+    <string name="capture_name">FGAA screen capture</string>
+    <string name="capture_description">Screen capture is active for local automation.</string>
+    <string name="capture_stop">Stop capture</string>
+    <string name="virtual_session_name">FGAA independent screen</string>
+    <string name="virtual_session_description">An independent screen session is active. Tap to return to FGAA.</string>
+    <string name="virtual_session_stop">Disconnect screen</string>
+    <string name="task_stop">Stop task</string>
+    <string name="task_pause">Pause</string>
+    <string name="task_resume">Resume</string>
+    <string name="task_pause_pending">Waiting…</string>
+    <string name="controls_drag">Drag run controls</string>
+    <string name="controls_open_app">Open FGAA to select a task</string>
+    <string name="main_activity_title" translatable="false">FGAA</string>
+    <string name="local_input_name">FGAA local game input</string>
+    <string name="local_input_description">Allows FGAA to send the configured taps and swipes on the main display. Does not read screen text or UI contents. You can disable this service in Android settings.</string>
+    <string name="overlay_presets">Run a saved task</string>
+    <string name="overlay_start">Start</string>
+    <string name="overlay_open_app">Open FGAA</string>
+    <string name="overlay_start_failed">Could not start task</string>
+    <string name="overlay_configuration_changed">The task or connection has changed. Select it again to use the latest settings.</string>
+    <string name="overlay_launch_failed_detail">The task could not start. Check the connection and task status on the FGAA home page, then try again.</string>
+    <string name="overlay_retry">Select again</string>
+    <string name="overlay_mode">Start automation</string>
+    <string name="overlay_current_page">Current game page</string>
+    <string name="overlay_server">Game server</string>
+    <string name="overlay_detect">Recognize page</string>
+    <string name="overlay_cancel_detection">Cancel page recognition</string>
+    <string name="overlay_detection_failed">The page could not be recognized. Check the game and screen capture, then try again.</string>
+    <string name="overlay_confirm_function">Choose a configuration to continue</string>
+    <string name="overlay_other_functions">Other functions</string>
+    <string name="overlay_no_matching_config">No matching configuration is available for this server. Add a battle configuration in FGAA first.</string>
+    <string name="overlay_detection_confirm">Check the game page and these options before starting. Battle may be suggested when no other page is recognized.</string>
+    <string name="overlay_invalid_number">Enter a whole number from %1$d to %2$d.</string>
+    <string name="overlay_decrease">Decrease %1$s</string>
+    <string name="overlay_increase">Increase %1$s</string>
+    <string-array name="overlay_servers"><item>China</item><item>Taiwan</item><item>Japan</item><item>Japan BFGO</item><item>English</item><item>English BFGO</item><item>Korea</item></string-array>
+    <string name="overlay_no_presets">Connect on the FGAA home page and configure a task first.</string>
 </resources>

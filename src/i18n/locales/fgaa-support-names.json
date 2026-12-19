@@ -1,0 +1,214 @@
+{
+  "servant": {
+    "Arcueid": {
+      "en": "Arcueid",
+      "zh": "Archetype：Earth"
+    },
+    "Artoria (Caster)": {
+      "en": "Artoria (Caster)",
+      "zh": "阿尔托莉雅(Caster)"
+    },
+    "BB Dubai": {
+      "en": "BB Dubai",
+      "zh": "BB迪拜"
+    },
+    "Chloe (Avenger)": {
+      "en": "Chloe (Avenger)",
+      "zh": "克洛伊(Avenger)"
+    },
+    "Ciel": {
+      "en": "Ciel",
+      "zh": "希耶尔"
+    },
+    "Douman": {
+      "en": "Douman",
+      "zh": "道满"
+    },
+    "Flora": {
+      "en": "Flora",
+      "zh": "芙萝拉"
+    },
+    "Jalter": {
+      "en": "Jalter",
+      "zh": "贞德〔Alter〕"
+    },
+    "Kazuradrop": {
+      "en": "Kazuradrop",
+      "zh": "Kazuradrop"
+    },
+    "Koyanskaya": {
+      "en": "Koyanskaya",
+      "zh": "光之高扬斯卡娅"
+    },
+    "Koyanskaya of the Darkness (Foreigner)": {
+      "en": "Koyanskaya (Foreigner)",
+      "zh": "暗之高扬斯卡娅"
+    },
+    "Lady Avalon": {
+      "en": "Lady Avalon",
+      "zh": "阿瓦隆女士"
+    },
+    "Mash": {
+      "en": "Mash",
+      "zh": "玛修"
+    },
+    "Merlin": {
+      "en": "Merlin",
+      "zh": "梅林"
+    },
+    "Nero (Bride)": {
+      "en": "Nero (Bride)",
+      "zh": "尼禄〔新娘〕"
+    },
+    "Oberon": {
+      "en": "Oberon",
+      "zh": "奥伯龙"
+    },
+    "Omii-san": {
+      "en": "Omii-san",
+      "zh": "蛇女房"
+    },
+    "Sima Yi (Reines)": {
+      "en": "Sima Yi (Reines)",
+      "zh": "司马懿(莱妮丝)"
+    },
+    "Skadi": {
+      "en": "Skadi",
+      "zh": "斯卡蒂"
+    },
+    "Skadi (Ruler)": {
+      "en": "Skadi (Ruler)",
+      "zh": "斯卡蒂(Ruler)"
+    },
+    "Tamamo": {
+      "en": "Tamamo",
+      "zh": "玉藻前"
+    },
+    "Tiamat Summer": {
+      "en": "Tiamat Summer",
+      "zh": "提亚马特(Summer)"
+    },
+    "U-Olga Marie": {
+      "en": "U-Olga Marie",
+      "zh": "U-奥尔加玛丽"
+    },
+    "Waver": {
+      "en": "Waver",
+      "zh": "诸葛孔明〔埃尔梅罗Ⅱ世〕"
+    }
+  },
+  "ce": {
+    "Aerial Drive.png": {
+      "en": "Aerial Drive",
+      "zh": "天际旋荡"
+    },
+    "Bella Lisa.png": {
+      "en": "Bella Lisa",
+      "zh": "贝拉·丽莎"
+    },
+    "Beyond the Night Without the Snow Flower.png": {
+      "en": "Beyond the Night Without the Snow Flower",
+      "zh": "Beyond the Night Without the Snow Flower"
+    },
+    "Black Grail.png": {
+      "en": "Black Grail",
+      "zh": "黑之圣杯"
+    },
+    "Blessed Bride.png": {
+      "en": "Blessed Bride",
+      "zh": "献给幸福的新娘"
+    },
+    "Chaldea Dinnertime.png": {
+      "en": "Chaldea Dinnertime",
+      "zh": "Chaldea Dinnertime"
+    },
+    "Chaldea Lunchtime.png": {
+      "en": "Chaldea Lunchtime",
+      "zh": "迦勒底午餐时光"
+    },
+    "Chaldea Morning.png": {
+      "en": "Chaldea Morning",
+      "zh": "迦勒底之晨"
+    },
+    "Chaldea Teatime.png": {
+      "en": "Chaldea Teatime",
+      "zh": "迦勒底午茶时光"
+    },
+    "Detective Fou.png": {
+      "en": "Detective Fou",
+      "zh": "Detective Fou"
+    },
+    "Foreign God.png": {
+      "en": "Foreign God",
+      "zh": "异星之神"
+    },
+    "From NFF with Love.png": {
+      "en": "From NFF with Love",
+      "zh": "来自NFF的爱"
+    },
+    "Golden Sumo.png": {
+      "en": "Golden Sumo",
+      "zh": "黄金相扑～岩场～"
+    },
+    "Great Library of Memories.png": {
+      "en": "Great Library of Memories",
+      "zh": "记忆的大图书馆"
+    },
+    "GudaGuda Poster Girl.png": {
+      "en": "GudaGuda Poster Girl",
+      "zh": "唠唠叨叨看板娘"
+    },
+    "Gun Dealer.png": {
+      "en": "Gun Dealer",
+      "zh": "Gun Dealer"
+    },
+    "Holy Night Supper.png": {
+      "en": "Holy Night Supper",
+      "zh": "圣夜晚餐"
+    },
+    "Kaleidoscope.png": {
+      "en": "Kaleidoscope",
+      "zh": "万华镜"
+    },
+    "Marshal of the Sorcerors.png": {
+      "en": "Marshal of the Sorcerors",
+      "zh": "魔道元帅"
+    },
+    "Mona Lisa.png": {
+      "en": "Mona Lisa",
+      "zh": "蒙娜丽莎"
+    },
+    "Needle of Sincerity.png": {
+      "en": "Needle of Sincerity",
+      "zh": "至诚的一针"
+    },
+    "Painting Summer.png": {
+      "en": "Painting Summer",
+      "zh": "绘画之夏"
+    },
+    "Report Check.png": {
+      "en": "Report Check",
+      "zh": "检查报告"
+    },
+    "Rising Against the Azure Sky.png": {
+      "en": "Rising Against the Azure Sky",
+      "zh": "Rising Against the Azure Sky"
+    },
+    "Secret Mission.png": {
+      "en": "Secret Mission",
+      "zh": "秘密任务"
+    },
+    "Sword Saints of Wandering.png": {
+      "en": "Sword Saints of Wandering",
+      "zh": "Sword Saints of Wandering"
+    },
+    "The Chaldean.png": {
+      "en": "The Chaldean",
+      "zh": "迦勒底之人"
+    },
+    "Wings of Manuscript.png": {
+      "en": "Wings of Manuscript",
+      "zh": "手稿之翼"
+    }
+  }
+}

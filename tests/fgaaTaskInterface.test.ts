@@ -16,14 +16,16 @@ const task = (mode: string): SelectedTask => ({
   expanded: true,
   optionValues: {},
 });
-test('seven FGA modes expose launch values only as per-task options', () => {
+test('FGA and navigation modes expose launch values only as per-task options', () => {
   const pi = createFgaInterface();
-  assert.equal(pi.task.length, 7);
+  assert.equal(pi.task.length, 9);
+  assert.equal(pi.task.find((entry) => entry.name === 'FGAA.StartGame')?.entry, 'FGAA_StartGame');
+  assert.deepEqual(JSON.parse(fgaTaskOverride(task('StartGame'), pi)), []);
   assert.equal(pi.global_option, undefined);
   for (const mode of Object.keys(launcherDefaults)) {
     for (const field of Object.keys(launcherDefaults[mode]))
       assert.ok(pi.option?.[taskOptionKey(mode, field)]);
-    if (mode !== 'Battle')
+    if (mode !== 'Battle' && mode !== 'Navigate')
       assert.equal(
         JSON.parse(fgaTaskOverride(task(mode), pi))[0][`FGAA_${mode}`].custom_action_param.mode,
         mode,
@@ -34,6 +36,26 @@ test('seven FGA modes expose launch values only as per-task options', () => {
   assert.equal(limit.type, 'switch');
   if (limit.type === 'switch')
     assert.deepEqual(limit.cases[1].option, [taskOptionKey('Battle', 'limit_runs')]);
+});
+
+test('navigation snapshots require explicit matching region and phase and preserve saved target', () => {
+  const pi = createFgaInterface();
+  const selected = task('Navigate');
+  assert.throws(() => fgaTaskOverride(selected, pi), /quest and phase/);
+  const target = { version: 1, region: 'cn', dataVersion: 1792854400, quest: { id: 93000001, phase: 3 }, extension: { keep: true } };
+  const set = (value: unknown) => selected.optionValues[taskOptionKey('Navigate', 'quest_config')] = {
+    type: 'input', values: { value: JSON.stringify(value) },
+  };
+  set(target);
+  const result = JSON.parse(fgaTaskOverride(selected, pi))[0].FGAA_Navigate.custom_action_param;
+  assert.equal(result.mode, 'Navigate');
+  assert.deepEqual(result.battleConfig.fgaa_chaldea, target);
+  target.quest.phase = 1;
+  assert.equal(result.battleConfig.fgaa_chaldea.quest.phase, 3);
+  set({ ...target, quest: { id: 93000001, phase: null } });
+  assert.throws(() => fgaTaskOverride(selected, pi), /quest and phase/);
+  set({ ...target, region: 'jp' });
+  assert.throws(() => fgaTaskOverride(selected, pi), /region/);
 });
 test('one full task snapshot retains independent launcher fields and battle data', () => {
   const pi = withBattleChoices(createFgaInterface(), {
@@ -75,6 +97,16 @@ test('one full task snapshot retains independent launcher fields and battle data
   assert.equal(request.launcher.limit_runs, 12);
   assert.equal(request.launcher.should_limit_runs, true);
   assert.equal(request.battleConfig.autoskill_cmd, 'a1');
+  // Deleting the library entry must invalidate future runs even if PI choices
+  // still contain the old configuration. An already captured request is stable.
+  assert.throws(
+    () => fgaTaskOverride(first, pi, undefined, { version: 1, entries: [] }),
+    /existing FGA battle configuration/,
+  );
+  assert.equal(request.battleConfig.autoskill_cmd, 'a1');
+  assert.deepEqual(first.optionValues[taskOptionKey('Battle', 'battle_config')], {
+    type: 'select', caseName: 'battle-1',
+  });
   assert.equal(
     JSON.parse(fgaTaskOverride(copy, pi))[0].FGAA_Battle.custom_action_param.launcher.limit_runs,
     30,

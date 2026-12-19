@@ -63,6 +63,9 @@ export default {
     themeDark: '深色',
     themeSystem: '系统',
     accentColor: '强调色',
+    avoidDisplayCutout: '避让挖孔',
+    avoidDisplayCutoutHint: '在挖孔或刘海一侧留出空白。默认关闭，立即生效，也适用于全屏编辑器。',
+    displayCutoutError: '无法读取或保存显示设置，请重试。',
     showOptionPreview: '显示选项预览',
     showOptionPreviewHint: '在任务列表中显示选项的快捷预览信息',
     openLogDir: '打开日志目录',
@@ -286,6 +289,7 @@ export default {
       running: '执行中',
       succeeded: '已完成',
       failed: '执行失败',
+      stopped: '已停止',
     },
     // 任务兼容性
     incompatibleController: '不支持当前控制器',
@@ -501,6 +505,7 @@ export default {
       resourceFailedHint: '可删除该资源目录后重新覆盖安装再试。',
       // 任务消息
       taskStarting: '任务开始: {{name}}',
+      taskCancelled: '任务已停止: {{name}}',
       taskSucceeded: '任务完成: {{name}}',
       taskFailed: '任务失败: {{name}}',
       stopTask: '停止任务',

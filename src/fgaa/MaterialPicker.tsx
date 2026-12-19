@@ -1,67 +1,79 @@
-import { CheckboxInput, formInputClass } from '@/components/FormControls';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import catalog from '@/i18n/locales/fgaa-materials.json';
 
+const entries: Record<string, { en: string; zh: string }> = catalog;
+export function MaterialIcon({ id, label }: { id: string; label: string }) {
+  return Object.prototype.hasOwnProperty.call(entries, id) ? (
+    <img className="fga-material-icon" src={`/fga/materials/${id}.png`} alt={label} title={label} />
+  ) : (
+    <span className="fga-material-unknown" title={label}>
+      {label}
+    </span>
+  );
+}
+
 export function MaterialPicker({
   selected,
   onChanged,
+  onClose,
 }: {
   selected: string[];
   onChanged(values: string[]): void;
+  onClose(): void;
 }) {
   const { t, i18n } = useTranslation('fgaa');
   const [query, setQuery] = useState('');
-  const chinese = i18n.language.startsWith('zh');
-  const entries: Record<string, { en: string; zh: string }> = catalog;
-  const label = (id: string) => entries[id]?.[chinese ? 'zh' : 'en'] ?? id;
-  const remove = (id: string) => onChanged(selected.filter((value) => value !== id));
+  const [draft, setDraft] = useState([...selected]);
+  const label = (id: string) => entries[id]?.[i18n.language.startsWith('zh') ? 'zh' : 'en'] ?? id;
   const search = query.trim().toLocaleLowerCase();
-  const visible = Object.entries(entries).filter(([id, labels]) =>
-    `${id} ${labels.en} ${labels.zh}`.toLocaleLowerCase().includes(search),
+  const visible = [...new Set([...draft, ...selected, ...Object.keys(entries)])].filter((id) =>
+    `${id} ${entries[id]?.en ?? ''} ${entries[id]?.zh ?? ''}`.toLocaleLowerCase().includes(search),
   );
   return (
-    <fieldset className="space-y-3 rounded-lg border border-border p-4">
-      <legend className="px-1 text-sm font-semibold">{t('materials.title')}</legend>
-      <p className="text-xs text-text-muted">{t('materials.hint')}</p>
-      <div className="flex flex-wrap gap-2" aria-label={t('materials.selected')}>
-        {selected.map((id, index) => (
-          <button
-            key={`${id}:${index}`}
-            type="button"
-            className="rounded border border-border bg-bg-active px-2 py-1 text-xs"
-            aria-label={t('materials.remove', { name: label(id) })}
-            onClick={() => remove(id)}
-          >
-            {label(id)} ×
-          </button>
-        ))}
-        {!selected.length && (
-          <span className="text-xs text-text-muted">{t('materials.empty')}</span>
-        )}
+    <div className="fga-material-picker">
+      <div className="fga-material-tools">
+        <input
+          type="search"
+          aria-label={t('materials.search')}
+          placeholder={t('materials.search')}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <button disabled={!draft.length} onClick={() => setDraft([])}>
+          {t('materials.clear')}
+        </button>
       </div>
-      <input
-        type="search"
-        aria-label={t('materials.search')}
-        placeholder={t('materials.search')}
-        className={`${formInputClass} w-full`}
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-      />
-      <div className="grid max-h-56 grid-cols-1 gap-2 overflow-y-auto sm:grid-cols-2">
-        {visible.map(([id]) => (
-          <label key={id} className="flex items-center gap-2 text-sm">
-            <CheckboxInput
-              checked={selected.includes(id)}
+      <div className="fga-material-list" role="group" aria-label={t('materials.title')}>
+        {visible.map((id) => (
+          <label key={id}>
+            <input
+              type="checkbox"
+              aria-label={label(id)}
+              checked={draft.includes(id)}
               onChange={(event) =>
-                event.target.checked ? onChanged([...selected, id]) : remove(id)
+                setDraft(
+                  event.target.checked ? [...draft, id] : draft.filter((value) => value !== id),
+                )
               }
             />
-            {label(id)}
+            <MaterialIcon id={id} label={label(id)} />
+            {Object.prototype.hasOwnProperty.call(entries, id) && <span>{label(id)}</span>}
           </label>
         ))}
-        {!visible.length && <p className="text-xs text-text-muted">{t('materials.noResults')}</p>}
+        {!visible.length && <p>{t('materials.noResults')}</p>}
       </div>
-    </fieldset>
+      <div className="fga-dialog-actions">
+        <button onClick={onClose}>{t('skill.cancel')}</button>
+        <button
+          onClick={() => {
+            onChanged(draft);
+            onClose();
+          }}
+        >
+          {t('preferences.confirm')}
+        </button>
+      </div>
+    </div>
   );
 }

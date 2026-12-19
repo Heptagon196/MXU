@@ -852,6 +852,11 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
                   {runningTaskName || t('dashboard.running')}
                 </span>
               </>
+            ) : taskStatus === 'Stopped' ? (
+              <>
+                <StopCircle className="w-3 h-3" />
+                <span>{t('taskItem.status.stopped')}</span>
+              </>
             ) : taskStatus === 'Failed' ? (
               <>
                 <StopCircle className="w-3 h-3" />

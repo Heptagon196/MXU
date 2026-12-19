@@ -37,7 +37,7 @@ pub fn maa_get_instance_state(
     }
 
     Ok(InstanceState {
-        connected: instance.controller.as_ref().is_some_and(|c| c.connected()),
+        connected: instance.controller_connected(),
         resource_loaded: instance.resource.as_ref().is_some_and(|r| r.loaded()),
         tasker_inited: instance.tasker.as_ref().is_some_and(|t| t.inited()),
         is_running,
@@ -79,7 +79,7 @@ pub fn maa_get_all_states(state: State<Arc<MaaState>>) -> Result<AllInstanceStat
         instance_states.insert(
             id.clone(),
             InstanceState {
-                connected: instance.controller.as_ref().is_some_and(|c| c.connected()),
+                connected: instance.controller_connected(),
                 resource_loaded: instance.resource.as_ref().is_some_and(|r| r.loaded()),
                 tasker_inited: instance.tasker.as_ref().is_some_and(|t| t.inited()),
                 is_running,

@@ -1,33 +1,53 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
-import { BookOpen, ListChecks, Swords, Settings } from 'lucide-react';
+import { Home, BookOpen, ListChecks, Swords, Settings } from 'lucide-react';
 import './i18n';
+import './productShell.css';
 import { BattleLibraryPage } from './BattleLibraryPage';
-import { ProductSettingsPage, type SettingsSection } from './ProductSettingsPage';
+import { ProductSettingsPage } from './ProductSettingsPage';
 import { useBattleStore } from './battleStore';
 import { useAppStore } from '@/stores/appStore';
 import { useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
 import { RuntimeStatus } from './RuntimeStatus';
 import { ChaldeaPage } from './ChaldeaPage';
+import { TitleBar } from '@/components/TitleBar';
 import { withBattleChoices, taskOptionKey, refillResources } from './taskInterface';
 
-const pages = [
+const allPages = [
+  { id: 'home', icon: Home },
   { id: 'automation', icon: ListChecks },
   { id: 'battle', icon: Swords },
   { id: 'chaldea', icon: BookOpen },
   { id: 'settings', icon: Settings },
 ] as const;
-type Page = (typeof pages)[number]['id'];
+type Page = (typeof allPages)[number]['id'];
 
 /** Feature pages are independent of MXU's original per-instance TabBar. */
-export function ProductShell({ children }: { children: ReactNode }) {
+export function ProductShell({ children }: { children: (automationVisible: boolean, mobileSurface?: 'home' | 'automation') => ReactNode }) {
+  useEffect(() => {
+    if (!('__FGAA_ANDROID__' in window)) return;
+    const sync = () => {
+      void invoke('fgaa_android_system_theme', {
+        dark: document.documentElement.classList.contains('dark'),
+      }).catch((error) => console.warn('Android system theme sync failed', error));
+    };
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    window.addEventListener('focus', sync);
+    sync();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('focus', sync);
+    };
+  }, []);
   const { t } = useTranslation('fgaa');
-  const [page, setPage] = useState<Page>('automation');
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>('fga');
+  const android = '__FGAA_ANDROID__' in window;
+  const pages = allPages.filter(item => android || item.id !== 'home');
+  const [page, setPage] = useState<Page>(android ? 'home' : 'automation');
   const currentPage = useAppStore((state) => state.currentPage);
   useEffect(() => {
     if (currentPage !== 'settings') return;
-    setSettingsSection('framework');
     setPage('settings');
     useAppStore.getState().setCurrentPage('main');
   }, [currentPage]);
@@ -66,17 +86,19 @@ export function ProductShell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('beforeunload', preventLoss);
   }, [dirty, recoveryDraft]);
   return (
-    <div className="h-full flex flex-col bg-bg-primary text-text-primary">
+    <div className={`fgaa-product-shell h-full flex flex-col bg-bg-primary text-text-primary ${'__FGAA_ANDROID__' in window ? 'fgaa-product-shell-mobile' : ''}`}>
+      {!('__FGAA_ANDROID__' in window) && <TitleBar />}
       <nav
         role="tablist"
         aria-label={t('navigation')}
-        className="flex shrink-0 overflow-x-auto gap-1 border-b border-border bg-bg-secondary px-3 py-2"
+        className={`fgaa-product-navigation flex shrink-0 overflow-x-auto gap-1 border-b border-border bg-bg-secondary px-3 py-2 ${'__FGAA_ANDROID__' in window ? 'fgaa-product-navigation-bottom' : ''}`}
       >
         {pages.map(({ id, icon: Icon }, index) => (
           <button
             key={id}
             id={`fgaa-tab-${id}`}
             role="tab"
+            aria-label={t(id === 'settings' ? 'globalSettingsTab' : id)}
             aria-selected={page === id}
             aria-controls={`fgaa-page-${id}`}
             tabIndex={page === id ? 0 : -1}
@@ -97,11 +119,11 @@ export function ProductShell({ children }: { children: ReactNode }) {
               setPage(pages[next].id);
               document.getElementById(`fgaa-tab-${pages[next].id}`)?.focus();
             }}
-            className={`inline-flex items-center gap-2 rounded-md px-4 py-2 text-sm transition-colors ${page === id ? 'bg-bg-active text-accent' : 'text-text-secondary hover:bg-bg-hover'}`}
+            className={`inline-flex shrink-0 whitespace-nowrap items-center gap-2 rounded-md px-4 py-2 text-sm transition-colors ${page === id ? 'bg-bg-active text-accent' : 'text-text-secondary hover:bg-bg-hover'}`}
           >
             <Icon size={16} />
-            {t(id === 'settings' ? 'globalSettingsTab' : id)}
-            {id === 'battle' && dirty && <span aria-label={t('unsaved')}>•</span>}
+            <span className="fgaa-navigation-label">{t(id === 'settings' ? 'globalSettingsTab' : id)}</span>
+            {id === 'battle' && dirty && <span className="fgaa-navigation-dirty" aria-label={t('unsaved')}>•</span>}
           </button>
         ))}
       </nav>
@@ -110,25 +132,24 @@ export function ProductShell({ children }: { children: ReactNode }) {
         role="tabpanel"
         aria-labelledby="fgaa-tab-settings"
         hidden={page !== 'settings'}
-        className="flex-1 min-h-0 overflow-y-auto"
+        className="flex-1 min-h-0 overflow-hidden"
       >
         <ProductSettingsPage
-          section={settingsSection}
-          onSection={setSettingsSection}
+          active={page === 'settings'}
           onClose={() => setPage('automation')}
         />
       </div>
       {/* Keep the original app mounted: running tasks and instance state survive page changes. */}
       <div
-        id="fgaa-page-automation"
+        id={page === 'home' ? 'fgaa-page-home' : 'fgaa-page-automation'}
         role="tabpanel"
-        aria-labelledby="fgaa-tab-automation"
-        hidden={page !== 'automation'}
+        aria-labelledby={page === 'home' ? 'fgaa-tab-home' : 'fgaa-tab-automation'}
+        hidden={page !== 'automation' && page !== 'home'}
         className="flex-1 min-h-0"
       >
         <div className="h-full flex flex-col">
           <RuntimeStatus />
-          <div className="flex-1 min-h-0">{children}</div>
+          <div className="flex-1 min-h-0">{children(page === (android ? 'home' : 'automation'), android ? (page === 'home' ? 'home' : 'automation') : undefined)}</div>
         </div>
       </div>
       <div
@@ -148,7 +169,7 @@ export function ProductShell({ children }: { children: ReactNode }) {
         className="flex-1 min-h-0"
       >
         <ChaldeaPage
-          active={page === 'chaldea' || (page === 'settings' && settingsSection === 'chaldea')}
+          active={page === 'chaldea'}
         />
       </div>
     </div>

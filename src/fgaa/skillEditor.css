@@ -16,6 +16,10 @@
   --fga-text: #e2eef2;
   --fga-inactive: #3f484d;
 }
+/* Android's host applies the user's cutout preference; do not add it twice. */
+.fga-skill-editor[data-native-insets='true'] {
+  padding: 0;
+}
 .fga-skill-editor button {
   cursor: pointer;
   font: inherit;

@@ -1,10 +1,8 @@
-import { CollapsibleSection } from '@/components/ui/CollapsibleSection';
-import { SelectInput } from '@/components/ui/SelectInput';
-import { formButtonClass } from '@/components/FormControls';
-import { CheckboxInput } from '@/components/FormControls';
+import { SwitchInput } from '@/components/FormControls';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { FgaConfig } from './battleLibrary';
+import { PrioritySort } from './PrioritySort';
 import {
   defaultCards,
   defaultServants,
@@ -12,156 +10,6 @@ import {
   serializePriority,
   movePriority,
 } from './cardPolicy';
-
-const button = formButtonClass;
-
-function Priority({
-  source,
-  servant = false,
-  onChanged,
-}: {
-  source: string;
-  servant?: boolean;
-  onChanged(value: string): void;
-}) {
-  const { t } = useTranslation('fgaa');
-  const [selected, setSelected] = useState(0);
-  let rows: string[][];
-  try {
-    rows = priorityRows(source, servant);
-  } catch {
-    return (
-      <div className="space-y-2">
-        <p role="alert" className="text-sm">
-          {t('cards.unsupported')}
-        </p>
-        <button
-          className={button}
-          onClick={() => onChanged(serializePriority([servant ? defaultServants : defaultCards]))}
-        >
-          {t('cards.reset')}
-        </button>
-      </div>
-    );
-  }
-  const wave = Math.min(selected, rows.length - 1);
-  const name = (token: string) =>
-    servant ? t('cards.slot', { number: token }) : t(`cards.types.${token}`);
-  return (
-    <div className="space-y-3">
-      <p className="text-xs text-text-muted">{t('cards.priorityHint')}</p>
-      <div className="flex flex-wrap gap-2">
-        {rows.map((_, i) => (
-          <button
-            key={i}
-            className={button}
-            aria-pressed={wave === i}
-            onClick={() => setSelected(i)}
-          >
-            {t('skill.wave', { number: i + 1 })}
-          </button>
-        ))}
-        <button
-          className={button}
-          onClick={() => {
-            onChanged(serializePriority([...rows, [...rows[rows.length - 1]]]));
-            setSelected(rows.length);
-          }}
-        >
-          {t('cards.addWave')}
-        </button>
-        <button
-          className={button}
-          disabled={rows.length === 1}
-          onClick={() => {
-            onChanged(serializePriority(rows.filter((_, i) => i !== wave)));
-            setSelected(Math.max(0, wave - 1));
-          }}
-        >
-          {t('cards.removeWave')}
-        </button>
-      </div>
-      <ol className="space-y-1">
-        {rows[wave].map((token, i) => (
-          <li key={i} className="flex items-center gap-2 rounded bg-bg-secondary px-2 py-1 text-sm">
-            <span className="text-text-muted">{i + 1}.</span>
-            <span className="mr-auto">{name(token)}</span>
-            <button
-              className={button}
-              aria-label={t('cards.up', { name: name(token) })}
-              disabled={i === 0}
-              onClick={() => onChanged(serializePriority(movePriority(rows, wave, i, i - 1)))}
-            >
-              ↑
-            </button>
-            <button
-              className={button}
-              aria-label={t('cards.down', { name: name(token) })}
-              disabled={i === rows[wave].length - 1}
-              onClick={() => onChanged(serializePriority(movePriority(rows, wave, i, i + 1)))}
-            >
-              ↓
-            </button>
-          </li>
-        ))}
-      </ol>
-    </div>
-  );
-}
-
-function WaveFlags({
-  source,
-  fallback,
-  options,
-  onChanged,
-}: {
-  source: string;
-  fallback: string;
-  options: string[];
-  onChanged(value: string): void;
-}) {
-  const { t } = useTranslation('fgaa');
-  const rows = source ? source.split(',') : [fallback];
-  return (
-    <div className="space-y-2">
-      {rows.map((value, i) => (
-        <div key={i} className="flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-2 text-sm">
-            {t('skill.wave', { number: i + 1 })}
-            <SelectInput
-              className="min-w-20"
-              aria-label={t('skill.wave', { number: i + 1 })}
-              value={value}
-              onValueChange={(value) =>
-                onChanged(rows.map((old, index) => (index === i ? value : old)).join(','))
-              }
-            >
-              {options.map((option) => (
-                <option key={option} value={option}>
-                  {t(`cards.options.${option}`)}
-                </option>
-              ))}
-              {!options.includes(value) && <option value={value}>{value}</option>}
-            </SelectInput>
-          </label>
-          <button
-            className={button}
-            disabled={rows.length === 1}
-            onClick={() => onChanged(rows.filter((_, index) => index !== i).join(','))}
-          >
-            {t('cards.removeWave')}
-          </button>
-        </div>
-      ))}
-      <button
-        className={button}
-        onClick={() => onChanged([...rows, rows[rows.length - 1]].join(','))}
-      >
-        {t('cards.addWave')}
-      </button>
-    </div>
-  );
-}
 
 export function CardSettings({
   data,
@@ -171,93 +19,170 @@ export function CardSettings({
   onChanged(changes: FgaConfig): void;
 }) {
   const { t } = useTranslation('fgaa');
-  const shuffle = String(data.shuffle_cards ?? 'None');
-  return (
-    <CollapsibleSection title={t('cards.title')}>
-      <div className="mt-4 space-y-5">
-        <fieldset className="space-y-2">
-          <legend className="mb-2 text-sm font-medium">{t('cards.priority')}</legend>
-          <Priority
-            source={String(data.card_priority ?? '')}
-            onChanged={(value) => onChanged({ card_priority: value })}
-          />
-        </fieldset>
-        <label className="flex items-center gap-2 text-sm">
-          <CheckboxInput
-            checked={data.use_servant_priority === true}
-            onChange={(event) => onChanged({ use_servant_priority: event.target.checked })}
-          />
-          {t('cards.useServants')}
-        </label>
-        <fieldset
-          disabled={data.use_servant_priority !== true}
-          className="space-y-2 disabled:opacity-50"
+  const [selected, setSelected] = useState(0);
+  let cards: string[][], servants: string[][];
+  try {
+    cards = priorityRows(String(data.card_priority ?? ''));
+    servants = priorityRows(String(data.servant_priority ?? ''), true);
+  } catch {
+    return (
+      <section className="fga-config-card fga-config-details">
+        <p role="alert">{t('cards.unsupported')}</p>
+        <button
+          onClick={() =>
+            onChanged({
+              card_priority: serializePriority([defaultCards]),
+              servant_priority: serializePriority([defaultServants]),
+            })
+          }
         >
-          <legend className="mb-2 text-sm font-medium">{t('cards.servants')}</legend>
-          <Priority
-            servant
-            source={String(data.servant_priority ?? '')}
-            onChanged={(value) => onChanged({ servant_priority: value })}
-          />
-        </fieldset>
-        <fieldset>
-          <legend className="mb-2 text-sm font-medium">{t('cards.brave')}</legend>
-          <WaveFlags
-            source={String(data.auto_skill_brave_chains ?? '')}
-            fallback="None"
-            options={['None', 'WithNP', 'Avoid']}
-            onChanged={(value) => onChanged({ auto_skill_brave_chains: value })}
-          />
-        </fieldset>
-        <fieldset>
-          <legend className="mb-2 text-sm font-medium">{t('cards.rearrange')}</legend>
-          <WaveFlags
-            source={String(data.auto_skill_rearrange_cards ?? '')}
-            fallback="F"
-            options={['F', 'T']}
-            onChanged={(value) => onChanged({ auto_skill_rearrange_cards: value })}
-          />
-        </fieldset>
-        <label className="flex flex-wrap items-center gap-2 text-sm">
-          {t('cards.shuffle')}
-          <SelectInput
-            className="min-w-20"
-            aria-label={t('cards.shuffle')}
-            value={shuffle}
-            onValueChange={(value) => onChanged({ shuffle_cards: value })}
-          >
-            {['None', 'NoEffective', 'NoNPMatching'].map((value) => (
-              <option key={value} value={value}>
-                {t(`cards.options.${value}`)}
-              </option>
-            ))}
-            {!['None', 'NoEffective', 'NoNPMatching'].includes(shuffle) && (
-              <option value={shuffle}>{shuffle}</option>
-            )}
-          </SelectInput>
-        </label>
-        <label className="flex items-center gap-2 text-sm">
-          {t('cards.shuffleWave')}
-          <SelectInput
-            className="min-w-20"
-            aria-label={t('cards.shuffleWave')}
-            disabled={shuffle === 'None'}
-            value={String(data.shuffle_cards_wave ?? 3)}
-            onValueChange={(value) => onChanged({ shuffle_cards_wave: Number(value) })}
-          >
-            {[1, 2, 3].map((value) => (
-              <option key={value} value={value}>
-                {value}
-              </option>
-            ))}
-            {![1, 2, 3].includes(Number(data.shuffle_cards_wave ?? 3)) && (
-              <option value={String(data.shuffle_cards_wave)}>
-                {String(data.shuffle_cards_wave)}
-              </option>
-            )}
-          </SelectInput>
-        </label>
+          {t('cards.reset')}
+        </button>
+      </section>
+    );
+  }
+  const flags = (field: string, fallback: string) =>
+    String(data[field] ?? '') ? String(data[field]).split(',') : [fallback];
+  const brave = flags('auto_skill_brave_chains', 'None');
+  const rearrange = flags('auto_skill_rearrange_cards', 'F');
+  const count = Math.max(cards.length, servants.length, brave.length, rearrange.length);
+  const wave = Math.min(selected, count - 1);
+  const expand = (rows: string[][]) =>
+    Array.from({ length: count }, (_, i) => [...rows[Math.min(i, rows.length - 1)]]);
+  // FGA Card.inCurrentWave reuses the final configured value for later waves.
+  // Preserve that effective value when editing a different wave in a short import.
+  const flagAtWave = (rows: string[], index: number, fallback: string) =>
+    rows[Math.min(index, rows.length - 1)] ?? fallback;
+  const expandFlags = (rows: string[], fallback: string) =>
+    Array.from({ length: count }, (_, i) => flagAtWave(rows, i, fallback));
+  const braveValue = flagAtWave(brave, wave, 'None');
+  const rearrangeValue = flagAtWave(rearrange, wave, 'F');
+  const setFlag = (field: string, rows: string[], fallback: string, value: string) =>
+    onChanged({
+      [field]: expandFlags(rows, fallback)
+        .map((old, i) => (i === wave ? value : old))
+        .join(','),
+    });
+  const addWave = () => {
+    onChanged({
+      card_priority: serializePriority([...expand(cards), [...cards[0]]]),
+      servant_priority: serializePriority([...expand(servants), [...servants[0]]]),
+      auto_skill_brave_chains: [...expandFlags(brave, 'None'), 'None'].join(','),
+      auto_skill_rearrange_cards: [...expandFlags(rearrange, 'F'), 'F'].join(','),
+    });
+    setSelected(count);
+  };
+  const removeLast = () => {
+    onChanged({
+      card_priority: serializePriority(cards.slice(0, count - 1)),
+      servant_priority: serializePriority(servants.slice(0, count - 1)),
+      auto_skill_brave_chains: brave.slice(0, count - 1).join(','),
+      auto_skill_rearrange_cards: rearrange.slice(0, count - 1).join(','),
+    });
+    setSelected(Math.min(wave, count - 2));
+  };
+  return (
+    <section className="fga-card-page">
+      <label className="fga-support-switch fga-config-card">
+        <span>{t('cards.useServants')}</span>
+        <SwitchInput
+          checked={data.use_servant_priority === true}
+          onChange={(event) => onChanged({ use_servant_priority: event.target.checked })}
+        />
+      </label>
+      <div className="fga-card-wave-selector" role="group" aria-label={t('cards.waves')}>
+        <div>
+          {Array.from({ length: count }, (_, i) => (
+            <button
+              key={i}
+              aria-pressed={wave === i}
+              onClick={() => setSelected(i)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  setSelected(i);
+                }
+              }}
+            >
+              {t('skill.wave', { number: i + 1 })}
+            </button>
+          ))}
+        </div>
+        {count > 1 && (
+          <button aria-label={t('cards.removeWave')} onClick={removeLast}>
+            ×
+          </button>
+        )}
+        {count < 3 && (
+          <button className="fga-card-add" aria-label={t('cards.addWave')} onClick={addWave}>
+            +
+          </button>
+        )}
       </div>
-    </CollapsibleSection>
+      <div role="group" aria-label={t('cards.priority')}>
+        <PrioritySort
+          values={cards[Math.min(wave, cards.length - 1)]}
+          name={(token) => t(`cards.types.${token}`)}
+          onMove={(from, to) =>
+            onChanged({
+              card_priority: serializePriority(movePriority(expand(cards), wave, from, to)),
+            })
+          }
+        />
+      </div>
+      <div className="fga-config-card fga-card-options">
+        <label className="fga-config-select-row">
+          <span>{t('cards.brave')}</span>
+          <span className="fga-config-selected-value" aria-hidden="true">
+            {t(`cards.options.${braveValue}`, { defaultValue: braveValue })}
+            <span>▾</span>
+          </span>
+          <select
+            aria-label={t('cards.brave')}
+            value={braveValue}
+            onChange={(event) =>
+              setFlag('auto_skill_brave_chains', brave, 'None', event.target.value)
+            }
+          >
+            {[...new Set(['None', 'WithNP', 'Avoid', braveValue])].map((value) => (
+              <option key={value} value={value}>
+                {t(`cards.options.${value}`, { defaultValue: value })}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="fga-support-switch">
+          <span>{t('cards.rearrange')}</span>
+          <SwitchInput
+            checked={rearrangeValue === 'T'}
+            onChange={(event) =>
+              setFlag(
+                'auto_skill_rearrange_cards',
+                rearrange,
+                'F',
+                event.target.checked ? 'T' : 'F',
+              )
+            }
+          />
+        </label>
+        {!['T', 'F'].includes(rearrangeValue) && (
+          <span className="fga-config-value">{rearrangeValue}</span>
+        )}
+      </div>
+      {data.use_servant_priority === true && (
+        <div role="group" aria-label={t('cards.servants')}>
+          <h2>{t('cards.servants')}</h2>
+          <PrioritySort
+            values={servants[Math.min(wave, servants.length - 1)]}
+            name={(token) => t('cards.slot', { number: token })}
+            onMove={(from, to) =>
+              onChanged({
+                servant_priority: serializePriority(movePriority(expand(servants), wave, from, to)),
+              })
+            }
+          />
+        </div>
+      )}
+    </section>
   );
 }

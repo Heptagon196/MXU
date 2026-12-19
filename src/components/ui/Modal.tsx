@@ -1,6 +1,8 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 
+const activeModalStack: symbol[] = [];
+
 const FOCUSABLE_SELECTOR = [
   'a[href]',
   'button:not([disabled])',
@@ -42,6 +44,8 @@ export function useModalFocusTrap({
   useEffect(() => {
     if (!active) return;
 
+    const modalId = Symbol();
+    activeModalStack.push(modalId);
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const container = containerRef.current;
     const initialFocus =
@@ -49,6 +53,7 @@ export function useModalFocusTrap({
     initialFocus?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (activeModalStack[activeModalStack.length - 1] !== modalId) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         onEscapeRef.current();
@@ -84,6 +89,8 @@ export function useModalFocusTrap({
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
+      const index = activeModalStack.indexOf(modalId);
+      if (index >= 0) activeModalStack.splice(index, 1);
       if (previouslyFocused?.isConnected) previouslyFocused.focus();
     };
   }, [active, containerRef, initialFocusRef]);

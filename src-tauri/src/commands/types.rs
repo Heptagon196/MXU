@@ -72,6 +72,11 @@ pub struct GamescopeInstance {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(tag = "type")]
 pub enum ControllerConfig {
+    AndroidNative {
+        capture_session: i32,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+    },
     Adb {
         adb_path: String,
         address: String,
@@ -185,6 +190,7 @@ pub enum TaskStatus {
     Running,
     Succeeded,
     Failed,
+    Stopped,
 }
 
 /// 任务运行状态（后端管理，作为单一真相来源）
@@ -193,7 +199,10 @@ pub struct TaskRunState {
     /// FGA queue abort tombstones: ignore late native callbacks for cancelled tasks.
     #[serde(skip)]
     pub fgaa_cancelled_ids: Vec<i64>,
-    /// selectedTaskId → status ("idle"/"pending"/"running"/"succeeded"/"failed")
+    /// User stop tombstones, scoped to this submitted run.
+    #[serde(skip)]
+    pub user_cancelled_ids: Vec<i64>,
+    /// selectedTaskId → status ("idle"/"pending"/"running"/"succeeded"/"failed"/"stopped")
     pub statuses: HashMap<String, String>,
     /// maaTaskId → selectedTaskId
     pub mappings: HashMap<i64, String>,
@@ -201,7 +210,7 @@ pub struct TaskRunState {
     pub pending_task_ids: Vec<i64>,
     /// 当前执行到的任务索引
     pub current_task_index: usize,
-    /// 实例级整体状态（None/"Running"/"Succeeded"/"Failed"）
+    /// 实例级整体状态（None/"Running"/"Succeeded"/"Failed"/"Stopped"）
     pub overall_status: Option<String>,
 }
 
@@ -250,8 +259,53 @@ pub struct InstanceRuntime {
     pub task_run_state: TaskRunState,
 }
 
+impl InstanceRuntime {
+    pub fn ensure_tasker_idle(&self) -> Result<(), String> {
+        if self.tasker.as_ref().is_some_and(|tasker| tasker.running()) {
+            return Err("Stop the running task before replacing its controller or resources".into());
+        }
+        Ok(())
+    }
+
+    pub fn validate_native_capture(&self) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        if let Some(ControllerConfig::AndroidNative { capture_session, .. }) = &self.controller_config {
+            if crate::fgaa_android_frames::native_snapshot().map(|(session, _, _, _, _)| session) != Some(*capture_session) {
+                return Err("Android capture stopped or session changed; reconnect the controller".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn controller_connected(&self) -> bool {
+        self.validate_native_capture().is_ok() && self.controller.as_ref().is_some_and(|controller| controller.connected())
+    }
+
+    pub fn revoke_native_input(&self) {
+        #[cfg(target_os = "android")]
+        if let Some(ControllerConfig::AndroidNative { capture_session, .. }) = &self.controller_config {
+            let _ = crate::fgaa_android_runtime::revoke_input(*capture_session);
+        }
+    }
+}
+
 impl Drop for InstanceRuntime {
     fn drop(&mut self) {
+        self.revoke_native_input();
+        // A published Failed/Stopped status can precede the custom callback's
+        // return. Maa 5.14 destroys RuntimeCache before joining its worker, so
+        // retain the tasker until the native queue (not the UI state) is idle.
+        // Callers must release the instances lock before dropping a live runtime.
+        if let Some(tasker) = &self.tasker {
+            if tasker.running() {
+                if let Err(error) = tasker.post_stop() {
+                    log::error!("Could not stop retiring Maa tasker: {error}");
+                }
+                while tasker.running() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
         // 断开并销毁所有 agent
         for client in &self.agent_clients {
             let _ = client.disconnect();

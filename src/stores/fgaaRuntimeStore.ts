@@ -23,7 +23,7 @@ export const useFgaaRuntimeStore = create<State>((set) => ({
       instances: {
         ...state.instances,
         [instanceId]: (state.instances[instanceId] ?? []).map((run) =>
-          run.runId === runId && run.nativeTaskId === nativeTaskId && run.status === 'running'
+          run.runId === runId && run.nativeTaskId === nativeTaskId && ['running', 'paused'].includes(run.status)
             ? { ...run, status: 'failed', reason: 'agent_output_closed', incomplete: true }
             : run,
         ),
@@ -42,7 +42,7 @@ export const useFgaaRuntimeStore = create<State>((set) => ({
       set((state) => ({
         instances: {
           ...state.instances,
-          [instanceId]: events.reduce(applyRuntimeEvent, state.instances[instanceId] ?? []),
+          [instanceId]: events.reduce((runs, event) => applyRuntimeEvent(runs, event), state.instances[instanceId] ?? []),
         },
       }));
     return ordinary.join('\n').trim();

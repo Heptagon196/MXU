@@ -10,7 +10,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <TooltipProvider delayDuration={300}>
       <ProductShell>
-        <App settingsInProductShell />
+        {(automationVisible, mobileSurface) => <App settingsInProductShell titleBarInProductShell automationVisible={automationVisible} mobileSurface={mobileSurface} />}
       </ProductShell>
     </TooltipProvider>
   </React.StrictMode>,

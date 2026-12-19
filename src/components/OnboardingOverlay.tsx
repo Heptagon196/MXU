@@ -60,12 +60,13 @@ export function OnboardingOverlay() {
   const driverRef = useRef<DriverInstance | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const startedRef = useRef(false);
+  const lifecycleRef = useRef(0);
   // 仅合法完成路径置 true；组件卸载触发的 destroy 走 false 分支，下次重新弹出
   const tourFinishedRef = useRef(false);
 
   // 启动 driver.js 引导
-  const startTour = useCallback(async () => {
-    if (startedRef.current || onboardingCompleted) return;
+  const startTour = useCallback(async (generation: number) => {
+    if (generation !== lifecycleRef.current || startedRef.current || onboardingCompleted) return;
 
     const element = document.getElementById('connection-panel');
     if (!element) return;
@@ -119,6 +120,7 @@ export function OnboardingOverlay() {
 
     try {
       const createDriver = await loadDriverFactory();
+      if (generation !== lifecycleRef.current) return;
       const driverInstance = createDriver({
         steps,
         animate: true,
@@ -156,6 +158,7 @@ export function OnboardingOverlay() {
       driverRef.current = driverInstance;
       driverInstance.drive();
     } catch (err) {
+      if (generation !== lifecycleRef.current) return;
       startedRef.current = false;
       log.warn('Failed to load onboarding driver:', err);
     }
@@ -163,13 +166,14 @@ export function OnboardingOverlay() {
 
   // 等待所有模态弹窗关闭后再启动引导
   useEffect(() => {
+    const generation = ++lifecycleRef.current;
     if (onboardingCompleted || startedRef.current) return;
 
     // 先等一个初始延迟，让界面和可能的模态弹窗都渲染完成
     const initialDelay = setTimeout(() => {
       // 如果此时没有模态弹窗，直接启动
       if (!hasActiveModal()) {
-        void startTour();
+        void startTour(generation);
         return;
       }
 
@@ -182,13 +186,15 @@ export function OnboardingOverlay() {
           }
           // 模态弹窗关闭后再延迟一小段时间，让退出动画完成
           setTimeout(() => {
-            void startTour();
+            void startTour(generation);
           }, 300);
         }
       }, 200);
     }, 600);
 
     return () => {
+      lifecycleRef.current++;
+      startedRef.current = false;
       clearTimeout(initialDelay);
       if (pollTimerRef.current) {
         clearInterval(pollTimerRef.current);

@@ -6,10 +6,12 @@ import type {
 } from '@/types/interface';
 import type { BattleLibrary, FgaConfig } from './battleLibrary';
 import { globalDefaults, validateGlobals, type GlobalSettings } from './globalSettings';
+import { chaldeaRegionForFga, readChaldeaConfig } from './chaldeaConfig';
 
 export const launcherDefaults: Record<string, Record<string, string | number | boolean>> = {
   Battle: {
     battle_config: '',
+    navigate_quest: false,
     refill_resource: 'none',
     refill_count: 0,
     wait_for_ap_regeneration: false,
@@ -34,6 +36,7 @@ export const launcherDefaults: Record<string, Record<string, string | number | b
     level_redirect_servant_grail: false,
   },
   SupportImageMaker: {},
+  Navigate: { quest_config: '' },
 };
 export const taskServers = ['En', 'En BFGO', 'Jp', 'Jp BFGO', 'Cn', 'Tw', 'Kr'];
 export const refillResources = ['none', 'Copper', 'Bronze', 'Silver', 'Gold', 'SQ'];
@@ -65,7 +68,11 @@ export function createFgaInterface(): ProjectInterface {
     };
     for (const [field, value] of Object.entries(defaults)) {
       const key = taskOptionKey(mode, field);
-      if (typeof value === 'boolean')
+      if (field === 'quest_config') option[key] = {
+        type: 'input', label: '$tasks.quest_config',
+        inputs: [{ name: 'value', label: '$tasks.quest_config', default: '', pipeline_type: 'string' }],
+      };
+      else if (typeof value === 'boolean')
         option[key] = {
           type: 'switch',
           label: `$tasks.${field}`,
@@ -132,7 +139,10 @@ export function createFgaInterface(): ProjectInterface {
     version: '0.1.0',
     controller: [{ name: 'Android', type: 'Adb', display_short_side: 720 }],
     resource: [{ name: 'FGA', path: ['./resource'] }],
-    task,
+    task: [...task, {
+      name: 'FGAA.StartGame', label: '$tasks.startGame',
+      description: '$tasks.startGameDetail', entry: 'FGAA_StartGame', default_check: false,
+    }],
     option,
   };
 }
@@ -168,6 +178,7 @@ function resolveValue(
   field: string,
 ): string | number | boolean {
   if (value === undefined) return fallback;
+  if (field === 'quest_config' && value.type === 'input') return value.values.value ?? '';
   if (typeof fallback === 'boolean' && value.type === 'switch') return value.value;
   if (typeof fallback === 'string' && value.type === 'select') return value.caseName;
   if (typeof fallback === 'number' && value.type === 'input') {
@@ -187,6 +198,7 @@ export function fgaTaskOverride(
   globals: GlobalSettings = globalDefaults,
   library?: BattleLibrary,
 ): string {
+  if (selected.taskName === 'FGAA.StartGame' && pi.name === 'FGAA') return '[]';
   const mode = selected.taskName.slice('FGAA.'.length);
   const defaults = launcherDefaults[mode];
   if (!defaults || pi.name !== 'FGAA') throw new Error('Unknown FGA task');
@@ -203,6 +215,11 @@ export function fgaTaskOverride(
   ) as string;
   if (!taskServers.includes(server)) throw new Error('Unknown FGA server');
   let battleConfig: FgaConfig = {};
+  if (mode === 'Navigate') {
+    const raw = String(launcher.quest_config);
+    if (!raw || raw.length > 1_048_576) throw new Error('Select a navigation quest and phase');
+    battleConfig = { fgaa_chaldea: JSON.parse(raw) };
+  }
   if (mode === 'Battle') {
     if (!refillResources.includes(String(launcher.refill_resource)))
       throw new Error('Unknown refill resource');
@@ -224,6 +241,13 @@ export function fgaTaskOverride(
     if (configServer && String(configServer).replace(' BFGO', '') !== server.replace(' BFGO', ''))
       throw new Error('Battle configuration server does not match task');
   }
+  if (mode === 'Navigate' || (mode === 'Battle' && launcher.navigate_quest)) {
+    const target = readChaldeaConfig(battleConfig);
+    if (target.kind !== 'ready' || !target.value.quest?.phase)
+      throw new Error('Select a navigation quest and phase');
+    if (target.value.region !== chaldeaRegionForFga(server))
+      throw new Error('Navigation quest region does not match task server');
+  }
   return JSON.stringify([
     {
       [`FGAA_${mode}`]: {
@@ -234,7 +258,7 @@ export function fgaTaskOverride(
           taskId: selected.id,
           mode,
           server,
-          launcher,
+          launcher: mode === 'Navigate' ? {} : launcher,
           battleConfig,
           globals: validateGlobals(globals),
         },

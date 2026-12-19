@@ -97,6 +97,7 @@ export interface GamepadControllerConfig {
 
 /** 控制器配置 */
 export type ControllerConfig =
+  | { type: 'AndroidNative'; capture_session: number; display_short_side?: number }
   | AdbControllerConfig
   | Win32ControllerConfig
   | MacOSControllerConfig
@@ -109,7 +110,7 @@ export type ControllerConfig =
 export type ConnectionStatus = 'Disconnected' | 'Connecting' | 'Connected' | { Failed: string };
 
 /** 任务状态 */
-export type TaskStatus = 'Pending' | 'Running' | 'Succeeded' | 'Failed';
+export type TaskStatus = 'Pending' | 'Running' | 'Succeeded' | 'Failed' | 'Stopped';
 
 /** MaaFramework 初始化状态 */
 export interface MaaInitState {

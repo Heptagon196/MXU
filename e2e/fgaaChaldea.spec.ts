@@ -6,8 +6,8 @@ test('module settings are grouped and persist in the real Chaldea database', asy
   await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
   const openSettings = async () => {
     await page.getByRole('tab', { name: '全局设置', exact: true }).click();
-    const categories = page.getByRole('navigation', { name: '设置分类' });
-    await expect(categories.getByRole('button', { name: '主框架', exact: true })).toBeVisible();
+    const categories = page.getByRole('navigation', { name: '设置' });
+    await expect(categories.getByRole('button', { name: '外观', exact: true })).toBeVisible();
     await expect(categories.getByRole('button', { name: 'FGA', exact: true })).toBeVisible();
     await categories.getByRole('button', { name: 'Chaldea', exact: true }).click();
     await expect(page.getByRole('group', { name: '镜像源', exact: true })).toBeVisible({
@@ -19,10 +19,19 @@ test('module settings are grouped and persist in the real Chaldea database', asy
   const mirror = page.getByLabel('游戏数据镜像', { exact: true });
   const original = await mirror.isChecked();
   await mirror.setChecked(!original);
-  const categories = page.getByRole('navigation', { name: '设置分类' });
+  const additionalLabels = ['自动重置筛选', '允许鼠标拖动', '全局文本选择', '边缘滑动返回'];
+  const originalAdditional: boolean[] = [];
+  for (const label of additionalLabels) {
+    const control = page.getByLabel(label, { exact: true });
+    const checked = await control.isChecked();
+    originalAdditional.push(checked);
+    await control.setChecked(!checked);
+  }
+  const categories = page.getByRole('navigation', { name: '设置' });
   await categories.getByRole('button', { name: 'FGA', exact: true }).click();
-  for (const name of ['战斗与停止条件', '助战选择', '识别与匹配', '操作与等待', '截图、录屏与调试'])
-    await expect(page.getByRole('group', { name, exact: true })).toBeVisible();
+  await expect(page.getByRole('group', { name: '战斗与停止条件', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'FGA', exact: true }).click();
+  await expect(page.getByRole('button', { name: '微调', exact: true })).toBeVisible();
   await categories.getByRole('button', { name: 'Chaldea', exact: true }).click();
   await expect(mirror).toBeChecked({ checked: !original });
   await page.getByRole('button', { name: '保存 Chaldea 设置', exact: true }).click();
@@ -32,6 +41,11 @@ test('module settings are grouped and persist in the real Chaldea database', asy
   await openSettings();
   await expect(mirror).toBeChecked({ checked: !original });
   await mirror.setChecked(original);
+  for (const [index, label] of additionalLabels.entries()) {
+    const control = page.getByLabel(label, { exact: true });
+    await expect(control).toBeChecked({ checked: !originalAdditional[index] });
+    await control.setChecked(originalAdditional[index]);
+  }
   await page.getByRole('button', { name: '保存 Chaldea 设置', exact: true }).click();
   await expect(page.getByText('已保存到 Chaldea', { exact: true })).toBeVisible();
 });
@@ -59,8 +73,8 @@ test('built Chaldea module starts inside the product tab', async ({ page }) => {
   await page.screenshot({ path: 'test-results/chaldea-module.png', fullPage: true });
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
   await page
-    .getByRole('navigation', { name: '设置分类' })
-    .getByRole('button', { name: '主框架', exact: true })
+    .getByRole('navigation', { name: '设置' })
+    .getByRole('button', { name: '外观', exact: true })
     .click();
   await page.getByRole('button', { name: '深色', exact: true }).click();
   await page.getByRole('tab', { name: 'Chaldea', exact: true }).click();
@@ -71,27 +85,11 @@ test('built Chaldea module starts inside the product tab', async ({ page }) => {
       () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
     );
   await page.screenshot({ path: 'test-results/chaldea-module-dark.png', fullPage: true });
-  await frame.getByRole('button', { name: '下一页', exact: true }).click();
-  // Flutter PageView's 300ms transition must finish before another nextPage call.
-  await page.waitForTimeout(350);
-  await expect(frame.getByRole('group', { name: '选择语言', exact: true })).toBeVisible();
-  await frame.getByRole('button', { name: '下一页', exact: true }).click();
-  // Flutter PageView's 300ms transition must finish before another nextPage call.
-  await page.waitForTimeout(350);
-  await expect(frame.getByRole('textbox')).toBeVisible();
-  await frame.getByRole('button', { name: '下一页', exact: true }).click();
-  // Flutter PageView's 300ms transition must finish before another nextPage call.
-  await page.waitForTimeout(350);
-  await expect(frame.getByRole('group', { name: '数据库', exact: true })).toBeVisible();
-  await page.screenshot({ path: 'test-results/chaldea-database-onboarding.png', fullPage: true });
-  await frame.getByRole('button', { name: '完成', exact: true }).click();
-  await expect(
-    frame.locator('flt-semantics').getByText('数据库未下载，请重试。', { exact: true }),
-  ).toBeVisible();
+  await expect(frame.getByRole('button', { name: '下一页', exact: true })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
-test('local Chaldea module loads lazily and survives tab changes', async ({ page }) => {
+test('local Chaldea module loads at host startup and survives tab changes', async ({ page }) => {
   let requests = 0;
   await page.route('**/chaldea/index.html', (route) => {
     requests++;
@@ -102,7 +100,8 @@ test('local Chaldea module loads lazily and survives tab changes', async ({ page
   });
   await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
   await page.goto('/');
-  expect(requests).toBe(0);
+  await expect(page.locator('iframe[title="Chaldea"]')).toBeAttached();
+  expect(requests).toBeGreaterThan(0);
   await page.getByRole('tab', { name: 'Chaldea', exact: true }).click();
   const frame = page.frameLocator('iframe[title="Chaldea"]');
   await frame.getByLabel('模块状态').fill('保留原模块状态');

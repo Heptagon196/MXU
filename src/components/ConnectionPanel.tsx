@@ -1,3 +1,4 @@
+import { useAndroidConnectionStore } from '@/fgaa/androidConnection';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -18,6 +19,8 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 import { maaService } from '@/services/maaService';
+import { AndroidNativeConnection } from './connection/AndroidNativeConnection';
+import { isAndroidNativeHost } from '@/fgaa/androidConnection';
 import { useAppStore } from '@/stores/appStore';
 import { resolveI18nText } from '@/services/contentResolver';
 import { LinuxInputMethod, parseLinuxInputMethod } from '@/types/maa';
@@ -51,13 +54,14 @@ function parseUinputDimension(value: string): number | undefined {
 }
 
 export function ConnectionPanel() {
+  const nativeAndroid = isAndroidNativeHost();
   const { t } = useTranslation();
   const {
     projectInterface,
     basePath,
     language,
     interfaceTranslations,
-    activeInstanceId,
+    activeInstanceId: selectedInstanceId,
     instances,
     cachedAdbDevices,
     cachedWin32Windows,
@@ -83,6 +87,8 @@ export function ConnectionPanel() {
     registerResBatch,
     addLog,
   } = useAppStore();
+  const ownerId = useAndroidConnectionStore(state => state.ownerId);
+  const activeInstanceId = '__FGAA_ANDROID__' in window && ownerId && useAppStore.getState().instances.some(item => item.id === ownerId) ? ownerId : selectedInstanceId;
 
   // 获取当前活动实例
   const activeInstance = instances.find((i) => i.id === activeInstanceId);
@@ -355,10 +361,10 @@ export function ConnectionPanel() {
 
   // 判断是否需要搜索设备（PlayCover 不需要搜索）
   const needsDeviceSearch =
-    controllerType === 'Adb' ||
+    !nativeAndroid && (controllerType === 'Adb' ||
     isDesktopWindowController ||
     controllerType === 'WlRoots' ||
-    controllerType === 'Linux';
+    controllerType === 'Linux');
 
   // 记录上一次的控制器名称，用于检测切换
   const prevControllerNameRef = useRef<string | undefined>(currentControllerName);
@@ -376,7 +382,7 @@ export function ConnectionPanel() {
 
   // 应用启动/实例切换时自动重连之前保存的设备
   useEffect(() => {
-    if (!instanceId || !activeInstance || !currentController) return;
+    if (nativeAndroid || !instanceId || !activeInstance || !currentController) return;
 
     // 如果已连接或正在连接/搜索，不触发自动重连
     if (isConnected || isConnecting || isSearching) return;
@@ -1393,6 +1399,7 @@ export function ConnectionPanel() {
 
     // 获取设备显示文本（优先显示具体设备名）
     const getDeviceStatusText = () => {
+      if (nativeAndroid) return t('fgaa:nativeConnection.title');
       const savedDevice = activeInstance?.savedDevice;
       if (savedDevice?.adbDeviceName) {
         return truncateText(savedDevice.adbDeviceName, 6);
@@ -1500,6 +1507,7 @@ export function ConnectionPanel() {
       {/* 标题栏（可点击折叠） */}
       <button
         onClick={() => setConnectionPanelExpanded(!connectionPanelExpanded)}
+        aria-expanded={connectionPanelExpanded}
         className={clsx(
           'w-full flex items-center justify-between px-3 py-2 hover:bg-bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 outline-none',
           connectionPanelExpanded ? 'rounded-t-lg' : 'rounded-lg',
@@ -1532,8 +1540,10 @@ export function ConnectionPanel() {
           {/* 分隔线放在 overflow-hidden 内部，避免展开瞬间闪烁 */}
           <div className="border-t border-border" />
           <div className="p-3 space-y-3">
+            {nativeAndroid && <AndroidNativeConnection key={instanceId} instanceId={instanceId}
+              running={instances.some(item => item.isRunning)} shortSide={currentController?.display_short_side} />}
             {/* 控制器选择 - 标题和按钮同一行 */}
-            {controllers.length > 1 && (
+            {!nativeAndroid && controllers.length > 1 && (
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs text-text-secondary flex-shrink-0">
                   {getControllerIcon(controllerType)}
@@ -1608,7 +1618,7 @@ export function ConnectionPanel() {
             )}
 
             {/* uinput 输入的屏幕分辨率 */}
-            {isUinputInput && (
+            {!nativeAndroid && isUinputInput && (
               <div className="flex gap-2">
                 <input
                   type="number"
@@ -1642,7 +1652,7 @@ export function ConnectionPanel() {
             )}
 
             {/* PlayCover 地址输入和连接按钮 */}
-            {controllerType === 'PlayCover' && (
+            {!nativeAndroid && controllerType === 'PlayCover' && (
               <div className="flex gap-2">
                 <input
                   type="text"

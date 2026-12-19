@@ -1163,6 +1163,7 @@ async fn handle_screenshot_subscribe(
         instance_id,
         subscriber_id,
         interval_ms,
+        true, // Remote clients still expire when they disappear without unsubscribing.
         handle,
     );
     Json(serde_json::json!({ "ok": true })).into_response()

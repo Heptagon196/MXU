@@ -80,6 +80,14 @@ export async function stopInstanceTasks(instanceId: string): Promise<boolean> {
     }
 
     cleanupTaskState(instanceId);
+    // Refresh after local cleanup so an earlier state-changed event cannot be
+    // overwritten by the temporary null status. The backend owns stop/failure semantics.
+    try {
+      const backend = await maaService.getAllStates();
+      if (backend) useAppStore.getState().restoreBackendStates(backend);
+    } catch (error) {
+      log.warn(`[task-stop#${instanceId}] Failed to refresh stopped task state:`, error);
+    }
     return true;
   })().finally(() => {
     stopPromises.delete(instanceId);

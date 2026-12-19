@@ -21,6 +21,8 @@ interface BattleState {
   redoStacks: Record<string, FgaConfig[]>;
   select(id: string): void;
   add(data: FgaConfig): void;
+  remove(id: string): void;
+  removeMany(ids: string[]): void;
   update(changes: FgaConfig): void;
   saving: boolean;
   loading: boolean;
@@ -84,6 +86,31 @@ export const useBattleStore = create<BattleState>((set, get) => ({
         [selectedId]: [...(get().undoStacks[selectedId] ?? []), previous].slice(-100),
       },
       redoStacks: { ...get().redoStacks, [selectedId]: [] },
+    });
+  },
+  remove: (id) => get().removeMany([id]),
+  removeMany: (ids) => {
+    const { library, selectedId, blocked, loading, saving, undoStacks, redoStacks } = get();
+    if (blocked || loading || saving) return;
+    const deleting = new Set(ids);
+    const index = library.entries.findIndex((entry) => deleting.has(entry.id));
+    if (index < 0) return;
+    const entries = library.entries.filter((entry) => !deleting.has(entry.id));
+    const nextUndo = { ...undoStacks };
+    const nextRedo = { ...redoStacks };
+    for (const id of deleting) {
+      delete nextUndo[id];
+      delete nextRedo[id];
+    }
+    set({
+      library: { version: 1, entries },
+      selectedId:
+        selectedId !== null && deleting.has(selectedId)
+          ? (entries[Math.min(index, entries.length - 1)]?.id ?? null)
+          : selectedId,
+      undoStacks: nextUndo,
+      redoStacks: nextRedo,
+      dirty: true,
     });
   },
   undo: () => {

@@ -546,6 +546,15 @@ function handleCallback(
       break;
     }
 
+    case 'Tasker.Task.Cancelled': {
+      const taskName = getTaskDisplayName(instanceId, details.task_id, details.entry);
+      addLog(instanceId, {
+        type: 'info',
+        message: t('logs.messages.taskCancelled', { name: taskName || details.entry || '' }),
+      });
+      break;
+    }
+
     case 'Tasker.Task.Succeeded': {
       // 特殊处理内部停止任务
       if (details.entry === 'MaaTaskerPostStop') {

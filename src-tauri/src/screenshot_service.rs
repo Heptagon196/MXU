@@ -8,7 +8,7 @@
 //!
 //! - 每个实例维护一个 `InstanceScreenshotStream`，其中包含订阅者 Map 和截图循环运行标志。
 //! - `subscribe` 确保截图循环仅被启动一次（CAS 原子操作）。
-//! - 截图循环每次迭代清理超时（30s 无活动）的订阅者，按最小间隔驱动 `post_screencap`。
+//! - 远程订阅30秒无活动后过期；本地订阅由面板退订或控制器销毁结束。
 //! - 任务运行中跳过 `post_screencap`（任务管线已自动更新缓存）。
 
 use std::collections::HashMap;
@@ -32,6 +32,13 @@ const MIN_INTERVAL_MS: u64 = 100;
 struct ScreenshotSubscriber {
     interval_ms: u64,
     last_active: Instant,
+    expires: bool,
+}
+
+impl ScreenshotSubscriber {
+    fn is_active(&self, now: Instant) -> bool {
+        !self.expires || now.duration_since(self.last_active).as_secs() < SUBSCRIBER_TIMEOUT_SECS
+    }
 }
 
 struct InstanceScreenshotStream {
@@ -63,6 +70,7 @@ impl ScreenshotService {
         instance_id: String,
         subscriber_id: String,
         interval_ms: u64,
+        expires: bool,
         handle: tokio::runtime::Handle,
     ) {
         let stream = {
@@ -85,6 +93,7 @@ impl ScreenshotService {
                 ScreenshotSubscriber {
                     interval_ms: interval_ms.max(MIN_INTERVAL_MS),
                     last_active: Instant::now(),
+                    expires,
                 },
             );
         }
@@ -143,9 +152,7 @@ fn capture_loop(
             let min_interval_ms: u64 = {
                 let mut subs = stream.subscribers.lock().unwrap();
                 let now = Instant::now();
-                subs.retain(|_, sub| {
-                    now.duration_since(sub.last_active).as_secs() < SUBSCRIBER_TIMEOUT_SECS
-                });
+                subs.retain(|_, sub| sub.is_active(now));
                 if subs.is_empty() {
                     break;
                 }
@@ -187,6 +194,9 @@ fn capture_loop(
             };
 
             if should_exit {
+                // A disconnected controller cannot satisfy any subscriber. Clear
+                // local leases too, otherwise the restart check spins forever.
+                stream.subscribers.lock().unwrap().clear();
                 break;
             }
 
@@ -222,5 +232,23 @@ fn capture_loop(
         }
 
         log::debug!("[screenshot] capture_loop ended: {}", instance_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn local_preview_survives_background_suspension_but_remote_lease_expires() {
+        let start = Instant::now();
+        let local = ScreenshotSubscriber { interval_ms: 200, last_active: start, expires: false };
+        let mut remote = ScreenshotSubscriber { interval_ms: 200, last_active: start, expires: true };
+        assert!(remote.is_active(start + Duration::from_secs(29)));
+        assert!(!remote.is_active(start + Duration::from_secs(30)));
+        assert!(local.is_active(start + Duration::from_secs(600)));
+        remote.last_active = start + Duration::from_secs(600);
+        assert!(remote.is_active(start + Duration::from_secs(601)));
     }
 }

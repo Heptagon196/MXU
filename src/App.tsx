@@ -47,6 +47,7 @@ import {
 import { initTelemetry, isTelemetryBlockedByBuild } from '@/services/telemetryService';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
+import { useOverlayPresets } from '@/fgaa/useOverlayPresets';
 import { useShallow } from 'zustand/react/shallow';
 // register/unregisterAll 在 useEffect 内动态导入，此处仅声明类型引用
 // （动态导入可避免浏览器环境加载失败）
@@ -139,7 +140,8 @@ const LazyVersionWarningModal = lazy(async () => {
   return { default: module.VersionWarningModal };
 });
 
-function App({ settingsInProductShell = false }: { settingsInProductShell?: boolean }) {
+function App({ settingsInProductShell = false, titleBarInProductShell = false, automationVisible = true, mobileSurface }: { settingsInProductShell?: boolean; titleBarInProductShell?: boolean; automationVisible?: boolean; mobileSurface?: 'home' | 'automation' }) {
+  useOverlayPresets();
   const [loadingState, setLoadingState] = useState<LoadingState>('loading');
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [versionWarning, setVersionWarning] = useState<{ current: string; minimum: string } | null>(
@@ -1813,7 +1815,7 @@ function App({ settingsInProductShell = false }: { settingsInProductShell?: bool
         <BackgroundOverlay imageDataUrl={backgroundImageDataUrl} opacity={backgroundOpacity} />
         <div className="relative z-10 h-full flex flex-col">
           <ConnectionLostOverlay />
-          <TitleBar />
+          {!titleBarInProductShell && <TitleBar />}
           <WebUIBetaBanner />
           {/* 安装确认模态框 - 在设置页面也需要能弹出 */}
           {showInstallConfirmModal && (
@@ -1877,6 +1879,7 @@ function App({ settingsInProductShell = false }: { settingsInProductShell?: bool
 
     return (
       <LoadingScreen
+        showTitleBar={!titleBarInProductShell}
         loadingState={loadingState}
         errorMessage={errorMessage}
         showBadPathModal={showBadPathModal}
@@ -1899,7 +1902,7 @@ function App({ settingsInProductShell = false }: { settingsInProductShell?: bool
         <ConnectionLostOverlay />
 
         {/* 自定义标题栏 */}
-        <TitleBar />
+        {!titleBarInProductShell && <TitleBar />}
 
         {/* WebUI 测试版提示横幅 */}
         <WebUIBetaBanner />
@@ -1914,7 +1917,7 @@ function App({ settingsInProductShell = false }: { settingsInProductShell?: bool
         )}
 
         {/* 新用户引导覆盖层 - 仅在右侧面板可见时显示 */}
-        {!onboardingCompleted && !rightPanelCollapsed && !dashboardView && (
+        {automationVisible && !onboardingCompleted && !rightPanelCollapsed && !dashboardView && (
           <Suspense fallback={null}>
             <LazyOnboardingOverlay />
           </Suspense>
@@ -1956,7 +1959,7 @@ function App({ settingsInProductShell = false }: { settingsInProductShell?: bool
         )}
 
         {/* 顶部标签栏 */}
-        <TabBar />
+        {mobileSurface !== 'home' && <TabBar />}
 
         {/* 中控台视图 */}
         {dashboardView ? (
@@ -1968,9 +1971,21 @@ function App({ settingsInProductShell = false }: { settingsInProductShell?: bool
               <LazyDashboardView onClose={closeDashboardWithAnimation} />
             </Suspense>
           </div>
+        ) : mobileSurface ? (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid={`android-${mobileSurface}`}>
+            <div hidden={mobileSurface !== 'home'} className="flex-1 min-h-0 flex flex-col overflow-hidden p-2 gap-3">
+              <div className="shrink-0 min-h-0 max-h-[60%] overflow-y-auto space-y-3"><ConnectionPanel /><ScreenshotPanel /></div>
+              <LogsPanel />
+            </div>
+            <div hidden={mobileSurface !== 'automation'} className="h-full min-h-0 flex flex-col">
+              <TaskList />
+              {showAddTaskPanel && <AddTaskPanel />}
+              <Toolbar showAddPanel={showAddTaskPanel} onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)} />
+            </div>
+          </div>
         ) : isMobile ? (
           /* 移动端竖屏布局：单列纵向堆叠 */
-          <div key="main-view-mobile" className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <div key="main-view-mobile" className="fgaa-automation-mobile relative flex-1 flex flex-col min-h-0 overflow-hidden">
             {/* 可滚动主内容区 */}
             <div className="flex-1 overflow-y-auto">
               {/* 连接设置 */}
@@ -1989,6 +2004,8 @@ function App({ settingsInProductShell = false }: { settingsInProductShell?: bool
               {/* 添加任务面板 */}
               <div
                 className="grid transition-[grid-template-rows] duration-150 ease-out"
+                inert={!showAddTaskPanel}
+                aria-hidden={!showAddTaskPanel}
                 style={{ gridTemplateRows: showAddTaskPanel ? '1fr' : '0fr' }}
               >
                 <div className="overflow-hidden min-h-0">
@@ -1996,7 +2013,8 @@ function App({ settingsInProductShell = false }: { settingsInProductShell?: bool
                 </div>
               </div>
 
-              {/* 工具栏（任务列表下方） */}
+
+              {/* 任务操作栏 */}
               <Toolbar
                 showAddPanel={showAddTaskPanel}
                 onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)}
@@ -2014,7 +2032,7 @@ function App({ settingsInProductShell = false }: { settingsInProductShell?: bool
               onClick={() =>
                 document.getElementById('logs-panel')?.scrollIntoView({ behavior: 'smooth' })
               }
-              className="fixed bottom-4 right-4 z-50 p-3 rounded-full bg-accent text-white shadow-lg active:bg-accent-hover transition-colors"
+              className="fgaa-log-shortcut absolute bottom-4 right-4 z-50 p-3 rounded-full bg-accent text-white shadow-lg active:bg-accent-hover transition-colors"
               aria-label={t('logs.scrollToLogs')}
               title={t('logs.scrollToLogs')}
             >
@@ -2023,7 +2041,7 @@ function App({ settingsInProductShell = false }: { settingsInProductShell?: bool
           </div>
         ) : (
           /* 桌面端横向分栏布局 */
-          <div key="main-view" className="flex-1 flex overflow-hidden">
+          <div key="main-view" className="fgaa-automation-columns flex-1 flex overflow-hidden">
             {/* 左侧任务列表区 */}
             <div
               className="flex-1 flex flex-col border-r border-border"
@@ -2035,18 +2053,20 @@ function App({ settingsInProductShell = false }: { settingsInProductShell?: bool
               {/* 添加任务面板 - 使用 grid 动画实现平滑展开/折叠 */}
               <div
                 className="grid transition-[grid-template-rows] duration-150 ease-out"
+                inert={!showAddTaskPanel}
+                aria-hidden={!showAddTaskPanel}
                 style={{ gridTemplateRows: showAddTaskPanel ? '1fr' : '0fr' }}
               >
                 <div className="overflow-hidden min-h-0">
                   <AddTaskPanel />
                 </div>
               </div>
-
-              {/* 底部工具栏 */}
+              {/* 任务操作栏 */}
               <Toolbar
                 showAddPanel={showAddTaskPanel}
                 onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)}
               />
+
             </div>
 
             {/* 分隔条 Resizer */}
@@ -2062,7 +2082,7 @@ function App({ settingsInProductShell = false }: { settingsInProductShell?: bool
             {/* 右侧信息面板 */}
             {!rightPanelCollapsed && (
               <div
-                className={`flex flex-col p-3 bg-bg-primary overflow-x-hidden border-l border-transparent ${sidePanelExpanded ? 'gap-3 overflow-y-auto' : 'overflow-hidden'}`}
+                className={`fgaa-information-panel min-h-0 flex flex-col p-3 bg-bg-primary overflow-hidden border-l border-transparent ${sidePanelExpanded ? 'gap-3' : ''}`}
                 style={{
                   width: rightPanelWidth,
                   minWidth: 240,
@@ -2072,7 +2092,7 @@ function App({ settingsInProductShell = false }: { settingsInProductShell?: bool
               >
                 {/* 连接设置和实时截图（可折叠）- 使用 grid 动画 */}
                 <div
-                  className="grid transition-[grid-template-rows] duration-150 ease-out"
+                  className="grid min-h-0 shrink-0 max-h-[60%] overflow-y-auto transition-[grid-template-rows] duration-150 ease-out"
                   style={{ gridTemplateRows: sidePanelExpanded ? '1fr' : '0fr' }}
                 >
                   <div className="overflow-hidden min-h-0 flex flex-col gap-3">

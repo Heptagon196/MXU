@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { NavigationDrawer } from '@/fgaa/NavigationDrawer';
+import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
@@ -9,10 +10,10 @@ import {
   Bug,
   Info,
   Menu,
-  X,
   LayoutGrid,
   ChevronRight,
   Globe,
+  type LucideIcon,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useIsMobile } from '@/hooks/useIsMobile';
@@ -36,8 +37,11 @@ import {
 } from './settings';
 
 interface SettingsPageProps {
+  embedded?: boolean;
   onClose?: () => void;
+  extraSections?: { id: string; labelKey: string; icon: LucideIcon; content: ReactNode }[];
 }
+const NO_EXTRA_SECTIONS: NonNullable<SettingsPageProps['extraSections']> = [];
 
 const SECTION_SCROLL_OFFSET = 16;
 
@@ -147,7 +151,7 @@ function TaskSettingsSection({
   );
 }
 
-export function SettingsPage({ onClose }: SettingsPageProps) {
+export function SettingsPage({ onClose, embedded = false, extraSections = NO_EXTRA_SECTIONS }: SettingsPageProps) {
   const { t } = useTranslation();
   const {
     setCurrentPage,
@@ -265,7 +269,7 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
 
   // 目录索引配置
   const tocItems = useMemo(() => {
-    const items = [{ id: 'appearance', icon: Paintbrush, labelKey: 'settings.appearance' }];
+    const items: { id: string; icon: LucideIcon; labelKey: string }[] = [{ id: 'appearance', icon: Paintbrush, labelKey: 'settings.appearance' }];
     if (settingsSections.length > 0) {
       items.push({ id: 'task-settings', icon: LayoutGrid, labelKey: 'settings.taskSettings' });
     }
@@ -275,17 +279,20 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
     if (projectInterface?.mirrorchyan_rid) {
       items.push({ id: 'update', icon: Download, labelKey: 'mirrorChyan.title' });
     }
+    items.push(...extraSections.map(({ id, icon, labelKey }) => ({ id, icon, labelKey })));
     items.push(
       { id: 'debug', icon: Bug, labelKey: 'debug.title' },
       { id: 'about', icon: Info, labelKey: 'about.title' },
     );
     return items;
-  }, [projectInterface?.mirrorchyan_rid, settingsSections.length]);
+  }, [projectInterface?.mirrorchyan_rid, settingsSections.length, extraSections]);
 
   // 当前高亮的 section
   const [activeSection, setActiveSection] = useState('appearance');
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const isMobile = useIsMobile();
+  const narrow = useIsMobile();
+  const android = '__FGAA_ANDROID__' in window;
+  const isMobile = android || (!embedded && narrow);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   useEffect(() => {
@@ -372,32 +379,34 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-bg-primary">
       {/* 顶部导航 */}
-      <div className="flex items-center gap-3 px-4 py-3 bg-bg-secondary border-b border-border">
-        {/* 移动端：汉堡菜单按钮 */}
-        {isMobile && (
-          <button
-            onClick={() => setDrawerOpen(true)}
+      {(!embedded || android) && (
+        <div className="flex items-center gap-3 px-4 py-3 bg-bg-secondary border-b border-border">
+          {/* 移动端：汉堡菜单按钮 */}
+          {isMobile && (
+            <button
+              onClick={() => setDrawerOpen(true)}
+              className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
+              title={t('settings.openNav')}
+              aria-label={t('settings.openNav')}
+            >
+              <Menu className="w-5 h-5 text-text-secondary" />
+            </button>
+          )}
+          {!android && <button
+            onClick={onClose ?? (() => setCurrentPage('main'))}
             className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
-            title={t('settings.openNav')}
-            aria-label={t('settings.openNav')}
           >
-            <Menu className="w-5 h-5 text-text-secondary" />
-          </button>
-        )}
-        <button
-          onClick={onClose ?? (() => setCurrentPage('main'))}
-          className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
-        >
-          <ArrowLeft className="w-5 h-5 text-text-secondary" />
-        </button>
-        <h1 className="text-lg font-semibold text-text-primary">{t('settings.title')}</h1>
-      </div>
+            <ArrowLeft className="w-5 h-5 text-text-secondary" />
+          </button>}
+          <h1 className="text-lg font-semibold text-text-primary">{t('settings.title')}</h1>
+        </div>
+      )}
 
       {/* 主体区域：左侧目录 + 右侧内容 */}
       <div className="flex-1 flex overflow-hidden relative">
         {/* 桌面端：左侧固定目录索引 */}
         {!isMobile && (
-          <nav className="w-40 flex-shrink-0 bg-bg-secondary border-r border-border p-4 space-y-1">
+          <nav aria-label={t('settings.title')} className="w-40 flex-shrink-0 overflow-y-auto bg-bg-secondary border-r border-border p-4 space-y-1">
             {tocItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeSection === item.id;
@@ -421,37 +430,8 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
         )}
 
         {/* 移动端：抽屉式导航 */}
-        {isMobile && (
-          <>
-            {/* 半透明遮罩 */}
-            <div
-              className={clsx(
-                'absolute inset-0 z-40 bg-black/40 transition-opacity duration-200',
-                drawerOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none',
-              )}
-              onClick={() => setDrawerOpen(false)}
-            />
-            {/* 滑入面板 */}
-            <nav
-              className={clsx(
-                'mxu-overlay-surface absolute left-0 top-0 bottom-0 z-50 w-48 bg-bg-secondary border-r border-border p-4 space-y-1',
-                'transform transition-transform duration-200 ease-out',
-                drawerOpen ? 'translate-x-0' : '-translate-x-full',
-              )}
-            >
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-sm font-semibold text-text-primary">
-                  {t('settings.title')}
-                </span>
-                <button
-                  onClick={() => setDrawerOpen(false)}
-                  className="p-1 rounded-md hover:bg-bg-hover transition-colors"
-                  title={t('settings.closeNav')}
-                  aria-label={t('settings.closeNav')}
-                >
-                  <X className="w-4 h-4 text-text-secondary" />
-                </button>
-              </div>
+        {isMobile && <NavigationDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} title={t('settings.title')}>
+          <nav aria-label={t('settings.title')} className="p-4 space-y-1">
               {tocItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeSection === item.id;
@@ -471,13 +451,11 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
                   </button>
                 );
               })}
-            </nav>
-          </>
-        )}
-
+          </nav>
+        </NavigationDrawer>}
         {/* 右侧设置内容 */}
         <div className="flex-1 overflow-y-auto" ref={scrollContainerRef}>
-          <div className="max-w-2xl mx-auto p-6 space-y-8">
+          <div className={embedded ? 'w-full p-6 space-y-8' : 'max-w-2xl mx-auto p-6 space-y-8'}>
             {/* 外观设置 */}
             <AppearanceSection
               onOpenCreateAccentModal={openCreateAccentModal}
@@ -517,6 +495,15 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
 
             {/* MirrorChyan 更新设置 */}
             <UpdateSection />
+
+            {extraSections.map(({ id, labelKey, icon: Icon, content }) => (
+              <section key={id} id={`section-${id}`} className="space-y-4 scroll-mt-6">
+                <h2 className="flex items-center gap-2 text-lg font-semibold text-text-primary">
+                  <Icon className="w-5 h-5 text-accent" />{t(labelKey)}
+                </h2>
+                {content}
+              </section>
+            ))}
 
             {/* 调试 */}
             <DebugSection />

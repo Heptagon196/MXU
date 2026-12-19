@@ -1,3 +1,4 @@
+import { useAndroidConnectionStore } from '@/fgaa/androidConnection';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -20,6 +21,7 @@ import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
 import { getFrameInterval } from './FrameRateSelector';
 import { loggers } from '@/utils/logger';
 import { useIsMobile } from '@/hooks/useIsMobile';
+import { RuntimeHighlights } from '@/fgaa/RuntimeHighlights';
 
 const log = loggers.ui;
 
@@ -38,7 +40,7 @@ export function ScreenshotPanel() {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const {
-    activeInstanceId,
+    activeInstanceId: selectedInstanceId,
     instanceConnectionStatus,
     instanceResourceLoaded,
     sidePanelExpanded,
@@ -48,11 +50,14 @@ export function ScreenshotPanel() {
     setScreenshotPanelExpanded,
     screenshotFrameRate,
   } = useAppStore();
+  const ownerId = useAndroidConnectionStore(state => state.ownerId);
+  const activeInstanceId = '__FGAA_ANDROID__' in window && ownerId && useAppStore.getState().instances.some(item => item.id === ownerId) ? ownerId : selectedInstanceId;
 
   // 在移动端单列布局中，截图面板始终可见，不受 sidePanelExpanded 影响
-  const isPanelVisible = isMobile || sidePanelExpanded;
+  const isPanelVisible = '__FGAA_ANDROID__' in window || isMobile || sidePanelExpanded;
 
   const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
+  const [imageSize, setImageSize] = useState({ width: 0, height: 0 });
   const [error, setError] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -615,8 +620,10 @@ export function ScreenshotPanel() {
                   <img
                     src={screenshotUrl}
                     alt="Screenshot"
+                    onLoad={event => setImageSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
                     className="w-full h-full object-contain rounded-md"
                   />
+                  {isStreaming && <RuntimeHighlights instanceId={instanceId} {...imageSize} />}
                   {/* 流模式指示器 */}
                   {isStreaming && (
                     <div className="absolute top-2 right-2 flex items-center gap-1 px-1.5 py-0.5 bg-success/80 rounded text-white text-xs">
@@ -683,6 +690,7 @@ export function ScreenshotPanel() {
 
             {/* 图片内容区 */}
             <div className="p-4 pb-2 bg-bg-primary flex flex-col items-center justify-center overflow-auto">
+              <div className="relative max-w-full">
               <img
                 ref={fullscreenImgRef}
                 src={screenshotUrl}
@@ -690,6 +698,8 @@ export function ScreenshotPanel() {
                 className="max-w-full max-h-[calc(90vh-100px)] object-contain rounded-md cursor-crosshair"
                 onClick={handleFullscreenClick}
               />
+              {isStreaming && <RuntimeHighlights instanceId={instanceId} {...imageSize} />}
+              </div>
               {connectionStatus === 'Connected' && (
                 <div className="flex items-center gap-1 mt-2 text-xs text-text-muted select-none">
                   <MousePointerClick className="w-3 h-3" />

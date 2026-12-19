@@ -1,8 +1,4 @@
-import { CollapsibleSection } from '@/components/ui/CollapsibleSection';
-import { SelectInput } from '@/components/ui/SelectInput';
-import { formButtonClass } from '@/components/FormControls';
-import { formInputClass } from '@/components/FormControls';
-import { CheckboxInput } from '@/components/FormControls';
+import { SwitchInput } from '@/components/FormControls';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -13,9 +9,6 @@ import {
   type SpamAction,
   type SpamSlot,
 } from './spamPolicy';
-
-const control = formInputClass;
-const button = formButtonClass;
 
 function ActionSettings({
   title,
@@ -32,94 +25,103 @@ function ActionSettings({
   const [newWave, setNewWave] = useState('4');
   const number = Number(newWave);
   const waves = [...new Set([1, 2, 3, ...value.waves])].sort((a, b) => a - b);
+  const choice = (
+    field: 'spam' | 'target',
+    label: string,
+    options: readonly string[],
+    prefix: string,
+  ) => (
+    <label className="fga-config-select-row">
+      <span>{label}</span>
+      <span className="fga-config-selected-value" aria-hidden="true">
+        {t(`${prefix}.${value[field] ?? 'None'}`)}
+        <span>▾</span>
+      </span>
+      <select
+        aria-label={label}
+        value={value[field] ?? 'None'}
+        onChange={(event) => onChanged({ [field]: event.target.value })}
+      >
+        {options.map((option) => (
+          <option key={option} value={option}>
+            {t(`${prefix}.${option}`)}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
   return (
-    <fieldset className="space-y-3 rounded border border-border p-3">
-      <legend className="px-1 text-sm font-medium">{title}</legend>
-      <label className="flex flex-wrap items-center gap-2 text-sm">
-        {t('spam.mode')}
-        <SelectInput
-          className="min-w-20"
-          aria-label={t('spam.mode')}
-          value={value.spam}
-          onValueChange={(value) => onChanged({ spam: value })}
-        >
-          {spamModes.map((mode) => (
-            <option key={mode} value={mode}>
-              {t(`spam.modes.${mode}`)}
-            </option>
-          ))}
-        </SelectInput>
-      </label>
-      <fieldset disabled={value.spam === 'None'} className="space-y-3 disabled:opacity-50">
-        {skill && (
-          <label className="flex flex-wrap items-center gap-2 text-sm">
-            {t('spam.target')}
-            <SelectInput
-              className="min-w-20"
-              aria-label={t('spam.target')}
-              value={value.target}
-              onValueChange={(value) => onChanged({ target: value })}
-            >
-              {spamTargets.map((target) => (
-                <option key={target} value={target}>
-                  {t(`spam.targets.${target}`)}
-                </option>
-              ))}
-            </SelectInput>
-          </label>
-        )}
-        <div className="flex flex-wrap gap-3">
-          {waves.map((wave) => (
-            <label key={wave} className="flex items-center gap-1 text-sm">
-              <CheckboxInput
-                checked={value.waves.includes(wave)}
-                onChange={(event) =>
-                  onChanged({
-                    waves: event.target.checked
-                      ? [...new Set([...value.waves, wave])].sort((a, b) => a - b)
-                      : value.waves.filter((value) => value !== wave),
-                  })
-                }
+    <div className="fga-spam-action" role="group" aria-label={title}>
+      <div className="fga-spam-action-row">
+        <span>{title}</span>
+        {choice('spam', t('spam.mode'), spamModes, 'spam.modes')}
+        {skill &&
+          value.spam !== 'None' &&
+          choice('target', t('spam.target'), spamTargets, 'spam.targets')}
+      </div>
+      {value.spam !== 'None' && (
+        <>
+          <div className="fga-spam-waves">
+            <span>{t('spam.waves')}</span>
+            {waves.map((wave) => (
+              <label key={wave}>
+                <input
+                  type="checkbox"
+                  aria-label={t('skill.wave', { number: wave })}
+                  checked={value.waves.includes(wave)}
+                  onChange={(event) =>
+                    onChanged({
+                      waves: event.target.checked
+                        ? [...new Set([...value.waves, wave])].sort((a, b) => a - b)
+                        : value.waves.filter((item) => item !== wave),
+                    })
+                  }
+                />
+                <span>{wave}</span>
+              </label>
+            ))}
+          </div>
+          <details className="fga-spam-extra">
+            <summary>{t('spam.extraWaves')}</summary>
+            <div>
+              <input
+                type="number"
+                min={1}
+                max={2147483647}
+                step={1}
+                aria-label={t('spam.waveNumber')}
+                value={newWave}
+                onChange={(event) => setNewWave(event.target.value)}
               />
-              {t('skill.wave', { number: wave })}
-            </label>
-          ))}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <input
-            className={`${control} w-24`}
-            type="number"
-            min={1}
-            max={2147483647}
-            step={1}
-            aria-label={t('spam.waveNumber')}
-            value={newWave}
-            onChange={(event) => setNewWave(event.target.value)}
-          />
-          <button
-            className={button}
-            disabled={
-              !Number.isInteger(number) ||
-              number < 1 ||
-              number > 2147483647 ||
-              value.waves.includes(number)
-            }
-            onClick={() => onChanged({ waves: [...value.waves, number].sort((a, b) => a - b) })}
-          >
-            {t('spam.addWave')}
-          </button>
-        </div>
-      </fieldset>
-    </fieldset>
+              <button
+                disabled={
+                  !Number.isInteger(number) ||
+                  number < 1 ||
+                  number > 2147483647 ||
+                  value.waves.includes(number)
+                }
+                onClick={() => onChanged({ waves: [...value.waves, number].sort((a, b) => a - b) })}
+              >
+                {t('spam.addWave')}
+              </button>
+            </div>
+          </details>
+        </>
+      )}
+    </div>
   );
 }
 
 export function SpamSettings({
   source,
   onChanged,
+  autoChooseTarget,
+  onTargetChanged,
 }: {
   source?: string;
   onChanged(value: string): void;
+  autoChooseTarget: boolean;
+  onTargetChanged(value: boolean): void;
 }) {
   const { t } = useTranslation('fgaa');
   const [slot, setSlot] = useState(0);
@@ -127,36 +129,69 @@ export function SpamSettings({
   try {
     values = decodeSpam(source);
   } catch {
-    /* Preserve unsupported imports until an explicit reset. */
+    /* Preserve unsupported imports until explicit reset. */
   }
   const current = values;
+  const applyPreset = (mode: string) => {
+    if (!current) return;
+    onChanged(
+      JSON.stringify(
+        current.map((servant) => ({
+          ...servant,
+          np: { ...servant.np, spam: mode, waves: [1, 2, 3] },
+          skills: servant.skills.map((skill) => ({
+            ...skill,
+            spam: mode,
+            target: 'Self',
+            waves: [1, 2, 3],
+          })),
+        })),
+      ),
+    );
+  };
   return (
-    <CollapsibleSection title={t('spam.title')}>
-      <div className="mt-4 space-y-4">
-        {!current ? (
-          <>
-            <p role="alert" className="text-sm">
-              {t('spam.unsupported')}
-            </p>
-            <button className={button} onClick={() => onChanged(JSON.stringify(decodeSpam()))}>
-              {t('spam.reset')}
-            </button>
-          </>
-        ) : (
-          <>
-            <p className="text-xs text-text-muted">{t('spam.hint')}</p>
-            <div className="flex flex-wrap gap-2">
-              {Array.from({ length: 6 }, (_, i) => (
-                <button
-                  key={i}
-                  className={button}
-                  aria-pressed={slot === i}
-                  onClick={() => setSlot(i)}
-                >
-                  {t('cards.slot', { number: i + 1 })}
-                </button>
-              ))}
-            </div>
+    <section className="fga-spam-page">
+      <label className="fga-support-switch">
+        <span>
+          {t('settings.auto_choose_target')}
+          <small>{t('spam.hint')}</small>
+        </span>
+        <SwitchInput
+          aria-label={t('settings.auto_choose_target')}
+          checked={autoChooseTarget}
+          onChange={(event) => onTargetChanged(event.target.checked)}
+        />
+      </label>
+      {!current ? (
+        <>
+          <p role="alert">{t('spam.unsupported')}</p>
+          <button onClick={() => onChanged(JSON.stringify(decodeSpam()))}>{t('spam.reset')}</button>
+        </>
+      ) : (
+        <>
+          <div className="fga-spam-slots">
+            <span>{t('spam.servant')}</span>
+            {current.map((_, i) => (
+              <button
+                key={i}
+                aria-label={t('cards.slot', { number: i + 1 })}
+                aria-pressed={slot === i}
+                onClick={() => setSlot(i)}
+              >
+                {i + 1}
+              </button>
+            ))}
+          </div>
+          <section className="fga-config-card">
+            <ActionSettings
+              key={`${slot}:np`}
+              title={t('spam.np')}
+              value={current[slot].np}
+              skill={false}
+              onChanged={(changes) => onChanged(updateSpam(current, slot, null, changes))}
+            />
+          </section>
+          <section className="fga-config-card">
             {current[slot].skills.map((value, i) => (
               <ActionSettings
                 key={`${slot}:${i}`}
@@ -166,16 +201,19 @@ export function SpamSettings({
                 onChanged={(changes) => onChanged(updateSpam(current, slot, i, changes))}
               />
             ))}
-            <ActionSettings
-              key={`${slot}:np`}
-              title={t('spam.np')}
-              value={current[slot].np}
-              skill={false}
-              onChanged={(changes) => onChanged(updateSpam(current, slot, null, changes))}
-            />
-          </>
-        )}
-      </div>
-    </CollapsibleSection>
+          </section>
+          <div className="fga-spam-presets">
+            <h2>{t('spam.presets')}</h2>
+            <div>
+              {spamModes.map((mode) => (
+                <button key={mode} onClick={() => applyPreset(mode)}>
+                  {t(`spam.preset.${mode}`)}
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+    </section>
   );
 }

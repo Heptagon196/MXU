@@ -17,6 +17,21 @@ pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 struct DisplayPlugin(tauri::plugin::PluginHandle<tauri::Wry>);
 
 #[tauri::command]
+pub async fn fgaa_display_cutout(app: tauri::AppHandle, avoid: Option<bool>) -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    {
+        #[derive(serde::Deserialize)]
+        struct Preference { avoid: bool }
+        let preference: Preference = app.state::<DisplayPlugin>().0
+            .run_mobile_plugin_async("cutout", serde_json::json!({ "avoid": avoid }))
+            .await.map_err(|error| error.to_string())?;
+        Ok(preference.avoid)
+    }
+    #[cfg(not(target_os = "android"))]
+    { let _ = (app, avoid); Ok(false) }
+}
+
+#[tauri::command]
 pub async fn fgaa_enter_skill_display(app: tauri::AppHandle) -> Result<Option<u32>, String> {
     #[cfg(target_os = "android")]
     {

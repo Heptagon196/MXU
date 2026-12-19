@@ -1,3 +1,6 @@
+import { OtherLauncher } from '@/fgaa/OtherLauncher';
+import { QuestLauncher } from '@/fgaa/QuestLauncher';
+import { BattleLauncher } from '@/fgaa/BattleLauncher';
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSortable } from '@dnd-kit/sortable';
@@ -823,6 +826,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   const getStatusIndicatorClass = (): string => {
     switch (taskRunStatus) {
       case 'pending':
+      case 'stopped':
         return 'bg-text-muted';
       case 'running':
         return 'bg-accent task-running-indicator';
@@ -1096,17 +1100,39 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                   {t('queuedSnapshot', { ns: 'fgaa' })}
                 </p>
               )}
-              {hasOptions && (
-                <OptionListRenderer
-                  instanceId={instanceId}
-                  taskId={task.id}
-                  optionKeys={taskDef.option || []}
-                  optionValues={task.optionValues}
-                  disabled={!canEditOptions || isIncompatible}
-                  currentControllerName={currentControllerName}
-                  currentResourceName={currentResourceName}
-                />
-              )}
+              {hasOptions &&
+                (projectInterface?.name === 'FGAA' && task.taskName === 'FGAA.Battle' ? (
+                  <BattleLauncher
+                    instanceId={instanceId}
+                    task={task}
+                    disabled={!canEditOptions || isIncompatible}
+                  />
+                ) : projectInterface?.name === 'FGAA' && task.taskName === 'FGAA.Navigate' ? (
+                  <QuestLauncher instanceId={instanceId} task={task} disabled={!canEditOptions || isIncompatible} />
+                ) : projectInterface?.name === 'FGAA' &&
+                  [
+                    'FGAA.FP',
+                    'FGAA.Lottery',
+                    'FGAA.PresentBox',
+                    'FGAA.CEBomb',
+                    'FGAA.ServantLevel',
+                  ].includes(task.taskName) ? (
+                  <OtherLauncher
+                    instanceId={instanceId}
+                    task={task}
+                    disabled={!canEditOptions || isIncompatible}
+                  />
+                ) : (
+                  <OptionListRenderer
+                    instanceId={instanceId}
+                    taskId={task.id}
+                    optionKeys={taskDef.option || []}
+                    optionValues={task.optionValues}
+                    disabled={!canEditOptions || isIncompatible}
+                    currentControllerName={currentControllerName}
+                    currentResourceName={currentResourceName}
+                  />
+                ))}
             </div>
           </div>
         </div>

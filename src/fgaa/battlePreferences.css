@@ -1,0 +1,1009 @@
+.fga-config-surface {
+  --fga-config-card: var(--color-bg-secondary);
+  --fga-config-text: var(--color-text-primary);
+  --fga-config-muted: var(--color-text-secondary);
+  --fga-config-line: var(--color-border);
+  --fga-config-primary: var(--color-accent);
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--fga-config-text);
+  background: var(--color-bg-primary);
+}
+.fga-config-card {
+  background: var(--fga-config-card);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.fga-config-card > div + div {
+  border-top: 1px solid var(--fga-config-line);
+}
+.fga-config-preference {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 12px 16px;
+  text-align: left;
+  min-height: 48px;
+}
+button.fga-config-preference:enabled:hover {
+  background: var(--color-bg-hover);
+}
+.fga-config-surface button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+p.fga-config-preference {
+  min-height: 0;
+  padding-block: 8px;
+  color: var(--color-text-secondary);
+}
+.fga-config-label {
+  font-size: 14px;
+  font-weight: 500;
+}
+.fga-config-value,
+.fga-config-raw {
+  color: var(--fga-config-muted);
+  font-size: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fga-config-skill-row {
+  display: flex;
+  align-items: center;
+}
+.fga-config-skill-row > .fga-config-preference {
+  min-width: 0;
+  flex: 1;
+}
+.fga-config-terminal {
+  padding: 16px;
+  margin-right: 8px;
+  color: var(--fga-config-muted);
+}
+.fga-config-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fga-config-turn {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.fga-config-token {
+  color: white;
+  border-radius: 12px;
+  padding: 1px 4px;
+  font-size: 14px;
+}
+.fga-config-separator {
+  padding: 0 4px;
+}
+.fga-config-text-editor {
+  padding: 16px;
+}
+.fga-config-text-editor label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fga-config-text-editor input,
+.fga-config-text-editor textarea {
+  width: 100%;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg-secondary);
+  padding: 6px 12px;
+  color: inherit;
+}
+.fga-config-text-editor > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 16px;
+  margin-top: 12px;
+}
+.fga-config-text-editor button {
+  color: var(--fga-config-primary);
+  padding: 8px 16px;
+}
+.fga-config-text-editor [role='alert'] {
+  color: var(--color-error);
+}
+.fga-config-surface button:focus-visible {
+  outline: 2px solid var(--fga-config-primary);
+  outline-offset: -3px;
+}
+.fga-config-shuffle {
+  padding-bottom: 12px;
+}
+.fga-config-shuffle h2 {
+  padding: 16px 16px 4px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-accent);
+}
+.fga-config-columns {
+  display: flex;
+  align-items: flex-start;
+}
+.fga-config-select-row,
+.fga-config-stepper-row {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  font-size: 14px;
+}
+.fga-config-select-row select {
+  background: transparent;
+  border: 0;
+  color: var(--fga-config-muted);
+  width: 100%;
+  font: inherit;
+  min-height: 40px;
+  cursor: pointer;
+}
+.fga-config-select-row option {
+  background: var(--fga-config-card);
+  color: var(--fga-config-text);
+}
+.fga-config-stepper {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.fga-config-stepper button {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+  font-size: 24px;
+}
+.fga-config-stepper button:disabled {
+  opacity: 0.38;
+}
+.fga-config-stepper output {
+  min-width: 16px;
+  text-align: center;
+}
+
+.fga-config-select-row {
+  position: relative;
+}
+.fga-config-select-row select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+.fga-config-selected-value {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 40px;
+  color: var(--fga-config-muted);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.fga-config-selected-value > span {
+  flex-shrink: 0;
+}
+.fga-config-select-row:focus-within {
+  outline: 2px solid var(--fga-config-primary);
+  outline-offset: -3px;
+}
+.fga-support-card h2 {
+  padding: 16px 16px 4px;
+  color: var(--color-accent);
+  font-size: 14px;
+  font-weight: 500;
+}
+.fga-support-classes {
+  display: flex;
+  justify-content: space-between;
+  overflow-x: auto;
+  margin: 8px 16px;
+  padding: 6px;
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+  gap: 4px;
+}
+.fga-support-classes button {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  padding: 2px;
+  opacity: 0.4;
+}
+.fga-support-classes button[aria-pressed='true'] {
+  opacity: 1;
+  outline: 2px solid var(--fga-config-primary);
+  outline-offset: -2px;
+}
+.fga-support-classes img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.fga-support-switch {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  font-size: 14px;
+}
+.fga-support-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  font-size: 14px;
+  color: var(--fga-config-muted);
+}
+.fga-support-summary > svg {
+  flex-shrink: 0;
+}
+.fga-support-summary > span:first-of-type {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.fga-support-empty {
+  padding: 0 16px 16px;
+  font-size: 14px;
+  color: var(--color-error);
+}
+.fga-config-subpage {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+}
+.fga-config-subpage > header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  font-size: 18px;
+}
+.fga-config-subpage > header button {
+  padding: 8px;
+}
+.fga-config-subpage-content {
+  overflow-y: auto;
+  padding: 16px;
+  flex: 1;
+}
+.fga-config-subpage-content > section {
+  max-width: 900px;
+  margin: 0 auto 16px;
+}
+.fga-support-skills {
+  display: flex;
+  gap: 16px;
+  justify-content: flex-end;
+  padding: 16px;
+}
+.fga-support-skills button {
+  border-radius: 8px;
+  padding: 8px 14px;
+  box-shadow: var(--shadow-sm);
+}
+.fga-support-skills button[aria-pressed='true'] {
+  background: var(--fga-config-primary);
+  color: white;
+}
+
+.fga-support-skills > span {
+  margin-right: auto;
+  align-self: center;
+}
+.fga-support-skills button + button::before {
+  content: '/';
+  position: absolute;
+  margin-left: -24px;
+  color: var(--fga-config-muted);
+}
+.fga-support-skills button[aria-pressed='true'] {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+.fga-support-segments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fga-support-segments button {
+  border-radius: 8px;
+  padding: 5px 8px;
+  box-shadow: var(--shadow-sm);
+}
+.fga-support-segments button[aria-pressed='true'] {
+  background: var(--color-accent);
+  color: white;
+}
+.fga-summary-row {
+  display: flex;
+  overflow-x: auto;
+}
+.fga-summary-cell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: center;
+  padding: 14px 10px;
+  gap: 10px;
+  font-size: 14px;
+  text-align: center;
+}
+.fga-summary-cell + .fga-summary-cell {
+  border-left: 1px solid var(--fga-config-line);
+}
+.fga-summary-cell strong {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--fga-config-muted);
+  overflow-wrap: anywhere;
+}
+.fga-summary-materials {
+  flex: 2;
+  min-width: 0;
+}
+.fga-card-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  font-size: 14px;
+}
+.fga-card-summary > span:first-child {
+  flex-shrink: 0;
+}
+.fga-config-details {
+  padding: 16px;
+}
+.fga-choice-list {
+  max-width: 900px;
+  margin: auto;
+}
+.fga-choice-list label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px;
+  cursor: pointer;
+}
+.fga-choice-list input {
+  accent-color: var(--color-accent);
+  width: 20px;
+  height: 20px;
+}
+.fga-raid-delay {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px;
+}
+.fga-raid-delay select {
+  background: transparent;
+  color: inherit;
+  padding: 8px 20px;
+}
+.fga-config-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  background: #0005;
+  z-index: 150;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.fga-config-dialog {
+  position: relative;
+  inset: auto;
+  width: min(440px, 100%);
+  max-height: calc(100dvh - 32px);
+  border-radius: 8px;
+}
+.fga-party-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 12px;
+  justify-items: center;
+}
+.fga-party-grid button {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--fga-config-card);
+  box-shadow: var(--shadow-sm);
+}
+.fga-party-grid button[aria-pressed='true'] {
+  background: var(--color-accent);
+  color: white;
+}
+.fga-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 20px;
+}
+.fga-dialog-actions button {
+  padding: 8px;
+  color: var(--fga-config-primary);
+}
+.fga-raid-modes {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+.fga-raid-modes button {
+  flex: 1;
+  background: var(--fga-config-card);
+  border-radius: 12px;
+  padding: 6px;
+}
+.fga-raid-modes button[aria-pressed='true'] {
+  background: var(--color-accent-light);
+  color: var(--color-accent);
+}
+.fga-raid-stepper {
+  justify-content: center;
+  padding-top: 20px;
+}
+
+@media (max-width: 600px) {
+  .fga-summary-cell {
+    padding: 12px 5px;
+  }
+  .fga-summary-materials {
+    flex: 1.3;
+  }
+}
+.fga-material-summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.fga-summary-materials strong {
+  max-width: 100%;
+}
+.fga-material-icon {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 0.5px solid var(--fga-config-muted);
+  opacity: 0.8;
+  object-fit: cover;
+}
+.fga-material-unknown {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  min-width: 26px;
+}
+.fga-material-tools {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding-bottom: 12px;
+}
+.fga-material-tools input {
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  padding: 8px;
+  border-bottom: 1px solid var(--fga-config-muted);
+}
+.fga-material-tools button {
+  flex-shrink: 0;
+  color: var(--fga-config-primary);
+  padding: 8px;
+}
+.fga-material-tools button:disabled {
+  opacity: 0.4;
+}
+.fga-material-list {
+  overflow-y: auto;
+  max-height: 42dvh;
+}
+.fga-material-list label {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 8px;
+  cursor: pointer;
+}
+.fga-material-list input {
+  accent-color: var(--color-accent);
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+.fga-material-list label:hover {
+  background: var(--color-bg-hover);
+}
+
+.fga-material-list label {
+  position: relative;
+  border-radius: 8px;
+  background: var(--fga-config-card);
+  margin: 6px 0;
+  padding: 10px 16px;
+}
+.fga-material-list label:has(input:checked) {
+  background: var(--color-accent-light);
+  color: var(--color-accent);
+}
+.fga-material-list label:focus-within {
+  outline: 2px solid var(--fga-config-primary);
+  outline-offset: -2px;
+}
+.fga-material-list input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.fga-spam-page {
+  max-width: 900px;
+  margin: auto;
+}
+.fga-spam-page > section {
+  margin: 16px 0;
+}
+.fga-spam-page small {
+  display: block;
+  margin-top: 6px;
+  color: var(--fga-config-muted);
+  font-size: 13px;
+}
+.fga-spam-slots {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-block: 1px solid var(--fga-config-line);
+  overflow-x: auto;
+}
+.fga-spam-slots > span {
+  flex-shrink: 0;
+  margin-right: 8px;
+}
+.fga-spam-slots button {
+  padding: 6px 12px;
+  border-radius: 8px;
+}
+.fga-spam-slots button[aria-pressed='true'] {
+  background: var(--color-accent);
+  color: white;
+}
+.fga-spam-action-row {
+  display: flex;
+  align-items: center;
+}
+.fga-spam-action-row > span {
+  padding-left: 16px;
+  flex: 0 0 60px;
+  font-size: 14px;
+}
+.fga-spam-action-row .fga-config-select-row {
+  padding: 12px;
+  font-size: 14px;
+}
+.fga-spam-waves {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px 16px;
+  flex-wrap: wrap;
+}
+.fga-spam-waves label {
+  position: relative;
+}
+.fga-spam-waves input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.fga-spam-waves label > span {
+  display: block;
+  border-radius: 20px;
+  padding: 5px 14px;
+  background: var(--color-bg-active);
+}
+.fga-spam-waves label:has(input:checked) > span {
+  background: var(--color-accent);
+  color: white;
+}
+.fga-spam-waves label:focus-within {
+  outline: 2px solid var(--fga-config-primary);
+  border-radius: 20px;
+}
+.fga-spam-extra {
+  padding: 0 16px 12px;
+  font-size: 13px;
+  color: var(--fga-config-muted);
+}
+.fga-spam-extra > div {
+  display: flex;
+  gap: 12px;
+  padding-top: 8px;
+}
+.fga-spam-extra input {
+  width: 80px;
+  padding: 6px;
+  background: transparent;
+  border-bottom: 1px solid var(--fga-config-line);
+}
+.fga-spam-extra button {
+  color: var(--fga-config-primary);
+}
+.fga-spam-extra button:disabled {
+  opacity: 0.4;
+}
+.fga-spam-presets {
+  border-top: 1px solid var(--fga-config-line);
+  padding-top: 16px;
+}
+.fga-spam-presets > div {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px 0;
+}
+.fga-spam-presets button {
+  background: var(--fga-config-card);
+  border-radius: 20px;
+  padding: 8px 16px;
+}
+.fga-priority-range {
+  display: flex;
+  justify-content: space-between;
+  margin: 12px 0;
+  font-size: 14px;
+}
+.fga-priority-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.fga-priority-token {
+  padding: 10px 14px;
+  color: white;
+  font-size: 20px;
+  border-radius: 10px;
+  box-shadow: var(--shadow-sm);
+  touch-action: none;
+  position: relative;
+  cursor: grab;
+}
+.fga-priority-token:active {
+  cursor: grabbing;
+}
+.fga-card-page {
+  max-width: 900px;
+  margin: auto;
+}
+.fga-card-wave-selector {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--fga-config-line);
+}
+.fga-card-wave-selector > div {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  flex: 1;
+}
+.fga-card-wave-selector button {
+  padding: 6px 10px;
+  border-radius: 14px;
+  white-space: nowrap;
+}
+.fga-card-wave-selector button[aria-pressed='true'],
+.fga-card-wave-selector .fga-card-add {
+  background: var(--color-accent);
+  color: white;
+}
+.fga-card-options {
+  display: flex;
+  align-items: center;
+  margin: 20px 0;
+}
+.fga-card-options > label {
+  flex: 1;
+  min-width: 0;
+}
+.fga-card-options .fga-config-select-row {
+  font-size: 14px;
+}
+.fga-priority-tokens {
+  justify-content: center;
+  gap: 0;
+}
+.fga-priority-token {
+  border-radius: 0;
+  box-shadow: none;
+  padding: 12px;
+}
+
+.fga-global-settings {
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+}
+.fga-global-settings > * {
+  max-width: none;
+}
+.fga-settings-layout {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+}
+.fga-settings-content {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 24px;
+}
+.fga-settings-content fieldset {
+  scroll-margin-top: 24px;
+}
+.fga-settings-embedded,
+.fga-settings-embedded .fga-settings-layout {
+  display: block;
+  height: auto;
+}
+.fga-settings-embedded .fga-settings-content {
+  overflow: visible;
+  padding: 0;
+}
+.fga-global-heading {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 18px;
+}
+.fga-global-heading button {
+  padding: 8px;
+}
+.fga-global-tabs {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  width: 160px;
+  padding: 16px;
+  gap: 4px;
+  overflow-y: auto;
+  border-right: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+}
+.fga-global-tabs button {
+  padding: 8px 12px;
+  text-align: left;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--fga-config-muted);
+}
+.fga-global-tabs button[aria-pressed='true'] {
+  color: white;
+  background: var(--color-accent);
+}
+.fga-global-tune-entry {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  width: 100%;
+  padding: 12px 16px;
+  text-align: left;
+}
+.fga-global-number {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 12px 16px;
+  font-size: 14px;
+}
+.fga-global-number input,
+.fga-global-number select {
+  min-width: 0;
+  width: 120px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  padding: 8px;
+  background: transparent;
+  color: inherit;
+}
+.fga-global-tuning .fga-global-number {
+  background: var(--fga-config-card);
+  border-radius: 14px;
+  margin-bottom: 16px;
+}
+@media (max-width: 640px) {
+  .fga-global-settings {
+    padding: 0;
+  }
+  .fga-global-tabs {
+    width: 112px;
+    padding: 8px;
+  }
+  .fga-settings-content {
+    padding: 16px;
+  }
+  .fga-global-number input {
+    width: 95px;
+  }
+}
+
+.fga-tune-card {
+  background: var(--fga-config-card);
+  border-radius: 14px;
+  margin-bottom: 16px;
+  overflow: hidden;
+}
+.fga-tune-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px;
+  gap: 16px;
+}
+.fga-tune-heading label {
+  font-size: 14px;
+}
+.fga-tune-heading p,
+.fga-tune-custom {
+  color: var(--fga-config-muted);
+  font-size: 14px;
+}
+.fga-tune-heading button {
+  padding: 8px;
+}
+.fga-tune-slider {
+  display: flex;
+  align-items: center;
+  padding: 0 16px 16px;
+  gap: 8px;
+}
+.fga-tune-slider input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  appearance: none;
+  height: 6px;
+  border-radius: 12px;
+  background: var(--fga-config-line);
+  accent-color: var(--fga-config-primary);
+}
+.fga-tune-slider input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--fga-config-primary);
+  cursor: ew-resize;
+}
+.fga-tune-slider input[type='range']::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--fga-config-primary);
+}
+.fga-tune-slider input[type='number'] {
+  width: 74px;
+  padding: 6px 8px;
+  text-align: right;
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  color: inherit;
+}
+.fga-tune-custom {
+  padding: 0 16px 16px;
+}
+.fga-tune-info {
+  padding: 16px;
+  display: grid;
+  gap: 16px;
+}
+.fga-tune-info button {
+  justify-self: end;
+  color: var(--fga-config-primary);
+  padding: 12px;
+}
+.fga-tune-reset-all {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--fga-config-card);
+  color: var(--fga-config-text);
+  margin-left: auto;
+}
+
+.fga-support-picker {
+  padding: 16px;
+  display: grid;
+  gap: 16px;
+}
+.fga-support-picker-list {
+  display: grid;
+  gap: 4px;
+}
+.fga-support-picker-list label {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 8px;
+  overflow-wrap: anywhere;
+}
+.fga-support-picker-list input {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  accent-color: var(--fga-config-primary);
+}
+.fga-support-picker-list small {
+  display: block;
+  color: var(--fga-config-muted);
+}
+.fga-support-picker textarea {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+  border-radius: 6px;
+  padding: 12px;
+  margin: 12px 0;
+}
+.fga-support-picker button {
+  padding: 8px 12px;
+  color: var(--fga-config-primary);
+}
+.fga-support-picker-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fga-config-subpage > header,
+.fga-config-subpage-footer {
+  flex-shrink: 0;
+}
+.fga-config-subpage-footer {
+  padding: 12px 16px;
+  border-top: 1px solid var(--fga-config-line);
+}
+.fga-support-picker-actions button {
+  color: var(--fga-config-primary);
+  padding: 8px 12px;
+}

@@ -38,7 +38,9 @@ function formatLogTime(date: Date, locale?: string) {
 
 export function LogsPanel() {
   const { t, i18n } = useTranslation();
-  const isMobile = useIsMobile();
+  const narrow = useIsMobile();
+  const android = '__FGAA_ANDROID__' in window;
+  const isMobile = android || narrow;
   const logsContainerRef = useRef<HTMLDivElement>(null);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const isFollowingTailRef = useRef(true);
@@ -230,7 +232,7 @@ export function LogsPanel() {
       className={clsx(
         'flex flex-col bg-bg-secondary rounded-lg ring-1 ring-inset ring-border overflow-hidden',
         // 2.5rem = TabBar h-10；若 TabBar 高度变更需同步更新
-        isMobile ? 'h-[calc(100dvh-2.5rem)]' : 'flex-1 min-h-50',
+        isMobile && !android ? 'h-[calc(100dvh-2.5rem)]' : 'flex-1 min-h-0',
       )}
     >
       {/* 标题栏（桌面端可点击展开/折叠上方面板，移动端仅显示标题） */}

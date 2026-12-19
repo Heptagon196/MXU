@@ -21,7 +21,7 @@ use super::types::{
     AdbDevice, ConnectionStatus, ControllerConfig, GamescopeInstance, MaaState, TaskStatus,
     VersionCheckResult, Win32Window,
 };
-use super::utils::{emit_callback_event, get_maafw_dir, handle_task_callback, normalize_path};
+use super::utils::{emit_callback_event, get_maafw_dir, dispatch_task_callback, normalize_path};
 
 /// MaaFramework 最小支持版本
 const MIN_MAAFW_VERSION: &str = "5.12.1";
@@ -327,7 +327,11 @@ fn update_instance_controller(
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
         let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
 
+        instance.ensure_tasker_idle()?;
         let old_config = instance.controller_config.clone();
+        if !matches!(new_config, ControllerConfig::AndroidNative { .. }) {
+            instance.revoke_native_input();
+        }
         instance.controller = Some(controller);
         instance.controller_config = Some(new_config.clone());
         instance.tasker = None;
@@ -357,12 +361,16 @@ fn update_instance_controller(
 /// 初始化 MaaFramework
 /// 如果提供 lib_dir 则使用该路径，否则自动从 exe 目录/maafw 加载
 #[tauri::command]
-pub fn maa_init(state: State<Arc<MaaState>>, lib_dir: Option<String>) -> Result<String, String> {
+pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, lib_dir: Option<String>) -> Result<String, String> {
     info!("maa_init called, lib_dir: {:?}", lib_dir);
 
+    #[cfg(target_os = "android")]
+    let default_directory = crate::fgaa_android_runtime::library_directory(&app).await?;
+    #[cfg(not(target_os = "android"))]
+    let default_directory = { let _ = app; get_maafw_dir()? };
     let lib_path = match lib_dir {
         Some(dir) if !dir.is_empty() => std::path::PathBuf::from(&dir),
-        _ => get_maafw_dir()?,
+        _ => default_directory,
     };
 
     info!("maa_init using path: {:?}", lib_path);
@@ -741,14 +749,14 @@ pub fn maa_create_instance(state: State<Arc<MaaState>>, instance_id: String) -> 
 pub fn destroy_instance_impl(state: &Arc<MaaState>, instance_id: &str) -> Result<(), String> {
     info!("destroy_instance_impl called, instance_id: {}", instance_id);
 
-    let cleanup_config = {
+    let (retired, cleanup_config) = {
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
         let old_config = instances
             .get(instance_id)
             .and_then(|inst| inst.controller_config.clone());
-        let removed = instances.remove(instance_id).is_some();
+        let retired = instances.remove(instance_id);
 
-        if removed {
+        let cleanup_config = if retired.is_some() {
             info!(
                 "destroy_instance_impl success, instance_id: {}",
                 instance_id
@@ -764,8 +772,13 @@ pub fn destroy_instance_impl(state: &Arc<MaaState>, instance_id: &str) -> Result
                 instance_id
             );
             None
-        }
+        };
+        (retired, cleanup_config)
     };
+
+    // Native callbacks can still consult state while the tasker drains.
+    // Dropping inside the map lock can deadlock them or destroy borrowed handles.
+    drop(retired);
 
     // ControllerPool: 清理不再被任何实例使用的条目
     if let Some(cfg) = cleanup_config {
@@ -806,6 +819,50 @@ pub async fn connect_controller_impl(
     on_event: Arc<dyn Fn(&str, &str) + Send + Sync + 'static>,
 ) -> Result<i64, String> {
     tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "android")]
+        let _native_connection_guard = {
+            static CONNECTIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            CONNECTIONS.lock().map_err(|e| e.to_string())?
+        };
+        #[cfg(target_os = "android")]
+        let native_config = if let ControllerConfig::AndroidNative { capture_session, .. } = &config {
+            // Android configurations share one native device. Transfer its idle
+            // controller instead of creating concurrent owners of the global ABI.
+            let mut instances = state_arc.instances.lock().map_err(|e| e.to_string())?;
+            let owner = instances.iter().find(|(_, instance)|
+                matches!(instance.controller_config, Some(ControllerConfig::AndroidNative { .. }))
+            ).map(|(id, _)| id.clone());
+            if let Some(owner_id) = &owner {
+                instances.get(owner_id).ok_or("Instance not found")?.ensure_tasker_idle()?;
+            }
+            instances.get(&instance_id).ok_or("Instance not found")?.ensure_tasker_idle()?;
+            let old = owner.as_ref().and_then(|id| instances.get(id)).and_then(|instance| match &instance.controller_config {
+                Some(ControllerConfig::AndroidNative { capture_session, .. }) =>
+                    instance.controller.clone().map(|controller| (controller, *capture_session)),
+                _ => None,
+            });
+            if let Some(owner_id) = &owner {
+                if owner_id != &instance_id {
+                    let previous = instances.get_mut(owner_id).ok_or("Instance not found")?;
+                    previous.tasker = None;
+                    previous.controller = None;
+                    previous.controller_config = None;
+                }
+            }
+            drop(instances);
+            if let Some((controller, old_session)) = old {
+                let generation = crate::fgaa_android_runtime::revoke_input(old_session);
+                // Inactive is queued behind earlier controller actions, fencing old ABI calls.
+                let fence = controller.post_inactive().map_err(|error| error.to_string())?;
+                if controller.wait(fence) != MaaStatus::SUCCEEDED {
+                    return Err("Could not drain the previous Android controller".into());
+                }
+                if let Some(generation) = generation {
+                    crate::fgaa_android_runtime::release_input(generation)?;
+                }
+            }
+            Some(crate::fgaa_android_runtime::controller_config(*capture_session)?)
+        } else { None };
         // ControllerPool: 检查是否有可复用的已连接控制器
         let pooled = {
             let pool = state_arc
@@ -848,6 +905,13 @@ pub async fn connect_controller_impl(
         );
 
         let controller = match &config {
+            ControllerConfig::AndroidNative { .. } => {
+                #[cfg(target_os = "android")]
+                { Controller::new_android_native(native_config.as_ref().ok_or("Native controller configuration unavailable")?)
+                    .map_err(|error| error.to_string())? }
+                #[cfg(not(target_os = "android"))]
+                { return Err("Android native controller requires Android".into()); }
+            }
             ControllerConfig::Adb {
                 adb_path,
                 address,
@@ -1025,7 +1089,8 @@ pub async fn connect_controller_impl(
             .map_err(|e| e.to_string())?;
 
         let display_short_side = match &config {
-            ControllerConfig::Adb {
+            ControllerConfig::AndroidNative { display_short_side, .. }
+            | ControllerConfig::Adb {
                 display_short_side, ..
             }
             | ControllerConfig::Win32 {
@@ -1154,7 +1219,7 @@ pub fn maa_get_connection_status(
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(&instance_id).ok_or("Instance not found")?;
 
-    if instance.controller.as_ref().is_some_and(|c| c.connected()) {
+    if instance.controller_connected() {
         Ok(ConnectionStatus::Connected)
     } else {
         Ok(ConnectionStatus::Disconnected)
@@ -1194,6 +1259,8 @@ pub fn load_resource_impl(
 
         // 注册 MXU Custom Actions
         if let Some(app_handle) = app {
+            #[cfg(target_os = "android")]
+            crate::fgaa_android_host::register(&res, app_handle, instance_id)?;
             if let Err(e) =
                 crate::mxu_actions::register_all_mxu_actions(&res, app_handle, instance_id)
             {
@@ -1293,8 +1360,9 @@ pub fn maa_destroy_resource(
         .ok_or("Instance not found")?;
 
     // 销毁旧的资源
-    instance.resource = None;
+    instance.ensure_tasker_idle()?;
     instance.tasker = None;
+    instance.resource = None;
 
     Ok(())
 }
@@ -1313,8 +1381,23 @@ pub fn run_task_impl(
     pipeline_override: &str,
     selected_task_id: Option<&str>,
 ) -> Result<i64, String> {
+    run_task_with_policy(app, state, instance_id, entry, pipeline_override, selected_task_id, false)
+}
+
+/// An overlay click may only start an idle instance; the check and submission share the lock.
+pub(crate) fn run_task_with_policy(
+    app: &tauri::AppHandle,
+    state: &Arc<MaaState>,
+    instance_id: &str,
+    entry: &str,
+    pipeline_override: &str,
+    selected_task_id: Option<&str>,
+    require_idle: bool,
+) -> Result<i64, String> {
     let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
+    if require_idle { instance.ensure_tasker_idle()?; }
+    instance.validate_native_capture()?;
 
     let resource = instance.resource.as_ref().ok_or("Resource not loaded")?;
     let controller = instance
@@ -1329,6 +1412,7 @@ pub fn run_task_impl(
     };
     if needs_new_tasker {
         if instance.tasker.is_some() {
+            instance.ensure_tasker_idle()?;
             warn!("[run_task] Existing tasker is not initialized, discarding and rebuilding...");
             instance.tasker = None;
         }
@@ -1340,14 +1424,13 @@ pub fn run_task_impl(
         let instance_id_for_sink = instance_id.to_string();
         tasker
             .add_sink(move |msg, detail| {
-                handle_task_callback(
+                dispatch_task_callback(
                     &maa_state_for_sink,
                     &app_for_sink,
                     &instance_id_for_sink,
                     msg,
                     detail,
                 );
-                emit_callback_event(&app_for_sink, msg, detail);
             })
             .map_err(|e| e.to_string())?;
 
@@ -1379,6 +1462,19 @@ pub fn run_task_impl(
         .map_err(|e| e.to_string())?;
     let task_id = job.id;
 
+    // An idle overlay launch is a new standalone run, not a continuation of
+    // the previous queue's failures, cancellations or saved-row mappings.
+    if require_idle {
+        // Keep cancellation identities: a delayed callback from an earlier run
+        // must still be ignored after a new standalone task has been submitted.
+        let previous = std::mem::take(&mut instance.task_run_state);
+        instance.task_run_state.fgaa_cancelled_ids = previous.fgaa_cancelled_ids;
+        instance.task_run_state.user_cancelled_ids = previous.user_cancelled_ids;
+        instance.task_ids.clear();
+    }
+    // Native launchers need an accurate aggregate state even without a saved row.
+    instance.task_run_state.overall_status = Some("Running".to_string());
+
     if !instance.task_ids.contains(&task_id) {
         instance.task_ids.push(task_id);
     }
@@ -1394,7 +1490,6 @@ pub fn run_task_impl(
         task_run_state
             .statuses
             .insert(selected_task_id.to_string(), "pending".to_string());
-        task_run_state.overall_status = Some("Running".to_string());
     }
 
     Ok(task_id)
@@ -1436,17 +1531,26 @@ pub fn maa_get_task_status(
 ) -> Result<TaskStatus, String> {
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(&instance_id).ok_or("Instance not found")?;
+    if instance.task_run_state.user_cancelled_ids.contains(&task_id) {
+        return Ok(TaskStatus::Stopped);
+    }
+    if instance.task_run_state.fgaa_cancelled_ids.contains(&task_id) {
+        return Ok(TaskStatus::Failed);
+    }
     let tasker = instance.tasker.as_ref().ok_or("Tasker not created")?;
 
-    let status = tasker
+    let detail = tasker
         .get_task_detail(task_id)
-        .map_err(|e| e.to_string())?
-        .map(|d| d.status)
+        .map_err(|e| e.to_string())?;
+    let status = detail.as_ref().map(|d| d.status)
         .unwrap_or(MaaStatus::INVALID);
 
     let result = match status {
         MaaStatus::PENDING => TaskStatus::Pending,
         MaaStatus::RUNNING => TaskStatus::Running,
+        MaaStatus::SUCCEEDED if detail.as_ref().is_some_and(|d|
+            crate::fgaa_queue::is_fgaa_entry(&d.entry) && !crate::fgaa_queue::completed(d)
+        ) => TaskStatus::Failed,
         MaaStatus::SUCCEEDED => TaskStatus::Succeeded,
         _ => TaskStatus::Failed,
     };
@@ -1459,6 +1563,7 @@ pub fn maa_get_task_status(
 pub fn stop_task_impl(state: &MaaState, instance_id: &str) -> Result<(), String> {
     let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
+    instance.revoke_native_input();
     let tasker = instance.tasker.as_ref().ok_or("Tasker not created")?;
 
     if instance.stop_in_progress {
@@ -1476,25 +1581,17 @@ pub fn stop_task_impl(state: &MaaState, instance_id: &str) -> Result<(), String>
         }
     }
 
+    // Hold the instance lock while posting and recording cancellation so a late
+    // native Succeeded callback cannot race ahead of the stop tombstones.
+    tasker.post_stop().map_err(|e| e.to_string())?;
     instance.stop_in_progress = true;
     instance.stop_started_at = Some(Instant::now());
     instance.task_ids.clear();
-
-    // 将剩余 pending 任务标记为 failed，更新整体状态
-    {
-        let state = &mut instance.task_run_state;
-        for status in state.statuses.values_mut() {
-            if status == "pending" || status == "running" {
-                *status = "failed".to_string();
-            }
-        }
-        state.overall_status = Some("Failed".to_string());
-    }
+    crate::task_cancellation::mark_requested(&mut instance.task_run_state);
 
     // 遥测：用户取消，以 cancelled 结束当前运行的 Transaction（幂等，仅首次生效）
     super::telemetry::on_run_cancelled(instance_id);
 
-    tasker.post_stop().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1556,6 +1653,7 @@ pub fn maa_is_running(state: State<Arc<MaaState>>, instance_id: String) -> Resul
 pub fn post_click_impl(state: &MaaState, instance_id: &str, x: i32, y: i32) -> Result<i64, String> {
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(instance_id).ok_or("Instance not found")?;
+    instance.validate_native_capture()?;
     let controller = instance
         .controller
         .as_ref()
@@ -1582,6 +1680,7 @@ pub fn maa_post_click(
 pub fn post_screencap_impl(state: &MaaState, instance_id: &str) -> Result<i64, String> {
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(instance_id).ok_or("Instance not found")?;
+    instance.validate_native_capture()?;
     let controller = instance
         .controller
         .as_ref()
@@ -1599,6 +1698,7 @@ pub fn maa_post_screencap(state: State<Arc<MaaState>>, instance_id: String) -> R
 pub fn get_cached_image_impl(state: &MaaState, instance_id: &str) -> Result<String, String> {
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(instance_id).ok_or("Instance not found")?;
+    instance.validate_native_capture()?;
     let controller = instance
         .controller
         .as_ref()
@@ -1646,6 +1746,7 @@ pub async fn maa_screenshot_subscribe(
         instance_id,
         subscriber_id,
         interval_ms,
+        false, // Local WebView may be suspended; explicit unsubscribe owns its lifetime.
         handle,
     );
     Ok(())

@@ -1,7 +1,7 @@
-export type RunStatus = 'running' | 'completed' | 'stopped' | 'attention' | 'failed';
+export type RunStatus = 'running' | 'paused' | 'completed' | 'stopped' | 'attention' | 'failed';
 export interface RuntimeEvent {
   protocol: 1;
-  event: 'started' | 'finished' | 'notify' | 'log' | 'highlight';
+  event: 'started' | 'finished' | 'notify' | 'log' | 'highlight' | 'runState' | 'runOptions';
   runId: string;
   nativeTaskId: number;
   sequence: number;
@@ -9,16 +9,24 @@ export interface RuntimeEvent {
   payload: Record<string, unknown>;
 }
 export interface RuntimeRun {
+  highlights?: RuntimeHighlight[];
   runId: string;
   taskId: string | null;
   mode: string | null;
   nativeTaskId: number;
   sequence: number;
   status: RunStatus;
+  stopAfterRun?: boolean;
   reason?: string;
   details?: Record<string, unknown>;
   messages: RuntimeEvent[];
   incomplete: boolean;
+}
+export interface RuntimeHighlight {
+  sequence: number;
+  x: number; y: number; width: number; height: number;
+  color: 'Error' | 'Success' | 'Warning' | 'Info';
+  expiresAt: number;
 }
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -31,7 +39,7 @@ export function parseRuntimeEvent(line: string): RuntimeEvent | null {
     if (
       !object(value) ||
       value.protocol !== 1 ||
-      !['started', 'finished', 'notify', 'log', 'highlight'].includes(String(value.event)) ||
+      !['started', 'finished', 'notify', 'log', 'highlight', 'runState', 'runOptions'].includes(String(value.event)) ||
       typeof value.runId !== 'string' ||
       !/^[\da-f-]{36}$/i.test(value.runId) ||
       !Number.isSafeInteger(value.nativeTaskId) ||
@@ -58,13 +66,15 @@ export function parseRuntimeEvent(line: string): RuntimeEvent | null {
         !object(value.payload.details))
     )
       return null;
+    if (value.event === 'runState' && !['paused', 'running'].includes(String(value.payload.state))) return null;
+    if (value.event === 'runOptions' && typeof value.payload.stopAfterRun !== 'boolean') return null;
     return value as unknown as RuntimeEvent;
   } catch {
     return null;
   }
 }
 
-export function applyRuntimeEvent(runs: RuntimeRun[], event: RuntimeEvent): RuntimeRun[] {
+export function applyRuntimeEvent(runs: RuntimeRun[], event: RuntimeEvent, now = Date.now()): RuntimeRun[] {
   const index = runs.findIndex((run) => run.runId === event.runId);
   if (event.event === 'started') {
     if (index >= 0) return runs;
@@ -85,7 +95,7 @@ export function applyRuntimeEvent(runs: RuntimeRun[], event: RuntimeEvent): Runt
   if (index < 0) return runs;
   const previous = runs[index];
   if (
-    previous.status !== 'running' ||
+    !['running', 'paused'].includes(previous.status) ||
     event.sequence <= previous.sequence ||
     event.nativeTaskId !== previous.nativeTaskId
   )
@@ -96,10 +106,26 @@ export function applyRuntimeEvent(runs: RuntimeRun[], event: RuntimeEvent): Runt
     incomplete: previous.incomplete || event.sequence !== previous.sequence + 1,
   };
   if (event.event === 'finished') {
+    next.highlights = [];
     next.status = event.payload.status as RunStatus;
     next.reason = event.payload.reason as string;
     next.details = event.payload.details as Record<string, unknown>;
-  } else if (event.event !== 'highlight') {
+  } else if (event.event === 'runState') {
+    next.status = event.payload.state as 'paused' | 'running';
+    if (next.status === 'paused') next.highlights = [];
+  } else if (event.event === 'runOptions') {
+    next.stopAfterRun = event.payload.stopAfterRun as boolean;
+  } else if (event.event === 'highlight') {
+    const p = event.payload;
+    if (['x', 'y', 'width', 'height', 'durationMs'].every(key => typeof p[key] === 'number' && Number.isFinite(p[key])) &&
+      Number(p.width) > 0 && Number(p.height) > 0 && Number(p.durationMs) > 0 &&
+      ['Error', 'Success', 'Warning', 'Info'].includes(String(p.color))) {
+      next.highlights = [...(previous.highlights ?? []).filter(h => h.expiresAt > now).slice(-63), {
+        sequence: event.sequence, x: Number(p.x), y: Number(p.y), width: Number(p.width), height: Number(p.height),
+        color: p.color as RuntimeHighlight['color'], expiresAt: now + Math.min(Number(p.durationMs), 60000),
+      }];
+    }
+  } else {
     next.messages = [...previous.messages.slice(-99), event];
   }
   return runs.map((run, i) => (i === index ? next : run));

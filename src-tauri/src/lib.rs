@@ -1,10 +1,27 @@
 pub mod commands;
 #[cfg(any(target_os = "android", test))]
 mod fgaa_bundle;
+mod fgaa_android_runtime;
+#[cfg(target_os = "android")]
+mod fgaa_android_host;
+#[cfg(any(target_os = "android", test))]
+mod fgaa_android_frames;
+#[cfg(any(target_os = "android", test))]
+mod fgaa_android_input;
 mod fgaa_display;
+mod fgaa_overlay_launcher;
+mod fgaa_overlay_options;
 mod fgaa_output;
 mod fgaa_queue;
+mod task_cancellation;
 mod fgaa_storage;
+mod fgaa_skill_validation;
+mod fgaa_recordings;
+#[cfg(desktop)]
+mod fgaa_data_location;
+mod fgaa_support;
+mod fgaa_export;
+mod fgaa_document_storage;
 mod mxu_actions;
 pub mod screenshot_service;
 #[cfg(desktop)]
@@ -35,7 +52,7 @@ pub fn run() {
 
     let builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(fgaa_display::init());
+    let builder = builder.plugin(fgaa_display::init()).plugin(fgaa_android_runtime::init()).plugin(fgaa_export::init()).plugin(fgaa_document_storage::init());
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -256,10 +273,53 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             fgaa_display::fgaa_enter_skill_display,
+            fgaa_display::fgaa_display_cutout,
+            fgaa_overlay_launcher::fgaa_set_overlay_presets,
             fgaa_display::fgaa_leave_skill_display,
+            fgaa_support::fgaa_support_storage_info,
+            fgaa_support::fgaa_list_support_images,
+            fgaa_support::fgaa_extract_support_images,
+            fgaa_support::fgaa_import_support_image,
+            fgaa_support::fgaa_preview_support_image,
+            fgaa_support::fgaa_list_support_image_files,
+            fgaa_support::fgaa_list_captured_support_images,
+            fgaa_support::fgaa_preview_captured_support_image,
+            fgaa_support::fgaa_preview_navigation_evidence,
+            fgaa_support::fgaa_save_captured_support_image,
+            fgaa_support::fgaa_pending_support_captures,
+            fgaa_export::fgaa_export_battles,
+            fgaa_document_storage::fgaa_choose_data_directory,
+            fgaa_recordings::fgaa_list_recordings,
+            fgaa_recordings::fgaa_open_recording,
             fgaa_storage::fgaa_read_document,
             fgaa_storage::fgaa_save_document,
+            fgaa_skill_validation::fgaa_validate_skill,
             // Maa 核心命令
+            fgaa_android_runtime::fgaa_android_input_status,
+            fgaa_android_runtime::fgaa_android_shizuku_status,
+            fgaa_android_runtime::fgaa_android_shizuku_request,
+            fgaa_android_runtime::fgaa_android_virtual_status,
+            fgaa_android_runtime::fgaa_android_virtual_connect,
+            fgaa_android_runtime::fgaa_android_virtual_disconnect,
+            fgaa_android_runtime::fgaa_android_virtual_create,
+            fgaa_android_runtime::fgaa_android_virtual_release,
+            fgaa_android_runtime::fgaa_android_virtual_frame,
+            fgaa_android_runtime::fgaa_android_virtual_touch,
+            fgaa_android_runtime::fgaa_android_virtual_cancel_touches,
+            fgaa_android_runtime::fgaa_android_virtual_capture_start,
+            fgaa_android_runtime::fgaa_android_virtual_capture_stop,
+            fgaa_android_runtime::fgaa_android_virtual_capture_status,
+            fgaa_android_runtime::fgaa_android_virtual_games,
+            fgaa_android_runtime::fgaa_android_virtual_launch_game,
+            fgaa_android_runtime::fgaa_android_input_settings,
+            fgaa_android_runtime::fgaa_android_gesture,
+            fgaa_android_runtime::fgaa_android_touch,
+            fgaa_android_runtime::fgaa_android_release_touches,
+            fgaa_android_runtime::fgaa_android_system_theme,
+            fgaa_android_runtime::fgaa_android_capture_status,
+            fgaa_android_runtime::fgaa_android_capture_start,
+            fgaa_android_runtime::fgaa_android_capture_stop,
+            fgaa_android_runtime::fgaa_android_capture_preview,
             commands::maa_core::maa_init,
             commands::maa_core::maa_set_resource_dir,
             commands::maa_core::maa_get_version,
@@ -289,6 +349,8 @@ pub fn run() {
             // Agent 命令
             commands::maa_agent::maa_start_tasks,
             commands::maa_agent::maa_stop_agent,
+            commands::maa_agent::fgaa_set_paused,
+            commands::maa_agent::fgaa_set_stop_after_run,
             // 文件操作命令
             commands::file_ops::read_local_file,
             commands::file_ops::read_local_file_base64,
@@ -412,3 +474,4 @@ pub fn run() {
     #[cfg(not(windows))]
     app.run(on_event);
 }
+

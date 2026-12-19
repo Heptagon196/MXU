@@ -15,6 +15,9 @@ test('global settings can reload after a failed save and restore the previous dr
   });
   await page.goto('/');
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+  await page.getByRole('button', { name: '高级', exact: true }).click();
+  await page.getByRole('button', { name: '微调', exact: true }).click();
+  await page.getByRole('button', { name: '操作与等待', exact: true }).click();
   const delay = page.getByLabel('技能等待（毫秒）', { exact: true });
   await delay.fill('900');
   await page.getByRole('button', { name: '保存全局设置' }).click();
@@ -61,7 +64,13 @@ test('failed save can reload a newer library and recover the draft as independen
   });
   await page.goto('/');
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
-  await page.getByLabel('配置名称', { exact: true }).fill('未保存草稿');
+  await page
+    .getByRole('region', { name: '配置名称', exact: true })
+    .getByRole('button')
+    .first()
+    .click();
+  await page.getByRole('textbox', { name: '配置名称', exact: true }).fill('未保存草稿');
+  await page.getByRole('button', { name: '确认', exact: true }).click();
   await page.getByRole('button', { name: '保存配置库', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('保存失败，编辑已保留');
   await page.evaluate(() => {
@@ -75,9 +84,13 @@ test('failed save can reload a newer library and recover the draft as independen
     );
   });
   await page.getByRole('button', { name: '重新读取', exact: true }).click();
-  await expect(page.getByLabel('配置名称', { exact: true })).toHaveValue('磁盘新版本');
+  await expect(page.getByRole('region', { name: '配置名称', exact: true })).toContainText(
+    '磁盘新版本',
+  );
   await page.getByRole('button', { name: '将草稿恢复为副本', exact: true }).click();
-  await expect(page.getByLabel('配置名称', { exact: true })).toHaveValue('未保存草稿');
+  await expect(page.getByRole('region', { name: '配置名称', exact: true })).toContainText(
+    '未保存草稿',
+  );
   await page.getByRole('button', { name: '保存配置库', exact: true }).click();
   await expect(page.getByRole('status')).toHaveText('已保存');
   const entries = await page.evaluate(

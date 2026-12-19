@@ -1,0 +1,4 @@
+Source: Fate-Grand-Automata app/src/main/res/drawable/support_*.png
+https://github.com/Fate-Grand-Automata/FGA
+Fork revision: 64d91f8062f124ccd5ceb77c70720f6e87fff3e6
+Unmodified upstream resources. See upstream FGA LICENSE.

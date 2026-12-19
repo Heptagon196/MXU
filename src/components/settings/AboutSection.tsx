@@ -5,6 +5,7 @@ import clsx from 'clsx';
 
 import { useAppStore } from '@/stores/appStore';
 import { ManualWelcomeDialog } from '@/components/WelcomeDialog';
+import { OpenSourceNotices } from '@/fgaa/OpenSourceNotices';
 import { getInterfaceLangKey } from '@/i18n';
 import {
   resolveContent,
@@ -168,6 +169,7 @@ export function AboutSection() {
         )}
 
         {/* 底部信息 */}
+        <OpenSourceNotices />
         <div className="text-center pt-4 mt-4 border-t border-border">
           <p className="text-xs text-text-muted">
             Powered by{' '}

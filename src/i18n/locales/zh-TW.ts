@@ -282,6 +282,7 @@ export default {
       running: '執行中',
       succeeded: '已完成',
       failed: '執行失敗',
+      stopped: '已停止',
     },
     // 任務相容性
     incompatibleController: '不支援目前控制器',
@@ -497,6 +498,7 @@ export default {
       resourceFailedHint: '可刪除該資源目錄後重新覆蓋安裝再試。',
       // 任務訊息
       taskStarting: '任務開始: {{name}}',
+      taskCancelled: '任務已停止: {{name}}',
       taskSucceeded: '任務完成: {{name}}',
       taskFailed: '任務失敗: {{name}}',
       stopTask: '停止任務',

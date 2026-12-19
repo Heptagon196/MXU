@@ -20,7 +20,7 @@ use maa_framework::resource::Resource;
 use maa_framework::tasker::Tasker;
 
 use super::types::{AgentConfig, ControllerInfo, MaaState, TaskConfig};
-use super::utils::{emit_callback_event, get_logs_dir, handle_task_callback, normalize_path};
+use super::utils::{emit_callback_event, get_logs_dir, dispatch_task_callback, normalize_path};
 use regex::Regex;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -31,6 +31,44 @@ pub struct AgentOutputEvent {
     pub instance_id: String,
     pub stream: String,
     pub line: String,
+}
+
+/// Requests a change; only the Agent's runState event confirms the boundary.
+#[tauri::command]
+pub async fn fgaa_set_paused(app: tauri::AppHandle, instance_id: String, native_task_id: i64, paused: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    { crate::fgaa_android_runtime::set_paused(&app, &instance_id, native_task_id, paused).await }
+    #[cfg(not(target_os = "android"))]
+    { tauri::async_runtime::spawn_blocking(move || {
+        send_fga_control(&app, &instance_id, native_task_id,
+            serde_json::json!({"command":"setPaused","nativeTaskId":native_task_id,"paused":paused}))
+    }).await.map_err(|e| e.to_string())? }
+}
+
+#[tauri::command]
+pub async fn fgaa_set_stop_after_run(app: tauri::AppHandle, instance_id: String, native_task_id: i64, enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    { crate::fgaa_android_runtime::set_stop_after_run(&app, &instance_id, native_task_id, enabled).await }
+    #[cfg(not(target_os = "android"))]
+    { tauri::async_runtime::spawn_blocking(move || {
+        send_fga_control(&app, &instance_id, native_task_id,
+            serde_json::json!({"command":"setStopAfterRun","nativeTaskId":native_task_id,"enabled":enabled}))
+    }).await.map_err(|e| e.to_string())? }
+}
+
+#[cfg(not(target_os = "android"))]
+fn send_fga_control(app: &tauri::AppHandle, instance_id: &str, native_task_id: i64, command: serde_json::Value) -> Result<(), String> {
+        let state = app.state::<Arc<MaaState>>();
+        let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances.get_mut(instance_id).ok_or("Instance unavailable")?;
+        if instance.stop_in_progress || !instance.task_ids.contains(&native_task_id) {
+            return Err("Task is not available for runtime control".into());
+        }
+        let mut channels = instance.agent_children.iter_mut().filter_map(|child| child.stdin.as_mut());
+        let input = channels.next().ok_or("FGA control channel unavailable; reconnect the device")?;
+        if channels.next().is_some() { return Err("Ambiguous FGA control channel".into()); }
+        writeln!(input, "{}", command).map_err(|e| e.to_string())?;
+        input.flush().map_err(|e| e.to_string())
 }
 
 struct AgentOutputBatchState {
@@ -278,7 +316,7 @@ pub(crate) fn spawn_child_output_reader<R: Read + Send + 'static>(
 }
 
 /// 发送 Agent 输出事件（Tauri WebView + WebSocket 浏览器客户端）
-fn emit_agent_output(app: &tauri::AppHandle, instance_id: &str, stream: &str, line: &str) {
+pub(crate) fn emit_agent_output(app: &tauri::AppHandle, instance_id: &str, stream: &str, line: &str) {
     let clean_line = strip_ansi_escapes(line);
 
     // 广播到所有 WebSocket 客户端
@@ -476,6 +514,9 @@ async fn start_single_agent(
             .env("PYTHONUTF8", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if args.iter().any(|arg| arg == "io.github.fgaa.host.FgaAgentMainKt") {
+            cmd.stdin(Stdio::piped());
+        }
 
         // PI v2.5.0: 仅允许注入 PI_* 环境变量，避免覆盖宿主进程关键环境。
         let mut injected_count = 0usize;
@@ -620,6 +661,7 @@ pub async fn start_tasks_impl(
         };
         if needs_new_tasker {
             if instance.tasker.is_some() {
+                instance.ensure_tasker_idle()?;
                 warn!("[start_tasks] Existing tasker is not initialized, discarding and rebuilding...");
                 instance.tasker = None;
             }
@@ -634,16 +676,13 @@ pub async fn start_tasks_impl(
             let maa_state_for_sink = Arc::clone(maa_state);
             let inst_id_for_sink = instance_id.clone();
             t.add_sink(move |msg, detail| {
-                // 先更新后端 TaskRunState（单一真相来源）
-                handle_task_callback(
+                dispatch_task_callback(
                     &maa_state_for_sink,
                     &app_handle,
                     &inst_id_for_sink,
                     msg,
                     detail,
                 );
-                // 再转发原始回调到前端
-                emit_callback_event(&app_handle, msg, detail);
             })
             .map_err(|e| e.to_string())?;
             debug!("[start_tasks] Tasker sink added");
@@ -792,6 +831,7 @@ pub async fn start_tasks_impl(
             state.mappings.clear();
             state.pending_task_ids.clear();
             state.fgaa_cancelled_ids.clear();
+            state.user_cancelled_ids.clear();
             state.current_task_index = 0;
         }
         for (idx, task) in tasks.iter().enumerate() {

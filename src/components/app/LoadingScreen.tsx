@@ -12,6 +12,7 @@ const LazyBadPathModal = lazy(async () => {
 type LoadingState = 'loading' | 'success' | 'error';
 
 interface LoadingScreenProps {
+  showTitleBar?: boolean;
   loadingState: LoadingState;
   errorMessage: string;
   showBadPathModal: boolean;
@@ -22,6 +23,7 @@ interface LoadingScreenProps {
 }
 
 export function LoadingScreen({
+  showTitleBar = true,
   loadingState,
   errorMessage,
   showBadPathModal,
@@ -34,7 +36,7 @@ export function LoadingScreen({
 
   return (
     <div className="h-full flex flex-col bg-bg-primary">
-      <TitleBar />
+      {showTitleBar && <TitleBar />}
 
       {/* 程序路径问题提示模态框 - 在加载阶段也需要能弹出 */}
       {showBadPathModal && (

@@ -1,69 +1,19 @@
-import { CollapsibleSection } from '@/components/ui/CollapsibleSection';
-import { SelectInput } from '@/components/ui/SelectInput';
-import { formInputClass } from '@/components/FormControls';
-import { CheckboxInput } from '@/components/FormControls';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { FgaConfig } from './battleLibrary';
-import { MaterialPicker } from './MaterialPicker';
+import { ConfigSubpage } from './ConfigSubpage';
+import { MaterialPicker, MaterialIcon } from './MaterialPicker';
+import { ShuffleSettings } from './ShuffleSettings';
 import { CardSettings } from './CardSettings';
 import { SpamSettings } from './SpamSettings';
+import { SupportSettings } from './SupportSettings';
+import { LegacySettings } from './LegacySettings';
+import { ChaldeaBattleSettings } from './ChaldeaBattleSettings';
+import { decodeSpam } from './spamPolicy';
+import { priorityRows } from './cardPolicy';
+import catalog from '@/i18n/locales/fgaa-materials.json';
 
-const control = `${formInputClass} w-full`;
-const supportFlags = [
-  'support_friends_only',
-  'support_pref_ce_mlb',
-  'support_max_ascended',
-  'support_skill_max_1',
-  'support_skill_max_2',
-  'support_skill_max_3',
-  'support_grand_servant',
-  'support_require_both_normal_and_reward_match',
-];
-
-function ReferenceList({
-  field,
-  values,
-  onApply,
-}: {
-  field: string;
-  values: string[];
-  onApply(values: string[]): void;
-}) {
-  const { t } = useTranslation('fgaa');
-  const [draft, setDraft] = useState(values.join('\n'));
-  return (
-    <div className="space-y-2">
-      <label className="block space-y-2 text-sm">
-        <span>{t(`settings.${field}`)}</span>
-        <textarea
-          aria-label={t(`settings.${field}`)}
-          className={control}
-          rows={3}
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-        />
-      </label>
-      <p className="text-xs text-text-muted">{t('settings.referenceHint')}</p>
-      <button
-        className="rounded-md border border-border px-3 py-2 text-xs hover:bg-bg-hover"
-        onClick={() =>
-          onApply([
-            ...new Set(
-              draft
-                .split(/\r?\n/)
-                .map((line) => line.trim())
-                .filter(Boolean),
-            ),
-          ])
-        }
-      >
-        {t('settings.applyReferences')}
-      </button>
-    </div>
-  );
-}
-
+type Section = 'materials' | 'spam' | 'server' | 'party' | 'raid' | 'cards';
 export function BattleSettings({
   data,
   onChanged,
@@ -71,114 +21,289 @@ export function BattleSettings({
   data: FgaConfig;
   onChanged(changes: FgaConfig): void;
 }) {
-  const { t } = useTranslation('fgaa');
-  const choice = (field: string, fallback: string, options: string[], disabled = false) => {
-    const value = String(data[field] ?? fallback);
-    return (
-      <label className="block space-y-2 text-sm" key={field}>
-        <span>{t(`settings.${field}`)}</span>
-        <SelectInput
-          aria-label={t(`settings.${field}`)}
-          className="min-w-20"
-          value={value}
-          disabled={disabled}
-          onValueChange={(value) => onChanged({ [field]: value })}
-        >
-          {options.map((option) => (
-            <option key={option} value={option}>
-              {t(`settings.options.${option || 'Any'}`, { defaultValue: option })}
-            </option>
-          ))}
-          {!options.includes(value) && (
-            <option value={value}>{t('unknownParty', { value })}</option>
-          )}
-        </SelectInput>
-      </label>
-    );
+  const { t, i18n } = useTranslation('fgaa');
+  const [section, setSection] = useState<Section | null>(null);
+  const titles: Record<Section, string> = {
+    materials: t('materials.title'),
+    spam: t('spam.title'),
+    server: t('settings.battle_config_server'),
+    party: t('party'),
+    raid: t('settings.add_raid_delay'),
+    cards: t('cards.title'),
   };
-  const toggle = (field: string, disabled = false) => (
-    <label key={field} className="flex items-center gap-2 text-sm">
-      <CheckboxInput
-        checked={data[field] === true}
-        disabled={disabled}
-        onChange={(event) => onChanged({ [field]: event.target.checked })}
-      />
-      {t(`settings.${field}`)}
-    </label>
+  const party = String(data.autoskill_party ?? '-1');
+  const partyLabel = (value: string) =>
+    value === '-1'
+      ? t('currentParty')
+      : /^(?:[0-9]|1[0-4])$/.test(value)
+        ? t('partyNumber', { number: Number(value) + 1 })
+        : value;
+  const server = String(data.battle_config_server ?? '');
+  const serverLabel = (value: string) =>
+    t(`settings.options.${value || 'Any'}`, { defaultValue: value });
+  const materials = (data.battle_config_mat ?? []) as string[];
+  const entries: Record<string, { en: string; zh: string }> = catalog;
+  const materialName = (id: string) =>
+    entries[id]?.[i18n.language.startsWith('zh') ? 'zh' : 'en'] ?? id;
+  let spamState: string;
+  try {
+    spamState = decodeSpam(data.spam_x as string | undefined).some(
+      (slot) => slot.np.spam !== 'None' || slot.skills.some((skill) => skill.spam !== 'None'),
+    )
+      ? t('preferences.enabled')
+      : t('preferences.disabled');
+  } catch {
+    spamState = t('preferences.unknown');
+  }
+  let cards: string[][] | null;
+  try {
+    cards = priorityRows(String(data.card_priority ?? ''));
+  } catch {
+    cards = null;
+  }
+  const cell = (key: Section, label: string, value: ReactNode) => (
+    <button
+      className={`fga-summary-cell ${key === 'materials' ? 'fga-summary-materials' : ''}`}
+      aria-label={titles[key]}
+      onClick={() => setSection(key)}
+    >
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </button>
   );
-  const mode = String(data.support_mode ?? 'Preferred');
-  const preferred = mode === 'Preferred';
+  const choices = (
+    field: string,
+    value: string,
+    options: string[],
+    label: (value: string) => string,
+  ) => (
+    <div
+      className="fga-config-card fga-choice-list"
+      role="radiogroup"
+      aria-label={section ? titles[section] : ''}
+    >
+      {[...options, ...(!options.includes(value) ? [value] : [])].map((item) => (
+        <label key={item}>
+          <span>{label(item)}</span>
+          <input
+            type="radio"
+            name={field}
+            value={item}
+            checked={item === value}
+            onChange={() => onChanged({ [field]: item })}
+          />
+        </label>
+      ))}
+    </div>
+  );
   return (
     <div className="space-y-4">
-      <CardSettings data={data} onChanged={onChanged} />
-      <SpamSettings
-        source={data.spam_x as string | undefined}
-        onChanged={(value) => onChanged({ spam_x: value })}
-      />
-      <CollapsibleSection open title={t('settings.battle')}>
-        <div className="mt-4 space-y-4">
-          {choice('battle_config_server', '', [
-            '',
-            'En',
-            'En BFGO',
-            'Jp',
-            'Jp BFGO',
-            'Cn',
-            'Tw',
-            'Kr',
-          ])}
-          {toggle('auto_choose_target')}
-          <MaterialPicker
-            selected={(data.battle_config_mat ?? []) as string[]}
-            onChanged={(values) => onChanged({ battle_config_mat: values })}
-          />
-          {toggle('add_raid_delay')}
-          {choice(
-            'raid_delay_seconds',
-            '3',
-            Array.from({ length: 10 }, (_, index) => String(index + 1)),
-            data.add_raid_delay !== true,
+      <ChaldeaBattleSettings data={data} onChanged={onChanged} />
+      <section className="fga-config-card" aria-label={t('settings.battle')}>
+        <div className="fga-summary-row">
+          {cell('spam', t('preferences.spam'), spamState)}
+          {cell('server', t('preferences.server'), serverLabel(server))}
+          {cell('party', t('preferences.party'), partyLabel(party))}
+          {cell(
+            'raid',
+            'RAID',
+            data.add_raid_delay === true
+              ? `${String(data.raid_delay_seconds ?? '3')}s`
+              : t('preferences.disabled'),
           )}
         </div>
-      </CollapsibleSection>
-      <CollapsibleSection open title={t('settings.support')}>
-        <div className="mt-4 space-y-4">
-          {choice('autoskill_support_class', 'None', [
-            'None',
-            'All',
-            'Saber',
-            'Archer',
-            'Lancer',
-            'Rider',
-            'Caster',
-            'Assassin',
-            'Berserker',
-            'Extra',
-            'Mix',
-          ])}
-          {choice('support_mode', 'Preferred', ['First', 'Manual', 'Preferred'])}
-          {toggle(
-            'also_check_all',
-            mode === 'Manual' ||
-              ['None', 'All', 'Mix'].includes(String(data.autoskill_support_class ?? 'None')),
-          )}
-          <fieldset disabled={!preferred} className="space-y-4 disabled:opacity-50">
-            {choice('support_fallback', 'Manual', ['First', 'Manual'])}
-            {['support_pref_servant_list', 'support_pref_ce_list', 'support_friend_names_list'].map(
-              (field) => (
-                <ReferenceList
-                  key={`${field}:${JSON.stringify(data[field])}`}
-                  field={field}
-                  values={(data[field] ?? []) as string[]}
-                  onApply={(values) => onChanged({ [field]: values })}
-                />
-              ),
+        <div>
+          <button
+            className="fga-config-preference"
+            aria-label={t('cards.title')}
+            onClick={() => setSection('cards')}
+          >
+            <span className="fga-config-label">{t('cards.priority')}</span>
+            {cards ? (
+              cards.map((row, index) => (
+                <span className="fga-card-summary" key={index}>
+                  <span>W{index + 1}:</span>
+                  <span>
+                    {row.map((token, i) => (
+                      <span
+                        key={i}
+                        style={{
+                          color: token.endsWith('B')
+                            ? '#c62828'
+                            : token.endsWith('A')
+                              ? '#1565c0'
+                              : '#008577',
+                        }}
+                      >
+                        {token}
+                        {i < row.length - 1 ? ', ' : ''}
+                      </span>
+                    ))}
+                  </span>
+                </span>
+              ))
+            ) : (
+              <span className="fga-config-value">{String(data.card_priority)}</span>
             )}
-            {supportFlags.map((field) => toggle(field))}
-            {choice('support_bond_ce_effect', 'Ignore', ['Ignore', 'Default', 'NP'])}
-          </fieldset>
+          </button>
         </div>
-      </CollapsibleSection>
+      </section>
+      <LegacySettings data={data}>
+        <div className="fga-summary-row">
+          {cell('materials', t('preferences.materials'), materials.length ? (
+            <span className="fga-material-summary">
+              {materials.map((id, index) => (
+                <MaterialIcon key={`${id}:${index}`} id={id} label={materialName(id)} />
+              ))}
+            </span>
+          ) : t('materials.empty'))}
+        </div>
+        <SupportSettings data={data} onChanged={onChanged} />
+      </LegacySettings>
+      <ShuffleSettings data={data} onChanged={onChanged} />
+      {section && (
+        <ConfigSubpage
+          compact={['party', 'raid', 'server', 'materials'].includes(section)}
+          title={titles[section]}
+          onClose={() => setSection(null)}
+        >
+          {section === 'materials' && (
+            <MaterialPicker
+              selected={materials}
+              onClose={() => setSection(null)}
+              onChanged={(values) => onChanged({ battle_config_mat: values })}
+            />
+          )}
+          {section === 'spam' && (
+            <SpamSettings
+              source={data.spam_x as string | undefined}
+              autoChooseTarget={data.auto_choose_target === true}
+              onTargetChanged={(value) => onChanged({ auto_choose_target: value })}
+              onChanged={(value) => onChanged({ spam_x: value })}
+            />
+          )}
+          {section === 'cards' && (
+            <>
+              <CardSettings data={data} onChanged={onChanged} />
+            </>
+          )}
+          {section === 'server' &&
+            choices(
+              'battle_config_server',
+              server,
+              ['', 'En', 'En BFGO', 'Jp', 'Jp BFGO', 'Cn', 'Tw', 'Kr'],
+              serverLabel,
+            )}
+          {section === 'party' && (
+            <>
+              <div className="fga-party-grid">
+                {Array.from({ length: 15 }, (_, i) => (
+                  <button
+                    key={i}
+                    aria-label={partyLabel(String(i))}
+                    aria-pressed={party === String(i)}
+                    onClick={() => {
+                      onChanged({ autoskill_party: String(i) });
+                      setSection(null);
+                    }}
+                  >
+                    {i + 1}
+                  </button>
+                ))}
+              </div>
+              {!Array.from({ length: 16 }, (_, i) => String(i - 1)).includes(party) && (
+                <p>{party}</p>
+              )}
+              <div className="fga-dialog-actions">
+                <button
+                  onClick={() => {
+                    onChanged({ autoskill_party: '-1' });
+                    setSection(null);
+                  }}
+                >
+                  {t('currentParty')}
+                </button>
+              </div>
+            </>
+          )}
+          {section === 'raid' && (
+            <RaidSettings data={data} onChanged={onChanged} onClose={() => setSection(null)} />
+          )}
+        </ConfigSubpage>
+      )}
     </div>
+  );
+}
+
+function RaidSettings({
+  data,
+  onChanged,
+  onClose,
+}: {
+  data: FgaConfig;
+  onChanged(changes: FgaConfig): void;
+  onClose(): void;
+}) {
+  const { t } = useTranslation('fgaa');
+  const [enabled, setEnabled] = useState(data.add_raid_delay === true);
+  const [seconds, setSeconds] = useState(String(data.raid_delay_seconds ?? '3'));
+  const number = Number(seconds);
+  return (
+    <>
+      <p className="fga-config-value">{t('preferences.raidHint')}</p>
+      <div className="fga-raid-modes">
+        {[true, false].map((value) => (
+          <button
+            key={String(value)}
+            aria-pressed={enabled === value}
+            onClick={() => setEnabled(value)}
+          >
+            {t(value ? 'preferences.enabled' : 'preferences.disabled')}
+          </button>
+        ))}
+      </div>
+      {enabled && (
+        <div
+          className="fga-config-stepper fga-raid-stepper"
+          role="group"
+          aria-label={t('settings.raid_delay_seconds')}
+        >
+          <button
+            aria-label={t('preferences.decreaseDelay')}
+            disabled={!Number.isFinite(number) || number <= 1}
+            onClick={() => setSeconds(String(Math.max(1, number - 1)))}
+          >
+            −
+          </button>
+          <output>{seconds}s</output>
+          <button
+            aria-label={t('preferences.increaseDelay')}
+            disabled={!Number.isFinite(number) || number >= 10}
+            onClick={() => setSeconds(String(Math.min(10, number + 1)))}
+          >
+            +
+          </button>
+        </div>
+      )}
+      <div className="fga-dialog-actions">
+        <button
+          onClick={() => {
+            setEnabled(false);
+            setSeconds('3');
+          }}
+        >
+          {t('skill.reset')}
+        </button>
+        <button onClick={onClose}>{t('skill.cancel')}</button>
+        <button
+          onClick={() => {
+            onChanged({ add_raid_delay: enabled, raid_delay_seconds: seconds });
+            onClose();
+          }}
+        >
+          {t('preferences.confirm')}
+        </button>
+      </div>
+    </>
   );
 }

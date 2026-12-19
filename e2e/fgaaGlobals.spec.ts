@@ -3,12 +3,18 @@ test('FGA global settings save, reload and reject invalid numeric values', async
   await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
   await page.goto('/');
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+  await page.getByRole('button', { name: 'FGA', exact: true }).click();
+  await page.getByRole('button', { name: '微调', exact: true }).click();
   await page.getByLabel('技能等待（毫秒）', { exact: true }).fill('750');
+  await page.getByRole('button', { name: '返回', exact: true }).click();
+  await page.getByRole('button', { name: 'FGA', exact: true }).click();
   await page.getByLabel('跳过剧情', { exact: true }).check();
   await page.getByRole('button', { name: '保存全局设置' }).click();
-  await expect(page.getByRole('status')).toHaveText('已保存');
+  await expect(page.locator('.fga-global-settings').getByRole('status')).toHaveText('已保存');
   await page.reload();
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+  await page.getByRole('button', { name: 'FGA', exact: true }).click();
+  await page.getByRole('button', { name: '微调', exact: true }).click();
   await expect(page.getByLabel('技能等待（毫秒）', { exact: true })).toHaveValue('750');
   await expect(page.getByLabel('跳过剧情', { exact: true })).toBeChecked();
   await page.getByLabel('图像匹配相似度（%）', { exact: true }).fill('101');
@@ -33,8 +39,97 @@ test('storage failure keeps edits visible and reports failure', async ({ page })
   });
   await page.goto('/');
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+  await page.getByRole('button', { name: 'FGA', exact: true }).click();
+  await page.getByRole('button', { name: '微调', exact: true }).click();
   await page.getByLabel('技能等待（毫秒）', { exact: true }).fill('900');
   await page.getByRole('button', { name: '保存全局设置' }).click();
-  await expect(page.getByRole('status')).toHaveText('保存失败，请检查数值或存储空间。');
+  await expect(page.locator('.fga-global-settings').getByRole('status')).toHaveText('保存失败，请检查数值或存储空间。');
   await expect(page.getByLabel('技能等待（毫秒）', { exact: true })).toHaveValue('900');
+});
+
+test('fine tune navigation preserves drafts and returns to a hidden invalid field', async ({
+  page,
+}) => {
+  await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+  await page.getByRole('button', { name: 'FGA', exact: true }).click();
+  await page.getByRole('button', { name: '微调', exact: true }).click();
+  const similarity = page.getByLabel('图像匹配相似度（%）', { exact: true });
+  await similarity.fill('101');
+  const delay = page.getByLabel('技能等待（毫秒）', { exact: true });
+  await delay.fill('950');
+  await page.getByRole('button', { name: '保存全局设置', exact: true }).click();
+  await expect(similarity).toBeVisible();
+  await expect(similarity).toBeFocused();
+  await similarity.fill('90');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: '微调', exact: true })).toBeFocused();
+  await page.getByRole('button', { name: 'FGA', exact: true }).click();
+  await page.getByLabel('跳过剧情', { exact: true }).check();
+  await page.getByRole('button', { name: '保存全局设置', exact: true }).click();
+  const values = await page.evaluate(
+    () => JSON.parse(localStorage.getItem('fgaa.global-settings.v1')!).values,
+  );
+  expect(values).toMatchObject({ skill_delay: 950, min_similarity: 90, story_skip: true });
+  await page.screenshot({ path: 'test-results/fgaa-global-battle-mobile.png', fullPage: true });
+});
+
+test('fine tune sliders and resets preserve other settings and imported custom values', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('mxu-language', 'zh-CN');
+    localStorage.setItem(
+      'fgaa.global-settings.v1',
+      JSON.stringify({
+        version: 1,
+        values: {
+          skill_delay: 2025,
+          click_duration: 75,
+          story_skip: true,
+          debug_mode: true,
+        },
+      }),
+    );
+  });
+  await page.goto('/');
+  await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+  await page.getByRole('button', { name: 'FGA', exact: true }).click();
+  await page.getByRole('button', { name: '微调', exact: true }).click();
+  const delay = page.getByLabel('技能等待（毫秒）', { exact: true });
+  await expect(delay).toHaveValue('2025');
+  await expect(
+    page.getByText('当前为自定义数值，保留原值；调整滑条后使用滑条范围与步长。', { exact: true }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: '保存全局设置', exact: true }).click();
+  expect(
+    await page.evaluate(
+      () => JSON.parse(localStorage.getItem('fgaa.global-settings.v1')!).values.skill_delay,
+    ),
+  ).toBe(2025);
+  const slider = page.getByRole('slider', { name: '技能等待（毫秒）：滑条', exact: true });
+  await slider.focus();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowRight');
+  await expect(delay).toHaveValue('100');
+  const info = page.getByRole('button', { name: '技能等待（毫秒）：说明与重置', exact: true });
+  await info.click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(info).toBeFocused();
+  await expect(delay).toHaveValue('100');
+  await info.click();
+  await page.getByRole('button', { name: '恢复默认值', exact: true }).click();
+  await expect(delay).toHaveValue('500');
+  const duration = page.locator('input[name="click_duration"]');
+  await expect(duration).toHaveValue('75');
+  await page.getByRole('button', { name: '重置全部微调设置', exact: true }).click();
+  await expect(duration).toHaveValue('50');
+  await page.getByRole('button', { name: '保存全局设置', exact: true }).click();
+  expect(
+    await page.evaluate(() => JSON.parse(localStorage.getItem('fgaa.global-settings.v1')!).values),
+  ).toMatchObject({ skill_delay: 500, click_duration: 50, story_skip: true, debug_mode: true });
+  await page.screenshot({ path: 'test-results/fgaa-fine-tune-sliders.png', fullPage: true });
 });

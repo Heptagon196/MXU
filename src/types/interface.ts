@@ -340,6 +340,8 @@ export type OptionDefinition =
 
 // 运行时状态类型
 export interface SelectedTask {
+  /** Per-resource FGA launcher count memory; only the selected count enters the run snapshot. */
+  fgaaRefillCounts?: Record<string, string>;
   id: string;
   taskName: string;
   customName?: string; // 用户自定义名称

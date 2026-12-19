@@ -292,6 +292,7 @@ export default {
       running: '実行中',
       succeeded: '完了',
       failed: '失敗',
+      stopped: '停止済み',
     },
     // タスクの互換性
     incompatibleController: '現在のコントローラーに対応していません',
@@ -517,6 +518,7 @@ export default {
         '該当リソースのディレクトリを削除してから上書き再インストールをお試しください。',
       // タスクメッセージ
       taskStarting: 'タスクを開始: {{name}}',
+      taskCancelled: 'タスクを停止しました: {{name}}',
       taskSucceeded: 'タスクが完了しました: {{name}}',
       taskFailed: 'タスクが失敗しました: {{name}}',
       stopTask: 'タスクを停止',

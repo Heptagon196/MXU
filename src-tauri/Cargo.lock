@@ -3136,6 +3136,7 @@ dependencies = [
  "clap",
  "flate2",
  "futures-util",
+ "jni 0.21.1",
  "libc",
  "log",
  "maa-framework",

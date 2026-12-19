@@ -1,3 +1,41 @@
+pluginManagement {
+    buildscript {
+        repositories { google(); mavenCentral() }
+        // Kotlin 2.4 metadata requires R8/D8 9.1.29 or newer.
+        dependencies { classpath 'com.android.tools:r8:9.5.28' }
+    }
+}
+
 include ':app'
 
 apply from: 'tauri.settings.gradle'
+
+// Keep Cargo registry sources pristine while using the Kotlin version required
+// by the shared FGA runtime. Regenerated Tauri settings still pass through here.
+rootProject.children.findAll { it.name.startsWith('tauri-') }.each { module ->
+    def source = module.projectDir
+    def target = new File(settingsDir, "build/fgaa-tauri/${module.name}")
+    java.nio.file.Files.walk(source.toPath()).withCloseable { paths ->
+        paths.forEach { path ->
+            def relative = source.toPath().relativize(path)
+            if (relative.nameCount > 0 && !(relative.getName(0).toString() in ['build', '.gradle']) &&
+                java.nio.file.Files.isRegularFile(path)) {
+                def destination = target.toPath().resolve(relative)
+                java.nio.file.Files.createDirectories(destination.parent)
+                if (!java.nio.file.Files.exists(destination) || java.nio.file.Files.mismatch(path, destination) != -1L) {
+                    java.nio.file.Files.copy(path, destination, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
+        }
+    }
+    def script = new File(target, 'build.gradle.kts')
+    def original = new File(source, 'build.gradle.kts').text
+    def legacy = ~/kotlinOptions\s*\{\s*jvmTarget\s*=\s*"1\.8"\s*\}/
+    def updated = original
+    if (original =~ legacy) {
+        updated = original.replaceAll(legacy, '') + '\n' +
+            'kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8) } }\n'
+    }
+    if (script.text != updated) script.text = updated
+    module.projectDir = target
+}

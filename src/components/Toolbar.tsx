@@ -13,6 +13,7 @@ import {
 import { useAppStore } from '@/stores/appStore';
 import { isTaskCompatible } from '@/stores/helpers';
 import { maaService } from '@/services/maaService';
+import { androidControllerConfig, isAndroidNativeHost } from '@/fgaa/androidConnection';
 import { buildTaskOptionSummary } from '@/services/telemetryService';
 import { collectPasswordPlaintextsFromRunnableTasks } from '@/utils/passwordOptionValues';
 import clsx from 'clsx';
@@ -345,7 +346,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       }
 
       // 检查是否正在运行
-      if (targetInstance.isRunning || preActionControlledInstanceIdRef.current === targetId) {
+      if (targetInstance.isRunning || preActionControlledInstanceIdRef.current === targetId ||
+        (isAndroidNativeHost() && (useAppStore.getState().instances.some(item => item.isRunning) || preActionControlledInstanceIdRef.current !== null))) {
         return failStart(t('taskList.autoConnect.alreadyRunning'));
       }
 
@@ -603,7 +605,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             }
 
             // 所有前置程序执行完毕后，等待设备/窗口就绪再连接
-            const shouldWaitAfterPreActions = preActionExecuted && !!controller;
+            const shouldWaitAfterPreActions = preActionExecuted && !!controller && !isAndroidNativeHost();
             if (shouldWaitAfterPreActions && controller) {
               const controllerType = controller.type;
               const isWindowType = isDesktopWindowControllerType(controllerType);
@@ -785,7 +787,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           let deviceName = '';
           let targetType: 'device' | 'window' = 'device';
 
-          if (canUseSavedDevice && savedDevice && controllerType) {
+          if (isAndroidNativeHost()) {
+            config = await androidControllerConfig(controller?.display_short_side);
+            deviceName = t('fgaa:nativeConnection.title');
+          } else if (canUseSavedDevice && savedDevice && controllerType) {
             // 有保存的设备配置，地址优先匹配，兼容旧配置按名称匹配
             log.info(`实例 ${targetInstance.name}: 自动连接已保存的设备...`);
             onPhaseChange?.('searching');
@@ -970,12 +975,14 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             // 提前注册回调收集器，await 完成后再发起连接，避免竞态
             const collectedCallbacks: Array<{ message: string; details: { ctrl_id?: number } }> =
               [];
+            let consumeConnectionCallback: ((message: string, details: { ctrl_id?: number }) => void) | undefined;
             const unsubscribe = await maaService.onCallback((message, details) => {
               if (
                 message === 'Controller.Action.Succeeded' ||
                 message === 'Controller.Action.Failed'
               ) {
                 collectedCallbacks.push({ message, details });
+                consumeConnectionCallback?.(message, details);
               }
             });
 
@@ -1028,6 +1035,14 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               // Tauri 桌面端走 app.emit() → listen()，WebSocket 端走 wsService
               let unlistenState: (() => void) | undefined;
 
+              // Keep the original collector live between the initial cache check
+              // and asynchronous registration of the secondary listener.
+              consumeConnectionCallback = (message, details) => {
+                if (resolved || details.ctrl_id !== ctrlId) return;
+                if (message === 'Controller.Action.Succeeded') handleSuccess();
+                else if (message === 'Controller.Action.Failed') handleFailure();
+              };
+
               // 检查已收集的回调（注册监听器在 connectController 之前已完成）
               const match = collectedCallbacks.find((cb) => cb.details.ctrl_id === ctrlId);
               if (match) {
@@ -1052,6 +1067,11 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                 .then((cb) => {
                   if (!resolved) {
                     unlistenCb = cb;
+                    // A completed connection may have broadcast state before
+                    // either secondary listener was attached. Reconcile once.
+                    void maaService.getConnectionStatus(targetId).then(status => {
+                      if (status === 'Connected') handleSuccess();
+                    }).catch(err => log.debug('Connection reconciliation failed:', err));
                   } else {
                     cb();
                   }
@@ -1680,7 +1700,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   return (
     <div
       className={clsx(
-        'flex items-center justify-between px-3 py-2 bg-bg-secondary border-t border-border',
+        'fgaa-task-toolbar flex items-center justify-between px-3 py-2 bg-bg-secondary border-t border-border',
         className,
       )}
     >
