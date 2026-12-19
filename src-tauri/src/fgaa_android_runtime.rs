@@ -228,6 +228,96 @@ pub async fn fgaa_android_virtual_launch_game(app: tauri::AppHandle, generation:
     invoke_input(&app, "virtualLaunchGame", serde_json::json!({ "generation": generation, "packageName": package_name })).await
 }
 
+fn export_diagnostics_payload(
+    include_screenshot: Option<bool>,
+    resource_version: Option<String>,
+    task_phase: Option<String>,
+    stop_reason: Option<String>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "includeScreenshot": include_screenshot.unwrap_or(false),
+        "resourceVersion": resource_version.unwrap_or_default(),
+        "taskPhase": task_phase.unwrap_or_default(),
+        "stopReason": stop_reason.unwrap_or_default(),
+    })
+}
+
+fn check_resource_update_payload(
+    manual: Option<bool>,
+    update_source_url: Option<String>,
+    chaldea_data_version: Option<String>,
+    maa_runtime_version: Option<String>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "manual": manual.unwrap_or(false),
+        "updateSourceUrl": update_source_url.unwrap_or_default(),
+        "chaldeaDataVersion": chaldea_data_version.unwrap_or_default(),
+        "maaRuntimeVersion": maa_runtime_version.unwrap_or_default(),
+    })
+}
+
+#[tauri::command]
+pub async fn fgaa_android_tap_telemetry_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "tapTelemetryStatus", serde_json::json!({})).await
+}
+#[tauri::command]
+pub async fn fgaa_android_set_tap_timing_experiment(app: tauri::AppHandle, mode: String) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "setTapTimingExperiment", serde_json::json!({ "mode": mode })).await
+}
+#[tauri::command]
+pub async fn fgaa_android_reset_tap_telemetry(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "resetTapTelemetry", serde_json::json!({})).await
+}
+
+#[tauri::command]
+pub async fn fgaa_android_screensaver_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "screensaverStatus", serde_json::json!({})).await
+}
+#[tauri::command]
+pub async fn fgaa_android_screensaver_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "screensaverStart", serde_json::json!({})).await
+}
+#[tauri::command]
+pub async fn fgaa_android_screensaver_stop(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "screensaverStop", serde_json::json!({})).await
+}
+
+#[tauri::command]
+pub async fn fgaa_android_export_diagnostics(
+    app: tauri::AppHandle,
+    include_screenshot: Option<bool>,
+    resource_version: Option<String>,
+    task_phase: Option<String>,
+    stop_reason: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let payload = export_diagnostics_payload(include_screenshot, resource_version, task_phase, stop_reason);
+    invoke_input(&app, "exportDiagnostics", payload).await
+}
+
+#[tauri::command]
+pub async fn fgaa_android_component_versions(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "componentVersions", serde_json::json!({})).await
+}
+#[tauri::command]
+pub async fn fgaa_android_repair_automation_resources(app: tauri::AppHandle, bundle_path: String) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "repairAutomationResources", serde_json::json!({ "bundlePath": bundle_path })).await
+}
+#[tauri::command]
+pub async fn fgaa_android_rollback_automation_resources(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "rollbackAutomationResources", serde_json::json!({})).await
+}
+#[tauri::command]
+pub async fn fgaa_android_check_automation_resource_update(
+    app: tauri::AppHandle,
+    manual: Option<bool>,
+    update_source_url: Option<String>,
+    chaldea_data_version: Option<String>,
+    maa_runtime_version: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let payload = check_resource_update_payload(manual, update_source_url, chaldea_data_version, maa_runtime_version);
+    invoke_input(&app, "checkAutomationResourceUpdate", payload).await
+}
+
 #[cfg(target_os = "android")]
 pub(crate) async fn open_recording(app: &tauri::AppHandle, name: &str) -> Result<(), String> {
     invoke_input(app, "openRecording", serde_json::json!({ "name": name })).await.map(|_| ())
@@ -241,4 +331,57 @@ pub(crate) async fn set_paused(app: &tauri::AppHandle, instance_id: &str, native
 #[cfg(target_os = "android")]
 pub(crate) async fn set_stop_after_run(app: &tauri::AppHandle, instance_id: &str, native_task_id: i64, enabled: bool) -> Result<(), String> {
     invoke_input(app, "setFgaStopAfterRun", serde_json::json!({"instanceId":instance_id,"nativeTaskId":native_task_id,"enabled":enabled})).await.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_payload_matches_kotlin_invoke_arg_casing() {
+        let defaults = export_diagnostics_payload(None, None, None, None);
+        assert_eq!(
+            defaults,
+            serde_json::json!({
+                "includeScreenshot": false,
+                "resourceVersion": "",
+                "taskPhase": "",
+                "stopReason": "",
+            })
+        );
+        let custom = export_diagnostics_payload(
+            Some(true),
+            Some("2026.12.19".into()),
+            Some("running".into()),
+            Some("user_stop".into()),
+        );
+        assert_eq!(custom["includeScreenshot"], true);
+        assert_eq!(custom["resourceVersion"], "2026.12.19");
+        assert_eq!(custom["taskPhase"], "running");
+        assert_eq!(custom["stopReason"], "user_stop");
+    }
+
+    #[test]
+    fn resource_update_payload_matches_kotlin_invoke_arg_casing() {
+        let startup = check_resource_update_payload(None, None, None, None);
+        assert_eq!(
+            startup,
+            serde_json::json!({
+                "manual": false,
+                "updateSourceUrl": "",
+                "chaldeaDataVersion": "",
+                "maaRuntimeVersion": "",
+            })
+        );
+        let manual = check_resource_update_payload(
+            Some(true),
+            Some("https://example.invalid/manifest.json".into()),
+            Some("2026.12.19".into()),
+            Some("6.1.0-rc.1".into()),
+        );
+        assert_eq!(manual["manual"], true);
+        assert_eq!(manual["updateSourceUrl"], "https://example.invalid/manifest.json");
+        assert_eq!(manual["chaldeaDataVersion"], "2026.12.19");
+        assert_eq!(manual["maaRuntimeVersion"], "6.1.0-rc.1");
+    }
 }
