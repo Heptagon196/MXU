@@ -34,7 +34,7 @@ struct ExportPlugin(tauri::plugin::PluginHandle<tauri::Wry>);
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("fgaa-export")
         .setup(|app, api| {
-            app.manage(ExportPlugin(api.register_android_plugin("com.misteo.mxu", "BattleExportPlugin")?));
+            app.manage(ExportPlugin(api.register_android_plugin("io.github.heptagon196.fgaa", "BattleExportPlugin")?));
             Ok(())
         })
         .build()

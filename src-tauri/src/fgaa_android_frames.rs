@@ -187,7 +187,7 @@ pub(crate) fn revoke_session(session: i32) -> Option<i64> {
 
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFrameBridge_authorized(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFrameBridge_authorized(
     _env: jni::JNIEnv,
     _object: jni::objects::JObject,
     session: jni::sys::jint,
@@ -202,7 +202,7 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFrameBridge_authorized(
 
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFrameBridge_releaseRequired(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFrameBridge_releaseRequired(
     _env: jni::JNIEnv,
     _object: jni::objects::JObject,
     generation: jni::sys::jlong,
@@ -216,7 +216,7 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFrameBridge_releaseRequired(
 
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFrameBridge_recordingFrame(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFrameBridge_recordingFrame(
     env: jni::JNIEnv, _object: jni::objects::JObject,
     session: jni::sys::jint, generation: jni::sys::jlong, display: jni::sys::jint,
     width: jni::sys::jint, height: jni::sys::jint,
@@ -246,7 +246,7 @@ pub extern "C" fn UnlockPixels(info: FrameInfo) -> i32 {
 
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFrameBridge_publish(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFrameBridge_publish(
     env: jni::JNIEnv,
     _object: jni::objects::JObject,
     session: jni::sys::jint,
@@ -270,7 +270,7 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFrameBridge_publish(
 
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFrameBridge_begin(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFrameBridge_begin(
     _env: jni::JNIEnv,
     _object: jni::objects::JObject,
     display_id: jni::sys::jint,
@@ -280,7 +280,7 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFrameBridge_begin(
 
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFrameBridge_clear(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFrameBridge_clear(
     _env: jni::JNIEnv,
     _object: jni::objects::JObject,
     session: jni::sys::jint,

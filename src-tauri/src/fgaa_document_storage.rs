@@ -7,7 +7,7 @@ struct DocumentStorage(tauri::plugin::PluginHandle<tauri::Wry>);
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("fgaa-document-storage")
         .setup(|app, api| {
-            app.manage(DocumentStorage(api.register_android_plugin("com.misteo.mxu", "StorageDirectoryPlugin")?));
+            app.manage(DocumentStorage(api.register_android_plugin("io.github.heptagon196.fgaa", "StorageDirectoryPlugin")?));
             Ok(())
         }).build()
 }

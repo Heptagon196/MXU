@@ -22,8 +22,8 @@
 
 # Rust calls this object by JNI class/method name; JNA resolves C entry points
 # from interface method names. Keep both boundaries intact in release builds.
--keep class com.misteo.mxu.NativeFgaBridge { *; }
+-keep class io.github.heptagon196.fgaa.NativeFgaBridge { *; }
 -keep interface io.github.fgaa.host.** extends com.sun.jna.Library { *; }
 -keep interface io.github.fgaa.host.** extends com.sun.jna.Callback { *; }
--keep class com.misteo.mxu.VirtualDisplayService { *; }
--keep class com.misteo.mxu.IVirtualDisplayService$Stub { *; }
+-keep class io.github.heptagon196.fgaa.VirtualDisplayService { *; }
+-keep class io.github.heptagon196.fgaa.IVirtualDisplayService$Stub { *; }

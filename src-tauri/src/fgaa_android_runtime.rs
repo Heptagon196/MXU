@@ -5,27 +5,36 @@ use tauri::Manager;
 struct AndroidRuntime(tauri::plugin::PluginHandle<tauri::Wry>);
 
 #[cfg(target_os = "android")]
-static NATIVE_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+static NATIVE_APP: std::sync::RwLock<Option<tauri::AppHandle>> = std::sync::RwLock::new(None);
+
+#[cfg(target_os = "android")]
+fn current_native_app() -> Option<tauri::AppHandle> {
+    NATIVE_APP.read().ok().and_then(|slot| slot.clone())
+}
 
 #[cfg(target_os = "android")]
 pub(crate) fn release_input(generation: i64) -> Result<(), String> {
-    let app = NATIVE_APP.get().ok_or("Android runtime is not initialized")?;
-    app.state::<AndroidRuntime>().0
-        .run_mobile_plugin::<serde_json::Value>("releaseNativeTouches", serde_json::json!({ "generation": generation }))
-        .map(|_| ()).map_err(|error| error.to_string())
+    match crate::fgaa_android_host::release_native_touches_direct(generation) {
+        Ok(()) => Ok(()),
+        Err(direct_err) => {
+            let Some(app) = current_native_app() else { return Err(direct_err); };
+            app.state::<AndroidRuntime>().0
+                .run_mobile_plugin::<serde_json::Value>("releaseNativeTouches", serde_json::json!({ "generation": generation }))
+                .map(|_| ()).map_err(|error| format!("{direct_err}; plugin fallback: {error}"))
+        }
+    }
 }
 
 #[cfg(target_os = "android")]
 pub(crate) fn revoke_input(session: i32) -> Option<i64> {
     let generation = crate::fgaa_android_frames::revoke_session(session)?;
-    // Revocation is synchronous; cleanup never blocks the UI or an instance lock.
-    if let Some(app) = NATIVE_APP.get().cloned() {
-        tauri::async_runtime::spawn(async move {
-            let result: Result<serde_json::Value, _> = app.state::<AndroidRuntime>().0
-                .run_mobile_plugin_async("releaseNativeTouches", serde_json::json!({ "generation": generation })).await;
-            if let Err(error) = result { log::warn!("Native touch cleanup failed: {error}"); }
-        });
-    }
+    // Revocation is synchronous; cleanup never blocks the UI or an instance lock,
+    // and runs directly via NativeFgaBridge JNI so it works even after MainActivity.onDestroy().
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = release_input(generation) {
+            log::warn!("Native touch cleanup failed: {error}");
+        }
+    });
     Some(generation)
 }
 
@@ -33,7 +42,7 @@ pub(crate) fn revoke_input(session: i32) -> Option<i64> {
 pub(crate) fn controller_config(session: i32) -> Result<maa_framework::common::AndroidNativeControllerConfig, String> {
     #[derive(serde::Deserialize)]
     struct Ready { library_path: String, session: i32, width: i32, height: i32, display_id: i32 }
-    let app = NATIVE_APP.get().ok_or("Android runtime is not initialized")?;
+    let app = current_native_app().ok_or("Android runtime is not initialized")?;
     let ready: Ready = app.state::<AndroidRuntime>().0
         .run_mobile_plugin("nativeControllerConfig", serde_json::json!({}))
         .map_err(|error| error.to_string())?;
@@ -48,24 +57,38 @@ pub(crate) fn controller_config(session: i32) -> Result<maa_framework::common::A
 }
 
 // Called by Maa's controller worker, never by the Android UI thread.
+// Routes directly via NativeFgaBridge JNI so background runs continue even when MainActivity is destroyed.
 #[cfg(target_os = "android")]
 pub(crate) fn native_touch(args: serde_json::Value) -> Result<(), String> {
-    let app = NATIVE_APP.get().ok_or("Android runtime is not initialized")?;
-    let command = if args["method"] == 1 { "nativeStartGame" } else { "nativeTouch" };
-    app.state::<AndroidRuntime>()
-        .0
-        .run_mobile_plugin::<serde_json::Value>(command, args)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    let direct = if args["method"] == 1 {
+        crate::fgaa_android_host::native_start_game_direct(&args)
+    } else {
+        crate::fgaa_android_host::native_touch_direct(&args)
+    };
+    match direct {
+        Ok(()) => Ok(()),
+        Err(direct_err) => {
+            let Some(app) = current_native_app() else { return Err(direct_err); };
+            let command = if args["method"] == 1 { "nativeStartGame" } else { "nativeTouch" };
+            app.state::<AndroidRuntime>()
+                .0
+                .run_mobile_plugin::<serde_json::Value>(command, args)
+                .map(|_| ())
+                .map_err(|error| format!("{direct_err}; plugin fallback: {error}"))
+        }
+    }
 }
 
 #[cfg(target_os = "android")]
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("fgaa-android-runtime")
         .setup(|app, api| {
-            let handle = api.register_android_plugin("com.misteo.mxu", "AndroidRuntimePlugin")?;
+            let handle = api.register_android_plugin("io.github.heptagon196.fgaa", "AndroidRuntimePlugin")?;
             app.manage(AndroidRuntime(handle));
-            let _ = NATIVE_APP.set(app.clone());
+            if let Ok(mut slot) = NATIVE_APP.write() {
+                *slot = Some(app.clone());
+            }
+            crate::fgaa_android_host::attach_app(app);
             Ok(())
         })
         .build()
@@ -182,9 +205,24 @@ pub async fn fgaa_android_virtual_connect(app: tauri::AppHandle) -> Result<serde
 pub async fn fgaa_android_virtual_disconnect(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     invoke_input(&app, "virtualDisconnect", serde_json::json!({})).await
 }
+fn virtual_create_payload(width: u32, height: u32, density: u32, compatible_only: Option<bool>) -> serde_json::Value {
+    serde_json::json!({
+        "width": width,
+        "height": height,
+        "density": density,
+        "compatibleOnly": compatible_only.unwrap_or(false),
+    })
+}
+
 #[tauri::command]
-pub async fn fgaa_android_virtual_create(app: tauri::AppHandle, width: u32, height: u32, density: u32) -> Result<serde_json::Value, String> {
-    invoke_input(&app, "virtualCreate", serde_json::json!({ "width": width, "height": height, "density": density })).await
+pub async fn fgaa_android_virtual_create(
+    app: tauri::AppHandle,
+    width: u32,
+    height: u32,
+    density: u32,
+    compatible_only: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "virtualCreate", virtual_create_payload(width, height, density, compatible_only)).await
 }
 #[tauri::command]
 pub async fn fgaa_android_virtual_release(app: tauri::AppHandle, generation: i64) -> Result<serde_json::Value, String> {
@@ -422,6 +460,28 @@ mod tests {
         assert_eq!(
             task_supervisor_cancel_payload(Some("notification_stop_task".into())),
             serde_json::json!({ "reason": "notification_stop_task" })
+        );
+    }
+
+    #[test]
+    fn virtual_create_payload_defaults_compatible_only_to_false() {
+        assert_eq!(
+            virtual_create_payload(1280, 720, 240, None),
+            serde_json::json!({
+                "width": 1280,
+                "height": 720,
+                "density": 240,
+                "compatibleOnly": false,
+            })
+        );
+        assert_eq!(
+            virtual_create_payload(0, 0, 0, Some(true)),
+            serde_json::json!({
+                "width": 0,
+                "height": 0,
+                "density": 0,
+                "compatibleOnly": true,
+            })
         );
     }
 }

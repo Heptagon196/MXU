@@ -1,31 +1,112 @@
 use jni::{objects::{GlobalRef, JObject, JString, JValue}, JavaVM};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 use tauri::Manager;
 
 struct Bridge { vm: JavaVM, object: GlobalRef }
 static BRIDGE: OnceLock<Bridge> = OnceLock::new();
-static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+static APP: RwLock<Option<tauri::AppHandle>> = RwLock::new(None);
 
-pub(crate) fn attach_app(app: &tauri::AppHandle) { let _ = APP.set(app.clone()); }
+pub(crate) fn attach_app(app: &tauri::AppHandle) {
+    if let Ok(mut slot) = APP.write() {
+        *slot = Some(app.clone());
+    }
+}
+
+pub(crate) fn current_app() -> Option<tauri::AppHandle> {
+    APP.read().ok().and_then(|slot| slot.clone())
+}
+
+pub(crate) fn has_active_background_session() -> bool {
+    let Some(bridge) = BRIDGE.get() else { return false; };
+    let Ok(mut env) = bridge.vm.attach_current_thread() else { return false; };
+    let result = env
+        .call_method(bridge.object.as_obj(), "hasActiveBackgroundSession", "()Z", &[])
+        .and_then(|v| v.z());
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+    result.unwrap_or(false)
+}
+
+fn call_bridge_string_method(method: &str, payload: &str) -> Result<(), String> {
+    let bridge = BRIDGE.get().ok_or("FGA Android bridge is not initialized")?;
+    let mut env = bridge.vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let result = (|| -> jni::errors::Result<String> {
+        let arg = env.new_string(payload)?;
+        let ret = env
+            .call_method(
+                bridge.object.as_obj(),
+                method,
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&arg)],
+            )?
+            .l()?;
+        if ret.is_null() {
+            return Ok(String::new());
+        }
+        let jstr = JString::from(ret);
+        let value: String = env.get_string(&jstr)?.into();
+        Ok(value)
+    })();
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+    let error = result.map_err(|e| e.to_string())?;
+    if error.is_empty() { Ok(()) } else { Err(error) }
+}
+
+pub(crate) fn native_touch_direct(payload: &serde_json::Value) -> Result<(), String> {
+    call_bridge_string_method("nativeTouchJson", &payload.to_string())
+}
+
+pub(crate) fn native_start_game_direct(payload: &serde_json::Value) -> Result<(), String> {
+    call_bridge_string_method("nativeStartGameJson", &payload.to_string())
+}
+
+pub(crate) fn release_native_touches_direct(generation: i64) -> Result<(), String> {
+    let bridge = BRIDGE.get().ok_or("FGA Android bridge is not initialized")?;
+    let mut env = bridge.vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let result = (|| -> jni::errors::Result<String> {
+        let ret = env
+            .call_method(
+                bridge.object.as_obj(),
+                "releaseNativeTouchesDirect",
+                "(J)Ljava/lang/String;",
+                &[JValue::Long(generation)],
+            )?
+            .l()?;
+        if ret.is_null() {
+            return Ok(String::new());
+        }
+        let jstr = JString::from(ret);
+        let value: String = env.get_string(&jstr)?.into();
+        Ok(value)
+    })();
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+    let error = result.map_err(|e| e.to_string())?;
+    if error.is_empty() { Ok(()) } else { Err(error) }
+}
 
 fn submit_overlay(preset: crate::fgaa_overlay_launcher::OverlayPreset) -> Result<i64, (&'static str, String)> {
-    let app = APP.get().ok_or(("connection_required", "FGAA is not initialized".into()))?;
+    let app = current_app().ok_or(("connection_required", "FGAA is not initialized".into()))?;
     let state = app.state::<std::sync::Arc<crate::commands::MaaState>>();
-    let task = crate::commands::maa_core::run_task_with_policy(app, &state,
+    let task = crate::commands::maa_core::run_task_with_policy(&app, &state,
         &preset.instance_id, &preset.entry, &preset.pipeline_override, preset.selected_task_id.as_deref(), true)
         .map_err(|error| ("launch_failed", error))?;
-    crate::commands::utils::emit_state_changed(app, &preset.instance_id, "task-started");
+    crate::commands::utils::emit_state_changed(&app, &preset.instance_id, "task-started");
     Ok(task)
 }
 
 // Read from Maa itself, including pipeline-only tasks which never enter FGA.
 // Invoked on the overlay worker; null means temporarily unavailable, not idle.
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_overlayTask(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_overlayTask(
     env: jni::JNIEnv, _object: JObject,
 ) -> jni::sys::jstring {
     let result = (|| {
-        let app = APP.get()?;
+        let app = current_app()?;
         let state = app.state::<std::sync::Arc<crate::commands::MaaState>>();
         let instances = state.instances.try_lock().ok()?;
         let mut reply = serde_json::json!({});
@@ -45,12 +126,12 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_overlayTask(
 
 // A tap carries the observed task identity, so a late tap cannot stop a new run.
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_stopOverlayTask(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_stopOverlayTask(
     mut env: jni::JNIEnv, _object: JObject, instance: JString, task: jni::sys::jlong,
 ) {
     let result = (|| -> Result<(), String> {
         let id = env.get_string(&instance).map(String::from).map_err(|e| e.to_string())?;
-        let app = APP.get().ok_or("FGAA is not initialized")?;
+        let app = current_app().ok_or("FGAA is not initialized")?;
         let state = app.state::<std::sync::Arc<crate::commands::MaaState>>();
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
         let runtime = instances.get_mut(&id).ok_or("Instance not found")?;
@@ -66,7 +147,7 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_stopOverlayTask(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_launcherPresets(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_launcherPresets(
     env: jni::JNIEnv, _object: JObject,
 ) -> jni::sys::jstring {
     let value = crate::fgaa_overlay_launcher::catalog().unwrap_or_else(|error|
@@ -76,7 +157,7 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_launcherPresets(
 
 // Called on the launcher's worker, never on Android's main thread.
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_launchPreset(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_launchPreset(
     mut env: jni::JNIEnv, _object: JObject, revision: jni::sys::jlong, id: JString,
 ) -> jni::sys::jstring {
     // Stable codes are for localized UI; details stay available for diagnostics.
@@ -95,7 +176,7 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_launchPreset(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_detectPage(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_detectPage(
     mut env: jni::JNIEnv, _object: JObject, revision: jni::sys::jlong, server: JString,
 ) -> jni::sys::jstring {
     let result = (|| -> Result<(i64, String), (&'static str, String)> {
@@ -116,12 +197,12 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_detectPage(
 // Poll/cancel the exact detection task under the instance lock. A late cancel
 // cannot stop a subsequent task or a task queued from the main application.
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_pollDetection(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_pollDetection(
     mut env: jni::JNIEnv, _object: JObject, instance: JString, task: jni::sys::jlong, cancel: jni::sys::jboolean,
 ) -> jni::sys::jstring {
     let result = (|| -> Result<bool, String> {
         let instance = env.get_string(&instance).map(String::from).map_err(|e| e.to_string())?;
-        let app = APP.get().ok_or("FGAA is not initialized")?;
+        let app = current_app().ok_or("FGAA is not initialized")?;
         let state = app.state::<std::sync::Arc<crate::commands::MaaState>>();
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
         let runtime = instances.get_mut(&instance).ok_or("Instance not found")?;
@@ -141,7 +222,7 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_pollDetection(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_launchCurrentPage(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_launchCurrentPage(
     mut env: jni::JNIEnv, _object: JObject, revision: jni::sys::jlong, id: JString, options: JString,
 ) -> jni::sys::jstring {
     let result = (|| -> Result<i64, (&'static str, String)> {
@@ -162,12 +243,12 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_launchCurrentPage(
 // null: unavailable; empty: external controller; five values: native capture.
 // Do not wait on an instance lock from a Maa callback.
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_recordingIdentity(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_recordingIdentity(
     mut env: jni::JNIEnv, _object: JObject, instance: JString,
 ) -> jni::sys::jlongArray {
     let result = (|| {
         let instance = env.get_string(&instance).ok().map(String::from)?;
-        let app = APP.get()?;
+        let app = current_app()?;
         let state = app.state::<std::sync::Arc<crate::commands::MaaState>>();
         let instances = state.instances.try_lock().ok()?;
         let runtime = instances.get(&instance)?;
@@ -184,11 +265,11 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_recordingIdentity(
     result.unwrap_or(std::ptr::null_mut())
 }
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_requestStop(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_requestStop(
     mut env: jni::JNIEnv, _object: JObject, instance: JString,
 ) {
     let Ok(instance) = env.get_string(&instance).map(String::from) else { return; };
-    let Some(app) = APP.get().cloned() else { return; };
+    let Some(app) = current_app() else { return; };
     // Never wait for Maa's instance lock on Android's main/service thread.
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<std::sync::Arc<crate::commands::MaaState>>();
@@ -200,7 +281,7 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_requestStop(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_bind(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_bind(
     env: jni::JNIEnv, object: JObject,
 ) -> jni::sys::jboolean {
     let result = (|| -> jni::errors::Result<bool> {
@@ -211,14 +292,14 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_bind(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_emit(
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_emit(
     mut env: jni::JNIEnv, _object: JObject, instance: JString, line: JString,
 ) {
     let result = (|| -> jni::errors::Result<()> {
         let instance: String = env.get_string(&instance)?.into();
         let line: String = env.get_string(&line)?.into();
-        if let Some(app) = APP.get() {
-            crate::commands::maa_agent::emit_agent_output(app, &instance, "stdout", &line);
+        if let Some(app) = current_app() {
+            crate::commands::maa_agent::emit_agent_output(&app, &instance, "stdout", &line);
         }
         Ok(())
     })();
@@ -246,7 +327,7 @@ fn run(instance: &str, context: &maa_framework::context::Context,
 
 pub(crate) fn register(resource: &maa_framework::resource::Resource,
     app: &tauri::AppHandle, instance: &str) -> Result<(), String> {
-    let _ = APP.set(app.clone());
+    attach_app(app);
     let bridge = BRIDGE.get().ok_or("FGA Android bridge is not initialized")?;
     let mut env = bridge.vm.attach_current_thread().map_err(|e| e.to_string())?;
     let registered = env.call_method(bridge.object.as_obj(), "registerGameRecognition", "(J)Z",

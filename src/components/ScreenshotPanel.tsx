@@ -1,4 +1,4 @@
-import { useAndroidConnectionStore } from '@/fgaa/androidConnection';
+import { isAndroidNativeHost, useAndroidConnectionStore } from '@/fgaa/androidConnection';
 import { InspectorHeader } from './app/InspectorHeader';
 import { BuiltinSkinDecor } from './skins/BuiltinSkinDecor';
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -184,12 +184,13 @@ export function ScreenshotPanel() {
 
   const isResourceLoaded = instanceResourceLoaded[instanceId];
   const childSession = isWin32ChildSession(state, instanceId);
-  // 子桌面只能通过截图查看，保留用户当前的展开状态。
+  const keepExpanded = childSession || isAndroidNativeHost();
+  // 子桌面与 Android 原生/独立屏需要通过截图查看画面，保留用户当前的展开状态。
   useEffect(() => {
-    if (connected && isResourceLoaded && !childSession) {
+    if (connected && isResourceLoaded && !keepExpanded) {
       setScreenshotPanelExpanded(false);
     }
-  }, [connected, isResourceLoaded, childSession, setScreenshotPanelExpanded]);
+  }, [connected, isResourceLoaded, keepExpanded, setScreenshotPanelExpanded]);
 
   // Opening the panel or reconnecting resumes it; switching tabs preserves
   // an explicit pause on the destination instance.

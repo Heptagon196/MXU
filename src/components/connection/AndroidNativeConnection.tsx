@@ -72,7 +72,7 @@ export function AndroidNativeConnection({ instanceId, running, shortSide }: {
       if (alive.current) { setBusy(false); setRevision(value => value + 1); }
     }
   };
-  const connect = () => perform(async () => {
+  const connectController = async (expandScreenshot: boolean) => {
     const config = await androidControllerConfig(shortSide);
     try { await maaService.getVersion(); } catch { await maaService.init(); }
     await maaService.createInstance(instanceId);
@@ -85,9 +85,11 @@ export function AndroidNativeConnection({ instanceId, running, shortSide }: {
       const status = await maaService.getConnectionStatus(instanceId);
       if (status !== 'Connected') throw new Error(t('nativeConnection.captureRequired'));
       setConnection(instanceId, 'Connected');
+      if (expandScreenshot) useAppStore.getState().setScreenshotPanelExpanded(true);
       if (alive.current) setConnected(true);
     } catch (cause) { setConnection(instanceId, 'Disconnected'); throw cause; }
-  });
+  };
+  const connect = () => perform(() => connectController(source === 'virtual'));
   const ready = source === 'virtual' ? virtual?.active && !virtual.draining && virtual.session >= 0 && virtual.width > 0 && virtual.height > 0
     : input?.enabled && !input.pending && !input.heldContacts && !input.fault
       && capture?.active && !capture.requesting && capture.session >= 0 && capture.width > 0 && capture.height > 0;
@@ -106,7 +108,8 @@ export function AndroidNativeConnection({ instanceId, running, shortSide }: {
       : !input || !capture || !virtual ? 'nativeConnection.checking'
         : source === 'virtual' ? ready ? 'nativeConnection.ready' : 'virtualConnection.notReady' : !input.enabled ? 'nativeConnection.inputRequired'
         : capture.requesting ? 'nativeConnection.requesting' : !ready ? 'nativeConnection.notReady' : 'nativeConnection.ready')}</p>
-    {source === 'virtual' && !virtual?.active && <AndroidVirtualSetup disabled={busy || running || !!capture?.active} active={false} perform={perform} />}
+    {source === 'virtual' && !virtual?.active && <AndroidVirtualSetup disabled={busy || running || !!capture?.active} active={false} perform={perform}
+      onStarted={instanceId ? () => connectController(true) : undefined} />}
     <div className="flex flex-wrap gap-2">
       {source === 'local' && <>{(!input?.enabled || !!input.fault) && <button className={formButtonClass} disabled={busy || running}
         onClick={() => void perform(() => invoke('fgaa_android_input_settings'))}>{t('nativeConnection.inputSettings')}</button>}

@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <activity android:name=".VirtualDisplayProbeActivity" android:exported="true"
-            android:resizeableActivity="true" android:taskAffinity="com.misteo.mxu.probe"
+            android:resizeableActivity="true" android:taskAffinity="io.github.heptagon196.fgaa.probe"
             android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
     </application>
 </manifest>

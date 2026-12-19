@@ -8,8 +8,9 @@ type Game = { packageName: string; label: string; server: string };
 type Service = { connection: string; error: string; display?: { generation: number; displayId: number; frames: number } };
 const delay = () => new Promise(resolve => window.setTimeout(resolve, 250));
 
-export function AndroidVirtualSetup({ disabled, active, perform }: {
+export function AndroidVirtualSetup({ disabled, active, perform, onStarted }: {
   disabled: boolean; active: boolean; perform: (action: () => Promise<unknown>) => Promise<void>;
+  onStarted?: () => Promise<void>;
 }) {
   const { t } = useTranslation('fgaa');
   const [games, setGames] = useState<Game[]>([]);
@@ -58,6 +59,8 @@ export function AndroidVirtualSetup({ disabled, active, perform }: {
           throw Error(t('virtualConnection.serviceFailed'));
         if (service.display.frames > 0) {
           await invoke('fgaa_android_virtual_capture_start', { generation });
+          created = false;
+          await onStarted?.();
           return;
         }
         await delay();

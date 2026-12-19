@@ -318,10 +318,11 @@ pub(crate) fn spawn_child_output_reader<R: Read + Send + 'static>(
 
 /// 发送 Agent 输出事件（Tauri WebView + WebSocket 浏览器客户端）
 pub(crate) fn emit_agent_output(app: &tauri::AppHandle, instance_id: &str, stream: &str, line: &str) {
+    let target_app = super::utils::active_app_handle(app);
     let clean_line = strip_ansi_escapes(line);
 
     // 广播到所有 WebSocket 客户端
-    if let Some(ws) = app.try_state::<Arc<crate::ws_broadcast::WsBroadcast>>() {
+    if let Some(ws) = target_app.try_state::<Arc<crate::ws_broadcast::WsBroadcast>>() {
         ws.send(crate::ws_broadcast::WsEvent::AgentOutput {
             instance_id: instance_id.to_string(),
             stream: stream.to_string(),
@@ -335,7 +336,7 @@ pub(crate) fn emit_agent_output(app: &tauri::AppHandle, instance_id: &str, strea
         stream: stream.to_string(),
         line: clean_line,
     };
-    if let Err(e) = app.emit("maa-agent-output", event) {
+    if let Err(e) = target_app.emit("maa-agent-output", event) {
         log::error!("[agent_output] Failed to emit event: {}", e);
     }
 }

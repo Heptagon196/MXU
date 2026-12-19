@@ -140,6 +140,7 @@ export function createFgaInterface(): ProjectInterface {
     interface_version: 2,
     name: 'FGAA',
     label: 'FGAA',
+    icon: 'resource/image/FGAA/icon.png',
     version: '0.1.0',
     controller: [{ name: 'Android', type: 'Adb', display_short_side: 720 }],
     resource: [{ name: 'FGA', path: ['./resource'] }],

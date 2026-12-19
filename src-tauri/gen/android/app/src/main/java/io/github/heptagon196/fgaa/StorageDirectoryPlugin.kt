@@ -1,0 +1,92 @@
+package io.github.heptagon196.fgaa
+
+import android.app.Activity
+import android.content.Intent
+import android.util.Base64
+import androidx.activity.result.ActivityResult
+import app.tauri.annotation.*
+import app.tauri.plugin.*
+import io.github.fate_grand_automata.SupportImageKind
+import java.io.File
+
+@InvokeArg
+class StorageOperationArgs { var operation: String = ""; var kind: String = ""; var name: String = ""; var data: String = "" }
+
+@TauriPlugin
+class StorageDirectoryPlugin(private val activity: Activity) : Plugin(activity) {
+    @Command fun choose(invoke: Invoke) {
+        try {
+            check(!NativeFgaBridge.isRunning()) { "Stop the running task first" }
+            startActivityForResult(invoke, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            }, "directoryResult")
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+
+    @ActivityCallback fun directoryResult(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode == Activity.RESULT_CANCELED) { invoke.resolve(JSObject().put("changed", false)); return }
+        Thread {
+            try {
+                check(result.resultCode == Activity.RESULT_OK) { "Directory selection failed" }
+                val tree = checkNotNull(result.data?.data)
+                FgaStorageLocation.change(activity, tree)
+                invoke.resolve(JSObject().put("changed", true))
+            } catch (error: Exception) { invoke.reject(error.message) }
+        }.start()
+    }
+
+    @Command fun reset(invoke: Invoke) {
+        Thread {
+            try { FgaStorageLocation.change(activity, null); invoke.resolve(JSObject().put("changed", true)) }
+            catch (error: Exception) { invoke.reject(error.message) }
+        }.start()
+    }
+
+    @Command fun operation(invoke: Invoke) {
+        val args = invoke.parseArgs(StorageOperationArgs::class.java)
+        Thread {
+            try {
+                synchronized(FgaStorageLocation.lock) {
+                    val storage = FgaStorageLocation.documentStorage(activity)
+                    if (storage == null) { invoke.resolve(JSObject().put("active", false)); return@Thread }
+                    fun kind() = when (args.kind) {
+                        "servant" -> SupportImageKind.Servant
+                        "ce" -> SupportImageKind.CE
+                        "friend" -> SupportImageKind.Friend
+                        else -> error("Invalid support kind")
+                    }
+                    val value: Any? = when (args.operation) {
+                        "list" -> JSArray.from(storage.list(kind()).toTypedArray())
+                        "files" -> JSArray.from(storage.imageFiles(kind()).toTypedArray())
+                        "preview" -> "data:image/png;base64," + Base64.encodeToString(storage.preview(kind(), args.name), Base64.NO_WRAP)
+                        "import" -> {
+                            require(args.data.length <= 4 * 1024 * 1024 * 4 / 3 + 4) { "Image is too large" }
+                            storage.importImage(kind(), args.name, Base64.decode(args.data, Base64.DEFAULT)); true
+                        }
+                        "info" -> JSObject()
+                            .put("dataDirectory", FgaStorageLocation.selected(activity).toString())
+                            .put("configurationDirectory", File(activity.applicationInfo.dataDir, "data/fgaa").path)
+                            .put("servants", storage.list(SupportImageKind.Servant).size)
+                            .put("ces", storage.list(SupportImageKind.CE).size)
+                            .put("friends", storage.list(SupportImageKind.Friend).size)
+                        "extract" -> {
+                            val loader = io.github.fgaa.host.JvmStorageProvider::class.java
+                            val names = checkNotNull(loader.getResourceAsStream("/fga/support-images.txt")).bufferedReader().use { it.readLines().filter(String::isNotBlank) }
+                            var copied = 0
+                            for (path in names) {
+                                val prefix = path.substringBefore('/')
+                                val imageKind = when (prefix) { "servant" -> SupportImageKind.Servant; "ce" -> SupportImageKind.CE; "friend" -> SupportImageKind.Friend; else -> error("Invalid bundled image") }
+                                val bytes = checkNotNull(loader.getResourceAsStream("/fga/assets/Support/$path")).use { it.readBytes() }
+                                if (storage.importImage(imageKind, path.substringAfter('/'), bytes, true)) copied++
+                            }
+                            storage.createNoMediaFile()
+                            copied
+                        }
+                        else -> error("Unknown storage operation")
+                    }
+                    invoke.resolve(JSObject().put("active", true).put("value", value))
+                }
+            } catch (error: Exception) { invoke.reject(error.message) }
+        }.start()
+    }
+}

@@ -16,18 +16,30 @@ static MOBILE_RESOURCE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::
 
 #[cfg(mobile)]
 pub fn init_mobile_paths(app: &AppHandle) -> Result<(), String> {
+    if MOBILE_DATA_DIR.get().is_some() && MOBILE_RESOURCE_DIR.get().is_some() {
+        return Ok(());
+    }
     let path = app.path().app_data_dir().map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
     #[cfg(target_os = "android")]
     let resources = crate::fgaa_bundle::install_embedded(&path)?;
     #[cfg(not(target_os = "android"))]
     let resources = path.clone();
-    MOBILE_RESOURCE_DIR
-        .set(resources)
-        .map_err(|_| "Mobile resources already initialized".to_string())?;
-    MOBILE_DATA_DIR
-        .set(path)
-        .map_err(|_| "Mobile paths already initialized".to_string())
+    let _ = MOBILE_RESOURCE_DIR.set(resources);
+    let _ = MOBILE_DATA_DIR.set(path);
+    Ok(())
+}
+
+/// Resolve the currently attached AppHandle (follows recreated Android MainActivity).
+pub(crate) fn active_app_handle(app: &AppHandle) -> AppHandle {
+    #[cfg(target_os = "android")]
+    {
+        crate::fgaa_android_host::current_app().unwrap_or_else(|| app.clone())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        app.clone()
+    }
 }
 
 /// 发送回调事件到前端（Tauri WebView + WebSocket 浏览器客户端）
@@ -40,8 +52,10 @@ pub fn emit_callback_event<S: Into<String>>(
     let message = message.into();
     let details = details.into();
 
+    let target_app = active_app_handle(app);
+
     // 广播到所有 WebSocket 客户端
-    if let Some(ws) = app.try_state::<Arc<WsBroadcast>>() {
+    if let Some(ws) = target_app.try_state::<Arc<WsBroadcast>>() {
         ws.send(WsEvent::MaaCallback {
             instance_id: instance_id.to_string(),
             message: message.clone(),
@@ -55,7 +69,7 @@ pub fn emit_callback_event<S: Into<String>>(
         message,
         details,
     };
-    if let Err(e) = app.emit("maa-callback", event) {
+    if let Err(e) = target_app.emit("maa-callback", event) {
         log::error!("Failed to emit maa-callback: {}", e);
     }
 }
@@ -64,8 +78,10 @@ pub fn emit_callback_event<S: Into<String>>(
 ///
 /// Tauri 端和 WebUI 端都会收到此事件，用于刷新 `isRunning`、连接状态等运行时信息。
 pub fn emit_state_changed(app: &AppHandle, instance_id: &str, kind: &str) {
+    let target_app = active_app_handle(app);
+
     // 广播到所有 WebSocket 客户端
-    if let Some(ws) = app.try_state::<Arc<WsBroadcast>>() {
+    if let Some(ws) = target_app.try_state::<Arc<WsBroadcast>>() {
         ws.send(WsEvent::StateChanged {
             instance_id: instance_id.to_string(),
             kind: kind.to_string(),
@@ -77,7 +93,7 @@ pub fn emit_state_changed(app: &AppHandle, instance_id: &str, kind: &str) {
         instance_id: instance_id.to_string(),
         kind: kind.to_string(),
     };
-    if let Err(e) = app.emit("state-changed", event) {
+    if let Err(e) = target_app.emit("state-changed", event) {
         log::error!("Failed to emit state-changed: {}", e);
     }
 }

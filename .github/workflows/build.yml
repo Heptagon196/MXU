@@ -243,7 +243,7 @@ jobs:
           APP_PATH="$TARGET_DIR/bundle/macos/mxu.app"
           test -x "$APP_PATH/Contents/MacOS/mxu"
           BUNDLE_ID=$(plutil -extract CFBundleIdentifier raw "$APP_PATH/Contents/Info.plist")
-          test "$BUNDLE_ID" = "com.misteo.mxu"
+          test "$BUNDLE_ID" = "io.github.heptagon196.fgaa"
           mkdir -p install
           cp -R "$APP_PATH" install/
           cp LICENSE README.md install/ || true

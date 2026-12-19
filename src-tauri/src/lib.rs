@@ -46,8 +46,51 @@ use ws_broadcast::WsBroadcast;
 /// Tauri 应用构建完成的时刻，用于统计主 WebView 创建耗时
 static BUILD_DONE_AT: OnceLock<Instant> = OnceLock::new();
 
+#[cfg(target_os = "android")]
+static ANDROID_RUN_SERIALIZER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(target_os = "android")]
+static ANDROID_LOGGER_ATTACHED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "android")]
+static ANDROID_WEB_SERVER_STARTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "android")]
+static SHARED_MAA_STATE: OnceLock<Arc<MaaState>> = OnceLock::new();
+#[cfg(target_os = "android")]
+static SHARED_APP_CONFIG: OnceLock<Arc<AppConfigState>> = OnceLock::new();
+#[cfg(target_os = "android")]
+static SHARED_WS_BROADCAST: OnceLock<Arc<WsBroadcast>> = OnceLock::new();
+
+/// Decide whether Android `RunEvent::Exit` (triggered by `MainActivity.onDestroy()`) should keep
+/// process-wide background runtime state intact instead of tearing down active sessions.
+fn should_preserve_android_background_on_exit(
+    explicit_exit_code: Option<i32>,
+    has_active_background_session: bool,
+) -> bool {
+    explicit_exit_code.is_none() && has_active_background_session
+}
+
+#[cfg(target_os = "android")]
+fn has_running_android_maa_task(state: &MaaState) -> bool {
+    state
+        .instances
+        .lock()
+        .map(|instances| {
+            instances
+                .values()
+                .any(|runtime| runtime.tasker.as_ref().is_some_and(|tasker| tasker.running()))
+        })
+        .unwrap_or(false)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Serialize Android Activity destroy -> recreate so the exiting tao thread always finishes
+    // releasing its event loop before a recreated MainActivity starts a new Tauri run_return loop.
+    #[cfg(target_os = "android")]
+    let _android_run_guard = ANDROID_RUN_SERIALIZER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // 日志目录：exe 目录/debug/logs（与前端日志同目录）
     #[cfg(desktop)]
     let logs_dir = commands::utils::get_logs_dir();
@@ -77,8 +120,8 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(
-            tauri_plugin_log::Builder::new()
+        .plugin({
+            let log_builder = tauri_plugin_log::Builder::new()
                 // 默认约 40KB + KeepOne 会整文件删除，不便排查；改为单文件更大且保留多份轮转档
                 .max_file_size(1 * 1024 * 1024)
                 .rotation_strategy(RotationStrategy::KeepSome(8))
@@ -104,9 +147,15 @@ pub fn run() {
                     out.finish(format_args!("[{}][{}][{}] {}",
                         chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
                         record.level(), record.target(), commands::log_secrets::redact(&message.to_string())));
-                })
-                .build(),
-        )
+                });
+            #[cfg(target_os = "android")]
+            let log_builder = if ANDROID_LOGGER_ATTACHED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                log_builder.skip_logger()
+            } else {
+                log_builder
+            };
+            log_builder.build()
+        })
         .setup(|app| {
             #[cfg(mobile)]
             commands::utils::init_mobile_paths(app.handle())?;
@@ -138,51 +187,78 @@ pub fn run() {
             #[cfg(windows)]
             single_instance::create_message_window(app.handle());
 
-            // 创建 MaaState 并注册为 Tauri 管理状态
-            let maa_state = Arc::new(MaaState::default());
+            // 创建或复用 MaaState / AppConfigState / WsBroadcast（Android Activity 重建时保留运行中状态）
+            #[cfg(target_os = "android")]
+            let (maa_state, app_config, ws_broadcast, first_process_init) = {
+                let first = SHARED_MAA_STATE.get().is_none();
+                let maa = SHARED_MAA_STATE
+                    .get_or_init(|| Arc::new(MaaState::default()))
+                    .clone();
+                let cfg = SHARED_APP_CONFIG
+                    .get_or_init(|| Arc::new(AppConfigState::default()))
+                    .clone();
+                let ws = SHARED_WS_BROADCAST
+                    .get_or_init(|| Arc::new(WsBroadcast::new(256)))
+                    .clone();
+                fgaa_android_host::attach_app(app.handle());
+                (maa, cfg, ws, first)
+            };
+            #[cfg(not(target_os = "android"))]
+            let (maa_state, app_config, ws_broadcast, first_process_init) = (
+                Arc::new(MaaState::default()),
+                Arc::new(AppConfigState::default()),
+                Arc::new(WsBroadcast::new(256)),
+                true,
+            );
 
-            // 创建 AppConfigState：加载 interface.json 和配置文件
-            let app_config = Arc::new(AppConfigState::default());
+            if first_process_init {
+                // 加载 interface.json（含 import 处理和翻译）
+                match commands::utils::get_exe_directory() {
+                    Ok(exe_dir) => {
+                        app_config.load_interface(&exe_dir);
 
-            // 创建 WebSocket 广播器（容量 256，被 emit_callback_event/emit_agent_output 共用）
-            let ws_broadcast = Arc::new(WsBroadcast::new(256));
-
-            // 加载 interface.json（含 import 处理和翻译）
-            match commands::utils::get_exe_directory() {
-                Ok(exe_dir) => {
-                    app_config.load_interface(&exe_dir);
-
-                    // 确定自启动计划任务名并迁移旧版自启动配置（依赖 interface 中的项目名）
-                    #[cfg(windows)]
-                    {
-                        let project_name = app_config.project_name.lock().unwrap().clone();
-                        commands::system::migrate_legacy_autostart(project_name.as_deref());
+                        // 确定自启动计划任务名并迁移旧版自启动配置（依赖 interface 中的项目名）
+                        #[cfg(windows)]
+                        {
+                            let project_name = app_config.project_name.lock().unwrap().clone();
+                            commands::system::migrate_legacy_autostart(project_name.as_deref());
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("AppConfigState: could not get exe dir: {}", e);
                     }
                 }
-                Err(e) => {
-                    log::warn!("AppConfigState: could not get exe dir: {}", e);
-                }
-            }
 
-            // 加载配置文件
-            match commands::utils::get_app_data_dir() {
-                Ok(data_dir) => {
-                    app_config.load_config(&data_dir);
+                // 加载配置文件
+                match commands::utils::get_app_data_dir() {
+                    Ok(data_dir) => {
+                        app_config.load_config(&data_dir);
+                    }
+                    Err(e) => {
+                        log::warn!("AppConfigState: could not get data dir: {}", e);
+                    }
                 }
-                Err(e) => {
-                    log::warn!("AppConfigState: could not get data dir: {}", e);
-                }
-            }
 
-            // 尽早初始化遥测，使后续启动流程中的崩溃也能上报
-            commands::telemetry::init_at_startup(&app_config);
+                // 尽早初始化遥测，使后续启动流程中的崩溃也能上报
+                commands::telemetry::init_at_startup(&app_config);
+            }
 
             // 先注册共享状态，再启动依赖这些状态的后台任务，避免启动竞态
             app.manage(ws_broadcast.clone());
             app.manage(app_config.clone());
 
-            // 启动 HTTP Web 服务器（后台 tokio 任务，不阻塞 Tauri 启动）
-            {
+            // 启动 HTTP Web 服务器（后台 tokio 任务，不阻塞 Tauri 启动；Android Activity 重建时仅启动一次）
+            let should_start_web_server = {
+                #[cfg(target_os = "android")]
+                {
+                    !ANDROID_WEB_SERVER_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst)
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    true
+                }
+            };
+            if should_start_web_server {
                 let maa_clone = maa_state.clone();
                 let cfg_clone = app_config.clone();
                 let ws_clone = ws_broadcast.clone();
@@ -279,8 +355,10 @@ pub fn run() {
                 });
             }
 
-            // 启动时自动加载 MaaFramework DLL
-            if let Ok(maafw_dir) = commands::get_maafw_dir() {
+            // 启动时自动加载 MaaFramework DLL（Android Activity 重建且已加载时跳过重复加载）
+            let maa_already_loaded = maa_state.lib_dir.lock().unwrap().is_some();
+            if !maa_already_loaded {
+                if let Ok(maafw_dir) = commands::get_maafw_dir() {
                 if maafw_dir.exists() {
                     #[cfg(windows)]
                     let dll_path = maafw_dir.join("MaaFramework.dll");
@@ -311,6 +389,7 @@ pub fn run() {
                 } else {
                     log::warn!("MaaFramework directory not found: {:?}", maafw_dir);
                 }
+            }
             }
 
             // 任务运行期间阻止系统休眠与息屏
@@ -535,21 +614,31 @@ pub fn run() {
                         api.prevent_close();
                     }
                 }
-                // 窗口销毁时清理所有 agent 子进程
+                // 窗口销毁时清理所有 agent 子进程（Android 无子进程，且 Activity 销毁不得中断后台会话）
                 tauri::WindowEvent::Destroyed => {
-                    log::info!(
-                        "[exit] Window '{}' destroyed, cleaning up agent children",
-                        window.label()
-                    );
-                    let start = std::time::Instant::now();
-                    if let Some(state) = window.try_state::<Arc<MaaState>>() {
-                        state.cleanup_all_agent_children();
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        log::info!(
+                            "[exit] Window '{}' destroyed, cleaning up agent children",
+                            window.label()
+                        );
+                        let start = std::time::Instant::now();
+                        if let Some(state) = window.try_state::<Arc<MaaState>>() {
+                            state.cleanup_all_agent_children();
+                        }
+                        log::info!(
+                            "[exit] Window '{}' cleanup finished in {}ms",
+                            window.label(),
+                            start.elapsed().as_millis()
+                        );
                     }
-                    log::info!(
-                        "[exit] Window '{}' cleanup finished in {}ms",
-                        window.label(),
-                        start.elapsed().as_millis()
-                    );
+                    #[cfg(target_os = "android")]
+                    {
+                        log::info!(
+                            "[exit] Android window '{}' destroyed; leaving background services and MaaState untouched",
+                            window.label()
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -563,9 +652,9 @@ pub fn run() {
         build_start.elapsed().as_millis()
     );
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "android"))]
     let requested_exit_code = std::rc::Rc::new(std::cell::Cell::new(None));
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "android"))]
     let final_exit_code = requested_exit_code.clone();
 
     let on_event = move |_app_handle: &tauri::AppHandle, event: tauri::RunEvent| {
@@ -581,12 +670,25 @@ pub fn run() {
 
         if let tauri::RunEvent::ExitRequested { code, .. } = &event {
             log::info!("[exit] Exit requested, code={:?}", code);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "android"))]
             requested_exit_code.set(*code);
         }
 
         // 退出前收尾遥测（结束 Session 与悬挂 Transaction 并 flush）
         if matches!(event, tauri::RunEvent::Exit) {
+            #[cfg(target_os = "android")]
+            {
+                let has_bg = fgaa_android_host::has_active_background_session()
+                    || _app_handle
+                        .try_state::<Arc<MaaState>>()
+                        .is_some_and(|state| has_running_android_maa_task(&state));
+                if should_preserve_android_background_on_exit(requested_exit_code.get(), has_bg) {
+                    log::info!(
+                        "[exit] Android Activity event loop exiting while background session/task is active; preserving MaaState and foreground services"
+                    );
+                    return;
+                }
+            }
             log::info!("[exit] Event loop exiting, running final cleanup");
             commands::focus::cancel_all();
             if let Some(state) = _app_handle.try_state::<Arc<MaaState>>() {
@@ -613,7 +715,39 @@ pub fn run() {
         );
         std::process::exit(exit_code);
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        // Decouple Android process lifetime from MainActivity.onDestroy():
+        // use run_return() so closing/reclaiming MainActivity ends only the Activity's
+        // event-loop thread while foreground services, MaaState, and NativeTaskSupervisor
+        // stay alive in-process and reattach cleanly when MainActivity is recreated.
+        let runtime_exit_code = app.run_return(on_event);
+        if let Some(exit_code) = final_exit_code.get() {
+            log::info!(
+                "[exit] Explicit Android exit requested; terminating process with code {}",
+                exit_code
+            );
+            std::process::exit(exit_code);
+        }
+        log::info!(
+            "[exit] Android Tauri event loop returned (code={}); process kept alive for Android lifecycle",
+            runtime_exit_code
+        );
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     app.run(on_event);
+}
+
+#[cfg(test)]
+mod android_lifecycle_tests {
+    use super::should_preserve_android_background_on_exit;
+
+    #[test]
+    fn preserves_background_session_when_activity_destroyed_without_explicit_exit() {
+        assert!(should_preserve_android_background_on_exit(None, true));
+        assert!(!should_preserve_android_background_on_exit(None, false));
+        assert!(!should_preserve_android_background_on_exit(Some(0), true));
+        assert!(!should_preserve_android_background_on_exit(Some(1), true));
+    }
 }
 

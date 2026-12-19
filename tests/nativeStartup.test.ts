@@ -9,7 +9,7 @@ test('startup retries a lost callback and setup-not-ready response before mounti
       calls++;
       if (calls === 1) return new Promise<string>(() => {});
       if (calls === 2) return Promise.reject(new Error('Mobile paths not initialized'));
-      return Promise.resolve('/data/user/0/com.misteo.mxu');
+      return Promise.resolve('/data/user/0/io.github.heptagon196.fgaa');
     },
     5,
     4,

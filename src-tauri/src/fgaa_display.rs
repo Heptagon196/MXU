@@ -6,7 +6,7 @@ pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("fgaa-display")
         .js_init_script("Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });")
         .setup(|app, api| {
-            let handle = api.register_android_plugin("com.misteo.mxu", "SkillDisplayPlugin")?;
+            let handle = api.register_android_plugin("io.github.heptagon196.fgaa", "SkillDisplayPlugin")?;
             app.manage(DisplayPlugin(handle));
             Ok(())
         })
