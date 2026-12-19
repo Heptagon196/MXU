@@ -377,7 +377,7 @@ export function ProductShell({
                   id="fgaa-drawer-section-chaldea"
                   aria-expanded={expandedSections.chaldea}
                   onClick={() => toggleSidebarSection('chaldea')}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-wider text-text-secondary hover:bg-bg-hover"
+                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold tracking-wide text-text-secondary hover:bg-bg-hover"
                 >
                   <span className="inline-flex items-center gap-2">
                     <BookOpen size={15} className="text-accent" />
@@ -417,7 +417,7 @@ export function ProductShell({
                   id="fgaa-drawer-section-workspace"
                   aria-expanded={expandedSections.workspace}
                   onClick={() => toggleSidebarSection('workspace')}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-wider text-text-secondary hover:bg-bg-hover"
+                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold tracking-wide text-text-secondary hover:bg-bg-hover"
                 >
                   <span className="inline-flex items-center gap-2">
                     <Sparkles size={15} className="text-emerald-500" />
@@ -498,7 +498,7 @@ export function ProductShell({
                   id="fgaa-drawer-section-battle"
                   aria-expanded={expandedSections.battle}
                   onClick={() => toggleSidebarSection('battle')}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-wider text-text-secondary hover:bg-bg-hover"
+                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold tracking-wide text-text-secondary hover:bg-bg-hover"
                 >
                   <span className="inline-flex items-center gap-2">
                     <Swords size={15} className="text-amber-500" />
@@ -523,7 +523,7 @@ export function ProductShell({
                   id="fgaa-drawer-section-settings"
                   aria-expanded={expandedSections.settings}
                   onClick={() => toggleSidebarSection('settings')}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-wider text-text-secondary hover:bg-bg-hover"
+                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold tracking-wide text-text-secondary hover:bg-bg-hover"
                 >
                   <span className="inline-flex items-center gap-2">
                     <Settings size={15} className="text-text-secondary" />

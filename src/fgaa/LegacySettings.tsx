@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ChevronDown } from 'lucide-react';
 import type { FgaConfig } from './battleLibrary';
 import { hasLegacyConfiguration } from './legacyConfig';
 
@@ -14,14 +15,27 @@ export function LegacySettings({ data, children }: { data: FgaConfig; children: 
       open={expanded}
       onToggle={event => setExpanded(event.currentTarget.open)}
     >
-      <summary className="cursor-pointer px-5 py-4 font-medium text-text-primary">
-        {t('legacy.title')}
-        {configured && <span className="ml-2 text-sm text-text-secondary">{t('legacy.configured')}</span>}
+      <summary className="flex list-none cursor-pointer items-center justify-between gap-3 px-4 py-3.5 text-sm font-medium text-text-primary hover:bg-bg-hover/60 transition-colors [&::-webkit-details-marker]:hidden">
+        <span className="flex items-center gap-2 min-w-0">
+          <span>{t('legacy.title')}</span>
+          {configured && (
+            <span className="rounded-full bg-accent/12 px-2 py-0.5 text-[11px] font-medium text-accent">
+              {t('legacy.configured')}
+            </span>
+          )}
+        </span>
+        <ChevronDown
+          size={16}
+          className={`shrink-0 text-text-muted transition-transform duration-150 ${expanded ? 'rotate-180' : ''}`}
+          aria-hidden="true"
+        />
       </summary>
-      {expanded && <div className="space-y-4 px-4 pb-4">
-        <p className="text-sm text-text-secondary">{t('legacy.description')}</p>
-        {children}
-      </div>}
+      {expanded && (
+        <div className="space-y-4 border-t border-border/70 px-4 py-4">
+          <p className="text-xs text-text-secondary">{t('legacy.description')}</p>
+          {children}
+        </div>
+      )}
     </details>
   );
 }

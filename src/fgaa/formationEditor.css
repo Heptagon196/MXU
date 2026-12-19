@@ -1,125 +1,206 @@
-.fgaa-formation { position: fixed; inset: 0; z-index: 1200; display: flex; flex-direction: column; color: var(--color-text-primary); background: var(--color-bg-primary); font-family: inherit; }
-.fgaa-formation header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 12px; background: var(--color-bg-secondary); border-bottom: 1px solid var(--color-border); }
-.fgaa-formation h1 { margin-right: auto; font-size: 18px; }
-.fgaa-formation button, .fgaa-formation select, .fgaa-formation input { border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-bg-secondary); color: var(--color-text-primary); padding: 8px; min-height: 40px; accent-color: var(--color-accent); }
-.fgaa-formation button:not(:disabled):hover { background: var(--color-bg-hover); }
-.fgaa-formation :is(button, input, select):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
-.fgaa-formation button:disabled { opacity: .45; }
-.fgaa-formation .confirm, .fgaa-formation .formation-member-tabs button[aria-current=page] { background: var(--color-accent); color: white; border-color: var(--color-accent); }
-.fgaa-formation .confirm:not(:disabled):hover, .fgaa-formation .formation-member-tabs button[aria-current=page]:hover { background: var(--color-accent-hover); }
-.fgaa-formation-scroll { flex: 1; min-height: 0; overflow: auto; padding: 10px 16px 24px; }
-.formation-notice { font-size: 12px; margin-bottom: 10px; color: var(--color-text-secondary); }
-.formation-ranks { display: grid; grid-template-columns: 1fr 1fr; text-align: center; margin-bottom: 8px; }
-.formation-team { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 12px; }
-.formation-team article { min-width: 0; border: 2px solid var(--color-border); border-radius: 8px; padding: 4px; background: var(--color-bg-secondary); }
-.formation-team article:nth-child(4) { margin-left: 8px; }
-.formation-team article[data-active=true] { border-color: var(--color-accent); box-shadow: 0 0 0 2px var(--color-accent-light); }
-.formation-team .formation-position { display: flex; justify-content: space-between; flex-wrap: wrap; width: 100%; background: var(--color-bg-tertiary); color: var(--color-text-primary); font-size: 12px; }
-.formation-position b { color: var(--color-accent); }
-.formation-team .formation-portrait, .formation-team .formation-equip { width: 100%; display: flex; flex-direction: column; align-items: center; margin-top: 5px; overflow: hidden; }
-.formation-portrait img { height: 100px; width: 100%; object-fit: contain; }
-.formation-portrait > span { height: 100px; display: grid; place-items: center; font-size: 40px; }
-.formation-equip img { height: 45px; width: 100%; object-fit: contain; }
-.formation-team small { display: block; overflow-wrap: anywhere; font-size: 12px; }
-.formation-details, .formation-master { background: var(--color-bg-secondary); padding: 12px; margin-top: 16px; border: 1px solid var(--color-border); border-radius: 8px; }
-.formation-tools, .formation-master { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-.formation-stats { display: grid; grid-template-columns: repeat(auto-fit,minmax(140px,1fr)); gap: 10px; margin-top: 12px; }
-.formation-stats label, .formation-master label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
-.formation-stats input, .formation-stats select, .formation-master input { width: 100%; min-width: 0; }
-@media(max-width: 700px) { .formation-team { min-width: 620px; } .formation-ranks { min-width: 620px; } .fgaa-formation header { gap: 4px; } .fgaa-formation h1 { font-size: 14px; } }
+/* Unified, theme-coherent Formation / Party Editor */
+.fgaa-formation {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  color: var(--color-text-primary);
+  background: var(--color-bg-primary);
+  font-family: inherit;
+}
 
-.formation-boards { margin-top: 12px; border: 1px solid var(--color-border); border-radius: 8px; padding: 12px; }
-.formation-boards summary { cursor: pointer; }
-.formation-board-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(220px,1fr)); gap: 8px; margin-top: 12px; }
-.formation-board-grid label { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
-.formation-board-grid input { flex-shrink: 0; }
+.fgaa-formation header {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 8px 12px;
+  min-height: 52px;
+  background: var(--color-bg-secondary);
+  border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
 
-.formation-member-tabs { display: flex; gap: 8px; overflow-x: auto; padding: 16px 0; }
-.formation-member-tabs button { white-space: nowrap; }
-.formation-member-choice { display: flex; gap: 12px; align-items: center; margin-block: 8px; }
-.formation-member-choice img { width: 48px; height: 64px; object-fit: contain; }
-.fgaa-formation[data-member-open=true] .formation-details { background: transparent; border: 0; margin: 0; padding: 8px; }
-.fgaa-formation[data-member-open=true] .formation-stats { grid-template-columns: repeat(auto-fit,minmax(200px,1fr)); gap: 20px; }
-.fgaa-formation[data-member-open=true] .formation-stats > p { grid-column: 1 / -1; color: var(--color-text-secondary); font-size: 13px; }
+.fgaa-formation h1 {
+  margin: 0 auto 0 2px;
+  font-size: 16px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
-.formation-cost-bar, .formation-panel { background: var(--color-bg-secondary); border: 1px solid var(--color-border); border-radius: 8px; padding: 12px; margin-top: 12px; }
-.formation-cost-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.formation-cost-row label { display: flex; align-items: center; gap: 8px; font-size: 12px; }
-.formation-cost-row input { width: 96px; }
-.formation-muted { font-size: 12px; color: var(--color-text-secondary); }
-.formation-warning { margin-top: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid #d97706; background: rgba(217, 119, 6, 0.12); color: var(--color-text-primary); font-size: 12px; }
-.formation-ready-badge { margin-top: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid #16a34a; background: rgba(22, 163, 74, 0.12); color: var(--color-text-primary); font-size: 12px; font-weight: 600; }
-.formation-unknown-list, .formation-issue-list, .formation-diff-list { margin: 8px 0 0 18px; font-size: 12px; color: var(--color-text-secondary); }
-.formation-support-filter { display: flex; flex-direction: column; gap: 12px; }
-.formation-effective-summary h3 { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
-.formation-ce-slot { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--color-border); }
-.formation-ce-list { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-direction: column; gap: 8px; }
-.formation-ce-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-bg-tertiary); font-size: 13px; }
-.formation-inline-check { display: flex !important; flex-direction: row !important; align-items: center; gap: 6px; font-size: 12px; }
-.formation-inline-check input { width: auto !important; min-height: auto !important; }
-.formation-badge { display: inline-block; padding: 1px 6px; border-radius: 4px; background: var(--color-accent); color: white; font-size: 11px; }
-.formation-confirm-box { margin-top: 12px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--color-accent); background: var(--color-bg-tertiary); display: flex; flex-direction: column; gap: 8px; }
-.formation-workspace-tabs { display: flex; gap: 6px; padding: 6px 12px; background: var(--color-bg-secondary); border-bottom: 1px solid var(--color-border); }
-.formation-workspace-tabs button[aria-current=page] { background: var(--color-accent); color: white; border-color: var(--color-accent); }
-.formation-workspace-tab { display: flex; flex-direction: column; gap: 12px; }
-.formation-timeline-list, .formation-check-list { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-direction: column; gap: 8px; }
-.formation-timeline-step { padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-bg-tertiary); font-size: 13px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.formation-cond-turn { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-bg-tertiary); font-size: 13px; display: flex; flex-direction: column; gap: 8px; }
-.formation-cond-turn ul { list-style: none; padding: 0; margin: 6px 0 0; display: flex; flex-direction: column; gap: 6px; }
-.formation-cond-error { border-color: #dc2626 !important; background: rgba(220, 38, 38, 0.1) !important; color: var(--color-text-primary); }
-.formation-team .formation-portrait[draggable=true], .formation-team .formation-equip[draggable=true] { cursor: grab; }
+.fgaa-formation button,
+.fgaa-formation select,
+.fgaa-formation input {
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  padding: 6px 10px;
+  min-height: 36px;
+  font-size: 13px;
+  accent-color: var(--color-accent);
+  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
 
-.formation-submodal-backdrop { position: fixed; inset: 0; z-index: 1350; display: grid; place-items: center; background: rgba(0, 0, 0, 0.55); padding: 16px; }
-.formation-submodal { width: min(640px, 100%); max-height: calc(100dvh - 32px); overflow-y: auto; border: 1px solid var(--color-border); border-radius: 12px; background: var(--color-bg-primary); color: var(--color-text-primary); padding: 16px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35); }
-.formation-submodal h3 { font-size: 16px; font-weight: 600; margin: 0; }
-.formation-diff-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.formation-diff-table th, .formation-diff-table td { border: 1px solid var(--color-border); padding: 6px 8px; text-align: left; }
-.formation-diff-changed { background: rgba(217, 119, 6, 0.12); font-weight: 600; }
-.formation-diff-portrait { width: 40px; height: 40px; object-fit: contain; }
+.fgaa-formation button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
 
-.formation-cond-node { padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-bg-secondary); display: flex; flex-direction: column; gap: 6px; }
-.formation-cond-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.formation-cond-row select, .formation-cond-row input { min-height: 32px !important; padding: 4px 6px !important; font-size: 12px; }
-.formation-cond-row button { min-height: 32px !important; padding: 4px 8px !important; font-size: 12px; }
-.formation-cond-arm { margin-left: 14px; padding: 8px; border-left: 3px solid var(--color-accent); border-radius: 4px; background: var(--color-bg-primary); display: flex; flex-direction: column; gap: 6px; }
-.formation-cond-arm-else { border-left-color: #d97706; }
-.formation-cond-arm-unknown { border-left-color: #6b7280; }
-.formation-cond-issue-tag { display: inline-block; padding: 2px 6px; border-radius: 4px; background: #dc2626; color: white; font-size: 11px; }
-.formation-hand-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
-.formation-hand-card { padding: 8px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-bg-tertiary); display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
-.formation-hand-card select { min-height: 32px !important; padding: 4px 6px !important; font-size: 12px; }
-.formation-hand-result { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-bg-tertiary); display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
-.formation-hand-picks { display: flex; flex-wrap: wrap; gap: 6px; }
-.formation-hand-pick-chip { padding: 4px 8px; border-radius: 6px; border: 1px solid var(--color-accent); background: var(--color-bg-secondary); font-size: 12px; font-weight: 600; }
+.fgaa-formation button:not(:disabled):hover {
+  background: var(--color-bg-hover);
+}
 
-/* FGO-faithful Party Confirmation (队伍确认) card enhancements */
-.formation-ranks strong:first-child { color: #38bdf8; letter-spacing: 0.04em; }
-.formation-ranks strong:last-child { color: #f59e0b; letter-spacing: 0.04em; }
+.fgaa-formation :is(button, input, select):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.fgaa-formation button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.fgaa-formation .formation-icon-btn {
+  padding: 0;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+}
+
+.fgaa-formation .formation-ghost-btn {
+  background: transparent;
+  border-color: transparent;
+  color: var(--color-text-secondary);
+  padding: 6px 8px;
+}
+
+.fgaa-formation .formation-ghost-btn:not(:disabled):hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.fgaa-formation button.confirm,
+.fgaa-formation .formation-member-tabs button[aria-current='page'],
+.fgaa-formation .formation-workspace-tabs button[aria-current='page'] {
+  background: var(--color-accent);
+  color: #ffffff;
+  border-color: var(--color-accent);
+  font-weight: 600;
+}
+
+.fgaa-formation button.confirm:not(:disabled):hover,
+.fgaa-formation .formation-member-tabs button[aria-current='page']:hover,
+.fgaa-formation .formation-workspace-tabs button[aria-current='page']:hover {
+  opacity: 0.92;
+  background: var(--color-accent);
+}
+
+/* Workspace Tabs */
+.formation-workspace-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--color-bg-secondary);
+  border-bottom: 1px solid var(--color-border);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.formation-workspace-tabs button {
+  min-height: 34px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: var(--color-bg-primary);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* Main Scroll Canvas */
+.fgaa-formation-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 28px;
+}
+
+.fgaa-formation-container {
+  max-width: 1080px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.formation-notice {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+}
+
+/* Front / Back Rank Headers */
+.formation-ranks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.formation-ranks strong:first-child {
+  color: #2563eb;
+}
+
+.formation-ranks strong:last-child {
+  color: #d97706;
+}
+
+/* 6-Slot Party Grid: 6 columns on desktop, clean 3x2 on mobile (ZERO horizontal scroll clipping!) */
+.formation-team {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
 
 .formation-team article.fgo-party-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: 5px;
-  border-radius: 10px;
-  border: 2px solid rgba(148, 163, 184, 0.35);
-  background: linear-gradient(180deg, rgba(20, 32, 54, 0.96), rgba(11, 18, 34, 0.98));
-  color: #f1f5f9;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  gap: 6px;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  border-top-width: 3px;
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
   overflow: hidden;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .formation-team article.fgo-party-card[data-rank='front'] {
-  border-top: 3px solid #38bdf8;
+  border-top-color: #2563eb;
 }
 
 .formation-team article.fgo-party-card[data-rank='back'] {
-  border-top: 3px solid #f59e0b;
+  border-top-color: #d97706;
 }
 
 .formation-team article.fgo-party-card[data-active='true'] {
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-light), 0 8px 22px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 0 0 2px var(--color-accent-light);
 }
 
 .fgo-party-card .formation-position {
@@ -128,34 +209,54 @@
   justify-content: space-between;
   gap: 4px;
   width: 100%;
-  min-height: 28px !important;
-  padding: 3px 6px !important;
-  border: 0 !important;
-  border-radius: 6px !important;
-  background: rgba(30, 48, 80, 0.85) !important;
-  color: #e2e8f0 !important;
+  min-height: 26px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
+}
+
+.fgo-party-card .formation-position:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
 }
 
 .fgo-party-card-support-tag {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.94);
-  color: #b91c1c !important;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-accent-light);
+  color: var(--color-accent);
   font-size: 10px;
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .fgo-party-card .formation-portrait {
   position: relative;
-  min-height: 146px;
-  padding: 0 !important;
-  border-radius: 7px !important;
-  border: 1px solid rgba(203, 213, 225, 0.25) !important;
-  background: linear-gradient(180deg, rgba(30, 41, 59, 0.8), rgba(15, 23, 42, 0.95)) !important;
-  color: #f8fafc !important;
+  width: 100%;
+  min-height: 112px;
+  padding: 8px 6px;
+  border-radius: 10px;
+  border: 1px dashed var(--color-border);
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   justify-content: flex-end;
+  overflow: hidden;
+}
+
+.fgo-party-card .formation-portrait[data-filled='true'] {
+  border-style: solid;
+  padding: 0;
+}
+
+.fgo-party-card .formation-portrait[draggable='true'],
+.fgo-party-card .formation-equip[draggable='true'] {
+  cursor: grab;
 }
 
 .fgo-party-card .formation-portrait .fgo-party-portrait-img {
@@ -167,15 +268,23 @@
   object-position: top center;
 }
 
+.fgo-party-empty-plus {
+  margin: auto 0;
+  font-size: 24px;
+  line-height: 1;
+  color: var(--color-text-muted);
+  font-weight: 300;
+}
+
 .fgo-party-class-badge {
   position: absolute;
   top: 4px;
   left: 4px;
   z-index: 2;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   object-fit: contain;
-  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.9));
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
 }
 
 .fgo-party-stars {
@@ -184,8 +293,8 @@
   right: 5px;
   z-index: 2;
   font-size: 10px;
-  color: #fde047;
-  text-shadow: 0 1px 3px #000;
+  color: #f59e0b;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
   letter-spacing: -1px;
 }
 
@@ -193,9 +302,14 @@
   position: relative;
   z-index: 2;
   width: 100%;
-  padding: 18px 5px 4px;
-  background: linear-gradient(180deg, transparent 0%, rgba(5, 10, 22, 0.88) 60%, rgba(5, 10, 22, 0.96) 100%);
+  padding: 4px;
   text-align: center;
+}
+
+.fgo-party-card .formation-portrait[data-filled='true'] .fgo-party-portrait-overlay {
+  padding: 18px 5px 5px;
+  background: linear-gradient(180deg, transparent 0%, rgba(15, 23, 42, 0.85) 65%, rgba(15, 23, 42, 0.94) 100%);
+  color: #f8fafc;
 }
 
 .fgo-party-skills-np {
@@ -204,38 +318,60 @@
   justify-content: center;
   gap: 5px;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
   color: #fde68a;
   font-variant-numeric: tabular-nums;
 }
 
+.formation-team small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  font-size: 11px;
+  font-weight: 500;
+}
+
 .fgo-party-card .formation-equip {
   position: relative;
-  min-height: 56px;
-  padding: 2px !important;
-  border-radius: 6px !important;
-  border: 1px solid rgba(203, 213, 225, 0.25) !important;
-  background: rgba(15, 23, 42, 0.9) !important;
-  color: #e2e8f0 !important;
+  width: 100%;
+  min-height: 44px;
+  padding: 5px 6px;
+  border-radius: 9px;
+  border: 1px dashed var(--color-border);
+  background: var(--color-bg-primary);
+  color: var(--color-text-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.fgo-party-card .formation-equip[data-filled='true'] {
+  border-style: solid;
+  color: var(--color-text-primary);
 }
 
 .fgo-party-card .formation-equip img {
-  height: 44px;
+  height: 36px;
   width: 100%;
   object-fit: cover;
-  border-radius: 4px;
+  border-radius: 6px;
 }
 
 .fgo-party-mlb-star {
   position: absolute;
   top: 3px;
-  right: 4px;
+  right: 3px;
   padding: 0 4px;
   border-radius: 4px;
-  background: rgba(180, 83, 9, 0.92);
-  color: #fef08a;
+  background: #d97706;
+  color: #ffffff;
   font-size: 9px;
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .fgo-party-stat-strip {
@@ -243,12 +379,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  margin-top: 5px;
-  padding: 3px 5px;
-  border-radius: 5px;
-  background: rgba(15, 23, 42, 0.88);
+  padding: 3px 4px 0;
+  border-top: 1px solid var(--color-border);
   font-size: 10px;
-  color: #cbd5e1;
+  color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
 }
 
@@ -258,36 +392,467 @@
 }
 
 .fgo-deck-pip {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.55);
 }
 
 .fgo-deck-pip[data-card='1'] { background: #3b82f6; }
 .fgo-deck-pip[data-card='2'] { background: #ef4444; }
 .fgo-deck-pip[data-card='3'] { background: #22c55e; }
 
+/* Unified Summary & Master Cards */
+.formation-cost-bar,
+.formation-panel,
+.formation-master,
+.formation-details {
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  padding: 12px 14px;
+}
+
+.formation-cost-row,
+.formation-tools,
+.formation-master {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.formation-cost-row label,
+.formation-master label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.formation-cost-row input,
+.formation-master input {
+  width: 84px;
+}
+
 .fgo-master-bar-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+  object-fit: cover;
+}
+
+.formation-muted {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+}
+
+.formation-warning {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(217, 119, 6, 0.4);
+  background: rgba(217, 119, 6, 0.1);
+  color: var(--color-text-primary);
+  font-size: 12px;
+}
+
+.formation-ready-badge {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(22, 163, 74, 0.35);
+  background: rgba(22, 163, 74, 0.1);
+  color: var(--color-text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.formation-unknown-list,
+.formation-issue-list,
+.formation-diff-list {
+  margin: 6px 0 0 18px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+/* Member Detail Sub-view */
+.fgaa-formation[data-member-open='true'] .formation-details {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.formation-member-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+}
+
+.formation-member-bar h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.formation-member-bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  margin-left: auto;
+}
+
+.formation-member-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 0;
+}
+
+.formation-member-tabs button {
+  border-radius: 999px;
+  padding: 5px 12px;
+  min-height: 34px;
+  background: var(--color-bg-secondary);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.formation-member-choice {
+  width: 100%;
+  justify-content: flex-start !important;
+  padding: 10px 12px !important;
+  border-radius: 14px !important;
+  background: var(--color-bg-secondary) !important;
+  font-weight: 600;
+}
+
+.formation-member-choice img {
   width: 40px;
   height: 40px;
   border-radius: 8px;
-  border: 1.5px solid #eab308;
   object-fit: cover;
+}
+
+.formation-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+}
+
+.formation-stats:empty {
+  display: none;
+}
+
+.formation-stats label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.formation-stats input,
+.formation-stats select {
+  width: 100%;
+  min-width: 0;
+}
+
+.formation-stats > p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+/* Boards, Support Filter, Turns & Conditional Workspace */
+.formation-boards {
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-bg-secondary);
+  padding: 12px;
+}
+
+.formation-boards summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.formation-board-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.formation-board-grid label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.formation-board-grid input {
+  flex-shrink: 0;
+  min-height: auto;
+}
+
+.formation-support-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.formation-effective-summary h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.formation-ce-slot {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+.formation-ce-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.formation-ce-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-bg-primary);
+  font-size: 13px;
+}
+
+.formation-inline-check {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.formation-inline-check input {
+  width: auto !important;
+  min-height: auto !important;
+}
+
+.formation-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-accent-light);
+  color: var(--color-accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.formation-confirm-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--color-accent);
+  background: var(--color-accent-light);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.formation-workspace-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.formation-timeline-list,
+.formation-check-list {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.formation-timeline-step {
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-bg-primary);
+  font-size: 13px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.formation-cond-turn {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-bg-primary);
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.formation-cond-turn ul {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.formation-cond-error {
+  border-color: #dc2626 !important;
+  background: rgba(220, 38, 38, 0.08) !important;
+}
+
+.formation-cond-node {
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-bg-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.formation-cond-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.formation-cond-row select,
+.formation-cond-row input,
+.formation-cond-row button {
+  min-height: 32px !important;
+  padding: 4px 8px !important;
+  font-size: 12px;
+}
+
+.formation-cond-arm {
+  margin-left: 12px;
+  padding: 8px;
+  border-left: 3px solid var(--color-accent);
+  border-radius: 6px;
+  background: var(--color-bg-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.formation-cond-arm-else { border-left-color: #d97706; }
+.formation-cond-arm-unknown { border-left-color: #6b7280; }
+
+.formation-cond-issue-tag {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 11px;
+}
+
+.formation-hand-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.formation-hand-card {
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-bg-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.formation-hand-card select {
+  min-height: 32px !important;
+  padding: 4px 6px !important;
+  font-size: 12px;
+}
+
+.formation-hand-result {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-bg-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.formation-hand-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.formation-hand-pick-chip {
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--color-accent);
+  background: var(--color-accent-light);
+  color: var(--color-accent);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .fgo-hand-card-preview {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 6px;
-  border-radius: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
   border-left: 4px solid #64748b;
-  background: rgba(15, 23, 42, 0.08);
-}
-
-.dark .fgo-hand-card-preview {
-  background: rgba(15, 23, 42, 0.6);
+  background: var(--color-bg-secondary);
 }
 
 .fgo-hand-card-preview[data-color='buster'] { border-left-color: #ef4444; }
@@ -295,9 +860,103 @@
 .fgo-hand-card-preview[data-color='quick'] { border-left-color: #22c55e; }
 
 .fgo-mini-avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: 5px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
   object-fit: cover;
-  flex-shrink: 0;
+}
+
+/* Submodals */
+.formation-submodal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1350;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(3px);
+  padding: 16px;
+}
+
+.formation-submodal {
+  width: min(600px, 100%);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.24);
+}
+
+.formation-submodal h3 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.formation-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.formation-diff-table th,
+.formation-diff-table td {
+  border: 1px solid var(--color-border);
+  padding: 6px 8px;
+  text-align: left;
+}
+
+.formation-diff-changed {
+  background: rgba(217, 119, 6, 0.12);
+  font-weight: 600;
+}
+
+.formation-diff-portrait {
+  width: 36px;
+  height: 36px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+/* Responsive Mobile Portrait (< 760px): 3x2 Party Grid — ALL 6 slots visible without horizontal scroll! */
+@media (max-width: 759px) {
+  .fgaa-formation header {
+    padding: 6px 10px;
+    gap: 5px;
+  }
+  .fgaa-formation h1 {
+    font-size: 15px;
+  }
+  .fgaa-formation-scroll {
+    padding: 10px 10px 24px;
+  }
+  .formation-ranks {
+    display: none;
+  }
+  .formation-team {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .formation-team article.fgo-party-card {
+    padding: 6px;
+    gap: 5px;
+  }
+  .fgo-party-card .formation-portrait {
+    min-height: 92px;
+  }
+  .fgo-party-card .formation-equip {
+    min-height: 38px;
+    padding: 4px;
+  }
+  .formation-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 10px;
+  }
 }

@@ -429,30 +429,42 @@ export function AiAssistantPage() {
           <div className="flex-1 overflow-y-auto p-4 space-y-3">
             {messages.length === 0 &&
               (aiReady && activeProvider ? (
-                <div className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-1.5">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-text-primary">
-                    <Sparkles className="h-4 w-4 text-accent" />
-                    <span>
-                      AI 助手已就绪 · {activeProvider.name} ({activeModelName})
+                <div className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent/12 text-accent">
+                      <Sparkles className="h-4 w-4" />
                     </span>
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-text-primary">
+                        AI 助手已就绪
+                      </div>
+                      <div className="truncate text-xs text-text-secondary">
+                        {activeProvider.name} · {activeModelName}
+                      </div>
+                    </div>
                   </div>
-                  <p className="text-xs text-text-secondary">
+                  <p className="text-xs leading-relaxed text-text-secondary">
                     可以直接咨询攻略、验证打法、管理「定时」执行策略或规划周期刷本。
                   </p>
                 </div>
               ) : (
-                <div className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-2.5">
-                  <p className="text-sm text-text-secondary">
-                    {hasProvider && !config.enabled
-                      ? '已配置 AI 服务，但尚未打开「启用 AI 助手」开关。'
-                      : t('ai.chat.noProviderHint')}
-                  </p>
+                <div className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-3">
+                  <div className="flex items-start gap-2.5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent/12 text-accent">
+                      <Sparkles className="h-4 w-4" />
+                    </span>
+                    <p className="text-sm leading-relaxed text-text-secondary">
+                      {hasProvider && !config.enabled
+                        ? '已配置 AI 服务，但尚未打开「启用 AI 助手」开关。'
+                        : t('ai.chat.noProviderHint')}
+                    </p>
+                  </div>
                   <div className="flex flex-wrap gap-2">
                     {hasProvider && !config.enabled && (
                       <button
                         type="button"
                         onClick={() => void handleQuickEnableAi()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-medium text-white hover:opacity-90"
                       >
                         <Sparkles className="h-3.5 w-3.5" />
                         <span>立即启用 AI 助手</span>
@@ -463,8 +475,8 @@ export function AiAssistantPage() {
                       onClick={openAiSettings}
                       className={
                         hasProvider && !config.enabled
-                          ? 'inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover'
-                          : 'inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90'
+                          ? 'inline-flex items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3.5 py-2 text-xs font-medium text-text-primary hover:bg-bg-hover'
+                          : 'inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-medium text-white hover:opacity-90'
                       }
                     >
                       <Settings className="h-3.5 w-3.5" />
@@ -552,7 +564,7 @@ export function AiAssistantPage() {
           <div className="border-t border-border bg-bg-secondary p-3 flex items-center gap-2">
             <input
               type="text"
-              className="flex-1 rounded-lg border border-border bg-bg-primary px-3 py-2 text-sm"
+              className="flex-1 min-h-[40px] rounded-xl border border-border bg-bg-primary px-3.5 py-2 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
               placeholder={t('ai.chat.placeholder')}
               value={input}
               disabled={sending}
@@ -568,7 +580,7 @@ export function AiAssistantPage() {
               <button
                 type="button"
                 onClick={handleStop}
-                className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-2 text-sm"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3.5 py-2 text-sm font-medium text-text-primary hover:bg-bg-hover"
               >
                 <Square className="h-4 w-4" />
                 <span>{t('ai.chat.stop')}</span>
@@ -577,7 +589,7 @@ export function AiAssistantPage() {
               <button
                 type="button"
                 onClick={() => void handleSend()}
-                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-2 text-sm text-white hover:opacity-90"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-white hover:opacity-90"
               >
                 <Send className="h-4 w-4" />
                 <span>{t('ai.chat.send')}</span>
@@ -591,7 +603,7 @@ export function AiAssistantPage() {
       {subTab === 'plans' && (
         <div className="flex-1 overflow-y-auto p-4 space-y-5">
           {/* Section 1: MAA Scheduled Execution Policies */}
-          <section className="rounded-xl border border-border bg-bg-secondary p-4 space-y-3">
+          <section className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="space-y-0.5">
                 <h2 className="flex items-center gap-2 text-sm font-semibold text-text-primary">
@@ -607,7 +619,7 @@ export function AiAssistantPage() {
                   aria-label="选择实例"
                   value={scheduleInstanceId}
                   onChange={(e) => setSelectedScheduleInstanceId(e.target.value)}
-                  className="rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-primary"
+                  className="rounded-xl border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-primary"
                 >
                   {instances.map((inst) => (
                     <option key={inst.id} value={inst.id}>
@@ -620,12 +632,14 @@ export function AiAssistantPage() {
             {scheduleInstanceId ? (
               <SchedulePolicyEditor instanceId={scheduleInstanceId} />
             ) : (
-              <p className="text-xs text-text-muted">{t('ai.plans.empty')}</p>
+              <p className="rounded-xl border border-dashed border-border bg-bg-primary/50 p-3.5 text-xs text-text-secondary">
+                暂无可用任务实例，加载任务配置后即可在此添加定时执行策略。
+              </p>
             )}
           </section>
 
           {/* Section 2: Periodic Farming & Growth Plans (former Long-Term Plans) */}
-          <section className="rounded-xl border border-border bg-bg-secondary p-4 space-y-3">
+          <section className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-3">
             <div className="space-y-0.5">
               <h2 className="flex items-center gap-2 text-sm font-semibold text-text-primary">
                 <Sparkles className="h-4 w-4 text-accent" />
@@ -634,7 +648,7 @@ export function AiAssistantPage() {
               <p className="text-xs text-text-secondary">{t('ai.plans.planSectionHint')}</p>
             </div>
             {plans.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-border bg-bg-primary/50 p-4 text-xs text-text-secondary">
+              <p className="rounded-xl border border-dashed border-border bg-bg-primary/50 p-3.5 text-xs text-text-secondary">
                 {t('ai.plans.empty')}
               </p>
             ) : (
@@ -708,7 +722,9 @@ export function AiAssistantPage() {
       {subTab === 'tasks' && (
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
           {tasks.length === 0 ? (
-            <p className="text-sm text-text-secondary">{t('ai.tasks.empty')}</p>
+            <div className="rounded-2xl border border-dashed border-border bg-bg-secondary p-6 text-center text-xs text-text-secondary">
+              {t('ai.tasks.empty')}
+            </div>
           ) : (
             tasks.map((task) => (
               <div key={task.taskId} className="space-y-1.5">

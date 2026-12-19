@@ -2,6 +2,7 @@ import './fgoBattleStage.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  ArrowLeftRight,
   Check,
   FastForward,
   Play,
@@ -35,7 +36,7 @@ import {
 import type { SimulationState } from './chaldeaSimulation';
 import type { SimulationCard } from './simulationPlan';
 
-const servantAccentColors = ['#c62828', '#0277bd', '#f57f17'];
+const servantAccentColors = ['#dc2626', '#2563eb', '#d97706'];
 
 const actionChipColor = (action: Action) =>
   action.type === 'servantSkill'
@@ -43,12 +44,12 @@ const actionChipColor = (action: Action) =>
     : action.type === 'masterSkill'
       ? '#0f766e'
       : action.type === 'enemyTarget'
-        ? '#15803d'
+        ? '#16a34a'
         : action.type === 'commandSpell'
-          ? '#9f1239'
+          ? '#be123c'
           : action.type === 'orderChange'
             ? '#b45309'
-            : '#334155';
+            : '#475569';
 
 type SkillChoice = {
   type: 'servantSkill' | 'masterSkill' | 'commandSpell';
@@ -165,7 +166,7 @@ export function FgoBattleStageEditor({
     root.current
       ?.querySelector<HTMLElement>(resetting ? '[role=alertdialog] button' : '[data-stage-focus]')
       ?.focus();
-  }, [attackOpen, swapOpen, choice, confirmSkill, resetting]);
+  }, [attackOpen, swapOpen, choice, confirmSkill, resetting, masterDrawerOpen]);
 
   const commit = (edit: () => string, after: () => void) => {
     try {
@@ -199,6 +200,7 @@ export function FgoBattleStageEditor({
     setSpecial(initialSpecial);
     setMultiple(false);
     setConfirmSkill(null);
+    setMasterDrawerOpen(false);
     setChoice(next);
   };
 
@@ -239,8 +241,8 @@ export function FgoBattleStageEditor({
       openTargetSelector(next, null);
       return;
     }
-    // FGO-style "Skill Confirmation" toggle (top-right, default OFF).
     if (editorPrefs.skillConfirm) {
+      setMasterDrawerOpen(false);
       setConfirmSkill(next);
       return;
     }
@@ -290,7 +292,6 @@ export function FgoBattleStageEditor({
     attack(nextWave);
   };
 
-  // Build 3-card chain preview for standard FGA Attack screen
   const chainPreviewSlots = useMemo(() => {
     const slots: { kind: 'face' | 'np'; label: string }[] = [];
     for (let i = 0; i < cards; i++) {
@@ -309,14 +310,6 @@ export function FgoBattleStageEditor({
     }
     return slots.slice(0, 3);
   }, [cards, nps, snapshot.frontline, t]);
-
-  // Fan cards behind Attack orb derived from frontline servants' card decks
-  const fanColors = useMemo(() => {
-    const deck = snapshot.frontline.flatMap((s) => s.cards.slice(0, 2));
-    return [0, 1, 2, 3, 4].map((i) => CARD_META[deck[i] ?? (i % 3) + 1]?.color ?? '#ef4444');
-  }, [snapshot.frontline]);
-
-  const aliveEnemyCount = snapshot.enemies.filter((e) => !e.isPlaceholder && (e.hp === null || e.hp > 0)).length || 3;
 
   const targetChoicesList =
     special === 'two'
@@ -355,101 +348,76 @@ export function FgoBattleStageEditor({
           back();
         }}
       >
-        {snapshot.battleBgUrl && (
-          <FgoAssetImage src={snapshot.battleBgUrl} className="fgo-stage-bg" />
-        )}
-        <div className="fgo-stage-vignette" aria-hidden="true" />
-
         <div className="fgo-stage-rotate-notice">
-          <p>{t('skill.landscapeHint')}</p>
-          <button className="fgo-back-oval" aria-label={t('skill.done')} onClick={onClose}>
+          <p className="text-sm text-text-secondary">{t('skill.landscapeHint')}</p>
+          <button
+            type="button"
+            className="fgo-tool-btn fgo-tool-btn-primary px-5"
+            aria-label={t('skill.done')}
+            onClick={onClose}
+          >
             {t('skill.back')}
           </button>
         </div>
 
         {!parsed.plan ? (
           <div className="fgo-stage-layer items-center justify-center">
-            <p role="alert" className="p-6 text-center">
+            <p role="alert" className="p-4 text-center text-sm text-error">
               {t('skill.unsupported')}
             </p>
-            <button className="fgo-back-oval" aria-label={t('skill.done')} onClick={onClose}>
+            <button
+              type="button"
+              className="fgo-tool-btn fgo-tool-btn-primary px-5"
+              aria-label={t('skill.done')}
+              onClick={onClose}
+            >
               {t('skill.back')}
             </button>
           </div>
         ) : (
           <div className="fgo-stage-layer" inert={resetting}>
-            {/* TOP HUD: Enemies Left + Telemetry & Skill Confirmation & Master Right */}
+            {/* TOP HUD: Clean FGO Enemy Targets Left + Wave/Turn, Skill Confirm, Command Spell & Done Right */}
             <header className="fgo-top-hud">
               <div className="fgo-enemy-row" role="group" aria-label={t('skill.enemyTargets')}>
-                {snapshot.enemies.map((enemy, idx) => {
+                {snapshot.enemies.map((enemy) => {
                   const target = enemy.targetCode;
                   const isTargeted =
-                    enemyTarget?.type === 'enemyTarget'
-                      ? enemyTarget.target === target
-                      : idx === 0 && !enemy.isPlaceholder;
-                  const hpPct =
-                    enemy.hp !== null && enemy.maxHp && enemy.maxHp > 0
-                      ? Math.max(0, Math.min(100, (enemy.hp / enemy.maxHp) * 100))
-                      : 100;
+                    enemyTarget?.type === 'enemyTarget' && enemyTarget.target === target;
+                  const hasRealHp = enemy.hp !== null && enemy.maxHp && enemy.maxHp > 0;
+                  const hpPct = hasRealHp
+                    ? Math.max(0, Math.min(100, (enemy.hp! / enemy.maxHp!) * 100))
+                    : 0;
                   return (
                     <button
                       key={target}
                       type="button"
                       className="fgo-enemy-card"
                       aria-label={t('skill.enemy', { number: target })}
-                      aria-pressed={enemyTarget?.type === 'enemyTarget' && enemyTarget.target === target}
+                      aria-pressed={isTargeted}
                       onClick={() => insert({ type: 'enemyTarget', target })}
                     >
                       <div className="fgo-enemy-card-head">
-                        <div className="fgo-enemy-avatar-wrap">
-                          <FgoAssetImage
-                            src={enemy.icon}
-                            className="fgo-enemy-avatar"
-                            fallback={<span className="text-xs font-bold text-slate-300">E{target}</span>}
-                          />
-                          {enemy.classIcon && (
-                            <FgoAssetImage src={enemy.classIcon} className="fgo-enemy-class-badge" />
-                          )}
-                        </div>
-                        <div className="fgo-enemy-meta">
-                          <div className="fgo-enemy-lv-row">
-                            <span>{enemy.lv ? `Lv.${enemy.lv}` : t('skill.enemyLabel', { number: target })}</span>
-                            {enemy.hpBars > 1 && (
-                              <span className="fgo-break-gems" aria-hidden="true">
-                                {Array.from({ length: Math.min(enemy.hpBars, 4) }, (_, gi) => (
-                                  <span key={gi} className="fgo-break-gem" />
-                                ))}
-                              </span>
-                            )}
-                          </div>
-                          <div className="fgo-enemy-name">
-                            {enemy.name || t('skill.enemyLabel', { number: target })}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="fgo-enemy-hp-bar">
-                        <div className="fgo-enemy-hp-fill" style={{ width: `${hpPct}%` }} />
-                      </div>
-                      <div className="fgo-enemy-foot">
-                        <span className="fgo-enemy-hp-text">
-                          {enemy.hp !== null ? enemy.hp.toLocaleString() : '—'}
+                        {enemy.icon ? (
+                          <FgoAssetImage src={enemy.icon} className="fgo-enemy-avatar" />
+                        ) : (
+                          <span className="fgo-enemy-badge">E{target}</span>
+                        )}
+                        <span className="fgo-enemy-name">
+                          {enemy.name || t('skill.enemyLabel', { number: target })}
                         </span>
-                        {enemy.maxCharge > 0 && (
-                          <span className="fgo-charge-pips" aria-label={t('skill.battleCharge')}>
-                            {Array.from({ length: Math.min(enemy.maxCharge, 5) }, (_, pi) => (
-                              <span
-                                key={pi}
-                                className="fgo-charge-pip"
-                                data-filled={pi < enemy.charge}
-                              />
-                            ))}
+                        {isTargeted && (
+                          <span className="fgo-enemy-target-tag" aria-hidden="true">
+                            {t('skill.battleTargetLock')}
                           </span>
                         )}
                       </div>
-                      {isTargeted && (
-                        <span className="fgo-target-lock" aria-hidden="true">
-                          {t('skill.battleTargetLock')}
-                        </span>
+                      {hasRealHp && (
+                        <div className="fgo-enemy-hp-row">
+                          <div className="fgo-enemy-hp-bar">
+                            <div className="fgo-enemy-hp-fill" style={{ width: `${hpPct}%` }} />
+                          </div>
+                          <span className="fgo-enemy-hp-text">{enemy.hp!.toLocaleString()}</span>
+                        </div>
                       )}
                     </button>
                   );
@@ -457,72 +425,61 @@ export function FgoBattleStageEditor({
               </div>
 
               <div className="fgo-top-right">
-                <div className="fgo-telemetry-stack">
-                  <div className="fgo-telemetry-box" title={snapshot.questName || name}>
-                    <span className="fgo-telemetry-label">{t('skill.battleWaveLabel')}</span>
-                    <span className="fgo-telemetry-val">
-                      {wave + 1}/{snapshot.totalWaves}
-                    </span>
-                    <span className="fgo-telemetry-label">{t('skill.battleEnemiesLeft')}</span>
-                    <span className="fgo-telemetry-val">
-                      {t('skill.battleEnemiesCount', { count: aliveEnemyCount })}
-                    </span>
-                    <span className="fgo-telemetry-label">{t('skill.battleTurnLabel')}</span>
-                    <span className="fgo-telemetry-val">
-                      {t('skill.battleTurnValue', { turn: turn + 1 })}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="fgo-confirm-toggle"
-                    aria-pressed={editorPrefs.skillConfirm}
-                    title={t('skill.confirmToggleHint')}
-                    onClick={() => updateEditorPrefs({ skillConfirm: !editorPrefs.skillConfirm })}
-                  >
-                    <span className="fgo-confirm-dot" aria-hidden="true" />
-                    <span>{t('skill.confirmToggle')}</span>
-                  </button>
+                <div className="fgo-telemetry-pill" title={snapshot.questName || name}>
+                  <span>
+                    W{wave + 1}/{snapshot.totalWaves}
+                  </span>
+                  <span className="fgo-telemetry-muted">·</span>
+                  <span>T{turn + 1}</span>
                 </div>
 
+                <button
+                  type="button"
+                  className="fgo-confirm-toggle"
+                  aria-pressed={editorPrefs.skillConfirm}
+                  title={t('skill.confirmToggleHint')}
+                  onClick={() => updateEditorPrefs({ skillConfirm: !editorPrefs.skillConfirm })}
+                >
+                  <span className="fgo-confirm-dot" aria-hidden="true" />
+                  <span>{t('skill.confirmToggle')}</span>
+                </button>
+
                 {!attackOpen && (
-                  <div className="fgo-master-cluster">
-                    <button
-                      type="button"
-                      className="fgo-cs-btn"
-                      aria-label={t('skill.commandSpell')}
-                      onClick={() =>
-                        handleSkillClick({ type: 'commandSpell', skill: 'o' })
-                      }
-                    >
-                      <span className="fgo-cs-label">{t('skill.commandSpell')}</span>
-                      <span className="fgo-cs-count">{snapshot.commandSpellsRemaining}/3</span>
-                    </button>
-                    <div
-                      className="fgo-master-portrait-box"
-                      title={snapshot.mysticCode.name || t('formation.master')}
-                    >
-                      <FgoAssetImage
-                        src={snapshot.mysticCode.masterFace}
-                        fallback={<span className="text-xs font-bold text-amber-200">Master</span>}
-                      />
-                    </div>
-                  </div>
+                  <button
+                    type="button"
+                    className="fgo-cs-btn"
+                    aria-label={t('skill.commandSpell')}
+                    onClick={() => handleSkillClick({ type: 'commandSpell', skill: 'o' })}
+                  >
+                    <span>{t('skill.commandSpell')}</span>
+                    <span className="fgo-cs-count">{snapshot.commandSpellsRemaining}/3</span>
+                  </button>
                 )}
+
+                <button
+                  type="button"
+                  className="fgo-tool-btn fgo-tool-btn-primary"
+                  aria-label={t('skill.done')}
+                  onClick={onClose}
+                >
+                  <Check size={14} />
+                  <span>{t('skill.finishLabel')}</span>
+                </button>
               </div>
             </header>
 
             {editError && (
-              <p role="alert" className="rounded bg-red-950/90 px-3 py-1 text-xs text-red-200">
+              <p role="alert" className="rounded-lg border border-error/30 bg-error/10 px-3 py-1 text-xs text-error">
                 {t('skill.invalidEdit')}
               </p>
             )}
             {liveSim?.error && (
-              <p role="alert" className="rounded bg-red-950/90 px-3 py-1 text-xs text-red-200">
+              <p role="alert" className="rounded-lg border border-error/30 bg-error/10 px-3 py-1 text-xs text-error">
                 {t(`simulation.errors.${liveSim.error}`, { defaultValue: liveSim.error })}
               </p>
             )}
 
-            {/* MIDDLE STAGE: Either Attack Card Selection or Timeline + Right Master Rail */}
+            {/* MAIN CONTENT: Either Attack Phase OR Timeline + Clean FGO Bottom Control Deck */}
             {attackOpen ? (
               <section className="fgo-attack-stage" aria-label={t('skill.attack')}>
                 <div className="fgo-np-row">
@@ -550,31 +507,40 @@ export function FgoBattleStageEditor({
                           )
                         }
                       >
-                        <FgoAssetImage
-                          src={svt?.commandIcon}
-                          fallbackSrc={svt?.faceIcon}
-                          className="fgo-np-card-art"
-                        />
-                        <div className="fgo-np-card-scrim" aria-hidden="true" />
-                        {selected && (
-                          <span className="fgo-np-order-medal" aria-hidden="true">
-                            {orderIdx + 1}st
+                        <div className="fgo-np-card-top">
+                          <span
+                            className="fgo-slot-badge"
+                            style={{ backgroundColor: servantAccentColors[i] }}
+                          >
+                            {i + 1}
                           </span>
-                        )}
-                        {affinity !== 'neutral' && (
-                          <span className="fgo-affinity-tag" data-affinity={affinity}>
-                            {t(
-                              affinity === 'advantage'
-                                ? 'skill.battleAdvantage'
-                                : 'skill.battleDisadvantage',
+                          <div className="flex items-center gap-1">
+                            {affinity !== 'neutral' && (
+                              <span className="fgo-affinity-tag" data-affinity={affinity}>
+                                {t(
+                                  affinity === 'advantage'
+                                    ? 'skill.battleAdvantage'
+                                    : 'skill.battleDisadvantage',
+                                )}
+                              </span>
                             )}
-                          </span>
-                        )}
-                        <div className="fgo-np-card-text">
-                          {svt?.npInfo?.ruby && <div className="fgo-np-ruby">{svt.npInfo.ruby}</div>}
+                            {selected && (
+                              <span className="fgo-np-order-medal" aria-hidden="true">
+                                {orderIdx + 1}st
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="space-y-0.5">
                           <div className="fgo-np-name">
                             {svt?.npInfo?.name ||
-                              (svt?.name ? `${svt.name} · ${t('skill.npLabel')}` : `${t('skill.servant', { number: i + 1 })} ${t('skill.npLabel')}`)}
+                              (svt?.name
+                                ? `${svt.name} · ${t('skill.npLabel')}`
+                                : `${t('skill.servant', { number: i + 1 })} ${t('skill.npLabel')}`)}
+                          </div>
+                          <div className="fgo-np-sub">
+                            {svt?.name || t('skill.servant', { number: i + 1 })}
                           </div>
                         </div>
                       </button>
@@ -582,10 +548,9 @@ export function FgoBattleStageEditor({
                   })}
                 </div>
 
-                {/* Live Simulation 5-Card Interactive Hand */}
                 {liveSim?.active && liveSim.state && liveNormalCardsNeeded > 0 && (
-                  <div className="space-y-2 text-center">
-                    <p className="text-xs font-semibold text-amber-200">
+                  <div className="space-y-1.5 text-center">
+                    <p className="text-xs font-medium text-text-secondary">
                       {t('skill.battleLiveSimChooseCards', {
                         count: liveNormalCardsNeeded,
                         before: cards,
@@ -608,7 +573,10 @@ export function FgoBattleStageEditor({
                               type="button"
                               className="fgo-command-card"
                               data-card={c.cardType}
-                              disabled={!c.available || (!isPicked && simSelectedCards.length >= liveNormalCardsNeeded)}
+                              disabled={
+                                !c.available ||
+                                (!isPicked && simSelectedCards.length >= liveNormalCardsNeeded)
+                              }
                               aria-pressed={isPicked}
                               onClick={() =>
                                 setSimSelectedCards((prev) =>
@@ -618,23 +586,17 @@ export function FgoBattleStageEditor({
                                 )
                               }
                             >
-                              <FgoAssetImage
-                                src={svt?.commandIcon}
-                                fallbackSrc={svt?.faceIcon}
-                                className="fgo-np-card-art"
-                              />
-                              <div className="fgo-np-card-scrim" aria-hidden="true" />
+                              <span className="text-[11px] text-text-secondary truncate max-w-full">
+                                {svt?.name || t('skill.servant', { number: c.actor + 1 })}
+                              </span>
+                              <span className="text-sm font-bold text-text-primary">
+                                {cardMeta?.labelZh ?? cardMeta?.short ?? String(c.cardType)}
+                              </span>
                               {isPicked && (
                                 <span className="fgo-np-order-medal" aria-hidden="true">
                                   #{pickIdx + 1}
                                 </span>
                               )}
-                              {svt?.isSupport && (
-                                <span className="fgo-support-ribbon">{t('skill.battleSupportBadge')}</span>
-                              )}
-                              <div className="fgo-command-card-banner">
-                                {cardMeta?.labelZh ?? cardMeta?.short ?? String(c.cardType)}
-                              </div>
                             </button>
                           );
                         })}
@@ -644,8 +606,8 @@ export function FgoBattleStageEditor({
 
                 <div className="fgo-attack-controls-bar">
                   <div className="flex flex-wrap items-center gap-3">
-                    <div role="group" aria-label={t('skill.beforeNp')} className="flex items-center gap-2">
-                      <span className="text-xs text-slate-300">{t('skill.beforeNp')}</span>
+                    <div role="group" aria-label={t('skill.beforeNp')} className="flex items-center gap-1.5">
+                      <span className="text-xs text-text-secondary">{t('skill.beforeNp')}</span>
                       {[0, 1, 2].map((n) => (
                         <button
                           key={n}
@@ -668,22 +630,29 @@ export function FgoBattleStageEditor({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className="fgo-tool-btn"
+                      onClick={() => setAttackOpen(false)}
+                    >
+                      {t('skill.back')}
+                    </button>
                     {liveSim?.active ? (
                       <button
                         type="button"
-                        className="fgo-tool-btn fgo-tool-btn-sim"
+                        className="fgo-tool-btn fgo-tool-btn-primary"
                         disabled={liveSim.busy || simSelectedCards.length !== liveNormalCardsNeeded}
                         onClick={() => void executeLiveSimAttack()}
                       >
-                        <Play size={15} />
+                        <Play size={14} />
                         {t('skill.battleLiveSimExecuteTurn')}
                       </button>
                     ) : (
                       <>
                         <button
                           type="button"
-                          className="fgo-tool-btn fgo-tool-btn-primary"
+                          className="fgo-tool-btn"
                           aria-label={t('skill.nextTurn')}
                           onClick={() => attack(false)}
                         >
@@ -695,30 +664,22 @@ export function FgoBattleStageEditor({
                           aria-label={t('skill.nextWave')}
                           onClick={() => attack(true)}
                         >
-                          <FastForward size={15} />
+                          <FastForward size={14} />
                           {t('skill.nextWaveLabel')}
                         </button>
                       </>
                     )}
-                    <button
-                      type="button"
-                      className="fgo-back-oval"
-                      onClick={() => setAttackOpen(false)}
-                    >
-                      {t('skill.back')}
-                    </button>
                   </div>
                 </div>
               </section>
             ) : (
-              <div className="fgo-middle-stage">
-                {/* Floating Translucent Timeline & Quick Edit Dock */}
+              <>
+                {/* Action Sequence Timeline + Compact Edit Bar */}
                 <div className="fgo-timeline-dock">
                   <div className="fgo-timeline-strip" aria-label={t('skill.history')}>
                     <button
                       type="button"
-                      className="fgo-action-chip"
-                      style={{ backgroundColor: '#334155' }}
+                      className="fgo-action-chip fgo-action-chip-neutral"
                       aria-label={t('skill.start')}
                       aria-pressed={wave === 0 && turn === 0 && cursor === 0}
                       onClick={() => {
@@ -736,8 +697,7 @@ export function FgoBattleStageEditor({
                               <button
                                 key={`${w}-${tr}-sep`}
                                 type="button"
-                                className="fgo-action-chip"
-                                style={{ backgroundColor: '#475569' }}
+                                className="fgo-action-chip fgo-action-chip-neutral"
                                 aria-label={
                                   tr === 0
                                     ? t('skill.wave', { number: w + 1 })
@@ -772,16 +732,10 @@ export function FgoBattleStageEditor({
                                 setCursor(i + 1);
                               }}
                             >
-                              {vis.actorIcon && (
-                                <FgoAssetImage src={vis.actorIcon} className="fgo-chip-mini-img" />
-                              )}
                               {vis.skillIcon && (
                                 <FgoAssetImage src={vis.skillIcon} className="fgo-chip-mini-img" />
                               )}
                               <span>{cmdText}</span>
-                              {vis.targetIcon && (
-                                <FgoAssetImage src={vis.targetIcon} className="fgo-chip-mini-img" />
-                              )}
                             </button>
                           );
                         }),
@@ -805,7 +759,7 @@ export function FgoBattleStageEditor({
                       }}
                     >
                       <Trash2 size={14} />
-                      {t('skill.deleteLabel')}
+                      <span>{t('skill.deleteLabel')}</span>
                     </button>
                     <button
                       type="button"
@@ -832,7 +786,7 @@ export function FgoBattleStageEditor({
                       onClick={() => setResetting(true)}
                     >
                       <RotateCcw size={14} />
-                      {t('skill.reset')}
+                      <span>{t('skill.reset')}</span>
                     </button>
                     {configuration && onImportSimulation && (
                       <button
@@ -841,7 +795,7 @@ export function FgoBattleStageEditor({
                         onClick={() => setSimulating(true)}
                       >
                         <Sparkles size={14} />
-                        {t('simulation.title')}
+                        <span>{t('simulation.title')}</span>
                       </button>
                     )}
                     {liveSim && (
@@ -853,7 +807,9 @@ export function FgoBattleStageEditor({
                         onClick={() => (liveSim.active ? liveSim.onStop() : liveSim.onStart())}
                       >
                         <Play size={14} />
-                        {liveSim.active ? t('skill.battleLiveSimStop') : t('skill.battleLiveSimToggle')}
+                        <span>
+                          {liveSim.active ? t('skill.battleLiveSimStop') : t('skill.battleLiveSimToggle')}
+                        </span>
                       </button>
                     )}
                     {liveSim?.active && liveSim.canImportTrace && liveSim.onImportTrace && (
@@ -865,294 +821,303 @@ export function FgoBattleStageEditor({
                         {t('skill.battleLiveSimImport')}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className="fgo-tool-btn fgo-tool-btn-primary ml-auto"
-                      aria-label={t('skill.done')}
-                      onClick={onClose}
-                    >
-                      <Check size={15} />
-                      {t('skill.finishLabel')}
-                    </button>
                   </div>
                 </div>
 
-                {/* Right-Side FGO Master Skill Slide-Out Drawer */}
-                <div className="fgo-right-rail">
-                  <div className="fgo-master-drawer-wrap">
-                    {masterDrawerOpen && (
-                      <div className="fgo-master-drawer" role="group" aria-label={t('skill.masterSkills')}>
-                        {'jkl'.split('').map((skillCode, i) => {
-                          const mcSkill = snapshot.mysticCode.skills[i];
-                          const onCd = (mcSkill?.remainingCooldown ?? 0) > 0;
-                          return (
-                            <button
-                              key={skillCode}
-                              type="button"
-                              className="fgo-skill-btn"
-                              style={{ width: 52, height: 52 }}
-                              data-on-cd={onCd}
-                              title={mcSkill?.name || t('skill.master', { number: i + 1 })}
-                              aria-label={t('skill.master', { number: i + 1 })}
-                              onClick={() =>
-                                handleSkillClick({
-                                  type: 'masterSkill',
-                                  skill: skillCode,
-                                  visual: mcSkill,
-                                  actorName: snapshot.mysticCode.name || t('skill.masterSkills'),
-                                })
-                              }
-                            >
-                              <FgoAssetImage
-                                src={mcSkill?.icon}
-                                fallback={<span className="fgo-skill-fallback-letter">{skillCode}</span>}
-                              />
-                              {onCd && (
-                                <span className="fgo-skill-cd-overlay">
-                                  {t('skill.cooldownRemaining', { turns: mcSkill.remainingCooldown })}
-                                </span>
+                {/* BOTTOM FGO CONTROL DECK: 3 Frontline Servants + Right Master/Attack Column */}
+                <section className="fgo-bottom-hud" aria-label={t('skill.title')}>
+                  <div className="fgo-servants-row">
+                    {snapshot.frontline.map((svt, servantIdx) => {
+                      const hasHp = svt.hp !== null && svt.maxHp && svt.maxHp > 0;
+                      const hpPct = hasHp
+                        ? Math.max(0, Math.min(100, (svt.hp! / svt.maxHp!) * 100))
+                        : 100;
+                      const npPercent = svt.np !== null ? Math.floor(svt.np / 100) : null;
+                      const npFillPct = npPercent !== null ? Math.min(100, npPercent) : 0;
+                      const showGauges = hasHp || npPercent !== null;
+
+                      return (
+                        <article key={servantIdx} className="fgo-servant-card">
+                          <div className="fgo-servant-head">
+                            {svt.faceIcon ? (
+                              <FgoAssetImage src={svt.faceIcon} className="fgo-servant-avatar" />
+                            ) : (
+                              <span
+                                className="fgo-slot-badge"
+                                style={{ backgroundColor: servantAccentColors[servantIdx] }}
+                              >
+                                {servantIdx + 1}
+                              </span>
+                            )}
+                            <div className="fgo-servant-title">
+                              <span className="fgo-servant-name">
+                                {svt.name || t('skill.servant', { number: servantIdx + 1 })}
+                              </span>
+                              {svt.lv !== null && (
+                                <span className="fgo-servant-sub">Lv.{svt.lv}</span>
                               )}
-                            </button>
-                          );
-                        })}
-                        <button
-                          type="button"
-                          className="fgo-mc-swap-pill"
-                          onClick={() => {
-                            setMasterDrawerOpen(false);
-                            setSwapOpen(true);
-                          }}
-                        >
-                          {t('skill.swap')}
-                        </button>
-                      </div>
-                    )}
+                            </div>
+                            {svt.isSupport && (
+                              <span className="fgo-support-badge">
+                                {svt.isStoryNpc ? t('skill.battleNpcBadge') : t('skill.battleSupportBadge')}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="fgo-skill-bar">
+                            {svt.skills.map((sk, skIdx) => {
+                              const onCd = sk.remainingCooldown > 0;
+                              return (
+                                <button
+                                  key={sk.code}
+                                  type="button"
+                                  className="fgo-skill-btn"
+                                  data-on-cd={onCd}
+                                  style={
+                                    !sk.icon
+                                      ? { borderTopWidth: 3, borderTopColor: servantAccentColors[servantIdx] }
+                                      : undefined
+                                  }
+                                  title={
+                                    sk.name
+                                      ? `${sk.name}${sk.baseCooldown ? ` (${t('skill.cooldownBase', { turns: sk.baseCooldown })})` : ''}`
+                                      : t('skill.servantSkill', {
+                                          servant: servantIdx + 1,
+                                          skill: skIdx + 1,
+                                        })
+                                  }
+                                  aria-label={t('skill.servantSkill', {
+                                    servant: servantIdx + 1,
+                                    skill: skIdx + 1,
+                                  })}
+                                  onClick={() =>
+                                    handleSkillClick({
+                                      type: 'servantSkill',
+                                      skill: sk.code,
+                                      visual: sk,
+                                      actorName:
+                                        svt.name || t('skill.servant', { number: servantIdx + 1 }),
+                                    })
+                                  }
+                                >
+                                  <span className="fgo-skill-slot-tag" aria-hidden="true">
+                                    {skIdx + 1}
+                                  </span>
+                                  {sk.icon ? (
+                                    <FgoAssetImage src={sk.icon} className="fgo-skill-icon-img" />
+                                  ) : (
+                                    <span className="fgo-skill-fallback-letter">{sk.code}</span>
+                                  )}
+                                  {onCd && (
+                                    <span className="fgo-skill-cd-overlay">
+                                      {t('skill.cooldownRemaining', { turns: sk.remainingCooldown })}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {showGauges && (
+                            <div className="fgo-gauges">
+                              {hasHp && (
+                                <div className="fgo-gauge-row">
+                                  <span className="fgo-gauge-label">{t('skill.battleHp')}</span>
+                                  <div className="fgo-gauge-track">
+                                    <div className="fgo-hp-fill" style={{ width: `${hpPct}%` }} />
+                                  </div>
+                                  <span className="fgo-gauge-num">{svt.hp!.toLocaleString()}</span>
+                                </div>
+                              )}
+                              {npPercent !== null && (
+                                <div className="fgo-gauge-row">
+                                  <span className="fgo-gauge-label">{t('skill.battleNp')}</span>
+                                  <div className="fgo-gauge-track">
+                                    <div
+                                      className="fgo-np-fill"
+                                      data-ready={npPercent >= 100}
+                                      style={{ width: `${npFillPct}%` }}
+                                    />
+                                  </div>
+                                  <span className="fgo-gauge-num">{npPercent}%</span>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+
+                  {/* Right FGO Action Column: Master Skills + Attack */}
+                  <div className="fgo-action-column">
                     <button
                       type="button"
-                      className="fgo-diamond-btn"
+                      className="fgo-master-btn"
                       aria-expanded={masterDrawerOpen}
                       aria-label={t('skill.masterSkills')}
-                      onClick={() => setMasterDrawerOpen((prev) => !prev)}
+                      onClick={() => setMasterDrawerOpen(true)}
                     >
                       <span>{t('skill.masterSkills')}</span>
+                      {snapshot.mysticCode.name && (
+                        <span className="fgo-master-btn-sub">{snapshot.mysticCode.name}</span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="fgo-attack-btn"
+                      aria-label={t('skill.attack')}
+                      onClick={() => {
+                        setNps([]);
+                        setCards(0);
+                        setSimSelectedCards([]);
+                        setMasterDrawerOpen(false);
+                        setAttackOpen(true);
+                      }}
+                    >
+                      <span className="fgo-attack-btn-main">{t('skill.attack')}</span>
+                      <span className="fgo-attack-btn-sub">{t('skill.nextWaveLabel')}</span>
+                    </button>
+
+                    {liveSim?.active && (
+                      <div className="fgo-stars-badge">
+                        <span>✦</span>
+                        <span>
+                          {t('skill.battleCritStars')} {Math.round(snapshot.stars)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              </>
+            )}
+
+            {/* OVERLAY 0: Master Skills & Order Change Modal (Zero collision with Servant 3!) */}
+            {masterDrawerOpen && (
+              <div className="fgo-overlay-backdrop" onClick={() => setMasterDrawerOpen(false)}>
+                <section
+                  className="fgo-overlay-panel"
+                  style={{ width: 'min(480px, 100%)' }}
+                  role="dialog"
+                  aria-label={t('skill.masterSkills')}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="fgo-overlay-header">
+                    <h2 className="fgo-overlay-title">
+                      {snapshot.mysticCode.name || t('skill.masterSkills')}
+                    </h2>
+                    <button
+                      type="button"
+                      className="fgo-overlay-close"
+                      aria-label={t('skill.cancel')}
+                      onClick={() => setMasterDrawerOpen(false)}
+                    >
+                      <X size={16} />
                     </button>
                   </div>
-                </div>
+
+                  <div className="fgo-master-skills-grid" role="group" aria-label={t('skill.masterSkills')}>
+                    {'jkl'.split('').map((skillCode, i) => {
+                      const mcSkill = snapshot.mysticCode.skills[i];
+                      const onCd = (mcSkill?.remainingCooldown ?? 0) > 0;
+                      return (
+                        <button
+                          key={skillCode}
+                          type="button"
+                          data-stage-focus={i === 0 ? true : undefined}
+                          className="fgo-master-skill-card"
+                          data-on-cd={onCd}
+                          title={mcSkill?.name || t('skill.master', { number: i + 1 })}
+                          aria-label={t('skill.master', { number: i + 1 })}
+                          onClick={() =>
+                            handleSkillClick({
+                              type: 'masterSkill',
+                              skill: skillCode,
+                              visual: mcSkill,
+                              actorName: snapshot.mysticCode.name || t('skill.masterSkills'),
+                            })
+                          }
+                        >
+                          {mcSkill?.icon ? (
+                            <FgoAssetImage src={mcSkill.icon} className="fgo-skill-icon-img" />
+                          ) : (
+                            <span className="fgo-skill-fallback-letter">{skillCode}</span>
+                          )}
+                          <span className="text-xs font-medium text-text-secondary truncate max-w-full">
+                            {mcSkill?.name || t('skill.master', { number: i + 1 })}
+                          </span>
+                          {onCd && (
+                            <span className="fgo-skill-cd-overlay">
+                              {t('skill.cooldownRemaining', { turns: mcSkill.remainingCooldown })}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-border">
+                    <button
+                      type="button"
+                      className="fgo-tool-btn fgo-tool-btn-primary"
+                      onClick={() => {
+                        setMasterDrawerOpen(false);
+                        setSwapOpen(true);
+                      }}
+                    >
+                      <ArrowLeftRight size={14} />
+                      <span>{t('skill.swap')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="fgo-tool-btn"
+                      onClick={() => setMasterDrawerOpen(false)}
+                    >
+                      {t('skill.cancel')}
+                    </button>
+                  </div>
+                </section>
               </div>
             )}
 
-            {/* BOTTOM HUD: 3 Frontline Servants + Attack Orb */}
-            <section className="fgo-bottom-hud" aria-label={t('skill.title')}>
-              <div className="fgo-servants-row">
-                {snapshot.frontline.map((svt, servantIdx) => {
-                  const hpPct =
-                    svt.hp !== null && svt.maxHp && svt.maxHp > 0
-                      ? Math.max(0, Math.min(100, (svt.hp / svt.maxHp) * 100))
-                      : 100;
-                  const npPercent = svt.np !== null ? Math.floor(svt.np / 100) : null;
-                  const npFillPct = npPercent !== null ? Math.min(100, npPercent) : 0;
-                  return (
-                    <article
-                      key={servantIdx}
-                      className="fgo-servant-card"
-                      data-compact={attackOpen}
-                    >
-                      {!attackOpen && (
-                        <FgoAssetImage
-                          src={svt.statusIcon}
-                          fallbackSrc={svt.faceIcon}
-                          className="fgo-servant-portrait-bg"
-                        />
-                      )}
-                      {!attackOpen && svt.isSupport && (
-                        <span className="fgo-support-ribbon">
-                          {svt.isStoryNpc ? t('skill.battleNpcBadge') : t('skill.battleSupportBadge')}
-                        </span>
-                      )}
-
-                      {!attackOpen && svt.buffIcons.length > 0 && (
-                        <div className="fgo-buff-strip" aria-hidden="true">
-                          {svt.buffIcons.slice(0, 8).map((url, bi) => (
-                            <FgoAssetImage key={bi} src={url} className="fgo-buff-icon" />
-                          ))}
-                        </div>
-                      )}
-
-                      {!attackOpen && (
-                        <div className="fgo-skill-bar">
-                          {svt.skills.map((sk, skIdx) => {
-                            const onCd = sk.remainingCooldown > 0;
-                            const fallbackBg = servantAccentColors[servantIdx];
-                            return (
-                              <button
-                                key={sk.code}
-                                type="button"
-                                className="fgo-skill-btn"
-                                data-on-cd={onCd}
-                                style={!sk.icon ? { background: fallbackBg } : undefined}
-                                title={
-                                  sk.name
-                                    ? `${sk.name}${sk.baseCooldown ? ` (${t('skill.cooldownBase', { turns: sk.baseCooldown })})` : ''}`
-                                    : t('skill.servantSkill', {
-                                        servant: servantIdx + 1,
-                                        skill: skIdx + 1,
-                                      })
-                                }
-                                aria-label={t('skill.servantSkill', {
-                                  servant: servantIdx + 1,
-                                  skill: skIdx + 1,
-                                })}
-                                onClick={() =>
-                                  handleSkillClick({
-                                    type: 'servantSkill',
-                                    skill: sk.code,
-                                    visual: sk,
-                                    actorName: svt.name || t('skill.servant', { number: servantIdx + 1 }),
-                                  })
-                                }
-                              >
-                                <FgoAssetImage
-                                  src={sk.icon}
-                                  fallback={
-                                    <span className="fgo-skill-fallback-letter">{sk.code}</span>
-                                  }
-                                />
-                                <span className="fgo-skill-slot-tag" aria-hidden="true">
-                                  {skIdx + 1}
-                                </span>
-                                {onCd && (
-                                  <span className="fgo-skill-cd-overlay">
-                                    {t('skill.cooldownRemaining', { turns: sk.remainingCooldown })}
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      <div className="fgo-status-footer">
-                        <FgoAssetImage
-                          src={svt.classIcon}
-                          className="fgo-class-icon"
-                          fallback={
-                            <div
-                              className="fgo-class-fallback"
-                              style={{ backgroundColor: servantAccentColors[servantIdx] }}
-                              aria-hidden="true"
-                            >
-                              <span>{servantIdx + 1}</span>
-                            </div>
-                          }
-                        />
-                        <div className="fgo-gauges">
-                          <div className="fgo-gauge-row">
-                            <span className="fgo-gauge-label">{t('skill.battleHp')}</span>
-                            <div className="fgo-gauge-track">
-                              <div className="fgo-hp-fill" style={{ width: `${hpPct}%` }} />
-                            </div>
-                            <span className="fgo-gauge-num">
-                              {svt.hp !== null ? svt.hp.toLocaleString() : '—'}
-                            </span>
-                          </div>
-                          <div className="fgo-gauge-row">
-                            <span className="fgo-gauge-label">{t('skill.battleNp')}</span>
-                            <div className="fgo-gauge-track">
-                              <div
-                                className="fgo-np-fill"
-                                data-ready={(npPercent ?? 0) >= 100}
-                                style={{ width: `${npFillPct}%` }}
-                              />
-                            </div>
-                            <span className="fgo-gauge-num">
-                              {npPercent !== null ? `${npPercent}%` : '—'}
-                            </span>
-                          </div>
-                          <div className="fgo-servant-name-row">
-                            {svt.lv !== null && <span className="fgo-servant-lv">Lv.{svt.lv}</span>}
-                            <span className="fgo-servant-name">
-                              {svt.name || t('skill.servant', { number: servantIdx + 1 })}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-
-              {!attackOpen && (
-                <div className="fgo-attack-cluster">
-                  <div className="fgo-card-fan" aria-hidden="true">
-                    {fanColors.map((color, idx) => (
-                      <span
-                        key={idx}
-                        className="fgo-fan-mini-card"
-                        style={{
-                          background: color,
-                          transform: `rotate(${(idx - 2) * 11}deg) translateY(${Math.abs(idx - 2) * 3}px)`,
-                        }}
-                      />
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    className="fgo-attack-orb"
-                    aria-label={t('skill.attack')}
-                    onClick={() => {
-                      setNps([]);
-                      setCards(0);
-                      setSimSelectedCards([]);
-                      setMasterDrawerOpen(false);
-                      setAttackOpen(true);
-                    }}
-                  >
-                    <span className="fgo-attack-orb-main">{t('skill.attack')}</span>
-                    <span className="fgo-attack-orb-sub">Next Phase</span>
-                  </button>
-                  <div className="fgo-stars-badge">
-                    <span>✦</span>
-                    <span>
-                      {t('skill.battleCritStars')} {Math.round(snapshot.stars)}
-                    </span>
-                  </div>
-                </div>
-              )}
-            </section>
-
-            {/* OVERLAY 1: Skill Confirmation Modal (when top-right Skill Confirmation is ON) */}
+            {/* OVERLAY 1: Skill Confirmation Modal */}
             {confirmSkill && (
               <div className="fgo-overlay-backdrop" onClick={() => setConfirmSkill(null)}>
                 <section
                   className="fgo-overlay-panel"
+                  style={{ width: 'min(480px, 100%)' }}
                   role="dialog"
                   aria-label={t('skill.confirmUseTitle')}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <button
-                    type="button"
-                    className="fgo-overlay-close"
-                    aria-label={t('skill.cancel')}
-                    onClick={() => setConfirmSkill(null)}
-                  >
-                    <X size={18} />
-                  </button>
-                  <h2 className="fgo-overlay-title">{t('skill.confirmUseTitle')}</h2>
+                  <div className="fgo-overlay-header">
+                    <h2 className="fgo-overlay-title">{t('skill.confirmUseTitle')}</h2>
+                    <button
+                      type="button"
+                      className="fgo-overlay-close"
+                      aria-label={t('skill.cancel')}
+                      onClick={() => setConfirmSkill(null)}
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
                   <div className="fgo-confirm-card-head">
                     <FgoAssetImage
                       src={confirmSkill.visual?.icon}
                       className="fgo-confirm-skill-icon"
                       fallback={
-                        <div className="fgo-confirm-skill-icon grid place-items-center bg-slate-800 text-lg font-bold">
+                        <div className="fgo-confirm-skill-icon grid place-items-center bg-bg-tertiary text-base font-bold text-text-primary">
                           {confirmSkill.skill}
                         </div>
                       }
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="text-base font-bold">
-                        {confirmSkill.visual?.name || t('skill.targetTitle', { skill: confirmSkill.skill })}
+                      <div className="text-sm font-bold text-text-primary">
+                        {confirmSkill.visual?.name ||
+                          t('skill.targetTitle', { skill: confirmSkill.skill })}
                       </div>
-                      <div className="text-xs text-slate-300">
+                      <div className="text-xs text-text-secondary">
                         {confirmSkill.actorName}
                         {confirmSkill.visual?.level ? ` · Lv.${confirmSkill.visual.level}` : ''}
                         {confirmSkill.visual?.baseCooldown
@@ -1200,26 +1165,32 @@ export function FgoBattleStageEditor({
                   aria-label={t('skill.targetTitle', { skill: choice.skill })}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <button
-                    type="button"
-                    className="fgo-overlay-close"
-                    aria-label={t('skill.back')}
-                    onClick={() => setChoice(null)}
-                  >
-                    <X size={18} />
-                  </button>
-                  <h2 className="fgo-overlay-title">
-                    {choice.type === 'commandSpell'
-                      ? `${t('skill.commandSpell')} · ${t('skill.battleCommandSpellRemain', { count: snapshot.commandSpellsRemaining })}`
-                      : choice.visual?.name
-                        ? `${choice.visual.name} · ${t('skill.chooseTarget')}`
-                        : t('skill.chooseTarget')}
-                  </h2>
+                  <div className="fgo-overlay-header">
+                    <h2 className="fgo-overlay-title">
+                      {choice.type === 'commandSpell'
+                        ? `${t('skill.commandSpell')} · ${t('skill.battleCommandSpellRemain', { count: snapshot.commandSpellsRemaining })}`
+                        : choice.visual?.name
+                          ? `${choice.visual.name} · ${t('skill.chooseTarget')}`
+                          : t('skill.chooseTarget')}
+                    </h2>
+                    <button
+                      type="button"
+                      className="fgo-overlay-close"
+                      aria-label={t('skill.back')}
+                      onClick={() => setChoice(null)}
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
 
                   {choice.type === 'commandSpell' && (
-                    <div className="rounded-lg border border-red-400/60 bg-red-950/60 px-4 py-2 text-center text-sm">
-                      <strong className="text-amber-200">{t('skill.battleCommandSpellNpTitle')}</strong>
-                      <p className="text-xs text-red-100">{t('skill.battleCommandSpellNpDesc')}</p>
+                    <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-text-primary">
+                      <strong className="text-rose-600 dark:text-rose-400">
+                        {t('skill.battleCommandSpellNpTitle')}
+                      </strong>
+                      <span className="ml-2 text-text-secondary">
+                        {t('skill.battleCommandSpellNpDesc')}
+                      </span>
                     </div>
                   )}
 
@@ -1232,22 +1203,27 @@ export function FgoBattleStageEditor({
                             key={target}
                             type="button"
                             data-stage-focus={target === '1' ? true : undefined}
-                            className="fgo-target-portrait-btn"
+                            className="fgo-target-card"
                             aria-label={t(`skill.targets.${target}`)}
-                            style={
-                              !svt?.statusIcon && !svt?.faceIcon
-                                ? { background: servantAccentColors[index % 3] }
-                                : undefined
-                            }
+                            style={{ borderTopColor: servantAccentColors[index % 3] }}
                             onClick={() =>
                               multiple
                                 ? setTargets([...targets, target])
                                 : applyTargets([target])
                             }
                           >
-                            <FgoAssetImage src={svt?.statusIcon} fallbackSrc={svt?.faceIcon} />
-                            <span className="fgo-target-portrait-label">
-                              {svt?.name || t('skill.servantStack', { number: target })}
+                            {svt?.faceIcon ? (
+                              <FgoAssetImage src={svt.faceIcon} className="fgo-servant-avatar" />
+                            ) : (
+                              <span
+                                className="fgo-slot-badge"
+                                style={{ backgroundColor: servantAccentColors[index % 3] }}
+                              >
+                                {target}
+                              </span>
+                            )}
+                            <span className="text-sm font-semibold text-text-primary truncate max-w-full">
+                              {svt?.name || t('skill.servant', { number: target })}
                             </span>
                           </button>
                         );
@@ -1272,7 +1248,9 @@ export function FgoBattleStageEditor({
                           >
                             <span>{t(`skill.targets.${target}`)}</span>
                             {customOption && (
-                              <span className="text-xs font-normal text-sky-200">{customOption}</span>
+                              <span className="text-xs font-normal text-text-secondary">
+                                {customOption}
+                              </span>
                             )}
                           </button>
                         );
@@ -1280,62 +1258,48 @@ export function FgoBattleStageEditor({
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <button
-                      type="button"
-                      className="fgo-tool-btn"
-                      onClick={() => applyTargets([])}
-                    >
-                      {t('skill.noTarget')}
-                    </button>
-                    <button
-                      type="button"
-                      className="fgo-tool-btn"
-                      onClick={() => setChoice(null)}
-                    >
-                      {t('skill.cancel')}
-                    </button>
-                    {multiple && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        className="fgo-tool-btn fgo-tool-btn-primary"
-                        disabled={!targets.length}
-                        onClick={() => applyTargets(targets)}
+                        className="fgo-tool-btn"
+                        onClick={() => applyTargets([])}
                       >
-                        {t('skill.apply')}
+                        {t('skill.noTarget')}
                       </button>
-                    )}
-                  </div>
-
-                  {choice.type === 'servantSkill' && (
-                    <div className="flex flex-col items-center gap-2 border-t border-slate-700/80 pt-3">
-                      <label className="flex items-center gap-2 text-xs text-slate-200">
-                        <input
-                          type="checkbox"
-                          className="h-4 w-4 accent-sky-400"
-                          checked={multiple}
-                          onChange={(e) => {
-                            setMultiple(e.target.checked);
-                            setTargets([]);
-                          }}
-                        />
-                        {t('skill.multiTarget')}
-                      </label>
-                      {multiple && targets.length > 0 && (
-                        <div className="flex flex-wrap justify-center gap-2" aria-label={t('skill.selectedTargets')}>
-                          {targets.map((target, i) => (
-                            <button
-                              key={i}
-                              type="button"
-                              className="fgo-tool-btn"
-                              onClick={() => setTargets(targets.filter((_, index) => index !== i))}
-                            >
-                              {i + 1}. {t(`skill.targets.${target}`)} ×
-                            </button>
-                          ))}
-                        </div>
+                      <button
+                        type="button"
+                        className="fgo-tool-btn"
+                        onClick={() => setChoice(null)}
+                      >
+                        {t('skill.cancel')}
+                      </button>
+                      {multiple && (
+                        <button
+                          type="button"
+                          className="fgo-tool-btn fgo-tool-btn-primary"
+                          disabled={!targets.length}
+                          onClick={() => applyTargets(targets)}
+                        >
+                          {t('skill.apply')}
+                        </button>
                       )}
-                      <div className="flex flex-wrap justify-center gap-2">
+                    </div>
+
+                    {choice.type === 'servantSkill' && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <label className="inline-flex items-center gap-1.5 text-xs text-text-secondary mr-1">
+                          <input
+                            type="checkbox"
+                            className="h-3.5 w-3.5 accent-[var(--color-accent)]"
+                            checked={multiple}
+                            onChange={(e) => {
+                              setMultiple(e.target.checked);
+                              setTargets([]);
+                            }}
+                          />
+                          <span>{t('skill.multiTarget')}</span>
+                        </label>
                         <button
                           type="button"
                           className="fgo-tool-btn"
@@ -1361,13 +1325,31 @@ export function FgoBattleStageEditor({
                           {t('skill.otherOptions')}
                         </button>
                       </div>
+                    )}
+                  </div>
+
+                  {multiple && targets.length > 0 && (
+                    <div
+                      className="flex flex-wrap gap-1.5"
+                      aria-label={t('skill.selectedTargets')}
+                    >
+                      {targets.map((target, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          className="fgo-tool-btn"
+                          onClick={() => setTargets(targets.filter((_, index) => index !== i))}
+                        >
+                          {i + 1}. {t(`skill.targets.${target}`)} ×
+                        </button>
+                      ))}
                     </div>
                   )}
                 </section>
               </div>
             )}
 
-            {/* OVERLAY 3: FGO 6-Servant Order Change Modal */}
+            {/* OVERLAY 3: 6-Servant Order Change Modal */}
             {swapOpen && (
               <div className="fgo-overlay-backdrop" onClick={() => setSwapOpen(false)}>
                 <section
@@ -1375,21 +1357,25 @@ export function FgoBattleStageEditor({
                   aria-label={t('skill.swap')}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <button
-                    type="button"
-                    className="fgo-overlay-close"
-                    aria-label={t('skill.back')}
-                    onClick={() => setSwapOpen(false)}
-                  >
-                    <X size={18} />
-                  </button>
-                  <h2 className="fgo-overlay-title">{t('skill.swap')}</h2>
-                  <p className="text-center text-xs text-slate-300">
-                    {t('skill.battleSelectOrderChangeHint')}
-                  </p>
+                  <div className="fgo-overlay-header">
+                    <div>
+                      <h2 className="fgo-overlay-title">{t('skill.swap')}</h2>
+                      <p className="text-xs text-text-secondary">
+                        {t('skill.battleSelectOrderChangeHint')}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="fgo-overlay-close"
+                      aria-label={t('skill.back')}
+                      onClick={() => setSwapOpen(false)}
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
 
-                  <div role="group" aria-label={t('skill.front')}>
-                    <h3 className="mb-2 text-xs font-bold text-sky-300">{t('skill.front')}</h3>
+                  <div role="group" aria-label={t('skill.front')} className="space-y-1.5">
+                    <h3 className="text-xs font-semibold text-text-secondary">{t('skill.front')}</h3>
                     <div className="fgo-swap-row">
                       {snapshot.frontline.map((svt, i) => {
                         const val = String(i + 1);
@@ -1403,24 +1389,22 @@ export function FgoBattleStageEditor({
                             aria-pressed={starting === val}
                             onClick={() => setStarting(val)}
                           >
-                            <FgoAssetImage
-                              src={svt.faceIcon}
-                              className="fgo-swap-avatar"
-                              fallback={
-                                <div
-                                  className="fgo-swap-avatar grid place-items-center text-sm font-bold"
-                                  style={{ background: servantAccentColors[i] }}
-                                >
-                                  {i + 1}
-                                </div>
-                              }
-                            />
+                            {svt.faceIcon ? (
+                              <FgoAssetImage src={svt.faceIcon} className="fgo-swap-avatar" />
+                            ) : (
+                              <span
+                                className="fgo-slot-badge"
+                                style={{ backgroundColor: servantAccentColors[i] }}
+                              >
+                                {i + 1}
+                              </span>
+                            )}
                             <div className="min-w-0 flex-1">
-                              <div className="truncate text-sm font-bold">
+                              <div className="truncate text-xs font-semibold text-text-primary">
                                 {svt.name || t('skill.servant', { number: i + 1 })}
                               </div>
                               {svt.isSupport && (
-                                <span className="text-[11px] font-semibold text-amber-300">
+                                <span className="text-[10px] font-medium text-accent">
                                   {t('formation.support')}
                                 </span>
                               )}
@@ -1431,8 +1415,8 @@ export function FgoBattleStageEditor({
                     </div>
                   </div>
 
-                  <div role="group" aria-label={t('skill.reserve')}>
-                    <h3 className="mb-2 text-xs font-bold text-amber-300">{t('skill.reserve')}</h3>
+                  <div role="group" aria-label={t('skill.reserve')} className="space-y-1.5">
+                    <h3 className="text-xs font-semibold text-text-secondary">{t('skill.reserve')}</h3>
                     <div className="fgo-swap-row">
                       {snapshot.backline.map((svt, i) => {
                         const val = String(i + 1);
@@ -1445,21 +1429,17 @@ export function FgoBattleStageEditor({
                             aria-pressed={reserve === val}
                             onClick={() => setReserve(val)}
                           >
-                            <FgoAssetImage
-                              src={svt.faceIcon}
-                              className="fgo-swap-avatar"
-                              fallback={
-                                <div className="fgo-swap-avatar grid place-items-center bg-slate-700 text-sm font-bold">
-                                  {i + 4}
-                                </div>
-                              }
-                            />
+                            {svt.faceIcon ? (
+                              <FgoAssetImage src={svt.faceIcon} className="fgo-swap-avatar" />
+                            ) : (
+                              <span className="fgo-enemy-badge">{i + 4}</span>
+                            )}
                             <div className="min-w-0 flex-1">
-                              <div className="truncate text-sm font-bold">
+                              <div className="truncate text-xs font-semibold text-text-primary">
                                 {svt.name || t('skill.servant', { number: i + 4 })}
                               </div>
                               {svt.isSupport && (
-                                <span className="text-[11px] font-semibold text-amber-300">
+                                <span className="text-[10px] font-medium text-accent">
                                   {t('formation.support')}
                                 </span>
                               )}
@@ -1470,7 +1450,7 @@ export function FgoBattleStageEditor({
                     </div>
                   </div>
 
-                  <div className="flex justify-center gap-3 pt-1">
+                  <div className="flex justify-end gap-2 pt-2 border-t border-border">
                     <button
                       type="button"
                       className="fgo-tool-btn"
@@ -1480,7 +1460,7 @@ export function FgoBattleStageEditor({
                     </button>
                     <button
                       type="button"
-                      className="fgo-mc-swap-pill px-6 py-2"
+                      className="fgo-tool-btn fgo-tool-btn-primary px-4"
                       onClick={() => insert({ type: 'orderChange', starting, sub: reserve })}
                     >
                       {t('skill.swap')}
@@ -1501,7 +1481,7 @@ export function FgoBattleStageEditor({
           <div className="fgo-overlay-backdrop">
             <section
               className="fgo-overlay-panel"
-              style={{ width: 'min(420px, 92vw)' }}
+              style={{ width: 'min(400px, 92vw)' }}
               role="alertdialog"
               aria-label={t('skill.reset')}
             >

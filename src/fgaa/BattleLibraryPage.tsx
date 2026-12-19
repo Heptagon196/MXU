@@ -3,7 +3,8 @@ import { primaryButtonClass } from '@/components/FormControls';
 import { formButtonClass } from '@/components/FormControls';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Copy, Download, Plus, Save, Upload, Trash2 } from 'lucide-react';
+import { Copy, Download, Plus, Redo2, Save, Trash2, Undo2, Upload } from 'lucide-react';
+import { SettingsStickySaveBar } from '@/components/settings/SettingsPrimitives';
 import { useShellNavigationStore } from './shellNavigationStore';
 import { BattleIdentity } from './BattleIdentity';
 import { exportFga, importFga } from './battleLibrary';
@@ -22,6 +23,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
   const state = useBattleStore();
   const android = '__FGAA_ANDROID__' in window;
   const battleDrawerSlot = useShellNavigationStore((s) => s.battleDrawerSlot);
+  const drawerOpen = useShellNavigationStore((s) => s.drawerOpen);
   const setShellPage = useShellNavigationStore((s) => s.setPage);
   const closeGlobalDrawer = useShellNavigationStore((s) => s.closeDrawer);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -341,76 +343,73 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
           canRedo={Boolean(state.redoStacks[selected.id]?.length)}
         />
       )}
-      <header className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
-        {!android && <h1 className="mr-auto text-base font-semibold">{t('battle')}</h1>}
-        {android && (
-          <span className="mr-auto truncate text-sm font-medium text-text-primary">
-            {data ? field('autoskill_name') || t('newName') : t('battle')}
+      {!android && (
+        <header className="flex flex-wrap items-center gap-2 border-b border-border bg-bg-secondary/60 px-4 py-2.5">
+          <h1 className="mr-auto text-base font-semibold">{t('battle')}</h1>
+          <span className="text-xs text-text-muted" role="status">
+            {t(
+              state.loading
+                ? 'globals.loading'
+                : state.dirty || state.recoveryDraft
+                  ? 'unsaved'
+                  : 'saved',
+            )}
           </span>
-        )}
-        <span className="text-xs text-text-muted" role="status">
-          {t(
-            state.loading
-              ? 'globals.loading'
-              : state.dirty || state.recoveryDraft
-                ? 'unsaved'
-                : 'saved',
-          )}
-        </span>
-        {!android && managementActions}
-        <button
-          className={primaryButtonClass}
-          disabled={state.blocked || state.saving || !state.dirty}
-          onClick={state.save}
-        >
-          <Save size={15} />
-          {t('save')}
-        </button>
-        <input
-          ref={fileInput}
-          type="file"
-          multiple
-          disabled={state.blocked || importing}
-          accept={
-            '__FGAA_ANDROID__' in window
-              ? 'application/json,application/octet-stream'
-              : '.fga,.json'
-          }
-          className="hidden"
-          aria-label={t('import')}
-          onChange={async (event) => {
-            const files = Array.from(event.target.files ?? []);
-            event.target.value = '';
-            if (!files.length || importing) return;
-            setImporting(true);
-            setImportError(null);
-            const failures: string[] = [];
-            try {
-              for (const file of files) {
-                try {
-                  if (file.size > 2 * 1024 * 1024) throw new Error('fileTooLarge');
-                  const config = importFga(await file.text());
-                  if (useBattleStore.getState().blocked) throw new Error('storageUnavailable');
-                  state.add(config);
-                } catch {
-                  failures.push(file.name);
-                }
+          {managementActions}
+          <button
+            className={primaryButtonClass}
+            disabled={state.blocked || state.saving || !state.dirty}
+            onClick={state.save}
+          >
+            <Save size={15} />
+            {t('save')}
+          </button>
+        </header>
+      )}
+      <input
+        ref={fileInput}
+        type="file"
+        multiple
+        disabled={state.blocked || importing}
+        accept={
+          '__FGAA_ANDROID__' in window
+            ? 'application/json,application/octet-stream'
+            : '.fga,.json'
+        }
+        className="hidden"
+        aria-label={t('import')}
+        onChange={async (event) => {
+          const files = Array.from(event.target.files ?? []);
+          event.target.value = '';
+          if (!files.length || importing) return;
+          setImporting(true);
+          setImportError(null);
+          const failures: string[] = [];
+          try {
+            for (const file of files) {
+              try {
+                if (file.size > 2 * 1024 * 1024) throw new Error('fileTooLarge');
+                const config = importFga(await file.text());
+                if (useBattleStore.getState().blocked) throw new Error('storageUnavailable');
+                state.add(config);
+              } catch {
+                failures.push(file.name);
               }
-              if (failures.length) {
-                setImportError(
-                  t('importBatchFailure', {
-                    imported: files.length - failures.length,
-                    failed: failures.length,
-                    files: failures.join('、'),
-                  }),
-                );
-              }
-            } finally {
-              setImporting(false);
             }
-          }}
-        />
-      </header>
+            if (failures.length) {
+              setImportError(
+                t('importBatchFailure', {
+                  imported: files.length - failures.length,
+                  failed: failures.length,
+                  files: failures.join('、'),
+                }),
+              );
+            }
+          } finally {
+            setImporting(false);
+          }
+        }}
+      />
       {batchExportResult && (
         <p
           role={batchExportResult.failed.length ? 'alert' : 'status'}
@@ -463,56 +462,106 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
           ? battleDrawerSlot && createPortal(navigation, battleDrawerSlot)
           : navigation}
 
-        <main className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 fga-config-surface">
+        <main className="flex-1 min-w-0 overflow-y-auto p-3.5 sm:p-6 fga-config-surface">
           {!data ? (
-            <p className="text-sm text-text-muted">{t('empty')}</p>
-          ) : (
-            <div className="mx-auto max-w-3xl space-y-5">
-              <div className="flex flex-wrap gap-2">
-                <button
-                  className={button}
-                  disabled={!state.undoStacks[selected!.id]?.length}
-                  onClick={state.undo}
-                >
-                  {t('skill.undo')}
-                </button>
-                <button
-                  className={button}
-                  disabled={!state.redoStacks[selected!.id]?.length}
-                  onClick={state.redo}
-                >
-                  {t('skill.redo')}
-                </button>
-                <button
-                  className={button}
-                  onClick={() =>
-                    state.add({
-                      ...data,
-                      autoskill_name: `${field('autoskill_name')} (${t('copy')})`,
-                    })
-                  }
-                >
-                  <Copy size={15} />
-                  {t('copy')}
-                </button>
-                <button className={button} disabled={exporting} onClick={exportSelected}>
-                  <Download size={15} />
-                  {t('export')}
-                </button>
+            <div className="mx-auto max-w-md rounded-2xl border border-border bg-bg-secondary p-8 text-center space-y-3">
+              <p className="text-sm text-text-secondary">{t('empty')}</p>
+              {android && !drawerOpen && (
                 <button
                   type="button"
-                  className={button}
-                  disabled={state.blocked || state.loading || state.saving}
-                  onClick={() =>
-                    setDeleting({
-                      ids: [selected!.id],
-                      name: field('autoskill_name') || t('newName'),
-                    })
-                  }
+                  className={primaryButtonClass}
+                  disabled={state.blocked}
+                  onClick={() => state.add({ autoskill_name: t('newName'), autoskill_cmd: '' })}
                 >
-                  <Trash2 size={15} />
-                  {t('deleteBattle')}
+                  <Plus size={15} />
+                  {t('new')}
                 </button>
+              )}
+            </div>
+          ) : (
+            <div className="mx-auto max-w-3xl space-y-4">
+              <div className="flex items-center justify-between gap-2 rounded-2xl border border-border bg-bg-secondary px-3 py-2">
+                <div className="min-w-0 flex-1 pl-1">
+                  <div className="truncate text-sm font-semibold text-text-primary">
+                    {field('autoskill_name') || t('newName')}
+                  </div>
+                  {android && (
+                    <div className="text-[11px] text-text-muted" role="status">
+                      {t(
+                        state.loading
+                          ? 'globals.loading'
+                          : state.dirty || state.recoveryDraft
+                            ? 'unsaved'
+                            : 'saved',
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={t('skill.undo')}
+                    title={t('skill.undo')}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-transparent text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary disabled:opacity-35"
+                    disabled={!state.undoStacks[selected!.id]?.length}
+                    onClick={state.undo}
+                  >
+                    <Undo2 size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('skill.redo')}
+                    title={t('skill.redo')}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-transparent text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary disabled:opacity-35"
+                    disabled={!state.redoStacks[selected!.id]?.length}
+                    onClick={state.redo}
+                  >
+                    <Redo2 size={16} />
+                  </button>
+                  <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
+                  <button
+                    type="button"
+                    aria-label={t('copy')}
+                    title={t('copy')}
+                    className="inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary"
+                    onClick={() =>
+                      state.add({
+                        ...data,
+                        autoskill_name: `${field('autoskill_name')} (${t('copy')})`,
+                      })
+                    }
+                  >
+                    <Copy size={15} />
+                    <span className="hidden sm:inline">{t('copy')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('export')}
+                    title={t('export')}
+                    className="inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary disabled:opacity-35"
+                    disabled={exporting}
+                    onClick={exportSelected}
+                  >
+                    <Download size={15} />
+                    <span className="hidden sm:inline">{t('export')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('deleteBattle')}
+                    title={t('deleteBattle')}
+                    className="inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-rose-500 transition-colors enabled:hover:bg-rose-500/10 disabled:opacity-35"
+                    disabled={state.blocked || state.loading || state.saving}
+                    onClick={() =>
+                      setDeleting({
+                        ids: [selected!.id],
+                        name: field('autoskill_name') || t('newName'),
+                      })
+                    }
+                  >
+                    <Trash2 size={15} />
+                    <span className="hidden sm:inline">{t('deleteBattle')}</span>
+                  </button>
+                </div>
               </div>
               <BattleIdentity
                 key={selected!.id}
@@ -520,14 +569,30 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                 onChanged={state.update}
                 onOpenSkills={openEditor}
               />
-              <div className="space-y-5">
+              <div className="space-y-4">
                 <BattleSettings key={selected!.id} data={data} onChanged={state.update} />
               </div>
-              <p className="text-xs text-text-muted">{t('localStorage')}</p>
+              <p className="px-1 pb-2 text-xs text-text-muted">{t('localStorage')}</p>
             </div>
           )}
         </main>
       </div>
+      {android && (
+        <SettingsStickySaveBar
+          dirty={state.dirty}
+          saving={state.saving}
+          isError={Boolean(state.error)}
+          statusText={
+            state.dirty || state.recoveryDraft
+              ? t('unsaved')
+              : state.error
+                ? t('saveFailed')
+                : undefined
+          }
+          saveLabel={t('save')}
+          onSave={state.save}
+        />
+      )}
     </div>
   );
 }

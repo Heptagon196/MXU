@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Terminal } from 'lucide-react';
+import { ChevronRight, Swords, Terminal } from 'lucide-react';
 import type { FgaConfig } from './battleLibrary';
 import { parseCommand, actionCommand, type Action } from './skillPlan';
 import './battlePreferences.css';
@@ -16,7 +16,7 @@ const color = (action: Action) =>
 
 function Summary({ command }: { command: string }) {
   const { t } = useTranslation('fgaa');
-  if (!command) return <span>{t('noCommand')}</span>;
+  if (!command) return <span className="fga-config-value">{t('noCommand')}</span>;
   try {
     const plan = parseCommand(command);
     return (
@@ -120,6 +120,39 @@ export function BattleIdentity({
   );
   return (
     <>
+      <section className="fga-config-card fga-skill-hero" aria-label={t('skill.title')}>
+        {editing === 'autoskill_cmd' ? (
+          editor('autoskill_cmd', t('skill.title'), true)
+        ) : (
+          <div className="fga-config-skill-row">
+            <button
+              className="fga-config-preference"
+              aria-label={t('skill.open')}
+              onClick={onOpenSkills}
+            >
+              <span className="fga-skill-hero-head">
+                <span className="fga-skill-hero-badge" aria-hidden="true">
+                  <Swords size={15} />
+                </span>
+                <span className="fga-config-label">{t('skill.title')}</span>
+                <span className="fga-skill-hero-cta">
+                  {t('skill.open')}
+                  <ChevronRight size={14} aria-hidden="true" />
+                </span>
+              </span>
+              <Summary command={String(data.autoskill_cmd ?? '')} />
+            </button>
+            <button
+              className="fga-config-terminal"
+              aria-label={t('preferences.editCommand')}
+              title={t('preferences.editCommand')}
+              onClick={() => open('autoskill_cmd')}
+            >
+              <Terminal size={18} />
+            </button>
+          </div>
+        )}
+      </section>
       <section className="fga-config-card" aria-label={t('name')}>
         {(['autoskill_name', 'autoskill_notes'] as const).map((field) => (
           <div key={field}>
@@ -130,40 +163,20 @@ export function BattleIdentity({
                 field === 'autoskill_notes',
               )
             ) : (
-              <button className="fga-config-preference" onClick={() => open(field)}>
-                <span className="fga-config-label">
-                  {t(field === 'autoskill_name' ? 'name' : 'notes')}
+              <button className="fga-config-preference fga-config-preference-row" onClick={() => open(field)}>
+                <span className="min-w-0 flex-1 space-y-0.5">
+                  <span className="block fga-config-label">
+                    {t(field === 'autoskill_name' ? 'name' : 'notes')}
+                  </span>
+                  <span className="block fga-config-value">
+                    {String(data[field] ?? '').trim() || '—'}
+                  </span>
                 </span>
-                {Boolean(data[field]) && (
-                  <span className="fga-config-value">{String(data[field])}</span>
-                )}
+                <ChevronRight size={16} className="shrink-0 text-text-muted" aria-hidden="true" />
               </button>
             )}
           </div>
         ))}
-      </section>
-      <section className="fga-config-card" aria-label={t('skill.title')}>
-        {editing === 'autoskill_cmd' ? (
-          editor('autoskill_cmd', t('skill.title'), true)
-        ) : (
-          <div className="fga-config-skill-row">
-            <button
-              className="fga-config-preference"
-              aria-label={t('skill.open')}
-              onClick={onOpenSkills}
-            >
-              <span className="fga-config-label">{t('skill.title')}</span>
-              <Summary command={String(data.autoskill_cmd ?? '')} />
-            </button>
-            <button
-              className="fga-config-terminal"
-              aria-label={t('preferences.editCommand')}
-              onClick={() => open('autoskill_cmd')}
-            >
-              <Terminal size={24} />
-            </button>
-          </div>
-        )}
       </section>
     </>
   );

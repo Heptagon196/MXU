@@ -1,4 +1,4 @@
-/* FGO-faithful Battle Stage Editor */
+/* Clean, theme-coherent FGO-layout Battle Stage Editor */
 .fgo-stage {
   position: fixed;
   inset: 0;
@@ -6,11 +6,9 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  color: #f4f7fb;
-  font-family: Roboto, 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif;
-  background-color: #060b16;
-  background-image:
-    radial-gradient(ellipse at 50% 28%, rgba(30, 64, 118, 0.55) 0%, rgba(10, 18, 36, 0.94) 68%, #060b16 100%);
+  color: var(--color-text-primary);
+  background: var(--color-bg-primary);
+  font-family: inherit;
   user-select: none;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
     env(safe-area-inset-left);
@@ -20,1223 +18,801 @@
   padding: 0;
 }
 
-.fgo-stage-bg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  filter: brightness(0.62) saturate(1.06);
-  pointer-events: none;
-  z-index: 0;
-}
-
-.fgo-stage-vignette {
-  position: absolute;
-  inset: 0;
-  background:
-    linear-gradient(180deg, rgba(4, 10, 22, 0.72) 0%, rgba(6, 12, 24, 0.24) 36%, rgba(4, 9, 20, 0.52) 68%, rgba(4, 8, 18, 0.92) 100%);
-  pointer-events: none;
-  z-index: 1;
-}
-
-.fgo-stage button {
+:where(.fgo-stage button) {
   cursor: pointer;
   font: inherit;
   color: inherit;
-  transition: transform 0.12s ease, filter 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.1s ease,
+    box-shadow 0.14s ease, opacity 0.14s ease;
 }
 
 .fgo-stage button:disabled {
   opacity: 0.4;
-  cursor: default;
-}
-
-.fgo-stage button:hover:not(:disabled) {
-  filter: brightness(1.08);
+  cursor: not-allowed;
 }
 
 .fgo-stage button:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.98);
 }
 
 .fgo-stage button:focus-visible {
-  outline: 2px solid #60a5fa;
+  outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
 
 .fgo-stage-layer {
   position: relative;
-  z-index: 2;
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  width: min(1160px, 100%);
+  margin: 0 auto;
   padding: 10px 14px 12px;
-  gap: 8px;
+  gap: 10px;
 }
 
-/* Top HUD Row: Enemies Left + Telemetry & Master Right */
+/* Top HUD: Enemies Left + Wave/Turn, Confirm Toggle, Command Spell & Done Right */
 .fgo-top-hud {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-shrink: 0;
 }
 
 .fgo-enemy-row {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 6px;
   min-width: 0;
+  flex: 1;
+  max-width: 460px;
 }
 
 .fgo-enemy-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  min-width: 158px;
-  max-width: 220px;
-  padding: 6px 10px 7px;
-  border-radius: 8px;
-  border: 1px solid rgba(185, 206, 232, 0.34);
-  background: linear-gradient(180deg, rgba(22, 31, 48, 0.88), rgba(11, 17, 29, 0.92));
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+  justify-content: center;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
   text-align: left;
   gap: 4px;
 }
 
+.fgo-enemy-card:hover:not(:disabled) {
+  background: var(--color-bg-hover);
+}
+
 .fgo-enemy-card[aria-pressed='true'] {
-  border-color: #60a5fa;
-  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.45), 0 0 18px rgba(56, 189, 248, 0.4);
+  border-color: var(--color-accent);
+  background: var(--color-accent-light);
+  box-shadow: 0 0 0 1px var(--color-accent);
 }
 
 .fgo-enemy-card-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  min-width: 0;
 }
 
-.fgo-enemy-avatar-wrap {
-  position: relative;
-  width: 36px;
-  height: 36px;
+.fgo-enemy-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
   flex-shrink: 0;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: rgba(15, 23, 42, 0.85);
-  overflow: hidden;
-  display: grid;
-  place-items: center;
+  background: var(--color-bg-tertiary);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.fgo-enemy-card[aria-pressed='true'] .fgo-enemy-badge {
+  background: var(--color-accent);
+  color: #ffffff;
 }
 
 .fgo-enemy-avatar {
-  width: 100%;
-  height: 100%;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 5px;
   object-fit: cover;
-}
-
-.fgo-enemy-class-badge {
-  position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 18px;
-  height: 18px;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9));
-}
-
-.fgo-enemy-meta {
-  min-width: 0;
-  flex: 1;
-}
-
-.fgo-enemy-lv-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  font-size: 10px;
-  color: #cbd5e1;
+  border: 1px solid var(--color-border);
 }
 
 .fgo-enemy-name {
+  min-width: 0;
+  flex: 1;
   font-size: 12px;
   font-weight: 600;
-  color: #f8fafc;
+  color: var(--color-text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.fgo-enemy-target-tag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.fgo-enemy-hp-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .fgo-enemy-hp-bar {
-  position: relative;
-  height: 8px;
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.65);
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--color-bg-tertiary);
   overflow: hidden;
 }
 
 .fgo-enemy-hp-fill {
   height: 100%;
-  background: linear-gradient(90deg, #dc2626, #f87171);
+  border-radius: 999px;
+  background: #e11d48;
   transition: width 0.2s ease;
 }
 
-.fgo-enemy-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 11px;
-}
-
 .fgo-enemy-hp-text {
-  font-variant-numeric: tabular-nums;
-  font-weight: 700;
-  color: #fee2e2;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
-}
-
-.fgo-charge-pips {
-  display: flex;
-  gap: 2px;
-  align-items: center;
-}
-
-.fgo-charge-pip {
-  width: 9px;
-  height: 6px;
-  clip-path: polygon(0 0, 75% 0, 100% 50%, 75% 100%, 0 100%, 22% 50%);
-  background: rgba(148, 163, 184, 0.35);
-}
-
-.fgo-charge-pip[data-filled='true'] {
-  background: linear-gradient(90deg, #f59e0b, #fde047);
-}
-
-.fgo-break-gems {
-  display: flex;
-  gap: 3px;
-}
-
-.fgo-break-gem {
-  width: 7px;
-  height: 7px;
-  transform: rotate(45deg);
-  border: 1px solid #fecaca;
-  background: linear-gradient(135deg, #ef4444, #fbbf24);
-}
-
-.fgo-target-lock {
-  position: absolute;
-  left: 50%;
-  bottom: -24px;
-  transform: translateX(-50%);
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: linear-gradient(180deg, rgba(37, 99, 235, 0.95), rgba(14, 116, 144, 0.95));
-  border: 1px solid #bae6fd;
   font-size: 10px;
-  font-weight: 700;
-  color: #fff;
-  letter-spacing: 0.08em;
-  box-shadow: 0 0 12px rgba(56, 189, 248, 0.75);
-  pointer-events: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+
+/* Top-Right Controls */
+.fgo-top-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+
+.fgo-telemetry-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
   white-space: nowrap;
 }
 
-/* Top-Right Telemetry + Skill Confirm Toggle + Command Spell + Master */
-.fgo-top-right {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-.fgo-telemetry-stack {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-}
-
-.fgo-telemetry-box {
-  display: grid;
-  grid-template-columns: auto auto;
-  gap: 2px 12px;
-  padding: 5px 12px;
-  border-radius: 6px;
-  background: linear-gradient(90deg, rgba(15, 23, 42, 0.78), rgba(15, 23, 42, 0.92));
-  border: 1px solid rgba(186, 214, 247, 0.3);
-  font-size: 12px;
-  line-height: 1.3;
-}
-
-.fgo-telemetry-label {
-  color: #fcd34d;
-  font-weight: 600;
-  font-size: 11px;
-}
-
-.fgo-telemetry-val {
-  text-align: right;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+.fgo-telemetry-muted {
+  color: var(--color-text-secondary);
+  font-weight: 500;
 }
 
 .fgo-confirm-toggle {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 11px;
-  border-radius: 999px;
-  border: 1px solid rgba(186, 214, 247, 0.42);
-  background: rgba(15, 23, 42, 0.86);
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
   font-size: 12px;
-  font-weight: 600;
-  color: #cbd5e1;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.fgo-confirm-toggle:hover:not(:disabled) {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
 }
 
 .fgo-confirm-toggle[aria-pressed='true'] {
-  border-color: #fbbf24;
-  background: linear-gradient(180deg, rgba(180, 83, 9, 0.9), rgba(120, 53, 15, 0.95));
-  color: #fef3c7;
-  box-shadow: 0 0 12px rgba(251, 191, 36, 0.35);
+  border-color: var(--color-accent);
+  background: var(--color-accent-light);
+  color: var(--color-accent);
+  font-weight: 600;
 }
 
 .fgo-confirm-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: #64748b;
+  background: var(--color-text-muted);
 }
 
 .fgo-confirm-toggle[aria-pressed='true'] .fgo-confirm-dot {
-  background: #fde047;
-  box-shadow: 0 0 6px #fde047;
-}
-
-.fgo-master-cluster {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  background: var(--color-accent);
 }
 
 .fgo-cs-btn {
-  position: relative;
-  width: 56px;
-  height: 56px;
-  border-radius: 10px;
-  border: 2px solid #fca5a5;
-  background: radial-gradient(circle at 50% 42%, #b91c1c, #450a0a 78%);
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 1px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+  gap: 5px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(225, 29, 72, 0.35);
+  background: rgba(225, 29, 72, 0.08);
+  color: #e11d48;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
-.fgo-cs-label {
-  font-size: 11px;
-  font-weight: 700;
-  text-shadow: 0 1px 2px #000;
+.fgo-cs-btn:hover:not(:disabled) {
+  background: rgba(225, 29, 72, 0.14);
 }
 
 .fgo-cs-count {
-  font-size: 10px;
-  color: #fecaca;
+  font-size: 11px;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
 }
 
-.fgo-master-portrait-box {
-  position: relative;
-  width: 64px;
-  height: 64px;
-  border-radius: 10px;
-  border: 2px solid #eab308;
-  background: linear-gradient(135deg, #1e3a5f, #0f172a);
-  overflow: hidden;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.6);
-  display: grid;
-  place-items: center;
-}
-
-.fgo-master-portrait-box img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-/* Middle Stage: Timeline + Right Diamond Column */
-.fgo-middle-stage {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 8px;
-}
-
+/* Middle Timeline & Edit Bar */
 .fgo-timeline-dock {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 7px 10px;
-  border-radius: 10px;
-  background: rgba(8, 14, 28, 0.78);
-  border: 1px solid rgba(148, 185, 228, 0.28);
-  backdrop-filter: blur(8px);
-  max-width: 100%;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  flex-shrink: 0;
 }
 
 .fgo-timeline-strip {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   overflow-x: auto;
-  padding-bottom: 2px;
   min-height: 30px;
+  padding-bottom: 2px;
 }
 
 .fgo-action-chip {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px 6px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
   font-size: 12px;
   font-weight: 600;
-  color: #fff;
+  color: #ffffff;
+  white-space: nowrap;
   flex-shrink: 0;
-  line-height: 1.25;
+}
+
+.fgo-action-chip-neutral {
+  background: var(--color-bg-tertiary);
+  color: var(--color-text-primary);
+  border-color: var(--color-border);
 }
 
 .fgo-action-chip[aria-pressed='true'] {
-  outline: 2px solid #fde047;
-  outline-offset: 1px;
-  box-shadow: 0 0 10px rgba(253, 224, 71, 0.45);
+  box-shadow: 0 0 0 2px var(--color-bg-secondary), 0 0 0 4px var(--color-accent);
 }
 
 .fgo-chip-mini-img {
-  width: 18px;
-  height: 18px;
-  border-radius: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
   object-fit: cover;
 }
 
 .fgo-toolbar-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
 }
 
 .fgo-tool-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
-  min-height: 32px;
-  border-radius: 999px;
-  border: 1px solid rgba(186, 214, 247, 0.34);
-  background: rgba(24, 38, 66, 0.86);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.fgo-tool-btn-primary {
-  background: linear-gradient(180deg, #0284c7, #0369a1);
-  border-color: #7dd3fc;
-}
-
-.fgo-tool-btn-sim {
-  background: linear-gradient(180deg, #0f766e, #115e59);
-  border-color: #5eead4;
-}
-
-.fgo-tool-btn-sim[aria-pressed='true'] {
-  background: linear-gradient(180deg, #059669, #047857);
-  border-color: #6ee7b7;
-  box-shadow: 0 0 12px rgba(16, 185, 129, 0.45);
-}
-
-/* Right Floating Master Skill & Menu Column */
-.fgo-right-rail {
-  position: absolute;
-  right: 0;
-  top: 94px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 10px;
-  z-index: 6;
-}
-
-.fgo-diamond-btn {
-  width: 68px;
-  height: 46px;
-  border-radius: 10px;
-  border: 2px solid rgba(191, 219, 254, 0.65);
-  background: linear-gradient(180deg, rgba(30, 58, 110, 0.92), rgba(13, 25, 52, 0.96));
-  font-size: 12px;
-  font-weight: 700;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
   justify-content: center;
-  line-height: 1.15;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
-}
-
-.fgo-diamond-btn[aria-expanded='true'] {
-  border-color: #60a5fa;
-  box-shadow: 0 0 14px rgba(56, 189, 248, 0.65);
-}
-
-.fgo-master-drawer-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.fgo-master-drawer {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: 12px;
-  background: rgba(9, 17, 34, 0.92);
-  border: 1.5px solid rgba(147, 197, 253, 0.55);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
-  animation: fgoSlideLeft 0.16s ease-out;
-}
-
-@keyframes fgoSlideLeft {
-  from {
-    opacity: 0;
-    transform: translateX(14px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-.fgo-mc-swap-pill {
-  padding: 6px 10px;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
   border-radius: 8px;
-  border: 1.5px solid #fbbf24;
-  background: linear-gradient(180deg, #d97706, #92400e);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 500;
   white-space: nowrap;
-}
-
-/* Bottom HUD Row: 3 Servants Left + Attack Cluster Right */
-.fgo-bottom-hud {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
   flex-shrink: 0;
 }
 
+.fgo-tool-btn:hover:not(:disabled) {
+  background: var(--color-bg-hover);
+}
+
+.fgo-tool-btn-primary {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.fgo-tool-btn-primary:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.fgo-tool-btn-sim[aria-pressed='true'] {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+  font-weight: 600;
+}
+
+/* Bottom FGO Control Deck: 3 Frontline Servants Left + Master & Attack Column Right */
+.fgo-bottom-hud {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+}
+
 .fgo-servants-row {
+  flex: 1;
+  min-width: 0;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  flex: 1;
-  max-width: 960px;
+  gap: 8px;
 }
 
 .fgo-servant-card {
-  position: relative;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
-  min-height: 215px;
-  padding: 8px 10px 8px;
-  border-radius: 12px;
-  background: linear-gradient(180deg, rgba(16, 26, 48, 0.32) 0%, rgba(11, 18, 34, 0.9) 55%, rgba(7, 12, 24, 0.96) 100%);
-  border: 1px solid rgba(186, 214, 247, 0.28);
-  overflow: hidden;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-}
-
-.fgo-servant-card[data-compact='true'] {
-  min-height: 90px;
-  padding-top: 6px;
-}
-
-.fgo-servant-portrait-bg {
-  position: absolute;
-  top: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 100%;
-  height: 145px;
-  object-fit: cover;
-  object-position: top center;
-  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 52%, rgba(0, 0, 0, 0.15) 100%);
-  -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 52%, rgba(0, 0, 0, 0.15) 100%);
-  pointer-events: none;
-  z-index: 0;
-}
-
-.fgo-support-ribbon {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 2;
-  padding: 1px 7px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.92);
-  color: #b91c1c;
-  font-size: 11px;
-  font-weight: 800;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
-}
-
-.fgo-buff-strip {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-  min-height: 18px;
-  margin-bottom: 4px;
-}
-
-.fgo-buff-icon {
-  width: 18px;
-  height: 18px;
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.55);
-}
-
-/* 3 Skill Buttons */
-.fgo-skill-bar {
-  position: relative;
-  z-index: 2;
-  display: flex;
   justify-content: space-between;
   gap: 8px;
-  margin-top: auto;
-  margin-bottom: 8px;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  min-width: 0;
+  min-height: 0;
+}
+
+.fgo-servant-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.fgo-slot-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.fgo-servant-avatar {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  object-fit: cover;
+  border: 1px solid var(--color-border);
+}
+
+.fgo-servant-title {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.fgo-servant-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fgo-servant-sub {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.fgo-support-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-accent-light);
+  color: var(--color-accent);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.fgo-skill-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  flex: 1;
+  align-items: center;
 }
 
 .fgo-skill-btn {
   position: relative;
-  width: 58px;
-  height: 58px;
-  flex: 1;
-  max-width: 68px;
-  border-radius: 10px;
-  border: 2px solid #d4af37;
-  background: linear-gradient(180deg, #1e293b, #0f172a);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25), 0 4px 10px rgba(0, 0, 0, 0.65);
-  overflow: hidden;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 0;
+  height: 100%;
+  min-height: 52px;
+  max-height: 76px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  overflow: hidden;
 }
 
-.fgo-skill-btn img {
-  width: 100%;
-  height: 100%;
+.fgo-skill-btn:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-bg-hover);
+}
+
+.fgo-skill-btn[data-on-cd='true'] {
+  opacity: 0.62;
+}
+
+.fgo-skill-icon-img {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
   object-fit: cover;
 }
 
-.fgo-skill-btn[data-on-cd='true'] img {
-  filter: brightness(0.45) grayscale(0.45);
-}
-
-.fgo-skill-cd-overlay {
-  position: absolute;
-  inset: auto 0 0 0;
-  padding: 1px 2px;
-  background: rgba(0, 0, 0, 0.78);
-  color: #fde68a;
-  font-size: 11px;
-  font-weight: 800;
-  text-align: center;
-  line-height: 1.2;
-}
-
 .fgo-skill-fallback-letter {
-  font-size: 20px;
-  font-weight: 800;
-  color: #fff;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--color-text-primary);
 }
 
 .fgo-skill-slot-tag {
   position: absolute;
-  top: 2px;
-  left: 3px;
-  padding: 0 3px;
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.68);
-  font-size: 9px;
-  font-weight: 700;
-  color: #e2e8f0;
+  top: 4px;
+  left: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--color-text-muted);
 }
 
-/* Servant Status Footer (Class + HP + NP + Name) */
-.fgo-status-footer {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.fgo-class-icon {
-  width: 34px;
-  height: 34px;
-  flex-shrink: 0;
-  object-fit: contain;
-  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.85));
-}
-
-.fgo-class-fallback {
-  width: 30px;
-  height: 30px;
-  flex-shrink: 0;
-  border-radius: 6px;
-  transform: rotate(45deg);
-  border: 1.5px solid #e2e8f0;
-  display: grid;
-  place-items: center;
-  font-size: 11px;
-  font-weight: 800;
-}
-
-.fgo-class-fallback span {
-  transform: rotate(-45deg);
+.fgo-skill-cd-overlay {
+  position: absolute;
+  inset-inline: 3px;
+  bottom: 3px;
+  padding: 1px 4px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.84);
+  color: #fde68a;
+  font-size: 10px;
+  font-weight: 600;
+  text-align: center;
 }
 
 .fgo-gauges {
-  flex: 1;
-  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 3px;
+  padding-top: 4px;
+  border-top: 1px solid var(--color-border);
 }
 
 .fgo-gauge-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .fgo-gauge-label {
-  color: #cbd5e1;
-  font-size: 10px;
   width: 24px;
-  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-weight: 600;
 }
 
 .fgo-gauge-track {
-  position: relative;
   flex: 1;
-  height: 7px;
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  height: 5px;
+  border-radius: 999px;
+  background: var(--color-bg-tertiary);
   overflow: hidden;
 }
 
 .fgo-hp-fill {
   height: 100%;
-  background: linear-gradient(90deg, #2563eb, #38bdf8);
+  border-radius: 999px;
+  background: #10b981;
 }
 
 .fgo-np-fill {
   height: 100%;
-  background: linear-gradient(90deg, #0284c7, #38bdf8);
+  border-radius: 999px;
+  background: #3b82f6;
 }
 
 .fgo-np-fill[data-ready='true'] {
-  background: linear-gradient(90deg, #f59e0b, #fef08a);
-  box-shadow: 0 0 8px rgba(253, 224, 71, 0.8);
+  background: #f59e0b;
 }
 
 .fgo-gauge-num {
-  min-width: 44px;
+  min-width: 34px;
   text-align: right;
-  font-variant-numeric: tabular-nums;
-  font-weight: 700;
-  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
 }
 
-.fgo-servant-name-row {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.fgo-servant-lv {
-  font-size: 10px;
-  color: #fcd34d;
-  font-weight: 700;
-}
-
-.fgo-servant-name {
-  font-weight: 700;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Bottom-Right Attack Button + Mini Card Fan + Stars */
-.fgo-attack-cluster {
-  position: relative;
+/* Right Action Column: Master Skills + Attack CTA (Strictly stacked, zero overlap!) */
+.fgo-action-column {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding-top: 26px;
+  gap: 8px;
+  width: 118px;
   flex-shrink: 0;
 }
 
-.fgo-card-fan {
-  position: absolute;
-  top: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  pointer-events: none;
-}
-
-.fgo-fan-mini-card {
-  width: 24px;
-  height: 36px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.55);
-  margin: 0 -4px;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
-}
-
-.fgo-attack-orb {
-  position: relative;
-  z-index: 2;
-  width: 108px;
-  height: 108px;
-  border-radius: 50%;
-  border: 4px solid #e2e8f0;
-  background: radial-gradient(circle at 38% 32%, #7dd3fc 0%, #0284c7 48%, #1e3a8a 100%);
-  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.45), 0 8px 24px rgba(0, 0, 0, 0.7);
+.fgo-master-btn {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  color: #fff;
-  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.8);
-}
-
-.fgo-attack-orb-main {
-  font-size: 24px;
-  font-weight: 900;
-  letter-spacing: 0.08em;
-}
-
-.fgo-attack-orb-sub {
-  font-size: 10px;
-  opacity: 0.9;
-  letter-spacing: 0.04em;
-}
-
-.fgo-stars-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 10px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.85);
-  border: 1px solid rgba(253, 224, 71, 0.45);
-  font-size: 12px;
-  font-weight: 700;
-  color: #fef08a;
-}
-
-/* Translucent In-Place Battle Overlays */
-.fgo-overlay-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 20;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(4, 8, 18, 0.58);
-  padding: 16px;
-}
-
-.fgo-overlay-panel {
-  position: relative;
-  width: min(820px, 96vw);
-  max-height: 86vh;
-  overflow-y: auto;
-  padding: 18px 22px;
+  gap: 2px;
+  min-height: 52px;
+  padding: 6px 8px;
   border-radius: 12px;
-  background: rgba(8, 13, 24, 0.92);
-  border: 1.5px solid rgba(203, 213, 225, 0.65);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.78);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+  font-size: 12px;
+  font-weight: 600;
 }
 
-.fgo-overlay-panel-crimson {
-  border-color: #f87171;
-  background: linear-gradient(180deg, rgba(40, 10, 14, 0.94), rgba(14, 8, 14, 0.95));
+.fgo-master-btn:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-bg-hover);
 }
 
-.fgo-overlay-close {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
-  border: 1.5px solid #cbd5e1;
-  background: rgba(15, 23, 42, 0.9);
-  display: grid;
-  place-items: center;
+.fgo-master-btn[aria-expanded='true'] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-light);
+  color: var(--color-accent);
 }
 
-.fgo-overlay-title {
-  text-align: center;
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: #f8fafc;
-}
-
-/* Target Ally Portrait Cards */
-.fgo-target-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.fgo-target-portrait-btn {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  min-height: 158px;
-  padding: 10px;
-  border-radius: 10px;
-  border: 2px solid rgba(191, 219, 254, 0.55);
-  background: linear-gradient(180deg, rgba(24, 38, 66, 0.7), rgba(10, 18, 34, 0.95));
+.fgo-master-btn-sub {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--color-text-secondary);
+  max-width: 100%;
   overflow: hidden;
-  gap: 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.fgo-target-portrait-btn img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: top center;
-  opacity: 0.88;
-}
-
-.fgo-target-portrait-label {
-  position: relative;
-  z-index: 2;
-  width: 100%;
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: rgba(5, 10, 22, 0.82);
-  font-size: 13px;
-  font-weight: 700;
-  text-align: center;
-  white-space: pre-line;
-}
-
-.fgo-choice-grid {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 12px;
-}
-
-.fgo-choice-btn {
-  min-width: 150px;
-  min-height: 64px;
-  padding: 10px 18px;
-  border-radius: 10px;
-  border: 2px solid rgba(191, 219, 254, 0.65);
-  background: linear-gradient(180deg, #1d4ed8, #1e3a8a);
-  font-size: 14px;
-  font-weight: 700;
+.fgo-attack-btn {
+  flex: 1;
+  min-height: 76px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 3px;
+  padding: 10px;
+  border-radius: 16px;
+  border: 1px solid var(--color-accent);
+  background: var(--color-accent);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
 }
 
-/* Skill Confirmation Dialog */
-.fgo-confirm-card-head {
+.fgo-attack-btn:hover:not(:disabled) {
+  opacity: 0.94;
+}
+
+.fgo-attack-btn-main {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.fgo-attack-btn-sub {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.fgo-stars-badge {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: rgba(30, 41, 59, 0.72);
-  border: 1px solid rgba(212, 175, 55, 0.45);
-}
-
-.fgo-confirm-skill-icon {
-  width: 58px;
-  height: 58px;
-  border-radius: 10px;
-  border: 2px solid #d4af37;
-  object-fit: cover;
-  flex-shrink: 0;
-}
-
-.fgo-confirm-detail {
-  padding: 12px 14px;
+  justify-content: center;
+  gap: 4px;
+  padding: 3px 8px;
   border-radius: 8px;
-  background: rgba(15, 23, 42, 0.75);
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  font-size: 13px;
-  line-height: 1.6;
-  color: #e2e8f0;
-  white-space: pre-wrap;
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  font-size: 11px;
+  font-weight: 600;
+  color: #d97706;
 }
 
-/* Order Change Modal */
-.fgo-swap-row {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.fgo-swap-card {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  border: 2px solid rgba(148, 163, 184, 0.45);
-  background: rgba(15, 23, 42, 0.88);
-  text-align: left;
-  min-height: 68px;
-}
-
-.fgo-swap-card[aria-pressed='true'] {
-  border-color: #fbbf24;
-  background: linear-gradient(180deg, rgba(180, 83, 9, 0.45), rgba(30, 41, 59, 0.95));
-  box-shadow: 0 0 14px rgba(251, 191, 36, 0.45);
-}
-
-.fgo-swap-avatar {
-  width: 48px;
-  height: 48px;
-  border-radius: 8px;
-  object-fit: cover;
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  flex-shrink: 0;
-}
-
-/* Attack Phase (NP Row + Command Cards / Chain Preview + Back Button) */
+/* Attack Phase View (Replaces middle + bottom cleanly — zero overlap at 390px height!) */
 .fgo-attack-stage {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  gap: 12px;
-  padding: 4px 8px;
+  justify-content: space-between;
+  gap: 10px;
+  overflow-y: auto;
 }
 
 .fgo-np-row {
-  display: flex;
-  align-items: stretch;
-  justify-content: center;
-  gap: 16px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  width: min(680px, 100%);
+  margin: auto;
+  flex: 1;
+  align-items: center;
 }
 
 .fgo-np-card {
   position: relative;
-  width: 146px;
-  height: 158px;
-  border-radius: 12px;
-  border: 2.5px solid rgba(203, 213, 225, 0.72);
-  background: linear-gradient(180deg, #1e293b, #0f172a);
-  overflow: hidden;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
-  padding: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 118px;
+  height: min(168px, 100%);
+  padding: 12px;
+  border-radius: 14px;
+  border: 2px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  text-align: left;
+  overflow: hidden;
 }
 
 .fgo-np-card[data-card='2'] {
-  border-color: #f87171;
-  box-shadow: 0 0 18px rgba(239, 68, 68, 0.35), 0 8px 24px rgba(0, 0, 0, 0.65);
+  border-top: 4px solid #dc2626;
 }
 
 .fgo-np-card[data-card='1'] {
-  border-color: #60a5fa;
-  box-shadow: 0 0 18px rgba(59, 130, 246, 0.35), 0 8px 24px rgba(0, 0, 0, 0.65);
+  border-top: 4px solid #2563eb;
 }
 
 .fgo-np-card[data-card='3'] {
-  border-color: #4ade80;
-  box-shadow: 0 0 18px rgba(34, 197, 94, 0.35), 0 8px 24px rgba(0, 0, 0, 0.65);
+  border-top: 4px solid #16a34a;
 }
 
 .fgo-np-card[aria-pressed='true'] {
-  transform: translateY(-8px);
-  border-color: #fde047;
-  box-shadow: 0 0 0 3px rgba(253, 224, 71, 0.55), 0 12px 28px rgba(0, 0, 0, 0.75);
+  border-color: var(--color-accent);
+  background: var(--color-accent-light);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
 }
 
-.fgo-np-card-art {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: top center;
-}
-
-.fgo-np-card-scrim {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.08) 0%, rgba(0, 0, 0, 0.4) 55%, rgba(0, 0, 0, 0.9) 100%);
+.fgo-np-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .fgo-np-order-medal {
-  position: absolute;
-  top: 6px;
-  left: 6px;
-  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 2px 8px;
   border-radius: 999px;
-  background: linear-gradient(180deg, #facc15, #ca8a04);
-  color: #1c1917;
-  font-size: 12px;
-  font-weight: 900;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+  background: var(--color-accent);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .fgo-affinity-tag {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 3;
-  padding: 1px 6px;
-  border-radius: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
   font-size: 10px;
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .fgo-affinity-tag[data-affinity='advantage'] {
-  background: rgba(220, 38, 38, 0.92);
-  color: #fef08a;
+  background: rgba(220, 38, 38, 0.14);
+  color: #dc2626;
 }
 
 .fgo-affinity-tag[data-affinity='disadvantage'] {
-  background: rgba(30, 64, 175, 0.92);
-  color: #bfdbfe;
-}
-
-.fgo-np-card-text {
-  position: relative;
-  z-index: 2;
-  text-align: center;
-}
-
-.fgo-np-ruby {
-  font-size: 9px;
-  color: #fde68a;
-  line-height: 1.1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  background: rgba(37, 99, 235, 0.14);
+  color: #2563eb;
 }
 
 .fgo-np-name {
-  font-size: 12px;
-  font-weight: 800;
-  color: #fff;
-  text-shadow: 0 1px 4px #000;
-  line-height: 1.2;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  line-height: 1.3;
 }
 
-/* Command Cards Row (Live Sim) & Chain Preview Bar (FGA Mode) */
+.fgo-np-sub {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
 .fgo-command-cards-row {
   display: flex;
   justify-content: center;
-  gap: 12px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .fgo-command-card {
   position: relative;
-  width: 112px;
-  height: 146px;
-  border-radius: 10px;
-  border: 2.5px solid #cbd5e1;
-  overflow: hidden;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
-  padding: 6px;
-  background: #0f172a;
+  align-items: center;
+  justify-content: space-between;
+  width: 96px;
+  min-height: 82px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 2px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .fgo-command-card[data-card='2'] {
-  border-color: #ef4444;
-  background: linear-gradient(180deg, #991b1b, #450a0a);
+  border-top: 4px solid #dc2626;
 }
-
 .fgo-command-card[data-card='1'] {
-  border-color: #3b82f6;
-  background: linear-gradient(180deg, #1d4ed8, #172554);
+  border-top: 4px solid #2563eb;
 }
-
 .fgo-command-card[data-card='3'] {
-  border-color: #22c55e;
-  background: linear-gradient(180deg, #15803d, #052e16);
+  border-top: 4px solid #16a34a;
 }
-
 .fgo-command-card[aria-pressed='true'] {
-  transform: translateY(-10px);
-  border-color: #fde047;
-  box-shadow: 0 0 16px rgba(253, 224, 71, 0.55);
-}
-
-.fgo-command-card-banner {
-  position: relative;
-  z-index: 2;
-  padding: 2px 4px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.72);
-  font-size: 13px;
-  font-weight: 900;
-  text-align: center;
+  border-color: var(--color-accent);
+  background: var(--color-accent-light);
 }
 
 .fgo-attack-controls-bar {
@@ -1244,59 +820,247 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  width: min(860px, 100%);
-  padding: 8px 14px;
-  border-radius: 12px;
-  background: rgba(9, 16, 32, 0.86);
-  border: 1px solid rgba(186, 214, 247, 0.32);
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
+
+.fgo-card-count-btn {
+  min-width: 34px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.fgo-card-count-btn[aria-pressed='true'] {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #ffffff;
 }
 
 .fgo-chain-slots {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex-wrap: wrap;
 }
 
 .fgo-chain-slot {
-  padding: 4px 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 700;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: rgba(30, 41, 59, 0.85);
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  color: var(--color-text-secondary);
 }
 
 .fgo-chain-slot[data-kind='np'] {
-  border-color: #fde047;
-  background: linear-gradient(180deg, #b45309, #78350f);
-  color: #fef3c7;
+  border-color: var(--color-accent);
+  background: var(--color-accent-light);
+  color: var(--color-accent);
 }
 
-.fgo-card-count-btn {
-  min-width: 40px;
-  height: 36px;
-  border-radius: 8px;
-  border: 1px solid rgba(186, 214, 247, 0.4);
-  background: rgba(30, 41, 59, 0.85);
+/* Modal Overlays (Always fit cleanly inside 390px landscape height with internal scroll!) */
+.fgo-overlay-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(3px);
+}
+
+.fgo-overlay-panel {
+  position: relative;
+  width: min(620px, 100%);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.22);
+}
+
+.fgo-overlay-panel-crimson {
+  border-color: rgba(225, 29, 72, 0.4);
+}
+
+.fgo-overlay-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fgo-overlay-title {
+  margin: 0;
+  font-size: 15px;
   font-weight: 700;
+  color: var(--color-text-primary);
 }
 
-.fgo-card-count-btn[aria-pressed='true'] {
-  background: #0284c7;
-  border-color: #7dd3fc;
-  color: #fff;
+.fgo-overlay-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  color: var(--color-text-secondary);
 }
 
-.fgo-back-oval {
-  padding: 8px 22px;
-  border-radius: 999px;
-  border: 2px solid #bae6fd;
-  background: linear-gradient(180deg, #38bdf8, #0369a1);
-  color: #fff;
-  font-size: 14px;
-  font-weight: 800;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+.fgo-confirm-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+}
+
+.fgo-confirm-skill-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.fgo-confirm-detail {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+/* Target / Master / Order Change Grids */
+.fgo-target-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.fgo-target-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 82px;
+  padding: 12px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  border-top-width: 4px;
+  background: var(--color-bg-primary);
+  text-align: center;
+}
+
+.fgo-target-card:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-bg-hover);
+}
+
+.fgo-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.fgo-choice-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 54px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.fgo-choice-btn:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-bg-hover);
+}
+
+.fgo-master-skills-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.fgo-master-skill-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 84px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+}
+
+.fgo-master-skill-card:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-bg-hover);
+}
+
+.fgo-swap-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.fgo-swap-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  text-align: left;
+}
+
+.fgo-swap-card[aria-pressed='true'] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-light);
+  box-shadow: 0 0 0 1px var(--color-accent);
+}
+
+.fgo-swap-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  object-fit: cover;
 }
 
 /* Portrait Warning on Narrow Mobile */
@@ -1309,8 +1073,6 @@
     display: none;
   }
   .fgo-stage-rotate-notice {
-    position: relative;
-    z-index: 5;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -1322,55 +1084,64 @@
   }
 }
 
-/* Compact Landscape Mobile (e.g. Android 2400x1080 landscape) */
-@media (max-height: 540px) {
+/* Desktop / Tall Viewport: Keep command deck well-proportioned */
+@media (min-height: 540px) {
   .fgo-stage-layer {
-    padding: 6px 10px 8px;
-    gap: 4px;
+    padding: 18px 24px 20px;
+    gap: 14px;
   }
-  .fgo-enemy-card {
-    min-width: 126px;
-    padding: 4px 7px;
-  }
-  .fgo-enemy-avatar-wrap {
-    width: 28px;
-    height: 28px;
+  .fgo-bottom-hud {
+    max-height: 240px;
+    margin-top: auto;
   }
   .fgo-servant-card {
-    min-height: 152px;
-    padding: 6px 8px;
+    padding: 14px;
   }
-  .fgo-servant-portrait-bg {
-    height: 102px;
+  .fgo-action-column {
+    width: 140px;
+  }
+}
+
+/* Compact Landscape Mobile (e.g. 844x390 / 915x412) */
+@media (max-height: 480px) {
+  .fgo-stage-layer {
+    padding: 6px 10px 8px;
+    gap: 6px;
+  }
+  .fgo-enemy-card {
+    padding: 4px 7px;
+  }
+  .fgo-timeline-dock {
+    padding: 6px 8px;
+    gap: 5px;
+  }
+  .fgo-servant-card {
+    padding: 7px 8px;
+    gap: 6px;
   }
   .fgo-skill-btn {
-    width: 44px;
-    height: 44px;
+    min-height: 46px;
   }
-  .fgo-attack-orb {
-    width: 82px;
-    height: 82px;
+  .fgo-action-column {
+    width: 104px;
+    gap: 6px;
   }
-  .fgo-attack-orb-main {
-    font-size: 18px;
+  .fgo-master-btn {
+    min-height: 44px;
+  }
+  .fgo-attack-btn {
+    min-height: 64px;
+  }
+  .fgo-overlay-panel {
+    padding: 12px 14px;
+    gap: 9px;
+  }
+  .fgo-target-card {
+    min-height: 68px;
+    padding: 8px;
   }
   .fgo-np-card {
-    width: 118px;
-    height: 124px;
-  }
-  .fgo-command-card {
-    width: 90px;
-    height: 112px;
-  }
-  .fgo-cs-btn {
-    width: 46px;
-    height: 46px;
-  }
-  .fgo-master-portrait-box {
-    width: 50px;
-    height: 50px;
-  }
-  .fgo-right-rail {
-    top: 78px;
+    min-height: 98px;
+    padding: 10px;
   }
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ArrowLeft, Redo2, Swords, Trash2, Undo2 } from 'lucide-react';
 import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
 import type { FgaConfig } from './battleLibrary';
 import { FormationCustomPassives } from './FormationCustomPassives';
@@ -282,12 +283,49 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
   return <ModalPortal><div ref={root} className="fgaa-formation" data-member-open={memberOpen} role="dialog" aria-modal="true" aria-label={t('formation.title')}
     onContextMenu={event => { if (!picker && !supportPicker && formSwitchTargetId === null && !mcClearOpen) { event.preventDefault(); closePage(); } }}>
     <header>
-      <button onClick={closePage}>{t(memberOpen ? 'formation.backToTeam' : 'formation.cancel')}</button>
+      <button type="button" className="formation-ghost-btn" onClick={closePage}>
+        <ArrowLeft size={16} />
+        <span>{t(memberOpen ? 'formation.backToTeam' : 'formation.cancel')}</span>
+      </button>
       <h1>{memberOpen ? name('servant', slot.svtId) : t('formation.title')}</h1>
-      <button disabled={cursor === 0} onClick={() => setCursor(cursor - 1)}>{t('formation.undo')}</button>
-      <button disabled={cursor === history.length - 1} onClick={() => setCursor(cursor + 1)}>{t('formation.redo')}</button>
-      {!memberOpen && <button onClick={() => onSave(null)}>{t('formation.remove')}</button>}
-      <button className="confirm" onClick={() => onSave(draft, version, partyEditor, snapshot.skillCommand)}>{t('formation.save')}</button>
+      <button
+        type="button"
+        className="formation-icon-btn"
+        aria-label={t('formation.undo')}
+        title={t('formation.undo')}
+        disabled={cursor === 0}
+        onClick={() => setCursor(cursor - 1)}
+      >
+        <Undo2 size={16} />
+      </button>
+      <button
+        type="button"
+        className="formation-icon-btn"
+        aria-label={t('formation.redo')}
+        title={t('formation.redo')}
+        disabled={cursor === history.length - 1}
+        onClick={() => setCursor(cursor + 1)}
+      >
+        <Redo2 size={16} />
+      </button>
+      {!memberOpen && (
+        <button
+          type="button"
+          className="formation-icon-btn"
+          aria-label={t('formation.remove')}
+          title={t('formation.remove')}
+          onClick={() => onSave(null)}
+        >
+          <Trash2 size={15} />
+        </button>
+      )}
+      <button
+        type="button"
+        className="confirm"
+        onClick={() => onSave(draft, version, partyEditor, snapshot.skillCommand)}
+      >
+        {t('formation.save')}
+      </button>
     </header>
     {!memberOpen && (
       <nav className="formation-workspace-tabs" aria-label={t('formation.title')}>
@@ -304,7 +342,8 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
       </nav>
     )}
     <div className="fgaa-formation-scroll">
-      {!memberOpen && workspaceTab === 'party' && <><p className="formation-notice">{t('formation.description')} {t('formation.workspace.dragHint')}</p>
+      <div className="fgaa-formation-container">
+      {!memberOpen && workspaceTab === 'party' && <><p className="formation-notice">{t('formation.workspace.dragHint')}</p>
       {dragError && (
         <p role="alert" className="formation-warning">
           {t(`formation.workspace.dragErrors.${dragError}`, { defaultValue: dragError })}
@@ -340,6 +379,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
               </button>
               <button
                 className="formation-portrait"
+                data-filled={member.svtId !== null}
                 draggable
                 data-drag-kind="member"
                 onDragStart={() => { setDragError(null); setDragState({ kind: 'member', from: index }); }}
@@ -357,12 +397,16 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
                     {'★'.repeat(Math.min(svtEntry.rarity, 5))}
                   </span>
                 )}
-                <FgoAssetImage
-                  src={svtEntry?.narrowFigure}
-                  fallbackSrc={svtEntry?.icon}
-                  className="fgo-party-portrait-img"
-                  fallback={<span aria-hidden="true">＋</span>}
-                />
+                {member.svtId !== null ? (
+                  <FgoAssetImage
+                    src={svtEntry?.narrowFigure}
+                    fallbackSrc={svtEntry?.icon}
+                    className="fgo-party-portrait-img"
+                    fallback={<span className="fgo-party-empty-plus" aria-hidden="true">＋</span>}
+                  />
+                ) : (
+                  <span className="fgo-party-empty-plus" aria-hidden="true">＋</span>
+                )}
                 <div className="fgo-party-portrait-overlay">
                   {member.svtId !== null && (
                     <div className="fgo-party-skills-np">
@@ -375,6 +419,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
               </button>
               <button
                 className="formation-equip"
+                data-filled={member.ceId !== null}
                 draggable
                 data-drag-kind="ce"
                 onDragStart={() => { setDragError(null); setDragState({ kind: 'ce', from: index }); }}
@@ -384,13 +429,15 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
                 onClick={() => { openMember(index, 'equipment'); }}
                 aria-label={t('formation.chooseCe', { number: index + 1 })}
               >
-                {member.ceLimitBreak && <span className="fgo-party-mlb-star">✦ MLB</span>}
-                <FgoAssetImage
-                  src={ceEntry?.equipFace}
-                  fallbackSrc={ceEntry?.icon}
-                  fallback={<span aria-hidden="true">＋</span>}
-                />
-                <small>{name('craftEssence', member.ceId)}</small>
+                {member.ceLimitBreak && <span className="fgo-party-mlb-star">MLB</span>}
+                {member.ceId !== null && (
+                  <FgoAssetImage
+                    src={ceEntry?.equipFace}
+                    fallbackSrc={ceEntry?.icon}
+                    fallback={<span aria-hidden="true">＋</span>}
+                  />
+                )}
+                <small>{member.ceId !== null ? name('craftEssence', member.ceId) : `+ ${t('catalog.kinds.craftEssence')}`}</small>
               </button>
               <div className="fgo-party-stat-strip">
                 <span>{member.lv !== null ? `Lv.${member.lv}` : 'Lv.—'}</span>
@@ -541,7 +588,8 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
           className="confirm ml-auto"
           onClick={() => setBattleStageOpen(true)}
         >
-          {t('skill.battleOpenInParty')}
+          <Swords size={15} />
+          <span>{t('skill.battleOpenInParty')}</span>
         </button>
       </section>
       </>}
@@ -559,7 +607,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
         <FormationWorkspaceCheck report={checkReport} onJump={handleCheckJump} />
       )}
       {memberOpen && <section className="formation-details" aria-label={t('formation.details')}>
-        <div className="formation-tools">
+        <div className="formation-member-bar">
           <h2>{t('formation.position', { number: active + 1 })}</h2>
           <button disabled={draft.supportSlot === active} onClick={() => commit(s => {
             const previousSupport = s.formation.supportSlot;
@@ -709,6 +757,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
         </div>
         </>}
       </section>}
+      </div>
     </div>
     {battleStageOpen && (
       <SkillEditor

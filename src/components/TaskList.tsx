@@ -600,25 +600,33 @@ export function TaskList() {
             <div
               data-skin-slot="empty-tasks"
               className={clsx(
-                'flex flex-col items-center justify-center text-text-muted gap-3',
-                showPreActions ? 'flex-1 min-h-[120px]' : 'h-full',
+                'flex items-center text-text-muted px-4',
+                showAddTaskPanel
+                  ? 'flex-row justify-center gap-2.5 pt-3 pb-2'
+                  : clsx('flex-col justify-center gap-3', showPreActions ? 'flex-1 min-h-[120px]' : 'h-full'),
               )}
             >
-              <span className="queue-empty-icon">
-                <ListTodo aria-hidden="true" />
+              <span className={showAddTaskPanel ? 'text-accent' : 'queue-empty-icon'}>
+                <ListTodo className={showAddTaskPanel ? 'size-5' : undefined} aria-hidden="true" />
               </span>
-              <p className="text-base font-semibold text-text-primary">{t('taskList.noTasks')}</p>
-              <button
-                type="button"
-                className="queue-add-button"
-                onClick={() => setShowAddTaskPanel(true)}
-                aria-expanded={showAddTaskPanel}
-                aria-controls="add-task-panel"
-              >
-                <Plus className="size-4" />
-                {t('taskList.addTask')}
-              </button>
-              <ImportConfigButton instanceId={instance.id} />
+              <p className={showAddTaskPanel ? 'text-sm font-medium text-text-secondary' : 'text-base font-semibold text-text-primary'}>
+                {t('taskList.noTasks')}
+              </p>
+              {!showAddTaskPanel && (
+                <>
+                  <button
+                    type="button"
+                    className="queue-add-button"
+                    onClick={() => setShowAddTaskPanel(true)}
+                    aria-expanded={showAddTaskPanel}
+                    aria-controls="add-task-panel"
+                  >
+                    <Plus className="size-4" />
+                    {t('taskList.addTask')}
+                  </button>
+                  <ImportConfigButton instanceId={instance.id} />
+                </>
+              )}
               <BuiltinSkinDecor slot="tasks" />
             </div>
           )}
