@@ -1,6 +1,13 @@
-import { Agent, type AgentEvent, type AgentTool } from '@earendil-works/pi-agent-core';
-import type { AssistantMessage } from '@earendil-works/pi-ai';
+import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from '@earendil-works/pi-agent-core';
+import { isContextOverflow, type AssistantMessage } from '@earendil-works/pi-ai';
 import { ArtifactStore } from './artifactStore';
+import {
+  ContextCompactor,
+  ContextOverflowPausedError,
+  estimateContextTokens,
+  type CompactionCheckpoint,
+  type CompactionStats,
+} from './contextCompactor';
 import {
   buildPiModel,
   createHostProxyStreamFn,
@@ -33,7 +40,18 @@ export interface OrchestratorRunInput {
   toolLoadingMode?: ToolLoadingMode;
   allowNetworkPublicRead?: boolean;
   allowImages?: boolean;
+  imageGrantRevoked?: boolean;
   forbiddenOutboundSubstrings?: string[];
+  /** Prior local conversation messages (preserved verbatim for player review; compacted only before LLM send). */
+  initialMessages?: AgentMessage[];
+  /** Prior compaction checkpoint when resuming a long-running task. */
+  initialCompactionCheckpoint?: CompactionCheckpoint | null;
+  protectedConstraints?: string[];
+  completedActions?: string[];
+  reserveOutputTokens?: number;
+  safetyMarginTokens?: number;
+  keepRecentGroups?: number;
+  onSummaryCall?: (info: { providerId: string; model: string; segmentIndex: number; estimatedTokens: number }) => void;
   /** Explicit deterministic local fallback when the active model is text-only (supportsTools === false). */
   localFallbackRunner?: () => Promise<{ summary: string; artifactRefs?: string[] }>;
   /** Optional task title for LongTaskCenter tracking. */
@@ -45,7 +63,7 @@ export interface OrchestratorRunInput {
 
 export interface OrchestratorRunResult {
   taskId: string;
-  status: 'completed' | 'failed' | 'cancelled' | 'incomplete';
+  status: 'completed' | 'failed' | 'cancelled' | 'incomplete' | 'paused_context_overflow';
   finalText: string;
   usedModels: Array<{ role: 'single' | 'planner' | 'executor'; providerId: string; model: string }>;
   openedSkills: string[];
@@ -53,6 +71,8 @@ export interface OrchestratorRunResult {
   blockedTools: Array<{ name: string; reason: string }>;
   artifactRefs: string[];
   auditEntries: AiRequestAuditEntry[];
+  compactionStats?: CompactionStats;
+  rawHistoryCount?: number;
   errorMessage?: string;
   usedTextOnlyFallback: boolean;
 }
@@ -413,12 +433,33 @@ export class FgaaAiOrchestrator {
       let rounds = 0;
       let lastFailureSignature = '';
       let repeatedFailureCount = 0;
+      const compactor = new ContextCompactor(input.initialCompactionCheckpoint);
+      let compactionError: Error | null = null;
+      let forceAggressiveCompaction = false;
+      let lastSentEstimateTokens = Number.POSITIVE_INFINITY;
 
       const dynamicStreamFn = (
         model: ReturnType<typeof buildPiModel>,
         context: Parameters<ReturnType<typeof createHostProxyStreamFn>>[1],
         streamOpts?: Parameters<ReturnType<typeof createHostProxyStreamFn>>[2],
       ) => {
+        if (compactionError) {
+          const errMsg = compactionError.message;
+          const failFn = createHostProxyStreamFn({
+            provider: activeProvider,
+            role: currentRole,
+            transport: {
+              chat: async () => {
+                throw new Error(errMsg);
+              },
+            },
+            privacy: {
+              allowAccountSummary: false,
+              allowImages: false,
+            },
+          });
+          return failFn(model, context, { ...streamOpts, signal: controller.signal });
+        }
         recordModelUse(currentRole, activeProvider.id, activeModelId);
         const fn = createHostProxyStreamFn({
           provider: activeProvider,
@@ -426,7 +467,7 @@ export class FgaaAiOrchestrator {
           transport: input.transportForProvider(activeProvider),
           privacy: {
             allowAccountSummary: activeProvider.allowAccountSummary,
-            allowImages: Boolean(input.allowImages && activeProvider.supportsVision),
+            allowImages: Boolean(input.allowImages && !input.imageGrantRevoked && activeProvider.supportsVision),
             forbiddenSubstrings: input.forbiddenOutboundSubstrings,
           },
           onAudit: (entry) => auditEntries.push(entry),
@@ -438,12 +479,56 @@ export class FgaaAiOrchestrator {
         });
       };
 
+      const transformContextHook = async (
+        messages: AgentMessage[],
+        sig?: AbortSignal,
+      ): Promise<AgentMessage[]> => {
+        compactionError = null;
+        try {
+          const compacted = await compactor.transform(
+            messages,
+            {
+              enabled: input.config.autoCompactionEnabled !== false,
+              scope: input.scope,
+              provider: activeProvider,
+              modelId: activeModelId,
+              defaultContextWindowTokens: input.config.defaultContextWindowTokens ?? 16384,
+              reserveOutputTokens: input.reserveOutputTokens,
+              safetyMarginTokens: input.safetyMarginTokens,
+              keepRecentGroups: input.keepRecentGroups,
+              allowImages: Boolean(input.allowImages && activeProvider.supportsVision),
+              imageGrantRevoked: input.imageGrantRevoked,
+              protectedConstraints: input.protectedConstraints,
+              completedActions: input.completedActions,
+              artifacts: this.artifacts,
+              transport: input.transportForProvider(activeProvider),
+              onSummaryCall: input.onSummaryCall,
+            },
+            sig ?? controller.signal,
+            forceAggressiveCompaction,
+          );
+          lastSentEstimateTokens = estimateContextTokens(compacted);
+          return compacted;
+        } catch (err) {
+          compactionError = err instanceof Error ? err : new Error(String(err));
+          // Return original messages untouched per pi-agent-core contract ("must not throw");
+          // dynamicStreamFn immediately surfaces the controlled pause/error without calling upstream.
+          return messages;
+        }
+      };
+
       const agent = new Agent({
         initialState: {
           systemPrompt,
           model: buildPiModel(activeProvider.id, activeModelId, activeProvider.baseUrl),
           tools: buildActiveTools(),
+          ...(input.initialMessages && input.initialMessages.length > 0
+            ? {
+                messages: [...input.initialMessages],
+              }
+            : {}),
         },
+        transformContext: transformContextHook,
         streamFn: dynamicStreamFn,
         toolExecution: 'sequential',
         beforeToolCall: async ({ toolCall }) => {
@@ -521,15 +606,80 @@ export class FgaaAiOrchestrator {
       emitStage('plan', '理解目标与调用工具', 'running', '开始处理请求');
       await agent.prompt(input.prompt);
 
-      const lastAssistant = [...agent.state.messages]
+      let lastAssistant = [...agent.state.messages]
         .reverse()
         .find((m): m is AssistantMessage => m.role === 'assistant');
 
+      // If provider returned context overflow (detected via pi-ai's isContextOverflow),
+      // attempt at most 1 bounded retry ONLY if aggressive compaction actually reduces input size.
+      const activeWindow = compactor.resolveWindowTokens(
+        activeProvider,
+        input.config.defaultContextWindowTokens ?? 16384,
+      );
+      if (
+        !compactionError &&
+        lastAssistant &&
+        isContextOverflow(lastAssistant, activeWindow) &&
+        compactor.stats.overflowRetries < 1 &&
+        input.config.autoCompactionEnabled !== false
+      ) {
+        const prevEstimate = lastSentEstimateTokens;
+        forceAggressiveCompaction = true;
+        // Drop the failed error assistant turn before retrying continuation
+        const withoutFailedAssistant = agent.state.messages.slice(0, -1);
+        const previewCompacted = await transformContextHook(withoutFailedAssistant, controller.signal);
+        const nextEstimate = estimateContextTokens(previewCompacted);
+        forceAggressiveCompaction = false;
+        if (!compactionError && nextEstimate < prevEstimate) {
+          compactor.stats.overflowRetries += 1;
+          agent.state.model = buildPiModel(activeProvider.id, activeModelId, activeProvider.baseUrl);
+          agent.state.tools = buildActiveTools();
+          agent.state.messages = withoutFailedAssistant;
+          await agent.continue();
+          lastAssistant = [...agent.state.messages]
+            .reverse()
+            .find((m): m is AssistantMessage => m.role === 'assistant');
+          if (!compactionError && lastAssistant && isContextOverflow(lastAssistant, activeWindow)) {
+            compactionError = new ContextOverflowPausedError(
+              '服务端在压缩重试后仍返回上下文超限；已保留原文与检查点并暂停，请缩小范围或切换更大窗口模型。',
+              nextEstimate,
+              activeWindow,
+            );
+          }
+        } else if (!compactionError) {
+          compactionError = new ContextOverflowPausedError(
+            '服务端返回上下文超限，且无法在不丢失必需内容的前提下继续缩小输入；已暂停，请缩小范围或切换更大窗口模型。',
+            nextEstimate,
+            activeWindow,
+          );
+        }
+      }
+
+      const rawHistoryCount = agent.state.messages.filter((m) => m.role !== 'system').length;
       const finalText =
         lastAssistant?.content
           .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
           .map((b) => b.text)
           .join('') ?? '';
+
+      if (compactionError instanceof ContextOverflowPausedError) {
+        emitStage('plan', '上下文超限已暂停', 'failed', compactionError.message);
+        return {
+          taskId: taskRecord.taskId,
+          status: 'paused_context_overflow',
+          finalText,
+          usedModels,
+          openedSkills,
+          executedTools,
+          blockedTools,
+          artifactRefs: [...artifactRefs],
+          auditEntries,
+          compactionStats: structuredClone(compactor.stats),
+          rawHistoryCount,
+          errorMessage: compactionError.message,
+          usedTextOnlyFallback: false,
+        };
+      }
 
       if (controller.signal.aborted || lastAssistant?.stopReason === 'aborted') {
         emitStage('plan', '任务已取消', 'cancelled', '请求已被取消');
@@ -543,13 +693,16 @@ export class FgaaAiOrchestrator {
           blockedTools,
           artifactRefs: [...artifactRefs],
           auditEntries,
+          compactionStats: structuredClone(compactor.stats),
+          rawHistoryCount,
           errorMessage: lastAssistant?.errorMessage ?? 'AI_CANCELLED',
           usedTextOnlyFallback: false,
         };
       }
 
-      if (lastAssistant?.stopReason === 'error') {
-        emitStage('plan', '模型请求失败', 'failed', lastAssistant.errorMessage ?? '未知错误');
+      if (compactionError || lastAssistant?.stopReason === 'error') {
+        const errText = compactionError?.message ?? lastAssistant?.errorMessage ?? '未知错误';
+        emitStage('plan', '模型请求失败', 'failed', errText);
         return {
           taskId: taskRecord.taskId,
           status: 'failed',
@@ -560,7 +713,9 @@ export class FgaaAiOrchestrator {
           blockedTools,
           artifactRefs: [...artifactRefs],
           auditEntries,
-          errorMessage: lastAssistant.errorMessage,
+          compactionStats: structuredClone(compactor.stats),
+          rawHistoryCount,
+          errorMessage: errText,
           usedTextOnlyFallback: false,
         };
       }
@@ -582,6 +737,8 @@ export class FgaaAiOrchestrator {
         blockedTools,
         artifactRefs: [...artifactRefs],
         auditEntries,
+        compactionStats: structuredClone(compactor.stats),
+        rawHistoryCount,
         usedTextOnlyFallback: false,
       };
     } finally {

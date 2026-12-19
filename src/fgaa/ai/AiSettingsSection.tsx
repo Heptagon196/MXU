@@ -340,6 +340,39 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
         </div>
       )}
 
+      <div className="rounded-lg border border-border bg-bg-secondary p-3 space-y-2">
+        <h3 className="text-sm font-medium text-text-primary">自动上下文压缩</h3>
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+          <label className="inline-flex items-center gap-2 text-text-secondary">
+            <input
+              type="checkbox"
+              checked={config.autoCompactionEnabled !== false}
+              onChange={(e) =>
+                setConfig((prev) => ({ ...prev, autoCompactionEnabled: e.target.checked }))
+              }
+            />
+            <span>启用自动上下文压缩（默认开启；本地原文完整保留，优先本地缩减）</span>
+          </label>
+          <label className="inline-flex items-center gap-2 text-text-secondary">
+            <span>未声明窗口时的保守上限 (tokens)</span>
+            <input
+              type="number"
+              min={2048}
+              max={1000000}
+              step={1024}
+              className="w-28 rounded border border-border bg-bg-primary px-2 py-1 text-xs"
+              value={config.defaultContextWindowTokens ?? 16384}
+              onChange={(e) =>
+                setConfig((prev) => ({
+                  ...prev,
+                  defaultContextWindowTokens: Math.max(2048, Number(e.target.value) || 16384),
+                }))
+              }
+            />
+          </label>
+        </div>
+      </div>
+
       <div className="flex items-center gap-3">
         <button
           type="button"

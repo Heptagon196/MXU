@@ -75,6 +75,8 @@ pub struct AiProviderConfig {
     #[serde(default)]
     pub supports_vision: Option<bool>,
     #[serde(default)]
+    pub context_window_tokens: Option<u32>,
+    #[serde(default)]
     pub has_api_key: bool,
     #[serde(default)]
     pub api_key_hint: Option<String>,
@@ -96,6 +98,10 @@ pub struct AiHostConfig {
     pub max_tool_rounds: u32,
     #[serde(default = "default_max_simulations")]
     pub max_simulations_per_request: u32,
+    #[serde(default = "default_auto_compaction")]
+    pub auto_compaction_enabled: bool,
+    #[serde(default = "default_context_window_tokens")]
+    pub default_context_window_tokens: u32,
     #[serde(default)]
     pub enable_external_mcp: bool,
 }
@@ -108,6 +114,14 @@ fn default_max_simulations() -> u32 {
     320
 }
 
+fn default_auto_compaction() -> bool {
+    true
+}
+
+fn default_context_window_tokens() -> u32 {
+    16384
+}
+
 impl Default for AiHostConfig {
     fn default() -> Self {
         Self {
@@ -118,6 +132,8 @@ impl Default for AiHostConfig {
             executor_model: None,
             max_tool_rounds: default_max_tool_rounds(),
             max_simulations_per_request: default_max_simulations(),
+            auto_compaction_enabled: default_auto_compaction(),
+            default_context_window_tokens: default_context_window_tokens(),
             enable_external_mcp: false,
         }
     }
@@ -1102,6 +1118,7 @@ mod tests {
                 allow_account_summary: false,
                 supports_tools: Some(true),
                 supports_vision: Some(false),
+                context_window_tokens: None,
                 has_api_key: false,
                 api_key_hint: None,
             }],
@@ -1112,6 +1129,8 @@ mod tests {
             executor_model: None,
             max_tool_rounds: 10,
             max_simulations_per_request: 200,
+            auto_compaction_enabled: true,
+            default_context_window_tokens: 16384,
             enable_external_mcp: false,
         };
         let saved = save_config_to(dir.path(), cfg).unwrap();
@@ -1226,6 +1245,7 @@ mod tests {
                 allow_account_summary: false,
                 supports_tools: None,
                 supports_vision: None,
+                context_window_tokens: None,
                 has_api_key: false,
                 api_key_hint: None,
             }],

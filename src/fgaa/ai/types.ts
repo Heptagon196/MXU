@@ -28,6 +28,7 @@ export interface AiProviderConfig {
   allowAccountSummary: boolean;
   supportsTools: boolean | null;
   supportsVision: boolean | null;
+  contextWindowTokens?: number | null;
   hasApiKey: boolean;
   apiKeyHint: string | null;
 }
@@ -40,6 +41,8 @@ export interface AiHostConfig {
   executorModel: AiModelSelection | null;
   maxToolRounds: number;
   maxSimulationsPerRequest: number;
+  autoCompactionEnabled?: boolean;
+  defaultContextWindowTokens?: number;
   enableExternalMcp: boolean;
 }
 
@@ -272,5 +275,7 @@ export const DEFAULT_AI_HOST_CONFIG: AiHostConfig = {
   executorModel: null,
   maxToolRounds: 12,
   maxSimulationsPerRequest: 320,
+  autoCompactionEnabled: true,
+  defaultContextWindowTokens: 16384,
   enableExternalMcp: false,
 };
