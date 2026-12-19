@@ -94,6 +94,7 @@ export interface ValidationReportData {
   draftRef: string;
   snapshotRef: string;
   missingFields: string[];
+  hardErrors: string[];
   capabilityMatrix: {
     simulationSupported: boolean;
     fgaExpressible: boolean;
@@ -474,6 +475,7 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
         draftRef: draftRec.refId,
         snapshotRef: snapshotRec.refId,
         missingFields,
+        hardErrors: validateData.errors,
         capabilityMatrix: validateData.capabilityMatrix,
         boardComparison: boardData,
         waveResults,

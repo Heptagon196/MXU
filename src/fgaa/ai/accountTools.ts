@@ -1,0 +1,368 @@
+import type { AccountMemoryStore } from './accountMemory';
+import type { AccountSnapshotStore } from './accountSnapshot';
+import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
+
+/**
+ * Registers all AI-2 host tools:
+ * - memory.read, memory.propose, constraints.resolve
+ * - account.coverage, roster.search, inventory.items, equipment.search, boards.inspect, scan.propose
+ */
+export function registerAccountAndMemoryTools(
+  registry: HostToolRegistry,
+  deps: {
+    memoryStore: AccountMemoryStore;
+    snapshotStore: AccountSnapshotStore;
+  },
+): void {
+  registry.register({
+    name: 'memory.read',
+    label: '读取账户长期记忆',
+    description: 'Read active hard limits and long-term preferences for the bound profile/region.',
+    effect: 'local_read',
+    allowedScopes: ['chat', 'mcp'],
+    parameters: {
+      type: 'object',
+      properties: {
+        includePending: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+    execute: (params, ctx): StructuredToolOutput => {
+      const entries = deps.memoryStore.list(ctx.scope, {
+        includePaused: false,
+        includePending: Boolean(params.includePending),
+      });
+      return {
+        status: 'ok',
+        summary: `读取到 ${entries.length} 条有效账户记忆`,
+        data: {
+          profileId: ctx.scope.profileId,
+          region: ctx.scope.region,
+          entries: entries.map((e) => ({
+            id: e.id,
+            category: e.category,
+            key: e.key,
+            value: e.value,
+            source: e.source,
+            expiresAt: e.expiresAt,
+          })),
+        },
+      };
+    },
+  });
+
+  registry.register({
+    name: 'memory.propose',
+    label: '提议保存长期偏好',
+    description: 'Create a pending_suggestion memory entry awaiting explicit player confirmation.',
+    effect: 'draft_write',
+    allowedScopes: ['chat'],
+    serial: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        key: { type: 'string' },
+        value: { type: 'string' },
+        reason: { type: 'string' },
+      },
+      required: ['key', 'value'],
+      additionalProperties: false,
+    },
+    execute: (params, ctx): StructuredToolOutput => {
+      const suggestion = deps.memoryStore.proposeSuggestion({
+        scope: ctx.scope,
+        key: String(params.key),
+        value: String(params.value),
+        reason: params.reason ? String(params.reason) : undefined,
+      });
+      return {
+        status: 'ok',
+        summary: `已生成待确认记忆建议：${suggestion.key}=${suggestion.value}（需玩家确认后生效）`,
+        data: suggestion,
+      };
+    },
+  });
+
+  registry.register({
+    name: 'constraints.resolve',
+    label: '整理目标与约束清单',
+    description: 'Combine player goal, hard limits, preferences, and one-off exceptions into a Constraints artifact.',
+    effect: 'local_compute',
+    allowedScopes: ['chat', 'mcp'],
+    parameters: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string' },
+        requestedOverrides: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { key: { type: 'string' }, value: { type: 'string' } },
+          },
+        },
+      },
+      required: ['goal'],
+      additionalProperties: false,
+    },
+    execute: (params, ctx): StructuredToolOutput => {
+      const resolved = deps.memoryStore.resolveConstraints({
+        scope: ctx.scope,
+        goal: String(params.goal),
+        requestedOverrides: Array.isArray(params.requestedOverrides)
+          ? (params.requestedOverrides as Array<{ key: string; value: string }>)
+          : [],
+      });
+      const ref = ctx.artifacts.put({
+        type: 'Constraints',
+        scope: ctx.scope,
+        summary: `目标约束：${resolved.goal}（冲突 ${resolved.conflicts.length}）`,
+        data: resolved,
+        source: 'constraints.resolve',
+      });
+      return {
+        status: resolved.conflicts.length > 0 ? 'incomplete' : 'ok',
+        summary:
+          resolved.conflicts.length > 0
+            ? `发现 ${resolved.conflicts.length} 项与硬限制冲突，需玩家确认`
+            : `已整理约束清单（${ref.refId}）`,
+        data: resolved,
+        artifactRef: ref.refId,
+      };
+    },
+  });
+
+  registry.register({
+    name: 'account.coverage',
+    label: '检查账号快照覆盖与缺项',
+    description: 'Inspect coverage status (confirmed, confirmed_zero, unknown, stale, unscanned) and unresolved review items for current profile.',
+    effect: 'local_read',
+    allowedScopes: ['chat', 'mcp'],
+    parameters: {
+      type: 'object',
+      properties: {
+        requiredItemIds: { type: 'array', items: { type: 'string' } },
+        requiredServantIds: { type: 'array', items: { type: 'number' } },
+      },
+      additionalProperties: false,
+    },
+    execute: (params, ctx): StructuredToolOutput => {
+      const snap = deps.snapshotStore.getOrCreate(ctx.scope);
+      const missingFields: string[] = [];
+      for (const itemId of (params.requiredItemIds as string[] | undefined) ?? []) {
+        const rec = snap.inventory[itemId];
+        if (!rec || rec.coverage === 'unknown' || rec.coverage === 'unscanned') {
+          missingFields.push(`inventory:${itemId}`);
+        }
+      }
+      for (const svtId of (params.requiredServantIds as number[] | undefined) ?? []) {
+        const copies = Object.values(snap.servants).filter((s) => s.servantId === svtId);
+        if (copies.length === 0) {
+          missingFields.push(`servant:${svtId}:ownership_or_maxed_hidden`);
+        }
+      }
+      const pendingReviews = snap.reviewQueue.filter((r) => !r.resolved);
+      return {
+        status: missingFields.length > 0 || pendingReviews.length > 0 ? 'incomplete' : 'ok',
+        summary: `快照 v${snap.version}：缺项 ${missingFields.length}，待人工复核 ${pendingReviews.length}`,
+        data: {
+          version: snap.version,
+          updatedAt: snap.updatedAt,
+          coverageByDomain: snap.coverageByDomain,
+          pendingReviewCount: pendingReviews.length,
+          servantCopyCount: Object.keys(snap.servants).length,
+          inventoryItemCount: Object.keys(snap.inventory).length,
+        },
+        missingFields,
+      };
+    },
+  });
+
+  registry.register({
+    name: 'roster.search',
+    label: '查询已持有从者副本',
+    description: 'Search owned servant instances without merging duplicate copies.',
+    effect: 'local_read',
+    allowedScopes: ['chat', 'mcp'],
+    parameters: {
+      type: 'object',
+      properties: {
+        servantId: { type: 'number' },
+        nameQuery: { type: 'string' },
+        limit: { type: 'number' },
+      },
+      additionalProperties: false,
+    },
+    execute: (params, ctx): StructuredToolOutput => {
+      const snap = deps.snapshotStore.getOrCreate(ctx.scope);
+      const limit = Math.min(50, Math.max(1, Number(params.limit ?? 20)));
+      const q = params.nameQuery ? String(params.nameQuery).toLowerCase() : '';
+      const matched = Object.values(snap.servants)
+        .filter((s) => {
+          if (params.servantId !== undefined && s.servantId !== Number(params.servantId)) return false;
+          if (q && !s.name.toLowerCase().includes(q)) return false;
+          return true;
+        })
+        .slice(0, limit);
+      return {
+        status: 'ok',
+        summary: `匹配到 ${matched.length} 份从者副本`,
+        data: {
+          snapshotVersion: snap.version,
+          copies: matched,
+        },
+      };
+    },
+  });
+
+  registry.register({
+    name: 'inventory.items',
+    label: '查询素材与资源持有量',
+    description: 'Query inventory quantities and coverage status for specific item IDs.',
+    effect: 'local_read',
+    allowedScopes: ['chat', 'mcp'],
+    parameters: {
+      type: 'object',
+      properties: {
+        itemIds: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['itemIds'],
+      additionalProperties: false,
+    },
+    execute: (params, ctx): StructuredToolOutput => {
+      const snap = deps.snapshotStore.getOrCreate(ctx.scope);
+      const itemIds = (params.itemIds as string[]) ?? [];
+      const items = itemIds.map((id) => {
+        const rec = snap.inventory[id];
+        return (
+          rec ?? {
+            itemId: id,
+            name: id,
+            category: 'material' as const,
+            quantity: null,
+            coverage: 'unscanned' as const,
+          }
+        );
+      });
+      const unknownIds = items.filter((i) => i.quantity === null).map((i) => i.itemId);
+      return {
+        status: unknownIds.length > 0 ? 'incomplete' : 'ok',
+        summary: `已查询 ${items.length} 项素材（未知 ${unknownIds.length} 项）`,
+        data: { snapshotVersion: snap.version, items },
+        missingFields: unknownIds.map((id) => `inventory:${id}`),
+      };
+    },
+  });
+
+  registry.register({
+    name: 'equipment.search',
+    label: '查询礼装与御主装备',
+    description: 'Search owned craft essence instances (preserving MLB and counts) and mystic codes.',
+    effect: 'local_read',
+    allowedScopes: ['chat', 'mcp'],
+    parameters: {
+      type: 'object',
+      properties: {
+        ceId: { type: 'number' },
+        requireMlb: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+    execute: (params, ctx): StructuredToolOutput => {
+      const snap = deps.snapshotStore.getOrCreate(ctx.scope);
+      const ces = Object.values(snap.craftEssences).filter((ce) => {
+        if (params.ceId !== undefined && ce.ceId !== Number(params.ceId)) return false;
+        if (params.requireMlb && ce.mlb !== true) return false;
+        return true;
+      });
+      return {
+        status: 'ok',
+        summary: `匹配到 ${ces.length} 组礼装与 ${Object.keys(snap.mysticCodes).length} 件御主装备`,
+        data: {
+          snapshotVersion: snap.version,
+          craftEssences: ces,
+          mysticCodes: Object.values(snap.mysticCodes),
+        },
+      };
+    },
+  });
+
+  registry.register({
+    name: 'boards.inspect',
+    label: '查看职阶星图与冠位星图节点',
+    description: 'Inspect actual unlocked/enhanced/unknown nodes on class boards and grand class boards.',
+    effect: 'local_read',
+    allowedScopes: ['chat', 'mcp'],
+    parameters: {
+      type: 'object',
+      properties: {
+        boardKind: { type: 'string', enum: ['class', 'grand'] },
+        boardKey: { type: 'string' },
+      },
+      required: ['boardKind', 'boardKey'],
+      additionalProperties: false,
+    },
+    execute: (params, ctx): StructuredToolOutput => {
+      const snap = deps.snapshotStore.getOrCreate(ctx.scope);
+      const kind = params.boardKind === 'grand' ? 'grand' : 'class';
+      const key = String(params.boardKey);
+      const board = kind === 'grand' ? snap.grandClassBoards[key] : snap.classBoards[key];
+      if (!board) {
+        return {
+          status: 'incomplete',
+          summary: `尚未扫描 ${kind} 星图 ${key}`,
+          missingFields: [`board:${kind}:${key}`],
+        };
+      }
+      const enhanced = board.nodes.filter((n) => n.status === 'enhanced');
+      const unknown = board.nodes.filter((n) => n.status === 'unknown');
+      return {
+        status: unknown.length > 0 ? 'incomplete' : 'ok',
+        summary: `${kind}:${key} 已强化 ${enhanced.length} 节点，未知 ${unknown.length} 节点（可见总分 ${board.visibleTotalScore ?? '未知'}）`,
+        data: board,
+        missingFields: unknown.map((n) => `board_node:${kind}:${key}:${n.nodeId}`),
+      };
+    },
+  });
+
+  registry.register({
+    name: 'scan.propose',
+    label: '生成最少补扫请求卡',
+    description:
+      'Return a read-only scan request card listing minimal pages to scan. Never initiates game interaction automatically.',
+    effect: 'local_compute',
+    allowedScopes: ['chat'],
+    parameters: {
+      type: 'object',
+      properties: {
+        missingFields: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['missingFields'],
+      additionalProperties: false,
+    },
+    execute: (params, ctx): StructuredToolOutput => {
+      const fields = (params.missingFields as string[]) ?? [];
+      const pages = new Set<string>();
+      for (const f of fields) {
+        if (f.startsWith('inventory:')) pages.add('素材持有列表');
+        else if (f.startsWith('servant:')) pages.add('强化 → 技能强化 → 从者列表（缺项交叉核对从者一览）');
+        else if (f.startsWith('board_node:grand') || f.startsWith('board:grand')) pages.add('冠位星图');
+        else if (f.startsWith('board')) pages.add('职阶星图');
+        else if (f.startsWith('ce:')) pages.add('礼装一览');
+      }
+      if (pages.size === 0) pages.add('素材持有列表');
+      return {
+        status: 'ok',
+        summary: `已生成补扫请求卡（需玩家手动启动）：${[...pages].join('、')}`,
+        data: {
+          cardType: 'scan_request_card',
+          profileId: ctx.scope.profileId,
+          region: ctx.scope.region,
+          readOnly: true,
+          autoStarted: false,
+          pages: [...pages],
+          estimatedActions: pages.size * 6,
+        },
+      };
+    },
+  });
+}
