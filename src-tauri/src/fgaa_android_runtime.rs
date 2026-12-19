@@ -306,6 +306,16 @@ pub async fn fgaa_android_repair_automation_resources(app: tauri::AppHandle, bun
 pub async fn fgaa_android_rollback_automation_resources(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     invoke_input(&app, "rollbackAutomationResources", serde_json::json!({})).await
 }
+fn task_supervisor_cancel_payload(reason: Option<String>) -> serde_json::Value {
+    let resolved = reason
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "user_requested".to_string());
+    serde_json::json!({
+        "reason": resolved,
+    })
+}
+
 #[tauri::command]
 pub async fn fgaa_android_check_automation_resource_update(
     app: tauri::AppHandle,
@@ -316,6 +326,20 @@ pub async fn fgaa_android_check_automation_resource_update(
 ) -> Result<serde_json::Value, String> {
     let payload = check_resource_update_payload(manual, update_source_url, chaldea_data_version, maa_runtime_version);
     invoke_input(&app, "checkAutomationResourceUpdate", payload).await
+}
+
+#[tauri::command]
+pub async fn fgaa_android_task_supervisor_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "taskSupervisorStatus", serde_json::json!({})).await
+}
+
+#[tauri::command]
+pub async fn fgaa_android_task_supervisor_cancel(
+    app: tauri::AppHandle,
+    reason: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let payload = task_supervisor_cancel_payload(reason);
+    invoke_input(&app, "taskSupervisorCancel", payload).await
 }
 
 #[cfg(target_os = "android")]
@@ -383,5 +407,21 @@ mod tests {
         assert_eq!(manual["updateSourceUrl"], "https://example.invalid/manifest.json");
         assert_eq!(manual["chaldeaDataVersion"], "2026.12.19");
         assert_eq!(manual["maaRuntimeVersion"], "6.1.0-rc.1");
+    }
+
+    #[test]
+    fn task_supervisor_cancel_payload_defaults_and_preserves_reason() {
+        assert_eq!(
+            task_supervisor_cancel_payload(None),
+            serde_json::json!({ "reason": "user_requested" })
+        );
+        assert_eq!(
+            task_supervisor_cancel_payload(Some("   ".into())),
+            serde_json::json!({ "reason": "user_requested" })
+        );
+        assert_eq!(
+            task_supervisor_cancel_payload(Some("notification_stop_task".into())),
+            serde_json::json!({ "reason": "notification_stop_task" })
+        );
     }
 }

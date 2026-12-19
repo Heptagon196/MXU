@@ -464,11 +464,50 @@ const KNOWN_INSTRUCTION_TYPES = new Set([
   'assertOrPause',
 ]);
 
+function validateMemberRefShape(value: unknown): boolean {
+  if (!isObject(value) || typeof value.kind !== 'string') return false;
+  switch (value.kind) {
+    case 'instance':
+      return typeof value.instanceId === 'string' && value.instanceId.length > 0;
+    case 'support':
+      return true;
+    case 'frontSlot':
+      return value.slot === 1 || value.slot === 2 || value.slot === 3;
+    case 'bound':
+      return typeof value.key === 'string' && value.key.length > 0;
+    default:
+      return false;
+  }
+}
+
+function validateCardSlotsShape(value: unknown, path: string): string | null {
+  if (!Array.isArray(value) || value.length !== 3) return path;
+  for (let i = 0; i < 3; i++) {
+    const s = value[i];
+    if (!isObject(s) || typeof s.kind !== 'string') return `${path}.${i}`;
+    if ('member' in s && s.member !== undefined && !validateMemberRefShape(s.member)) {
+      return `${path}.${i}.member`;
+    }
+    if ('colors' in s && s.colors !== undefined && (!Array.isArray(s.colors) || !s.colors.every((c) => typeof c === 'string'))) {
+      return `${path}.${i}.colors`;
+    }
+  }
+  return null;
+}
+
 function validateConditionShape(value: unknown, path: string): string | null {
   if (!isObject(value) || typeof value.kind !== 'string') return path;
   if (value.kind === 'atomic') {
     if (typeof value.subject !== 'string' || typeof value.attribute !== 'string' || typeof value.op !== 'string') {
       return path;
+    }
+    if ('member' in value && value.member !== undefined && !validateMemberRefShape(value.member)) {
+      return `${path}.member`;
+    }
+    if ('members' in value && value.members !== undefined) {
+      if (!Array.isArray(value.members) || !value.members.every(validateMemberRefShape)) {
+        return `${path}.members`;
+      }
     }
     return null;
   }
@@ -484,7 +523,13 @@ function validateConditionShape(value: unknown, path: string): string | null {
     return validateConditionShape(value.item, `${path}.item`);
   }
   if (value.kind === 'quantifier') {
-    if (!Array.isArray(value.candidates) || typeof value.mode !== 'string') return path;
+    if (
+      !Array.isArray(value.candidates) ||
+      !value.candidates.every(validateMemberRefShape) ||
+      typeof value.mode !== 'string'
+    ) {
+      return path;
+    }
     return validateConditionShape(value.predicate, `${path}.predicate`);
   }
   return path;
@@ -498,7 +543,11 @@ function validateInstructionListShape(list: unknown, path: string): string | nul
     if (!isObject(inst) || typeof inst.id !== 'string' || !inst.id || typeof inst.type !== 'string' || !KNOWN_INSTRUCTION_TYPES.has(inst.type)) {
       return p;
     }
-    if (inst.type === 'branch') {
+    if (inst.type === 'readState') {
+      if (!Array.isArray(inst.fields) || !inst.fields.every((f) => typeof f === 'string')) {
+        return `${p}.fields`;
+      }
+    } else if (inst.type === 'branch') {
       if (!Array.isArray(inst.cases)) return `${p}.cases`;
       for (let ci = 0; ci < inst.cases.length; ci++) {
         const c = inst.cases[ci];
@@ -521,6 +570,11 @@ function validateInstructionListShape(list: unknown, path: string): string | nul
       }
     } else if (inst.type === 'selectBind') {
       if (typeof inst.bindKey !== 'string' || !inst.bindKey) return `${p}.bindKey`;
+      if ('candidates' in inst && inst.candidates !== undefined) {
+        if (!Array.isArray(inst.candidates) || !inst.candidates.every(validateMemberRefShape)) {
+          return `${p}.candidates`;
+        }
+      }
       if ('filter' in inst && inst.filter !== undefined) {
         const condErr = validateConditionShape(inst.filter, `${p}.filter`);
         if (condErr) return condErr;
@@ -529,9 +583,34 @@ function validateInstructionListShape(list: unknown, path: string): string | nul
         const err = validateInstructionListShape(inst.onEmpty, `${p}.onEmpty`);
         if (err) return err;
       }
+    } else if (inst.type === 'useSkill') {
+      if (!validateMemberRefShape(inst.actor)) return `${p}.actor`;
+      if (inst.skillSlot !== 1 && inst.skillSlot !== 2 && inst.skillSlot !== 3) return `${p}.skillSlot`;
+      if ('target' in inst && inst.target !== null && inst.target !== undefined && !validateMemberRefShape(inst.target)) {
+        return `${p}.target`;
+      }
+    } else if (inst.type === 'masterSkill') {
+      if (inst.skillSlot !== 1 && inst.skillSlot !== 2 && inst.skillSlot !== 3) return `${p}.skillSlot`;
+      if ('target' in inst && inst.target !== null && inst.target !== undefined && !validateMemberRefShape(inst.target)) {
+        return `${p}.target`;
+      }
+    } else if (inst.type === 'orderChange') {
+      if (!validateMemberRefShape(inst.starting)) return `${p}.starting`;
+      if (!validateMemberRefShape(inst.sub)) return `${p}.sub`;
+    } else if (inst.type === 'shuffle') {
+      if ('actor' in inst && inst.actor !== undefined && !validateMemberRefShape(inst.actor)) {
+        return `${p}.actor`;
+      }
     } else if (inst.type === 'pickCards') {
-      if (!Array.isArray(inst.slots) || inst.slots.length !== 3 || !inst.slots.every((s) => isObject(s) && typeof s.kind === 'string')) {
-        return `${p}.slots`;
+      const slotsErr = validateCardSlotsShape(inst.slots, `${p}.slots`);
+      if (slotsErr) return slotsErr;
+    } else if (inst.type === 'callGroup') {
+      if (typeof inst.groupId !== 'string' || !inst.groupId) return `${p}.groupId`;
+    } else if (inst.type === 'waitNextTurn') {
+      if ('pickCards' in inst && inst.pickCards !== undefined) {
+        if (!isObject(inst.pickCards)) return `${p}.pickCards`;
+        const slotsErr = validateCardSlotsShape(inst.pickCards.slots, `${p}.pickCards.slots`);
+        if (slotsErr) return slotsErr;
       }
     } else if (inst.type === 'followUp') {
       const actErr = validateInstructionListShape(inst.actions, `${p}.actions`);
@@ -541,6 +620,8 @@ function validateInstructionListShape(list: unknown, path: string): string | nul
         if (err) return err;
       }
     } else if (inst.type === 'assertOrPause') {
+      if (typeof inst.reason !== 'string') return `${p}.reason`;
+      if (inst.action !== 'pause' && inst.action !== 'stop_task') return `${p}.action`;
       if ('condition' in inst && inst.condition !== undefined) {
         const condErr = validateConditionShape(inst.condition, `${p}.condition`);
         if (condErr) return condErr;

@@ -11,6 +11,7 @@ import {
   type ConditionalBattlePlan,
   type ConditionalInstruction,
 } from './conditionalBattle';
+import type { CatalogEntry } from './chaldeaCatalog';
 import type { Formation, FormationSlot } from './formation';
 import type { PartySlotMeta } from './partyEditorConfig';
 import type { Action, SkillPlan } from './skillPlan';
@@ -160,6 +161,73 @@ export function resolveDisplayedFormVersions(
     tdId: hasExplicitNp ? (slot.tdId ?? null) : (defaultForm?.tdId ?? null),
     usedExplicitImport: hasExplicitTransform || hasExplicitSkills || hasExplicitNp,
   };
+}
+
+function defaultSkillsFromCatalogEntry(
+  entry: CatalogEntry | undefined,
+): [number | null, number | null, number | null] {
+  if (!entry?.skillChoices || entry.skillChoices.length === 0) return [null, null, null];
+  const pickForSlot = (slotNum: 1 | 2 | 3): number | null => {
+    const candidates = entry.skillChoices!.filter((c) => c.slot === slotNum);
+    if (candidates.length === 0) return null;
+    const latest = [...candidates].sort((a, b) => b.strengthStatus - a.strengthStatus)[0];
+    return latest?.id ?? null;
+  };
+  return [pickForSlot(1), pickForSlot(2), pickForSlot(3)];
+}
+
+function defaultNpFromCatalogEntry(entry: CatalogEntry | undefined): number | null {
+  if (!entry?.npChoices || entry.npChoices.length === 0) return null;
+  const latest = [...entry.npChoices].sort((a, b) => b.strengthStatus - a.strengthStatus)[0];
+  return latest?.id ?? null;
+}
+
+/**
+ * Builds offline ServantFormDescriptor options from loaded Chaldea catalog entries for a slot.
+ * Returns [] when no servant is assigned; returns 2+ forms when transformId / multi-form metadata exists.
+ */
+export function buildFormDescriptorsFromCatalog(
+  slot: FormationSlot,
+  entries: Record<string, CatalogEntry | undefined>,
+  labels?: { baseLabel?: string; transformedLabel?: string },
+): ServantFormDescriptor[] {
+  if (!slot.svtId) return [];
+  const baseEntry = entries[`servant:${slot.svtId}`];
+  const baseForm: ServantFormDescriptor = {
+    formId: 0,
+    label: labels?.baseLabel ?? baseEntry?.name ?? `ID ${slot.svtId}`,
+    portrait: baseEntry?.icon ?? null,
+    rarity: baseEntry?.rarity ?? null,
+    cost: baseEntry?.cost ?? null,
+    defaultLimitCount: slot.limitCount ?? null,
+    skillIds: defaultSkillsFromCatalogEntry(baseEntry),
+    tdId: defaultNpFromCatalogEntry(baseEntry),
+  };
+
+  const formIds = new Set<number>();
+  const forms: ServantFormDescriptor[] = [baseForm];
+  formIds.add(0);
+
+  const candidateTransformIds = [baseEntry?.transformId, slot.transformId].filter(
+    (id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0,
+  );
+  for (const tid of candidateTransformIds) {
+    if (formIds.has(tid)) continue;
+    formIds.add(tid);
+    const altEntry = entries[`servant:${tid}`];
+    forms.push({
+      formId: tid,
+      label: altEntry?.name ?? `${labels?.transformedLabel ?? 'Transformed'} · ID ${tid}`,
+      portrait: altEntry?.icon ?? null,
+      rarity: altEntry?.rarity ?? baseEntry?.rarity ?? null,
+      cost: altEntry?.cost ?? baseEntry?.cost ?? null,
+      defaultLimitCount: slot.limitCount ?? null,
+      skillIds: defaultSkillsFromCatalogEntry(altEntry),
+      tdId: defaultNpFromCatalogEntry(altEntry),
+    });
+  }
+
+  return forms;
 }
 
 // ============================================================================

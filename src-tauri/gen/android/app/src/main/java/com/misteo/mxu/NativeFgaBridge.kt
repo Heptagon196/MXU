@@ -7,10 +7,11 @@ import io.github.fgaa.host.MaaActionDispatcher
 import io.github.fgaa.host.MaaRuntime
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 /** Called synchronously on Maa's worker; never post a borrowed context to the UI thread. */
 object NativeFgaBridge {
@@ -78,13 +79,17 @@ object NativeFgaBridge {
     private val detectionResults = OverlayDetectionResults()
     fun detectionResult(taskId: Long): String? = detectionResults.get(taskId)
 
-    fun stopActiveTask() { activeInstance?.let(::requestStop) }
+    internal fun stopActiveTaskDirect() { activeInstance?.let(::requestStop) }
+    fun stopActiveTask() { NativeTaskSupervisorRuntime.requestCancel("native_stop_active_task") }
     fun isRunning() = running.get()
 
     @Synchronized fun install(context: Context) {
         if (installed) return
         nativeDirectory = File(context.applicationInfo.nativeLibraryDir)
         applicationContext = context.applicationContext
+        NativeTaskSupervisorRuntime.nativeStopHandler = { instanceId ->
+            if (instanceId.isNotEmpty()) requestStop(instanceId) else stopActiveTaskDirect()
+        }
         check(bind()) { "Could not initialize the FGA native bridge" }
         installed = true
     }
@@ -96,11 +101,24 @@ object NativeFgaBridge {
         activeInstance = instanceId
         lastTaskPhase = "running"
         lastStopReason = ""
-        val detection = runCatching {
-            kotlinx.serialization.json.Json.parseToJsonElement(parameter).jsonObject["mode"]?.jsonPrimitive?.content == "Detect"
-        }.getOrDefault(false)
-        LocalInputService.instance?.refreshRunControls()
+        var runEpoch = 0L
+        var supervisorFinalized = false
         try {
+            val parsed = NativeTaskEventAdapter.parseRunParameters(parameter, node, name)
+            val detection = parsed.isDetection
+            val authEpoch = NativeTaskSupervisorRuntime.nextAuthorizedSessionEpoch()
+            val accepted = NativeTaskSupervisorRuntime.supervisor.acceptTask(
+                instanceId = instanceId,
+                nativeTaskId = taskId,
+                taskLabel = parsed.taskLabel,
+                authorizedSessionEpoch = authEpoch,
+                budget = parsed.budget,
+                initialPhase = "running",
+                initialStepSummary = parsed.taskLabel,
+            )
+            runEpoch = accepted.runEpoch
+            NativeTaskSupervisorRuntime.supervisor.markRunning(runEpoch, phase = "running", stepSummary = parsed.taskLabel)
+            LocalInputService.instance?.refreshRunControls()
             // A task can be queued before accessibility is revoked and enter
             // this callback afterwards. Publish activeInstance first so a
             // subsequent service teardown cancels us; then validate input.
@@ -117,29 +135,31 @@ object NativeFgaBridge {
                     AndroidVideoRecording(directory, width, height, fps)
                 })
             }) { event ->
-                if (detection && event["event"]?.jsonPrimitive?.content == "finished") {
+                val eventName = (event["event"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val payload = event["payload"] as? JsonObject
+                if (detection && eventName == "finished") {
                     detectionResults.put(taskId, event.toString())
                 }
-                if (event["event"]?.jsonPrimitive?.content == "overlayVisibility") {
+                if (eventName == "overlayVisibility") {
                     activeControl?.let { current ->
-                        if (event["nativeTaskId"]?.jsonPrimitive?.content == current.taskId.toString()) {
-                            current.overlayHidden = event["payload"]?.jsonObject?.get("hidden")?.jsonPrimitive?.content == "true"
+                        val nativeId = (event["nativeTaskId"] as? JsonPrimitive)?.contentOrNull
+                        if (nativeId == current.taskId.toString()) {
+                            current.overlayHidden = (payload?.get("hidden") as? JsonPrimitive)?.contentOrNull == "true"
                             LocalInputService.instance?.refreshRunControls()
                         }
                     }
                 }
-                if (event["event"]?.jsonPrimitive?.content == "finished") {
-                    val status = event["payload"]?.jsonObject?.get("status")?.jsonPrimitive?.content.orEmpty()
-                    val reason = event["payload"]?.jsonObject?.get("details")?.jsonObject?.get("message")?.jsonPrimitive?.content.orEmpty()
-                    lastTaskPhase = status.ifEmpty { "finished" }
-                    lastStopReason = DiagnosticsSanitizer.sanitizeText(reason)
+                val applied = NativeTaskEventAdapter.applyEvent(NativeTaskSupervisorRuntime.supervisor, runEpoch, event)
+                if (applied.finalized) {
+                    supervisorFinalized = true
                 }
-                if (event["event"]?.jsonPrimitive?.content == "runState") {
+                applied.lastTaskPhase?.let { lastTaskPhase = it }
+                applied.lastStopReason?.let { lastStopReason = it }
+                applied.pausedState?.let { isPaused ->
                     activeControl?.let { current ->
-                        current.paused = event["payload"]?.jsonObject?.get("state")?.jsonPrimitive?.content == "paused"
+                        current.paused = isPaused
                         current.pending = false
                     }
-                    lastTaskPhase = event["payload"]?.jsonObject?.get("state")?.jsonPrimitive?.content ?: lastTaskPhase
                     LocalInputService.instance?.refreshRunControls()
                 }
                 emit(instanceId, event.toString())
@@ -152,6 +172,16 @@ object NativeFgaBridge {
                 }.toString())
             }.invoke(Pointer(context), taskId, node, name, parameter, recognitionId, null, null).toInt() != 0
         } finally {
+            if (runEpoch > 0L && !supervisorFinalized) {
+                val snap = NativeTaskSupervisorRuntime.supervisor.snapshot()
+                val terminalState = if (snap.cancelRequested) SupervisedTaskState.STOPPED else SupervisedTaskState.FAILED
+                NativeTaskSupervisorRuntime.supervisor.completeTask(
+                    runEpoch = runEpoch,
+                    terminalState = terminalState,
+                    reason = lastStopReason.ifEmpty { snap.cancelReason },
+                    preserveConnection = true,
+                )
+            }
             activeControl = null
             activeInstance = null; running.set(false)
             ScreensaverRuntime.onTaskEnded()

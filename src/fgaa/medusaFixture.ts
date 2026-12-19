@@ -57,7 +57,7 @@ export function buildMedusaSaberPartyEditorConfig(): PartyEditorConfig {
     bondCeEffect: 'any',
   });
   config.conditionalBattle = buildMedusaSaberConditionalPlan();
-  config.runtimeUnsupported = true;
+  config.runtimeUnsupported = false;
   return config;
 }
 

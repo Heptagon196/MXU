@@ -133,7 +133,15 @@ object VirtualDisplaySession {
         health: CaptureHealthState,
         recovery: CaptureRecoveryAction,
     ): JSObject {
-        if (reason.isNotEmpty()) ScreensaverRuntime.onErrorOrFault() else ScreensaverRuntime.onVirtualDisplayStopped()
+        if (reason.isNotEmpty()) {
+            ScreensaverRuntime.onErrorOrFault()
+            NativeTaskSupervisorRuntime.onCaptureOrPermissionLost(
+                cause = reason,
+                recoveryNote = "Virtual display session interrupted: $reason",
+            )
+        } else {
+            ScreensaverRuntime.onVirtualDisplayStopped()
+        }
         VirtualNativeCapture.stop()
         VirtualSessionService.stop()
         epoch++

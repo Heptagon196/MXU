@@ -72,6 +72,11 @@ class CheckResourceUpdateArgs {
     var maaRuntimeVersion = ""
 }
 
+@InvokeArg
+class TaskSupervisorCancelArgs {
+    var reason = "user_requested"
+}
+
 /** Native libraries are installed by Android, independently of app data/resources. */
 @TauriPlugin
 class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
@@ -681,6 +686,27 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.reject(error.message ?: "Unable to check automation resource updates")
             }
         }.start()
+    }
+
+    @Command
+    fun taskSupervisorStatus(invoke: Invoke) {
+        try {
+            val snapshot = NativeTaskSupervisorRuntime.supervisor.restoreRecoverySnapshot()
+            invoke.resolve(JSObject(snapshot.toJson().toString()))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to read native task supervisor status")
+        }
+    }
+
+    @Command
+    fun taskSupervisorCancel(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(TaskSupervisorCancelArgs::class.java)
+            val snapshot = NativeTaskSupervisorRuntime.requestCancel(args.reason.ifBlank { "user_requested" })
+            invoke.resolve(JSObject(snapshot.toJson().toString()))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to cancel supervised task")
+        }
     }
 
     private fun buildOptionalDiagnosticsScreenshot(

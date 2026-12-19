@@ -201,9 +201,9 @@ export function buildWorkspaceCheckReport({
     ...(legacyConfig ?? {}),
     [partyEditorConfigKey]: partyEditor,
   };
-  const support = resolveEffectiveSupportSummary(mergedConfig, partyEditor);
+  const support = resolveEffectiveSupportSummary(mergedConfig, partyEditor, formation);
   const supportSlotIssues = validatePartySupportSlots(formation, partyEditor);
-  const runtimeGuard = evaluatePartyEditorRuntimeGuard(mergedConfig);
+  const runtimeGuard = evaluatePartyEditorRuntimeGuard(mergedConfig, formation);
 
   let rosterTimeline: SkillPlanTimeline | null = null;
   let skillPlanError: string | null = null;

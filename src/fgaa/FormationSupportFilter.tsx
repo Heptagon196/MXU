@@ -61,7 +61,7 @@ export function FormationSupportFilter({
     (slotIndex === formation.supportSlot ? 'player_support' : 'own');
   const isSupportSlot = slotIndex === formation.supportSlot;
   const source: SupportCriteriaSource = partyEditor.supportSource ?? 'legacy';
-  const summary = resolveEffectiveSupportSummary(legacyConfig ?? {}, partyEditor);
+  const summary = resolveEffectiveSupportSummary(legacyConfig ?? {}, partyEditor, formation);
 
   const name = (kind: CatalogKind, id: number | null) =>
     id === null ? t('formation.supportFilter.anyServant') : entries[`${kind}:${id}`]?.name ?? `ID ${id}`;
@@ -271,7 +271,12 @@ export function FormationSupportFilter({
             </div>
           )
         )}
-        {summary.requiresExtendedRuntime && (
+        {summary.requiresExtendedRuntime && summary.unsupportedReasons.length === 0 && !summary.issues.some((i) => i.severity === 'error') && (
+          <p role="status" className="formation-ready-badge">
+            {t('formation.supportFilter.hostRuntimeReady')}
+          </p>
+        )}
+        {summary.requiresExtendedRuntime && (summary.unsupportedReasons.length > 0 || summary.issues.some((i) => i.severity === 'error')) && (
           <p role="alert" className="formation-warning">
             {t('formation.supportFilter.runtimeUnsupported')}
           </p>

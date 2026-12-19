@@ -27,6 +27,13 @@ import {
   partyEditorConfigKey,
 } from '../src/fgaa/partyEditorConfig.ts';
 import { exportFga, importFga } from '../src/fgaa/battleLibrary.ts';
+import { editChaldeaConfig } from '../src/fgaa/chaldeaConfig.ts';
+import {
+  createFgaInterface,
+  fgaTaskOverride,
+  taskOptionKey,
+  withBattleChoices,
+} from '../src/fgaa/taskInterface.ts';
 
 function baseObservation(): BattleObservationSnapshot {
   const formation = buildMedusaSaberFormation();
@@ -458,10 +465,33 @@ test('static validator catches unreachable steps after pickCards, recursive call
   assert.ok(mergeIssues.some((i) => i.code === 'member_not_on_frontline_on_merge_path'));
 });
 
-test('conditionalBattle schema preserves unknown fields/versions and stays strictly blocked by runtime guard', () => {
+test('valid P0 Medusa conditional plan passes host launch intact while v2, unknown keys, static errors, and non-live P1/P2 stay strictly blocked', () => {
+  const launchWith = (data: Record<string, unknown>) => {
+    const library = { version: 1 as const, entries: [{ id: 'cfg', data: data as never }] };
+    const pi = withBattleChoices(createFgaInterface(), library);
+    return JSON.parse(
+      fgaTaskOverride(
+        {
+          id: 'run',
+          taskName: 'FGAA.Battle',
+          enabled: true,
+          expanded: true,
+          optionValues: {
+            [taskOptionKey('Battle', 'battle_config')]: { type: 'select', caseName: 'cfg' },
+          },
+        },
+        pi,
+        undefined,
+        library,
+      ),
+    );
+  };
+
+  // Future v2 conditionalBattle preserves raw bytes for export, blocks runtime guard & fgaTaskOverride.
   const v2 = importFga(
     JSON.stringify({
       autoskill_cmd: 'a1',
+      battle_config_server: 'Cn',
       [partyEditorConfigKey]: {
         version: 1,
         conditionalBattle: { version: 2, futureNode: [1, 2, 3] },
@@ -470,14 +500,119 @@ test('conditionalBattle schema preserves unknown fields/versions and stays stric
   );
   assert.deepEqual(importFga(exportFga(v2)), v2);
   assert.equal(readConditionalBattlePlan((v2[partyEditorConfigKey] as Record<string, unknown>).conditionalBattle as never).kind, 'unsupported');
-  assert.equal(evaluatePartyEditorRuntimeGuard(v2).blocked, true);
+  const v2Guard = evaluatePartyEditorRuntimeGuard(v2);
+  assert.equal(v2Guard.blocked, true);
+  assert.ok(v2Guard.reasons.includes('conditional_battle_unsupported_version'));
+  assert.throws(() => launchWith(v2));
 
-  const medusaConfig = editPartyEditorConfig({ autoskill_cmd: 'a1' }, (d) => {
+  // Valid P0 Grand Saber Medusa plan passes guard & fgaTaskOverride with fgaa_party_editor preserved intact!
+  const medusaBase = editChaldeaConfig(
+    { autoskill_cmd: 'a1', battle_config_server: 'Cn' },
+    (d) => {
+      d.region = 'cn';
+      d.formation = buildMedusaSaberFormation();
+    },
+  );
+  const medusaConfig = editPartyEditorConfig(medusaBase, (d) => {
     Object.assign(d, buildMedusaSaberPartyEditorConfig());
   });
-  const guard = evaluatePartyEditorRuntimeGuard(medusaConfig);
-  assert.equal(guard.blocked, true);
-  assert.ok(guard.reasons.includes('conditional_battle_plan_unsupported'));
+  const medusaGuard = evaluatePartyEditorRuntimeGuard(medusaConfig);
+  assert.equal(medusaGuard.blocked, false);
+  assert.equal(medusaGuard.stripEditorMetadataForHost, false);
+  assert.equal(medusaGuard.hostRuntimeReady, true);
+  const medusaSnap = launchWith(medusaConfig);
+  const passedMedusaEditor = medusaSnap[0].FGAA_Battle.custom_action_param.battleConfig[partyEditorConfigKey];
+  assert.ok(passedMedusaEditor);
+  assert.equal(passedMedusaEditor.supportSource, 'formation');
+  assert.equal(passedMedusaEditor.formationSupportCriteria.servantId, 105600);
+  assert.equal(passedMedusaEditor.conditionalBattle.turns[0].id, 'w1-t1-medusa');
+
+  // Non-live P1/P2 conditions (skill.cooldown, ally_resource.np, enemy_resource.hp, status_crit.buffPresent, simulation_only.damageEstimate) stay strictly blocked.
+  for (const [subject, attribute] of [
+    ['skill', 'cooldown'],
+    ['ally_resource', 'np'],
+    ['enemy_resource', 'hp'],
+    ['status_crit', 'buffPresent'],
+    ['simulation_only', 'damageEstimate'],
+  ] as const) {
+    const nonLiveConfig = editPartyEditorConfig(
+      { autoskill_cmd: 'a1', battle_config_server: 'Cn' },
+      (d) => {
+        d.conditionalBattle = {
+          version: 1,
+          turns: [
+            {
+              id: 't1',
+              wave: 1,
+              turn: 1,
+              actions: [
+                {
+                  id: 'br',
+                  type: 'branch',
+                  cases: [
+                    {
+                      id: 'c1',
+                      condition: { kind: 'atomic', subject, attribute, op: 'gte', value: 1 },
+                      actions: [],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+      },
+    );
+    const guard = evaluatePartyEditorRuntimeGuard(nonLiveConfig);
+    assert.equal(guard.blocked, true, `expected ${subject}.${attribute} to be blocked`);
+    assert.ok(guard.reasons.includes(`conditional_battle_non_live_capability:${subject}.${attribute}`));
+    assert.throws(() => launchWith(nonLiveConfig));
+  }
+
+  // Static-error conditional plan (unreachable after pickCards) stays strictly blocked.
+  const staticErrConfig = editPartyEditorConfig(
+    { autoskill_cmd: 'a1', battle_config_server: 'Cn' },
+    (d) => {
+      d.conditionalBattle = {
+        version: 1,
+        turns: [
+          {
+            id: 't1',
+            wave: 1,
+            turn: 1,
+            actions: [
+              { id: 'p1', type: 'pickCards', slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }] },
+              { id: 'dead', type: 'masterSkill', skillSlot: 1 },
+            ],
+          },
+        ],
+      };
+    },
+  );
+  const staticGuard = evaluatePartyEditorRuntimeGuard(staticErrConfig);
+  assert.equal(staticGuard.blocked, true);
+  assert.ok(staticGuard.reasons.includes('conditional_battle_static_error:unreachable_after_pick_cards'));
+  assert.throws(() => launchWith(staticErrConfig));
+
+  // Unknown nested key on conditionalBattle stays strictly blocked.
+  const unknownCondKeyConfig = importFga(
+    JSON.stringify({
+      autoskill_cmd: 'a1',
+      battle_config_server: 'Cn',
+      [partyEditorConfigKey]: {
+        version: 1,
+        conditionalBattle: {
+          version: 1,
+          futurePlanFlag: true,
+          turns: [],
+        },
+      },
+    }),
+  );
+  const unknownCondGuard = evaluatePartyEditorRuntimeGuard(unknownCondKeyConfig);
+  assert.equal(unknownCondGuard.blocked, true);
+  assert.ok(unknownCondGuard.reasons.includes('unknown_conditional_battle_fields_unsupported'));
+  assert.throws(() => launchWith(unknownCondKeyConfig));
 });
 
 test('Grand Saber Medusa (105600) reference fixture validates cleanly and matches all 3003 exhaustive hand counts', () => {
@@ -523,17 +658,30 @@ test('Grand Saber Medusa (105600) reference fixture validates cleanly and matche
 });
 
 test('readConditionalBattlePlan validates nested instruction shapes and selectBind pauses cleanly on unknown filter', () => {
-  // Malformed instruction shapes return invalid (preserving raw) instead of crashing validator/UI.
+  // Malformed instruction shapes return invalid (preserving raw) instead of crashing validator/UI/guard.
   for (const malformed of [
     { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [null] }] },
     { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'x', type: 'unknownOp' }] }] },
     { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'b', type: 'branch', cases: [{ id: 'c1', condition: null, actions: [] }] }] }] },
     { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'p', type: 'pickCards', slots: [{ kind: 'auto' }] }] }] },
+    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'b', type: 'branch', cases: [{ id: 'c1', condition: { kind: 'atomic', subject: 'np', attribute: 'canChainOrderedNp', op: 'eq', value: true, members: 'bad' }, actions: [] }] }] }] },
+    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'sb', type: 'selectBind', bindKey: 'x', targetKind: 'ally', candidates: 'bad' }] }] },
+    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'wn', type: 'waitNextTurn', maxTurns: 1, cardPolicy: 'pickCards', pickCards: {} }] }] },
+    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'us', type: 'useSkill', skillSlot: 1 }] }] },
+    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'oc', type: 'orderChange', starting: { kind: 'frontSlot', slot: 1 } }] }] },
   ]) {
     const state = readConditionalBattlePlan(malformed as never);
     assert.equal(state.kind, 'invalid');
     if (state.kind !== 'invalid') throw new Error('unreachable');
     assert.deepEqual(state.raw, malformed);
+
+    const guard = evaluatePartyEditorRuntimeGuard({
+      autoskill_cmd: 'a1',
+      battle_config_server: 'Cn',
+      [partyEditorConfigKey]: { version: 1, conditionalBattle: malformed as never },
+    });
+    assert.equal(guard.blocked, true);
+    assert.ok(guard.reasons.some((r) => r.startsWith('conditional_battle_invalid_shape:')));
   }
 
   // selectBind with a filter evaluating to 'unknown' pauses cleanly instead of dropping uncertain candidates as 'false'.

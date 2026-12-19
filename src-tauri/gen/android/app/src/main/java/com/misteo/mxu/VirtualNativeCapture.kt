@@ -259,7 +259,16 @@ object VirtualNativeCapture {
         lastPublishedSequence = 0L
         geometryGuard.stop()
         diagnostics.onStop(fault)
-        if (fault) ScreensaverRuntime.onErrorOrFault() else ScreensaverRuntime.onVirtualDisplayStopped()
+        if (fault) {
+            ScreensaverRuntime.onErrorOrFault()
+            val faultMessage = diagnostics.error.ifEmpty { "Virtual capture failed" }
+            NativeTaskSupervisorRuntime.onCaptureOrPermissionLost(
+                cause = faultMessage,
+                recoveryNote = "Virtual capture interrupted: $faultMessage",
+            )
+        } else {
+            ScreensaverRuntime.onVirtualDisplayStopped()
+        }
         if (previous != null) {
             TapRuntimeTelemetry.collector.onTouchesCancelled(previous.key.displayId, SystemClock.elapsedRealtime())
             NativeFrameBridge.clear(previous.key.captureSession)

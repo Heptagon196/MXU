@@ -9,9 +9,9 @@ import { queryChaldeaCatalog, type CatalogEntry, type CatalogKind } from './chal
 import { chaldeaRegions, readChaldeaConfig, editChaldeaConfig, missingChaldeaBindings, type ChaldeaRegion } from './chaldeaConfig';
 import {
   editPartyEditorConfig,
+  evaluatePartyEditorRuntimeGuard,
   partyEditorConfigKey,
   readPartyEditorConfig,
-  resolveEffectiveSupportSummary,
 } from './partyEditorConfig';
 
 function SelectionSummary({ kind, ids, region, onResolved }: {
@@ -49,7 +49,7 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
   const { t } = useTranslation('fgaa');
   const state = readChaldeaConfig(data);
   const partyEditorState = readPartyEditorConfig(data);
-  const effectiveSupport = resolveEffectiveSupportSummary(data);
+  const runtimeGuard = evaluatePartyEditorRuntimeGuard(data);
   const [picker, setPicker] = useState<CatalogKind | null>(null);
   const [questEntry, setQuestEntry] = useState<CatalogEntry | null>(null);
   const [formationOpen, setFormationOpen] = useState(false);
@@ -107,8 +107,11 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
     {(partyEditorState.kind === 'invalid' || partyEditorState.kind === 'unsupported') && (
       <p role="alert" className="text-sm text-red-600">{t('formation.supportFilter.unsupportedPartyEditor')}</p>
     )}
-    {effectiveSupport.requiresExtendedRuntime && partyEditorState.kind === 'ready' && (
+    {partyEditorState.kind === 'ready' && runtimeGuard.blocked && (
       <p role="alert" className="text-sm text-amber-600">{t('formation.supportFilter.runtimeUnsupported')}</p>
+    )}
+    {partyEditorState.kind === 'ready' && !runtimeGuard.blocked && runtimeGuard.hostRuntimeReady && (
+      <p role="status" className="text-sm text-emerald-600">{t('formation.workspace.check.hostRuntimeReady')}</p>
     )}
     {formationOpen && region && <FormationEditor
       initial={config?.formation ?? null}
@@ -116,11 +119,14 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
       legacyConfig={data}
       region={region}
       onClose={closeFormation}
-      onSave={(value, version, nextPartyEditor) => {
+      onSave={(value, version, nextPartyEditor, nextSkillCommand) => {
         let updated = editChaldeaConfig(data, draft => {
           draft.formation = value;
           if (version !== undefined) draft.dataVersion = version;
         });
+        if (nextSkillCommand !== undefined && nextSkillCommand !== String(data.autoskill_cmd ?? '')) {
+          updated = { ...updated, autoskill_cmd: nextSkillCommand };
+        }
         if (nextPartyEditor === null) {
           if (partyEditorConfigKey in updated) {
             const cleaned = structuredClone(updated);

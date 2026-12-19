@@ -193,17 +193,41 @@ test('classScore and grandScore strictly distinguish unset (null) vs explicit 0 
   assert.equal(formatScorePair(null, 0), '/0');
   assert.equal(formatScorePair(50, 10), '50/10');
 
-  // Explicit 0 triggers runtime guard as an active requirement (unlike null).
+  // Explicit 0 is preserved as an active v1 extended support requirement and passes through to the host runtime intact.
   const zeroScore = editPartyEditorConfig(
-    { autoskill_cmd: 'a1' },
+    { autoskill_cmd: 'a1', battle_config_server: 'Cn' },
     (d) => {
       d.supportSource = 'custom';
       d.customSupportCriteria = emptyExtendedSupportCriteria({ grandScore: 0 });
     },
   );
   const guard = evaluatePartyEditorRuntimeGuard(zeroScore);
-  assert.equal(guard.blocked, true);
-  assert.ok(guard.reasons.includes('support_grand_score_filter_unsupported'));
+  assert.equal(guard.blocked, false);
+  assert.equal(guard.stripEditorMetadataForHost, false);
+  assert.equal(guard.hostRuntimeReady, true);
+
+  const library = { version: 1 as const, entries: [{ id: 'zero', data: zeroScore }] };
+  const pi = withBattleChoices(createFgaInterface(), library);
+  const snapshot = JSON.parse(
+    fgaTaskOverride(
+      {
+        id: 'run-zero',
+        taskName: 'FGAA.Battle',
+        enabled: true,
+        expanded: true,
+        optionValues: {
+          [taskOptionKey('Battle', 'battle_config')]: { type: 'select', caseName: 'zero' },
+        },
+      },
+      pi,
+      undefined,
+      library,
+    ),
+  );
+  const passedPartyEditor = snapshot[0].FGAA_Battle.custom_action_param.battleConfig[partyEditorConfigKey];
+  assert.ok(passedPartyEditor);
+  assert.equal(passedPartyEditor.customSupportCriteria.grandScore, 0);
+  assert.equal(passedPartyEditor.customSupportCriteria.classScore, null);
 });
 
 test('clearing servant synchronously clears dependent level and form constraints while preserving scores, tab and CEs', () => {
@@ -359,7 +383,8 @@ test('source switching never merges residual fields, and editor-only metadata st
   // Library entry itself was not mutated.
   assert.equal(readPartyEditorConfig(config).kind, 'ready');
 
-  // Switch source to custom: shows ONLY custom (classScore 40), does NOT inherit servantId 504500 from formation!
+  // Switch source to custom: shows ONLY custom (classScore 40), does NOT inherit servantId 504500 from formation,
+  // and passes through intact to the Phase 3 host runtime!
   const customConfig = editPartyEditorConfig(config, (d) => {
     d.supportSource = 'custom';
   });
@@ -368,18 +393,50 @@ test('source switching never merges residual fields, and editor-only metadata st
   assert.equal(customEff.activeCriteria?.servantId, null);
   assert.equal(customEff.activeCriteria?.classScore, 40);
   assert.equal(customEff.requiresExtendedRuntime, true);
+  assert.deepEqual(customEff.unsupportedReasons, []);
 
-  // Conditional battle hook also blocks legacy runtime execution.
+  const customGuard = evaluatePartyEditorRuntimeGuard(customConfig);
+  assert.equal(customGuard.blocked, false);
+  assert.equal(customGuard.stripEditorMetadataForHost, false);
+  assert.equal(customGuard.hostRuntimeReady, true);
+
+  const customLib = { version: 1 as const, entries: [{ id: 'custom-demo', data: customConfig }] };
+  const customPi = withBattleChoices(createFgaInterface(), customLib);
+  const customSnap = JSON.parse(
+    fgaTaskOverride(
+      {
+        id: 't-custom',
+        taskName: 'FGAA.Battle',
+        enabled: true,
+        expanded: true,
+        optionValues: {
+          [taskOptionKey('Battle', 'battle_config')]: { type: 'select', caseName: 'custom-demo' },
+        },
+      },
+      customPi,
+      undefined,
+      customLib,
+    ),
+  );
+  assert.equal(
+    customSnap[0].FGAA_Battle.custom_action_param.battleConfig[partyEditorConfigKey].supportSource,
+    'custom',
+  );
+  assert.equal(
+    customSnap[0].FGAA_Battle.custom_action_param.battleConfig[partyEditorConfigKey].customSupportCriteria.classScore,
+    40,
+  );
+
+  // Malformed conditional battle hook remains strictly blocked.
   const condConfig = editPartyEditorConfig(
     { autoskill_cmd: 'a1', battle_config_server: 'Cn' },
     (d) => {
       d.conditionalBattle = { version: 1, nodes: [] };
     },
   );
-  assert.equal(evaluatePartyEditorRuntimeGuard(condConfig).blocked, true);
-  assert.ok(
-    evaluatePartyEditorRuntimeGuard(condConfig).reasons.includes('conditional_battle_plan_unsupported'),
-  );
+  const condGuard = evaluatePartyEditorRuntimeGuard(condConfig);
+  assert.equal(condGuard.blocked, true);
+  assert.ok(condGuard.reasons.some((r) => r.startsWith('conditional_battle_invalid_shape:')));
 });
 
 test('compatibility helpers, simulation diff preview, pruning defaults, class tab mapping, and support slot validation work', () => {
@@ -427,12 +484,20 @@ test('compatibility helpers, simulation diff preview, pruning defaults, class ta
   assert.equal(mapClassIdToSupportTab(28), 'extra'); // Pretender
   assert.equal(mapClassIdToSupportTab(999), 'unknown');
 
-  // Support slot uniqueness validation.
+  // Support slot uniqueness validation + agreement between resolveEffectiveSupportSummary and evaluatePartyEditorRuntimeGuard.
   assert.deepEqual(validatePartySupportSlots(formation, null), []);
-  const multiSupport = editPartyEditorConfig({}, (d) => {
-    d.slots![0].memberType = 'player_support';
-    d.slots![2].memberType = 'story_npc';
-  });
+  const multiSupport = editPartyEditorConfig(
+    editChaldeaConfig({ autoskill_cmd: 'a1', battle_config_server: 'Cn' }, (d) => {
+      d.region = 'cn';
+      d.formation = formation;
+    }),
+    (d) => {
+      d.supportSource = 'custom';
+      d.customSupportCriteria = emptyExtendedSupportCriteria({ servantId: 504500, classTab: 'class' });
+      d.slots![0].memberType = 'player_support';
+      d.slots![2].memberType = 'story_npc';
+    },
+  );
   const multiState = readPartyEditorConfig(multiSupport);
   assert.equal(multiState.kind, 'ready');
   if (multiState.kind !== 'ready') throw new Error('unreachable');
@@ -441,6 +506,27 @@ test('compatibility helpers, simulation diff preview, pruning defaults, class ta
       (i) => i.code === 'multiple_support_slots',
     ),
   );
+  const multiGuard = evaluatePartyEditorRuntimeGuard(multiSupport);
+  const multiSummary = resolveEffectiveSupportSummary(multiSupport);
+  assert.equal(multiGuard.blocked, true);
+  assert.ok(multiGuard.reasons.includes('party_support_slot_invalid:multiple_support_slots'));
+  assert.ok(multiSummary.unsupportedReasons.includes('party_support_slot_invalid:multiple_support_slots'));
+
+  // Legacy supportSource + valid P0 conditionalBattle sets hostRuntimeReady=true, while legacy + P2 sets blocked=true.
+  const legacyValidP0 = editPartyEditorConfig(
+    { autoskill_cmd: 'a1', battle_config_server: 'Cn' },
+    (d) => {
+      d.supportSource = 'legacy';
+      d.conditionalBattle = {
+        version: 1,
+        turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'r1', type: 'readState', fields: ['command_cards'] }] }],
+      };
+    },
+  );
+  const legacyP0Guard = evaluatePartyEditorRuntimeGuard(legacyValidP0);
+  assert.equal(legacyP0Guard.blocked, false);
+  assert.equal(legacyP0Guard.hostRuntimeReady, true);
+  assert.equal(legacyP0Guard.stripEditorMetadataForHost, false);
 });
 
 test('unknown keys on v1 fgaa_party_editor or slots block launch instead of being silently stripped', () => {
@@ -500,6 +586,27 @@ test('unknown keys on v1 fgaa_party_editor or slots block launch instead of bein
   assert.equal(slotGuard.blocked, true);
   assert.equal(slotGuard.stripEditorMetadataForHost, false);
   assert.ok(slotGuard.reasons.includes('unknown_party_slot_fields_unsupported'));
+
+  // Unknown nested key on criteria or CE candidate also blocks launch.
+  const unknownCriteriaKey = importFga(
+    JSON.stringify({
+      autoskill_name: 'future-criteria-key',
+      autoskill_cmd: 'a1',
+      battle_config_server: 'Cn',
+      [partyEditorConfigKey]: {
+        version: 1,
+        supportSource: 'custom',
+        customSupportCriteria: {
+          ...emptyExtendedSupportCriteria({ servantId: 105600, classTab: 'class' }),
+          futureCriteriaFlag: true,
+        },
+      },
+    }),
+  );
+  const critGuard = evaluatePartyEditorRuntimeGuard(unknownCriteriaKey);
+  assert.equal(critGuard.blocked, true);
+  assert.equal(critGuard.stripEditorMetadataForHost, false);
+  assert.ok(critGuard.reasons.includes('unknown_support_criteria_fields_unsupported'));
 });
 
 test('buildCriteriaFromSimulationSlot reports diffs when only CE candidates or bondCeEffect differ', () => {

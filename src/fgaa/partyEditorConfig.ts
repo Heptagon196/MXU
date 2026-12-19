@@ -1,4 +1,13 @@
 import type { FgaConfig, JsonValue } from './battleLibrary';
+import { readChaldeaConfig } from './chaldeaConfig';
+import {
+  checkConditionalPlanCapabilities,
+  readConditionalBattlePlan,
+  validateConditionalBattlePlan,
+  type ConditionExpr,
+  type ConditionalBattlePlan,
+  type ConditionalInstruction,
+} from './conditionalBattle';
 import type { Formation, FormationSlot } from './formation';
 
 type JsonObject = { [key: string]: JsonValue };
@@ -127,6 +136,8 @@ export interface PartyEditorRuntimeGuardResult {
   reasons: string[];
   /** True when fgaa_party_editor only stores non-runtime editor metadata (e.g. costLimit) and should be omitted from legacy host snapshots. */
   stripEditorMetadataForHost: boolean;
+  /** True when valid v1 extended support and/or P0 live conditional battle is enabled and ready for the Kotlin host runtime. */
+  hostRuntimeReady: boolean;
 }
 
 const isObject = (value: unknown): value is JsonObject =>
@@ -361,40 +372,6 @@ export function validateExtendedSupportCriteria(
   return issues;
 }
 
-/** Checks whether any active extended runtime criteria require the Phase 3 extended executor. */
-export function listUnsupportedCriteriaReasons(criteria: ExtendedSupportCriteria | null | undefined): string[] {
-  if (!criteria) return [];
-  const reasons: string[] = [];
-  if (criteria.memberType === 'story_npc') reasons.push('story_npc_support_unsupported');
-  if (criteria.allowStoryNpcFallback) reasons.push('story_npc_fallback_unsupported');
-  if (criteria.formId !== null) reasons.push('support_form_filter_unsupported');
-  if (criteria.minLevel !== null) reasons.push('support_min_level_unsupported');
-  if (criteria.minNpLevel !== null) reasons.push('support_min_np_unsupported');
-  if (criteria.minSkillLevels.some((v) => v !== null)) reasons.push('support_min_skill_level_unsupported');
-  if (criteria.minAppendLevels.some((v) => v !== null)) reasons.push('support_append_skill_filter_unsupported');
-  if (criteria.classScore !== null) reasons.push('support_class_score_filter_unsupported');
-  if (criteria.grandScore !== null) reasons.push('support_grand_score_filter_unsupported');
-  if (criteria.normalCeCandidates.length > 0) reasons.push('support_ce_candidates_unsupported');
-  if (criteria.grandSupport && (criteria.extraCeCandidates.length > 0 || criteria.bondCeEffect !== 'any')) {
-    reasons.push('support_grand_ce_slots_unsupported');
-  }
-  if (criteria.classTab === 'mix' || criteria.alsoCheckMix) {
-    reasons.push('support_mix_tab_unsupported');
-  }
-  if (
-    reasons.length === 0 &&
-    (criteria.servantId !== null ||
-      criteria.maxAscended !== null ||
-      criteria.friendsOnly !== null ||
-      criteria.friendNames.length > 0 ||
-      criteria.grandSupport ||
-      criteria.classTab !== 'current')
-  ) {
-    reasons.push('extended_support_executor_unsupported');
-  }
-  return reasons;
-}
-
 const knownPartyEditorKeys = new Set([
   'version',
   'costLimit',
@@ -408,8 +385,243 @@ const knownPartyEditorKeys = new Set([
 
 const knownSlotMetaKeys = new Set(['instanceId', 'memberType']);
 
-/** Computes all reasons why a PartyEditorConfig cannot yet be executed by the legacy host runtime. */
-export function computePartyEditorUnsupportedReasons(config: PartyEditorConfig): string[] {
+const knownSupportCriteriaKeys = new Set([
+  'memberType',
+  'servantId',
+  'formId',
+  'minLevel',
+  'minNpLevel',
+  'minSkillLevels',
+  'minAppendLevels',
+  'maxAscended',
+  'classTab',
+  'alsoCheckAll',
+  'alsoCheckMix',
+  'classScore',
+  'grandScore',
+  'grandSupport',
+  'normalCeCandidates',
+  'bondCeEffect',
+  'extraCeCandidates',
+  'friendsOnly',
+  'friendNames',
+  'allowStoryNpcFallback',
+]);
+
+const knownCeCandidateKeys = new Set(['ceId', 'requireMlb', 'recordedMlb']);
+
+const knownCondPlanKeys = new Set(['version', 'groups', 'turns', 'maxTotalTurns']);
+const knownCondTurnKeys = new Set(['id', 'wave', 'turn', 'actions']);
+const knownCondGroupKeys = new Set(['id', 'label', 'actions']);
+const knownCondCaseKeys = new Set(['id', 'label', 'condition', 'actions']);
+const knownUnknownHandlerKeys = new Set(['policy', 'maxRereads', 'actions']);
+const knownCardSlotReqKeys = new Set(['kind', 'member', 'colors', 'excludeColor', 'requireEffective']);
+const knownSortByKeys = new Set(['metric', 'order']);
+const knownWaitPickCardsKeys = new Set(['slots', 'preferences']);
+
+const knownMemberRefKeysByKind: Record<string, Set<string>> = {
+  instance: new Set(['kind', 'instanceId']),
+  support: new Set(['kind']),
+  frontSlot: new Set(['kind', 'slot']),
+  bound: new Set(['kind', 'key']),
+};
+
+const knownCondExprKeysByKind: Record<string, Set<string>> = {
+  atomic: new Set([
+    'kind',
+    'subject',
+    'attribute',
+    'op',
+    'value',
+    'valueMax',
+    'compareAttribute',
+    'member',
+    'members',
+    'frontSlot',
+    'color',
+    'includeNp',
+    'usableOnly',
+    'actionId',
+    'groupId',
+    'branchId',
+  ]),
+  quantifier: new Set([
+    'kind',
+    'mode',
+    'candidates',
+    'emptySetPolicy',
+    'bindAs',
+    'predicate',
+    'op',
+    'value',
+    'valueMax',
+  ]),
+  all: new Set(['kind', 'items']),
+  any: new Set(['kind', 'items']),
+  not: new Set(['kind', 'item']),
+};
+
+const knownInstructionKeysByType: Record<string, Set<string>> = {
+  readState: new Set(['id', 'type', 'fields', 'beforeSkills']),
+  branch: new Set(['id', 'type', 'cases', 'elseActions', 'onUnknown']),
+  selectBind: new Set(['id', 'type', 'bindKey', 'targetKind', 'candidates', 'filter', 'sortBy', 'tieBreakInstanceIds', 'onEmpty']),
+  useSkill: new Set(['id', 'type', 'actor', 'skillSlot', 'target', 'choice', 'onUnavailable']),
+  masterSkill: new Set(['id', 'type', 'skillSlot', 'target', 'onUnavailable']),
+  switchTarget: new Set(['id', 'type', 'strategy', 'enemySlot']),
+  orderChange: new Set(['id', 'type', 'starting', 'sub']),
+  shuffle: new Set(['id', 'type', 'skillSource', 'actor', 'skillSlot', 'maxPerBattle', 'maxPerWave']),
+  pickCards: new Set(['id', 'type', 'slots', 'preferences', 'allowAutoFillEmptySlots']),
+  callGroup: new Set(['id', 'type', 'groupId', 'frequency']),
+  waitState: new Set(['id', 'type', 'targetState', 'maxRereads']),
+  waitNextTurn: new Set(['id', 'type', 'maxTurns', 'cardPolicy', 'pickCards']),
+  followUp: new Set(['id', 'type', 'maxTurns', 'actions', 'onLimitReached', 'fallbackActions']),
+  assertOrPause: new Set(['id', 'type', 'condition', 'reason', 'action']),
+};
+
+function hasUnknownKeys(obj: Record<string, unknown>, allowlist: Set<string>): boolean {
+  return Object.keys(obj).some((key) => !allowlist.has(key));
+}
+
+function hasUnknownMemberRefKeys(ref: unknown): boolean {
+  if (!isObject(ref) || typeof ref.kind !== 'string') return true;
+  const allow = knownMemberRefKeysByKind[ref.kind];
+  return !allow || hasUnknownKeys(ref, allow);
+}
+
+function hasUnknownCardSlotReqKeys(slot: unknown): boolean {
+  if (!isObject(slot) || hasUnknownKeys(slot, knownCardSlotReqKeys)) return true;
+  if ('member' in slot && slot.member !== undefined && hasUnknownMemberRefKeys(slot.member)) return true;
+  return false;
+}
+
+function hasUnknownConditionKeys(expr: ConditionExpr): boolean {
+  const allow = knownCondExprKeysByKind[expr.kind];
+  if (!allow || hasUnknownKeys(expr, allow)) return true;
+  if (expr.kind === 'atomic') {
+    if (expr.member !== undefined && hasUnknownMemberRefKeys(expr.member)) return true;
+    if (expr.members !== undefined && (!Array.isArray(expr.members) || expr.members.some((m) => hasUnknownMemberRefKeys(m)))) return true;
+    return false;
+  }
+  if (expr.kind === 'all' || expr.kind === 'any') {
+    return !Array.isArray(expr.items) || expr.items.some((item) => hasUnknownConditionKeys(item));
+  }
+  if (expr.kind === 'not') {
+    return hasUnknownConditionKeys(expr.item);
+  }
+  if (expr.kind === 'quantifier') {
+    if (!Array.isArray(expr.candidates) || expr.candidates.some((c) => hasUnknownMemberRefKeys(c))) return true;
+    return hasUnknownConditionKeys(expr.predicate);
+  }
+  return true;
+}
+
+function hasUnknownInstructionListKeys(list: ConditionalInstruction[]): boolean {
+  if (!Array.isArray(list)) return true;
+  for (const inst of list) {
+    const allow = knownInstructionKeysByType[inst.type];
+    if (!allow || hasUnknownKeys(inst, allow)) return true;
+    if (inst.type === 'branch') {
+      if (!Array.isArray(inst.cases)) return true;
+      for (const c of inst.cases) {
+        if (hasUnknownKeys(c, knownCondCaseKeys)) return true;
+        if (hasUnknownConditionKeys(c.condition)) return true;
+        if (hasUnknownInstructionListKeys(c.actions)) return true;
+      }
+      if (inst.elseActions && hasUnknownInstructionListKeys(inst.elseActions)) return true;
+      if (inst.onUnknown) {
+        if (hasUnknownKeys(inst.onUnknown, knownUnknownHandlerKeys)) return true;
+        if (inst.onUnknown.actions && hasUnknownInstructionListKeys(inst.onUnknown.actions)) return true;
+      }
+    } else if (inst.type === 'selectBind') {
+      if (inst.candidates !== undefined && (!Array.isArray(inst.candidates) || inst.candidates.some((c) => hasUnknownMemberRefKeys(c)))) return true;
+      if (inst.filter && hasUnknownConditionKeys(inst.filter)) return true;
+      if (inst.sortBy && (!isObject(inst.sortBy) || hasUnknownKeys(inst.sortBy, knownSortByKeys))) return true;
+      if (inst.onEmpty && hasUnknownInstructionListKeys(inst.onEmpty)) return true;
+    } else if (inst.type === 'useSkill') {
+      if (hasUnknownMemberRefKeys(inst.actor)) return true;
+      if (inst.target != null && hasUnknownMemberRefKeys(inst.target)) return true;
+    } else if (inst.type === 'masterSkill') {
+      if (inst.target != null && hasUnknownMemberRefKeys(inst.target)) return true;
+    } else if (inst.type === 'orderChange') {
+      if (hasUnknownMemberRefKeys(inst.starting) || hasUnknownMemberRefKeys(inst.sub)) return true;
+    } else if (inst.type === 'shuffle') {
+      if (inst.actor !== undefined && hasUnknownMemberRefKeys(inst.actor)) return true;
+    } else if (inst.type === 'pickCards') {
+      if (!Array.isArray(inst.slots) || inst.slots.some((s) => hasUnknownCardSlotReqKeys(s))) return true;
+    } else if (inst.type === 'waitNextTurn') {
+      if (inst.pickCards) {
+        if (
+          !isObject(inst.pickCards) ||
+          hasUnknownKeys(inst.pickCards, knownWaitPickCardsKeys) ||
+          !Array.isArray(inst.pickCards.slots) ||
+          inst.pickCards.slots.some((s) => hasUnknownCardSlotReqKeys(s))
+        ) {
+          return true;
+        }
+      }
+    } else if (inst.type === 'followUp') {
+      if (hasUnknownInstructionListKeys(inst.actions)) return true;
+      if (inst.fallbackActions && hasUnknownInstructionListKeys(inst.fallbackActions)) return true;
+    } else if (inst.type === 'assertOrPause') {
+      if (inst.condition && hasUnknownConditionKeys(inst.condition)) return true;
+    }
+  }
+  return false;
+}
+
+function hasUnknownConditionalBattleKeys(plan: ConditionalBattlePlan): boolean {
+  if (hasUnknownKeys(plan, knownCondPlanKeys)) return true;
+  for (const turn of plan.turns) {
+    if (hasUnknownKeys(turn, knownCondTurnKeys)) return true;
+    if (hasUnknownInstructionListKeys(turn.actions)) return true;
+  }
+  if (plan.groups) {
+    for (const group of Object.values(plan.groups)) {
+      if (hasUnknownKeys(group, knownCondGroupKeys)) return true;
+      if (hasUnknownInstructionListKeys(group.actions)) return true;
+    }
+  }
+  return false;
+}
+
+function hasUnknownCriteriaKeys(criteria: ExtendedSupportCriteria): string[] {
+  const reasons: string[] = [];
+  if (hasUnknownKeys(criteria, knownSupportCriteriaKeys)) {
+    reasons.push('unknown_support_criteria_fields_unsupported');
+  }
+  if (
+    criteria.normalCeCandidates.some((c) => hasUnknownKeys(c, knownCeCandidateKeys)) ||
+    criteria.extraCeCandidates.some((c) => hasUnknownKeys(c, knownCeCandidateKeys))
+  ) {
+    reasons.push('unknown_support_ce_candidate_fields_unsupported');
+  }
+  return reasons;
+}
+
+/**
+ * Checks whether extended support criteria contain unsupported/unknown fields or blocking semantic errors.
+ * Valid v1 extended support criteria (scores, grand CEs, class/ALL/MIX tabs, story NPC, etc.) are supported
+ * by the Phase 3 Kotlin host runtime and return [].
+ */
+export function listUnsupportedCriteriaReasons(criteria: ExtendedSupportCriteria | null | undefined): string[] {
+  if (!criteria) return [];
+  const reasons = hasUnknownCriteriaKeys(criteria);
+  for (const issue of validateExtendedSupportCriteria(criteria)) {
+    if (issue.severity === 'error') {
+      reasons.push(`invalid_support_criteria:${issue.code}`);
+    }
+  }
+  return [...new Set(reasons)];
+}
+
+/**
+ * Computes all reasons why a PartyEditorConfig cannot be executed by the Phase 3 host runtime.
+ * Valid v1 extended support and valid P0-only live conditional battle plans return [].
+ */
+export function computePartyEditorUnsupportedReasons(
+  config: PartyEditorConfig,
+  formation?: Formation | null,
+): string[] {
   const reasons: string[] = [];
   if (Object.keys(config).some((key) => !knownPartyEditorKeys.has(key))) {
     reasons.push('unknown_party_editor_fields_unsupported');
@@ -417,20 +629,65 @@ export function computePartyEditorUnsupportedReasons(config: PartyEditorConfig):
   if (config.slots?.some((slot) => Object.keys(slot).some((key) => !knownSlotMetaKeys.has(key)))) {
     reasons.push('unknown_party_slot_fields_unsupported');
   }
-  if (config.conditionalBattle != null) {
-    reasons.push('conditional_battle_plan_unsupported');
+  if (config.formationSupportCriteria != null) {
+    reasons.push(...hasUnknownCriteriaKeys(config.formationSupportCriteria));
   }
-  if (config.slots?.some((slot) => slot.memberType === 'story_npc')) {
-    reasons.push('story_npc_member_unsupported');
+  if (config.customSupportCriteria != null) {
+    reasons.push(...hasUnknownCriteriaKeys(config.customSupportCriteria));
   }
+
   const source = config.supportSource ?? 'legacy';
   if (source === 'formation') {
-    const active = listUnsupportedCriteriaReasons(config.formationSupportCriteria);
-    reasons.push(...(active.length > 0 ? active : ['extended_support_source_formation_unsupported']));
+    if (!config.formationSupportCriteria) {
+      reasons.push('missing_active_support_criteria');
+    } else {
+      reasons.push(...listUnsupportedCriteriaReasons(config.formationSupportCriteria));
+    }
   } else if (source === 'custom') {
-    const active = listUnsupportedCriteriaReasons(config.customSupportCriteria);
-    reasons.push(...(active.length > 0 ? active : ['extended_support_source_custom_unsupported']));
+    if (!config.customSupportCriteria) {
+      reasons.push('missing_active_support_criteria');
+    } else {
+      reasons.push(...listUnsupportedCriteriaReasons(config.customSupportCriteria));
+    }
   }
+
+  if (config.conditionalBattle != null) {
+    const condState = readConditionalBattlePlan(config.conditionalBattle);
+    if (condState.kind === 'unsupported') {
+      reasons.push('conditional_battle_unsupported_version');
+    } else if (condState.kind === 'invalid') {
+      reasons.push(`conditional_battle_invalid_shape:${condState.field}`);
+    } else if (condState.kind === 'ready') {
+      if (hasUnknownConditionalBattleKeys(condState.value)) {
+        reasons.push('unknown_conditional_battle_fields_unsupported');
+      }
+      const staticIssues = validateConditionalBattlePlan(
+        condState.value,
+        formation ?? undefined,
+        config.slots,
+      );
+      for (const issue of staticIssues) {
+        if (issue.severity === 'error') {
+          reasons.push(`conditional_battle_static_error:${issue.code}`);
+        }
+      }
+      const liveCap = checkConditionalPlanCapabilities(condState.value, 'live');
+      if (!liveCap.supported) {
+        for (const unsupported of liveCap.unsupportedConditions) {
+          reasons.push(`conditional_battle_non_live_capability:${unsupported.capabilityKey}`);
+        }
+      }
+    }
+  }
+
+  if (formation && (source !== 'legacy' || config.conditionalBattle != null)) {
+    for (const issue of validatePartySupportSlots(formation, config)) {
+      if (issue.severity === 'error') {
+        reasons.push(`party_support_slot_invalid:${issue.code}`);
+      }
+    }
+  }
+
   return [...new Set(reasons)];
 }
 
@@ -471,7 +728,9 @@ export function editPartyEditorConfig(
   const draft: PartyEditorConfig =
     state.kind === 'ready' ? state.value : emptyPartyEditorConfig(supportSlot);
   edit(draft);
-  const reasons = computePartyEditorUnsupportedReasons(draft);
+  const chaldea = readChaldeaConfig(data);
+  const formation = chaldea.kind === 'ready' ? (chaldea.value.formation ?? null) : null;
+  const reasons = computePartyEditorUnsupportedReasons(draft, formation);
   draft.runtimeUnsupported = reasons.length > 0;
   const next = structuredClone(data);
   if (options?.pruneIfDefault && isDefaultPartyEditorConfig(draft, supportSlot)) {
@@ -750,6 +1009,7 @@ export function extractLegacySupportSummary(data: FgaConfig): LegacySupportSumma
 export function resolveEffectiveSupportSummary(
   data: FgaConfig,
   partyEditorOverride?: PartyEditorConfig | null,
+  formationOverride?: Formation | null,
 ): EffectiveSupportSummary {
   const state = partyEditorOverride !== undefined
     ? (partyEditorOverride === null ? { kind: 'absent' as const } : { kind: 'ready' as const, value: partyEditorOverride })
@@ -777,6 +1037,13 @@ export function resolveEffectiveSupportSummary(
       issues: [],
     };
   }
+  const formation =
+    formationOverride !== undefined
+      ? formationOverride
+      : (() => {
+          const chaldea = readChaldeaConfig(data);
+          return chaldea.kind === 'ready' ? (chaldea.value.formation ?? null) : null;
+        })();
   const activeCriteria =
     source === 'formation'
       ? (config?.formationSupportCriteria ?? null)
@@ -784,6 +1051,7 @@ export function resolveEffectiveSupportSummary(
   const issues = activeCriteria ? validateExtendedSupportCriteria(activeCriteria) : [];
   const unsupportedReasons = computePartyEditorUnsupportedReasons(
     config ?? emptyPartyEditorConfig(),
+    formation,
   );
   return {
     source,
@@ -796,19 +1064,28 @@ export function resolveEffectiveSupportSummary(
 }
 
 /**
- * Host launch guard: prevents legacy FGA runtime from silently running unsupported Phase 3
- * extended support conditions, conditional battle trees, or unknown/malformed extensions.
+ * Host launch guard:
+ * - Purely editor-only fgaa_party_editor (supportSource: 'legacy', no conditionalBattle, no unknown keys)
+ *   strips cleanly for legacy host compatibility.
+ * - Valid v1 extended support criteria and/or P0-only live conditional battle plans pass through intact
+ *   to the Phase 3 Kotlin host runtime (blocked: false, stripEditorMetadataForHost: false, hostRuntimeReady: true).
+ * - Unknown versions, unknown keys, malformed configs, static/convergence errors, and non-live P1/P2
+ *   conditions remain strictly blocked.
  */
-export function evaluatePartyEditorRuntimeGuard(data: FgaConfig): PartyEditorRuntimeGuardResult {
+export function evaluatePartyEditorRuntimeGuard(
+  data: FgaConfig,
+  formationOverride?: Formation | null,
+): PartyEditorRuntimeGuardResult {
   const state = readPartyEditorConfig(data);
   if (state.kind === 'absent') {
-    return { blocked: false, reasons: [], stripEditorMetadataForHost: false };
+    return { blocked: false, reasons: [], stripEditorMetadataForHost: false, hostRuntimeReady: false };
   }
   if (state.kind === 'unsupported') {
     return {
       blocked: true,
       reasons: ['unsupported_party_editor_version'],
       stripEditorMetadataForHost: false,
+      hostRuntimeReady: false,
     };
   }
   if (state.kind === 'invalid') {
@@ -816,14 +1093,24 @@ export function evaluatePartyEditorRuntimeGuard(data: FgaConfig): PartyEditorRun
       blocked: true,
       reasons: [`invalid_party_editor_config:${state.field}`],
       stripEditorMetadataForHost: false,
+      hostRuntimeReady: false,
     };
   }
-  const reasons = computePartyEditorUnsupportedReasons(state.value);
-  if (state.value.runtimeUnsupported === true && reasons.length === 0) {
-    reasons.push('explicit_runtime_unsupported_guard');
-  }
+  const formation =
+    formationOverride !== undefined
+      ? formationOverride
+      : (() => {
+          const chaldea = readChaldeaConfig(data);
+          return chaldea.kind === 'ready' ? (chaldea.value.formation ?? null) : null;
+        })();
+  const reasons = computePartyEditorUnsupportedReasons(state.value, formation);
   if (reasons.length > 0) {
-    return { blocked: true, reasons, stripEditorMetadataForHost: false };
+    return { blocked: true, reasons, stripEditorMetadataForHost: false, hostRuntimeReady: false };
   }
-  return { blocked: false, reasons: [], stripEditorMetadataForHost: true };
+  const usesHostRuntime =
+    (state.value.supportSource ?? 'legacy') !== 'legacy' || state.value.conditionalBattle != null;
+  if (usesHostRuntime) {
+    return { blocked: false, reasons: [], stripEditorMetadataForHost: false, hostRuntimeReady: true };
+  }
+  return { blocked: false, reasons: [], stripEditorMetadataForHost: true, hostRuntimeReady: false };
 }

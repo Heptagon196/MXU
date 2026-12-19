@@ -1,6 +1,13 @@
 import type { Formation } from './formation';
-import { defaultSlotMeta, type MemberType, type PartySlotMeta } from './partyEditorConfig';
+import type { MemberType, PartySlotMeta } from './partyEditorConfig';
 import type { Action, SkillPlan } from './skillPlan';
+
+function fallbackSlotMeta(supportSlot = 2): PartySlotMeta[] {
+  return Array.from({ length: 6 }, (_, index) => ({
+    instanceId: `slot-${index + 1}`,
+    memberType: index === supportSlot ? 'player_support' : 'own',
+  }));
+}
 
 export type ActionBindingMode = 'follow_position' | 'follow_member';
 
@@ -115,7 +122,7 @@ export function buildFormationRoster(
   formation: Formation,
   slotMeta?: PartySlotMeta[] | null,
 ): RosterSnapshot {
-  const meta = slotMeta && slotMeta.length === 6 ? slotMeta : defaultSlotMeta(formation.supportSlot);
+  const meta = slotMeta && slotMeta.length === 6 ? slotMeta : fallbackSlotMeta(formation.supportSlot);
   const instances: MemberInstance[] = formation.slots.map((slot, index) => {
     const entry = meta[index];
     const memberType: MemberType =

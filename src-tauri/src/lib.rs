@@ -398,6 +398,8 @@ pub fn run() {
             fgaa_android_runtime::fgaa_android_repair_automation_resources,
             fgaa_android_runtime::fgaa_android_rollback_automation_resources,
             fgaa_android_runtime::fgaa_android_check_automation_resource_update,
+            fgaa_android_runtime::fgaa_android_task_supervisor_status,
+            fgaa_android_runtime::fgaa_android_task_supervisor_cancel,
             commands::maa_core::maa_init,
             commands::maa_core::maa_set_resource_dir,
             commands::maa_core::maa_get_version,

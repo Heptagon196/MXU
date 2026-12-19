@@ -45,7 +45,13 @@ class LocalCaptureService : Service() {
     private var captureSession = -1
     private var frameSequence = 0L
     private var sessionStartedAtMs = 0L
+    private var lastNotificationText = ""
     private val wakeLock by lazy { SessionWakeLock(this) }
+    private val taskObserver = object : TaskSupervisorObserver {
+        override fun onSnapshotChanged(snapshot: SupervisedTaskSnapshot) {
+            handler.post { updateForegroundNotification(snapshot) }
+        }
+    }
 
     private val callback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -63,7 +69,11 @@ class LocalCaptureService : Service() {
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "stop-task") { NativeFgaBridge.stopActiveTask(); return START_NOT_STICKY }
+        if (intent?.action == "stop-task") {
+            // Notification stop-task routes directly through native supervisor + FGA bridge (zero WebView dependency).
+            NativeTaskSupervisorRuntime.requestCancel("notification_stop_task")
+            return START_NOT_STICKY
+        }
         if (intent?.action == "stop") { stopCapture(null); return START_NOT_STICKY }
         if (projection != null) return START_NOT_STICKY
         sessionRequestId = intent?.getIntExtra("requestId", -1) ?: -1
@@ -71,19 +81,10 @@ class LocalCaptureService : Service() {
             val manager = getSystemService(NotificationManager::class.java)
             if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(
                 NotificationChannel("fgaa_capture", getString(R.string.capture_name), NotificationManager.IMPORTANCE_LOW))
-            val stop = PendingIntent.getService(this, 0, Intent(this, LocalCaptureService::class.java).setAction("stop"),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val stopTask = PendingIntent.getService(this, 1, Intent(this, LocalCaptureService::class.java).setAction("stop-task"),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "fgaa_capture") else Notification.Builder(this)
-            val notification = builder.setSmallIcon(R.mipmap.ic_launcher).setContentTitle(getString(R.string.capture_name))
-                .setContentText(getString(R.string.capture_description)).setOngoing(true)
-                .setContentIntent(open)
-                .addAction(Notification.Action.Builder(null, getString(R.string.task_stop), stopTask).build())
-                .addAction(Notification.Action.Builder(null, getString(R.string.capture_stop), stop).build()).build()
+            val initialText = NativeTaskSupervisorRuntime.supervisor.snapshot()
+                .notificationSummary(getString(R.string.capture_description))
+            lastNotificationText = initialText
+            val notification = buildNotification(initialText)
             if (Build.VERSION.SDK_INT >= 29) startForeground(2401, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             else startForeground(2401, notification)
             @Suppress("DEPRECATION")
@@ -112,6 +113,7 @@ class LocalCaptureService : Service() {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, images.surface, null, handler)
             check(display != null) { "Unable to create capture display" }
             wakeLock.acquire()
+            NativeTaskSupervisorRuntime.supervisor.addPersistentObserver(taskObserver)
             requested = false
             lastError = null
             lastHealthState = CaptureHealthState.WAITING_FIRST_FRAME
@@ -124,6 +126,35 @@ class LocalCaptureService : Service() {
             )
         }
         return START_NOT_STICKY
+    }
+
+    private fun buildNotification(contentText: String): Notification {
+        val stop = PendingIntent.getService(this, 0, Intent(this, LocalCaptureService::class.java).setAction("stop"),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val stopTask = PendingIntent.getService(this, 1, Intent(this, LocalCaptureService::class.java).setAction("stop-task"),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "fgaa_capture") else Notification.Builder(this)
+        return builder.setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(getString(R.string.capture_name))
+            .setContentText(contentText)
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, getString(R.string.task_stop), stopTask).build())
+            .addAction(Notification.Action.Builder(null, getString(R.string.capture_stop), stop).build())
+            .build()
+    }
+
+    private fun updateForegroundNotification(snapshot: SupervisedTaskSnapshot) {
+        if (projection == null || instance !== this) return
+        val nextText = snapshot.notificationSummary(getString(R.string.capture_description))
+        if (nextText == lastNotificationText) return
+        lastNotificationText = nextText
+        runCatching {
+            getSystemService(NotificationManager::class.java).notify(2401, buildNotification(nextText))
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -283,6 +314,8 @@ class LocalCaptureService : Service() {
     }
 
     private fun release() {
+        NativeTaskSupervisorRuntime.supervisor.removePersistentObserver(taskObserver)
+        lastNotificationText = ""
         val ownedCapture = instance === this
         val oldProjection = projection
         val oldDisplay = display
@@ -340,12 +373,24 @@ class LocalCaptureService : Service() {
             lastHealthState = health
             lastRecoveryAction = recovery
         }
+        if (!error.isNullOrEmpty()) {
+            NativeTaskSupervisorRuntime.onCaptureOrPermissionLost(
+                cause = error,
+                recoveryNote = "Local screen capture interrupted: $error",
+            )
+        }
         release()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        if (projection != null) {
+            NativeTaskSupervisorRuntime.onCaptureOrPermissionLost(
+                cause = "Local capture service destroyed by system",
+                recoveryNote = "Local screen capture service terminated unexpectedly",
+            )
+        }
         release()
         super.onDestroy()
     }

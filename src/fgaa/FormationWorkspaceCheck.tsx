@@ -53,6 +53,11 @@ export function FormationWorkspaceCheck({
           {' · '}
           {t('formation.cost.supportExcluded', { slot: report.cost.excludedSupportSlot + 1 })}
         </p>
+        {report.runtimeGuard.hostRuntimeReady && report.blocking.length === 0 && (
+          <p role="status" className="formation-ready-badge">
+            {t('formation.workspace.check.hostRuntimeReady')}
+          </p>
+        )}
         {report.liveCapabilityCheck && (
           <p
             className={
