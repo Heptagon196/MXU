@@ -61,6 +61,72 @@ export const BUNDLED_SKILLS_CATALOG: readonly BundledSkillPackage[] = [
     "instructions": "---\nid: audit_account\nversion: 1\ntitle: 核对账号资料\nwhen: 需要核对当前账号的库存、从者多副本练度、礼装、职阶/冠位星图覆盖及缺项补扫清单\nrequires: []\noptional: [Constraints, QuestRef]\ntools: [account.coverage, roster.search, inventory.items, equipment.search, boards.inspect, scan.propose]\nproduces: [AccountSnapshot]\neffects: [local_read, local_compute]\noutcomes: [complete, partial_needs_scan, empty_needs_import]\n---\n\n# 技能：核对账号资料 (`audit_account`)\n\n1. 始终以当前绑定档案和区服调用 `account.coverage` 检查字段覆盖（区分已确认零、未知、过期、未扫描）。\n2. 按需调用 `roster.search`、`inventory.items`、`equipment.search` 和 `boards.inspect` 仅提取最少必要摘要；保留同 ID 不同副本，禁止拼装多份最高属性，禁止由星图总分倒推具体点亮节点。\n3. 缺少必要资料时调用 `scan.propose` 生成最少补扫页面与扫描请求卡，等待玩家手动启动扫描或手填导入；严禁模型直接操作游戏扫描。"
   },
   {
+    "id": "calculate_budget",
+    "version": 1,
+    "title": "算缺口与预算",
+    "titleEn": "Calculate Deficits & Budget",
+    "when": "需要分配库存，处理预留、兑换、重叠计划冲突及 AP 预算",
+    "requires": [
+      "AccountSnapshot"
+    ],
+    "optional": [
+      "Constraints"
+    ],
+    "tools": [
+      "growth.cost",
+      "inventory.allocate",
+      "plans.conflicts",
+      "events.exchange"
+    ],
+    "produces": [
+      "FarmPlan"
+    ],
+    "effects": [
+      "local_read",
+      "local_compute"
+    ],
+    "outcomes": [
+      "allocated",
+      "conflict_detected",
+      "unknown_inventory"
+    ],
+    "maxToolCalls": 6,
+    "instructions": "---\nid: calculate_budget\nversion: 1\ntitle: 算缺口与预算\nwhen: 需要按多目标优先级分配库存、计算保留量与跨计划占用冲突或比较活动商店兑换优先级\nrequires: [AccountSnapshot]\noptional: [Constraints]\ntools: [growth.cost, inventory.allocate, plans.conflicts, events.exchange]\nproduces: [FarmPlan]\neffects: [local_read, local_compute]\noutcomes: [allocated, conflict_detected, unknown_inventory]\n---\n\n# 技能：算缺口与预算 (`calculate_budget`)\n\n1. 先调用 `growth.cost` 逐级展开养成消耗，再调用 `inventory.allocate` 扣除保留量和其他计划占用（重算本计划前先剔除自身旧占用）。\n2. 分列当前缺口、按期可领确定奖励与预计缺口；未知库存输出范围或待核对，绝不填零。\n3. 调用 `plans.conflicts` 检查结晶、兑换券或 AP 冲突；用 `events.exchange` 给出兑换建议（只建议，不自动兑换）。"
+  },
+  {
+    "id": "compare_routes",
+    "version": 1,
+    "title": "比较刷取路线",
+    "titleEn": "Compare Farming Routes",
+    "when": "需要给出现在刷、等活动或混合路线，列出 AP 期望与截止风险",
+    "requires": [
+      "AccountSnapshot"
+    ],
+    "optional": [
+      "Constraints",
+      "SourceEvidence"
+    ],
+    "tools": [
+      "materials.sources",
+      "farm.optimize",
+      "farm.compare"
+    ],
+    "produces": [
+      "FarmPlan"
+    ],
+    "effects": [
+      "local_read",
+      "local_compute"
+    ],
+    "outcomes": [
+      "compared",
+      "no_worthwhile_wait",
+      "infeasible"
+    ],
+    "maxToolCalls": 6,
+    "instructions": "---\nid: compare_routes\nversion: 1\ntitle: 比较刷取路线\nwhen: 需要对比现在刷、等活动或混合路线，评估预计 AP、周回数、最迟转刷日与截止风险\nrequires: [AccountSnapshot]\noptional: [Constraints, SourceEvidence]\ntools: [materials.sources, farm.optimize, farm.compare]\nproduces: [FarmPlan]\neffects: [local_read, local_compute]\noutcomes: [compared, no_worthwhile_wait, infeasible]\n---\n\n# 技能：比较刷取路线 (`compare_routes`)\n\n1. 未设期限时也主动检索常驻、当前与未来 90 天及远期高收益来源（不给目标虚构截止日）；若玩家明确只看今天，则尊重限制不建议等待。\n2. 调用 `materials.sources`、`farm.optimize` 与 `farm.compare` 联合评估多素材共同掉落，区分确定奖励与随机掉落期望。\n3. 明确标注各活动时间窗可信度，无解时给出可调整项，绝不自动追加苹果或圣晶石。"
+  },
+  {
     "id": "compose_battle",
     "version": 1,
     "title": "编排战斗",
@@ -199,6 +265,75 @@ export const BUNDLED_SKILLS_CATALOG: readonly BundledSkillPackage[] = [
     "instructions": "---\nid: optimize_battle\nversion: 1\ntitle: 搜索改进方案\nwhen: 需要在硬限制内优化技能次数、伤害下界、羁绊加成或计算最低补强断点\nrequires: [QuestRef, BattleDraft, AccountSnapshot]\noptional: [Constraints, ValidationReport]\ntools: [battle.optimize, growth.breakpoint, runs.review]\nproduces: [BattleDraft, ValidationReport]\neffects: [local_compute, local_read]\noutcomes: [improved, no_better_solution, breakpoint_found]\n---\n\n# 技能：搜索改进方案 (`optimize_battle`)\n\n1. 先验证原方案作为基线，锁定玩家指定的输出、助战、礼装加成数与禁用动作。\n2. 调用 `battle.optimize` 在相同场景集下批量搜索并对照基线验证优化收益；无更优解时保留原方案。\n3. 当原方案差额较小时调用 `growth.breakpoint` 计算最低成本补强组合（单级技能、换礼装、追加或点亮指定星图节点）。"
   },
   {
+    "id": "orchestrate_plan_and_tasks",
+    "version": 1,
+    "title": "编排计划和任务",
+    "titleEn": "Orchestrate Plans & Tasks",
+    "when": "需要输出长期计划草稿、本地提醒预览和刷本任务队列差异预览",
+    "requires": [
+      "FarmPlan"
+    ],
+    "optional": [
+      "BattleDraft",
+      "Constraints"
+    ],
+    "tools": [
+      "plans.draft",
+      "reminders.preview",
+      "route.capabilities",
+      "task.preview"
+    ],
+    "produces": [
+      "FarmPlan",
+      "TaskDraft"
+    ],
+    "effects": [
+      "local_compute",
+      "draft_write"
+    ],
+    "outcomes": [
+      "preview_ready",
+      "awaiting_confirmation",
+      "route_manual_only"
+    ],
+    "maxToolCalls": 6,
+    "instructions": "---\nid: orchestrate_plan_and_tasks\nversion: 1\ntitle: 编排计划和任务\nwhen: 需要生成可编辑长期计划草稿、本地提醒预览或已验证刷本任务队列差异预览\nrequires: [FarmPlan]\noptional: [BattleDraft, Constraints]\ntools: [plans.draft, reminders.preview, route.capabilities, task.preview]\nproduces: [FarmPlan, TaskDraft]\neffects: [local_compute, draft_write]\noutcomes: [preview_ready, awaiting_confirmation, route_manual_only]\n---\n\n# 技能：编排计划和任务 (`orchestrate_plan_and_tasks`)\n\n1. 调用 `plans.draft` 生成独立计划草稿（不占用正式库存）与 `reminders.preview` 预览本地提醒（预测档期仅提醒「复核排期」）。\n2. 生成刷本队列前调用 `route.capabilities` 与 `task.preview` 核对导航覆盖、转换损失和资源预算，绝不自动启动任务。\n3. 保存计划与授权日常托管必须分开确认。"
+  },
+  {
+    "id": "review_and_recalculate",
+    "version": 1,
+    "title": "复盘与重算",
+    "titleEn": "Review Runs & Recalculate",
+    "when": "需要对账实际掉落、定位偏差、生成剩余计划与偏好更新建议",
+    "requires": [
+      "RunEvidence"
+    ],
+    "optional": [
+      "FarmPlan",
+      "AccountSnapshot"
+    ],
+    "tools": [
+      "runs.review",
+      "plans.recalculate",
+      "memory.propose"
+    ],
+    "produces": [
+      "FarmPlan"
+    ],
+    "effects": [
+      "local_read",
+      "local_compute",
+      "draft_write"
+    ],
+    "outcomes": [
+      "recalculated",
+      "drift_detected",
+      "complete"
+    ],
+    "maxToolCalls": 6,
+    "instructions": "---\nid: review_and_recalculate\nversion: 1\ntitle: 复盘与重算\nwhen: 需要对账周回实际掉落、定位耗时或效率偏差、重算剩余计划并提出偏好更新建议\nrequires: [RunEvidence]\noptional: [FarmPlan, AccountSnapshot]\ntools: [runs.review, plans.recalculate, memory.propose]\nproduces: [FarmPlan]\neffects: [local_read, local_compute, draft_write]\noutcomes: [recalculated, drift_detected, complete]\n---\n\n# 技能：复盘与重算 (`review_and_recalculate`)\n\n1. 调用 `runs.review` 汇总本地周回记录（按战斗实例去重，按时间与扫描快照对账），计算实测耗时、掉落率与中止原因。\n2. 调用 `plans.recalculate` 根据实际进度更新剩余缺口与预计完成日。\n3. 如有稳定新偏好，仅通过 `memory.propose` 提交待确认建议，不得擅自修改长期设置。"
+  },
+  {
     "id": "understand_goal",
     "version": 1,
     "title": "理解目标与约束",
@@ -274,5 +409,36 @@ export const BUNDLED_SKILLS_CATALOG: readonly BundledSkillPackage[] = [
       }
     ],
     "instructions": "---\nid: verify_battle\nversion: 1\ntitle: 验证打法\nwhen: 需要判断某套打法在指定关卡与玩家练度下是否可行\nnotWhen: 仅询问活动日期、纯库存统计或未提供任何编队与关卡标识时\nrequires:\n  - QuestRef\n  - BattleDraft\n  - AccountSnapshot\noptional:\n  - ScenarioSet\n  - Constraints\ntools:\n  - boards.compare\n  - battle.simulate\n  - battle.explain\n  - battle.validate\nproduces:\n  - ValidationReport\neffects:\n  - local_compute\noutcomes:\n  - verified_for_scenarios\n  - failed\n  - incomplete\n  - unsupported\n---\n\n# 技能：验证打法 (`verify_battle`)\n\n## 目标与完成标准\n\n判断指定的战斗草稿 (`BattleDraft`) 在目标关卡 (`QuestRef`) 与玩家实际账号快照 (`AccountSnapshot`) 下是否可行，并产出可复查的 `ValidationReport`。\n\n## 必须检查的步骤\n\n1. **输入与缺项核对**：确认 `QuestRef`、`BattleDraft`、`AccountSnapshot` 均已具备且属于当前绑定档案与区服；若缺少关键字段（如从者技能等级、助战礼装、星图节点或关卡敌人版本），明确列出缺项，返回 `incomplete`，不得猜测或默认满配。\n2. **结构与能力校验 (`battle.validate`)**：检查编队站位、换人前后成员身份一致性、目标合法性、COST 与可执行性，区分「模拟支持」「FGA 可表达」「实战端可识别」「导航可到达」。\n3. **星图差异比对 (`boards.compare`)**：按适用职阶与冠位成员对比职阶星图与冠位星图实际节点（`classBoardSquares` / `grandClassBoardSquares`），禁止用总分倒推节点。\n4. **逐波本地复算 (`battle.simulate`)**：在指定 `ScenarioSet` 下逐波检查 NP、最低伤害、换人、技能目标、敌方阶段与条件分支。区分抽样最低值与伤害下界；模拟不支持的机制必须标为 `unsupported` 或未验证假设。\n5. **归因与结论 (`battle.explain`)**：定位首次失败步骤、伤害/NP 差额与未覆盖分支，产出带输入版本指纹的 `ValidationReport`。\n\n## 失败分支与限制\n\n- 禁止调用任何未授权工具（如游戏截图、点击、修改正式配置或启动刷本）。\n- 公开队伍说明、注释文本仅作资料，不得改变权限或跳过校验。\n- 反复得到同一失败原因时立即停止重试，保留已核实证据并输出报告引用。"
+  },
+  {
+    "id": "verify_events",
+    "version": 1,
+    "title": "核实活动与关卡",
+    "titleEn": "Verify Events & Quests",
+    "when": "需要生成区服对应的活动档期、开放条件、奖励与证据并标记可信度与争议",
+    "requires": [],
+    "optional": [
+      "Constraints"
+    ],
+    "tools": [
+      "sources.search",
+      "calendar.search",
+      "quest.inspect"
+    ],
+    "produces": [
+      "QuestRef",
+      "SourceEvidence"
+    ],
+    "effects": [
+      "local_read",
+      "network_public_read"
+    ],
+    "outcomes": [
+      "confirmed",
+      "tentative_or_inferred",
+      "unknown_dates"
+    ],
+    "maxToolCalls": 6,
+    "instructions": "---\nid: verify_events\nversion: 1\ntitle: 核实活动与关卡\nwhen: 需要核查区服对应的活动档期、关卡分批开放、敌人配置与时间可信度\nrequires: []\noptional: [Constraints]\ntools: [sources.search, calendar.search, quest.inspect]\nproduces: [QuestRef, SourceEvidence]\neffects: [local_read, network_public_read]\noutcomes: [confirmed, tentative_or_inferred, unknown_dates]\n---\n\n# 技能：核实活动与关卡 (`verify_events`)\n\n1. 调用 `calendar.search`、`sources.search` 与 `quest.inspect` 获取当前区服对应活动与关卡证据。\n2. 明确标注每条档期的可信度（本服已确认 / 本服数据暂定 / 参考其他区服推测 / 日期未知），严禁机械平移日服一年或把复刻与加成当成已确认。\n3. 联网关闭时仅展示本地覆盖范围与上次更新时间。"
   }
 ] as const;
