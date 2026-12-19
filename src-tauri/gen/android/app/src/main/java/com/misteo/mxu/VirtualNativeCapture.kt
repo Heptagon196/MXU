@@ -15,6 +15,97 @@ internal object CaptureOwnerTracker {
     fun isVirtualOwner(): Boolean = lastOwnerDisplayId > 0
 }
 
+/** Pure diagnostics state holder for [VirtualNativeCapture] so clean-stop vs fault-stop semantics are unit-testable. */
+internal class VirtualCaptureDiagnosticsState {
+    var error: String = ""
+        private set
+    var focusMode: String = ""
+        private set
+    var gameTaskState: String = ""
+        private set
+    var healthState: CaptureHealthState = CaptureHealthState.DISCONNECTED
+        private set
+    var recoveryAction: CaptureRecoveryAction = CaptureRecoveryAction.NONE
+        private set
+    var lastFrameAtMs: Long = 0L
+        private set
+    var lastFrameWallMs: Long = 0L
+        private set
+    var frameAgeMs: Long = -1L
+        private set
+
+    fun onStartRequested() {
+        error = ""
+        healthState = CaptureHealthState.WAITING_FIRST_FRAME
+        recoveryAction = CaptureRecoveryAction.NONE
+    }
+
+    fun updateFromSnapshot(
+        focusMode: String,
+        gameTaskState: String,
+        remoteFrameAtMs: Long,
+        remoteFrameWallMs: Long,
+        frameAgeMs: Long,
+        healthStateName: String,
+        recoveryActionName: String,
+        nowMonoMs: Long,
+        nowWallMs: Long,
+    ) {
+        this.focusMode = focusMode
+        this.gameTaskState = gameTaskState
+        lastFrameAtMs = if (remoteFrameAtMs > 0L) remoteFrameAtMs else nowMonoMs
+        lastFrameWallMs = if (remoteFrameWallMs > 0L) remoteFrameWallMs else nowWallMs
+        this.frameAgeMs = frameAgeMs
+        healthState = runCatching {
+            CaptureHealthState.valueOf(healthStateName)
+        }.getOrDefault(CaptureHealthState.HEALTHY_ACTIVE)
+        recoveryAction = runCatching {
+            CaptureRecoveryAction.valueOf(recoveryActionName)
+        }.getOrDefault(CaptureRecoveryAction.NONE)
+    }
+
+    fun recordFault(message: String) {
+        error = message
+        val lower = message.lowercase()
+        when {
+            lower.contains("shizuku") || lower.contains("permission") -> {
+                healthState = CaptureHealthState.PERMISSION_DISCONNECTED
+                recoveryAction = CaptureRecoveryAction.REGRANT_PERMISSION
+            }
+            lower.contains("game") && (lower.contains("exit") || lower.contains("disappear") || lower.contains("restart") || lower.contains("ambiguous")) -> {
+                healthState = CaptureHealthState.GAME_EXITED
+                recoveryAction = CaptureRecoveryAction.RELAUNCH_GAME
+            }
+            lower.contains("disconnected") -> {
+                healthState = CaptureHealthState.DISCONNECTED
+                recoveryAction = CaptureRecoveryAction.RECONNECT_SERVICE
+            }
+            else -> {
+                healthState = CaptureHealthState.STALE_NO_FRAMES
+                recoveryAction = CaptureRecoveryAction.REBUILD_CAPTURE
+            }
+        }
+    }
+
+    /**
+     * Clean stops clear cached session/frame diagnostics so [VirtualNativeCapture.status] matches
+     * [VirtualDisplaySession.status] (`DISCONNECTED`). Fault stops retain the error and last
+     * observed diagnostics so the UI and diagnostics exporter can inspect what failed.
+     */
+    fun onStop(fault: Boolean) {
+        if (!fault) {
+            error = ""
+            focusMode = ""
+            gameTaskState = ""
+            healthState = CaptureHealthState.DISCONNECTED
+            recoveryAction = CaptureRecoveryAction.NONE
+            lastFrameAtMs = 0L
+            lastFrameWallMs = 0L
+            frameAgeMs = -1L
+        }
+    }
+}
+
 /** One producer feeds Maa's process-global frame ABI. Blocking IPC never runs on the UI thread. */
 object VirtualNativeCapture {
     private data class Producer(
@@ -30,14 +121,7 @@ object VirtualNativeCapture {
     private var revision = 0L
     private var starting = false
     private var drainingCount = 0
-    private var error = ""
-    private var focusMode = ""
-    private var gameTaskState = ""
-    private var healthState = CaptureHealthState.DISCONNECTED
-    private var recoveryAction = CaptureRecoveryAction.NONE
-    private var lastFrameAtMs = 0L
-    private var lastFrameWallMs = 0L
-    private var frameAgeMs = -1L
+    private val diagnostics = VirtualCaptureDiagnosticsState()
     private var lastPublishedSequence = 0L
     private val geometryGuard = CaptureGeometryGuard()
 
@@ -49,9 +133,7 @@ object VirtualNativeCapture {
                 "Stop the current virtual capture before starting another"
             }
             starting = true
-            error = ""
-            healthState = CaptureHealthState.WAITING_FIRST_FRAME
-            recoveryAction = CaptureRecoveryAction.NONE
+            diagnostics.onStartRequested()
             ++revision
         }
         try {
@@ -121,8 +203,7 @@ object VirtualNativeCapture {
                         // A stale pump thread from a previous producer must NEVER stop or corrupt a newer producer.
                         if (producer === owner) {
                             val message = failure.message ?: "Virtual capture failed"
-                            error = message
-                            classifyErrorLocked(message)
+                            diagnostics.recordFault(message)
                             stopLocked(fault = true)
                         }
                     }
@@ -134,8 +215,7 @@ object VirtualNativeCapture {
                 if (token == revision) {
                     starting = false
                     val message = failure.message ?: "Virtual capture failed"
-                    error = message
-                    classifyErrorLocked(message)
+                    diagnostics.recordFault(message)
                 }
             }
             throw failure
@@ -143,41 +223,17 @@ object VirtualNativeCapture {
     }
 
     private fun updateDiagnosticsLocked(snapshot: JSONObject, nowMono: Long) {
-        focusMode = snapshot.optString("focusMode", focusMode)
-        gameTaskState = snapshot.optString("gameTaskState", gameTaskState)
-        val remoteFrameAt = snapshot.optLong("lastFrameAtMs", 0L)
-        lastFrameAtMs = if (remoteFrameAt > 0L) remoteFrameAt else nowMono
-        val remoteWall = snapshot.optLong("lastFrameWallMs", 0L)
-        lastFrameWallMs = if (remoteWall > 0L) remoteWall else System.currentTimeMillis()
-        frameAgeMs = snapshot.optLong("frameAgeMs", 0L)
-        healthState = runCatching {
-            CaptureHealthState.valueOf(snapshot.optString("healthState"))
-        }.getOrDefault(CaptureHealthState.HEALTHY_ACTIVE)
-        recoveryAction = runCatching {
-            CaptureRecoveryAction.valueOf(snapshot.optString("recoveryAction"))
-        }.getOrDefault(CaptureRecoveryAction.NONE)
-    }
-
-    private fun classifyErrorLocked(message: String) {
-        val lower = message.lowercase()
-        when {
-            lower.contains("shizuku") || lower.contains("permission") -> {
-                healthState = CaptureHealthState.PERMISSION_DISCONNECTED
-                recoveryAction = CaptureRecoveryAction.REGRANT_PERMISSION
-            }
-            lower.contains("game") && (lower.contains("exit") || lower.contains("disappear") || lower.contains("restart") || lower.contains("ambiguous")) -> {
-                healthState = CaptureHealthState.GAME_EXITED
-                recoveryAction = CaptureRecoveryAction.RELAUNCH_GAME
-            }
-            lower.contains("disconnected") -> {
-                healthState = CaptureHealthState.DISCONNECTED
-                recoveryAction = CaptureRecoveryAction.RECONNECT_SERVICE
-            }
-            else -> {
-                healthState = CaptureHealthState.STALE_NO_FRAMES
-                recoveryAction = CaptureRecoveryAction.REBUILD_CAPTURE
-            }
-        }
+        diagnostics.updateFromSnapshot(
+            focusMode = snapshot.optString("focusMode", diagnostics.focusMode),
+            gameTaskState = snapshot.optString("gameTaskState", diagnostics.gameTaskState),
+            remoteFrameAtMs = snapshot.optLong("lastFrameAtMs", 0L),
+            remoteFrameWallMs = snapshot.optLong("lastFrameWallMs", 0L),
+            frameAgeMs = snapshot.optLong("frameAgeMs", 0L),
+            healthStateName = snapshot.optString("healthState"),
+            recoveryActionName = snapshot.optString("recoveryAction"),
+            nowMonoMs = nowMono,
+            nowWallMs = System.currentTimeMillis(),
+        )
     }
 
     fun stopForDisplay(generation: Long) {
@@ -202,6 +258,7 @@ object VirtualNativeCapture {
         producer = null
         lastPublishedSequence = 0L
         geometryGuard.stop()
+        diagnostics.onStop(fault)
         if (fault) ScreensaverRuntime.onErrorOrFault() else ScreensaverRuntime.onVirtualDisplayStopped()
         if (previous != null) {
             TapRuntimeTelemetry.collector.onTouchesCancelled(previous.key.displayId, SystemClock.elapsedRealtime())
@@ -238,14 +295,14 @@ object VirtualNativeCapture {
             .put("orientation", current?.key?.orientation ?: 0)
             .put("geometryEpoch", geometryGuard.geometryEpoch)
             .put("awaitingFreshFrame", geometryGuard.awaitingFreshFrame)
-            .put("focusMode", focusMode)
-            .put("gameTaskState", gameTaskState)
-            .put("healthState", healthState.name)
-            .put("recoveryAction", recoveryAction.name)
-            .put("lastFrameAtMs", lastFrameAtMs)
-            .put("lastFrameWallMs", lastFrameWallMs)
-            .put("frameAgeMs", frameAgeMs)
-            .put("error", error)
+            .put("focusMode", diagnostics.focusMode)
+            .put("gameTaskState", diagnostics.gameTaskState)
+            .put("healthState", diagnostics.healthState.name)
+            .put("recoveryAction", diagnostics.recoveryAction.name)
+            .put("lastFrameAtMs", diagnostics.lastFrameAtMs)
+            .put("lastFrameWallMs", diagnostics.lastFrameWallMs)
+            .put("frameAgeMs", diagnostics.frameAgeMs)
+            .put("error", diagnostics.error)
     }
 
     fun active(): Boolean = producer != null
@@ -269,7 +326,7 @@ object VirtualNativeCapture {
             "Virtual input permission revoked"
         }
         current.lease.touch(args)
-        val parsedFocusMode = runCatching { VirtualDisplayFocusMode.valueOf(focusMode) }.getOrNull()
+        val parsedFocusMode = runCatching { VirtualDisplayFocusMode.valueOf(diagnostics.focusMode) }.getOrNull()
         val connMode = TapTimingPolicy.resolveConnectionMode(isVirtualDisplay = true, virtualFocusMode = parsedFocusMode)
         val focusState = TapTimingPolicy.resolveFocusState(connMode, parsedFocusMode)
         TapRuntimeTelemetry.collector.onTouchEvent(

@@ -1,6 +1,7 @@
 import { AndroidInputSettings } from './AndroidInputSettings';
 import { AndroidPrivilegeSettings } from './AndroidPrivilegeSettings';
 import { AndroidCaptureSettings } from './AndroidCaptureSettings';
+import { AndroidRuntimeStatusPanel } from './AndroidRuntimeStatusPanel';
 import { primaryButtonClass, SwitchInput, formInputClass } from '@/components/FormControls';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -213,6 +214,7 @@ export function GlobalSettingsPage({ embedded = false }: { embedded?: boolean })
                       <AndroidInputSettings />
                       <AndroidCaptureSettings />
                       <AndroidPrivilegeSettings />
+                      <AndroidRuntimeStatusPanel />
                     </>
                   )}
                   {group === 'advanced' && (

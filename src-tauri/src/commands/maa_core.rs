@@ -678,12 +678,19 @@ pub fn maa_set_resource_dir(
     Ok(())
 }
 
+fn read_loaded_maa_version() -> Result<String, String> {
+    if maa_framework::sys::loaded_library().is_none() {
+        return Err("MaaFramework library not loaded".to_string());
+    }
+    std::panic::catch_unwind(|| maa_framework::maa_version().to_string())
+        .map_err(|_| "MaaFramework library not loaded".to_string())
+}
+
 /// 获取 MaaFramework 版本
 #[tauri::command]
 pub fn maa_get_version() -> Result<String, String> {
     debug!("maa_get_version called");
-    let version = std::panic::catch_unwind(|| maa_framework::maa_version().to_string())
-        .map_err(|_| "MaaFramework library not loaded".to_string())?;
+    let version = read_loaded_maa_version()?;
     info!("maa_get_version result: {}", version);
     Ok(version)
 }
@@ -714,8 +721,7 @@ pub fn maa_check_version(state: State<Arc<MaaState>>) -> Result<VersionCheckResu
         }
     }
 
-    let current_str = std::panic::catch_unwind(|| maa_framework::maa_version().to_string())
-        .map_err(|_| "MaaFramework library not loaded (panic in maa_version)".to_string())?;
+    let current_str = read_loaded_maa_version()?;
 
     if current_str == "unknown" || current_str.is_empty() {
         return Err("MaaFramework not initialized".to_string());
@@ -1747,6 +1753,18 @@ mod tests {
     fn macos_window_id_rejects_values_above_u32_boundary() {
         assert!(macos_window_id(u64::from(u32::MAX) + 1).is_err());
         assert!(macos_window_id(u64::MAX).is_err());
+    }
+
+    #[test]
+    fn maa_get_version_returns_err_without_panicking_before_library_load() {
+        assert!(
+            maa_framework::sys::loaded_library().is_none(),
+            "test expects MaaFramework dynamic library not to be loaded yet"
+        );
+        assert_eq!(
+            super::maa_get_version(),
+            Err("MaaFramework library not loaded".to_string())
+        );
     }
 }
 
