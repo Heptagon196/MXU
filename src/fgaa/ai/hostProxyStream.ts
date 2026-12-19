@@ -118,6 +118,18 @@ function extractSystemAndTools(context: TranscriptContext): {
   };
 }
 
+const OPENAI_TOOL_NAME_RE = /^[a-zA-Z0-9_-]+$/;
+
+/**
+ * OpenAI-compatible APIs (OpenAI, DeepSeek, etc.) reject dots in tool function names
+ * and enforce `^[a-zA-Z0-9_-]+$`. Encode internal dotted names (e.g. `skills.find`) to
+ * wire-safe names (`skills__find`) on outbound requests and decode back on tool calls.
+ */
+export function encodeWireToolName(internalName: string): string {
+  if (OPENAI_TOOL_NAME_RE.test(internalName)) return internalName;
+  return internalName.replace(/[^a-zA-Z0-9_-]/g, '__');
+}
+
 function toWireMessages(
   systemText: string,
   conversation: Message[],
@@ -163,7 +175,7 @@ function toWireMessages(
             id: block.id,
             type: 'function',
             function: {
-              name: block.name,
+              name: encodeWireToolName(block.name),
               arguments: JSON.stringify(block.arguments ?? {}),
             },
           });
@@ -191,7 +203,7 @@ function toWireMessages(
       wire.push({
         role: 'tool',
         tool_call_id: msg.toolCallId,
-        name: msg.toolName,
+        name: encodeWireToolName(msg.toolName),
         content: text,
       });
     }
@@ -270,12 +282,17 @@ export function createHostProxyStreamFn(options: HostStreamOptions): StreamFn {
           options.privacy.allowImages,
         );
 
+        const wireToInternalName = new Map<string, string>();
+        for (const tool of tools) {
+          wireToInternalName.set(encodeWireToolName(tool.name), tool.name);
+        }
+
         const wireTools: OpenAiWireTool[] | undefined =
           tools.length > 0 && options.provider.supportsTools !== false
             ? tools.map((tool) => ({
                 type: 'function',
                 function: {
-                  name: tool.name,
+                  name: encodeWireToolName(tool.name),
                   description: tool.description,
                   parameters: (tool.parameters as Record<string, unknown>) ?? {
                     type: 'object',
@@ -328,7 +345,7 @@ export function createHostProxyStreamFn(options: HostStreamOptions): StreamFn {
           contentBlocks.push({
             type: 'toolCall',
             id: tc.id,
-            name: tc.name,
+            name: wireToInternalName.get(tc.name) ?? tc.name,
             arguments: parsedArgs,
           });
         }
@@ -361,7 +378,7 @@ export function createHostProxyStreamFn(options: HostStreamOptions): StreamFn {
           role: options.role,
           timestamp: new Date().toISOString(),
           messageCount: messages.length,
-          toolNames: wireTools?.map((t) => t.function.name) ?? [],
+          toolNames: wireTools ? tools.map((t) => t.name) : [],
           includedAccountSummary,
           includedImages: hasImages,
           estimatedInputTokens,

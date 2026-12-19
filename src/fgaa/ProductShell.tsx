@@ -761,21 +761,19 @@ export function ProductShell({
                   {t('mobileShell.chaldeaStartupRetry')}
                 </button>
               )}
-              {(chaldeaData.phase === 'downloading' || chaldeaData.phase === 'error') && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    sendChaldeaDataAction('setMirror', chaldeaData.mirror === true ? false : true)
-                  }
-                  className="rounded-lg border border-border bg-bg-secondary px-3 py-2 text-xs text-text-primary hover:bg-bg-hover"
-                >
-                  {t('mobileShell.chaldeaStartupSwitchMirror')} (
-                  {chaldeaData.mirror
-                    ? t('mobileShell.chaldeaStartupMirrorGlobal')
-                    : t('mobileShell.chaldeaStartupMirrorCn')}
-                  )
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() =>
+                  sendChaldeaDataAction('setMirror', chaldeaData.mirror === true ? false : true)
+                }
+                className="rounded-lg border border-border bg-bg-secondary px-3 py-2 text-xs text-text-primary hover:bg-bg-hover"
+              >
+                {t('mobileShell.chaldeaStartupSwitchMirror')} (
+                {chaldeaData.mirror
+                  ? t('mobileShell.chaldeaStartupMirrorGlobal')
+                  : t('mobileShell.chaldeaStartupMirrorCn')}
+                )
+              </button>
               <button
                 type="button"
                 id="fgaa-chaldea-startup-skip"

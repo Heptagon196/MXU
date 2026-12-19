@@ -193,8 +193,11 @@ test('AI-1: verify_battle end-to-end with on-demand skills, privilege rejection,
     if (idx === 1) {
       // Turn 1: domain tools now unlocked; run battle.simulate + attempt unauthorized game.click
       const toolNames = (req.body.tools ?? []).map((t) => t.function.name);
-      assert(toolNames.includes('battle.simulate'), 'battle.simulate should be unlocked after skills.open');
-      assert(!toolNames.includes('game.click'), 'game.click must never be exposed in ordinary chat');
+      for (const name of toolNames) {
+        assert(/^[a-zA-Z0-9_-]+$/.test(name), `wire tool name must match OpenAI pattern: ${name}`);
+      }
+      assert(toolNames.includes('battle__simulate'), 'battle.simulate should be unlocked after skills.open');
+      assert(!toolNames.includes('game__click') && !toolNames.includes('game.click'), 'game.click must never be exposed in ordinary chat');
       return {
         status: 200,
         json: {

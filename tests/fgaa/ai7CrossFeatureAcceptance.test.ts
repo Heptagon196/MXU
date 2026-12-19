@@ -489,14 +489,17 @@ test('AI-7: all 12 skills replay progress cards, external MCP client isolation r
 
   // 3. On-demand skill loading vs all-tools benchmark across full 30+ registered tool suite
   const server = await startScriptedServer((body) => {
-    const hasPlans = body.messages.some((m) => m.name === 'plans.list');
-    const hasOpen = body.messages.some((m) => m.name === 'skills.open');
+    const hasPlans = body.messages.some((m) => m.name === 'plans__list' || m.name === 'plans.list');
+    const hasOpen = body.messages.some((m) => m.name === 'skills__open' || m.name === 'skills.open');
     const toolsExposed = (body.tools ?? []).map((t) => t.function.name);
-    if (!hasPlans && toolsExposed.includes('plans.list')) {
-      return { content: '', tool_calls: [{ id: 'c1', name: 'plans.list', args: {} }] };
+    for (const name of toolsExposed) {
+      assert(/^[a-zA-Z0-9_-]+$/.test(name), `wire tool name must match OpenAI pattern: ${name}`);
     }
-    if (!hasOpen && !toolsExposed.includes('plans.list')) {
-      return { content: '', tool_calls: [{ id: 'c0', name: 'skills.open', args: { skillId: 'orchestrate_plan_and_tasks' } }] };
+    if (!hasPlans && toolsExposed.includes('plans__list')) {
+      return { content: '', tool_calls: [{ id: 'c1', name: 'plans__list', args: {} }] };
+    }
+    if (!hasOpen && !toolsExposed.includes('plans__list')) {
+      return { content: '', tool_calls: [{ id: 'c0', name: 'skills__open', args: { skillId: 'orchestrate_plan_and_tasks' } }] };
     }
     return { content: '已完成核对。' };
   });
