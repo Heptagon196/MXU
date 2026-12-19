@@ -7,6 +7,10 @@ import type {
 import type { BattleLibrary, FgaConfig } from './battleLibrary';
 import { globalDefaults, validateGlobals, type GlobalSettings } from './globalSettings';
 import { chaldeaRegionForFga, readChaldeaConfig } from './chaldeaConfig';
+import {
+  evaluatePartyEditorRuntimeGuard,
+  partyEditorConfigKey,
+} from './partyEditorConfig';
 
 export const launcherDefaults: Record<string, Record<string, string | number | boolean>> = {
   Battle: {
@@ -237,6 +241,17 @@ export function fgaTaskOverride(
     if (!launcher.battle_config || !current)
       throw new Error('Select an existing FGA battle configuration');
     battleConfig = current;
+    const guard = evaluatePartyEditorRuntimeGuard(battleConfig);
+    if (guard.blocked) {
+      throw new Error(
+        `Extended party/support conditions are not yet supported by the runtime (${guard.reasons.join(', ')})`,
+      );
+    }
+    if (guard.stripEditorMetadataForHost && partyEditorConfigKey in battleConfig) {
+      const sanitized = structuredClone(battleConfig);
+      delete sanitized[partyEditorConfigKey];
+      battleConfig = sanitized;
+    }
     const configServer = battleConfig.battle_config_server;
     if (configServer && String(configServer).replace(' BFGO', '') !== server.replace(' BFGO', ''))
       throw new Error('Battle configuration server does not match task');

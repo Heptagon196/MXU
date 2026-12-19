@@ -21,6 +21,7 @@ export interface CatalogEntry {
   collectionNo?: number;
   transformId?: number;
   rarity?: number;
+  cost?: number;
   classId?: number;
   category?: string;
   warId?: number;
@@ -71,7 +72,7 @@ export function validateCatalogResult(value: unknown, query: CatalogQuery): Cata
         typeof row.originalName !== 'string' || typeof row.translated !== 'boolean' ||
         !Array.isArray(row.aliases) || !row.aliases.every(a => typeof a === 'string') ||
         !(row.icon === null || typeof row.icon === 'string') ||
-        ['maxLevel', 'collectionNo', 'rarity', 'classId', 'warId', 'transformId'].some(key => key in row && !integer(row[key])) ||
+        ['maxLevel', 'collectionNo', 'rarity', 'cost', 'classId', 'warId', 'transformId'].some(key => key in row && !integer(row[key])) ||
         ['skillType', 'category', 'questType'].some(key => key in row && typeof row[key] !== 'string') ||
         ['phases', 'phasesWithEnemies'].some(key => key in row && !integers(row[key])) ||
         ['skillChoices', 'npChoices'].some(key => key in row && (!Array.isArray(row[key]) ||

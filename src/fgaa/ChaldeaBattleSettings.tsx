@@ -7,6 +7,12 @@ import { QuestVariantSettings } from './QuestVariantSettings';
 import { enterSkillDisplay } from './skillDisplay';
 import { queryChaldeaCatalog, type CatalogEntry, type CatalogKind } from './chaldeaCatalog';
 import { chaldeaRegions, readChaldeaConfig, editChaldeaConfig, missingChaldeaBindings, type ChaldeaRegion } from './chaldeaConfig';
+import {
+  editPartyEditorConfig,
+  partyEditorConfigKey,
+  readPartyEditorConfig,
+  resolveEffectiveSupportSummary,
+} from './partyEditorConfig';
 
 function SelectionSummary({ kind, ids, region, onResolved }: {
   kind: CatalogKind; ids: number[]; region: ChaldeaRegion | null;
@@ -42,6 +48,8 @@ function SelectionSummary({ kind, ids, region, onResolved }: {
 export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; onChanged(changes: FgaConfig): void }) {
   const { t } = useTranslation('fgaa');
   const state = readChaldeaConfig(data);
+  const partyEditorState = readPartyEditorConfig(data);
+  const effectiveSupport = resolveEffectiveSupportSummary(data);
   const [picker, setPicker] = useState<CatalogKind | null>(null);
   const [questEntry, setQuestEntry] = useState<CatalogEntry | null>(null);
   const [formationOpen, setFormationOpen] = useState(false);
@@ -93,12 +101,42 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
         {chaldeaRegions.map(value => <option key={value} value={value}>{t(`catalog.regions.${value}`)}</option>)}
       </select>
     </label>
-    <button disabled={!region} className="rounded-lg bg-bg-secondary p-3 text-accent disabled:opacity-50" onClick={() => {
+    <button disabled={!region || partyEditorState.kind === 'invalid' || partyEditorState.kind === 'unsupported'} className="rounded-lg bg-bg-secondary p-3 text-accent disabled:opacity-50" onClick={() => {
       displaySession.current = enterSkillDisplay(); setFormationOpen(true);
     }}>{t('formation.open')}</button>
-    {formationOpen && region && <FormationEditor initial={config?.formation ?? null} region={region} onClose={closeFormation}
-      onSave={(value, version) => {
-        onChanged(editChaldeaConfig(data, draft => { draft.formation = value; if (version !== undefined) draft.dataVersion = version; }));
+    {(partyEditorState.kind === 'invalid' || partyEditorState.kind === 'unsupported') && (
+      <p role="alert" className="text-sm text-red-600">{t('formation.supportFilter.unsupportedPartyEditor')}</p>
+    )}
+    {effectiveSupport.requiresExtendedRuntime && partyEditorState.kind === 'ready' && (
+      <p role="alert" className="text-sm text-amber-600">{t('formation.supportFilter.runtimeUnsupported')}</p>
+    )}
+    {formationOpen && region && <FormationEditor
+      initial={config?.formation ?? null}
+      initialPartyEditor={partyEditorState.kind === 'ready' ? partyEditorState.value : null}
+      legacyConfig={data}
+      region={region}
+      onClose={closeFormation}
+      onSave={(value, version, nextPartyEditor) => {
+        let updated = editChaldeaConfig(data, draft => {
+          draft.formation = value;
+          if (version !== undefined) draft.dataVersion = version;
+        });
+        if (nextPartyEditor === null) {
+          if (partyEditorConfigKey in updated) {
+            const cleaned = structuredClone(updated);
+            delete cleaned[partyEditorConfigKey];
+            updated = cleaned;
+          }
+        } else if (nextPartyEditor !== undefined) {
+          updated = editPartyEditorConfig(
+            updated,
+            (draft) => {
+              Object.assign(draft, structuredClone(nextPartyEditor));
+            },
+            { supportSlot: value?.supportSlot ?? 2, pruneIfDefault: true },
+          );
+        }
+        onChanged(updated);
         closeFormation();
       }} />}
     <div className="grid gap-3 sm:grid-cols-2">

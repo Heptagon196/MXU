@@ -4,9 +4,9 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.Build
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
@@ -27,12 +27,16 @@ class LocalInputService : AccessibilityService() {
     private val contacts = linkedMapOf<Int, Contact>()
     private var touchWidth = 0
     private var touchHeight = 0
+    private var touchOrientation = -1
     private var fault: String? = null
     private var draining = false
     private var releaseInFlight = false
     private val releaseWaiters = mutableListOf<(String?) -> Unit>()
+
     fun health() = app.tauri.plugin.JSObject().put("heldContacts", contacts.size)
         .put("pending", pending != null || draining).put("fault", fault ?: "")
+        .put("orientation", runCatching { rotation() }.getOrDefault(0))
+
     override fun onServiceConnected() { instance = this; refreshRunControls() }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
     override fun onInterrupt() {
@@ -47,13 +51,53 @@ class LocalInputService : AccessibilityService() {
         runControls.destroy()
         finish("Accessibility service disconnected")
         contacts.clear()
+        touchWidth = 0
+        touchHeight = 0
+        touchOrientation = -1
         super.onDestroy()
     }
+
     fun dimensions(): DisplayMetrics {
         val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
             ?: error("Default display unavailable")
         return DisplayMetrics().also { display.getRealMetrics(it) }
     }
+
+    fun rotation(): Int {
+        val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+            ?: error("Default display unavailable")
+        return display.rotation
+    }
+
+    /**
+     * Immediately discard any pending (queued/in-flight) gesture and cancel held contacts on the
+     * default display when display geometry, orientation, or capture state changes mid-touch.
+     */
+    fun cancelAndDiscardPending(reason: String, onDone: (String?) -> Unit = {}) {
+        main.post {
+            if (instance !== this) { onDone(null); return@post }
+            if (pending != null) {
+                generation += 1
+                timeout?.let { main.removeCallbacks(it) }
+                timeout = null
+                val dropped = pending
+                pending = null
+                dropped?.invoke(reason)
+            }
+            touchWidth = 0
+            touchHeight = 0
+            touchOrientation = -1
+            if (contacts.isNotEmpty()) {
+                releaseWaiters.add(onDone)
+                draining = true
+                drainIfIdle()
+            } else {
+                runControls.setInputActive(false)
+                onDone(null)
+            }
+        }
+    }
+
     fun gesture(args: LocalGestureArgs, result: (String?) -> Unit) {
         main.post {
             if (instance !== this) { result("Accessibility service disconnected"); return@post }
@@ -76,32 +120,52 @@ class LocalInputService : AccessibilityService() {
             timeout = deadline
             main.postDelayed(deadline, args.durationMs.toLong() + 2000)
             dispatchProtected(description, token, object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) { finish(null, token) }
-                    override fun onCancelled(gestureDescription: GestureDescription?) { finish("Input gesture cancelled", token, true) }
-                })
+                override fun onCompleted(gestureDescription: GestureDescription?) { finish(null, token) }
+                override fun onCancelled(gestureDescription: GestureDescription?) { finish("Input gesture cancelled", token, true) }
+            })
         }
     }
+
     fun touch(args: LocalTouchArgs, result: (String?) -> Unit) {
         main.post {
             if (instance !== this) { result("Accessibility service disconnected"); return@post }
             if (draining) { result("Touch release is in progress"); return@post }
+            val size = try { dimensions() } catch (error: Exception) { result(error.message ?: "Default display unavailable"); return@post }
+            val currentRotation = try { rotation() } catch (error: Exception) { result(error.message ?: "Default display unavailable"); return@post }
+
             if (args.requiresCapture) {
                 if (args.inputGeneration > 0 && !NativeFrameBridge.authorized(args.captureSession, args.inputGeneration)) {
                     result("Native input permission was revoked"); return@post
                 }
-                val frame = runCatching { LocalCaptureService.latestFrame() }.getOrNull()
-                if (frame == null || frame.width != args.width || frame.height != args.height ||
-                    (args.captureSession >= 0 && args.captureSession != LocalCaptureService.status().getInt("session"))) {
-                    result("Screen capture stopped or dimensions changed"); return@post
+                val validation = LocalCaptureService.validateInput(
+                    captureSession = args.captureSession,
+                    displayId = args.displayId,
+                    width = args.width,
+                    height = args.height,
+                    orientation = currentRotation,
+                )
+                if (validation is GeometryValidation.Rejected) {
+                    if (contacts.isNotEmpty()) {
+                        releaseWaiters.add { /* best-effort cleanup */ }
+                        draining = true
+                        drainIfIdle()
+                    }
+                    result(validation.reason); return@post
                 }
             }
             if (fault != null) { result("Input state uncertain; release touches or re-enable the service"); return@post }
             if (Build.VERSION.SDK_INT < 26) { result("Continuous touch requires Android 8 or later"); return@post }
             if (pending != null) { result("Another input gesture is still running"); return@post }
-            val size = try { dimensions() } catch (error: Exception) { result(error.message ?: "Default display unavailable"); return@post }
-            if (contacts.isNotEmpty() && (touchWidth != size.widthPixels || touchHeight != size.heightPixels)) {
-                finish("Display dimensions changed; touch sequence cancelled")
-                result("Display dimensions changed; touch sequence cancelled")
+            if (contacts.isNotEmpty() &&
+                (touchWidth != size.widthPixels || touchHeight != size.heightPixels || touchOrientation != currentRotation)
+            ) {
+                touchWidth = 0
+                touchHeight = 0
+                touchOrientation = -1
+                releaseWaiters.add { /* lift held contacts cleanly */ }
+                draining = true
+                drainIfIdle()
+                result("Display geometry or orientation changed; touch sequence cancelled")
                 return@post
             }
             val invalid = LocalTouchValidation.error(args, size.widthPixels, size.heightPixels,
@@ -147,14 +211,18 @@ class LocalInputService : AccessibilityService() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
                         if (token != generation) return
                         contacts.clear(); contacts.putAll(next)
-                        touchWidth = size.widthPixels; touchHeight = size.heightPixels
+                        touchWidth = size.widthPixels
+                        touchHeight = size.heightPixels
+                        touchOrientation = currentRotation
                         finish(null, token)
                     }
                     override fun onCancelled(gestureDescription: GestureDescription?) { finish("Continuous touch cancelled", token, true) }
                 }) {
                     // Keep the submitted continuation for release even if its callback is lost.
                     contacts.clear(); contacts.putAll(next)
-                    touchWidth = size.widthPixels; touchHeight = size.heightPixels
+                    touchWidth = size.widthPixels
+                    touchHeight = size.heightPixels
+                    touchOrientation = currentRotation
                 }
             } catch (error: Exception) {
                 if (pending == null) result(error.message ?: "Continuous touch failed")
@@ -207,6 +275,9 @@ class LocalInputService : AccessibilityService() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
                         if (token != generation) return
                         contacts.clear()
+                        touchWidth = 0
+                        touchHeight = 0
+                        touchOrientation = -1
                         finish(null, token)
                     }
                     override fun onCancelled(gestureDescription: GestureDescription?) { finish("Touch release cancelled", token, true) }
@@ -237,7 +308,12 @@ class LocalInputService : AccessibilityService() {
         generation += 1
         timeout?.let { main.removeCallbacks(it) }
         timeout = null
-        if (systemCancelled) contacts.clear()
+        if (systemCancelled) {
+            contacts.clear()
+            touchWidth = 0
+            touchHeight = 0
+            touchOrientation = -1
+        }
         fault = if (systemCancelled) null else error
         val callback = pending
         pending = null

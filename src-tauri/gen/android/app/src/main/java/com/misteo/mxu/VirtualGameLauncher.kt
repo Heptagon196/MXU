@@ -1,20 +1,44 @@
 package com.misteo.mxu
 
-import android.content.Intent
-import android.content.Context
 import android.app.ActivityManager
+import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 
 /** Context.startActivity retains the app attribution package in a Shizuku process. */
 object VirtualGameLauncher {
+    /** Snapshot running tasks with displayId so GameTaskGuard can verify task identity & drift. */
+    @Suppress("DEPRECATION")
+    fun inspectRunningTasks(context: Context): List<ObservedTask> {
+        requirePrivilegedProcess()
+        val manager = context.getSystemService(ActivityManager::class.java) ?: return emptyList()
+        return manager.getRunningTasks(100).map { info ->
+            val taskDisplayId = if (Build.VERSION.SDK_INT >= 29) {
+                runCatching { info.javaClass.getField("displayId").getInt(info) }.getOrDefault(-1)
+            } else {
+                0
+            }
+            ObservedTask(
+                taskId = info.id,
+                displayId = taskDisplayId,
+                basePackage = info.baseActivity?.packageName,
+                baseClass = info.baseActivity?.className,
+                topPackage = info.topActivity?.packageName,
+                topClass = info.topActivity?.className,
+                numActivities = info.numActivities,
+            )
+        }
+    }
+
     /** SDK login overlays can make a game task temporarily ineligible for moving. */
     @Suppress("DEPRECATION")
     fun hasGameTaskOnDisplay(context: Context, packageName: String, displayId: Int): Boolean {
         requirePrivilegedProcess()
-        return context.getSystemService(ActivityManager::class.java).getRunningTasks(100).any {
-            it.baseActivity?.packageName == packageName && it.numActivities > 0 && it.topActivity != null &&
-                (android.os.Build.VERSION.SDK_INT < 29 || it.javaClass.getField("displayId").getInt(it) == displayId)
+        return inspectRunningTasks(context).any {
+            it.basePackage == packageName && it.numActivities > 0 && it.topClass != null &&
+                (Build.VERSION.SDK_INT < 29 || it.displayId == displayId)
         }
     }
 
@@ -27,29 +51,35 @@ object VirtualGameLauncher {
     // UserService runs as root/shell, outside ordinary app hidden-API enforcement.
     // Keep this suppression local; the UID guard forbids calling it from the app.
     @android.annotation.SuppressLint("BlockedPrivateApi")
+    fun moveTaskById(taskId: Int, displayId: Int) {
+        requirePrivilegedProcess()
+        require(displayId > 0) { "Refusing to migrate game task to default display" }
+        val manager = if (Build.VERSION.SDK_INT >= 29)
+            Class.forName("android.app.ActivityTaskManager").getDeclaredMethod("getService").invoke(null)
+        else Class.forName("android.app.ActivityManagerNative").getDeclaredMethod("getDefault").invoke(null)
+        val methodName = if (Build.VERSION.SDK_INT >= 31) "moveRootTaskToDisplay" else "moveStackToDisplay"
+        manager.javaClass.getMethod(methodName, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+            .invoke(manager, taskId, displayId)
+    }
+
+    @android.annotation.SuppressLint("BlockedPrivateApi")
     @Suppress("DEPRECATION")
     fun moveGameTask(context: Context, packageName: String, displayId: Int): Boolean {
         requirePrivilegedProcess()
-        val task = context.getSystemService(ActivityManager::class.java).getRunningTasks(100).firstOrNull {
-            it.baseActivity?.packageName == packageName &&
-                it.baseActivity?.className != "com.bilibili.fatego.EmptyClass" &&
-                it.topActivity == it.baseActivity
-        } ?: return false
-        if (android.os.Build.VERSION.SDK_INT >= 29 &&
-            task.javaClass.getField("displayId").getInt(task) == displayId) return true
-        val manager = if (android.os.Build.VERSION.SDK_INT >= 29)
-            Class.forName("android.app.ActivityTaskManager").getDeclaredMethod("getService").invoke(null)
-        else Class.forName("android.app.ActivityManagerNative").getDeclaredMethod("getDefault").invoke(null)
-        val methodName = if (android.os.Build.VERSION.SDK_INT >= 31) "moveRootTaskToDisplay" else "moveStackToDisplay"
-        manager.javaClass.getMethod(methodName, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-            .invoke(manager, task.id, displayId)
+        val tasks = inspectRunningTasks(context)
+        val mainTasks = tasks.filter { GameTaskGuard.classify(it, packageName) == GameTaskClassification.MAIN_WINDOW }
+        if (mainTasks.size != 1) return false
+        val task = mainTasks[0]
+        if (Build.VERSION.SDK_INT >= 29 && task.displayId == displayId) return true
+        moveTaskById(task.taskId, displayId)
         return true
     }
 
     /** Launcher trampolines can discard launchDisplayId. Move the resulting task
      * itself, never create a second Unity Activity to change displays. Worker only. */
     fun launchOnDisplay(context: Context, packageName: String, displayId: Int, userId: Int) {
-        if (android.os.Build.VERSION.SDK_INT < 26) error("Launching on an independent display requires Android 8.0 or newer")
+        if (Build.VERSION.SDK_INT < 26) error("Launching on an independent display requires Android 8.0 or newer")
+        require(displayId > 0) { "Refusing to launch independent game on default display" }
         if (moveGameTask(context, packageName, displayId)) return
         val intent = checkNotNull(context.packageManager.getLaunchIntentForPackage(packageName)) { "Game has no launcher" }
         intent.flags = (intent.flags and Intent.FLAG_ACTIVITY_MULTIPLE_TASK.inv()) or Intent.FLAG_ACTIVITY_NEW_TASK

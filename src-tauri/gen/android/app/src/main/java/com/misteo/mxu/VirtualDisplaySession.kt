@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Binder
+import android.os.Build
 import android.os.DeadObjectException
 import android.os.Handler
 import android.os.IBinder
@@ -21,6 +22,8 @@ object VirtualDisplaySession {
     @Volatile private var state = "disconnected"
     @Volatile private var error = ""
     @Volatile private var phase = "idle"
+    @Volatile private var healthState = CaptureHealthState.DISCONNECTED
+    @Volatile private var recoveryAction = CaptureRecoveryAction.NONE
     @Volatile private var remote: IVirtualDisplayService? = null
     private var args: Shizuku.UserServiceArgs? = null
     private var connection: ServiceConnection? = null
@@ -28,16 +31,28 @@ object VirtualDisplaySession {
     private var listening = false
 
     fun connect(context: Context): JSObject {
-        if (android.os.Build.VERSION.SDK_INT < 26) error("Independent displays require Android 8.0 or newer; use current-screen mode")
+        if (Build.VERSION.SDK_INT < 26) error("Independent displays require Android 8.0 or newer; use current-screen mode")
         check(Shizuku.pingBinder() && Shizuku.getVersion() >= 13 &&
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) { "Shizuku 13+ permission is required" }
         if (state == "connected" || state == "connecting") return localStatus()
         if (!listening) {
             listening = true
-            Shizuku.addBinderDeadListener { main.post { disconnect() } }
+            Shizuku.addBinderDeadListener {
+                main.post {
+                    if (state != "disconnected") {
+                        disconnectInternal(
+                            reason = "Shizuku permission or service disconnected; reconnect before continuing",
+                            health = CaptureHealthState.PERMISSION_DISCONNECTED,
+                            recovery = CaptureRecoveryAction.REGRANT_PERMISSION,
+                        )
+                    }
+                }
+            }
         }
         val token = ++epoch
         state = "connecting"; error = ""; phase = "binding"
+        healthState = CaptureHealthState.WAITING_FIRST_FRAME
+        recoveryAction = CaptureRecoveryAction.NONE
         val lease = Binder(); owner = lease
         val serviceArgs = Shizuku.UserServiceArgs(ComponentName(context.packageName, VirtualDisplayService::class.java.name))
             .daemon(true).processNameSuffix("fgaa_virtual_$token").tag("fgaa_virtual_${processSession}_$token").version(1)
@@ -50,49 +65,120 @@ object VirtualDisplaySession {
                         val service = IVirtualDisplayService.Stub.asInterface(binder)
                         val identity = JSONObject(service.attach(lease))
                         check(identity.getInt("protocol") == 1 && identity.getInt("uid") in listOf(0, 2000)) { "Unexpected virtual service identity" }
-                        main.post { if (token == epoch) { remote = service; state = "connected"; phase = "ready" } }
-                    } catch (failure: Exception) { main.post { if (token == epoch) {
-                        disconnect(); error = failure.message ?: "Unable to attach virtual service"
-                    } } }
+                        main.post {
+                            if (token == epoch) {
+                                remote = service
+                                state = "connected"
+                                phase = "ready"
+                                healthState = CaptureHealthState.WAITING_FIRST_FRAME
+                                recoveryAction = CaptureRecoveryAction.NONE
+                            }
+                        }
+                    } catch (failure: Exception) {
+                        main.post {
+                            if (token == epoch) {
+                                disconnectInternal(
+                                    reason = failure.message ?: "Unable to attach virtual service",
+                                    health = CaptureHealthState.DISCONNECTED,
+                                    recovery = CaptureRecoveryAction.RECONNECT_SERVICE,
+                                )
+                            }
+                        }
+                    }
                 }, "FGAA virtual attach").start()
             }
             override fun onServiceDisconnected(name: ComponentName) {
-                if (token == epoch) { disconnect(); error = "Virtual service disconnected" }
+                if (token == epoch) {
+                    disconnectInternal(
+                        reason = "Virtual service disconnected",
+                        health = CaptureHealthState.DISCONNECTED,
+                        recovery = CaptureRecoveryAction.RECONNECT_SERVICE,
+                    )
+                }
             }
         }
         args = serviceArgs; connection = callback
         try {
             VirtualSessionService.start(context, token)
             Shizuku.bindUserService(serviceArgs, callback)
+        } catch (failure: Exception) {
+            disconnectInternal(
+                reason = failure.message ?: "Unable to bind virtual service",
+                health = CaptureHealthState.PERMISSION_DISCONNECTED,
+                recovery = CaptureRecoveryAction.REGRANT_PERMISSION,
+            )
+            throw failure
         }
-        catch (failure: Exception) { disconnect(); throw failure }
-        main.postDelayed({ if (token == epoch && state == "connecting") {
-            val incompletePhase = phase
-            disconnect(); error = "Virtual service connection timed out ($incompletePhase)"
-        } }, 15000)
+        main.postDelayed({
+            if (token == epoch && state == "connecting") {
+                val incompletePhase = phase
+                disconnectInternal(
+                    reason = "Virtual service connection timed out ($incompletePhase)",
+                    health = CaptureHealthState.DISCONNECTED,
+                    recovery = CaptureRecoveryAction.RECONNECT_SERVICE,
+                )
+            }
+        }, 15000)
         return localStatus()
     }
-    fun disconnect(): JSObject {
+
+    fun disconnect(): JSObject = disconnectInternal(
+        reason = "",
+        health = CaptureHealthState.DISCONNECTED,
+        recovery = CaptureRecoveryAction.NONE,
+    )
+
+    private fun disconnectInternal(
+        reason: String,
+        health: CaptureHealthState,
+        recovery: CaptureRecoveryAction,
+    ): JSObject {
         VirtualNativeCapture.stop()
         VirtualSessionService.stop()
         epoch++
         val oldRemote = remote; remote = null
         val oldArgs = args; val oldConnection = connection
-        args = null; connection = null; owner = null; state = "disconnected"; error = ""; phase = "idle"
+        args = null; connection = null; owner = null
+        state = "disconnected"
+        error = reason
+        phase = "idle"
+        healthState = health
+        recoveryAction = recovery
         if (oldArgs != null && oldConnection != null) runCatching { Shizuku.unbindUserService(oldArgs, oldConnection, true) }
         if (oldRemote != null) Thread({ runCatching { oldRemote.destroy() } }, "FGAA virtual shutdown").start()
         return localStatus()
     }
+
     fun foregroundFailed(token: Int, message: String) {
-        if (token == epoch) { disconnect(); error = message }
+        if (token == epoch) {
+            disconnectInternal(
+                reason = message,
+                health = CaptureHealthState.DISCONNECTED,
+                recovery = CaptureRecoveryAction.RECONNECT_SERVICE,
+            )
+        }
     }
-    private fun localStatus() = JSObject().put("connection", state).put("error", error).put("phase", phase)
+
+    private fun localStatus() = JSObject()
+        .put("connection", state)
+        .put("error", error)
+        .put("phase", phase)
+        .put("healthState", healthState.name)
+        .put("recoveryAction", recoveryAction.name)
 
     // Worker only. Reject results from a connection that was replaced during the call.
     private fun call(action: (IVirtualDisplayService) -> String): JSObject {
         val token = epoch
         if (!Shizuku.pingBinder() || Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-            main.post { if (token == epoch) disconnect() }
+            main.post {
+                if (token == epoch) {
+                    disconnectInternal(
+                        reason = "Shizuku permission is no longer available",
+                        health = CaptureHealthState.PERMISSION_DISCONNECTED,
+                        recovery = CaptureRecoveryAction.REGRANT_PERMISSION,
+                    )
+                }
+            }
             error("Shizuku permission is no longer available")
         }
         val service = checkNotNull(remote) { "Virtual service is not connected" }
@@ -102,8 +188,11 @@ object VirtualDisplaySession {
             val message = "Virtual service disconnected; reconnect before continuing"
             main.post {
                 if (token == epoch && service === remote) {
-                    disconnect()
-                    error = message
+                    disconnectInternal(
+                        reason = message,
+                        health = CaptureHealthState.DISCONNECTED,
+                        recovery = CaptureRecoveryAction.RECONNECT_SERVICE,
+                    )
                 }
             }
             // Binder death may arrive before ServiceConnection.onServiceDisconnected.
@@ -112,8 +201,20 @@ object VirtualDisplaySession {
         }
         val data = JSONObject(response)
         check(token == epoch && service === remote) { "Virtual service session changed" }
-        return localStatus().put("error", data.optString("error").ifEmpty { error }).put("display", data)
+        val status = localStatus()
+            .put("error", data.optString("error").ifEmpty { error })
+            .put("display", data)
+        val displayHealth = data.optString("healthState")
+        if (displayHealth.isNotEmpty()) status.put("healthState", displayHealth)
+        val displayRecovery = data.optString("recoveryAction")
+        if (displayRecovery.isNotEmpty()) status.put("recoveryAction", displayRecovery)
+        if (data.has("lastFrameAtMs")) status.put("lastFrameAtMs", data.optLong("lastFrameAtMs", 0L))
+        if (data.has("lastFrameWallMs")) status.put("lastFrameWallMs", data.optLong("lastFrameWallMs", 0L))
+        if (data.has("frameAgeMs")) status.put("frameAgeMs", data.optLong("frameAgeMs", -1L))
+        if (data.has("focusMode")) status.put("focusMode", data.optString("focusMode"))
+        return status
     }
+
     fun status(): JSObject = if (remote == null) localStatus() else call { it.status() }
     fun create(width: Int, height: Int, density: Int): JSObject = call { it.createDisplay(width, height, density) }
     fun launchGame(generation: Long, packageName: String): JSObject = call { it.launchGame(generation, packageName) }
@@ -126,9 +227,8 @@ object VirtualDisplaySession {
         it.touch(generation, args.method, args.contact, args.x, args.y, args.width, args.height)
     }
     fun cancelTouches(generation: Long): JSObject = call { it.cancelTouches(generation) }
-    fun frame(generation: Long): VirtualFrame {
-        return captureLease(generation).frame()
-    }
+    fun frame(generation: Long): VirtualFrame = captureLease(generation).frame()
+
     fun captureLease(generation: Long): VirtualDisplayLease {
         val token = epoch
         check(Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {

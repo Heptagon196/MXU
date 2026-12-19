@@ -253,7 +253,11 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
         activity.runOnUiThread {
             try {
                 if (VirtualNativeCapture.active()) {
-                    invoke.resolve(VirtualNativeCapture.status().put("library_path", activity.applicationInfo.nativeLibraryDir + "/libmxu_lib.so"))
+                    val virtualStatus = VirtualNativeCapture.status()
+                    check(!virtualStatus.optBoolean("awaitingFreshFrame", false)) {
+                        "Waiting for a fresh virtual display frame before connecting"
+                    }
+                    invoke.resolve(virtualStatus.put("library_path", activity.applicationInfo.nativeLibraryDir + "/libmxu_lib.so"))
                     return@runOnUiThread
                 }
                 val service = LocalInputService.instance ?: error("Enable FGAA local input first")
@@ -261,12 +265,18 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
                 check(!health.getBoolean("pending") && health.getInt("heldContacts") == 0 && health.getString("fault").isEmpty()) {
                     "Release pending or uncertain input before connecting"
                 }
+                val captureStatus = LocalCaptureService.status()
+                val session = captureStatus.getInt("session")
                 val frame = LocalCaptureService.latestFrame()
                 val size = service.dimensions()
+                val orientation = service.rotation()
                 check(frame.width == size.widthPixels && frame.height == size.heightPixels) { "Display dimensions changed" }
+                val validation = LocalCaptureService.validateInput(session, 0, frame.width, frame.height, orientation)
+                if (validation is GeometryValidation.Rejected) error(validation.reason)
                 invoke.resolve(JSObject().put("library_path", activity.applicationInfo.nativeLibraryDir + "/libmxu_lib.so")
-                    .put("session", LocalCaptureService.status().getInt("session"))
-                    .put("width", frame.width).put("height", frame.height).put("display_id", 0))
+                    .put("session", session)
+                    .put("width", frame.width).put("height", frame.height).put("display_id", 0)
+                    .put("orientation", orientation))
             } catch (error: Exception) { invoke.reject(error.message) }
         }
     }
@@ -330,7 +340,9 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun releaseNativeTouches(invoke: Invoke) {
         val args = invoke.parseArgs(NativeReleaseArgs::class.java)
-        if (VirtualNativeCapture.active()) {
+        // Never fall through to LocalInputService on display 0 if virtual capture owns or
+        // just stopped/drained this native input generation.
+        if (VirtualNativeCapture.active() || VirtualNativeCapture.isDraining() || CaptureOwnerTracker.isVirtualOwner()) {
             Thread { try { VirtualNativeCapture.releaseTouches(args.generation); invoke.resolve() }
                 catch (error: Exception) { invoke.reject(error.message) } }.start()
             return

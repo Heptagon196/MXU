@@ -9,6 +9,8 @@ internal class SessionWakeLock(context: Context) {
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FGAA:capture-session")
         .apply { setReferenceCounted(false) }
 
+    val isHeld: Boolean get() = lock.isHeld
+
     fun acquire() { if (!lock.isHeld) lock.acquire() }
     fun release() { if (lock.isHeld) lock.release() }
 }

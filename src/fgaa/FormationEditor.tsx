@@ -1,24 +1,52 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
+import type { FgaConfig } from './battleLibrary';
 import { FormationCustomPassives } from './FormationCustomPassives';
 import { FormationAllowedSkills } from './FormationAllowedSkills';
 import { FormationExtraPassives } from './FormationExtraPassives';
 import { FormationClassBoards } from './FormationClassBoards';
+import { FormationSupportFilter } from './FormationSupportFilter';
 import { CatalogPicker } from './CatalogPicker';
 import { queryChaldeaCatalog, type CatalogEntry, type CatalogKind } from './chaldeaCatalog';
 import type { ChaldeaRegion } from './chaldeaConfig';
 import { emptyFormation, chooseFormationServant, chooseFormationCe, swapFormationSlots, servantStatRanges, type Formation } from './formation';
+import { swapSlotMeta } from './actionRoster';
+import { calculatePartyCost } from './partyCost';
+import {
+  addSupportCeCandidate,
+  defaultSlotMeta,
+  emptyExtendedSupportCriteria,
+  emptyPartyEditorConfig,
+  resolveEffectiveSupportSummary,
+  setSupportCriteriaServant,
+  type PartyEditorConfig,
+} from './partyEditorConfig';
 import './formationEditor.css';
 
-export function FormationEditor({ initial, region, onSave, onClose }: {
-  initial: Formation | null; region: ChaldeaRegion;
-  onSave(value: Formation | null, dataVersion?: number): void; onClose(): void;
+interface EditorSnapshot {
+  formation: Formation;
+  partyEditor: PartyEditorConfig;
+}
+
+export function FormationEditor({ initial, initialPartyEditor, legacyConfig, region, onSave, onClose }: {
+  initial: Formation | null;
+  initialPartyEditor?: PartyEditorConfig | null;
+  legacyConfig?: FgaConfig;
+  region: ChaldeaRegion;
+  onSave(value: Formation | null, dataVersion?: number, partyEditor?: PartyEditorConfig | null): void;
+  onClose(): void;
 }) {
   const { t } = useTranslation('fgaa');
   const root = useRef<HTMLDivElement>(null);
 
-  const [history, setHistory] = useState<Formation[]>(() => [structuredClone(initial ?? emptyFormation())]);
+  const [history, setHistory] = useState<EditorSnapshot[]>(() => {
+    const formation = structuredClone(initial ?? emptyFormation());
+    const partyEditor = structuredClone(
+      initialPartyEditor ?? emptyPartyEditorConfig(formation.supportSlot),
+    );
+    return [{ formation, partyEditor }];
+  });
   const [cursor, setCursor] = useState(0);
   const [active, setActive] = useState(0);
   const [memberOpen, setMemberOpen] = useState(false);
@@ -28,17 +56,40 @@ export function FormationEditor({ initial, region, onSave, onClose }: {
   const openMember = (index: number, tab = 'attributes') => { setActive(index); setMemberTab(tab); setMemberOpen(true); };
 
   const [picker, setPicker] = useState<'servant' | 'craftEssence' | 'mysticCode' | 'commandCode' | null>(null);
+  const [supportPicker, setSupportPicker] = useState<'servant' | 'normalCe' | 'extraCe' | null>(null);
   const [equipTarget, setEquipTarget] = useState<'normal' | 'bondEquip' | 'rewardEquip'>('normal');
   const [codeCard, setCodeCard] = useState(0);
   const [version, setVersion] = useState<number>();
   const [entries, setEntries] = useState<Record<string, CatalogEntry>>({});
-  const draft = history[cursor], slot = draft.slots[active];
-  const signature = JSON.stringify([draft.slots.map(s => s.svtId), draft.slots.map(s => s.ceId), draft.mysticCode.id, draft.slots.map(s => s.commandCodeIds), draft.slots.map(s => s.transformId), draft.slots.map(s => [s.bondEquip?.id, s.rewardEquip?.id])]);
+  const snapshot = history[cursor];
+  const draft = snapshot.formation;
+  const partyEditor = snapshot.partyEditor;
+  const slot = draft.slots[active];
+  const supportCriteriaServantIds = [
+    partyEditor.formationSupportCriteria?.servantId,
+    partyEditor.customSupportCriteria?.servantId,
+  ].filter((id): id is number => typeof id === 'number');
+  const supportCriteriaCeIds = [
+    ...(partyEditor.formationSupportCriteria?.normalCeCandidates ?? []),
+    ...(partyEditor.formationSupportCriteria?.extraCeCandidates ?? []),
+    ...(partyEditor.customSupportCriteria?.normalCeCandidates ?? []),
+    ...(partyEditor.customSupportCriteria?.extraCeCandidates ?? []),
+  ].map((c) => c.ceId);
+  const signature = JSON.stringify([
+    draft.slots.map(s => s.svtId),
+    draft.slots.map(s => s.ceId),
+    draft.mysticCode.id,
+    draft.slots.map(s => s.commandCodeIds),
+    draft.slots.map(s => s.transformId),
+    draft.slots.map(s => [s.bondEquip?.id, s.rewardEquip?.id]),
+    supportCriteriaServantIds,
+    supportCriteriaCeIds,
+  ]);
   useEffect(() => {
     const controller = new AbortController();
     const ids: [CatalogKind, number[]][] = [
-      ['servant', draft.slots.flatMap(s => [s.svtId, s.transformId].flatMap(id => id ? [id] : []))],
-      ['craftEssence', draft.slots.flatMap(s => [s.ceId, s.bondEquip?.id, s.rewardEquip?.id].flatMap(id => id ? [id] : []))],
+      ['servant', [...draft.slots.flatMap(s => [s.svtId, s.transformId].flatMap(id => id ? [id] : [])), ...supportCriteriaServantIds]],
+      ['craftEssence', [...draft.slots.flatMap(s => [s.ceId, s.bondEquip?.id, s.rewardEquip?.id].flatMap(id => id ? [id] : [])), ...supportCriteriaCeIds]],
       ['mysticCode', draft.mysticCode.id ? [draft.mysticCode.id] : []],
       ['commandCode', draft.slots.flatMap(s => (s.commandCodeIds ?? []).flatMap(id => id ? [id] : []))],
     ];
@@ -51,24 +102,36 @@ export function FormationEditor({ initial, region, onSave, onClose }: {
     return () => controller.abort();
     // The identity signature intentionally excludes growth edits.
   }, [signature, region]);
-  const edit = (change: (value: Formation) => void) => {
-    const value = structuredClone(draft); change(value);
-    setHistory([...history.slice(0, cursor + 1), value]); setCursor(cursor + 1);
+  const commit = (change: (value: EditorSnapshot) => void) => {
+    const next = structuredClone(snapshot);
+    change(next);
+    setHistory([...history.slice(0, cursor + 1), next]);
+    setCursor(cursor + 1);
   };
+  const edit = (change: (value: Formation) => void) => commit((s) => change(s.formation));
+  const editParty = (change: (value: PartyEditorConfig) => void) => commit((s) => change(s.partyEditor));
   const name = (kind: CatalogKind, id: number | null) => id === null ? t('formation.empty') : entries[`${kind}:${id}`]?.name ?? `ID ${id}`;
   const image = (kind: CatalogKind, id: number | null) => {
     const entry = entries[`${kind}:${id}`];
     return entry?.icon ? <img src={entry.icon} alt="" onError={e => { e.currentTarget.style.visibility = 'hidden'; }} /> : <span aria-hidden="true">＋</span>;
   };
+  const slotMetas = partyEditor.slots ?? defaultSlotMeta(draft.supportSlot);
+  const costSummary = calculatePartyCost(
+    draft,
+    entries,
+    partyEditor.costLimit ?? null,
+    slotMetas.map((m) => m.memberType),
+  );
+  const supportSummary = resolveEffectiveSupportSummary(legacyConfig ?? {}, partyEditor);
   return <ModalPortal><div ref={root} className="fgaa-formation" data-member-open={memberOpen} role="dialog" aria-modal="true" aria-label={t('formation.title')}
-    onContextMenu={event => { if (!picker) { event.preventDefault(); closePage(); } }}>
+    onContextMenu={event => { if (!picker && !supportPicker) { event.preventDefault(); closePage(); } }}>
     <header>
       <button onClick={closePage}>{t(memberOpen ? 'formation.backToTeam' : 'formation.cancel')}</button>
       <h1>{memberOpen ? name('servant', slot.svtId) : t('formation.title')}</h1>
       <button disabled={cursor === 0} onClick={() => setCursor(cursor - 1)}>{t('formation.undo')}</button>
       <button disabled={cursor === history.length - 1} onClick={() => setCursor(cursor + 1)}>{t('formation.redo')}</button>
       {!memberOpen && <button onClick={() => onSave(null)}>{t('formation.remove')}</button>}
-      <button className="confirm" onClick={() => onSave(draft, version)}>{t('formation.save')}</button>
+      <button className="confirm" onClick={() => onSave(draft, version, partyEditor)}>{t('formation.save')}</button>
     </header>
     <div className="fgaa-formation-scroll">
       {!memberOpen && <><p className="formation-notice">{t('formation.description')}</p>
@@ -76,7 +139,14 @@ export function FormationEditor({ initial, region, onSave, onClose }: {
       <div className="formation-team">
         {draft.slots.map((member, index) => <article key={index} data-active={active === index} data-support={draft.supportSlot === index}>
           <button className="formation-position" onClick={() => openMember(index)} aria-pressed={active === index}>
-            {t('formation.position', { number: index + 1 })}{draft.supportSlot === index && <b>{t('formation.support')}</b>}
+            {t('formation.position', { number: index + 1 })}
+            {draft.supportSlot === index && (
+              <b>
+                {slotMetas[index]?.memberType === 'story_npc'
+                  ? t('formation.storyNpc')
+                  : t('formation.support')}
+              </b>
+            )}
           </button>
           <button className="formation-portrait" onClick={() => { openMember(index); }} aria-label={t('formation.chooseServant', { number: index + 1 })}>
             {image('servant', member.svtId)}<small>{name('servant', member.svtId)}</small>
@@ -86,6 +156,105 @@ export function FormationEditor({ initial, region, onSave, onClose }: {
           </button>
         </article>)}
       </div>
+      <section className="formation-cost-bar" aria-label={t('formation.cost.title')}>
+        <div className="formation-cost-row">
+          <strong>
+            {costSummary.limit !== null
+              ? t('formation.cost.withLimit', { total: costSummary.knownTotal, limit: costSummary.limit })
+              : t('formation.cost.knownTotal', { total: costSummary.knownTotal })}
+          </strong>
+          <label>
+            {t('formation.cost.limit')}
+            <input
+              type="number"
+              min={0}
+              max={999}
+              step={1}
+              value={partyEditor.costLimit ?? ''}
+              placeholder={t('formation.cost.limitPlaceholder')}
+              onChange={(e) => {
+                const raw = e.target.value;
+                if (raw === '') {
+                  editParty((p) => { p.costLimit = null; });
+                  return;
+                }
+                if (/^\d+$/.test(raw)) {
+                  const n = Number(raw);
+                  if (Number.isSafeInteger(n) && n >= 0 && n <= 999) {
+                    editParty((p) => { p.costLimit = n; });
+                  }
+                }
+              }}
+            />
+          </label>
+          {costSummary.remaining !== null && !costSummary.overLimit && (
+            <span className="formation-muted">
+              {t('formation.cost.remaining', { remaining: costSummary.remaining })}
+            </span>
+          )}
+          <span className="formation-muted">
+            {t('formation.cost.supportExcluded', { slot: costSummary.excludedSupportSlot + 1 })}
+          </span>
+        </div>
+        {costSummary.overLimit && (
+          <p role="alert" className="formation-warning">
+            {t('formation.cost.overLimit', { overflow: costSummary.overflowAmount })}
+          </p>
+        )}
+        {costSummary.hasUnknown && (
+          <div className="formation-warning" role="status">
+            <span>{t('formation.cost.unknownCount', { count: costSummary.unknownSources.length })}</span>
+            <ul className="formation-unknown-list">
+              {costSummary.unknownSources.map((src, idx) => (
+                <li key={`${src.slotIndex}:${src.kind}:${src.entityId}:${idx}`}>
+                  {t('formation.cost.unknownSlot', {
+                    slot: src.slotIndex + 1,
+                    kind: src.kind,
+                    id: src.entityId,
+                    reason: t(`formation.cost.reasons.${src.reason}`),
+                  })}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
+      <section className="formation-panel" aria-label={t('formation.supportFilter.effectiveTitle')}>
+        <div className="formation-tools">
+          <strong>{t('formation.supportFilter.effectiveTitle')}</strong>
+          <button onClick={() => openMember(draft.supportSlot, 'supportFilter')}>
+            {t('formation.tabs.supportFilter')}
+          </button>
+        </div>
+        {supportSummary.source === 'legacy' && supportSummary.legacySummary ? (
+          <p className="formation-muted">
+            {t('formation.supportFilter.legacyActive', {
+              mode: supportSummary.legacySummary.mode,
+              supportClass: supportSummary.legacySummary.supportClass,
+              servants: supportSummary.legacySummary.servants.join(', ') || t('formation.supportFilter.unlimited'),
+              ces: supportSummary.legacySummary.craftEssences.join(', ') || t('formation.supportFilter.unlimited'),
+            })}
+          </p>
+        ) : (
+          supportSummary.activeCriteria && (
+            <p className="formation-muted">
+              {t('formation.supportFilter.extendedActive', {
+                source: t(`formation.supportFilter.sources.${supportSummary.source}`),
+                memberType: t(`formation.memberTypes.${supportSummary.activeCriteria.memberType}`),
+                servant: supportSummary.activeCriteria.servantId === null
+                  ? t('formation.supportFilter.anyServant')
+                  : name('servant', supportSummary.activeCriteria.servantId),
+                tab: t(`formation.supportFilter.classTabs.${supportSummary.activeCriteria.classTab}`),
+              })}
+            </p>
+          )
+        )}
+        {supportSummary.requiresExtendedRuntime && (
+          <p role="alert" className="formation-warning">
+            {t('formation.supportFilter.runtimeUnsupported')}
+          </p>
+        )}
+      </section>
       <section className="formation-master">
         <button onClick={() => setPicker('mysticCode')}>{t('formation.master')}：{name('mysticCode', draft.mysticCode.id)}</button>
         <label>{t('formation.masterLevel')}<input type="number" min={1} max={10} value={draft.mysticCode.level ?? ''} placeholder={t('formation.unconfirmed')}
@@ -95,15 +264,29 @@ export function FormationEditor({ initial, region, onSave, onClose }: {
       {memberOpen && <section className="formation-details" aria-label={t('formation.details')}>
         <div className="formation-tools">
           <h2>{t('formation.position', { number: active + 1 })}</h2>
-          <button disabled={draft.supportSlot === active} onClick={() => edit(v => { v.supportSlot = active; })}>{t('formation.makeSupport')}</button>
+          <button disabled={draft.supportSlot === active} onClick={() => commit(s => {
+            const previousSupport = s.formation.supportSlot;
+            s.formation.supportSlot = active;
+            const metas = structuredClone(s.partyEditor.slots ?? defaultSlotMeta(previousSupport));
+            const previousType = metas[previousSupport]?.memberType === 'story_npc' ? 'story_npc' : 'player_support';
+            for (let i = 0; i < 6; i++) {
+              if (i === active) metas[i].memberType = previousType;
+              else metas[i].memberType = 'own';
+            }
+            s.partyEditor.slots = metas;
+          })}>{t('formation.makeSupport')}</button>
           <label>{t('formation.swap')}<select aria-label={t('formation.swap')} value="" onChange={e => {
             if (e.target.value === '') return;
             const target = Number(e.target.value);
-            edit(v => Object.assign(v, swapFormationSlots(v, active, target))); setActive(target);
+            commit(s => {
+              Object.assign(s.formation, swapFormationSlots(s.formation, active, target));
+              const metas = s.partyEditor.slots ?? defaultSlotMeta(draft.supportSlot);
+              s.partyEditor.slots = swapSlotMeta(metas, active, target);
+            }); setActive(target);
           }}><option value="">—</option>{draft.slots.map((_, i) => i !== active && <option key={i} value={i}>{i + 1}</option>)}</select></label>
         </div>
         <nav className="formation-member-tabs" aria-label={t('formation.details')}>
-          {['attributes', 'skills', 'equipment', 'cards', 'advanced'].map(tab => <button key={tab}
+          {['attributes', 'skills', 'equipment', 'cards', 'advanced', 'supportFilter'].map(tab => <button key={tab}
             aria-current={memberTab === tab ? 'page' : undefined} onClick={() => setMemberTab(tab)}>{t(`formation.tabs.${tab}`)}</button>)}
         </nav>
         {memberTab === 'attributes' && <button className="formation-member-choice" onClick={() => setPicker('servant')}>
@@ -177,6 +360,18 @@ export function FormationEditor({ initial, region, onSave, onClose }: {
         <FormationExtraPassives selected={slot.extraPassiveIds??[]} entry={entries[`servant:${slot.transformId || slot.svtId}`]} onChange={ids=>edit(v=>{v.slots[active].extraPassiveIds=ids;})}/>
         <FormationClassBoards slot={slot} entry={entries[`servant:${slot.transformId || slot.svtId}`]} onChange={value=>edit(v=>Object.assign(v.slots[active],value))}/>
         </>}
+        {memberTab === 'supportFilter' && (
+          <FormationSupportFilter
+            slotIndex={active}
+            formation={draft}
+            partyEditor={partyEditor}
+            legacyConfig={legacyConfig}
+            entries={entries}
+            onCommit={commit}
+            onPickSupportServant={() => setSupportPicker('servant')}
+            onPickSupportCe={(slotKind) => setSupportPicker(slotKind === 'normal' ? 'normalCe' : 'extraCe')}
+          />
+        )}
         {memberTab === 'equipment' && <><p>{t('formation.extraEquipHint')}</p>
         {(['bondEquip', 'rewardEquip'] as const).map(target => <div className="formation-stats" key={target}>
           <button onClick={() => { setEquipTarget(target); setPicker('craftEssence'); }}>{t(`formation.${target}`)}：{name('craftEssence', slot[target]?.id ?? null)}</button>
@@ -220,5 +415,50 @@ export function FormationEditor({ initial, region, onSave, onClose }: {
           else if (v.mysticCode.id !== id) v.mysticCode = { ...v.mysticCode, id, level: null };
         }); setVersion(dataVersion); setPicker(null);
       }} />}
+    {supportPicker && (
+      <CatalogPicker
+        kind={supportPicker === 'servant' ? 'servant' : 'craftEssence'}
+        region={region}
+        selected={(() => {
+          const source = partyEditor.supportSource ?? 'legacy';
+          const activeCriteria =
+            source === 'formation'
+              ? partyEditor.formationSupportCriteria
+              : source === 'custom'
+                ? partyEditor.customSupportCriteria
+                : null;
+          if (!activeCriteria) return [];
+          if (supportPicker === 'servant') {
+            return activeCriteria.servantId ? [activeCriteria.servantId] : [];
+          }
+          const key = supportPicker === 'normalCe' ? 'normalCeCandidates' : 'extraCeCandidates';
+          return activeCriteria[key].map((c) => c.ceId);
+        })()}
+        onClose={() => setSupportPicker(null)}
+        onApply={(ids, dataVersion) => {
+          const id = ids[0] ?? null;
+          editParty((p) => {
+            const source = p.supportSource ?? 'legacy';
+            if (source === 'legacy') return;
+            const field = source === 'formation' ? 'formationSupportCriteria' : 'customSupportCriteria';
+            const current = structuredClone(p[field] ?? emptyExtendedSupportCriteria());
+            if (supportPicker === 'servant') {
+              p[field] = setSupportCriteriaServant(current, id);
+            } else if (id !== null) {
+              const targetKey = supportPicker === 'normalCe' ? 'normalCeCandidates' : 'extraCeCandidates';
+              if (!current[targetKey].some((c) => c.ceId === id) && current[targetKey].length < 3) {
+                current[targetKey] = addSupportCeCandidate(current[targetKey], {
+                  ceId: id,
+                  requireMlb: false,
+                });
+                p[field] = current;
+              }
+            }
+          });
+          setVersion(dataVersion);
+          setSupportPicker(null);
+        }}
+      />
+    )}
   </div></ModalPortal>;
 }

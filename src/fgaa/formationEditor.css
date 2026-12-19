@@ -41,3 +41,20 @@
 .fgaa-formation[data-member-open=true] .formation-details { background: transparent; border: 0; margin: 0; padding: 8px; }
 .fgaa-formation[data-member-open=true] .formation-stats { grid-template-columns: repeat(auto-fit,minmax(200px,1fr)); gap: 20px; }
 .fgaa-formation[data-member-open=true] .formation-stats > p { grid-column: 1 / -1; color: var(--color-text-secondary); font-size: 13px; }
+
+.formation-cost-bar, .formation-panel { background: var(--color-bg-secondary); border: 1px solid var(--color-border); border-radius: 8px; padding: 12px; margin-top: 12px; }
+.formation-cost-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.formation-cost-row label { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.formation-cost-row input { width: 96px; }
+.formation-muted { font-size: 12px; color: var(--color-text-secondary); }
+.formation-warning { margin-top: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid #d97706; background: rgba(217, 119, 6, 0.12); color: var(--color-text-primary); font-size: 12px; }
+.formation-unknown-list, .formation-issue-list, .formation-diff-list { margin: 8px 0 0 18px; font-size: 12px; color: var(--color-text-secondary); }
+.formation-support-filter { display: flex; flex-direction: column; gap: 12px; }
+.formation-effective-summary h3 { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+.formation-ce-slot { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--color-border); }
+.formation-ce-list { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-direction: column; gap: 8px; }
+.formation-ce-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-bg-tertiary); font-size: 13px; }
+.formation-inline-check { display: flex !important; flex-direction: row !important; align-items: center; gap: 6px; font-size: 12px; }
+.formation-inline-check input { width: auto !important; min-height: auto !important; }
+.formation-badge { display: inline-block; padding: 1px 6px; border-radius: 4px; background: var(--color-accent); color: white; font-size: 11px; }
+.formation-confirm-box { margin-top: 12px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--color-accent); background: var(--color-bg-tertiary); display: flex; flex-direction: column; gap: 8px; }

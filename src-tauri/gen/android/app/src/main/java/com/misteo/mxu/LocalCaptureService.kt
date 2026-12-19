@@ -17,26 +17,51 @@ import app.tauri.plugin.JSObject
 
 /** One consent, one virtual display. No stored screenshots or reusable consent tokens. */
 class LocalCaptureService : Service() {
-    data class Frame(val width: Int, val height: Int, val bgr: ByteArray, val timestamp: Long)
+    data class Frame(
+        val width: Int,
+        val height: Int,
+        val bgr: ByteArray,
+        val timestamp: Long,
+        val wallTimestamp: Long = System.currentTimeMillis(),
+        val orientation: Int = 0,
+        val geometryEpoch: Long = 0L,
+        val session: Int = -1,
+    )
+
     private val handler = Handler(Looper.getMainLooper())
     private val frameLock = Any()
+    private val teardown = OrderedTeardownCoordinator()
+    private val geometryGuard = CaptureGeometryGuard()
+    private val healthTracker = CaptureHealthTracker()
+
     private var captureThread: HandlerThread? = null
     private var projection: MediaProjection? = null
-    private var reader: ImageReader? = null
+    @Volatile private var reader: ImageReader? = null
     private var display: VirtualDisplay? = null
     private var width = 0
     private var height = 0
+    private var rotation = 0
     private var sessionRequestId = -1
     private var captureSession = -1
+    private var frameSequence = 0L
+    private var sessionStartedAtMs = 0L
     private val wakeLock by lazy { SessionWakeLock(this) }
+
     private val callback = object : MediaProjection.Callback() {
-        override fun onStop() { stopCapture("Screen capture stopped by system") }
+        override fun onStop() {
+            stopCapture(
+                error = "Screen capture stopped by system",
+                health = CaptureHealthState.PERMISSION_DISCONNECTED,
+                recovery = CaptureRecoveryAction.REGRANT_PERMISSION,
+            )
+        }
         override fun onCapturedContentResize(newWidth: Int, newHeight: Int) {
-            resizeCapture(newWidth, newHeight)
+            resizeCapture(newWidth, newHeight, defaultDisplayRotation())
         }
     }
 
     override fun onBind(intent: Intent?) = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop-task") { NativeFgaBridge.stopActiveTask(); return START_NOT_STICKY }
         if (intent?.action == "stop") { stopCapture(null); return START_NOT_STICKY }
@@ -66,14 +91,22 @@ class LocalCaptureService : Service() {
             check(requested && intent.getIntExtra("requestId", -1) == requestId) { "Screen capture request cancelled" }
             captureSession = NativeFrameBridge.begin(0)
             check(captureSession >= 0) { "Stop the current capture before starting another" }
+            CaptureOwnerTracker.recordOwner(0)
             instance = this
             val metrics = metrics()
-            width = metrics.widthPixels; height = metrics.heightPixels
+            width = metrics.widthPixels
+            height = metrics.heightPixels
+            rotation = defaultDisplayRotation()
+            frameSequence = 0L
+            sessionStartedAtMs = SystemClock.elapsedRealtime()
+            val epoch = geometryGuard.startSession(ControllerSessionKey(captureSession, 0, width, height, rotation))
+            teardown.activate(epoch)
+            healthTracker.activateSession(captureSession, epoch)
             projection = getSystemService(MediaProjectionManager::class.java).getMediaProjection(Activity.RESULT_OK, consent)
             projection!!.registerCallback(callback, handler)
             val worker = HandlerThread("FGAA capture").apply { start() }
             captureThread = worker
-            val images = createReader(width, height)
+            val images = createReader(width, height, rotation, captureSession, epoch)
             reader = images
             display = projection!!.createVirtualDisplay("FGAA capture", width, height, metrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, images.surface, null, handler)
@@ -81,7 +114,15 @@ class LocalCaptureService : Service() {
             wakeLock.acquire()
             requested = false
             lastError = null
-        } catch (error: Exception) { stopCapture(error.message ?: "Unable to start screen capture") }
+            lastHealthState = CaptureHealthState.WAITING_FIRST_FRAME
+            lastRecoveryAction = CaptureRecoveryAction.NONE
+        } catch (error: Exception) {
+            stopCapture(
+                error = error.message ?: "Unable to start screen capture",
+                health = CaptureHealthState.PERMISSION_DISCONNECTED,
+                recovery = CaptureRecoveryAction.REGRANT_PERMISSION,
+            )
+        }
         return START_NOT_STICKY
     }
 
@@ -90,28 +131,84 @@ class LocalCaptureService : Service() {
         getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(it)
     }
 
+    private fun defaultDisplayRotation(): Int =
+        runCatching { getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0 }
+            .getOrDefault(0)
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // API 34+ reports the captured region, which can differ from the full display.
+        val newRotation = defaultDisplayRotation()
+        // API 34+ reports the captured region via onCapturedContentResize, which can differ from
+        // the full display, but 180-degree rotation / square folds keep width/height identical.
         if (Build.VERSION.SDK_INT < 34) {
             val size = metrics()
-            resizeCapture(size.widthPixels, size.heightPixels)
+            resizeCapture(size.widthPixels, size.heightPixels, newRotation)
+        } else if (newRotation != rotation && width > 0 && height > 0) {
+            resizeCapture(width, height, newRotation)
         }
     }
 
-    private fun createReader(newWidth: Int, newHeight: Int): ImageReader {
+    private fun createReader(
+        newWidth: Int,
+        newHeight: Int,
+        expectedRotation: Int,
+        expectedSession: Int,
+        expectedEpoch: Long,
+    ): ImageReader {
         val images = ImageReader.newInstance(newWidth, newHeight, PixelFormat.RGBA_8888, 2)
         images.setOnImageAvailableListener({ source ->
+            // Release in-flight image permit BEFORE acquiring frameLock so teardown never deadlocks.
+            if (!teardown.tryEnterImageAcquisition(expectedEpoch)) return@setOnImageAvailableListener
+            var bgr: ByteArray? = null
+            var imageWidth = 0
+            var imageHeight = 0
+            try {
+                if (reader === source) {
+                    source.acquireLatestImage()?.use { image ->
+                        val plane = image.planes[0]
+                        imageWidth = image.width
+                        imageHeight = image.height
+                        bgr = CapturePixels.bgr(plane.buffer, imageWidth, imageHeight, plane.rowStride, plane.pixelStride)
+                    }
+                }
+            } catch (error: Exception) {
+                handler.post { if (reader === source) stopCapture(error.message ?: "Screen capture failed") }
+            } finally {
+                teardown.exitImageAcquisition()
+            }
+
+            val pixels = bgr ?: return@setOnImageAvailableListener
             try {
                 synchronized(frameLock) {
-                    if (reader === source) source.acquireLatestImage()?.use { image ->
-                        val plane = image.planes[0]
-                        val next = Frame(image.width, image.height,
-                            CapturePixels.bgr(plane.buffer, image.width, image.height, plane.rowStride, plane.pixelStride),
-                            SystemClock.elapsedRealtime())
-                        check(NativeFrameBridge.publish(captureSession, next.width, next.height, next.bgr)) { "Unable to publish native capture frame" }
-                        frame = next
+                    if (!teardown.isFramePublishAllowed(expectedEpoch) ||
+                        reader !== source ||
+                        captureSession != expectedSession
+                    ) {
+                        return@synchronized
                     }
+                    if (imageWidth != width || imageHeight != height) {
+                        return@synchronized
+                    }
+                    val nowMono = SystemClock.elapsedRealtime()
+                    val nowWall = System.currentTimeMillis()
+                    val seq = ++frameSequence
+                    val key = ControllerSessionKey(expectedSession, 0, imageWidth, imageHeight, expectedRotation)
+                    if (!geometryGuard.onFrameCaptured(key, expectedEpoch, seq, nowMono)) {
+                        return@synchronized
+                    }
+                    check(NativeFrameBridge.publish(expectedSession, imageWidth, imageHeight, pixels)) {
+                        "Unable to publish native capture frame"
+                    }
+                    frame = Frame(
+                        width = imageWidth,
+                        height = imageHeight,
+                        bgr = pixels,
+                        timestamp = nowMono,
+                        wallTimestamp = nowWall,
+                        orientation = expectedRotation,
+                        geometryEpoch = expectedEpoch,
+                        session = expectedSession,
+                    )
                 }
             } catch (error: Exception) {
                 handler.post { if (reader === source) stopCapture(error.message ?: "Screen capture failed") }
@@ -120,71 +217,172 @@ class LocalCaptureService : Service() {
         return images
     }
 
-    private fun resizeCapture(newWidth: Int, newHeight: Int) {
+    private fun resizeCapture(newWidth: Int, newHeight: Int, newRotation: Int) {
         val currentDisplay = display ?: return
-        if (newWidth == width && newHeight == height) return
+        if (newWidth == width && newHeight == height && newRotation == rotation) return
         try {
             require(newWidth in 1..4096 && newHeight in 1..4096 &&
                 newWidth.toLong() * newHeight <= 4_194_304) { "Unsupported capture dimensions" }
             // A running action was planned against the old geometry. Preserve
-            // capture consent, but never let that action continue after rotation.
+            // capture consent, cancel active touches & discard pending gestures immediately,
+            // and rotate the native session so no stale frame or buffered tap can execute.
             NativeFgaBridge.stopActiveTask()
-            LocalInputService.instance?.releaseWhenIdle { error ->
-                if (error != null) android.util.Log.w("FGAA", "Capture resize touch release failed: $error")
-            }
-            synchronized(frameLock) {
-                frame = null
-                val replacement = createReader(newWidth, newHeight)
-                val oldReader = reader
-                try {
+            LocalInputService.instance?.cancelAndDiscardPending("Display geometry changed; touch sequence cancelled")
+
+            val oldReader = reader
+            teardown.stopOrdered(
+                onDisableInputAndFrames = {
+                    synchronized(frameLock) {
+                        frame = null
+                        if (captureSession >= 0) {
+                            NativeFrameBridge.clear(captureSession)
+                            captureSession = -1
+                        }
+                        reader = null
+                    }
+                },
+                onDetachListeners = {
+                    oldReader?.setOnImageAvailableListener(null, null)
+                },
+                onCloseReaderAndDisplay = {
                     currentDisplay.surface = null
+                    oldReader?.close()
+                },
+            )
+            synchronized(frameLock) {
+                val nextSession = NativeFrameBridge.begin(0)
+                check(nextSession >= 0) { "Unable to allocate capture session after resize" }
+                CaptureOwnerTracker.recordOwner(0)
+                captureSession = nextSession
+                val newKey = ControllerSessionKey(nextSession, 0, newWidth, newHeight, newRotation)
+                val directive = geometryGuard.onGeometryChanged(newKey)
+                val nextEpoch = directive.geometryEpoch
+                frameSequence = 0L
+                sessionStartedAtMs = SystemClock.elapsedRealtime()
+                teardown.activate(nextEpoch)
+                healthTracker.activateSession(nextSession, nextEpoch)
+                val replacement = createReader(newWidth, newHeight, newRotation, nextSession, nextEpoch)
+                try {
                     currentDisplay.resize(newWidth, newHeight, metrics().densityDpi)
-                    width = newWidth; height = newHeight
+                    width = newWidth
+                    height = newHeight
+                    rotation = newRotation
                     reader = replacement
                     currentDisplay.surface = replacement.surface
                 } catch (error: Exception) {
                     replacement.setOnImageAvailableListener(null, null)
                     replacement.close()
                     throw error
-                } finally {
-                    oldReader?.setOnImageAvailableListener(null, null)
-                    oldReader?.close()
                 }
             }
             LocalInputService.instance?.refreshRunControls()
-        } catch (error: Exception) { stopCapture(error.message ?: "Unable to resize screen capture") }
+        } catch (error: Exception) {
+            stopCapture(error.message ?: "Unable to resize screen capture")
+        }
     }
 
     private fun release() {
-        wakeLock.release()
         val ownedCapture = instance === this
         val oldProjection = projection
-        projection = null
-        oldProjection?.unregisterCallback(callback)
-        display?.release(); display = null
-        synchronized(frameLock) {
-            reader?.setOnImageAvailableListener(null, null)
-            reader?.close(); reader = null
-            NativeFrameBridge.clear(captureSession)
-            captureSession = -1
-            if (instance === this) frame = null
-        }
-        captureThread?.quitSafely(); captureThread = null
-        oldProjection?.stop()
+        val oldDisplay = display
+        val oldReader = reader
+        val oldThread = captureThread
+
+        teardown.stopOrdered(
+            onDisableInputAndFrames = {
+                projection = null
+                display = null
+                captureThread = null
+                synchronized(frameLock) {
+                    reader = null
+                    if (captureSession >= 0) {
+                        NativeFrameBridge.clear(captureSession)
+                        captureSession = -1
+                    }
+                    geometryGuard.stop()
+                    if (instance === this) frame = null
+                }
+                if (ownedCapture) {
+                    LocalInputService.instance?.cancelAndDiscardPending("Screen capture stopped; touch sequence cancelled")
+                }
+            },
+            onDetachListeners = {
+                oldProjection?.unregisterCallback(callback)
+                oldReader?.setOnImageAvailableListener(null, null)
+            },
+            onCloseReaderAndDisplay = {
+                // Detach surface & release VirtualDisplay BEFORE closing ImageReader to avoid
+                // abandoned BufferQueue producer errors, and ensure WakeLock always releases.
+                runCatching { oldDisplay?.surface = null }
+                runCatching { oldDisplay?.release() }
+                runCatching { oldReader?.close() }
+                runCatching { oldThread?.quitSafely() }
+                runCatching { oldProjection?.stop() }
+                wakeLock.release()
+                width = 0
+                height = 0
+                rotation = 0
+                frameSequence = 0L
+            },
+        )
         if (instance === this) instance = null
-        if (ownedCapture) LocalInputService.instance?.releaseWhenIdle { error ->
-            if (error != null) android.util.Log.w("FGAA", "Capture stopped; touch release failed: $error")
-        }
         if (sessionRequestId == requestId) requested = false
     }
 
-    fun stopCapture(error: String?) {
-        if (sessionRequestId == requestId || instance === this) lastError = error
+    fun stopCapture(
+        error: String?,
+        health: CaptureHealthState = if (error.isNullOrEmpty()) CaptureHealthState.DISCONNECTED else CaptureHealthState.STALE_NO_FRAMES,
+        recovery: CaptureRecoveryAction = if (error.isNullOrEmpty()) CaptureRecoveryAction.NONE else CaptureRecoveryAction.REBUILD_CAPTURE,
+    ) {
+        if (sessionRequestId == requestId || instance === this) {
+            lastError = error
+            lastHealthState = health
+            lastRecoveryAction = recovery
+        }
         release()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
-    override fun onDestroy() { release(); super.onDestroy() }
+
+    override fun onDestroy() {
+        release()
+        super.onDestroy()
+    }
+
+    internal fun validateInputInternal(
+        expectedSession: Int,
+        displayId: Int,
+        expectedWidth: Int,
+        expectedHeight: Int,
+        observedRotation: Int,
+    ): GeometryValidation = synchronized(frameLock) {
+        geometryGuard.validateInput(
+            captureSession = expectedSession,
+            displayId = displayId,
+            width = expectedWidth,
+            height = expectedHeight,
+            orientation = observedRotation,
+        )
+    }
+
+    internal fun currentHealthReport(): CaptureHealthReport = synchronized(frameLock) {
+        val current = frame
+        healthTracker.evaluate(
+            nowMs = SystemClock.elapsedRealtime(),
+            input = CaptureHealthInput(
+                sessionGeneration = geometryGuard.geometryEpoch,
+                permissionAlive = projection != null,
+                serviceAlive = display != null,
+                awaitingFreshFrame = geometryGuard.awaitingFreshFrame || current == null,
+                sessionStartedAtMs = sessionStartedAtMs,
+                lastFrameSequence = frameSequence,
+                lastFrameAtMs = current?.timestamp ?: 0L,
+                lastFrameWallMs = current?.wallTimestamp ?: 0L,
+                liveProbeHealthy = display != null && reader != null,
+                permissionError = lastError ?: "",
+            ),
+        )
+    }
 
     companion object {
         @Volatile var instance: LocalCaptureService? = null; private set
@@ -192,23 +390,69 @@ class LocalCaptureService : Service() {
         @Volatile var requestId = 0; private set
         @Volatile private var frame: Frame? = null
         @Volatile private var lastError: String? = null
+        @Volatile private var lastHealthState: CaptureHealthState = CaptureHealthState.DISCONNECTED
+        @Volatile private var lastRecoveryAction: CaptureRecoveryAction = CaptureRecoveryAction.NONE
+
         fun begin(): Boolean {
             if (requested || instance != null) return false
             requestId++
-            requested = true; lastError = null; frame = null
+            requested = true
+            lastError = null
+            lastHealthState = CaptureHealthState.WAITING_FIRST_FRAME
+            lastRecoveryAction = CaptureRecoveryAction.NONE
+            frame = null
             return true
         }
+
         fun fail(error: String, token: Int = requestId) {
-            if (token == requestId) { requested = false; lastError = error; frame = null }
+            if (token == requestId) {
+                requested = false
+                lastError = error
+                lastHealthState = CaptureHealthState.PERMISSION_DISCONNECTED
+                lastRecoveryAction = CaptureRecoveryAction.REGRANT_PERMISSION
+                frame = null
+            }
         }
-        fun cancel() { requestId++; requested = false; instance?.stopCapture(null) }
+
+        fun cancel() {
+            requestId++
+            requested = false
+            instance?.stopCapture(null)
+        }
+
         fun latestFrame(): Frame = frame ?: error("No screen capture frame available")
+
+        fun validateInput(
+            captureSession: Int,
+            displayId: Int,
+            width: Int,
+            height: Int,
+            orientation: Int,
+        ): GeometryValidation {
+            val active = instance ?: return GeometryValidation.Rejected("Screen capture is stopped")
+            return active.validateInputInternal(captureSession, displayId, width, height, orientation)
+        }
+
         fun status(): JSObject {
+            val active = instance
             val current = frame
-            return JSObject().put("active", instance != null).put("requesting", requested)
-                .put("session", instance?.captureSession ?: -1)
-                .put("width", current?.width ?: 0).put("height", current?.height ?: 0)
-                .put("frameAgeMs", current?.let { SystemClock.elapsedRealtime() - it.timestamp } ?: -1)
+            val report = active?.currentHealthReport()
+            val frameAge = report?.frameAgeMs ?: (current?.let { SystemClock.elapsedRealtime() - it.timestamp } ?: -1L)
+            return JSObject()
+                .put("active", active != null)
+                .put("requesting", requested)
+                .put("session", active?.captureSession ?: -1)
+                .put("width", current?.width ?: 0)
+                .put("height", current?.height ?: 0)
+                .put("orientation", active?.rotation ?: 0)
+                .put("geometryEpoch", active?.geometryGuard?.geometryEpoch ?: 0L)
+                .put("awaitingFreshFrame", active?.geometryGuard?.awaitingFreshFrame ?: true)
+                .put("lastFrameAtMs", current?.timestamp ?: 0L)
+                .put("lastFrameWallMs", current?.wallTimestamp ?: 0L)
+                .put("frameAgeMs", frameAge)
+                .put("healthState", (report?.state ?: lastHealthState).name)
+                .put("recoveryAction", (report?.recoveryAction ?: lastRecoveryAction).name)
+                .put("wakeLockHeld", active?.wakeLock?.isHeld ?: false)
                 .put("error", lastError ?: "")
         }
     }
