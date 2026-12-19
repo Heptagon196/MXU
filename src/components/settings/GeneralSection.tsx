@@ -6,6 +6,7 @@ import {
   BrushCleaning,
   Check,
   ChevronDown,
+  CopyX,
   HeartHandshake,
   ListChecks,
   Maximize2,
@@ -18,7 +19,7 @@ import {
 import { useAppStore } from '@/stores/appStore';
 import { isTelemetryBlockedByBuild } from '@/services/telemetryService';
 import { defaultAddTaskPanelHeight, defaultWindowSize } from '@/types/config';
-import { isDesktopTauri } from '@/utils/paths';
+import { isDesktopTauri, isTauri } from '@/utils/paths';
 import { SwitchButton } from '@/components/FormControls';
 import { DesktopOnlyWrapper } from '@/components/ui/DesktopOnlyWrapper';
 import { FrameRateSelector } from '../FrameRateSelector';
@@ -33,6 +34,9 @@ export function GeneralSection() {
     setConfirmBeforeDelete,
     minimizeToTray,
     setMinimizeToTray,
+    singleInstance,
+    setSingleInstance,
+    backendOS,
     setRightPanelWidth,
     setRightPanelCollapsed,
     setAddTaskPanelHeight,
@@ -68,7 +72,7 @@ export function GeneralSection() {
         .then((os) => {
           isWindowsRef.current = os === 'windows';
           if (isWindowsRef.current) {
-            tauriInvoke<boolean>('autostart_is_enabled', { suffix: projectInterface?.name })
+            tauriInvoke<boolean>('autostart_is_enabled')
               .then(setAutoStartEnabled)
               .catch(() => {});
           } else {
@@ -101,9 +105,7 @@ export function GeneralSection() {
     try {
       if (isWindowsRef.current) {
         const { invoke } = await import('@tauri-apps/api/core');
-        await invoke(enabled ? 'autostart_enable' : 'autostart_disable', {
-          suffix: projectInterface?.name,
-        });
+        await invoke(enabled ? 'autostart_enable' : 'autostart_disable');
       } else {
         const { enable, disable } = await import('@tauri-apps/plugin-autostart');
         if (enabled) {
@@ -296,6 +298,24 @@ export function GeneralSection() {
           </div>
         </div>
       </DesktopOnlyWrapper>
+
+      {/* ⑤ 多开检测（仅 Windows，重启生效） */}
+      {isTauri() && backendOS === 'windows' && (
+        <div className="bg-bg-secondary rounded-xl p-4 border border-border">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <CopyX className="w-5 h-5 text-accent" />
+              <div>
+                <span className="font-medium text-text-primary">
+                  {t('settings.singleInstance')}
+                </span>
+                <p className="text-xs text-text-muted mt-0.5">{t('settings.singleInstanceHint')}</p>
+              </div>
+            </div>
+            <SwitchButton value={singleInstance} onChange={(v) => setSingleInstance(v)} />
+          </div>
+        </div>
+      )}
 
       {/* ⑥ 显示选项预览 */}
       {'__FGAA_ANDROID__' in window && <DisplayCutoutSetting />}

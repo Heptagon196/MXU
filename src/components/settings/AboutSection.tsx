@@ -99,11 +99,11 @@ export function AboutSection() {
           ) : null}
           <div
             className={clsx(
-              'w-20 h-20 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-accent to-accent-hover flex items-center justify-center shadow-lg',
+              'w-20 h-20 mx-auto mb-4 rounded-2xl bg-accent flex items-center justify-center shadow-lg',
               resolvedContent.iconPath && 'hidden',
             )}
           >
-            <span className="text-3xl font-bold text-white">
+            <span className="text-3xl font-bold text-icon-on-accent">
               {projectName.charAt(0).toUpperCase()}
             </span>
           </div>
@@ -127,7 +127,7 @@ export function AboutSection() {
 
             {/* 信息列表 */}
             <div className="space-y-2">
-              {/* 欢迎信息 */}
+              {/* 公告信息 */}
               {projectInterface?.welcome && (
                 <button
                   type="button"

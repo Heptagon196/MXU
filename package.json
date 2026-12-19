@@ -12,6 +12,7 @@
     "format:check": "prettier --check \"src/**/*.{ts,tsx,js,jsx,css,json}\" \"tests/**/*.ts\" \"*.{json,md}\"",
     "test": "node tests/run.mjs",
     "test:fgaa:browser": "pnpm build && playwright test",
+    "test:screenshots": "node tests/screenshots/run.mjs",
     "format:rust": "cd src-tauri && cargo fmt",
     "format:all": "pnpm format && pnpm format:rust",
     "prepare": "husky"

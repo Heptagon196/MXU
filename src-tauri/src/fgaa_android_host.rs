@@ -192,7 +192,7 @@ pub extern "system" fn Java_com_misteo_mxu_NativeFgaBridge_requestStop(
     // Never wait for Maa's instance lock on Android's main/service thread.
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<std::sync::Arc<crate::commands::MaaState>>();
-        match crate::commands::maa_core::stop_task_impl(&state, &instance) {
+        match crate::commands::maa_core::stop_task_impl(&app, &state, &instance) {
             Ok(()) => crate::commands::utils::emit_state_changed(&app, &instance, "task-stopped"),
             Err(error) => log::error!("Android notification stop failed: {error}"),
         }

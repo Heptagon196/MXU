@@ -126,6 +126,7 @@ mod tests {
                 recognition: None,
                 completed: true,
                 action: Some(ActionDetail {
+                    action_id: 3,
                     node_name: "FGAA_FP".into(),
                     action: ActionEnum::Custom,
                     box_rect: Rect::default(),
