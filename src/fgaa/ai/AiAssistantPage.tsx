@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import {
   MessageSquare,
@@ -10,49 +11,107 @@ import {
   EyeOff,
   Clock,
   Sparkles,
+  Settings,
 } from 'lucide-react';
+import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import { isTauri } from '@/utils/paths';
 import { useAppStore } from '@/stores/appStore';
 import { SchedulePolicyEditor } from '@/components/SchedulePanel';
 import { useShellNavigationStore } from '../shellNavigationStore';
-import { loadAiHostConfig, sharedLongTaskCenter, sharedPlanStore } from './aiHostBridge';
+import {
+  getCachedAiHostConfig,
+  getSharedAiRuntime,
+  loadAiHostConfig,
+  saveAiHostConfig,
+  sharedLongTaskCenter,
+  sharedPlanStore,
+  subscribeAiHostConfig,
+} from './aiHostBridge';
+import { createTauriProxyTransport } from './hostProxyStream';
 import {
   generateLocalChatRecommendations,
   type LongTermPlanRecord,
 } from './longTermPlanner';
 import { SkillProgressCard } from './SkillProgressCard';
-import {
-  DEFAULT_AI_HOST_CONFIG,
-  type AiHostConfig,
-  type LongTaskRecord,
-  type ProfileScope,
-} from './types';
+import { ALL_GAME_REGIONS, resolveActiveProfileScope } from './profileScopeResolver';
+import type { AiHostConfig, AiRegion, LongTaskRecord } from './types';
 
 interface ChatMessageItem {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   taskId?: string;
+  isError?: boolean;
 }
 
-const DEFAULT_SCOPE: ProfileScope = { profileId: 'default', region: 'CN' };
+const DEFAULT_CHAT_GRANTED_TOOLS = [
+  'skills.find',
+  'skills.open',
+  'schedule.list',
+  'schedule.upsert',
+  'schedule.toggle',
+  'schedule.delete',
+  'plans.list',
+  'plans.read',
+  'plans.draft',
+  'plans.conflicts',
+  'plans.recalculate',
+  'reminders.preview',
+  'sources.search',
+  'calendar.search',
+  'quest.inspect',
+  'web.search',
+  'web.read',
+  'web.find',
+  'browser',
+  'growth.cost',
+  'inventory.allocate',
+  'events.exchange',
+  'materials.sources',
+  'farm.optimize',
+  'farm.compare',
+  'memory.read',
+  'account.read',
+  'battle.validate',
+  'battle.draft',
+  'battle.patch',
+  'battle.optimize',
+] as const;
 
 export function AiAssistantPage() {
   const { t } = useTranslation('fgaa');
+  const currentShellPage = useShellNavigationStore((s) => s.page);
+  const setShellPage = useShellNavigationStore((s) => s.setPage);
   const subTab = useShellNavigationStore((s) => s.assistantSubTab);
   const setSubTab = useShellNavigationStore((s) => s.setAssistantSubTab);
   const instances = useAppStore((s) => s.instances);
   const activeInstanceId = useAppStore((s) => s.activeInstanceId);
   const updateInstance = useAppStore((s) => s.updateInstance);
+  const setSettingsTargetSection = useAppStore((s) => s.setSettingsTargetSection);
+
+  const [regionOverride, setRegionOverride] = useState<AiRegion | null>(null);
+  const { scope: activeScope, detectedRegion } = useMemo(
+    () =>
+      resolveActiveProfileScope({
+        instances,
+        activeInstanceId,
+        overrideRegion: regionOverride,
+      }),
+    [instances, activeInstanceId, regionOverride],
+  );
 
   const [selectedScheduleInstanceId, setSelectedScheduleInstanceId] = useState<string>('');
-  const [config, setConfig] = useState<AiHostConfig>(DEFAULT_AI_HOST_CONFIG);
+  const [config, setConfig] = useState<AiHostConfig>(() => getCachedAiHostConfig());
   const [tasks, setTasks] = useState<LongTaskRecord[]>(() => sharedLongTaskCenter.listAll());
-  const [plans, setPlans] = useState<LongTermPlanRecord[]>(() => sharedPlanStore.list(DEFAULT_SCOPE));
+  const [plans, setPlans] = useState<LongTermPlanRecord[]>(() => sharedPlanStore.list(activeScope));
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [input, setInput] = useState('');
   const [runningTaskId, setRunningTaskId] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
   const [recOffset, setRecOffset] = useState(0);
   const [hideRecs, setHideRecs] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const agentHistoryRef = useRef<AgentMessage[]>([]);
 
   const scheduleInstanceId =
     selectedScheduleInstanceId && instances.some((i) => i.id === selectedScheduleInstanceId)
@@ -64,10 +123,42 @@ export function AiAssistantPage() {
     [instances],
   );
 
+  // Subscribe to config updates from Settings AND reload whenever entering the Assistant page.
   useEffect(() => {
+    const unsubConfig = subscribeAiHostConfig(setConfig);
+    const unsubTasks = sharedLongTaskCenter.subscribe(setTasks);
     void loadAiHostConfig().then(setConfig).catch(() => {});
-    return sharedLongTaskCenter.subscribe(setTasks);
+    return () => {
+      unsubConfig();
+      unsubTasks();
+    };
   }, []);
+
+  useEffect(() => {
+    if (currentShellPage === 'assistant') {
+      void loadAiHostConfig().then(setConfig).catch(() => {});
+      setPlans(sharedPlanStore.list(activeScope));
+    }
+  }, [currentShellPage, activeScope]);
+
+  useEffect(() => {
+    setPlans(sharedPlanStore.list(activeScope));
+    setRecOffset(0);
+  }, [activeScope.profileId, activeScope.region]);
+
+  const activeProvider = useMemo(() => {
+    if (config.providers.length === 0) return null;
+    if (config.plannerModel?.providerId) {
+      return (
+        config.providers.find((p) => p.id === config.plannerModel?.providerId) ?? config.providers[0]
+      );
+    }
+    return config.providers[0];
+  }, [config]);
+
+  const activeModelName = config.plannerModel?.model?.trim() || activeProvider?.model || '';
+  const hasProvider = config.providers.length > 0;
+  const aiReady = config.enabled && hasProvider;
 
   // Zero-LLM local recommendations generated synchronously from local plans & schedule state.
   const recommendations = useMemo(
@@ -75,22 +166,58 @@ export function AiAssistantPage() {
       hideRecs
         ? []
         : generateLocalChatRecommendations({
-            scope: DEFAULT_SCOPE,
+            scope: activeScope,
             nowIso: new Date().toISOString(),
             events: [],
             plans,
             maxCount: 4,
             offset: recOffset,
           }),
-    [hideRecs, plans, recOffset],
+    [hideRecs, activeScope, plans, recOffset],
   );
 
-  const handleSend = () => {
+  const openAiSettings = () => {
+    setSettingsTargetSection('fgaa-ai');
+    setShellPage('settings');
+  };
+
+  const handleQuickEnableAi = async () => {
+    try {
+      const saved = await saveAiHostConfig({ ...config, enabled: true });
+      setConfig(saved);
+    } catch {
+      openAiSettings();
+    }
+  };
+
+  const handleStop = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    if (runningTaskId) {
+      sharedLongTaskCenter.cancelTask(runningTaskId);
+    }
+    setSending(false);
+    setRunningTaskId(null);
+  };
+
+  const handleSend = async () => {
     const trimmed = input.trim();
-    if (!trimmed) return;
-    setMessages((prev) => [...prev, { id: `u_${Date.now()}`, role: 'user', text: trimmed }]);
+    if (!trimmed || sending) return;
+
+    // Fetch latest persisted config right before sending so Settings changes are never stale.
+    let currentConfig = config;
+    try {
+      currentConfig = await loadAiHostConfig();
+      setConfig(currentConfig);
+    } catch {
+      // Keep last known config
+    }
+
+    const userMsgId = `u_${Date.now()}`;
+    setMessages((prev) => [...prev, { id: userMsgId, role: 'user', text: trimmed }]);
     setInput('');
-    if (!config.enabled || config.providers.length === 0) {
+
+    if (currentConfig.providers.length === 0) {
       setMessages((prev) => [
         ...prev,
         {
@@ -101,29 +228,122 @@ export function AiAssistantPage() {
       ]);
       return;
     }
-    const rec = sharedLongTaskCenter.createTask({
-      title: trimmed.slice(0, 40),
-      scope: DEFAULT_SCOPE,
-      sessionScope: 'chat',
-      modelLabel: config.providers[0]?.model ?? 'unconfigured',
-      dataScopeSummary: 'CN · default',
-    });
-    setRunningTaskId(rec.taskId);
+
+    if (!currentConfig.enabled) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a_${Date.now() + 1}`,
+          role: 'assistant',
+          text: '已检测到配置好的 AI 服务，但「启用 AI 助手」开关处于关闭状态。请前往「设置 → AI 助手」开启后重试。',
+        },
+      ]);
+      return;
+    }
+
+    if (!isTauri()) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a_${Date.now() + 1}`,
+          role: 'assistant',
+          text: '当前为浏览器预览环境，无宿主代理连接。请在 Android 或桌面客户端中发送消息以调用真实模型接口。',
+        },
+      ]);
+      return;
+    }
+
+    const assistantMsgId = `a_${Date.now() + 1}`;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setSending(true);
     setMessages((prev) => [
       ...prev,
-      { id: `a_${Date.now() + 1}`, role: 'assistant', text: '', taskId: rec.taskId },
+      { id: assistantMsgId, role: 'assistant', text: '正在思考并调用模型…' },
     ]);
-    sharedLongTaskCenter.emitProgress({
-      taskId: rec.taskId,
-      stepId: 'queued',
-      attempt: 1,
-      seq: 1,
-      timestamp: new Date().toISOString(),
-      stageLabel: '已提交至宿主队列',
-      status: 'completed',
-      summary: '请求已记录，可通过配置好的 OpenAI 兼容端点执行技能与定时工具链。',
-    });
-    setRunningTaskId(null);
+
+    try {
+      const runtime = getSharedAiRuntime();
+      const transport = createTauriProxyTransport(invoke);
+      const result = await runtime.orchestrator.run({
+        prompt: trimmed,
+        scope: activeScope,
+        sessionScope: 'chat',
+        config: currentConfig,
+        allowNetworkPublicRead: true,
+        transportForProvider: () => transport,
+        grantedTools: DEFAULT_CHAT_GRANTED_TOOLS,
+        alwaysExposedTools: ['schedule.list', 'plans.list'],
+        initialMessages: agentHistoryRef.current,
+        taskTitle: trimmed.slice(0, 40),
+        signal: controller.signal,
+      });
+
+      setRunningTaskId(result.taskId);
+      setPlans(sharedPlanStore.list(activeScope));
+
+      if (result.status === 'completed' || result.status === 'incomplete') {
+        const replyText = result.finalText?.trim() || '已完成处理（模型未返回正文）。';
+        agentHistoryRef.current = [
+          ...agentHistoryRef.current,
+          { role: 'user', content: trimmed, timestamp: Date.now() },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: replyText }],
+            api: 'openai-completions',
+            provider: activeProvider?.id ?? 'default',
+            model: activeModelName || 'unknown',
+            usage: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 0,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: 'stop',
+            timestamp: Date.now(),
+          },
+        ];
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId ? { ...m, text: replyText, taskId: result.taskId } : m,
+          ),
+        );
+      } else if (result.status === 'cancelled') {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId ? { ...m, text: '已停止本次回复。', taskId: result.taskId } : m,
+          ),
+        );
+      } else {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  text: `调用失败：${result.errorMessage || result.status}`,
+                  taskId: result.taskId,
+                  isError: true,
+                }
+              : m,
+          ),
+        );
+      }
+    } catch (err) {
+      const errText = err instanceof Error ? err.message : String(err);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantMsgId
+            ? { ...m, text: `调用异常：${errText}`, isError: true }
+            : m,
+        ),
+      );
+    } finally {
+      abortControllerRef.current = null;
+      setSending(false);
+      setRunningTaskId(null);
+    }
   };
 
   const handlePromotePlanToSchedule = (plan: LongTermPlanRecord) => {
@@ -163,7 +383,7 @@ export function AiAssistantPage() {
             type="button"
             onClick={() => {
               setSubTab(id);
-              if (id === 'plans') setPlans(sharedPlanStore.list(DEFAULT_SCOPE));
+              if (id === 'plans') setPlans(sharedPlanStore.list(activeScope));
             }}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition-colors ${
               subTab === id
@@ -183,14 +403,76 @@ export function AiAssistantPage() {
             )}
           </button>
         ))}
+        <div className="ml-auto flex items-center gap-1.5 text-xs text-text-secondary">
+          <span>区服</span>
+          <select
+            aria-label="当前区服"
+            value={regionOverride ?? ''}
+            onChange={(e) => {
+              const v = e.target.value;
+              setRegionOverride(v ? (v as AiRegion) : null);
+            }}
+            className="rounded border border-border bg-bg-primary px-2 py-1 text-xs text-text-primary"
+          >
+            <option value="">自动 ({detectedRegion})</option>
+            {ALL_GAME_REGIONS.map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {subTab === 'chat' && (
         <div className="flex flex-1 min-h-0 flex-col">
           <div className="flex-1 overflow-y-auto p-4 space-y-3">
-            {messages.length === 0 && (
-              <p className="text-sm text-text-secondary">{t('ai.chat.noProviderHint')}</p>
-            )}
+            {messages.length === 0 &&
+              (aiReady && activeProvider ? (
+                <div className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-1.5">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-text-primary">
+                    <Sparkles className="h-4 w-4 text-accent" />
+                    <span>
+                      AI 助手已就绪 · {activeProvider.name} ({activeModelName})
+                    </span>
+                  </div>
+                  <p className="text-xs text-text-secondary">
+                    可以直接咨询攻略、验证打法、管理「定时」执行策略或规划周期刷本。
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-2.5">
+                  <p className="text-sm text-text-secondary">
+                    {hasProvider && !config.enabled
+                      ? '已配置 AI 服务，但尚未打开「启用 AI 助手」开关。'
+                      : t('ai.chat.noProviderHint')}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {hasProvider && !config.enabled && (
+                      <button
+                        type="button"
+                        onClick={() => void handleQuickEnableAi()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>立即启用 AI 助手</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={openAiSettings}
+                      className={
+                        hasProvider && !config.enabled
+                          ? 'inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover'
+                          : 'inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90'
+                      }
+                    >
+                      <Settings className="h-3.5 w-3.5" />
+                      <span>前往 AI 助手设置</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
             {messages.map((msg) => {
               const linkedTask = msg.taskId
                 ? tasks.find((tItem) => tItem.taskId === msg.taskId)
@@ -200,8 +482,8 @@ export function AiAssistantPage() {
                   key={msg.id}
                   className={
                     msg.role === 'user'
-                      ? 'ml-auto max-w-[80%] rounded-lg bg-accent/15 px-3 py-2 text-sm'
-                      : 'mr-auto max-w-[90%] space-y-2'
+                      ? 'ml-auto max-w-[82%] rounded-2xl bg-accent/15 px-3.5 py-2.5 text-sm'
+                      : 'mr-auto max-w-[92%] space-y-2'
                   }
                 >
                   {linkedTask && (
@@ -210,7 +492,19 @@ export function AiAssistantPage() {
                       onStop={(id) => sharedLongTaskCenter.cancelTask(id)}
                     />
                   )}
-                  {msg.text && <p className="text-sm whitespace-pre-wrap">{msg.text}</p>}
+                  {msg.text && (
+                    <p
+                      className={`text-sm whitespace-pre-wrap rounded-2xl ${
+                        msg.role === 'assistant'
+                          ? msg.isError
+                            ? 'border border-error/30 bg-error/10 px-3.5 py-2.5 text-error'
+                            : 'border border-border bg-bg-secondary px-3.5 py-2.5 text-text-primary'
+                          : ''
+                      }`}
+                    >
+                      {msg.text}
+                    </p>
+                  )}
                 </div>
               );
             })}
@@ -261,18 +555,19 @@ export function AiAssistantPage() {
               className="flex-1 rounded-lg border border-border bg-bg-primary px-3 py-2 text-sm"
               placeholder={t('ai.chat.placeholder')}
               value={input}
+              disabled={sending}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
-                  handleSend();
+                  void handleSend();
                 }
               }}
             />
-            {runningTaskId ? (
+            {sending ? (
               <button
                 type="button"
-                onClick={() => sharedLongTaskCenter.cancelTask(runningTaskId)}
+                onClick={handleStop}
                 className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-2 text-sm"
               >
                 <Square className="h-4 w-4" />
@@ -281,7 +576,7 @@ export function AiAssistantPage() {
             ) : (
               <button
                 type="button"
-                onClick={handleSend}
+                onClick={() => void handleSend()}
                 className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-2 text-sm text-white hover:opacity-90"
               >
                 <Send className="h-4 w-4" />
@@ -371,8 +666,8 @@ export function AiAssistantPage() {
                           <button
                             type="button"
                             onClick={() => {
-                              sharedPlanStore.confirmPlan(plan.planId, DEFAULT_SCOPE);
-                              setPlans(sharedPlanStore.list(DEFAULT_SCOPE));
+                              sharedPlanStore.confirmPlan(plan.planId, activeScope);
+                              setPlans(sharedPlanStore.list(activeScope));
                             }}
                             className="rounded-lg bg-accent px-2.5 py-1 text-white"
                           >
@@ -383,8 +678,8 @@ export function AiAssistantPage() {
                           <button
                             type="button"
                             onClick={() => {
-                              sharedPlanStore.setStatus(plan.planId, DEFAULT_SCOPE, 'archived');
-                              setPlans(sharedPlanStore.list(DEFAULT_SCOPE));
+                              sharedPlanStore.setStatus(plan.planId, activeScope, 'archived');
+                              setPlans(sharedPlanStore.list(activeScope));
                             }}
                             className="rounded-lg border border-border px-2.5 py-1 hover:bg-bg-tertiary"
                           >

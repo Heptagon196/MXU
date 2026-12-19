@@ -22,6 +22,7 @@ import {
   type RecordingGameController,
 } from './smartRecoveryController';
 import { registerVerifyBattleTools } from './verifyBattleTools';
+import { registerWebTools, type WebToolsHostBridge } from './webTools';
 
 export interface FgaaAiRuntimeBundle {
   orchestrator: FgaaAiOrchestrator;
@@ -57,18 +58,32 @@ const NOOP_GAME_CONTROLLER: RecordingGameController = {
  * Single shared factory assembling all AI-1..AI-7 capabilities onto one Pi orchestrator,
  * one tool registry, one artifact store, and one authorization boundary.
  */
+import type { ArtifactStore } from './artifactStore';
+import type { LongTaskCenter } from './longTaskCenter';
+
 export function createFgaaAiRuntime(options?: {
   battleDataset?: BattleToolDataset;
   plannerDataset?: PlannerDataset;
   gameController?: RecordingGameController;
   scheduleAdapter?: SchedulePolicyAdapter;
+  artifacts?: ArtifactStore;
+  taskCenter?: LongTaskCenter;
+  planStore?: LongTermPlanStore;
+  incidentRecorder?: IncidentRecorder;
+  webToolsBridge?: WebToolsHostBridge;
+  isWebOnline?: () => boolean;
+  includeBingInAuto?: () => boolean;
+  isBrowserForegroundAvailable?: () => boolean;
 }): FgaaAiRuntimeBundle {
-  const orchestrator = new FgaaAiOrchestrator();
+  const orchestrator = new FgaaAiOrchestrator({
+    artifacts: options?.artifacts,
+    taskCenter: options?.taskCenter,
+  });
   const memoryStore = new AccountMemoryStore();
   const snapshotStore = new AccountSnapshotStore();
-  const planStore = new LongTermPlanStore();
+  const planStore = options?.planStore ?? new LongTermPlanStore();
   const dailyManager = new DailyAutomationManager();
-  const incidentRecorder = new IncidentRecorder();
+  const incidentRecorder = options?.incidentRecorder ?? new IncidentRecorder();
   const recoveryController = new SmartRecoveryController(
     options?.gameController ?? NOOP_GAME_CONTROLLER,
     incidentRecorder,
@@ -93,6 +108,12 @@ export function createFgaaAiRuntime(options?: {
   });
   registerDailyAutomationTools(orchestrator.registry, dailyManager);
   registerRecoveryAndTraceTools(orchestrator.registry, recoveryController);
+  registerWebTools(orchestrator.registry, {
+    bridge: options?.webToolsBridge,
+    isOnline: options?.isWebOnline,
+    includeBingInAuto: options?.includeBingInAuto,
+    isForegroundAvailable: options?.isBrowserForegroundAvailable,
+  });
 
   const mcpGateway = new ExternalMcpGateway({
     registry: orchestrator.registry,

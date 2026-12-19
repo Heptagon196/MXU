@@ -69,6 +69,10 @@ sysinfo = "0.32"
 sha2 = "0.10"
 cap-std = "3"
 cap-fs-ext = "3"
+encoding_rs = "0.8.41"
+scraper = "0.22"
+url = "2"
+websearch-rs = { path = "../../websearch-rs", default-features = false, features = ["portable"] }
 
 [dev-dependencies]
 sentry = { version = "0.49.1", default-features = false, features = ["logs", "test"] }

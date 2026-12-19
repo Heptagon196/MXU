@@ -44,6 +44,14 @@ export interface OpenedSkillPackage {
   withheldTools: string[];
 }
 
+const NETWORK_PUBLIC_READ_TOOLS = new Set([
+  'web.search',
+  'web.read',
+  'browser',
+  'teams.search',
+  'teams.get',
+]);
+
 export class ControlledSkillCatalog {
   private readonly skills: readonly BundledSkillPackage[];
 
@@ -51,22 +59,40 @@ export class ControlledSkillCatalog {
     this.skills = packages;
   }
 
+  private effectiveAllowedTools(filter: SkillCatalogFilter): ReadonlySet<string> {
+    if (filter.allowNetworkPublicRead) {
+      return filter.allowedTools;
+    }
+    const filtered = new Set<string>();
+    for (const tool of filter.allowedTools) {
+      if (!NETWORK_PUBLIC_READ_TOOLS.has(tool)) {
+        filtered.add(tool);
+      }
+    }
+    return filtered;
+  }
+
   listAvailable(filter: SkillCatalogFilter): SkillSummary[] {
+    const allowed = this.effectiveAllowedTools(filter);
     return this.skills
       .filter((skill) => {
+        const hasLocalCapability = skill.effects.some(
+          (e) => e === 'local_read' || e === 'local_compute',
+        );
         if (
           !filter.allowNetworkPublicRead &&
+          !hasLocalCapability &&
           skill.effects.includes('network_public_read')
         ) {
           return false;
         }
         // Filter catalog by host-granted tool permissions: never expose skills with zero permitted tools.
-        if (!skill.tools.some((tool) => filter.allowedTools.has(tool))) {
+        if (!skill.tools.some((tool) => allowed.has(tool))) {
           return false;
         }
         return true;
       })
-      .map((skill) => this.toSummary(skill, filter.allowedTools));
+      .map((skill) => this.toSummary(skill, allowed));
   }
 
   find(query: SkillSearchQuery, filter: SkillCatalogFilter): SkillSearchResult {
@@ -135,10 +161,21 @@ export class ControlledSkillCatalog {
     if (!pkg) {
       throw new Error(`SKILL_NOT_FOUND: Unknown skill "${skillId}"`);
     }
-    const grantedTools = pkg.tools.filter((tool) => filter.allowedTools.has(tool));
-    const withheldTools = pkg.tools.filter((tool) => !filter.allowedTools.has(tool));
+    const allowed = this.effectiveAllowedTools(filter);
+    const hasLocalCapability = pkg.effects.some(
+      (e) => e === 'local_read' || e === 'local_compute',
+    );
+    if (
+      !filter.allowNetworkPublicRead &&
+      !hasLocalCapability &&
+      pkg.effects.includes('network_public_read')
+    ) {
+      throw new Error(`SKILL_NETWORK_DENIED: Skill "${skillId}" requires network_public_read`);
+    }
+    const grantedTools = pkg.tools.filter((tool) => allowed.has(tool));
+    const withheldTools = pkg.tools.filter((tool) => !allowed.has(tool));
     return {
-      summary: this.toSummary(pkg, filter.allowedTools),
+      summary: this.toSummary(pkg, allowed),
       instructions: pkg.instructions,
       maxToolCalls: pkg.maxToolCalls ?? 8,
       grantedTools,
