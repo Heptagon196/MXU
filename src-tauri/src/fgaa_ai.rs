@@ -263,6 +263,7 @@ fn config_path(root: &Path) -> PathBuf {
     root.join("data").join("fgaa").join("ai-config.json")
 }
 
+#[cfg(any(not(windows), test))]
 fn vault_path(root: &Path) -> PathBuf {
     root.join("data").join("fgaa").join("ai-secrets.vault")
 }

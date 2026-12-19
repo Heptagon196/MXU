@@ -60,8 +60,9 @@ export class ControlledSkillCatalog {
         ) {
           return false;
         }
-        if (filter.scope === 'mcp' && skill.effects.includes('draft_write')) {
-          // External MCP clients can read/simulate/draft when explicitly permitted via allowedTools.
+        // Filter catalog by host-granted tool permissions: never expose skills with zero permitted tools.
+        if (!skill.tools.some((tool) => filter.allowedTools.has(tool))) {
+          return false;
         }
         return true;
       })

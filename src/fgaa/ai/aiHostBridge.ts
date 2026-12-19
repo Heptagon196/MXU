@@ -1,7 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from '@/utils/paths';
 import { ArtifactStore } from './artifactStore';
+import { IncidentRecorder } from './incidentRecorder';
 import { LongTaskCenter } from './longTaskCenter';
+import { LongTermPlanStore } from './longTermPlanner';
 import { SandboxWorkspaceManager } from './sandboxWorkspace';
 import {
   DEFAULT_AI_HOST_CONFIG,
@@ -16,6 +18,8 @@ let fallbackConfig: AiHostConfig = structuredClone(DEFAULT_AI_HOST_CONFIG);
 export const sharedArtifactStore = new ArtifactStore();
 export const sharedLongTaskCenter = new LongTaskCenter();
 export const sharedSandboxManager = new SandboxWorkspaceManager();
+export const sharedPlanStore = new LongTermPlanStore();
+export const sharedIncidentRecorder = new IncidentRecorder();
 
 export async function loadAiHostConfig(): Promise<AiHostConfig> {
   if (!isTauri()) return structuredClone(fallbackConfig);

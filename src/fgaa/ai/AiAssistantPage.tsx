@@ -1,9 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { MessageSquare, CalendarClock, ListTodo, Send, Square } from 'lucide-react';
-import { loadAiHostConfig, sharedLongTaskCenter } from './aiHostBridge';
+import { MessageSquare, CalendarClock, ListTodo, Send, Square, RefreshCw, EyeOff } from 'lucide-react';
+import { loadAiHostConfig, sharedLongTaskCenter, sharedPlanStore } from './aiHostBridge';
+import {
+  generateLocalChatRecommendations,
+  type LongTermPlanRecord,
+} from './longTermPlanner';
 import { SkillProgressCard } from './SkillProgressCard';
-import { DEFAULT_AI_HOST_CONFIG, type AiHostConfig, type LongTaskRecord } from './types';
+import {
+  DEFAULT_AI_HOST_CONFIG,
+  type AiHostConfig,
+  type LongTaskRecord,
+  type ProfileScope,
+} from './types';
 
 type SubTab = 'chat' | 'plans' | 'tasks';
 
@@ -14,27 +23,45 @@ interface ChatMessageItem {
   taskId?: string;
 }
 
+const DEFAULT_SCOPE: ProfileScope = { profileId: 'default', region: 'CN' };
+
 export function AiAssistantPage() {
   const { t } = useTranslation('fgaa');
   const [subTab, setSubTab] = useState<SubTab>('chat');
   const [config, setConfig] = useState<AiHostConfig>(DEFAULT_AI_HOST_CONFIG);
   const [tasks, setTasks] = useState<LongTaskRecord[]>(() => sharedLongTaskCenter.listAll());
+  const [plans, setPlans] = useState<LongTermPlanRecord[]>(() => sharedPlanStore.list(DEFAULT_SCOPE));
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [input, setInput] = useState('');
   const [runningTaskId, setRunningTaskId] = useState<string | null>(null);
+  const [recOffset, setRecOffset] = useState(0);
+  const [hideRecs, setHideRecs] = useState(false);
 
   useEffect(() => {
     void loadAiHostConfig().then(setConfig).catch(() => {});
     return sharedLongTaskCenter.subscribe(setTasks);
   }, []);
 
+  // Zero-LLM local recommendations generated synchronously from local plans & schedule state.
+  const recommendations = useMemo(
+    () =>
+      hideRecs
+        ? []
+        : generateLocalChatRecommendations({
+            scope: DEFAULT_SCOPE,
+            nowIso: new Date().toISOString(),
+            events: [],
+            plans,
+            maxCount: 4,
+            offset: recOffset,
+          }),
+    [hideRecs, plans, recOffset],
+  );
+
   const handleSend = () => {
     const trimmed = input.trim();
     if (!trimmed) return;
-    setMessages((prev) => [
-      ...prev,
-      { id: `u_${Date.now()}`, role: 'user', text: trimmed },
-    ]);
+    setMessages((prev) => [...prev, { id: `u_${Date.now()}`, role: 'user', text: trimmed }]);
     setInput('');
     if (!config.enabled || config.providers.length === 0) {
       setMessages((prev) => [
@@ -49,7 +76,7 @@ export function AiAssistantPage() {
     }
     const rec = sharedLongTaskCenter.createTask({
       title: trimmed.slice(0, 40),
-      scope: { profileId: 'default', region: 'CN' },
+      scope: DEFAULT_SCOPE,
       sessionScope: 'chat',
       modelLabel: config.providers[0]?.model ?? 'unconfigured',
       dataScopeSummary: 'CN · default',
@@ -85,7 +112,10 @@ export function AiAssistantPage() {
           <button
             key={id}
             type="button"
-            onClick={() => setSubTab(id)}
+            onClick={() => {
+              setSubTab(id);
+              if (id === 'plans') setPlans(sharedPlanStore.list(DEFAULT_SCOPE));
+            }}
             className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm ${
               subTab === id
                 ? 'bg-accent/15 text-accent font-medium'
@@ -96,6 +126,9 @@ export function AiAssistantPage() {
             <span>{label}</span>
             {id === 'tasks' && tasks.length > 0 && (
               <span className="rounded-full bg-bg-tertiary px-1.5 text-xs">{tasks.length}</span>
+            )}
+            {id === 'plans' && plans.length > 0 && (
+              <span className="rounded-full bg-bg-tertiary px-1.5 text-xs">{plans.length}</span>
             )}
           </button>
         ))}
@@ -108,7 +141,9 @@ export function AiAssistantPage() {
               <p className="text-sm text-text-secondary">{t('ai.chat.noProviderHint')}</p>
             )}
             {messages.map((msg) => {
-              const linkedTask = msg.taskId ? tasks.find((tItem) => tItem.taskId === msg.taskId) : undefined;
+              const linkedTask = msg.taskId
+                ? tasks.find((tItem) => tItem.taskId === msg.taskId)
+                : undefined;
               return (
                 <div
                   key={msg.id}
@@ -129,6 +164,46 @@ export function AiAssistantPage() {
               );
             })}
           </div>
+
+          {/* Local zero-LLM recommendation bar (collapsed into "猜你想问" once conversation has messages) */}
+          {recommendations.length > 0 && (
+            <div className="border-t border-border bg-bg-secondary/70 px-3 py-2 space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-text-secondary">
+                <span>{t('ai.chat.guessYouAsk')}</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRecOffset((v) => v + 1)}
+                    className="inline-flex items-center gap-1 hover:text-text-primary"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>{t('ai.chat.refreshRecs')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHideRecs(true)}
+                    className="inline-flex items-center gap-1 hover:text-text-primary"
+                  >
+                    <EyeOff className="h-3 w-3" />
+                    <span>{t('ai.chat.dismissRecs')}</span>
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {recommendations.map((rec) => (
+                  <button
+                    key={rec.id}
+                    type="button"
+                    title={rec.reason}
+                    onClick={() => setInput(rec.question)}
+                    className="rounded-full border border-border bg-bg-primary px-2.5 py-1 text-xs text-text-primary hover:border-accent"
+                  >
+                    {rec.question}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="border-t border-border bg-bg-secondary p-3 flex items-center gap-2">
             <input
@@ -168,8 +243,58 @@ export function AiAssistantPage() {
       )}
 
       {subTab === 'plans' && (
-        <div className="flex-1 overflow-y-auto p-4">
-          <p className="text-sm text-text-secondary">{t('ai.plans.empty')}</p>
+        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          {plans.length === 0 ? (
+            <p className="text-sm text-text-secondary">{t('ai.plans.empty')}</p>
+          ) : (
+            plans.map((plan) => (
+              <div key={plan.planId} className="rounded-lg border border-border bg-bg-secondary p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-medium text-text-primary">{plan.title}</h3>
+                    <p className="text-xs text-text-secondary">
+                      状态：{plan.status} · v{plan.revision} · 截止：{plan.deadline ?? '未设期限'} · 每日 AP {plan.dailyApBudget}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    {plan.status === 'draft' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sharedPlanStore.confirmPlan(plan.planId, DEFAULT_SCOPE);
+                          setPlans(sharedPlanStore.list(DEFAULT_SCOPE));
+                        }}
+                        className="rounded bg-accent px-2.5 py-1 text-white"
+                      >
+                        确认计划
+                      </button>
+                    )}
+                    {plan.status === 'active' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sharedPlanStore.setStatus(plan.planId, DEFAULT_SCOPE, 'archived');
+                          setPlans(sharedPlanStore.list(DEFAULT_SCOPE));
+                        }}
+                        className="rounded border border-border px-2.5 py-1 hover:bg-bg-tertiary"
+                      >
+                        归档
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {plan.steps.length > 0 && (
+                  <ul className="space-y-1 text-xs text-text-secondary list-disc pl-4">
+                    {plan.steps.map((s) => (
+                      <li key={s.stepId}>
+                        [{s.group}] {s.title}（建议 {s.suggestedRuns} 场，可信度：{s.confidence}）
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ))
+          )}
         </div>
       )}
 

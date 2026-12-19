@@ -396,8 +396,8 @@ export class FgaaAiOrchestrator {
           allowedTools: grantedSet,
           allowNetworkPublicRead: input.allowNetworkPublicRead,
         })
-        .map((s) => `- ${s.id} (${s.title}): ${s.when} | requires=[${s.requires.join(',')}] produces=[${s.produces.join(',')}]`)
-        .join('\n');
+        .map((s) => `${s.id}(${s.title}→${s.produces.join('/')})`)
+        .join(', ');
 
       const systemPrompt = [
         '你是 FGAA 本地游戏助手（单 Agent 架构）。',

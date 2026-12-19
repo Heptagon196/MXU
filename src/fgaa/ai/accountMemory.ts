@@ -265,7 +265,7 @@ export class AccountMemoryStore {
     const preferences = active
       .filter((e) => e.category === 'long_term_preference')
       .map((e) => ({ key: e.key, value: e.value, source: e.source }));
-    const sessionExceptions = active
+    const sessionExceptions: Array<{ key: string; value: string; source: string }> = active
       .filter((e) => e.category === 'session_exception')
       .map((e) => ({ key: e.key, value: e.value, source: e.source }));
 

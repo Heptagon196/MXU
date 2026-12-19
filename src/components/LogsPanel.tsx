@@ -27,6 +27,7 @@ import type { LogEntry } from '@/stores/types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { LogDivider, LogLine } from './LogLine';
 import { RunHistoryView } from './RunHistoryView';
+import { IncidentLogView } from '@/fgaa/ai/IncidentLogView';
 
 const DEFAULT_VISIBLE_LOG_LIMIT = 500;
 const EXPANDED_LOG_LIMIT = 2000;
@@ -34,7 +35,7 @@ const BOTTOM_FOLLOW_THRESHOLD_PX = 24;
 
 const uiLog = loggers.ui;
 
-type LogsPanelView = 'logs' | 'history';
+type LogsPanelView = 'logs' | 'history' | 'incidents';
 
 export function LogsPanel() {
   const { t, i18n } = useTranslation();
@@ -242,26 +243,34 @@ export function LogsPanel() {
               role="tablist"
               aria-label={t('logs.title')}
             >
-              {(['logs', 'history'] as const).map((tab) => (
+              {(['logs', 'history', 'incidents'] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
                   id={`activity-tab-${tab}`}
                   role="tab"
-                  aria-label={tab === 'logs' ? t('logs.title') : t('logs.history.title')}
+                  aria-label={
+                    tab === 'logs'
+                      ? t('logs.title')
+                      : tab === 'history'
+                        ? t('logs.history.title')
+                        : '中断记录'
+                  }
                   aria-controls="activity-content"
                   tabIndex={view === tab ? 0 : -1}
                   onKeyDown={(event) => {
+                    const order = ['logs', 'history', 'incidents'] as const;
+                    const idx = order.indexOf(tab);
                     const next =
                       event.key === 'Home'
                         ? 'logs'
                         : event.key === 'End'
-                          ? 'history'
-                          : event.key === 'ArrowLeft' || event.key === 'ArrowRight'
-                            ? tab === 'logs'
-                              ? 'history'
-                              : 'logs'
-                            : undefined;
+                          ? 'incidents'
+                          : event.key === 'ArrowRight'
+                            ? order[(idx + 1) % order.length]
+                            : event.key === 'ArrowLeft'
+                              ? order[(idx - 1 + order.length) % order.length]
+                              : undefined;
                     if (!next) return;
                     event.preventDefault();
                     setView(next);
@@ -277,10 +286,18 @@ export function LogsPanel() {
                   )}
                 >
                   <span className="log-tab-label">
-                    {tab === 'logs' ? t('logs.title') : t('logs.history.title')}
+                    {tab === 'logs'
+                      ? t('logs.title')
+                      : tab === 'history'
+                        ? t('logs.history.title')
+                        : '中断记录'}
                   </span>
                   <span className="log-tab-compact">
-                    {tab === 'logs' ? t('logs.compactTitle') : t('logs.compactHistory')}
+                    {tab === 'logs'
+                      ? t('logs.compactTitle')
+                      : tab === 'history'
+                        ? t('logs.compactHistory')
+                        : '中断'}
                   </span>
                 </button>
               ))}
@@ -358,7 +375,9 @@ export function LogsPanel() {
         onScroll={view === 'logs' ? handleLogsScroll : undefined}
         onContextMenu={view === 'logs' ? handleContextMenu : undefined}
       >
-        {view === 'history' ? (
+        {view === 'incidents' ? (
+          <IncidentLogView />
+        ) : view === 'history' ? (
           activeInstanceId && <RunHistoryView instanceId={activeInstanceId} />
         ) : visibleLogs.length === 0 ? (
           <div className="h-full flex items-center justify-center text-text-muted">
