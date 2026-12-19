@@ -115,6 +115,9 @@ export function bindChaldeaWindow(value: Window | null) {
         if (pendingRoute) {
           navigateChaldeaRoute(pendingRoute);
         }
+        if (useShellNavigationStore.getState().chaldeaData.skipped) {
+          sendChaldeaDataAction('skip');
+        }
       } else if (
         data.type === 'fgaa.chaldea.route' &&
         data.version === 1 &&

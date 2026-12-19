@@ -690,57 +690,68 @@ export function ProductShell({
         <AiAssistantPage />
       </div>
 
-      {/* Unified startup Chaldea data download overlay with Skip support */}
+      {/* Unified full-screen brand launch screen: seamlessly continues index.html boot screen with Chaldea data check/download & Skip */}
       {showChaldeaStartupOverlay && (
         <div
           id="fgaa-chaldea-startup-overlay"
           role="dialog"
           aria-modal="true"
           aria-label={t('mobileShell.chaldeaStartupDownloading')}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-bg-primary/95 p-6 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-bg-primary px-6 py-8"
         >
-          <div className="w-full max-w-sm rounded-2xl border border-border bg-bg-secondary p-6 text-center shadow-xl space-y-4">
+          <div className="flex w-full max-w-[320px] flex-col items-center text-center gap-3.5">
             <img
               src="/fgaa-icon.svg"
               alt="FGAA"
-              className="mx-auto h-16 w-16 rounded-2xl border border-border bg-bg-primary p-2"
+              className="h-[72px] w-[72px] rounded-[18px] border border-border bg-bg-secondary p-2.5 shadow-lg"
             />
             <div className="space-y-1">
-              <h2 className="text-lg font-bold text-text-primary">FGAA</h2>
-              <p className="text-xs text-text-secondary">
-                {chaldeaData.phase === 'error'
-                  ? t('mobileShell.chaldeaStartupError')
-                  : chaldeaData.phase === 'checking'
-                    ? t('mobileShell.chaldeaStartupChecking')
-                    : t('mobileShell.chaldeaStartupDownloading')}
-              </p>
-              {chaldeaData.detail && (
-                <p className="text-[11px] text-text-muted truncate">{chaldeaData.detail}</p>
-              )}
+              <h2 className="text-2xl font-bold tracking-wide text-text-primary">FGAA</h2>
+              <p className="text-[13px] text-text-secondary">FGO Automation &amp; Assistant</p>
             </div>
 
             {chaldeaData.phase !== 'error' && (
-              <div className="space-y-1.5">
-                <div className="h-2 w-full overflow-hidden rounded-full bg-bg-tertiary">
-                  <div
-                    className="h-full rounded-full bg-accent transition-all duration-200"
-                    style={{
-                      width:
-                        typeof chaldeaData.progress === 'number'
-                          ? `${Math.max(5, Math.min(100, Math.round(chaldeaData.progress * 100)))}%`
-                          : '35%',
-                    }}
-                  />
+              <div className="mt-2 w-[200px] space-y-1.5">
+                <div className="h-1 w-full overflow-hidden rounded-full bg-border">
+                  {typeof chaldeaData.progress === 'number' && chaldeaData.progress > 0 ? (
+                    <div
+                      className="h-full rounded-full bg-accent transition-all duration-200"
+                      style={{
+                        width: `${Math.max(4, Math.min(100, Math.round(chaldeaData.progress * 100)))}%`,
+                      }}
+                    />
+                  ) : (
+                    <div className="fgaa-boot-bar h-full w-[45%] rounded-full bg-accent" />
+                  )}
                 </div>
-                {typeof chaldeaData.progress === 'number' && (
-                  <p className="text-xs font-mono text-text-muted">
+                {typeof chaldeaData.progress === 'number' && chaldeaData.progress > 0 && (
+                  <p className="text-[11px] font-mono text-text-muted">
                     {Math.round(chaldeaData.progress * 100)}%
                   </p>
                 )}
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <div className="space-y-1">
+              <p
+                className={`text-xs ${
+                  chaldeaData.phase === 'error' ? 'text-error' : 'text-text-secondary'
+                }`}
+              >
+                {chaldeaData.phase === 'error'
+                  ? t('mobileShell.chaldeaStartupError')
+                  : chaldeaData.phase === 'downloading'
+                    ? t('mobileShell.chaldeaStartupDownloading')
+                    : chaldeaData.detail || t('mobileShell.chaldeaStartupChecking')}
+              </p>
+              {chaldeaData.phase !== 'checking' && chaldeaData.detail && (
+                <p className="text-[11px] text-text-muted truncate max-w-[280px]">
+                  {chaldeaData.detail}
+                </p>
+              )}
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
               {chaldeaData.phase === 'error' && (
                 <button
                   type="button"
@@ -750,19 +761,21 @@ export function ProductShell({
                   {t('mobileShell.chaldeaStartupRetry')}
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() =>
-                  sendChaldeaDataAction('setMirror', chaldeaData.mirror === true ? false : true)
-                }
-                className="rounded-lg border border-border bg-bg-primary px-3 py-2 text-xs text-text-primary hover:bg-bg-hover"
-              >
-                {t('mobileShell.chaldeaStartupSwitchMirror')} (
-                {chaldeaData.mirror
-                  ? t('mobileShell.chaldeaStartupMirrorGlobal')
-                  : t('mobileShell.chaldeaStartupMirrorCn')}
-                )
-              </button>
+              {(chaldeaData.phase === 'downloading' || chaldeaData.phase === 'error') && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    sendChaldeaDataAction('setMirror', chaldeaData.mirror === true ? false : true)
+                  }
+                  className="rounded-lg border border-border bg-bg-secondary px-3 py-2 text-xs text-text-primary hover:bg-bg-hover"
+                >
+                  {t('mobileShell.chaldeaStartupSwitchMirror')} (
+                  {chaldeaData.mirror
+                    ? t('mobileShell.chaldeaStartupMirrorGlobal')
+                    : t('mobileShell.chaldeaStartupMirrorCn')}
+                  )
+                </button>
+              )}
               <button
                 type="button"
                 id="fgaa-chaldea-startup-skip"
@@ -770,7 +783,7 @@ export function ProductShell({
                   skipChaldeaStartupDownload();
                   sendChaldeaDataAction('skip');
                 }}
-                className="rounded-lg border border-border px-4 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover"
+                className="rounded-lg border border-border bg-bg-secondary px-4 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover"
               >
                 {t('mobileShell.chaldeaStartupSkip')}
               </button>

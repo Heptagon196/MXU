@@ -11,6 +11,8 @@ for (const viewport of [
       Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
     });
     await page.goto('/');
+    const skipBtn = page.locator('#fgaa-chaldea-startup-skip');
+    if (await skipBtn.isVisible().catch(() => false)) await skipBtn.click();
 
     const nav = page.getByRole('tablist');
     await expect(nav).toHaveClass(/fgaa-product-navigation-bottom/);

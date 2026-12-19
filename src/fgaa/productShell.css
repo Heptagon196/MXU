@@ -42,6 +42,18 @@
   right: 22%;
 }
 
+@keyframes fgaa-boot-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+.fgaa-boot-bar {
+  animation: fgaa-boot-slide 1.2s ease-in-out infinite;
+}
+
 @keyframes fgaa-drawer-enter {
   from {
     transform: translateX(-100%);

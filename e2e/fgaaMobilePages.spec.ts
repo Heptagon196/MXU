@@ -20,6 +20,8 @@ for (const viewport of [
       Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
     });
     await page.goto('/');
+    const skipBtn = page.locator('#fgaa-chaldea-startup-skip');
+    if (await skipBtn.isVisible().catch(() => false)) await skipBtn.click();
 
     // Default landing page is Chaldea (tab 0)
     await expect(page.getByRole('tab', { name: 'Chaldea', exact: true })).toHaveAttribute(

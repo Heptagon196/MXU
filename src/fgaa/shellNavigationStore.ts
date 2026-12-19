@@ -33,15 +33,15 @@ export const CHALDEA_SUB_ROUTES: readonly ChaldeaSubRoute[] = [
 
 const isAndroidRuntime = () => typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
 
-const initialChaldeaData: ChaldeaDataState = {
-  phase: 'idle',
+const initialChaldeaData = (): ChaldeaDataState => ({
+  phase: isAndroidRuntime() ? 'checking' : 'idle',
   progress: null,
   detail: '',
   mirror: null,
   skipped: false,
   readyOnce: false,
   moduleMissing: false,
-};
+});
 
 export interface MobileSubHeader {
   id: string;
@@ -84,7 +84,7 @@ export const useShellNavigationStore = create<ShellNavigationState>((set) => ({
   page: isAndroidRuntime() ? 'chaldea' : 'automation',
   assistantSubTab: 'chat',
   chaldeaRoute: 'servants',
-  chaldeaData: initialChaldeaData,
+  chaldeaData: initialChaldeaData(),
   drawerOpen: false,
   battleDrawerSlot: null,
   settingsDrawerSlot: null,
