@@ -67,6 +67,8 @@ export interface WebDocument {
   finalUrl: string;
   publishedAt?: string | null;
   fetchedAt: string;
+  extractionMode?: string;
+  markdown?: string;
   paragraphs: WebDocParagraph[];
   tables: WebDocTable[];
   links: WebDocLink[];
@@ -365,6 +367,8 @@ export function registerWebTools(
             finalUrl: doc.finalUrl,
             publishedAt: doc.publishedAt ?? null,
             fetchedAt: doc.fetchedAt,
+            extractionMode: doc.extractionMode ?? 'structured_fallback',
+            markdownPreview: doc.markdown ? doc.markdown.slice(0, 2400) : undefined,
             paragraphPreview: doc.paragraphs.slice(0, 8),
             tables: doc.tables.slice(0, 4),
             needsDynamicRender: doc.needsDynamicRender,
