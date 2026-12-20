@@ -158,18 +158,25 @@ export function ProductShell({
     });
   }, [page]);
 
-  // Android hardware/gesture Back (dispatched as Escape by MainActivity) pops nested sub-pages.
+  // Android hardware/gesture Back (dispatched as Escape by MainActivity) pops drawer or nested sub-pages.
   useEffect(() => {
-    if (!android || !activeSubHeader) return;
+    if (!android || (!drawerOpen && !activeSubHeader)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (drawerOpen) {
+        event.preventDefault();
+        closeDrawer();
+        return;
+      }
       if (document.querySelector('dialog[open]')) return;
-      event.preventDefault();
-      activeSubHeader.onBack();
+      if (activeSubHeader) {
+        event.preventDefault();
+        activeSubHeader.onBack();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [android, activeSubHeader]);
+  }, [android, drawerOpen, closeDrawer, activeSubHeader]);
 
   const currentPage = useAppStore((state) => state.currentPage);
   useEffect(() => {
@@ -245,13 +252,22 @@ export function ProductShell({
     closeDrawer();
   };
 
+  // Only block the whole app with the full-screen download/skip screen during ACTUAL network
+  // download or error on first launch; local cache loading ('checking') stays decoupled & non-blocking!
   const showChaldeaStartupOverlay =
     !chaldeaData.skipped &&
     !chaldeaData.readyOnce &&
     !chaldeaData.moduleMissing &&
-    (chaldeaData.phase === 'checking' ||
-      chaldeaData.phase === 'downloading' ||
-      chaldeaData.phase === 'error');
+    (chaldeaData.phase === 'downloading' || chaldeaData.phase === 'error');
+
+  // When Chaldea is loaded & active on mobile, Chaldea's own 52px AppBar (with ≡ opening FGAA's
+  // global drawer and native Search/Filter/Actions) serves as the single unified TopBar!
+  const chaldeaOwnsMobileTopBar =
+    android &&
+    page === 'chaldea' &&
+    !activeSubHeader &&
+    chaldeaData.readyOnce &&
+    !chaldeaData.moduleMissing;
 
   const showChaldeaCompactBanner =
     chaldeaData.readyOnce &&
@@ -265,7 +281,7 @@ export function ProductShell({
       {!android && <TitleBar />}
 
       {/* Mobile fixed top app bar — ALWAYS a single unified bar (handles both root menu and nested back navigation) */}
-      {android && (
+      {android && !chaldeaOwnsMobileTopBar && (
         <header className="fgaa-mobile-topbar flex shrink-0 items-center gap-1.5 border-b border-border bg-bg-secondary px-2 py-1">
           {activeSubHeader ? (
             <button

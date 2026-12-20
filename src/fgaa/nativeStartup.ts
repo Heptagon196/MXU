@@ -1,8 +1,8 @@
 /** Only probe a read-only command: a lost startup callback is safe to retry. */
 export async function waitForNativeHost(
   probe: () => Promise<string>,
-  attemptMs = 500,
-  attempts = 20,
+  attemptMs = 120,
+  attempts = 80,
 ): Promise<void> {
   for (let attempt = 0; attempt < attempts; attempt++) {
     const started = Date.now();

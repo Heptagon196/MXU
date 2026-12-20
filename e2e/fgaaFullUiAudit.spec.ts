@@ -208,3 +208,101 @@ test('Capture full FGAA UI audit across ALL screens in Light and Dark themes', a
   await page.waitForTimeout(150);
   await page.screenshot({ path: `${OUT}/27_dark_stage_landscape.png` });
 });
+
+test('Capture landscape CatalogPicker grid and advanced filter popup at 844x390', async ({ page }) => {
+  const servants = Array.from({ length: 24 }, (_, i) => {
+    const name =
+      ['阿尔托莉雅', '摩根', '阿尔托莉雅·卡斯特', '光之高扬斯卡娅', '奥伯龙', '吉尔伽美什', '梅林', '斯卡哈·斯卡蒂', '库·丘林', '卫宫', '诸葛孔明', '司马懿'][i % 12] +
+      (i >= 12 ? ` ${i}` : '');
+    return {
+      id: 100100 + i,
+      name,
+      originalName: name,
+      translated: true,
+      aliases: [],
+      icon: '/fgaa-icon.svg',
+      commandIcons: ['/fgaa-icon.svg'],
+      npChoices: [
+        {
+          slot: 1,
+          id: 1000 + i,
+          name: ['誓约胜利之剑', '终焉之枪', '阿瓦隆之庭', '无铭胜利之剑'][i % 4],
+          card: [2, 1, 3][i % 3],
+          strengthStatus: 1,
+          targetMode: 'none',
+        },
+      ],
+      rarity: [5, 5, 5, 5, 5, 5, 5, 5, 3, 4, 5, 5][i % 12],
+      cost: [16, 16, 16, 16, 16, 16, 16, 16, 7, 12, 16, 16][i % 12],
+      className: ['Saber', 'Berserker', 'Caster', 'Assassin', 'Pretender', 'Archer'][i % 6],
+    };
+  });
+  await page.route('**/chaldea/index.html', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><html data-fgaa="true"><body><script>
+        const entries = ${JSON.stringify(servants)};
+        window.addEventListener('message', (e) => {
+          const msg = JSON.parse(e.data);
+          if (msg.type === 'fgaa.chaldea.catalog') {
+            e.source.postMessage(JSON.stringify({
+              type: 'fgaa.chaldea.catalog.result',
+              version: 1,
+              id: msg.id,
+              result: {
+                kind: msg.query.kind,
+                region: msg.query.region,
+                dataVersion: 1792854400,
+                offset: 0,
+                total: entries.length,
+                nextOffset: null,
+                missingIds: [],
+                facets: { class: ['Saber', 'Archer', 'Lancer', 'Rider', 'Caster', 'Assassin', 'Berserker', 'Pretender'] },
+                entries,
+              },
+            }), e.origin);
+          }
+        });
+        window.parent.postMessage(JSON.stringify({ type: 'fgaa.chaldea.ready', version: 1 }), window.location.origin);
+      </script></body></html>`,
+    }),
+  );
+  await page.addInitScript(() => {
+    localStorage.setItem('mxu-language', 'zh-CN');
+    Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
+  });
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.goto('/');
+  await page.getByRole('tab', { name: '战斗', exact: true }).click();
+  await page.getByRole('button', { name: '新建配置', exact: true }).click();
+  await page.getByRole('button', { name: '全屏编辑编队', exact: true }).click();
+  const formation = page.locator('.fgaa-formation');
+  await expect(formation).toBeVisible();
+  await formation.locator('.formation-position').first().click();
+  await formation.getByRole('button', { name: /选择位置 1 的从者/ }).click();
+  const picker = page.getByRole('dialog', { name: '从者', exact: true });
+  await expect(picker.getByRole('option').first()).toBeVisible();
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: `${OUT}/28_picker_landscape_grid.png` });
+
+  await picker.getByRole('button', { name: '筛选', exact: true }).click();
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: `${OUT}/29_picker_landscape_filter_modal.png` });
+
+  // Select a servant into slot 1, apply formation, and inspect Battle Stage compact strip + NP command icons
+  await picker.getByRole('button', { name: '筛选', exact: true }).click();
+  await picker.getByRole('option').first().click();
+  await picker.locator('.fgaa-catalog-apply-btn').click();
+  await expect(picker).not.toBeVisible();
+  await formation.locator('header button.confirm').click();
+  await page.getByRole('button', { name: '编辑技能顺序', exact: true }).click();
+  const stage = page.locator('.fgo-stage');
+  await expect(stage).toBeVisible();
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: `${OUT}/30_stage_compact_bottom_strip.png` });
+
+  await stage.getByRole('button', { name: '攻击' }).click();
+  await expect(stage.locator('.fgo-np-command-img').first()).toBeVisible();
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: `${OUT}/31_stage_attack_np_icons.png` });
+});

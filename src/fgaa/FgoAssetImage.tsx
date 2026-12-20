@@ -70,11 +70,39 @@ export function FgoAssetImage({
 
 export const CARD_META: Record<
   number,
-  { key: 'arts' | 'buster' | 'quick'; short: string; labelZh: string; color: string; bg: string }
+  {
+    key: 'arts' | 'buster' | 'quick';
+    short: string;
+    label: string;
+    labelZh: string;
+    color: string;
+    bg: string;
+  }
 > = {
-  1: { key: 'arts', short: 'A', labelZh: '技击', color: '#3b82f6', bg: '/chaldea/assets/res/assets/card_bg_arts.png' },
-  2: { key: 'buster', short: 'B', labelZh: '力击', color: '#ef4444', bg: '/chaldea/assets/res/assets/card_bg_buster.png' },
-  3: { key: 'quick', short: 'Q', labelZh: '迅击', color: '#22c55e', bg: '/chaldea/assets/res/assets/card_bg_quick.png' },
+  1: {
+    key: 'arts',
+    short: 'A',
+    label: 'Arts',
+    labelZh: '技击',
+    color: '#3b82f6',
+    bg: '/chaldea/assets/res/assets/card_bg_arts.png',
+  },
+  2: {
+    key: 'buster',
+    short: 'B',
+    label: 'Buster',
+    labelZh: '力击',
+    color: '#ef4444',
+    bg: '/chaldea/assets/res/assets/card_bg_buster.png',
+  },
+  3: {
+    key: 'quick',
+    short: 'Q',
+    label: 'Quick',
+    labelZh: '迅击',
+    color: '#22c55e',
+    bg: '/chaldea/assets/res/assets/card_bg_quick.png',
+  },
 };
 
 export function cardIconUrl(cardType: number): string | null {

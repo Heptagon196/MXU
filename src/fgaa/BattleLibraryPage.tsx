@@ -5,6 +5,9 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, Download, Plus, Redo2, Save, Trash2, Undo2, Upload } from 'lucide-react';
 import { SettingsStickySaveBar } from '@/components/settings/SettingsPrimitives';
+import { useAppStore } from '@/stores/appStore';
+import { resolveActiveProfileScope } from './ai/profileScopeResolver';
+import type { ChaldeaRegion } from './chaldeaConfig';
 import { useShellNavigationStore } from './shellNavigationStore';
 import { BattleIdentity } from './BattleIdentity';
 import { exportFga, importFga } from './battleLibrary';
@@ -26,6 +29,16 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
   const drawerOpen = useShellNavigationStore((s) => s.drawerOpen);
   const setShellPage = useShellNavigationStore((s) => s.setPage);
   const closeGlobalDrawer = useShellNavigationStore((s) => s.closeDrawer);
+  const instances = useAppStore((s) => s.instances);
+  const activeInstanceId = useAppStore((s) => s.activeInstanceId);
+  const defaultNewRegion = (
+    resolveActiveProfileScope({ instances, activeInstanceId }).detectedRegion.toLowerCase() || 'cn'
+  ) as ChaldeaRegion;
+  const createDefaultBattleConfig = () => ({
+    autoskill_name: t('newName'),
+    autoskill_cmd: '',
+    fgaa_chaldea: { version: 1, region: defaultNewRegion },
+  });
   const fileInput = useRef<HTMLInputElement>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
@@ -123,7 +136,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
           className={button}
           disabled={state.blocked}
           onClick={() => {
-            state.add({ autoskill_name: t('newName'), autoskill_cmd: '' });
+            state.add(createDefaultBattleConfig());
             if (android) {
               setShellPage('battle');
               closeGlobalDrawer();
@@ -471,7 +484,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                   type="button"
                   className={primaryButtonClass}
                   disabled={state.blocked}
-                  onClick={() => state.add({ autoskill_name: t('newName'), autoskill_cmd: '' })}
+                  onClick={() => state.add(createDefaultBattleConfig())}
                 >
                   <Plus size={15} />
                   {t('new')}

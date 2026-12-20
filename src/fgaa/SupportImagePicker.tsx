@@ -24,6 +24,7 @@ export function SupportImagePicker({
         : 'friend';
   const native = isTauri();
   const [draft, setDraft] = useState(selected.join('\n'));
+  const [query, setQuery] = useState('');
   const [items, setItems] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -37,9 +38,16 @@ export function SupportImagePicker({
         .filter(Boolean),
     ),
   ];
-  const entries = [...new Set([...items, ...selected, ...values])].sort((a, b) =>
-    supportName(field, a, i18n.language).localeCompare(supportName(field, b, i18n.language)),
-  );
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const entries = [...new Set([...items, ...selected, ...values])]
+    .sort((a, b) =>
+      supportName(field, a, i18n.language).localeCompare(supportName(field, b, i18n.language)),
+    )
+    .filter(
+      (name) =>
+        !normalizedQuery ||
+        `${name} ${supportName(field, name, i18n.language)}`.toLocaleLowerCase().includes(normalizedQuery),
+    );
   useEffect(() => {
     if (!native) return;
     let active = true;
@@ -66,73 +74,115 @@ export function SupportImagePicker({
       onClose={onClose}
       footer={
         <div className="fga-support-picker-actions">
-          <button onClick={() => setDraft('')}>{t('settings.clear')}</button>
-          <button onClick={onClose}>{t('skill.cancel')}</button>
-          <button onClick={() => onApply(values)}>{t('settings.applyReferences')}</button>
+          <button type="button" onClick={() => setDraft('')}>
+            {t('settings.clear')}
+          </button>
+          <button type="button" onClick={onClose}>
+            {t('skill.cancel')}
+          </button>
+          <button type="button" onClick={() => onApply(values)}>
+            {t('settings.applyReferences')}
+          </button>
         </div>
       }
     >
-      <div className="fga-support-picker">
-        {!native && <p>{t('settings.supportNativeOnly')}</p>}
+      <div className="fga-support-picker space-y-2.5">
+        {!native && <p className="text-xs text-text-secondary">{t('settings.supportNativeOnly')}</p>}
         {error && (
-          <p role="alert">
+          <p role="alert" className="text-xs text-error">
             {t('settings.supportReadFailed')}{' '}
-            <button onClick={() => setRevision((x) => x + 1)}>{t('retry')}</button>
+            <button type="button" className="underline" onClick={() => setRevision((x) => x + 1)}>
+              {t('retry')}
+            </button>
           </p>
         )}
-        {busy && <p role="status">{t('globals.loading')}</p>}
-        {entries.length === 0 && !busy && <p>{t('settings.supportEmpty')}</p>}
-        <div className="fga-support-picker-list">
-          {entries.map((name) => (
-            <label key={name}>
-              <input
-                type="checkbox"
-                checked={values.includes(name)}
-                onChange={(event) =>
-                  setDraft(
-                    (event.target.checked
-                      ? [...values, name]
-                      : values.filter((x) => x !== name)
-                    ).join('\n'),
-                  )
+        <div className="flex items-center gap-2">
+          <input
+            type="search"
+            value={query}
+            placeholder={t('catalog.search')}
+            aria-label={t('catalog.search')}
+            onChange={(e) => setQuery(e.target.value)}
+            className="min-w-0 flex-1 rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none"
+          />
+          {native && (
+            <button
+              type="button"
+              disabled={busy}
+              className="shrink-0 rounded-xl border border-border bg-bg-primary px-2.5 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover disabled:opacity-50"
+              onClick={async () => {
+                setBusy(true);
+                setError(false);
+                try {
+                  setCopied(await invoke<number>('fgaa_extract_support_images'));
+                  setRevision((x) => x + 1);
+                } catch {
+                  setError(true);
+                } finally {
+                  setBusy(false);
                 }
-              />
-              <span>
-                {supportName(field, name, i18n.language)}
-                {!items.includes(name) && <small>{t('settings.supportUnresolved')}</small>}
-              </span>
-            </label>
-          ))}
+              }}
+            >
+              {t('settings.extractSupport')}
+            </button>
+          )}
         </div>
-        <details>
-          <summary>{t('settings.editReferences')}</summary>
-          <label>
-            {t(`settings.${field}`)}
-            <textarea rows={3} value={draft} onChange={(event) => setDraft(event.target.value)} />
+        {busy && <p role="status" className="text-xs text-text-secondary">{t('globals.loading')}</p>}
+        {entries.length === 0 && !busy && <p className="text-xs text-text-secondary">{t('settings.supportEmpty')}</p>}
+        <div className="grid max-h-[42dvh] grid-cols-2 gap-1.5 overflow-y-auto sm:grid-cols-3">
+          {entries.map((name) => {
+            const checked = values.includes(name);
+            return (
+              <label
+                key={name}
+                className={`flex cursor-pointer items-center gap-2 rounded-xl border px-2.5 py-2 text-xs transition-colors ${
+                  checked
+                    ? 'border-accent bg-accent/12 text-accent'
+                    : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  className="shrink-0 accent-[var(--color-accent)]"
+                  onChange={(event) =>
+                    setDraft(
+                      (event.target.checked
+                        ? [...values, name]
+                        : values.filter((x) => x !== name)
+                      ).join('\n'),
+                    )
+                  }
+                />
+                <span className="min-w-0 truncate">
+                  {supportName(field, name, i18n.language)}
+                  {!items.includes(name) && (
+                    <small className="ml-1 opacity-70">{t('settings.supportUnresolved')}</small>
+                  )}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+        <details className="rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs">
+          <summary className="cursor-pointer font-medium text-text-secondary">
+            {t('settings.editReferences')}
+          </summary>
+          <label className="mt-2 block space-y-1">
+            <span>{t(`settings.${field}`)}</span>
+            <textarea
+              rows={3}
+              className="w-full rounded-lg border border-border bg-bg-secondary p-2 text-xs text-text-primary"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+            />
           </label>
-          <p>{t('settings.referenceHint')}</p>
+          <p className="mt-1 text-[11px] text-text-muted">{t('settings.referenceHint')}</p>
         </details>
-        {native && (
-          <button
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              setError(false);
-              try {
-                setCopied(await invoke<number>('fgaa_extract_support_images'));
-                setRevision((x) => x + 1);
-              } catch {
-                setError(true);
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            {t('settings.extractSupport')}
-          </button>
-        )}
         {copied !== null && (
-          <p role="status">{t('settings.supportExtracted', { count: copied })}</p>
+          <p role="status" className="text-xs text-emerald-600">
+            {t('settings.supportExtracted', { count: copied })}
+          </p>
         )}
       </div>
     </ConfigSubpage>

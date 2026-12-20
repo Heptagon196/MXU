@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Users } from 'lucide-react';
+import { toast } from 'sonner';
 import { settingsSelectClass } from '@/components/settings/SettingsPrimitives';
+import { useAppStore } from '@/stores/appStore';
+import { resolveActiveProfileScope } from './ai/profileScopeResolver';
 import type { FgaConfig } from './battleLibrary';
 import { CatalogPicker } from './CatalogPicker';
 import { FormationEditor } from './FormationEditor';
 import { QuestVariantSettings } from './QuestVariantSettings';
 import { enterSkillDisplay } from './skillDisplay';
 import { queryChaldeaCatalog, type CatalogEntry, type CatalogKind } from './chaldeaCatalog';
-import { chaldeaRegions, readChaldeaConfig, editChaldeaConfig, missingChaldeaBindings, type ChaldeaRegion } from './chaldeaConfig';
+import { chaldeaRegionForFga, chaldeaRegions, readChaldeaConfig, editChaldeaConfig, missingChaldeaBindings, type ChaldeaRegion } from './chaldeaConfig';
 import {
   editPartyEditorConfig,
   evaluatePartyEditorRuntimeGuard,
@@ -49,12 +52,16 @@ function SelectionSummary({ kind, ids, region, onResolved }: {
 
 export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; onChanged(changes: FgaConfig): void }) {
   const { t } = useTranslation('fgaa');
+  const android = '__FGAA_ANDROID__' in window;
+  const instances = useAppStore((s) => s.instances);
+  const activeInstanceId = useAppStore((s) => s.activeInstanceId);
   const state = readChaldeaConfig(data);
   const partyEditorState = readPartyEditorConfig(data);
   const runtimeGuard = evaluatePartyEditorRuntimeGuard(data);
   const [picker, setPicker] = useState<CatalogKind | null>(null);
   const [questEntry, setQuestEntry] = useState<CatalogEntry | null>(null);
   const [formationOpen, setFormationOpen] = useState(false);
+  const regionSelectRef = useRef<HTMLSelectElement>(null);
   const displaySession = useRef<Promise<() => Promise<void>> | null>(null);
   const closeFormation = () => {
     setFormationOpen(false);
@@ -66,7 +73,12 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
     <h2>{t('catalog.title')}</h2><p role="alert">{t('catalog.unsupportedConfig')}</p>
   </section>;
   const config = state.kind === 'ready' ? state.value : null;
-  const region = config?.region ?? null;
+  const fallbackRegion: ChaldeaRegion =
+    chaldeaRegionForFga(String(data.battle_config_server ?? '')) ??
+    ((resolveActiveProfileScope({ instances, activeInstanceId }).detectedRegion.toLowerCase() || 'cn') as ChaldeaRegion);
+  // Untouched legacy configs (no fgaa_chaldea block yet) inherit the configured game server (default CN);
+  // if the user explicitly cleared region to null, respect null and guide them with a toast on click.
+  const region: ChaldeaRegion | null = state.kind === 'absent' ? fallbackRegion : (config?.region ?? null);
   const ids = (kind: CatalogKind): number[] => kind === 'item' ? config?.itemIds ?? []
     : kind === 'servant' ? config?.support?.servantIds ?? []
     : kind === 'craftEssence' ? config?.support?.craftEssenceIds ?? []
@@ -98,7 +110,7 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
       <h2 className="text-sm font-semibold text-text-primary">{t('catalog.title')}</h2>
       <label className="flex items-center gap-2 text-xs text-text-secondary">
         <span>{t('catalog.region')}</span>
-        <select aria-label={t('catalog.region')} className={`${settingsSelectClass} min-h-[34px] py-1 text-xs`} value={region ?? ''}
+        <select ref={regionSelectRef} aria-label={t('catalog.region')} className={`${settingsSelectClass} min-h-[34px] py-1 text-xs`} value={region ?? ''}
           onChange={event => onChanged(editChaldeaConfig(data, draft => { draft.region = event.target.value ? event.target.value as ChaldeaRegion : null; if (draft.quest) delete draft.quest.enemyHash; }))}>
           <option value="">{t('catalog.chooseRegion')}</option>
           {chaldeaRegions.map(value => <option key={value} value={value}>{t(`catalog.regions.${value}`)}</option>)}
@@ -107,9 +119,14 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
     </div>
     <button
       type="button"
-      disabled={!region || partyEditorState.kind === 'invalid' || partyEditorState.kind === 'unsupported'}
+      disabled={partyEditorState.kind === 'invalid' || partyEditorState.kind === 'unsupported'}
       className="flex w-full items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent/10 px-4 py-3 text-sm font-semibold text-accent transition-colors enabled:hover:bg-accent/15 disabled:opacity-45"
       onClick={() => {
+        if (!region) {
+          toast.info(`请先选择数据区服（推荐：${t(`catalog.regions.${fallbackRegion}`)}）`);
+          regionSelectRef.current?.focus();
+          return;
+        }
         displaySession.current = enterSkillDisplay(); setFormationOpen(true);
       }}
     >
@@ -136,6 +153,7 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
       onClose={closeFormation}
       onSave={(value, version, nextPartyEditor, nextSkillCommand) => {
         let updated = editChaldeaConfig(data, draft => {
+          draft.region ??= region;
           draft.formation = value;
           if (version !== undefined) draft.dataVersion = version;
         });
@@ -160,24 +178,26 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
         onChanged(updated);
         closeFormation();
       }} />}
-    <div className="grid grid-cols-2 gap-2.5">
-      {(['item', 'servant', 'craftEssence', 'quest'] as const).map(kind => (
-        <button
-          key={kind}
-          type="button"
-          disabled={!region}
-          onClick={() => setPicker(kind)}
-          aria-label={t('catalog.choose', { kind: t(`catalog.kinds.${kind}`) })}
-          className="flex flex-col items-start gap-1 rounded-xl border border-border bg-bg-primary p-3 text-left transition-colors enabled:hover:border-accent/50 enabled:hover:bg-bg-hover/40 disabled:opacity-50"
-        >
-          <span className="flex w-full items-center justify-between gap-1 text-xs font-semibold text-accent">
-            <span>{t(`catalog.kinds.${kind}`)}</span>
-            <ChevronRight size={13} className="shrink-0 opacity-70" aria-hidden="true" />
-          </span>
-          <SelectionSummary kind={kind} ids={ids(kind)} region={region} onResolved={kind === 'quest' ? setQuestEntry : undefined} />
-        </button>
-      ))}
-    </div>
+    {!android && (
+      <div className="grid grid-cols-2 gap-2.5">
+        {(['item', 'servant', 'craftEssence', 'quest'] as const).map(kind => (
+          <button
+            key={kind}
+            type="button"
+            disabled={!region}
+            onClick={() => setPicker(kind)}
+            aria-label={t('catalog.choose', { kind: t(`catalog.kinds.${kind}`) })}
+            className="flex flex-col items-start gap-1 rounded-xl border border-border bg-bg-primary p-3 text-left transition-colors enabled:hover:border-accent/50 enabled:hover:bg-bg-hover/40 disabled:opacity-50"
+          >
+            <span className="flex w-full items-center justify-between gap-1 text-xs font-semibold text-accent">
+              <span>{t(`catalog.kinds.${kind}`)}</span>
+              <ChevronRight size={13} className="shrink-0 opacity-70" aria-hidden="true" />
+            </span>
+            <SelectionSummary kind={kind} ids={ids(kind)} region={region} onResolved={kind === 'quest' ? setQuestEntry : undefined} />
+          </button>
+        ))}
+      </div>
+    )}
     {config?.quest && <label className="flex items-center justify-between gap-3 text-xs font-medium text-text-secondary">
       {t('catalog.phase')}
       <select aria-label={t('catalog.phase')} className={`${settingsSelectClass} min-h-[34px] py-1 text-xs`} value={config.quest.phase ?? ''}
@@ -194,12 +214,12 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
       onChange={value => onChanged(editChaldeaConfig(data, draft => {
         if (draft.quest) { if (value) draft.quest.enemyHash = value; else delete draft.quest.enemyHash; }
       }))} />}
-    {config?.itemIds !== undefined || config?.support !== undefined ? <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-text-muted">
+    {!android && (config?.itemIds !== undefined || config?.support !== undefined ? <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-text-muted">
       <p>{t('catalog.newReferencesActive')}</p>
       <button type="button" className="font-medium text-accent hover:underline" onClick={() => onChanged(editChaldeaConfig(data, draft => { delete draft.itemIds; delete draft.support; }))}>
         {t('catalog.useLegacy')}
       </button>
-    </div> : <p className="pt-0.5 text-xs text-text-muted">{t('catalog.legacyReferencesActive')}</p>}
+    </div> : <p className="pt-0.5 text-xs text-text-muted">{t('catalog.legacyReferencesActive')}</p>)}
     {missing.length > 0 && <p role="alert" className="text-xs text-rose-500">{t('catalog.missingBindings', { ids: missing.join(', ') })}</p>}
     {picker && region && <CatalogPicker key={`${picker}:${region}`} kind={picker} region={region} selected={ids(picker)}
       multiple={picker !== 'quest'} onClose={() => setPicker(null)} onApply={(values, version) => apply(picker, values, version)} />}

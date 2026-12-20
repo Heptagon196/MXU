@@ -34,13 +34,16 @@ function showBootError(messageText: string) {
 
 async function start() {
   try {
+    // Load and parse the main app bundle IN PARALLEL with native host IPC handshake
+    // so mobile cold start eliminates the sequential waterfall.
+    const appModulePromise = import('./mountApp');
     if ('__FGAA_ANDROID__' in window && '__TAURI_INTERNALS__' in window) {
       setBootStatus('正在连接本地服务…');
       await waitForNativeHost(() => invoke<string>('get_data_dir'));
     }
     setBootStatus('正在载入工作区…');
-    // Import stores and logging only after mobile paths and IPC are ready.
-    await import('./mountApp');
+    const { mountApp } = await appModulePromise;
+    mountApp();
   } catch (error) {
     showBootError(error instanceof Error ? error.message : String(error));
   }

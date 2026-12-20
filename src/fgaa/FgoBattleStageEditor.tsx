@@ -488,6 +488,7 @@ export function FgoBattleStageEditor({
                     const orderIdx = nps.indexOf(npCode);
                     const selected = orderIdx >= 0;
                     const affinity = getClassAffinity(svt?.classId, activeEnemyClassId);
+                    const npCardMeta = svt?.npInfo?.card ? CARD_META[svt.npInfo.card] : undefined;
                     return (
                       <button
                         key={npCode}
@@ -508,13 +509,26 @@ export function FgoBattleStageEditor({
                         }
                       >
                         <div className="fgo-np-card-top">
-                          <span
-                            className="fgo-slot-badge"
-                            style={{ backgroundColor: servantAccentColors[i] }}
-                          >
-                            {i + 1}
-                          </span>
-                          <div className="flex items-center gap-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="fgo-slot-badge"
+                              style={{ backgroundColor: servantAccentColors[i] }}
+                            >
+                              {i + 1}
+                            </span>
+                            {npCardMeta && (
+                              <span
+                                className="fgo-np-card-type"
+                                style={{
+                                  backgroundColor: `${npCardMeta.color}1a`,
+                                  color: npCardMeta.color,
+                                }}
+                              >
+                                {npCardMeta.label}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
                             {affinity !== 'neutral' && (
                               <span className="fgo-affinity-tag" data-affinity={affinity}>
                                 {t(
@@ -532,7 +546,27 @@ export function FgoBattleStageEditor({
                           </div>
                         </div>
 
-                        <div className="space-y-0.5">
+                        <div className="fgo-np-visual">
+                          <FgoAssetImage
+                            src={svt?.commandIcon}
+                            fallbackSrc={svt?.faceIcon}
+                            alt={svt?.name || t('skill.servant', { number: i + 1 })}
+                            className="fgo-np-command-img"
+                            fallback={
+                              <span
+                                className="fgo-np-fallback-emblem"
+                                style={{
+                                  borderColor: servantAccentColors[i],
+                                  color: servantAccentColors[i],
+                                }}
+                              >
+                                NP{i + 1}
+                              </span>
+                            }
+                          />
+                        </div>
+
+                        <div className="fgo-np-footer">
                           <div className="fgo-np-name">
                             {svt?.npInfo?.name ||
                               (svt?.name
@@ -586,10 +620,19 @@ export function FgoBattleStageEditor({
                                 )
                               }
                             >
+                              <FgoAssetImage
+                                src={svt?.commandIcon}
+                                fallbackSrc={svt?.faceIcon}
+                                alt={svt?.name || t('skill.servant', { number: c.actor + 1 })}
+                                className="fgo-command-card-img"
+                              />
                               <span className="text-[11px] text-text-secondary truncate max-w-full">
                                 {svt?.name || t('skill.servant', { number: c.actor + 1 })}
                               </span>
-                              <span className="text-sm font-bold text-text-primary">
+                              <span
+                                className="text-xs font-bold"
+                                style={{ color: cardMeta?.color ?? 'var(--color-text-primary)' }}
+                              >
                                 {cardMeta?.labelZh ?? cardMeta?.short ?? String(c.cardType)}
                               </span>
                               {isPicked && (

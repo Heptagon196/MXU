@@ -31,41 +31,74 @@ export function MaterialPicker({
     `${id} ${entries[id]?.en ?? ''} ${entries[id]?.zh ?? ''}`.toLocaleLowerCase().includes(search),
   );
   return (
-    <div className="fga-material-picker">
-      <div className="fga-material-tools">
+    <div className="fga-material-picker space-y-2.5">
+      <div className="flex items-center gap-2">
         <input
           type="search"
           aria-label={t('materials.search')}
           placeholder={t('materials.search')}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          className="min-w-0 flex-1 rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-sm text-text-primary focus:border-accent focus:outline-none"
         />
-        <button disabled={!draft.length} onClick={() => setDraft([])}>
+        <button
+          type="button"
+          disabled={!draft.length}
+          onClick={() => setDraft([])}
+          className="shrink-0 rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-bg-hover disabled:opacity-45"
+        >
           {t('materials.clear')}
         </button>
       </div>
-      <div className="fga-material-list" role="group" aria-label={t('materials.title')}>
-        {visible.map((id) => (
-          <label key={id}>
-            <input
-              type="checkbox"
-              aria-label={label(id)}
-              checked={draft.includes(id)}
-              onChange={(event) =>
-                setDraft(
-                  event.target.checked ? [...draft, id] : draft.filter((value) => value !== id),
-                )
-              }
-            />
-            <MaterialIcon id={id} label={label(id)} />
-            {Object.prototype.hasOwnProperty.call(entries, id) && <span>{label(id)}</span>}
-          </label>
-        ))}
-        {!visible.length && <p>{t('materials.noResults')}</p>}
+      <div
+        className="grid max-h-[50dvh] grid-cols-3 gap-1.5 overflow-y-auto p-0.5 sm:grid-cols-5"
+        role="group"
+        aria-label={t('materials.title')}
+      >
+        {visible.map((id) => {
+          const checked = draft.includes(id);
+          return (
+            <label
+              key={id}
+              className={`relative flex cursor-pointer flex-col items-center gap-1 rounded-xl border p-2 text-center transition-colors ${
+                checked
+                  ? 'border-accent bg-accent/12 text-accent'
+                  : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+              }`}
+              title={label(id)}
+            >
+              <input
+                type="checkbox"
+                aria-label={label(id)}
+                checked={checked}
+                className="sr-only"
+                onChange={(event) =>
+                  setDraft(
+                    event.target.checked ? [...draft, id] : draft.filter((value) => value !== id),
+                  )
+                }
+              />
+              <MaterialIcon id={id} label={label(id)} />
+              {Object.prototype.hasOwnProperty.call(entries, id) && (
+                <span className="w-full truncate text-[11px] font-medium leading-tight">
+                  {label(id)}
+                </span>
+              )}
+            </label>
+          );
+        })}
+        {!visible.length && (
+          <p className="col-span-full py-6 text-center text-xs text-text-secondary">
+            {t('materials.noResults')}
+          </p>
+        )}
       </div>
       <div className="fga-dialog-actions">
-        <button onClick={onClose}>{t('skill.cancel')}</button>
+        <button type="button" onClick={onClose}>
+          {t('skill.cancel')}
+        </button>
         <button
+          type="button"
           onClick={() => {
             onChanged(draft);
             onClose();

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Command } from 'cmdk';
-import { Filter, ImageOff, X } from 'lucide-react';
+import { Check, Filter, ImageOff, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
 import { queryChaldeaCatalog, type CatalogEntry, type CatalogKind, type CatalogResult } from './chaldeaCatalog';
@@ -45,9 +45,11 @@ import './catalogPicker.css';
 
 function CatalogImage({ entry }: { entry: CatalogEntry }) {
   const [failed, setFailed] = useState(false);
-  return entry.icon && !failed
-    ? <img src={entry.icon} alt="" loading="lazy" onError={() => setFailed(true)} />
-    : <ImageOff aria-hidden="true" className="text-text-secondary" />;
+  return entry.icon && !failed ? (
+    <img src={entry.icon} alt="" loading="lazy" onError={() => setFailed(true)} />
+  ) : (
+    <ImageOff aria-hidden="true" className="text-text-muted" />
+  );
 }
 
 function parseOptionalInt(raw: string, min: number, max: number): number | null {
@@ -79,7 +81,12 @@ export function CatalogPicker({
   const { t } = useTranslation('fgaa');
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  useModalFocusTrap({ containerRef: root, initialFocusRef: input, onEscape: onClose });
+  const isAndroid = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
+  useModalFocusTrap({
+    containerRef: root,
+    initialFocusRef: isAndroid ? root : input,
+    onEscape: onClose,
+  });
   const storage = useMemo(() => createBrowserStoragePort(), []);
   const isServant = kind === 'servant';
   const isCe = kind === 'craftEssence';
@@ -133,7 +140,9 @@ export function CatalogPicker({
         setKnown((previous) => ({ ...previous, ...Object.fromEntries(value.entries.map((e) => [e.id, e])) }));
       }
     };
-    void resolve().catch(() => { /* Unresolved IDs stay visible and removable. The main query reports availability. */ });
+    void resolve().catch(() => {
+      /* Unresolved IDs stay visible and removable. The main query reports availability. */
+    });
     return () => controller.abort();
   }, [kind, region, retry]);
 
@@ -154,8 +163,11 @@ export function CatalogPicker({
           setError(reason instanceof Error ? reason.message : 'catalog_failed');
           setBusy(false);
         });
-    }, 180);
-    return () => { clearTimeout(timer); controller.abort(); };
+    }, 140);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [kind, region, search, filters, offset, retry]);
 
   const choose = (id: number) =>
@@ -187,10 +199,15 @@ export function CatalogPicker({
   }, [isCe, result, cePrefs, previewMlb, excludedIds, inventory]);
 
   const activeAdvancedCount = isServant
-    ? (hasActiveServantAdvancedFilter(servantPrefs.filter) ? 1 : 0)
+    ? hasActiveServantAdvancedFilter(servantPrefs.filter)
+      ? 1
+      : 0
     : isCe
-      ? (hasActiveCeAdvancedFilter(cePrefs.filter) ? 1 : 0)
+      ? hasActiveCeAdvancedFilter(cePrefs.filter)
+        ? 1
+        : 0
       : 0;
+  const activeFilterCount = activeAdvancedCount + Object.keys(filters).length;
 
   const currentSort: CatalogSortSpec = isServant ? servantPrefs.sort : cePrefs.sort;
   const setSortKey = (key: CatalogSortKey) => {
@@ -200,6 +217,36 @@ export function CatalogPicker({
   const setSortDirection = (direction: SortDirection) => {
     if (isServant) setServantPrefs((p) => ({ ...p, sort: { ...p.sort, direction } }));
     else if (isCe) setCePrefs((p) => ({ ...p, sort: { ...p.sort, direction } }));
+  };
+
+  const toggleRarity = (rarity: number) => {
+    if (isServant) {
+      setServantPrefs((p) => ({
+        ...p,
+        filter: {
+          ...p.filter,
+          rarities: toggleArrayValue(p.filter.rarities, rarity),
+        },
+      }));
+    } else if (isCe) {
+      setCePrefs((p) => ({
+        ...p,
+        filter: {
+          ...p.filter,
+          rarities: toggleArrayValue(p.filter.rarities, rarity),
+        },
+      }));
+    }
+  };
+
+  const toggleFacetQuick = (facetKey: string, value: string | number) => {
+    setFilters((previous) => {
+      const next = { ...previous };
+      if (String(next[facetKey]) === String(value)) delete next[facetKey];
+      else next[facetKey] = value;
+      return next;
+    });
+    setOffset(0);
   };
 
   const handleResetFilters = () => {
@@ -232,11 +279,22 @@ export function CatalogPicker({
       ? (ceRows?.length ?? 0)
       : (result?.entries.length ?? 0);
 
+  // Pick the first facet for direct quick-filter pills on non-servant/non-CE pickers (Items, Quests, Command Codes, etc.)
+  const primaryFacetEntry = useMemo(() => {
+    const entries = Object.entries(result?.facets ?? {});
+    if (isServant) return entries.find(([k]) => /class/i.test(k)) ?? null;
+    if (isCe) return null;
+    return entries[0] ?? null;
+  }, [result?.facets, isServant, isCe]);
+
+  const quickRarities = [5, 4, 3, 2, 1] as const;
+
   return (
     <ModalPortal>
       <div className="fgaa-catalog-backdrop">
         <div
           ref={root}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-label={t(`catalog.kinds.${kind}`)}
@@ -247,689 +305,938 @@ export function CatalogPicker({
           }}
         >
           <Command shouldFilter={false} loop label={t('catalog.search')}>
+            {/* Compact single-row landscape-friendly header: short search left, direct quick-filters middle, filter modal + apply + close right */}
             <header className="fgaa-catalog-header">
-              <Command.Input
-                ref={input}
-                value={search}
-                placeholder={t('catalog.search')}
-                aria-label={t('catalog.search')}
-                onValueChange={(value) => {
-                  setSearch(value);
-                  setOffset(0);
-                }}
-              />
-              <button
-                aria-label={t('catalog.filters')}
-                aria-expanded={showFilters}
-                data-active={activeAdvancedCount > 0 || Object.keys(filters).length > 0}
-                onClick={() => setShowFilters((value) => !value)}
-              >
-                <Filter size={20} />
-              </button>
-              <button aria-label={t('catalog.cancel')} onClick={onClose}>
-                <X size={20} />
-              </button>
-            </header>
+              <div className="fgaa-catalog-search-box">
+                <Search size={14} className="fgaa-catalog-search-icon" aria-hidden="true" />
+                <Command.Input
+                  ref={input}
+                  value={search}
+                  placeholder={t('catalog.search')}
+                  aria-label={t('catalog.search')}
+                  onValueChange={(value) => {
+                    setSearch(value);
+                    setOffset(0);
+                  }}
+                />
+                {search && (
+                  <button
+                    type="button"
+                    className="fgaa-catalog-search-clear"
+                    aria-label={t('catalog.clear')}
+                    onClick={() => {
+                      setSearch('');
+                      setOffset(0);
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
 
-            <div className="fgaa-catalog-actions">
-              <span>{t('catalog.selected', { count: chosen.length })}</span>
-              <button onClick={() => setChosen([])}>{t('catalog.clear')}</button>
-              <button
-                className="bg-accent text-white"
-                disabled={busy || !!error || !result}
-                onClick={() => result && onApply(chosen, result.dataVersion)}
-              >
-                {t('catalog.apply')}
-              </button>
-            </div>
+              {/* Direct one-tap quick filters right in the top bar */}
+              <div className="fgaa-catalog-quickbar" aria-label="快捷筛选">
+                {isServant && (
+                  <>
+                    {quickRarities.map((rarity) => (
+                      <button
+                        key={`r-${rarity}`}
+                        type="button"
+                        className="fgaa-catalog-qpill"
+                        aria-pressed={servantPrefs.filter.rarities.includes(rarity)}
+                        onClick={() => toggleRarity(rarity)}
+                      >
+                        {rarity}★
+                      </button>
+                    ))}
+                    <span className="fgaa-catalog-qdiv" aria-hidden="true" />
+                    {NP_COLORS.map((c) => (
+                      <button
+                        key={`np-${c}`}
+                        type="button"
+                        className="fgaa-catalog-qpill"
+                        data-np-color={c}
+                        aria-pressed={servantPrefs.filter.npMatch.color === c}
+                        onClick={() =>
+                          setServantPrefs((p) => ({
+                            ...p,
+                            filter: {
+                              ...p.filter,
+                              npMatch: {
+                                ...p.filter.npMatch,
+                                color: p.filter.npMatch.color === c ? null : c,
+                              },
+                            },
+                          }))
+                        }
+                      >
+                        {t(`catalog.advanced.npColors.${c}`)}
+                      </button>
+                    ))}
+                    {primaryFacetEntry && (
+                      <>
+                        <span className="fgaa-catalog-qdiv" aria-hidden="true" />
+                        {primaryFacetEntry[1].slice(0, 12).map((val) => {
+                          const classLabels: Record<string, string> = {
+                            '1': '剑',
+                            '2': '弓',
+                            '3': '枪',
+                            '4': '骑',
+                            '5': '术',
+                            '6': '杀',
+                            '7': '狂',
+                            '8': '盾',
+                            '9': '裁',
+                            '10': '丑',
+                            '11': '仇',
+                            '23': '月',
+                            '25': '降',
+                            '28': '伪',
+                            '33': '兽',
+                          };
+                          const label = classLabels[String(val)] ?? String(val);
+                          return (
+                            <button
+                              key={`f-${String(val)}`}
+                              type="button"
+                              className="fgaa-catalog-qpill"
+                              aria-pressed={String(filters[primaryFacetEntry[0]]) === String(val)}
+                              onClick={() => toggleFacetQuick(primaryFacetEntry[0], val)}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </>
+                    )}
+                  </>
+                )}
 
-            {isCe && (
-              <div className="fgaa-catalog-preview-bar" role="group" aria-label={t('catalog.advanced.previewMode')}>
-                <span>{t('catalog.advanced.previewMode')}:</span>
+                {isCe && (
+                  <>
+                    {([5, 4, 3] as const).map((rarity) => (
+                      <button
+                        key={`r-${rarity}`}
+                        type="button"
+                        className="fgaa-catalog-qpill"
+                        aria-pressed={cePrefs.filter.rarities.includes(rarity)}
+                        onClick={() => toggleRarity(rarity)}
+                      >
+                        {rarity}★
+                      </button>
+                    ))}
+                    <span className="fgaa-catalog-qdiv" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="fgaa-catalog-qpill"
+                      aria-pressed={previewMlb}
+                      onClick={() => setPreviewMlb((v) => !v)}
+                    >
+                      {previewMlb ? t('catalog.advanced.previewMlb') : t('catalog.advanced.previewBase')}
+                    </button>
+                    <button
+                      type="button"
+                      className="fgaa-catalog-qpill"
+                      aria-pressed={cePrefs.filter.eventBonusOnly}
+                      onClick={() =>
+                        setCePrefs((p) => ({
+                          ...p,
+                          filter: { ...p.filter, eventBonusOnly: !p.filter.eventBonusOnly },
+                        }))
+                      }
+                    >
+                      {t('catalog.advanced.eventBonusOnly')}
+                    </button>
+                    <button
+                      type="button"
+                      className="fgaa-catalog-qpill"
+                      aria-pressed={cePrefs.filter.bondBonusOnly}
+                      onClick={() =>
+                        setCePrefs((p) => ({
+                          ...p,
+                          filter: { ...p.filter, bondBonusOnly: !p.filter.bondBonusOnly },
+                        }))
+                      }
+                    >
+                      {t('catalog.advanced.bondBonusOnly')}
+                    </button>
+                  </>
+                )}
+
+                {!isServant && !isCe && primaryFacetEntry && (
+                  <>
+                    {primaryFacetEntry[1].slice(0, 12).map((val) => (
+                      <button
+                        key={`f-${String(val)}`}
+                        type="button"
+                        className="fgaa-catalog-qpill"
+                        aria-pressed={String(filters[primaryFacetEntry[0]]) === String(val)}
+                        onClick={() => toggleFacetQuick(primaryFacetEntry[0], val)}
+                      >
+                        {String(val)}
+                      </button>
+                    ))}
+                  </>
+                )}
+              </div>
+
+              {/* Right action cluster: Advanced Filter popup trigger, Clear, Confirm, Close */}
+              <div className="fgaa-catalog-head-actions">
                 <button
                   type="button"
-                  className="fgaa-catalog-pill"
-                  aria-pressed={!previewMlb}
-                  onClick={() => setPreviewMlb(false)}
+                  className="fgaa-catalog-icon-btn"
+                  aria-label={t('catalog.filters')}
+                  aria-expanded={showFilters}
+                  data-active={activeFilterCount > 0}
+                  onClick={() => setShowFilters((value) => !value)}
+                  title={t('catalog.filters')}
                 >
-                  {t('catalog.advanced.previewBase')}
+                  <Filter size={16} />
+                  {activeFilterCount > 0 && (
+                    <span className="fgaa-catalog-filter-dot" aria-hidden="true" />
+                  )}
                 </button>
                 <button
                   type="button"
-                  className="fgaa-catalog-pill"
-                  aria-pressed={previewMlb}
-                  onClick={() => setPreviewMlb(true)}
+                  className="fgaa-catalog-clear-btn"
+                  onClick={() => setChosen([])}
+                  disabled={chosen.length === 0}
                 >
-                  {t('catalog.advanced.previewMlb')}
+                  {t('catalog.clear')}
+                </button>
+                <button
+                  type="button"
+                  className="fgaa-catalog-apply-btn"
+                  aria-label={t('catalog.apply')}
+                  disabled={busy || !!error || !result}
+                  onClick={() => result && onApply(chosen, result.dataVersion)}
+                >
+                  <span>{t('catalog.apply')}</span>
+                  {chosen.length > 0 && (
+                    <span className="fgaa-catalog-count-pill" aria-hidden="true">
+                      {chosen.length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="fgaa-catalog-icon-btn"
+                  aria-label={t('catalog.cancel')}
+                  onClick={onClose}
+                  title={t('catalog.cancel')}
+                >
+                  <X size={17} />
                 </button>
               </div>
-            )}
+            </header>
 
+            {/* Compact selected chips strip (only shown when items are selected) */}
             {chosen.length > 0 && (
               <div className="fgaa-catalog-chips" aria-label={t('catalog.selection')}>
                 {chosen.map((id) => (
                   <button
                     key={id}
+                    type="button"
                     onClick={() => choose(id)}
                     aria-label={t('catalog.remove', { name: known[id]?.name ?? `ID ${id}` })}
                   >
-                    {known[id]?.name ?? t('catalog.unresolved', { id })}
-                    <X size={14} />
+                    <span className="truncate max-w-[140px]">
+                      {known[id]?.name ?? t('catalog.unresolved', { id })}
+                    </span>
+                    <X size={12} aria-hidden="true" />
                   </button>
                 ))}
               </div>
             )}
 
-            {showFilters && (
-              <div className="fgaa-catalog-filters" aria-label={t('catalog.advanced.title')}>
-                {Object.entries(result?.facets ?? {}).map(([key, values]) => (
-                  <label key={key}>
-                    {t(`catalog.facets.${key}`, { defaultValue: key })}
-                    <select
-                      aria-label={t(`catalog.facets.${key}`, { defaultValue: key })}
-                      value={filters[key] === undefined ? '' : String(filters[key])}
-                      onChange={(event) => {
-                        const picked = values.find((value) => String(value) === event.target.value);
-                        setFilters((previous) => {
-                          const next = { ...previous };
-                          if (picked === undefined) delete next[key];
-                          else next[key] = picked;
-                          return next;
-                        });
-                        setOffset(0);
-                      }}
-                    >
-                      <option value="">{t('catalog.any')}</option>
-                      {values.map((value) => (
-                        <option key={String(value)} value={String(value)}>
-                          {value}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ))}
+            {/* Main body wrapper so Advanced Filter floats cleanly as a popup modal without squishing the grid */}
+            <div className="fgaa-catalog-body">
+              {busy && (
+                <p role="status" className="p-4 text-center text-xs text-text-secondary">
+                  {t('catalog.loading')}
+                </p>
+              )}
+              {error && (
+                <div role="alert" className="p-4 text-center space-y-2 text-xs text-error">
+                  <p>{t(error === 'data_unavailable' ? 'catalog.dataUnavailable' : 'catalog.failed')}</p>
+                  <button
+                    type="button"
+                    className="rounded-lg border border-border bg-bg-secondary px-3 py-1.5 text-text-primary"
+                    onClick={() => setRetry((value) => value + 1)}
+                  >
+                    {t('catalog.retry')}
+                  </button>
+                </div>
+              )}
 
-                {(isServant || isCe) && (
-                  <div className="fgaa-catalog-advanced">
-                    <div className="fgaa-catalog-adv-row">
-                      <label>
-                        {t('catalog.advanced.sortBy')}
-                        <select
-                          aria-label={t('catalog.advanced.sortBy')}
-                          value={currentSort.key}
-                          onChange={(e) => setSortKey(e.target.value as CatalogSortKey)}
-                        >
-                          {CATALOG_SORT_KEYS.map((k) => (
-                            <option key={k} value={k}>
-                              {t(`catalog.advanced.sortKeys.${k}`)}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        {t('catalog.advanced.sortDirection')}
-                        <select
-                          aria-label={t('catalog.advanced.sortDirection')}
-                          value={currentSort.direction}
-                          onChange={(e) => setSortDirection(e.target.value as SortDirection)}
-                        >
-                          <option value="asc">{t('catalog.advanced.directions.asc')}</option>
-                          <option value="desc">{t('catalog.advanced.directions.desc')}</option>
-                        </select>
-                      </label>
-                      <div className="fgaa-catalog-pill-group" role="group" aria-label={t('catalog.advanced.rarity')}>
-                        <span>{t('catalog.advanced.rarity')}:</span>
-                        {CATALOG_RARITIES.map((rarity) => {
-                          const active = isServant
-                            ? servantPrefs.filter.rarities.includes(rarity)
-                            : cePrefs.filter.rarities.includes(rarity);
+              <Command.List className="fgaa-catalog-list" label={t(`catalog.kinds.${kind}`)} aria-busy={busy}>
+                {!busy && !error && (
+                  <>
+                    <Command.Empty>{t('catalog.empty')}</Command.Empty>
+                    <div className="fgaa-catalog-grid">
+                      {isServant &&
+                        servantRows?.map(({ entry, match }) => {
+                          const isSelected = chosen.includes(entry.id);
                           return (
-                            <button
-                              key={rarity}
-                              type="button"
-                              className="fgaa-catalog-pill"
-                              aria-pressed={active}
-                              onClick={() => {
-                                if (isServant) {
-                                  setServantPrefs((p) => ({
-                                    ...p,
-                                    filter: {
-                                      ...p.filter,
-                                      rarities: toggleArrayValue(p.filter.rarities, rarity),
-                                    },
-                                  }));
-                                } else {
-                                  setCePrefs((p) => ({
-                                    ...p,
-                                    filter: {
-                                      ...p.filter,
-                                      rarities: toggleArrayValue(p.filter.rarities, rarity),
-                                    },
-                                  }));
-                                }
-                              }}
+                            <Command.Item
+                              key={entry.id}
+                              value={String(entry.id)}
+                              onSelect={() => choose(entry.id)}
+                              data-chosen={isSelected}
+                              title={`${entry.name} (ID ${entry.id})`}
                             >
-                              {rarity}★
-                            </button>
+                              <div className="fgaa-catalog-thumb">
+                                <CatalogImage key={entry.icon} entry={entry} />
+                                {isSelected && (
+                                  <span className="fgaa-catalog-check" aria-hidden="true">
+                                    <Check size={11} strokeWidth={3} />
+                                  </span>
+                                )}
+                                {match.partialFormMatch && (
+                                  <span
+                                    className="fgaa-catalog-corner-tag"
+                                    title={t('catalog.advanced.partialFormMatch', {
+                                      forms: match.matchedFormLabels.join(', '),
+                                    })}
+                                  >
+                                    变身
+                                  </span>
+                                )}
+                              </div>
+                              <span className="fgaa-catalog-name">{entry.name}</span>
+                            </Command.Item>
                           );
                         })}
-                      </div>
+
+                      {isCe &&
+                        ceRows?.map(({ entry, preview }) => {
+                          const isSelected = chosen.includes(entry.id);
+                          return (
+                            <Command.Item
+                              key={entry.id}
+                              value={String(entry.id)}
+                              onSelect={() => choose(entry.id)}
+                              data-chosen={isSelected}
+                              title={
+                                preview.effectSummary
+                                  ? `${entry.name} · ${preview.effectSummary}`
+                                  : `${entry.name} (ID ${entry.id})`
+                              }
+                            >
+                              <div className="fgaa-catalog-thumb">
+                                <CatalogImage key={entry.icon} entry={entry} />
+                                {isSelected && (
+                                  <span className="fgaa-catalog-check" aria-hidden="true">
+                                    <Check size={11} strokeWidth={3} />
+                                  </span>
+                                )}
+                                {preview.unconditionalStartingNp !== null &&
+                                  preview.unconditionalStartingNp > 0 && (
+                                    <span className="fgaa-catalog-corner-tag">
+                                      NP{preview.unconditionalStartingNp}%
+                                    </span>
+                                  )}
+                              </div>
+                              <span className="fgaa-catalog-name">{entry.name}</span>
+                            </Command.Item>
+                          );
+                        })}
+
+                      {!isServant &&
+                        !isCe &&
+                        result?.entries.map((entry) => {
+                          const isSelected = chosen.includes(entry.id);
+                          return (
+                            <Command.Item
+                              key={entry.id}
+                              value={String(entry.id)}
+                              onSelect={() => choose(entry.id)}
+                              data-chosen={isSelected}
+                              title={`${entry.name} (ID ${entry.id})`}
+                            >
+                              <div className="fgaa-catalog-thumb">
+                                <CatalogImage key={entry.icon} entry={entry} />
+                                {isSelected && (
+                                  <span className="fgaa-catalog-check" aria-hidden="true">
+                                    <Check size={11} strokeWidth={3} />
+                                  </span>
+                                )}
+                              </div>
+                              <span className="fgaa-catalog-name">{entry.name}</span>
+                            </Command.Item>
+                          );
+                        })}
                     </div>
-
-                    {isServant && (
-                      <>
-                        <div className="fgaa-catalog-adv-row">
-                          <div className="fgaa-catalog-pill-group" role="group" aria-label={t('catalog.advanced.attribute')}>
-                            <span>{t('catalog.advanced.attribute')}:</span>
-                            {SERVANT_ATTRIBUTES.map((attr) => (
-                              <button
-                                key={attr}
-                                type="button"
-                                className="fgaa-catalog-pill"
-                                aria-pressed={servantPrefs.filter.attributes.includes(attr)}
-                                onClick={() =>
-                                  setServantPrefs((p) => ({
-                                    ...p,
-                                    filter: {
-                                      ...p.filter,
-                                      attributes: toggleArrayValue(p.filter.attributes, attr),
-                                    },
-                                  }))
-                                }
-                              >
-                                {t(`catalog.advanced.attributes.${attr}`)}
-                              </button>
-                            ))}
-                          </div>
-                          <div className="fgaa-catalog-pill-group" role="group" aria-label={t('catalog.advanced.gender')}>
-                            <span>{t('catalog.advanced.gender')}:</span>
-                            {SERVANT_GENDERS.map((g) => (
-                              <button
-                                key={g}
-                                type="button"
-                                className="fgaa-catalog-pill"
-                                aria-pressed={servantPrefs.filter.genders.includes(g)}
-                                onClick={() =>
-                                  setServantPrefs((p) => ({
-                                    ...p,
-                                    filter: {
-                                      ...p.filter,
-                                      genders: toggleArrayValue(p.filter.genders, g),
-                                    },
-                                  }))
-                                }
-                              >
-                                {t(`catalog.advanced.genders.${g}`)}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div className="fgaa-catalog-adv-row">
-                          <label>
-                            {t('catalog.advanced.npColor')}
-                            <select
-                              aria-label={t('catalog.advanced.npColor')}
-                              value={servantPrefs.filter.npMatch.color ?? ''}
-                              onChange={(e) =>
-                                setServantPrefs((p) => ({
-                                  ...p,
-                                  filter: {
-                                    ...p.filter,
-                                    npMatch: {
-                                      ...p.filter.npMatch,
-                                      color: e.target.value ? (e.target.value as NpColor) : null,
-                                    },
-                                  },
-                                }))
-                              }
-                            >
-                              <option value="">{t('catalog.any')}</option>
-                              {NP_COLORS.map((c) => (
-                                <option key={c} value={c}>
-                                  {t(`catalog.advanced.npColors.${c}`)}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          <label>
-                            {t('catalog.advanced.npTarget')}
-                            <select
-                              aria-label={t('catalog.advanced.npTarget')}
-                              value={servantPrefs.filter.npMatch.target ?? ''}
-                              onChange={(e) =>
-                                setServantPrefs((p) => ({
-                                  ...p,
-                                  filter: {
-                                    ...p.filter,
-                                    npMatch: {
-                                      ...p.filter.npMatch,
-                                      target: e.target.value ? (e.target.value as NpTargetScope) : null,
-                                    },
-                                  },
-                                }))
-                              }
-                            >
-                              <option value="">{t('catalog.any')}</option>
-                              {NP_TARGET_SCOPES.map((s) => (
-                                <option key={s} value={s}>
-                                  {t(`catalog.advanced.npTargets.${s}`)}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          <label>
-                            {t('catalog.advanced.traits')}
-                            <input
-                              type="text"
-                              value={traitText}
-                              placeholder="e.g. 2000, 2001"
-                              onChange={(e) => {
-                                setTraitText(e.target.value);
-                                const ids = parseTraitIdsInput(e.target.value);
-                                setServantPrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, traits: { ...p.filter.traits, ids } },
-                                }));
-                              }}
-                            />
-                          </label>
-                          <label>
-                            {t('catalog.advanced.traitsMode')}
-                            <select
-                              aria-label={t('catalog.advanced.traitsMode')}
-                              value={servantPrefs.filter.traits.mode}
-                              onChange={(e) =>
-                                setServantPrefs((p) => ({
-                                  ...p,
-                                  filter: {
-                                    ...p.filter,
-                                    traits: { ...p.filter.traits, mode: e.target.value as 'all' | 'any' },
-                                  },
-                                }))
-                              }
-                            >
-                              <option value="all">{t('catalog.advanced.modeAll')}</option>
-                              <option value="any">{t('catalog.advanced.modeAny')}</option>
-                            </select>
-                          </label>
-                        </div>
-
-                        <div className="fgaa-catalog-adv-row">
-                          <label className="fgaa-catalog-inline-check">
-                            <input
-                              type="checkbox"
-                              disabled={!hasInventory}
-                              checked={servantPrefs.filter.ownedOnly}
-                              onChange={(e) =>
-                                setServantPrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, ownedOnly: e.target.checked },
-                                }))
-                              }
-                            />
-                            {t('catalog.advanced.ownedOnly')}
-                          </label>
-                          <label>
-                            {t('catalog.advanced.bondMin')}
-                            <input
-                              type="number"
-                              min={0}
-                              max={15}
-                              disabled={!hasInventory}
-                              value={servantPrefs.filter.bondMin ?? ''}
-                              onChange={(e) =>
-                                setServantPrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, bondMin: parseOptionalInt(e.target.value, 0, 15) },
-                                }))
-                              }
-                            />
-                          </label>
-                          <label>
-                            {t('catalog.advanced.bondMax')}
-                            <input
-                              type="number"
-                              min={0}
-                              max={15}
-                              disabled={!hasInventory}
-                              value={servantPrefs.filter.bondMax ?? ''}
-                              onChange={(e) =>
-                                setServantPrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, bondMax: parseOptionalInt(e.target.value, 0, 15) },
-                                }))
-                              }
-                            />
-                          </label>
-                        </div>
-                        {!hasInventory && (
-                          <p className="fgaa-catalog-hint">{t('catalog.advanced.inventoryDisabledHint')}</p>
-                        )}
-                      </>
-                    )}
-
-                    {isCe && (
-                      <>
-                        <div className="fgaa-catalog-adv-row">
-                          <div className="fgaa-catalog-pill-group" role="group" aria-label={t('catalog.advanced.ceType')}>
-                            <span>{t('catalog.advanced.ceType')}:</span>
-                            {CE_KINDS.map((ceType) => (
-                              <button
-                                key={ceType}
-                                type="button"
-                                className="fgaa-catalog-pill"
-                                aria-pressed={cePrefs.filter.ceTypes.includes(ceType)}
-                                onClick={() =>
-                                  setCePrefs((p) => ({
-                                    ...p,
-                                    filter: {
-                                      ...p.filter,
-                                      ceTypes: toggleArrayValue(p.filter.ceTypes, ceType),
-                                    },
-                                  }))
-                                }
-                              >
-                                {t(`catalog.advanced.ceTypes.${ceType}`)}
-                              </button>
-                            ))}
-                          </div>
-                          <label>
-                            {t('catalog.advanced.ceSource')}
-                            <input
-                              type="text"
-                              value={ceSourceText}
-                              placeholder="gacha, event..."
-                              onChange={(e) => {
-                                setCeSourceText(e.target.value);
-                                const sources = e.target.value
-                                  .split(/[\s,，;]+/)
-                                  .map((s) => s.trim())
-                                  .filter(Boolean);
-                                setCePrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, sources },
-                                }));
-                              }}
-                            />
-                          </label>
-                          <label>
-                            {t('catalog.advanced.statLeaning')}
-                            <select
-                              aria-label={t('catalog.advanced.statLeaning')}
-                              value={cePrefs.filter.statLeaning ?? ''}
-                              onChange={(e) =>
-                                setCePrefs((p) => ({
-                                  ...p,
-                                  filter: {
-                                    ...p.filter,
-                                    statLeaning: e.target.value ? (e.target.value as CeStatLeaning) : null,
-                                  },
-                                }))
-                              }
-                            >
-                              <option value="">{t('catalog.any')}</option>
-                              {CE_STAT_LEANINGS.map((s) => (
-                                <option key={s} value={s}>
-                                  {t(`catalog.advanced.statLeanings.${s}`)}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                        </div>
-
-                        <div className="fgaa-catalog-adv-row">
-                          <label>
-                            {t('catalog.advanced.costMin')}
-                            <input
-                              type="number"
-                              min={0}
-                              max={20}
-                              value={cePrefs.filter.costMin ?? ''}
-                              onChange={(e) =>
-                                setCePrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, costMin: parseOptionalInt(e.target.value, 0, 20) },
-                                }))
-                              }
-                            />
-                          </label>
-                          <label>
-                            {t('catalog.advanced.costMax')}
-                            <input
-                              type="number"
-                              min={0}
-                              max={20}
-                              value={cePrefs.filter.costMax ?? ''}
-                              onChange={(e) =>
-                                setCePrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, costMax: parseOptionalInt(e.target.value, 0, 20) },
-                                }))
-                              }
-                            />
-                          </label>
-                          <label>
-                            {t('catalog.advanced.startingNpMin')}
-                            <input
-                              type="number"
-                              min={0}
-                              max={100}
-                              value={cePrefs.filter.startingNpMin ?? ''}
-                              onChange={(e) =>
-                                setCePrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, startingNpMin: parseOptionalInt(e.target.value, 0, 100) },
-                                }))
-                              }
-                            />
-                          </label>
-                          <label>
-                            {t('catalog.advanced.startingNpMax')}
-                            <input
-                              type="number"
-                              min={0}
-                              max={100}
-                              value={cePrefs.filter.startingNpMax ?? ''}
-                              onChange={(e) =>
-                                setCePrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, startingNpMax: parseOptionalInt(e.target.value, 0, 100) },
-                                }))
-                              }
-                            />
-                          </label>
-                        </div>
-
-                        <div className="fgaa-catalog-adv-row">
-                          <label className="fgaa-catalog-inline-check">
-                            <input
-                              type="checkbox"
-                              checked={cePrefs.filter.includeConditionalNp}
-                              onChange={(e) =>
-                                setCePrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, includeConditionalNp: e.target.checked },
-                                }))
-                              }
-                            />
-                            {t('catalog.advanced.includeConditionalNp')}
-                          </label>
-                          <label className="fgaa-catalog-inline-check">
-                            <input
-                              type="checkbox"
-                              checked={cePrefs.filter.requireMlbFilter}
-                              onChange={(e) =>
-                                setCePrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, requireMlbFilter: e.target.checked },
-                                }))
-                              }
-                            />
-                            {t('catalog.advanced.requireMlbFilter')}
-                          </label>
-                          <label className="fgaa-catalog-inline-check">
-                            <input
-                              type="checkbox"
-                              checked={cePrefs.filter.eventBonusOnly}
-                              onChange={(e) =>
-                                setCePrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, eventBonusOnly: e.target.checked },
-                                }))
-                              }
-                            />
-                            {t('catalog.advanced.eventBonusOnly')}
-                          </label>
-                          <label className="fgaa-catalog-inline-check">
-                            <input
-                              type="checkbox"
-                              checked={cePrefs.filter.bondBonusOnly}
-                              onChange={(e) =>
-                                setCePrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, bondBonusOnly: e.target.checked },
-                                }))
-                              }
-                            />
-                            {t('catalog.advanced.bondBonusOnly')}
-                          </label>
-                          <label className="fgaa-catalog-inline-check">
-                            <input
-                              type="checkbox"
-                              disabled={!hasInventory}
-                              checked={cePrefs.filter.ownedOnly}
-                              onChange={(e) =>
-                                setCePrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, ownedOnly: e.target.checked },
-                                }))
-                              }
-                            />
-                            {t('catalog.advanced.ownedOnly')}
-                          </label>
-                          <label className="fgaa-catalog-inline-check">
-                            <input
-                              type="checkbox"
-                              disabled={!hasInventory}
-                              checked={cePrefs.filter.confirmedMlbOnly}
-                              onChange={(e) =>
-                                setCePrefs((p) => ({
-                                  ...p,
-                                  filter: { ...p.filter, confirmedMlbOnly: e.target.checked },
-                                }))
-                              }
-                            />
-                            {t('catalog.advanced.confirmedMlbOnly')}
-                          </label>
-                        </div>
-                        {!hasInventory && (
-                          <p className="fgaa-catalog-hint">{t('catalog.advanced.inventoryDisabledHint')}</p>
-                        )}
-                      </>
-                    )}
-                  </div>
+                  </>
                 )}
+              </Command.List>
 
-                <button type="button" onClick={handleResetFilters}>
-                  {isServant || isCe ? t('catalog.advanced.resetPreserveExclusions') : t('catalog.resetFilters')}
-                </button>
-              </div>
-            )}
-
-            {busy && <p role="status" className="p-4">{t('catalog.loading')}</p>}
-            {error && (
-              <div role="alert" className="p-4">
-                <p>{t(error === 'data_unavailable' ? 'catalog.dataUnavailable' : 'catalog.failed')}</p>
-                <button onClick={() => setRetry((value) => value + 1)}>{t('catalog.retry')}</button>
-              </div>
-            )}
-
-            <Command.List className="fgaa-catalog-list" label={t(`catalog.kinds.${kind}`)} aria-busy={busy}>
-              {!busy && !error && (
-                <>
-                  <Command.Empty>{t('catalog.empty')}</Command.Empty>
-                  <div className="fgaa-catalog-grid">
-                    {isServant &&
-                      servantRows?.map(({ entry, match }) => (
-                        <Command.Item
-                          key={entry.id}
-                          value={String(entry.id)}
-                          onSelect={() => choose(entry.id)}
-                          data-chosen={chosen.includes(entry.id)}
-                        >
-                          <CatalogImage key={entry.icon} entry={entry} />
-                          <span>{entry.name}</span>
-                          <small>
-                            ID {entry.id}
-                            {entry.rarity != null ? ` · ${entry.rarity}★` : ''}
-                            {entry.cost != null ? ` · C${entry.cost}` : ''}
-                            {chosen.includes(entry.id) ? ' ✓' : ''}
-                          </small>
-                          {match.partialFormMatch && (
-                            <span className="fgaa-catalog-badge">
-                              {t('catalog.advanced.partialFormMatch', {
-                                forms: match.matchedFormLabels.join(', '),
-                              })}
-                            </span>
-                          )}
-                        </Command.Item>
-                      ))}
-
-                    {isCe &&
-                      ceRows?.map(({ entry, preview }) => (
-                        <Command.Item
-                          key={entry.id}
-                          value={String(entry.id)}
-                          onSelect={() => choose(entry.id)}
-                          data-chosen={chosen.includes(entry.id)}
-                        >
-                          <CatalogImage key={entry.icon} entry={entry} />
-                          <span>{entry.name}</span>
-                          <small>
-                            ID {entry.id}
-                            {entry.cost != null ? ` · C${entry.cost}` : ''}
-                            {chosen.includes(entry.id) ? ' ✓' : ''}
-                          </small>
-                          {preview.unconditionalStartingNp !== null && (
-                            <span className="fgaa-catalog-badge">
-                              {t('catalog.advanced.previewStartNp', { value: preview.unconditionalStartingNp })}
-                            </span>
-                          )}
-                          {preview.effectSummary && (
-                            <span className="fgaa-catalog-preview-note">{preview.effectSummary}</span>
-                          )}
-                        </Command.Item>
-                      ))}
-
-                    {!isServant &&
-                      !isCe &&
-                      result?.entries.map((entry) => (
-                        <Command.Item
-                          key={entry.id}
-                          value={String(entry.id)}
-                          onSelect={() => choose(entry.id)}
-                          data-chosen={chosen.includes(entry.id)}
-                        >
-                          <CatalogImage key={entry.icon} entry={entry} />
-                          <span>{entry.name}</span>
-                          <small>
-                            ID {entry.id}
-                            {chosen.includes(entry.id) ? ' ✓' : ''}
-                          </small>
-                        </Command.Item>
-                      ))}
+              {/* Floating Popup Modal for Advanced Filters — NEVER crushes the item grid! */}
+              {showFilters && (
+                <div className="fgaa-catalog-filter-popover" aria-label={t('catalog.advanced.title')}>
+                  <div className="fgaa-catalog-filter-head">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text-primary">
+                      <SlidersHorizontal size={14} className="text-accent" aria-hidden="true" />
+                      {t('catalog.advanced.title')}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        className="fgaa-catalog-filter-reset"
+                        onClick={handleResetFilters}
+                      >
+                        {isServant || isCe
+                          ? t('catalog.advanced.resetPreserveExclusions')
+                          : t('catalog.resetFilters')}
+                      </button>
+                      <button
+                        type="button"
+                        className="fgaa-catalog-filter-done"
+                        onClick={() => setShowFilters(false)}
+                      >
+                        完成
+                      </button>
+                    </div>
                   </div>
-                </>
+
+                  <div className="fgaa-catalog-filter-scroll">
+                    {Object.keys(result?.facets ?? {}).length > 0 && (
+                      <div className="fgaa-catalog-adv-row">
+                        {Object.entries(result?.facets ?? {}).map(([key, values]) => (
+                          <label key={key}>
+                            {t(`catalog.facets.${key}`, { defaultValue: key })}
+                            <select
+                              aria-label={t(`catalog.facets.${key}`, { defaultValue: key })}
+                              value={filters[key] === undefined ? '' : String(filters[key])}
+                              onChange={(event) => {
+                                const picked = values.find((value) => String(value) === event.target.value);
+                                setFilters((previous) => {
+                                  const next = { ...previous };
+                                  if (picked === undefined) delete next[key];
+                                  else next[key] = picked;
+                                  return next;
+                                });
+                                setOffset(0);
+                              }}
+                            >
+                              <option value="">{t('catalog.any')}</option>
+                              {values.map((value) => (
+                                <option key={String(value)} value={String(value)}>
+                                  {value}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+
+                    {(isServant || isCe) && (
+                      <div className="fgaa-catalog-advanced">
+                        <div className="fgaa-catalog-adv-row">
+                          <label>
+                            {t('catalog.advanced.sortBy')}
+                            <select
+                              aria-label={t('catalog.advanced.sortBy')}
+                              value={currentSort.key}
+                              onChange={(e) => setSortKey(e.target.value as CatalogSortKey)}
+                            >
+                              {CATALOG_SORT_KEYS.map((k) => (
+                                <option key={k} value={k}>
+                                  {t(`catalog.advanced.sortKeys.${k}`)}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            {t('catalog.advanced.sortDirection')}
+                            <select
+                              aria-label={t('catalog.advanced.sortDirection')}
+                              value={currentSort.direction}
+                              onChange={(e) => setSortDirection(e.target.value as SortDirection)}
+                            >
+                              <option value="asc">{t('catalog.advanced.directions.asc')}</option>
+                              <option value="desc">{t('catalog.advanced.directions.desc')}</option>
+                            </select>
+                          </label>
+                          <div className="fgaa-catalog-pill-group" role="group" aria-label={t('catalog.advanced.rarity')}>
+                            <span>{t('catalog.advanced.rarity')}:</span>
+                            {CATALOG_RARITIES.map((rarity) => {
+                              const active = isServant
+                                ? servantPrefs.filter.rarities.includes(rarity)
+                                : cePrefs.filter.rarities.includes(rarity);
+                              return (
+                                <button
+                                  key={rarity}
+                                  type="button"
+                                  className="fgaa-catalog-pill"
+                                  aria-pressed={active}
+                                  onClick={() => toggleRarity(rarity)}
+                                >
+                                  {rarity}★
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {isServant && (
+                          <>
+                            <div className="fgaa-catalog-adv-row">
+                              <div className="fgaa-catalog-pill-group" role="group" aria-label={t('catalog.advanced.attribute')}>
+                                <span>{t('catalog.advanced.attribute')}:</span>
+                                {SERVANT_ATTRIBUTES.map((attr) => (
+                                  <button
+                                    key={attr}
+                                    type="button"
+                                    className="fgaa-catalog-pill"
+                                    aria-pressed={servantPrefs.filter.attributes.includes(attr)}
+                                    onClick={() =>
+                                      setServantPrefs((p) => ({
+                                        ...p,
+                                        filter: {
+                                          ...p.filter,
+                                          attributes: toggleArrayValue(p.filter.attributes, attr),
+                                        },
+                                      }))
+                                    }
+                                  >
+                                    {t(`catalog.advanced.attributes.${attr}`)}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="fgaa-catalog-pill-group" role="group" aria-label={t('catalog.advanced.gender')}>
+                                <span>{t('catalog.advanced.gender')}:</span>
+                                {SERVANT_GENDERS.map((g) => (
+                                  <button
+                                    key={g}
+                                    type="button"
+                                    className="fgaa-catalog-pill"
+                                    aria-pressed={servantPrefs.filter.genders.includes(g)}
+                                    onClick={() =>
+                                      setServantPrefs((p) => ({
+                                        ...p,
+                                        filter: {
+                                          ...p.filter,
+                                          genders: toggleArrayValue(p.filter.genders, g),
+                                        },
+                                      }))
+                                    }
+                                  >
+                                    {t(`catalog.advanced.genders.${g}`)}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="fgaa-catalog-adv-row">
+                              <label>
+                                {t('catalog.advanced.npColor')}
+                                <select
+                                  aria-label={t('catalog.advanced.npColor')}
+                                  value={servantPrefs.filter.npMatch.color ?? ''}
+                                  onChange={(e) =>
+                                    setServantPrefs((p) => ({
+                                      ...p,
+                                      filter: {
+                                        ...p.filter,
+                                        npMatch: {
+                                          ...p.filter.npMatch,
+                                          color: e.target.value ? (e.target.value as NpColor) : null,
+                                        },
+                                      },
+                                    }))
+                                  }
+                                >
+                                  <option value="">{t('catalog.any')}</option>
+                                  {NP_COLORS.map((c) => (
+                                    <option key={c} value={c}>
+                                      {t(`catalog.advanced.npColors.${c}`)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label>
+                                {t('catalog.advanced.npTarget')}
+                                <select
+                                  aria-label={t('catalog.advanced.npTarget')}
+                                  value={servantPrefs.filter.npMatch.target ?? ''}
+                                  onChange={(e) =>
+                                    setServantPrefs((p) => ({
+                                      ...p,
+                                      filter: {
+                                        ...p.filter,
+                                        npMatch: {
+                                          ...p.filter.npMatch,
+                                          target: e.target.value ? (e.target.value as NpTargetScope) : null,
+                                        },
+                                      },
+                                    }))
+                                  }
+                                >
+                                  <option value="">{t('catalog.any')}</option>
+                                  {NP_TARGET_SCOPES.map((s) => (
+                                    <option key={s} value={s}>
+                                      {t(`catalog.advanced.npTargets.${s}`)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label>
+                                {t('catalog.advanced.traits')}
+                                <input
+                                  type="text"
+                                  value={traitText}
+                                  placeholder="e.g. 2000, 2001"
+                                  onChange={(e) => {
+                                    setTraitText(e.target.value);
+                                    const ids = parseTraitIdsInput(e.target.value);
+                                    setServantPrefs((p) => ({
+                                      ...p,
+                                      filter: { ...p.filter, traits: { ...p.filter.traits, ids } },
+                                    }));
+                                  }}
+                                />
+                              </label>
+                              <label>
+                                {t('catalog.advanced.traitsMode')}
+                                <select
+                                  aria-label={t('catalog.advanced.traitsMode')}
+                                  value={servantPrefs.filter.traits.mode}
+                                  onChange={(e) =>
+                                    setServantPrefs((p) => ({
+                                      ...p,
+                                      filter: {
+                                        ...p.filter,
+                                        traits: { ...p.filter.traits, mode: e.target.value as 'all' | 'any' },
+                                      },
+                                    }))
+                                  }
+                                >
+                                  <option value="all">{t('catalog.advanced.modeAll')}</option>
+                                  <option value="any">{t('catalog.advanced.modeAny')}</option>
+                                </select>
+                              </label>
+                            </div>
+
+                            <div className="fgaa-catalog-adv-row">
+                              <label className="fgaa-catalog-inline-check">
+                                <input
+                                  type="checkbox"
+                                  disabled={!hasInventory}
+                                  checked={servantPrefs.filter.ownedOnly}
+                                  onChange={(e) =>
+                                    setServantPrefs((p) => ({
+                                      ...p,
+                                      filter: { ...p.filter, ownedOnly: e.target.checked },
+                                    }))
+                                  }
+                                />
+                                {t('catalog.advanced.ownedOnly')}
+                              </label>
+                              <label>
+                                {t('catalog.advanced.bondMin')}
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={15}
+                                  disabled={!hasInventory}
+                                  value={servantPrefs.filter.bondMin ?? ''}
+                                  onChange={(e) =>
+                                    setServantPrefs((p) => ({
+                                      ...p,
+                                      filter: { ...p.filter, bondMin: parseOptionalInt(e.target.value, 0, 15) },
+                                    }))
+                                  }
+                                />
+                              </label>
+                              <label>
+                                {t('catalog.advanced.bondMax')}
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={15}
+                                  disabled={!hasInventory}
+                                  value={servantPrefs.filter.bondMax ?? ''}
+                                  onChange={(e) =>
+                                    setServantPrefs((p) => ({
+                                      ...p,
+                                      filter: { ...p.filter, bondMax: parseOptionalInt(e.target.value, 0, 15) },
+                                    }))
+                                  }
+                                />
+                              </label>
+                            </div>
+                            {!hasInventory && (
+                              <p className="fgaa-catalog-hint">{t('catalog.advanced.inventoryDisabledHint')}</p>
+                            )}
+                          </>
+                        )}
+
+                        {isCe && (
+                          <>
+                            <div className="fgaa-catalog-adv-row">
+                              <div className="fgaa-catalog-pill-group" role="group" aria-label={t('catalog.advanced.previewMode')}>
+                                <span>{t('catalog.advanced.previewMode')}:</span>
+                                <button
+                                  type="button"
+                                  className="fgaa-catalog-pill"
+                                  aria-pressed={!previewMlb}
+                                  onClick={() => setPreviewMlb(false)}
+                                >
+                                  {t('catalog.advanced.previewBase')}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="fgaa-catalog-pill"
+                                  aria-pressed={previewMlb}
+                                  onClick={() => setPreviewMlb(true)}
+                                >
+                                  {t('catalog.advanced.previewMlb')}
+                                </button>
+                              </div>
+                              <div className="fgaa-catalog-pill-group" role="group" aria-label={t('catalog.advanced.ceType')}>
+                                <span>{t('catalog.advanced.ceType')}:</span>
+                                {CE_KINDS.map((ceType) => (
+                                  <button
+                                    key={ceType}
+                                    type="button"
+                                    className="fgaa-catalog-pill"
+                                    aria-pressed={cePrefs.filter.ceTypes.includes(ceType)}
+                                    onClick={() =>
+                                      setCePrefs((p) => ({
+                                        ...p,
+                                        filter: {
+                                          ...p.filter,
+                                          ceTypes: toggleArrayValue(p.filter.ceTypes, ceType),
+                                        },
+                                      }))
+                                    }
+                                  >
+                                    {t(`catalog.advanced.ceTypes.${ceType}`)}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="fgaa-catalog-adv-row">
+                              <label>
+                                {t('catalog.advanced.ceSource')}
+                                <input
+                                  type="text"
+                                  value={ceSourceText}
+                                  placeholder="gacha, event..."
+                                  onChange={(e) => {
+                                    setCeSourceText(e.target.value);
+                                    const sources = e.target.value
+                                      .split(/[\s,，;]+/)
+                                      .map((s) => s.trim())
+                                      .filter(Boolean);
+                                    setCePrefs((p) => ({
+                                      ...p,
+                                      filter: { ...p.filter, sources },
+                                    }));
+                                  }}
+                                />
+                              </label>
+                              <label>
+                                {t('catalog.advanced.statLeaning')}
+                                <select
+                                  aria-label={t('catalog.advanced.statLeaning')}
+                                  value={cePrefs.filter.statLeaning ?? ''}
+                                  onChange={(e) =>
+                                    setCePrefs((p) => ({
+                                      ...p,
+                                      filter: {
+                                        ...p.filter,
+                                        statLeaning: e.target.value ? (e.target.value as CeStatLeaning) : null,
+                                      },
+                                    }))
+                                  }
+                                >
+                                  <option value="">{t('catalog.any')}</option>
+                                  {CE_STAT_LEANINGS.map((s) => (
+                                    <option key={s} value={s}>
+                                      {t(`catalog.advanced.statLeanings.${s}`)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            </div>
+
+                            <div className="fgaa-catalog-adv-row">
+                              <label>
+                                {t('catalog.advanced.costMin')}
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={20}
+                                  value={cePrefs.filter.costMin ?? ''}
+                                  onChange={(e) =>
+                                    setCePrefs((p) => ({
+                                      ...p,
+                                      filter: { ...p.filter, costMin: parseOptionalInt(e.target.value, 0, 20) },
+                                    }))
+                                  }
+                                />
+                              </label>
+                              <label>
+                                {t('catalog.advanced.costMax')}
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={20}
+                                  value={cePrefs.filter.costMax ?? ''}
+                                  onChange={(e) =>
+                                    setCePrefs((p) => ({
+                                      ...p,
+                                      filter: { ...p.filter, costMax: parseOptionalInt(e.target.value, 0, 20) },
+                                    }))
+                                  }
+                                />
+                              </label>
+                              <label>
+                                {t('catalog.advanced.startingNpMin')}
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={100}
+                                  value={cePrefs.filter.startingNpMin ?? ''}
+                                  onChange={(e) =>
+                                    setCePrefs((p) => ({
+                                      ...p,
+                                      filter: {
+                                        ...p.filter,
+                                        startingNpMin: parseOptionalInt(e.target.value, 0, 100),
+                                      },
+                                    }))
+                                  }
+                                />
+                              </label>
+                              <label>
+                                {t('catalog.advanced.startingNpMax')}
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={100}
+                                  value={cePrefs.filter.startingNpMax ?? ''}
+                                  onChange={(e) =>
+                                    setCePrefs((p) => ({
+                                      ...p,
+                                      filter: {
+                                        ...p.filter,
+                                        startingNpMax: parseOptionalInt(e.target.value, 0, 100),
+                                      },
+                                    }))
+                                  }
+                                />
+                              </label>
+                            </div>
+
+                            <div className="fgaa-catalog-adv-row">
+                              <label className="fgaa-catalog-inline-check">
+                                <input
+                                  type="checkbox"
+                                  checked={cePrefs.filter.includeConditionalNp}
+                                  onChange={(e) =>
+                                    setCePrefs((p) => ({
+                                      ...p,
+                                      filter: { ...p.filter, includeConditionalNp: e.target.checked },
+                                    }))
+                                  }
+                                />
+                                {t('catalog.advanced.includeConditionalNp')}
+                              </label>
+                              <label className="fgaa-catalog-inline-check">
+                                <input
+                                  type="checkbox"
+                                  checked={cePrefs.filter.requireMlbFilter}
+                                  onChange={(e) =>
+                                    setCePrefs((p) => ({
+                                      ...p,
+                                      filter: { ...p.filter, requireMlbFilter: e.target.checked },
+                                    }))
+                                  }
+                                />
+                                {t('catalog.advanced.requireMlbFilter')}
+                              </label>
+                              <label className="fgaa-catalog-inline-check">
+                                <input
+                                  type="checkbox"
+                                  checked={cePrefs.filter.eventBonusOnly}
+                                  onChange={(e) =>
+                                    setCePrefs((p) => ({
+                                      ...p,
+                                      filter: { ...p.filter, eventBonusOnly: e.target.checked },
+                                    }))
+                                  }
+                                />
+                                {t('catalog.advanced.eventBonusOnly')}
+                              </label>
+                              <label className="fgaa-catalog-inline-check">
+                                <input
+                                  type="checkbox"
+                                  checked={cePrefs.filter.bondBonusOnly}
+                                  onChange={(e) =>
+                                    setCePrefs((p) => ({
+                                      ...p,
+                                      filter: { ...p.filter, bondBonusOnly: e.target.checked },
+                                    }))
+                                  }
+                                />
+                                {t('catalog.advanced.bondBonusOnly')}
+                              </label>
+                              <label className="fgaa-catalog-inline-check">
+                                <input
+                                  type="checkbox"
+                                  disabled={!hasInventory}
+                                  checked={cePrefs.filter.ownedOnly}
+                                  onChange={(e) =>
+                                    setCePrefs((p) => ({
+                                      ...p,
+                                      filter: { ...p.filter, ownedOnly: e.target.checked },
+                                    }))
+                                  }
+                                />
+                                {t('catalog.advanced.ownedOnly')}
+                              </label>
+                              <label className="fgaa-catalog-inline-check">
+                                <input
+                                  type="checkbox"
+                                  disabled={!hasInventory}
+                                  checked={cePrefs.filter.confirmedMlbOnly}
+                                  onChange={(e) =>
+                                    setCePrefs((p) => ({
+                                      ...p,
+                                      filter: { ...p.filter, confirmedMlbOnly: e.target.checked },
+                                    }))
+                                  }
+                                />
+                                {t('catalog.advanced.confirmedMlbOnly')}
+                              </label>
+                            </div>
+                            {!hasInventory && (
+                              <p className="fgaa-catalog-hint">{t('catalog.advanced.inventoryDisabledHint')}</p>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
               )}
-            </Command.List>
+            </div>
 
             {!busy && !error && result && (
               <div className="fgaa-catalog-paging">
-                <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 48))}>
+                <button
+                  type="button"
+                  disabled={offset === 0}
+                  onClick={() => setOffset(Math.max(0, offset - 48))}
+                >
                   {t('catalog.previous')}
                 </button>
-                <span>
+                <span className="text-center text-xs text-text-secondary">
                   {t('catalog.total', { count: result.total })}
                   {(isServant || isCe) && displayedCount !== result.entries.length
                     ? ` · ${t('catalog.advanced.filteredCount', {
@@ -939,6 +1246,7 @@ export function CatalogPicker({
                     : ''}
                 </span>
                 <button
+                  type="button"
                   disabled={result.nextOffset === null}
                   onClick={() => setOffset(result.nextOffset ?? offset)}
                 >

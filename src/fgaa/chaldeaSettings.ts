@@ -83,23 +83,24 @@ export function bindChaldeaWindow(value: Window | null) {
   stopAppearanceSync?.();
   moduleWindow = value;
   if (!value) return;
+  let lastPayload = '';
   const sync = () => {
     const root = document.documentElement;
     const style = getComputedStyle(root);
     const mobile = '__FGAA_ANDROID__' in window;
-    value.postMessage(
-      JSON.stringify({
-        type: 'fgaa.chaldea.appearance',
-        version: 1,
-        mobile,
-        hostNavigation: mobile,
-        dark: root.classList.contains('dark'),
-        accent: style.getPropertyValue('--color-accent').trim(),
-        background: style.getPropertyValue('--color-bg-primary').trim(),
-        surface: style.getPropertyValue('--color-bg-secondary').trim(),
-      }),
-      window.location.origin,
-    );
+    const payload = JSON.stringify({
+      type: 'fgaa.chaldea.appearance',
+      version: 1,
+      mobile,
+      hostNavigation: mobile,
+      dark: root.classList.contains('dark'),
+      accent: style.getPropertyValue('--color-accent').trim(),
+      background: style.getPropertyValue('--color-bg-primary').trim(),
+      surface: style.getPropertyValue('--color-bg-secondary').trim(),
+    });
+    if (payload === lastPayload) return;
+    lastPayload = payload;
+    value.postMessage(payload, window.location.origin);
   };
   const ready = (event: MessageEvent) => {
     if (
@@ -111,6 +112,7 @@ export function bindChaldeaWindow(value: Window | null) {
     try {
       const data = JSON.parse(event.data);
       if (data.type === 'fgaa.chaldea.ready' && data.version === 1) {
+        lastPayload = '';
         sync();
         if (pendingRoute) {
           navigateChaldeaRoute(pendingRoute);
@@ -118,6 +120,8 @@ export function bindChaldeaWindow(value: Window | null) {
         if (useShellNavigationStore.getState().chaldeaData.skipped) {
           sendChaldeaDataAction('skip');
         }
+      } else if (data.type === 'fgaa.chaldea.openDrawer' && data.version === 1) {
+        useShellNavigationStore.getState().setDrawerOpen(true);
       } else if (
         data.type === 'fgaa.chaldea.route' &&
         data.version === 1 &&
