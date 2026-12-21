@@ -1,12 +1,26 @@
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight, Square, CheckCircle2, AlertTriangle, Loader2, XCircle, PauseCircle } from 'lucide-react';
 import type { LongTaskStatus, SkillProgressCardModel, SkillStageState } from './types';
+
+function isExternalSkillStage(stage: SkillStageState): boolean {
+  if (stage.visualPayload?.skillOrigin === 'external') return true;
+  return stage.skillId.startsWith('ext.') || stage.skillId.startsWith('ext:');
+}
+
+function getExternalSourceLabel(stage: SkillStageState): string | undefined {
+  return typeof stage.visualPayload?.skillSourceLabel === 'string'
+    ? stage.visualPayload.skillSourceLabel
+    : undefined;
+}
 
 function StatusBadge({ status }: { status: LongTaskStatus }) {
   const map: Record<LongTaskStatus, { label: string; cls: string }> = {
     queued: { label: '排队中', cls: 'text-text-secondary' },
     running: { label: '运行中', cls: 'text-accent' },
+    pausing: { label: '正在暂停', cls: 'text-amber-500' },
     awaiting_confirmation: { label: '待确认', cls: 'text-amber-500' },
+    waiting_network: { label: '等待网络', cls: 'text-amber-500' },
     paused: { label: '已暂停', cls: 'text-amber-500' },
     completed: { label: '已完成', cls: 'text-emerald-500' },
     failed: { label: '失败', cls: 'text-red-500' },
@@ -15,10 +29,14 @@ function StatusBadge({ status }: { status: LongTaskStatus }) {
   const info = map[status];
   return (
     <span className={`inline-flex items-center gap-1 text-xs font-medium ${info.cls}`}>
-      {status === 'running' && <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />}
+      {(status === 'running' || status === 'pausing') && (
+        <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+      )}
       {status === 'completed' && <CheckCircle2 className="h-3.5 w-3.5" />}
       {status === 'failed' && <XCircle className="h-3.5 w-3.5" />}
-      {(status === 'paused' || status === 'awaiting_confirmation') && <PauseCircle className="h-3.5 w-3.5" />}
+      {(status === 'paused' || status === 'awaiting_confirmation' || status === 'waiting_network') && (
+        <PauseCircle className="h-3.5 w-3.5" />
+      )}
       {status === 'cancelled' && <AlertTriangle className="h-3.5 w-3.5" />}
       <span>{info.label}</span>
     </span>
@@ -127,6 +145,7 @@ export function SkillProgressCard({
   card: SkillProgressCardModel;
   onStop?: (taskId: string) => void;
 }) {
+  const { t } = useTranslation('fgaa');
   const [expanded, setExpanded] = useState(card.expanded);
   const isActive =
     card.status === 'running' || card.status === 'queued' || card.status === 'paused';
@@ -134,6 +153,8 @@ export function SkillProgressCard({
   const activeStage =
     card.stages.find((s) => s.stepId === card.activeStepId) ??
     card.stages[card.stages.length - 1];
+  const externalStage = card.stages.find(isExternalSkillStage);
+  const externalBadgeLabel = t('ugc.skills.externalBadge', { defaultValue: '外部' });
 
   return (
     <section
@@ -153,6 +174,14 @@ export function SkillProgressCard({
             <ChevronRight className="h-4 w-4 shrink-0 text-text-secondary" />
           )}
           <span className="truncate font-medium text-text-primary">{card.title}</span>
+          {externalStage && (
+            <span
+              title={getExternalSourceLabel(externalStage) ?? externalBadgeLabel}
+              className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+            >
+              {externalBadgeLabel}
+            </span>
+          )}
         </button>
         <div className="flex shrink-0 items-center gap-2">
           <StatusBadge status={card.status} />
@@ -221,7 +250,17 @@ export function SkillProgressCard({
           {card.stages.map((stage) => (
             <div key={stage.stepId} className="rounded bg-bg-primary/60 p-2">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-text-primary">{stage.title}</span>
+                <span className="inline-flex items-center gap-1.5 font-medium text-text-primary">
+                  <span>{stage.title}</span>
+                  {isExternalSkillStage(stage) && (
+                    <span
+                      title={getExternalSourceLabel(stage) ?? externalBadgeLabel}
+                      className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                    >
+                      {externalBadgeLabel}
+                    </span>
+                  )}
+                </span>
                 <StatusBadge status={stage.status} />
               </div>
               {stage.summary && (

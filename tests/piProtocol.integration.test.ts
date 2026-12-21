@@ -31,7 +31,7 @@ before(async () => {
     configFile: false,
     cacheDir: join(tmpdir(), `mxu-pi-tests-${process.pid}`),
     optimizeDeps: { noDiscovery: true, include: [] },
-    server: { middlewareMode: true, hmr: false },
+    server: { middlewareMode: true, hmr: false, watch: null },
     resolve: { alias: { '@': join(root, 'src') } },
   });
   pipeline = await server.ssrLoadModule('/src/utils/pipelineOverride.ts');

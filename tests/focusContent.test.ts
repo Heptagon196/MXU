@@ -27,7 +27,7 @@ before(async () => {
     configFile: false,
     cacheDir: join(tmpdir(), `mxu-focus-tests-${process.pid}`),
     optimizeDeps: { noDiscovery: true, include: [] },
-    server: { middlewareMode: true, hmr: false },
+    server: { middlewareMode: true, hmr: false, watch: null },
     resolve: {
       alias: [
         { find: /^@\/services\/contentResolver$/, replacement: rendererId },

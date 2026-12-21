@@ -1,4 +1,5 @@
-import { getChaldeaWindow } from './chaldeaSettings';
+import { invoke } from '@tauri-apps/api/core';
+import { ensureChaldeaWarmup, getChaldeaWindow } from './chaldeaSettings';
 import { chaldeaRegions, type ChaldeaRegion } from './chaldeaConfig';
 
 export type CatalogKind = 'servant' | 'craftEssence' | 'commandCode' | 'item' | 'mysticCode' | 'quest' | 'skill';
@@ -183,8 +184,57 @@ export function validateCatalogResult(value: unknown, query: CatalogQuery): Cata
   return structuredClone(value) as unknown as CatalogResult;
 }
 
-/** Same-origin read RPC. This timeout never configures or cancels a data download. */
-export function queryChaldeaCatalog(query: CatalogQuery, signal?: AbortSignal): Promise<CatalogResult> {
+/**
+ * Read-only catalog query.
+ * Uses the Native Rust Chaldea Data Engine directly in Tauri/WebUI (~5-15ms, zero Flutter),
+ * falling back to the same-origin postMessage bridge when a mock/iframe window is bound.
+ */
+export async function queryChaldeaCatalog(
+  query: CatalogQuery,
+  signal?: AbortSignal,
+): Promise<CatalogResult> {
+  if (signal?.aborted) {
+    throw new DOMException('Cancelled', 'AbortError');
+  }
+
+  // Primary path: Native Rust Chaldea Engine on Tauri (Android + Desktop)
+  if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && !getChaldeaWindow()) {
+    const raw = await invoke<unknown>('chaldea_query_catalog', { query });
+    if (signal?.aborted) {
+      throw new DOMException('Cancelled', 'AbortError');
+    }
+    return validateCatalogResult(raw, query);
+  }
+
+  // Legacy/Test postMessage path when a Chaldea iframe/mock window is bound
+  if (getChaldeaWindow()) {
+    return queryChaldeaCatalogViaBridge(query, signal);
+  }
+
+  // Standalone WebUI HTTP fallback
+  try {
+    const resp = await fetch('/api/chaldea/catalog', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(query),
+      signal,
+    });
+    if (resp.ok) {
+      const raw = (await resp.json()) as unknown;
+      return validateCatalogResult(raw, query);
+    }
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+  }
+
+  return queryChaldeaCatalogViaBridge(query, signal);
+}
+
+function queryChaldeaCatalogViaBridge(
+  query: CatalogQuery,
+  signal?: AbortSignal,
+): Promise<CatalogResult> {
+  ensureChaldeaWarmup();
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(new DOMException('Cancelled', 'AbortError')); return; }
     const id = crypto.randomUUID();

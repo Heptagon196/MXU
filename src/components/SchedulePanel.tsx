@@ -2,6 +2,8 @@ import { useState, useRef, useEffect, useCallback, type SyntheticEvent } from 'r
 import { useTranslation } from 'react-i18next';
 import {
   Clock,
+  Bell,
+  Play,
   Plus,
   X,
   ChevronDown,
@@ -12,6 +14,15 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import type { SchedulePolicy } from '@/types/interface';
+import {
+  applyScheduleEditFromDevice,
+  canTransferScheduleExecutor,
+  confirmScheduleDeactivation,
+  getLocalScheduleDeviceId,
+  getLocalTimezone,
+  transferScheduleExecutor,
+} from '@/services/scheduleService';
+import { notifySyncDirty } from '@/fgaa/sync/syncCoordinator';
 import clsx from 'clsx';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -42,6 +53,9 @@ function PolicyCard({
 }) {
   const { t } = useTranslation();
   const { confirmBeforeDelete } = useAppStore();
+  const localDeviceId = getLocalScheduleDeviceId();
+  const isExecutorDevice = !policy.executorDeviceId || policy.executorDeviceId === localDeviceId;
+  const transferCheck = canTransferScheduleExecutor(policy, localDeviceId);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [timeDraft, setTimeDraft] = useState('08:00');
   const timeToAdd = MINUTE_TIME_PATTERN.exec(timeDraft)?.[1];
@@ -104,11 +118,50 @@ function PolicyCard({
     >
       {/* 卡片头部 */}
       <div className="flex items-center gap-2 p-3">
-        {/* 策略名称 */}
+        {/* 策略名称与动作徽章 */}
         <div className="flex-1 min-w-0">
-          <span className="text-sm font-medium text-text-primary truncate block">
-            {policy.name}
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span
+              className={clsx(
+                'inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium',
+                policy.actionType === 'notify'
+                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                  : 'bg-accent/15 text-accent',
+              )}
+            >
+              {policy.actionType === 'notify' ? (
+                <>
+                  <Bell className="h-2.5 w-2.5" />
+                  弹窗提醒
+                </>
+              ) : (
+                <>
+                  <Play className="h-2.5 w-2.5" />
+                  执行任务
+                </>
+              )}
+            </span>
+            <span className="text-sm font-medium text-text-primary truncate block">
+              {policy.name}
+            </span>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] text-text-secondary">
+              {isExecutorDevice
+                ? '执行设备：本机'
+                : `执行设备：${policy.executorDeviceName ?? policy.executorDeviceId}`}
+            </span>
+            {policy.pendingExecutorAck && (
+              <span className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-300">
+                等待执行设备同步
+              </span>
+            )}
+          </div>
+          {policy.oneShotDate && (
+            <span className="text-[11px] text-text-muted block mt-0.5">
+              单次日期：{policy.oneShotDate} · {formatTimes()}
+            </span>
+          )}
         </div>
 
         {/* 单个策略启用开关（靠右，位于展开按钮左侧） */}
@@ -173,6 +226,93 @@ function PolicyCard({
               )}
             />
           </div>
+
+          {/* 触发动作类型：执行任务 vs 弹窗通知提醒 */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-text-secondary">触发动作</label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onUpdate({ actionType: 'run_task' })}
+                className={clsx(
+                  'flex items-center justify-center gap-1.5 rounded border px-2 py-1.5 text-xs transition-colors',
+                  (policy.actionType ?? 'run_task') === 'run_task'
+                    ? 'border-accent bg-accent text-on-accent'
+                    : 'border-border bg-bg-primary text-text-secondary hover:border-accent',
+                )}
+              >
+                <Play className="h-3.5 w-3.5" />
+                执行新任务
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdate({
+                    actionType: 'notify',
+                    notificationTitle: policy.notificationTitle || policy.name,
+                  })
+                }
+                className={clsx(
+                  'flex items-center justify-center gap-1.5 rounded border px-2 py-1.5 text-xs transition-colors',
+                  policy.actionType === 'notify'
+                    ? 'border-accent bg-accent text-on-accent'
+                    : 'border-border bg-bg-primary text-text-secondary hover:border-accent',
+                )}
+              >
+                <Bell className="h-3.5 w-3.5" />
+                定时弹窗通知
+              </button>
+            </div>
+          </div>
+
+          {policy.actionType === 'notify' && (
+            <div className="space-y-2 rounded border border-border bg-bg-primary/60 p-2.5">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-text-secondary">通知标题</label>
+                <input
+                  type="text"
+                  value={policy.notificationTitle ?? ''}
+                  placeholder={policy.name || '定时提醒'}
+                  onChange={(e) => onUpdate({ notificationTitle: e.target.value })}
+                  className="w-full rounded border border-border bg-bg-primary px-2 py-1 text-xs text-text-primary focus:border-accent focus:outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-text-secondary">提醒内容</label>
+                <textarea
+                  rows={2}
+                  value={policy.notificationBody ?? ''}
+                  placeholder="到点弹出系统与应用内提醒，不会自动启动游戏任务"
+                  onChange={(e) => onUpdate({ notificationBody: e.target.value })}
+                  className="w-full rounded border border-border bg-bg-primary px-2 py-1 text-xs text-text-primary focus:border-accent focus:outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-text-secondary">
+                  单次日期（可选，留空按下方星期重复）
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="date"
+                    value={policy.oneShotDate ?? ''}
+                    onChange={(e) =>
+                      onUpdate({ oneShotDate: e.target.value.trim() || undefined })
+                    }
+                    className="flex-1 rounded border border-border bg-bg-primary px-2 py-1 text-xs text-text-primary focus:border-accent focus:outline-none"
+                  />
+                  {policy.oneShotDate && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdate({ oneShotDate: undefined })}
+                      className="rounded border border-border px-2 py-1 text-xs text-text-secondary hover:bg-bg-hover"
+                    >
+                      改为周期
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* 重复日期选择 */}
           <div className="space-y-1.5">
@@ -283,6 +423,57 @@ function PolicyCard({
             </p>
           </div>
 
+          {/* 跨端执行设备与停用确认 */}
+          <div className="space-y-1.5 rounded border border-border bg-bg-primary/60 p-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-text-secondary">唯一执行设备</span>
+              <span className="text-text-primary">
+                {isExecutorDevice
+                  ? '本机'
+                  : (policy.executorDeviceName ?? policy.executorDeviceId)}
+              </span>
+            </div>
+            {policy.pendingExecutorAck && (
+              <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                等待执行设备同步：若原执行设备当前离线，可能仍按旧规则执行。
+              </p>
+            )}
+            {policy.lastTriggerResult && (
+              <p className="text-[11px] text-text-muted">
+                最近触发：{policy.lastTriggerResult.triggeredAt}（{policy.lastTriggerResult.status}）
+              </p>
+            )}
+            {isExecutorDevice ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const res = confirmScheduleDeactivation(policy, localDeviceId);
+                  if (res.ok) onUpdate(res.policy);
+                }}
+                className="rounded border border-border bg-bg-secondary px-2 py-1 text-[11px] text-text-secondary hover:bg-bg-hover"
+              >
+                {policy.deactivationConfirmedBy === localDeviceId
+                  ? '已确认停用本机执行权（等待其他设备接管）'
+                  : '确认停用本机执行权以允许转移'}
+              </button>
+            ) : transferCheck.allowed ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const res = transferScheduleExecutor(policy, localDeviceId, '本机');
+                  if (res.ok) onUpdate(res.policy);
+                }}
+                className="rounded border border-accent bg-accent/15 px-2 py-1 text-[11px] font-medium text-accent hover:bg-accent/25"
+              >
+                原端已确认停用 · 接管为本机执行
+              </button>
+            ) : (
+              <p className="text-[11px] text-text-muted">
+                更换执行设备须先由原设备确认停用；原设备丢失或离线时不会自动转移。
+              </p>
+            )}
+          </div>
+
           {/* 摘要显示 */}
           <div className="pt-2 border-t border-border">
             <p className="text-xs text-text-secondary">
@@ -330,24 +521,48 @@ export function SchedulePolicyEditor({ instanceId }: { instanceId: string }) {
   const policies = instance?.schedulePolicies || [];
   const anyEnabled = policies.some((p) => p.enabled);
 
-  const handleAddPolicy = useCallback(() => {
-    const newPolicy: SchedulePolicy = {
-      id: generateId(),
-      name: `${t('schedule.defaultPolicyName')} ${policies.length + 1}`,
-      enabled: true,
-      weekdays: [1, 2, 3, 4, 5],
-      times: ['08:00'],
-    };
-    updateInstance(instanceId, {
-      schedulePolicies: [...policies, newPolicy],
-    });
-    setExpandedPolicyId(newPolicy.id);
-  }, [instanceId, policies, t, updateInstance]);
+  const handleAddPolicy = useCallback(
+    (actionType: 'run_task' | 'notify' = 'run_task') => {
+      const isNotify = actionType === 'notify';
+      const localDeviceId = getLocalScheduleDeviceId();
+      const newPolicy: SchedulePolicy = {
+        id: generateId(),
+        name: isNotify
+          ? `定时提醒 ${policies.length + 1}`
+          : `${t('schedule.defaultPolicyName')} ${policies.length + 1}`,
+        enabled: true,
+        weekdays: isNotify ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5],
+        times: ['08:00'],
+        timezone: getLocalTimezone(),
+        executorDeviceId: localDeviceId,
+        executorDeviceName: '本机',
+        pendingExecutorAck: false,
+        updatedAt: new Date().toISOString(),
+        actionType,
+        ...(isNotify
+          ? {
+              notificationTitle: `定时提醒 ${policies.length + 1}`,
+              notificationBody: '到点提醒：请检查 FGO 体力、活动兑换或养成计划。',
+            }
+          : {}),
+      };
+      updateInstance(instanceId, {
+        schedulePolicies: [...policies, newPolicy],
+      });
+      notifySyncDirty('schedule');
+      setExpandedPolicyId(newPolicy.id);
+    },
+    [instanceId, policies, t, updateInstance],
+  );
 
   const handleUpdatePolicy = useCallback(
     (policyId: string, updates: Partial<SchedulePolicy>) => {
-      const updatedPolicies = policies.map((p) => (p.id === policyId ? { ...p, ...updates } : p));
+      const localDeviceId = getLocalScheduleDeviceId();
+      const updatedPolicies = policies.map((p) =>
+        p.id === policyId ? applyScheduleEditFromDevice(p, updates, localDeviceId) : p,
+      );
       updateInstance(instanceId, { schedulePolicies: updatedPolicies });
+      notifySyncDirty('schedule');
     },
     [instanceId, policies, updateInstance],
   );
@@ -356,6 +571,7 @@ export function SchedulePolicyEditor({ instanceId }: { instanceId: string }) {
     (policyId: string) => {
       const updatedPolicies = policies.filter((p) => p.id !== policyId);
       updateInstance(instanceId, { schedulePolicies: updatedPolicies });
+      notifySyncDirty('schedule');
       if (expandedPolicyId === policyId) {
         setExpandedPolicyId(null);
       }
@@ -372,16 +588,32 @@ export function SchedulePolicyEditor({ instanceId }: { instanceId: string }) {
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-text-secondary">
-          {policies.filter((p) => p.enabled).length} / {policies.length} {t('schedule.enable')}
-        </span>
-        <div className="flex items-center gap-2">
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-text-secondary whitespace-nowrap">
+            {policies.filter((p) => p.enabled).length} / {policies.length} {t('schedule.enable')}
+          </span>
           {policies.length > 0 && (
             <button
               type="button"
               onClick={handleToggleAll}
-              className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors"
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors whitespace-nowrap sm:hidden"
+            >
+              {anyEnabled ? (
+                <ToggleRight className="h-4 w-4 text-accent" />
+              ) : (
+                <ToggleLeft className="h-4 w-4 text-text-muted" />
+              )}
+              <span>{anyEnabled ? t('schedule.disableAll') : t('schedule.enableAll')}</span>
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+          {policies.length > 0 && (
+            <button
+              type="button"
+              onClick={handleToggleAll}
+              className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors whitespace-nowrap"
             >
               {anyEnabled ? (
                 <ToggleRight className="h-4 w-4 text-accent" />
@@ -393,10 +625,18 @@ export function SchedulePolicyEditor({ instanceId }: { instanceId: string }) {
           )}
           <button
             type="button"
-            onClick={handleAddPolicy}
-            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 transition-opacity"
+            onClick={() => handleAddPolicy('notify')}
+            className="inline-flex items-center justify-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-600 dark:text-amber-300 hover:bg-amber-500/20 transition-colors whitespace-nowrap"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Bell className="h-3.5 w-3.5 shrink-0" />
+            <span>新增弹窗提醒</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleAddPolicy('run_task')}
+            className="inline-flex items-center justify-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 transition-opacity whitespace-nowrap"
+          >
+            <Plus className="h-3.5 w-3.5 shrink-0" />
             <span>{t('schedule.addPolicy')}</span>
           </button>
         </div>
@@ -425,7 +665,7 @@ export function SchedulePolicyEditor({ instanceId }: { instanceId: string }) {
         </div>
       )}
 
-      <p className="text-xs text-text-muted">{t('schedule.hint')}</p>
+      {policies.length > 0 && <p className="text-xs text-text-muted">{t('schedule.hint')}</p>}
     </div>
   );
 }
@@ -452,23 +692,34 @@ export function SchedulePanel({ instanceId, onClose }: SchedulePanelProps) {
   }, [onClose]);
 
   const handleAddPolicy = useCallback(() => {
+    const localDeviceId = getLocalScheduleDeviceId();
     const newPolicy: SchedulePolicy = {
       id: generateId(),
       name: `${t('schedule.defaultPolicyName')} ${policies.length + 1}`,
       enabled: true,
       weekdays: [1, 2, 3, 4, 5], // 默认工作日
       times: ['08:00'], // 默认早上 8 点
+      timezone: getLocalTimezone(),
+      executorDeviceId: localDeviceId,
+      executorDeviceName: '本机',
+      pendingExecutorAck: false,
+      updatedAt: new Date().toISOString(),
     };
     updateInstance(instanceId, {
       schedulePolicies: [...policies, newPolicy],
     });
+    notifySyncDirty('schedule');
     setExpandedPolicyId(newPolicy.id);
   }, [instanceId, policies, t, updateInstance]);
 
   const handleUpdatePolicy = useCallback(
     (policyId: string, updates: Partial<SchedulePolicy>) => {
-      const updatedPolicies = policies.map((p) => (p.id === policyId ? { ...p, ...updates } : p));
+      const localDeviceId = getLocalScheduleDeviceId();
+      const updatedPolicies = policies.map((p) =>
+        p.id === policyId ? applyScheduleEditFromDevice(p, updates, localDeviceId) : p,
+      );
       updateInstance(instanceId, { schedulePolicies: updatedPolicies });
+      notifySyncDirty('schedule');
     },
     [instanceId, policies, updateInstance],
   );
@@ -477,6 +728,7 @@ export function SchedulePanel({ instanceId, onClose }: SchedulePanelProps) {
     (policyId: string) => {
       const updatedPolicies = policies.filter((p) => p.id !== policyId);
       updateInstance(instanceId, { schedulePolicies: updatedPolicies });
+      notifySyncDirty('schedule');
       if (expandedPolicyId === policyId) {
         setExpandedPolicyId(null);
       }

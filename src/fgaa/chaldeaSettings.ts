@@ -1,9 +1,13 @@
+import { invoke } from '@tauri-apps/api/core';
+import { notifySyncDirty } from './sync/syncCoordinator';
 import {
   CHALDEA_SUB_ROUTES,
   useShellNavigationStore,
   type ChaldeaDataPhase,
   type ChaldeaSubRoute,
 } from './shellNavigationStore';
+import { getStartupBootId, markStartup, recordChaldeaMetric } from './startupMetrics';
+import { useChaldeaDataStore } from './chaldea/chaldeaDataStore';
 
 export const chaldeaGroups = {
   updates: [
@@ -35,6 +39,11 @@ let moduleWindow: Window | null = null;
 let pendingRoute: ChaldeaSubRoute | null = null;
 export function getChaldeaWindow(): Window | null { return moduleWindow; }
 
+/** Immediately promotes Chaldea iframe mounting when deferred under C5 idle/on-demand preload. */
+export function ensureChaldeaWarmup(): void {
+  useShellNavigationStore.getState().requestChaldeaWarmup();
+}
+
 export function navigateChaldeaRoute(route: ChaldeaSubRoute) {
   useShellNavigationStore.getState().setChaldeaRoute(route);
   pendingRoute = route;
@@ -55,6 +64,13 @@ export function sendChaldeaDataAction(
 ) {
   if (action === 'skip') {
     useShellNavigationStore.getState().skipChaldeaStartupDownload();
+    useChaldeaDataStore.getState().skipBootDownload();
+  } else if (action === 'cancel') {
+    void useChaldeaDataStore.getState().cancelSync();
+  } else if (action === 'refresh') {
+    void useChaldeaDataStore.getState().syncData({ force: true });
+  } else if (action === 'setMirror' && typeof mirror === 'boolean') {
+    void useChaldeaDataStore.getState().syncData({ force: false, mirrorCn: mirror });
   }
   if (!moduleWindow) return;
   moduleWindow.postMessage(
@@ -84,6 +100,16 @@ export function bindChaldeaWindow(value: Window | null) {
   moduleWindow = value;
   if (!value) return;
   let lastPayload = '';
+  const sendBootContext = () => {
+    value.postMessage(
+      JSON.stringify({
+        type: 'fgaa.chaldea.boot',
+        version: 1,
+        bootId: getStartupBootId(),
+      }),
+      window.location.origin,
+    );
+  };
   const sync = () => {
     const root = document.documentElement;
     const style = getComputedStyle(root);
@@ -112,6 +138,8 @@ export function bindChaldeaWindow(value: Window | null) {
     try {
       const data = JSON.parse(event.data);
       if (data.type === 'fgaa.chaldea.ready' && data.version === 1) {
+        markStartup('chaldea_bridge_ready', { once: true });
+        sendBootContext();
         lastPayload = '';
         sync();
         if (pendingRoute) {
@@ -120,6 +148,14 @@ export function bindChaldeaWindow(value: Window | null) {
         if (useShellNavigationStore.getState().chaldeaData.skipped) {
           sendChaldeaDataAction('skip');
         }
+      } else if (data.type === 'fgaa.chaldea.metric' && data.version === 1 && typeof data.phase === 'string') {
+        recordChaldeaMetric({
+          phase: data.phase,
+          bootId: typeof data.bootId === 'string' ? data.bootId : undefined,
+          chaldeaElapsedMs: typeof data.chaldeaElapsedMs === 'number' ? data.chaldeaElapsedMs : undefined,
+          durationMs: typeof data.durationMs === 'number' ? data.durationMs : undefined,
+          detail: data.detail && typeof data.detail === 'object' ? data.detail : undefined,
+        });
       } else if (data.type === 'fgaa.chaldea.openDrawer' && data.version === 1) {
         useShellNavigationStore.getState().setDrawerOpen(true);
       } else if (
@@ -158,11 +194,22 @@ export function bindChaldeaWindow(value: Window | null) {
     window.removeEventListener('message', ready);
     window.removeEventListener('resize', sync);
   };
+  sendBootContext();
   sync();
 }
 
-export function requestChaldeaSettings(values?: ChaldeaSettings): Promise<ChaldeaSettings> {
+export async function requestChaldeaSettings(values?: ChaldeaSettings): Promise<ChaldeaSettings> {
   if (values) validateChaldeaSettings(values);
+  // Primary path: Native Rust persisted Chaldea settings (~1ms, zero Flutter).
+  if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && !moduleWindow) {
+    const raw = values
+      ? await invoke<unknown>('chaldea_save_settings', { values })
+      : await invoke<unknown>('chaldea_get_settings');
+    const validated = validateChaldeaSettings(raw);
+    if (values) notifySyncDirty('global_settings');
+    return validated;
+  }
+  ensureChaldeaWarmup();
   const id = crypto.randomUUID();
   const message = JSON.stringify({
     type: 'fgaa.chaldea.settings',
@@ -219,4 +266,17 @@ export function requestChaldeaSettings(values?: ChaldeaSettings): Promise<Chalde
     window.addEventListener('message', receive);
     send();
   });
+}
+
+export async function exportChaldeaSettingsForSync(): Promise<ChaldeaSettings> {
+  return requestChaldeaSettings();
+}
+
+export async function applySyncedChaldeaSettings(values: ChaldeaSettings): Promise<ChaldeaSettings> {
+  const validated = validateChaldeaSettings(values);
+  if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && !moduleWindow) {
+    const raw = await invoke<unknown>('chaldea_save_settings', { values: validated });
+    return validateChaldeaSettings(raw);
+  }
+  return requestChaldeaSettings(validated);
 }

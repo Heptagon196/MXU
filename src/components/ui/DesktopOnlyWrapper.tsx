@@ -19,12 +19,14 @@ export function DesktopOnlyWrapper({ children }: DesktopOnlyWrapperProps) {
   }
 
   return (
-    <div className="relative">
-      <div inert className="opacity-45 pointer-events-none select-none">{children}</div>
-      <div className="absolute top-3 right-3 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-warning/15 border border-warning/30 text-[11px] text-warning backdrop-blur-sm">
-        <Monitor className="w-3 h-3" />
-        <span>{t('common.desktopOnly')}</span>
+    <div className="space-y-1.5">
+      <div className="flex justify-end">
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-warning/15 border border-warning/30 text-[11px] text-warning">
+          <Monitor className="w-3 h-3 shrink-0" />
+          <span>{t('common.desktopOnly')}</span>
+        </span>
       </div>
+      <div inert className="opacity-45 pointer-events-none select-none">{children}</div>
     </div>
   );
 }

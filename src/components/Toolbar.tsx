@@ -75,6 +75,9 @@ import {
   waitForResResult,
 } from '@/components/connection/callbackCache';
 import { scheduleService } from '@/services/scheduleService';
+import { deliverReminderNotification } from '@/fgaa/ai/reminderNotifier';
+import { sharedPlanStore } from '@/fgaa/ai/aiHostBridge';
+import { resolveActiveProfileScope } from '@/fgaa/ai/profileScopeResolver';
 import { stopInstanceTasks } from '@/services/taskStopService';
 import { SHOW_RUN_LOGS_EVENT } from '@/services/runHistoryService';
 import { taskStartService, type TaskStartOptions } from '@/services/taskStartService';
@@ -1350,6 +1353,49 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       return started;
     });
 
+    scheduleService.setNotifyCallback(async (inst, policy, slotLabel) => {
+      const title = policy.notificationTitle?.trim() || policy.name || 'FGAA 定时提醒';
+      const body =
+        policy.notificationBody?.trim() ||
+        `定时提醒「${policy.name}」已到点（${slotLabel}，实例：${inst.name}）`;
+
+      addLogRef.current(inst.id, {
+        type: 'info',
+        message: `[定时弹窗提醒] ${title}：${body}`,
+      });
+
+      await deliverReminderNotification({
+        title,
+        body,
+        source: 'schedule_policy',
+        instanceId: inst.id,
+        policyId: policy.id,
+      });
+    });
+
+    scheduleService.setPlanReminderCheckCallback(async (now) => {
+      const store = useAppStore.getState();
+      const seenScopes = new Set<string>();
+      for (const inst of store.instances) {
+        const { scope } = resolveActiveProfileScope({
+          instances: store.instances,
+          activeInstanceId: inst.id,
+        });
+        const key = `${scope.profileId}:${scope.region}`;
+        if (seenScopes.has(key)) continue;
+        seenScopes.add(key);
+        const evalRes = sharedPlanStore.evaluateReminders(scope, now.toISOString(), true);
+        for (const rem of [...evalRes.dispatched, ...evalRes.missedInApp]) {
+          await deliverReminderNotification({
+            title: `长期计划提醒 · ${rem.eventType}`,
+            body: rem.message,
+            source: 'long_term_plan',
+            planId: rem.planId,
+          });
+        }
+      }
+    });
+
     // macOS 的时钟由 App 持有，页面切换只替换任务启动回调。
     const ownsClock = useAppStore.getState().backendOS !== 'macos';
     if (ownsClock) scheduleService.start();
@@ -1357,6 +1403,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     return () => {
       if (ownsClock) scheduleService.stop();
       scheduleService.setTriggerCallback(null);
+      scheduleService.setNotifyCallback(null);
+      scheduleService.setPlanReminderCheckCallback(null);
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 

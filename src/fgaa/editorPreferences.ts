@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { notifySyncDirty } from './sync/syncCoordinator';
 
 export const editorPreferencesStorageKey = 'fgaa.editor-preferences.v1';
 
@@ -70,6 +71,7 @@ export function saveEditorPreferences(
   cachedRaw = serialized;
   cachedSnapshot = merged;
   for (const listener of listeners) listener();
+  notifySyncDirty('global_settings');
   return merged;
 }
 

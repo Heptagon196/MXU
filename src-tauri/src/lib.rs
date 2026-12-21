@@ -1,5 +1,10 @@
+pub mod automation_component;
+pub mod chaldea_data;
 pub mod commands;
 pub mod early_log;
+pub mod host_readiness;
+pub mod pinned_downloader;
+pub mod startup_metrics;
 #[cfg(windows)]
 pub mod elevation;
 #[cfg(any(target_os = "android", test))]
@@ -12,6 +17,7 @@ mod fgaa_android_frames;
 #[cfg(any(target_os = "android", test))]
 mod fgaa_android_input;
 mod fgaa_ai;
+mod fgaa_ai_store;
 mod fgaa_web_tools;
 mod fgaa_display;
 mod fgaa_overlay_launcher;
@@ -35,7 +41,10 @@ pub mod single_instance;
 mod sleep_inhibitor;
 #[cfg(desktop)]
 mod tray;
+pub mod ugc;
+pub mod voice_asr;
 mod web_server;
+pub mod webdav;
 pub mod ws_broadcast;
 
 use commands::{AppConfigState, MaaState};
@@ -101,6 +110,11 @@ pub fn run() {
     #[cfg(desktop)]
     let _ = std::fs::create_dir_all(&logs_dir);
 
+    let startup_gen = startup_metrics::begin_startup_generation();
+    #[cfg(target_os = "android")]
+    host_readiness::begin_generation(startup_gen, SHARED_MAA_STATE.get().is_some());
+    #[cfg(not(target_os = "android"))]
+    host_readiness::begin_generation(startup_gen, false);
     early_log::info("mxu_lib", "[startup] 开始构建 Tauri 应用");
     let build_start = Instant::now();
 
@@ -159,8 +173,31 @@ pub fn run() {
             log_builder.build()
         })
         .setup(|app| {
+            let setup_start = Instant::now();
             #[cfg(mobile)]
-            commands::utils::init_mobile_paths(app.handle())?;
+            {
+                let mobile_paths_start = Instant::now();
+                if let Err(err) = commands::utils::init_mobile_paths(app.handle()) {
+                    host_readiness::mark_paths_error(Some(app.handle()), err.clone());
+                    return Err(err.into());
+                }
+                let data_dir = commands::utils::get_app_data_dir()
+                    .ok()
+                    .map(|p| p.to_string_lossy().to_string());
+                host_readiness::mark_paths_ready(Some(app.handle()), data_dir);
+                startup_metrics::record_span(
+                    "mobile_paths_done",
+                    mobile_paths_start.elapsed().as_millis() as u64,
+                    None,
+                );
+            }
+            #[cfg(not(mobile))]
+            {
+                let data_dir = commands::utils::get_app_data_dir()
+                    .ok()
+                    .map(|p| p.to_string_lossy().to_string());
+                host_readiness::mark_paths_ready(Some(app.handle()), data_dir);
+            }
             // Tauri 可能在 WebView 创建失败后仍注册逻辑窗口并执行 setup。
             // 此时 HWND 不可用，必须先退出，避免留下托盘和后台服务。
             #[cfg(windows)]
@@ -177,12 +214,19 @@ pub fn run() {
                 return Ok(());
             }
 
+            let webview_ms = BUILD_DONE_AT
+                .get()
+                .map_or(0, |at| at.elapsed().as_millis()) as u64;
+            let webview_ver = tauri::webview_version().unwrap_or_else(|e| format!("获取失败: {e}"));
+            startup_metrics::record_span(
+                "webview_created",
+                webview_ms,
+                Some(format!("version={webview_ver}")),
+            );
             log::info!(
                 "[startup] 主 WebView 已创建，耗时 {}ms，WebView2 运行时版本: {}",
-                BUILD_DONE_AT
-                    .get()
-                    .map_or(0, |at| at.elapsed().as_millis()),
-                tauri::webview_version().unwrap_or_else(|e| format!("获取失败: {e}"))
+                webview_ms,
+                webview_ver
             );
 
             // 创建接收重复启动唤起消息的窗口
@@ -215,9 +259,15 @@ pub fn run() {
 
             if first_process_init {
                 // 加载 interface.json（含 import 处理和翻译）
+                let iface_start = Instant::now();
                 match commands::utils::get_exe_directory() {
                     Ok(exe_dir) => {
                         app_config.load_interface(&exe_dir);
+                        startup_metrics::record_span(
+                            "interface_loaded",
+                            iface_start.elapsed().as_millis() as u64,
+                            None,
+                        );
 
                         // 确定自启动计划任务名并迁移旧版自启动配置（依赖 interface 中的项目名）
                         #[cfg(windows)]
@@ -232,9 +282,15 @@ pub fn run() {
                 }
 
                 // 加载配置文件
+                let cfg_start = Instant::now();
                 match commands::utils::get_app_data_dir() {
                     Ok(data_dir) => {
                         app_config.load_config(&data_dir);
+                        startup_metrics::record_span(
+                            "config_loaded",
+                            cfg_start.elapsed().as_millis() as u64,
+                            None,
+                        );
                     }
                     Err(e) => {
                         log::warn!("AppConfigState: could not get data dir: {}", e);
@@ -242,8 +298,19 @@ pub fn run() {
                 }
 
                 // 尽早初始化遥测，使后续启动流程中的崩溃也能上报
+                let telemetry_start = Instant::now();
                 commands::telemetry::init_at_startup(&app_config);
+                startup_metrics::record_span(
+                    "telemetry_init",
+                    telemetry_start.elapsed().as_millis() as u64,
+                    None,
+                );
             }
+            host_readiness::mark_config_ready(Some(app.handle()));
+
+            // Pre-warm native Rust Chaldea Wiki index from disk (~10-20ms) on a background thread
+            // so it is already ready before the WebView's first IPC call.
+            chaldea_data::prewarm_async(app.handle().clone());
 
             // 先注册共享状态，再启动依赖这些状态的后台任务，避免启动竞态
             app.manage(ws_broadcast.clone());
@@ -357,41 +424,77 @@ pub fn run() {
                 });
             }
 
-            // 启动时自动加载 MaaFramework DLL（Android Activity 重建且已加载时跳过重复加载）
+            // Batch 2: MaaFramework 延迟加载，移出同步 setup() 首屏路径。
+            // 仅检查是否已加载（Android Activity 重建复用）或桌面目录是否存在，不阻塞首屏。
             let maa_already_loaded = maa_state.lib_dir.lock().unwrap().is_some();
-            if !maa_already_loaded {
-                if let Ok(maafw_dir) = commands::get_maafw_dir() {
-                if maafw_dir.exists() {
-                    #[cfg(windows)]
-                    let dll_path = maafw_dir.join("MaaFramework.dll");
-                    #[cfg(target_os = "macos")]
-                    let dll_path = maafw_dir.join("libMaaFramework.dylib");
-                    #[cfg(any(target_os = "linux", target_os = "android"))]
-                    let dll_path = maafw_dir.join("libMaaFramework.so");
+            if maa_already_loaded {
+                host_readiness::set_maa_state(Some(app.handle()), "ready", None);
+                startup_metrics::record_span(
+                    "setup_maa_autoload",
+                    0,
+                    Some("branch=already_loaded".into()),
+                );
+            } else {
+                #[cfg(not(target_os = "android"))]
+                {
+                    let candidate_dir = automation_component::resolve_active_maafw_dir()
+                        .or_else(|| commands::get_maafw_dir().ok());
+                    match candidate_dir {
+                        Some(maafw_dir) => {
+                            #[cfg(windows)]
+                            let dll_path = maafw_dir.join("MaaFramework.dll");
+                            #[cfg(target_os = "macos")]
+                            let dll_path = maafw_dir.join("libMaaFramework.dylib");
+                            #[cfg(target_os = "linux")]
+                            let dll_path = maafw_dir.join("libMaaFramework.so");
 
-                    match maa_framework::load_library(&dll_path) {
-                        Ok(()) => {
-                            log::info!("MaaFramework loaded from {:?}", dll_path);
-                            // 预先设置 lib_dir，使 HTTP /api/maa/initialized 立即反映加载状态
-                            *maa_state.lib_dir.lock().unwrap() = Some(maafw_dir.clone());
-                        }
-                        Err(e) => {
-                            log::error!("Failed to load MaaFramework: {}", e);
-                            // 检查是否是 DLL 存在但加载失败的情况（可能是运行库缺失）
                             if dll_path.exists() {
-                                log::warn!(
-                                    "DLLs exist but failed to load, possibly missing VC++ runtime: {}",
-                                    e
+                                host_readiness::set_maa_state(Some(app.handle()), "not_loaded", None);
+                                startup_metrics::record_span(
+                                    "setup_maa_autoload",
+                                    0,
+                                    Some("branch=deferred_lazy".into()),
                                 );
-                                // 设置标记，前端加载完成后会查询此标记
-                                commands::system::set_vcredist_missing(true);
+                            } else {
+                                let msg = format!("AUTOMATION_COMPONENT_REQUIRED: MaaFramework library not found: {}", dll_path.display());
+                                log::warn!("{}", msg);
+                                host_readiness::set_maa_state(Some(app.handle()), "missing", Some(msg));
+                                startup_metrics::record_span(
+                                    "setup_maa_autoload",
+                                    0,
+                                    Some("branch=deferred_missing".into()),
+                                );
                             }
                         }
+                        None => {
+                            let msg = "AUTOMATION_COMPONENT_REQUIRED: 尚未安装自动化组件（MaaFramework + OCR）".to_string();
+                            host_readiness::set_maa_state(Some(app.handle()), "missing", Some(msg));
+                            startup_metrics::record_span(
+                                "setup_maa_autoload",
+                                0,
+                                Some("branch=deferred_missing".into()),
+                            );
+                        }
                     }
-                } else {
-                    log::warn!("MaaFramework directory not found: {:?}", maafw_dir);
                 }
-            }
+                #[cfg(target_os = "android")]
+                {
+                    let has_component = automation_component::resolve_active_maafw_dir().is_some();
+                    if has_component {
+                        host_readiness::set_maa_state(Some(app.handle()), "not_loaded", None);
+                    } else {
+                        host_readiness::set_maa_state(
+                            Some(app.handle()),
+                            "missing",
+                            Some("AUTOMATION_COMPONENT_REQUIRED: 尚未安装自动化组件（MaaFramework + OCR）".into()),
+                        );
+                    }
+                    startup_metrics::record_span(
+                        "setup_maa_autoload",
+                        0,
+                        Some(format!("branch=deferred_android component={has_component}")),
+                    );
+                }
             }
 
             // 任务运行期间阻止系统休眠与息屏
@@ -412,9 +515,17 @@ pub fn run() {
                 log::warn!("[MXU_NOTIFY] Failed to initialize badge synchronization: {}", e);
             }
 
+            startup_metrics::record_span(
+                "setup_done",
+                setup_start.elapsed().as_millis() as u64,
+                Some(format!("first_process_init={first_process_init}")),
+            );
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            host_readiness::get_host_readiness,
+            startup_metrics::get_startup_metrics,
+            startup_metrics::record_frontend_startup_mark,
             fgaa_display::fgaa_enter_skill_display,
             fgaa_display::fgaa_display_cutout,
             fgaa_overlay_launcher::fgaa_set_overlay_presets,
@@ -443,9 +554,14 @@ pub fn run() {
             fgaa_ai::fgaa_ai_delete_provider_secret,
             fgaa_ai::fgaa_ai_test_connection,
             fgaa_ai::fgaa_ai_proxy_chat,
+            fgaa_ai::fgaa_ai_proxy_chat_stream,
             fgaa_ai::fgaa_ai_proxy_cancel,
             fgaa_ai::fgaa_ai_usage_stats,
             fgaa_ai::fgaa_ai_runtime_capabilities,
+            fgaa_ai_store::fgaa_ai_store_load,
+            fgaa_ai_store::fgaa_ai_store_save,
+            fgaa_ai_store::fgaa_ai_store_commit_job,
+            fgaa_ai_store::fgaa_ai_store_delete_namespace,
             fgaa_web_tools::fgaa_web_search,
             fgaa_web_tools::fgaa_web_read,
             fgaa_web_tools::fgaa_web_find,
@@ -609,6 +725,100 @@ pub fn run() {
             // 匿名遥测命令
             commands::telemetry::telemetry_init,
             commands::telemetry::telemetry_set_enabled,
+            // 自动化组件（MaaFramework + OCR）与 GitHub 加速命令
+            automation_component::automation_component_status,
+            automation_component::automation_component_install,
+            automation_component::automation_component_cancel,
+            automation_component::automation_component_import_offline,
+            automation_component::automation_component_verify,
+            automation_component::automation_component_rollback,
+            automation_component::github_accelerator_get_config,
+            automation_component::github_accelerator_set_config,
+            automation_component::github_accelerator_test,
+            // Native Rust Chaldea Wiki & Data Engine commands
+            chaldea_data::chaldea_data_status,
+            chaldea_data::chaldea_sync_data,
+            chaldea_data::chaldea_cancel_sync,
+            chaldea_data::chaldea_clear_cache,
+            chaldea_data::chaldea_get_settings,
+            chaldea_data::chaldea_save_settings,
+            chaldea_data::chaldea_get_wiki_index,
+            chaldea_data::chaldea_get_servant_detail,
+            chaldea_data::chaldea_get_ce_detail,
+            chaldea_data::chaldea_get_item_detail,
+            chaldea_data::chaldea_get_mystic_code_detail,
+            chaldea_data::chaldea_get_command_code_detail,
+            chaldea_data::chaldea_get_skill_detail,
+            chaldea_data::chaldea_query_catalog,
+            chaldea_data::chaldea_get_servant_lore,
+            chaldea_data::chaldea_get_ai_translation,
+            chaldea_data::chaldea_save_ai_translation,
+            chaldea_data::chaldea_set_ai_translation_enabled,
+            chaldea_data::chaldea_delete_ai_translation,
+            // WebDAV Sync commands
+            webdav::commands::webdav_get_config,
+            webdav::commands::webdav_save_config,
+            webdav::commands::webdav_test_connection,
+            webdav::commands::webdav_init_or_join_space,
+            webdav::commands::webdav_fetch_remote_manifest,
+            webdav::commands::webdav_put_objects_and_commit,
+            webdav::commands::webdav_pull_staging_bundle,
+            webdav::commands::webdav_list_recovery_points,
+            webdav::commands::webdav_create_recovery_point,
+            webdav::commands::webdav_restore_recovery_point,
+            webdav::commands::webdav_unbind,
+            webdav::commands::webdav_upload_backup_snapshot,
+            webdav::commands::webdav_list_backup_snapshots,
+            webdav::commands::webdav_download_backup_snapshot,
+            // Phase 3 Community UGC commands
+            ugc::github::fgaa_ugc_get_settings,
+            ugc::github::fgaa_ugc_save_settings,
+            ugc::github::fgaa_ugc_token_status,
+            ugc::github::fgaa_ugc_save_token,
+            ugc::github::fgaa_ugc_clear_token,
+            ugc::github::fgaa_ugc_test_source,
+            ugc::discussions::fgaa_ugc_list_discussions,
+            ugc::discussions::fgaa_ugc_load_discussion,
+            ugc::discussions::fgaa_ugc_load_discussion_by_url,
+            ugc::discussions::fgaa_ugc_publish_discussion,
+            ugc::discussions::fgaa_ugc_build_manual_submission,
+            ugc::discussions::fgaa_ugc_delete_discussion,
+            ugc::collections::fgaa_ugc_inspect_github_repo,
+            ugc::collections::fgaa_ugc_fetch_github_collection,
+            ugc::collections::fgaa_ugc_check_github_collection_update,
+            ugc::collections::fgaa_ugc_load_collections,
+            ugc::collections::fgaa_ugc_save_collections,
+            ugc::collections::fgaa_ugc_export_collection_repo_bundle,
+            ugc::skills::fgaa_ugc_fetch_github_skills,
+            ugc::skills::fgaa_ugc_check_github_skill_update,
+            ugc::skills::fgaa_ugc_list_external_skills,
+            ugc::skills::fgaa_ugc_install_external_skill,
+            ugc::skills::fgaa_ugc_apply_external_skill_update,
+            ugc::skills::fgaa_ugc_set_external_skill_enabled,
+            ugc::skills::fgaa_ugc_uninstall_external_skill,
+            // Phase 4 Servant Voice Transcription (whisper.cpp) commands
+            voice_asr::commands::fgaa_voice_get_status,
+            voice_asr::commands::fgaa_voice_get_download_source,
+            voice_asr::commands::fgaa_voice_set_download_source,
+            voice_asr::commands::fgaa_voice_update_settings,
+            voice_asr::commands::fgaa_voice_download_model,
+            voice_asr::commands::fgaa_voice_pause_download,
+            voice_asr::commands::fgaa_voice_cancel_download,
+            voice_asr::commands::fgaa_voice_import_model,
+            voice_asr::commands::fgaa_voice_select_model,
+            voice_asr::commands::fgaa_voice_delete_model,
+            voice_asr::commands::fgaa_voice_unload_model,
+            voice_asr::commands::fgaa_voice_prepare_audio,
+            voice_asr::commands::fgaa_voice_build_prompt,
+            voice_asr::commands::fgaa_voice_transcribe_line,
+            voice_asr::commands::fgaa_voice_benchmark,
+            voice_asr::commands::fgaa_voice_cancel_transcription,
+            voice_asr::commands::fgaa_voice_list_transcripts,
+            voice_asr::commands::fgaa_voice_save_revision,
+            voice_asr::commands::fgaa_voice_restore_original,
+            voice_asr::commands::fgaa_voice_delete_transcript,
+            voice_asr::commands::fgaa_voice_export_sync_payload,
+            voice_asr::commands::fgaa_voice_import_sync_payload,
         ])
         .on_window_event(|window, event| {
             match event {
@@ -662,9 +872,11 @@ pub fn run() {
         .expect("error while building tauri application");
 
     let _ = BUILD_DONE_AT.set(Instant::now());
+    let build_ms = build_start.elapsed().as_millis() as u64;
+    startup_metrics::record_span("tauri_build_done", build_ms, None);
     log::info!(
         "[startup] Tauri 应用构建完成，耗时 {}ms，开始创建主 WebView",
-        build_start.elapsed().as_millis()
+        build_ms
     );
 
     #[cfg(any(windows, target_os = "android"))]

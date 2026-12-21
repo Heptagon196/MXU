@@ -100,7 +100,7 @@ export function BattleSettings({
     <div className="space-y-4">
       <ChaldeaBattleSettings data={data} onChanged={onChanged} />
       <section className="fga-config-card" aria-label={t('settings.battle')}>
-        <div className="fga-summary-row">
+        <div className="fga-summary-row fga-summary-row-4">
           {cell('spam', t('preferences.spam'), spamState)}
           {cell('server', t('preferences.server'), serverLabel(server))}
           {cell('party', t('preferences.party'), partyLabel(party))}

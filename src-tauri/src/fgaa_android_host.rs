@@ -63,6 +63,10 @@ pub(crate) fn native_start_game_direct(payload: &serde_json::Value) -> Result<()
     call_bridge_string_method("nativeStartGameJson", &payload.to_string())
 }
 
+pub(crate) fn set_maa_library_directory(dir: &std::path::Path) -> Result<(), String> {
+    call_bridge_string_method("setMaaLibraryDirectory", &dir.to_string_lossy())
+}
+
 pub(crate) fn release_native_touches_direct(generation: i64) -> Result<(), String> {
     let bridge = BRIDGE.get().ok_or("FGA Android bridge is not initialized")?;
     let mut env = bridge.vm.attach_current_thread().map_err(|e| e.to_string())?;

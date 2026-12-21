@@ -101,7 +101,7 @@ export default {
   notices: {
     title: '开源组件声明', search: '搜索组件名称或版本', loading: '正在读取随应用附带的声明…',
     error: '无法读取组件声明。', retry: '重试', empty: '没有匹配的组件。',
-    noText: '此依赖包未附带许可全文。',
+    noText: '此依赖包未附带许可全文。', export: '导出完整声明 JSON',
   },
   recordings: {
     title: '任务录屏', refresh: '刷新', play: '播放', playName: '播放 {{name}}',
@@ -172,6 +172,8 @@ export default {
     filtersDetail: '控制从者、概念礼装和指令纹章列表的筛选行为。',
     interaction: '交互',
     interactionDetail: '设置 Chaldea 内部页面的拖动、文本选择与返回手势。鼠标拖动适用于桌面端。',
+    voice: '从者语音',
+    voiceDetail: '下载与管理本地语音转写模型（Small / Kotoba）、下载源与本机试转。',
     mirrorsDetail: '勾选后使用 Chaldea 对应服务的国内镜像，取消则使用原站。',
     save: '保存 Chaldea 设置',
     loading: '正在读取 Chaldea 设置…',
@@ -392,6 +394,8 @@ export default {
     framework: '主框架',
     fga: 'FGA',
     chaldea: 'Chaldea',
+    sync: '同步与备份',
+    community: '社区与订阅',
     groups: {
       storage: '存储',
       advanced: '高级',
@@ -833,6 +837,7 @@ export default {
     craftEssences: '概念礼装',
     items: '素材',
     mysticCodes: '御主礼装',
+    commandCodes: '指令纹章',
     laplace: '战斗模拟',
   },
   mobileShell: {

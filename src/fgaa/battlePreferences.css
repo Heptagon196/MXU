@@ -173,7 +173,7 @@ p.fga-config-preference {
   outline-offset: -3px;
 }
 .fga-config-shuffle {
-  padding-bottom: 12px;
+  padding-bottom: 0;
 }
 .fga-config-shuffle h2 {
   padding: 16px 16px 4px;
@@ -526,6 +526,23 @@ p.fga-config-preference {
 }
 
 @media (max-width: 600px) {
+  .fga-summary-row-4 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow-x: visible;
+  }
+  .fga-summary-row-4 .fga-summary-cell {
+    padding: 12px 10px;
+  }
+  .fga-summary-row-4 .fga-summary-cell + .fga-summary-cell {
+    border-left: 0;
+  }
+  .fga-summary-row-4 .fga-summary-cell:nth-child(even) {
+    border-left: 1px solid var(--fga-config-line);
+  }
+  .fga-summary-row-4 .fga-summary-cell:nth-child(n + 3) {
+    border-top: 1px solid var(--fga-config-line);
+  }
   .fga-summary-cell {
     padding: 12px 5px;
   }

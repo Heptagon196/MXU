@@ -22,6 +22,16 @@ export interface HostProxyChatPayload {
   tools?: OpenAiWireTool[];
   temperature?: number;
   maxTokens?: number;
+  stream?: boolean;
+}
+
+export interface HostProxyStreamChunk {
+  requestId: string;
+  kind: 'stage' | 'text_delta' | 'tool_call_delta' | 'done' | 'error';
+  text?: string;
+  stageLabel?: string;
+  finishReason?: string;
+  errorMessage?: string;
 }
 
 export interface HostProxyChatResponseWire {
@@ -69,6 +79,11 @@ export interface OpenAiWireTool {
 export interface HostProxyTransport {
   chat: (
     payload: HostProxyChatPayload,
+    signal?: AbortSignal,
+  ) => Promise<HostProxyChatResponseWire>;
+  chatStream?: (
+    payload: HostProxyChatPayload,
+    onChunk: (chunk: HostProxyStreamChunk) => void,
     signal?: AbortSignal,
   ) => Promise<HostProxyChatResponseWire>;
   cancel?: (requestId: string) => Promise<void>;
@@ -321,16 +336,73 @@ export function createHostProxyStreamFn(options: HostStreamOptions): StreamFn {
         };
         streamOpts?.signal?.addEventListener('abort', onAbort, { once: true });
 
+        const partialMessage: AssistantMessage = {
+          role: 'assistant',
+          content: [],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'stop',
+          timestamp: Date.now(),
+        };
+
+        let streamedStarted = false;
+        let streamedTextStarted = false;
+        let streamedTextAccum = '';
+
+        const emitIncrementalChunk = (chunk: HostProxyStreamChunk) => {
+          if (streamOpts?.signal?.aborted) return;
+          if (chunk.kind === 'text_delta' && chunk.text) {
+            if (!streamedStarted) {
+              streamedStarted = true;
+              stream.push({ type: 'start', partial: partialMessage });
+            }
+            if (!streamedTextStarted) {
+              streamedTextStarted = true;
+              partialMessage.content.push({ type: 'text', text: '' });
+              stream.push({ type: 'text_start', contentIndex: 0, partial: partialMessage });
+            }
+            streamedTextAccum += chunk.text;
+            const firstBlock = partialMessage.content[0];
+            if (firstBlock && firstBlock.type === 'text') {
+              firstBlock.text = streamedTextAccum;
+            }
+            stream.push({
+              type: 'text_delta',
+              contentIndex: 0,
+              delta: chunk.text,
+              partial: partialMessage,
+            });
+          }
+        };
+
         let response: HostProxyChatResponseWire;
         try {
-          response = await options.transport.chat(payload, streamOpts?.signal);
+          if (options.transport.chatStream) {
+            response = await options.transport.chatStream(
+              { ...payload, stream: true },
+              emitIncrementalChunk,
+              streamOpts?.signal,
+            );
+          } else {
+            response = await options.transport.chat(payload, streamOpts?.signal);
+          }
         } finally {
           streamOpts?.signal?.removeEventListener('abort', onAbort);
         }
 
         const contentBlocks: AssistantMessage['content'] = [];
-        if (response.content) {
-          contentBlocks.push({ type: 'text', text: response.content });
+        const finalTextContent = response.content || streamedTextAccum;
+        if (finalTextContent) {
+          contentBlocks.push({ type: 'text', text: finalTextContent });
         }
         for (const tc of response.toolCalls) {
           let parsedArgs: JsonObject = {};
@@ -388,12 +460,22 @@ export function createHostProxyStreamFn(options: HostStreamOptions): StreamFn {
           status: 'ok',
         });
 
-        stream.push({ type: 'start', partial: assistantMessage });
+        if (!streamedStarted) {
+          stream.push({ type: 'start', partial: assistantMessage });
+        }
         contentBlocks.forEach((block, index) => {
           if (block.type === 'text') {
-            stream.push({ type: 'text_start', contentIndex: index, partial: assistantMessage });
-            stream.push({ type: 'text_delta', contentIndex: index, delta: block.text, partial: assistantMessage });
-            stream.push({ type: 'text_end', contentIndex: index, content: block.text, partial: assistantMessage });
+            if (streamedTextStarted && index === 0) {
+              if (block.text.length > streamedTextAccum.length && block.text.startsWith(streamedTextAccum)) {
+                const tail = block.text.slice(streamedTextAccum.length);
+                stream.push({ type: 'text_delta', contentIndex: 0, delta: tail, partial: assistantMessage });
+              }
+              stream.push({ type: 'text_end', contentIndex: 0, content: block.text, partial: assistantMessage });
+            } else {
+              stream.push({ type: 'text_start', contentIndex: index, partial: assistantMessage });
+              stream.push({ type: 'text_delta', contentIndex: index, delta: block.text, partial: assistantMessage });
+              stream.push({ type: 'text_end', contentIndex: index, content: block.text, partial: assistantMessage });
+            }
           } else if (block.type === 'toolCall') {
             stream.push({ type: 'toolcall_start', contentIndex: index, partial: assistantMessage });
             stream.push({
@@ -446,16 +528,40 @@ export function createHostProxyStreamFn(options: HostStreamOptions): StreamFn {
 }
 
 /**
- * Production Tauri transport forwarding calls through `fgaa_ai_proxy_chat` / `fgaa_ai_proxy_cancel`.
+ * Production Tauri transport forwarding calls through `fgaa_ai_proxy_chat_stream` /
+ * `fgaa_ai_proxy_chat` / `fgaa_ai_proxy_cancel`.
  */
 export function createTauriProxyTransport(
   invokeFn: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+  listenFn?: <T>(event: string, handler: (event: { payload: T }) => void) => Promise<() => void>,
 ): HostProxyTransport {
   return {
     chat: async (payload) => {
       return await invokeFn<HostProxyChatResponseWire>('fgaa_ai_proxy_chat', {
-        request: payload,
+        request: { ...payload, stream: false },
       });
+    },
+    chatStream: async (payload, onChunk, signal) => {
+      let unlisten: (() => void) | null = null;
+      const listener =
+        listenFn ??
+        (async <T>(event: string, handler: (e: { payload: T }) => void) => {
+          const { listen } = await import('@tauri-apps/api/event');
+          return listen<T>(event, handler);
+        });
+      try {
+        unlisten = await listener<HostProxyStreamChunk>('fgaa:ai:stream', (event) => {
+          if (signal?.aborted) return;
+          if (event.payload?.requestId === payload.requestId) {
+            onChunk(event.payload);
+          }
+        });
+        return await invokeFn<HostProxyChatResponseWire>('fgaa_ai_proxy_chat_stream', {
+          request: { ...payload, stream: true },
+        });
+      } finally {
+        unlisten?.();
+      }
     },
     cancel: async (requestId) => {
       await invokeFn<boolean>('fgaa_ai_proxy_cancel', { requestId });
@@ -463,8 +569,63 @@ export function createTauriProxyTransport(
   };
 }
 
+function parseFullOpenAiResponse(
+  payload: HostProxyChatPayload,
+  text: string,
+  statusCode: number,
+  durationMs: number,
+): HostProxyChatResponseWire {
+  const parsed = JSON.parse(text) as {
+    model?: string;
+    choices?: Array<{
+      finish_reason?: string;
+      message?: {
+        content?: string | null;
+        tool_calls?: Array<{
+          id?: string;
+          function?: { name?: string; arguments?: string };
+        }>;
+      };
+    }>;
+    usage?: {
+      prompt_tokens?: number;
+      completion_tokens?: number;
+      total_tokens?: number;
+    };
+  };
+  const choice = parsed.choices?.[0];
+  if (!choice?.message) {
+    throw new Error('AI_PARSE_ERROR: Missing choices[0].message');
+  }
+  const toolCalls = (choice.message.tool_calls ?? [])
+    .filter((tc) => tc.function?.name)
+    .map((tc, idx) => ({
+      id: tc.id ?? `call_${idx}`,
+      name: tc.function!.name!,
+      arguments: tc.function!.arguments ?? '{}',
+    }));
+  const usageKnown = Boolean(parsed.usage && typeof parsed.usage === 'object');
+  return {
+    requestId: payload.requestId,
+    providerId: payload.providerId,
+    model: parsed.model ?? payload.model,
+    content: choice.message.content ?? '',
+    toolCalls,
+    finishReason: choice.finish_reason ?? (toolCalls.length > 0 ? 'tool_calls' : 'stop'),
+    usage: {
+      promptTokens: parsed.usage?.prompt_tokens ?? 0,
+      completionTokens: parsed.usage?.completion_tokens ?? 0,
+      totalTokens: parsed.usage?.total_tokens ?? 0,
+      known: usageKnown,
+    },
+    durationMs,
+    statusCode,
+  };
+}
+
 /**
  * Direct OpenAI-compatible HTTP transport for local/mock server testing (Node/Vitest).
+ * Supports both true SSE streaming (`text/event-stream`) and automatic non-streaming JSON fallback.
  */
 export function createOpenAiHttpTransport(params: {
   baseUrl: string;
@@ -479,87 +640,162 @@ export function createOpenAiHttpTransport(params: {
       ? `${cleanBase}/chat/completions`
       : `${cleanBase}/v1/chat/completions`;
 
-  return {
-    chat: async (payload, signal) => {
-      const started = Date.now();
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      if (params.apiKey) {
-        headers.Authorization = `Bearer ${params.apiKey}`;
-      }
-      const response = await fetcher(endpoint, {
-        method: 'POST',
-        headers,
-        signal,
-        body: JSON.stringify({
-          model: payload.model,
-          messages: payload.messages,
-          ...(payload.tools ? { tools: payload.tools } : {}),
-          ...(payload.temperature !== undefined ? { temperature: payload.temperature } : {}),
-          ...(payload.maxTokens !== undefined ? { max_tokens: payload.maxTokens } : {}),
-          stream: false,
-        }),
-      });
+  const doRequest = async (
+    payload: HostProxyChatPayload,
+    wantStream: boolean,
+    onChunk?: (chunk: HostProxyStreamChunk) => void,
+    signal?: AbortSignal,
+  ): Promise<HostProxyChatResponseWire> => {
+    const started = Date.now();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(wantStream ? { Accept: 'text/event-stream' } : {}),
+    };
+    if (params.apiKey) {
+      headers.Authorization = `Bearer ${params.apiKey}`;
+    }
+    const response = await fetcher(endpoint, {
+      method: 'POST',
+      headers,
+      signal,
+      body: JSON.stringify({
+        model: payload.model,
+        messages: payload.messages,
+        ...(payload.tools ? { tools: payload.tools } : {}),
+        ...(payload.temperature !== undefined ? { temperature: payload.temperature } : {}),
+        ...(payload.maxTokens !== undefined ? { max_tokens: payload.maxTokens } : {}),
+        stream: wantStream,
+      }),
+    });
+
+    if (!response.ok) {
       const text = await response.text();
-      const durationMs = Date.now() - started;
-      if (!response.ok) {
-        const redacted = params.apiKey ? text.split(params.apiKey).join('[REDACTED_API_KEY]') : text;
-        const prefix =
-          response.status === 401 || response.status === 403
-            ? 'AI_AUTH_ERROR'
-            : response.status === 429
-              ? 'AI_RATE_LIMIT'
-              : `AI_HTTP_${response.status}`;
-        throw new Error(`${prefix} (${response.status}): ${redacted.slice(0, 200)}`);
-      }
-      const parsed = JSON.parse(text) as {
-        model?: string;
-        choices?: Array<{
-          finish_reason?: string;
-          message?: {
-            content?: string | null;
-            tool_calls?: Array<{
-              id?: string;
-              function?: { name?: string; arguments?: string };
+      const redacted = params.apiKey ? text.split(params.apiKey).join('[REDACTED_API_KEY]') : text;
+      const prefix =
+        response.status === 401 || response.status === 403
+          ? 'AI_AUTH_ERROR'
+          : response.status === 429
+            ? 'AI_RATE_LIMIT'
+            : `AI_HTTP_${response.status}`;
+      throw new Error(`${prefix} (${response.status}): ${redacted.slice(0, 200)}`);
+    }
+
+    const ct = (response.headers.get('content-type') ?? '').toLowerCase();
+    if (!wantStream || !ct.includes('text/event-stream') || !response.body) {
+      onChunk?.({ requestId: payload.requestId, kind: 'stage', stageLabel: '模型已返回完整回复' });
+      const text = await response.text();
+      return parseFullOpenAiResponse(payload, text, response.status, Date.now() - started);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let accContent = '';
+    let accModel = payload.model;
+    let finishReason: string | undefined;
+    let usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, known: false };
+    const toolAcc = new Map<number, { id: string; name: string; arguments: string }>();
+
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          await reader.cancel().catch(() => {});
+          throw new DOMException('AI_CANCELLED', 'AbortError');
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let nlIdx = buffer.indexOf('\n');
+        while (nlIdx >= 0) {
+          const rawLine = buffer.slice(0, nlIdx).replace(/\r$/, '');
+          buffer = buffer.slice(nlIdx + 1);
+          nlIdx = buffer.indexOf('\n');
+
+          const trimmed = rawLine.trim();
+          if (!trimmed || trimmed.startsWith(':')) continue;
+          if (!trimmed.startsWith('data:')) continue;
+          const dataStr = trimmed.slice(5).trim();
+          if (dataStr === '[DONE]') break;
+          let parsed: {
+            model?: string;
+            usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+            choices?: Array<{
+              finish_reason?: string | null;
+              delta?: {
+                content?: string | null;
+                tool_calls?: Array<{
+                  index?: number;
+                  id?: string;
+                  function?: { name?: string; arguments?: string };
+                }>;
+              };
             }>;
           };
-        }>;
-        usage?: {
-          prompt_tokens?: number;
-          completion_tokens?: number;
-          total_tokens?: number;
-        };
-      };
-      const choice = parsed.choices?.[0];
-      if (!choice?.message) {
-        throw new Error('AI_PARSE_ERROR: Missing choices[0].message');
+          try {
+            parsed = JSON.parse(dataStr);
+          } catch {
+            continue;
+          }
+          if (parsed.model) accModel = parsed.model;
+          if (parsed.usage) {
+            usage = {
+              promptTokens: parsed.usage.prompt_tokens ?? 0,
+              completionTokens: parsed.usage.completion_tokens ?? 0,
+              totalTokens: parsed.usage.total_tokens ?? 0,
+              known: true,
+            };
+          }
+          const choice = parsed.choices?.[0];
+          if (choice?.finish_reason) finishReason = choice.finish_reason;
+          const delta = choice?.delta;
+          if (delta?.content) {
+            if (signal?.aborted) break;
+            accContent += delta.content;
+            onChunk?.({
+              requestId: payload.requestId,
+              kind: 'text_delta',
+              text: delta.content,
+            });
+          }
+          if (Array.isArray(delta?.tool_calls)) {
+            for (const tc of delta.tool_calls) {
+              const idx = tc.index ?? 0;
+              const entry = toolAcc.get(idx) ?? { id: `call_${idx}`, name: '', arguments: '' };
+              if (tc.id) entry.id = tc.id;
+              if (tc.function?.name) entry.name += tc.function.name;
+              if (tc.function?.arguments) entry.arguments += tc.function.arguments;
+              toolAcc.set(idx, entry);
+            }
+          }
+        }
       }
-      const toolCalls = (choice.message.tool_calls ?? [])
-        .filter((tc) => tc.function?.name)
-        .map((tc, idx) => ({
-          id: tc.id ?? `call_${idx}`,
-          name: tc.function!.name!,
-          arguments: tc.function!.arguments ?? '{}',
-        }));
-      const usageKnown = Boolean(parsed.usage && typeof parsed.usage === 'object');
-      return {
-        requestId: payload.requestId,
-        providerId: payload.providerId,
-        model: parsed.model ?? payload.model,
-        content: choice.message.content ?? '',
-        toolCalls,
-        finishReason: choice.finish_reason ?? (toolCalls.length > 0 ? 'tool_calls' : 'stop'),
-        usage: {
-          promptTokens: parsed.usage?.prompt_tokens ?? 0,
-          completionTokens: parsed.usage?.completion_tokens ?? 0,
-          totalTokens: parsed.usage?.total_tokens ?? 0,
-          known: usageKnown,
-        },
-        durationMs,
-        statusCode: response.status,
-      };
-    },
+    } finally {
+      reader.releaseLock();
+    }
+
+    const toolCalls = [...toolAcc.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, v]) => ({ id: v.id, name: v.name, arguments: v.arguments || '{}' }))
+      .filter((tc) => tc.name.length > 0);
+    const finalFinish = finishReason ?? (toolCalls.length > 0 ? 'tool_calls' : 'stop');
+    onChunk?.({ requestId: payload.requestId, kind: 'done', finishReason: finalFinish });
+    return {
+      requestId: payload.requestId,
+      providerId: payload.providerId,
+      model: accModel,
+      content: accContent,
+      toolCalls,
+      finishReason: finalFinish,
+      usage,
+      durationMs: Date.now() - started,
+      statusCode: response.status,
+    };
+  };
+
+  return {
+    chat: (payload, signal) => doRequest(payload, false, undefined, signal),
+    chatStream: (payload, onChunk, signal) => doRequest(payload, true, onChunk, signal),
   };
 }
 

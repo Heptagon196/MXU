@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { nativeDocument, nativeStorage } from '@/fgaa/nativeStorage';
+import { notifySyncDirty } from '@/fgaa/sync/syncCoordinator';
 import {
   globalDefaults,
   loadGlobals,
@@ -22,6 +23,8 @@ interface State {
   loading: boolean;
   save(values: GlobalSettings): Promise<void>;
   retry(): Promise<void>;
+  exportForSync(): GlobalSettings;
+  applySyncedGlobals(values: GlobalSettings): Promise<void>;
 }
 const repository = nativeDocument('globals');
 export const useFgaaSettingsStore = create<State>((set, get) => ({
@@ -36,6 +39,7 @@ export const useFgaaSettingsStore = create<State>((set, get) => ({
       if (nativeStorage) await repository.save(JSON.stringify({ version: 1, values: next }));
       else saveGlobals(localStorage, next);
       set({ values: { ...next }, blocked: false });
+      notifySyncDirty('global_settings');
     } finally {
       set({ saving: false });
     }
@@ -56,6 +60,15 @@ export const useFgaaSettingsStore = create<State>((set, get) => ({
     } finally {
       set({ loading: false });
     }
+  },
+  exportForSync() {
+    return validateGlobals(get().values);
+  },
+  async applySyncedGlobals(values) {
+    const next = validateGlobals(values);
+    if (nativeStorage) await repository.save(JSON.stringify({ version: 1, values: next }));
+    else saveGlobals(localStorage, next);
+    set({ values: { ...next }, blocked: false });
   },
 }));
 if (nativeStorage) void useFgaaSettingsStore.getState().retry();

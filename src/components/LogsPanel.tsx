@@ -281,7 +281,7 @@ export function LogsPanel() {
                   className={clsx(
                     'transition-colors',
                     view === tab
-                      ? 'bg-bg-secondary text-text-primary shadow-sm'
+                      ? 'bg-accent text-white font-medium shadow-xs'
                       : 'text-text-secondary hover:text-text-primary',
                   )}
                 >

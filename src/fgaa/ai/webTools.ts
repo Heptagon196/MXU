@@ -223,14 +223,14 @@ export function registerWebTools(
 ): void {
   const bridge = deps.bridge ?? createTauriWebToolsBridge();
   const isOnline = deps.isOnline ?? (() => true);
-  const includeBingInAuto = deps.includeBingInAuto ?? (() => false);
+  const includeBingInAuto = deps.includeBingInAuto ?? (() => true);
   const isForegroundAvailable = deps.isForegroundAvailable ?? (() => true);
 
   registry.register({
     name: 'web.search',
     label: '联网检索公开来源',
     description:
-      'Search public web sources via Rust host websearch-rs (Baidu/Sogou/opt-in Bing) without requiring API keys. Sends only search terms (no account/chat data). Summary hits require web.read + web.find to confirm.',
+      'Search public web sources via Rust host websearch-rs (auto order: Bing -> Baidu -> Sogou, stopping once relevant evidence is obtained; CAPTCHA pauses only that source with cooldown). Sends only public search terms (no account/inventory/private chat). Summary hits require web.read + web.find to confirm.',
     effect: 'network_public_read',
     allowedScopes: ['chat', 'mcp'],
     parameters: {
@@ -256,8 +256,12 @@ export function registerWebTools(
         engines?: string[];
       };
       const defaults = REGION_DEFAULTS[ctx.scope.region] ?? REGION_DEFAULTS.CN;
-      // Privacy guard: strip any accidental profileId leakage from outbound query
-      const sanitizedQuery = p.query.split(ctx.scope.profileId).join('').trim();
+      // Privacy guard: strip any accidental profileId or private inventory tokens from outbound query
+      const sanitizedQuery = p.query
+        .split(ctx.scope.profileId)
+        .join('')
+        .replace(/\b(profileId|inventory|cookie|token|apiKey)\s*[:=]\s*\S+/gi, '')
+        .trim();
       const online = isOnline();
       const out = await bridge.search({
         query: sanitizedQuery,

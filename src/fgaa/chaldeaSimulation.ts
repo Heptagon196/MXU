@@ -1,4 +1,4 @@
-import { getChaldeaWindow } from './chaldeaSettings';
+import { ensureChaldeaWarmup, getChaldeaWindow } from './chaldeaSettings';
 import type { FgaConfig } from './battleLibrary';
 
 export interface SimulationEnvironment {
@@ -115,6 +115,10 @@ export function validateSimulationPreparation(value: unknown): SimulationPrepara
 
 /** No download deadline or automatic mutating retries. Cancellation is explicit. */
 export function simulationRequest(operation: 'prepare' | 'start' | 'step' | 'cancel' | 'questVariants' | 'questEnvironment' | 'questBattlePreview', parameters: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  if (operation === 'cancel' && !getChaldeaWindow()) {
+    return Promise.resolve({ cancelled: true });
+  }
+  ensureChaldeaWarmup();
   return new Promise((resolve, reject) => {
     const target = getChaldeaWindow();
     if (!target) { reject(Error('module_unavailable')); return; }

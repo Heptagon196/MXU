@@ -346,8 +346,8 @@ export function SettingsPage({
       icon: Paintbrush,
       iconTone: 'accent',
       label: t('settings.appearance'),
-      subtitle: '明暗主题、强调色、皮肤、背景与刘海屏',
-      keywords: ['外观', '主题', '暗色', '浅色', '强调色', '皮肤', '背景', '刘海', 'appearance', 'theme', 'accent'],
+      subtitle: '语言、明暗主题、强调色、皮肤与背景',
+      keywords: ['外观', '语言', '主题', '暗色', '浅色', '强调色', '皮肤', '背景', 'appearance', 'theme', 'accent', 'language'],
     });
     list.push({
       id: 'general',
@@ -355,8 +355,10 @@ export function SettingsPage({
       icon: Settings2,
       iconTone: 'slate',
       label: t('settings.general'),
-      subtitle: '语言、启动行为、删除确认与通知偏好',
-      keywords: ['常规', '通用', '语言', '启动', '通知', '确认', 'general', 'language'],
+      subtitle: android
+        ? '避让挖孔、截图帧率、日志清理与删除确认'
+        : '启动行为、截图帧率、日志清理与删除确认',
+      keywords: ['常规', '通用', '刘海', '挖孔', '帧率', '启动', '通知', '确认', '日志', 'general', 'cutout'],
     });
     if (settingsSections.length > 0) {
       list.push({
@@ -374,18 +376,44 @@ export function SettingsPage({
       group: 'system',
       icon: Activity,
       iconTone: 'amber',
-      label: '更新与诊断',
-      subtitle: '更新检查、组件版本、脱敏诊断、资源修复与调试日志',
-      keywords: ['更新', '诊断', '日志', '调试', '修复', '回滚', '版本', 'update', 'debug', 'diagnostics', 'repair'],
+      label: '下载与更新',
+      subtitle: '自动化组件（MaaFramework + OCR）、GitHub 下载加速、更新检查与诊断',
+      keywords: [
+        '下载',
+        '更新',
+        '自动化组件',
+        'maa',
+        'maaframework',
+        'ocr',
+        'github',
+        'gh-proxy',
+        '代理',
+        '加速',
+        '离线导入',
+        '诊断',
+        '日志',
+        '调试',
+        '修复',
+        '回滚',
+        '版本',
+        'update',
+        'debug',
+        'diagnostics',
+        'repair',
+      ],
     });
     list.push({
       id: 'connectivity',
       group: 'system',
       icon: Globe,
       iconTone: 'slate',
-      label: '网络与快捷工具',
-      subtitle: `${t('webserver.title')} · ${t('settings.hotkeys')}`,
-      keywords: ['web', '服务', '远程', '快捷键', '热键', 'hotkey', 'webserver'],
+      label: android ? t('webserver.title') : '网络与快捷工具',
+      subtitle: android
+        ? '局域网 WebUI 远程访问服务'
+        : `${t('webserver.title')} · ${t('settings.hotkeys')}`,
+      keywords: android
+        ? ['web', '服务', '远程', 'webserver']
+        : ['web', '服务', '远程', '快捷键', '热键', 'hotkey', 'webserver'],
     });
     list.push({
       id: 'about',
@@ -493,6 +521,21 @@ export function SettingsPage({
 
     const chaldeaCat = categories.find((c) => c.id === 'fgaa-chaldea');
     if (chaldeaCat) {
+      const chaldeaVoiceEntry = {
+        key: 'chaldea-sub:voice',
+        title: t('fgaa:chaldeaSettings.voice', { defaultValue: '从者语音' }),
+        kw: '从者语音 语音转写 whisper kotoba small asr 离线转写 模型下载 hf-mirror 本机试转 voice transcription',
+      };
+      if (`${chaldeaVoiceEntry.title} ${chaldeaVoiceEntry.kw}`.toLowerCase().includes(q)) {
+        hits.push({
+          key: chaldeaVoiceEntry.key,
+          title: chaldeaVoiceEntry.title,
+          path: `${chaldeaCat.label} → ${chaldeaVoiceEntry.title}`,
+          categoryId: 'fgaa-chaldea',
+          icon: chaldeaCat.icon,
+          iconTone: chaldeaCat.iconTone,
+        });
+      }
       for (const [group, keys] of Object.entries(chaldeaGroups)) {
         for (const key of keys) {
           const fieldLabel = t(`fgaa:chaldeaSettings.fields.${key}`, { defaultValue: key });
@@ -506,6 +549,72 @@ export function SettingsPage({
               iconTone: chaldeaCat.iconTone,
             });
           }
+        }
+      }
+    }
+
+    const syncCat = categories.find((c) => c.id === 'fgaa-sync');
+    if (syncCat) {
+      const syncKeywords = [
+        {
+          key: 'webdav',
+          title: t('fgaa:sync.connection.sectionTitle', { defaultValue: 'WebDAV 连接与客户端加密' }),
+          kw: 'webdav 同步 备份 云端 加密 口令 sync backup cloud encryption passphrase',
+        },
+        {
+          key: 'scopes',
+          title: t('fgaa:sync.scopes.sectionTitle', { defaultValue: '同步范围与附件粒度' }),
+          kw: '同步范围 附件 截图 个人报告 wifi 仅wifi 定时 计划 scope attachment screenshot',
+        },
+        {
+          key: 'recovery',
+          title: t('fgaa:sync.recovery.sectionTitle', { defaultValue: '本地恢复点与单向备份' }),
+          kw: '恢复点 回滚 单向备份 冲突 解绑 清除云端 recovery rollback conflict unbind',
+        },
+      ];
+      for (const item of syncKeywords) {
+        if (`${item.title} ${item.kw}`.toLowerCase().includes(q)) {
+          hits.push({
+            key: `sync-sub:${item.key}`,
+            title: item.title,
+            path: `${syncCat.label}`,
+            categoryId: 'fgaa-sync',
+            icon: syncCat.icon,
+            iconTone: syncCat.iconTone,
+          });
+        }
+      }
+    }
+
+    const ugcCat = categories.find((c) => c.id === 'fgaa-ugc');
+    if (ugcCat) {
+      const ugcKeywords = [
+        {
+          key: 'sources',
+          title: t('fgaa:ugc.settings.sourcesSection', { defaultValue: 'GitHub Discussions 社区源' }),
+          kw: '社区 订阅 广场 合集 github discussions ugc community subscription collection plaza',
+        },
+        {
+          key: 'token',
+          title: t('fgaa:ugc.settings.tokenSection', { defaultValue: 'GitHub 个人访问令牌（PAT）' }),
+          kw: 'github pat token 令牌 投稿 凭据 credential',
+        },
+        {
+          key: 'proxy',
+          title: t('fgaa:ugc.settings.proxySection', { defaultValue: '社区网络与代理' }),
+          kw: '代理 网络 proxy network skill 外部技能',
+        },
+      ];
+      for (const item of ugcKeywords) {
+        if (`${item.title} ${item.kw}`.toLowerCase().includes(q)) {
+          hits.push({
+            key: `ugc-sub:${item.key}`,
+            title: item.title,
+            path: `${ugcCat.label}`,
+            categoryId: 'fgaa-ugc',
+            icon: ugcCat.icon,
+            iconTone: ugcCat.iconTone,
+          });
         }
       }
     }
@@ -598,21 +707,23 @@ export function SettingsPage({
             <SettingsCollapsibleCard
               title={t('webserver.title')}
               subtitle="局域网 WebUI 远程访问服务"
-              defaultOpen={!android}
+              defaultOpen
             >
               <div className="p-4">
                 <WebServerSection />
               </div>
             </SettingsCollapsibleCard>
-            <SettingsCollapsibleCard
-              title={t('settings.hotkeys')}
-              subtitle="桌面端全局启动与停止快捷键"
-              defaultOpen={!android}
-            >
-              <div className="p-4">
-                <HotkeySection />
-              </div>
-            </SettingsCollapsibleCard>
+            {!android && (
+              <SettingsCollapsibleCard
+                title={t('settings.hotkeys')}
+                subtitle="桌面端全局启动与停止快捷键"
+                defaultOpen
+              >
+                <div className="p-4">
+                  <HotkeySection />
+                </div>
+              </SettingsCollapsibleCard>
+            )}
           </div>
         );
         break;

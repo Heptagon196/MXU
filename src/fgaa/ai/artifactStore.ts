@@ -135,6 +135,31 @@ export class ArtifactStore {
     return true;
   }
 
+  exportForSync(scope: ProfileScope): ArtifactRecord[] {
+    const results: ArtifactRecord[] = [];
+    for (const record of this.records.values()) {
+      if (record.profileId !== scope.profileId || record.region !== scope.region) continue;
+      results.push({
+        ...this.toRef(record),
+        data: structuredClone(record.data),
+        source: record.source,
+      });
+    }
+    return results;
+  }
+
+  applySyncedArtifacts(scope: ProfileScope, incoming: ArtifactRecord[]): void {
+    for (const [id, record] of [...this.records.entries()]) {
+      if (record.profileId === scope.profileId && record.region === scope.region) {
+        this.records.delete(id);
+      }
+    }
+    for (const rec of incoming) {
+      if (rec.profileId !== scope.profileId || rec.region !== scope.region) continue;
+      this.records.set(rec.refId, structuredClone(rec));
+    }
+  }
+
   private invalidateDependents(changedRefId: string, newVersion: number, reason: string): void {
     const queue: Array<{ refId: string; version: number; reason: string }> = [
       { refId: changedRefId, version: newVersion, reason },

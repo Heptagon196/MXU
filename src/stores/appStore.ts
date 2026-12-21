@@ -137,6 +137,18 @@ function normalizeSchedulePolicies(inst: {
     enabled: policy.enabled,
     weekdays: Array.isArray(policy.weekdays) ? policy.weekdays : [],
     times: Array.isArray(policy.times) ? policy.times : [],
+    ...(policy.actionType === 'notify' || policy.actionType === 'run_task'
+      ? { actionType: policy.actionType }
+      : {}),
+    ...(typeof policy.notificationTitle === 'string' && policy.notificationTitle.trim()
+      ? { notificationTitle: policy.notificationTitle }
+      : {}),
+    ...(typeof policy.notificationBody === 'string' && policy.notificationBody.trim()
+      ? { notificationBody: policy.notificationBody }
+      : {}),
+    ...(typeof policy.oneShotDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(policy.oneShotDate)
+      ? { oneShotDate: policy.oneShotDate }
+      : {}),
   }));
 }
 

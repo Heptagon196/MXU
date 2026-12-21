@@ -675,26 +675,32 @@ export function TabBar({
             {rail && <span>{t('dashboard.title')}</span>}
           </button>
         )}
-        <button
-          onClick={toggleTheme}
-          className="p-2 rounded-md hover:bg-bg-hover transition-colors"
-          title={
-            resolveThemeMode(theme) === 'light' ? t('settings.themeDark') : t('settings.themeLight')
-          }
-        >
-          {resolveThemeMode(theme) === 'light' ? (
-            <Moon className="w-4 h-4 text-text-secondary" />
-          ) : (
-            <Sun className="w-4 h-4 text-text-secondary" />
-          )}
-          {rail && (
-            <span>
-              {t(
-                resolveThemeMode(theme) === 'light' ? 'settings.themeDark' : 'settings.themeLight',
-              )}
-            </span>
-          )}
-        </button>
+        {!('__FGAA_ANDROID__' in window) && (
+          <button
+            onClick={toggleTheme}
+            className="p-2 rounded-md hover:bg-bg-hover transition-colors"
+            title={
+              resolveThemeMode(theme) === 'light'
+                ? t('settings.themeDark')
+                : t('settings.themeLight')
+            }
+          >
+            {resolveThemeMode(theme) === 'light' ? (
+              <Moon className="w-4 h-4 text-text-secondary" />
+            ) : (
+              <Sun className="w-4 h-4 text-text-secondary" />
+            )}
+            {rail && (
+              <span>
+                {t(
+                  resolveThemeMode(theme) === 'light'
+                    ? 'settings.themeDark'
+                    : 'settings.themeLight',
+                )}
+              </span>
+            )}
+          </button>
+        )}
         {!('__FGAA_ANDROID__' in window) && (
           <button {...pageButtonProps('settings')} title={t('titleBar.settings')}>
             <Settings className="w-4 h-4" />

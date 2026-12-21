@@ -1,5 +1,16 @@
+import type { BattleEntry } from '../battleLibrary';
+import { chaldeaRegionForFga, readChaldeaConfig } from '../chaldeaConfig';
 import type { AccountSnapshotStore } from './accountSnapshot';
-import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
+import {
+  queryChaldeaDualRegion,
+  type ChaldeaDataProvider,
+} from './chaldeaDataAdapter';
+import {
+  wrapUntrustedReference,
+  type HostToolRegistry,
+  type StructuredToolOutput,
+} from './toolRegistry';
+import type { AiRegion } from './types';
 import type {
   AccountSnapshotData,
   BattleDraftData,
@@ -19,10 +30,16 @@ export interface CatalogEntity {
   effectsSummary: string;
 }
 
+export type PublicTeamSource =
+  | 'chaldea_public'
+  | 'local_template'
+  | 'github_collection'
+  | 'github_discussions';
+
 export interface PublicTeamRecord {
   teamId: string;
   author: string;
-  source: 'chaldea_public' | 'local_template';
+  source: PublicTeamSource;
   region: string;
   questId: number;
   phase: number;
@@ -33,7 +50,130 @@ export interface PublicTeamRecord {
   bonusCeCount: number;
   requiresFixedNpc?: boolean;
   requiresConditionalCards?: boolean;
+  originUrl?: string | null;
+  collectionId?: string;
+  collectionName?: string;
   draft: BattleDraftData;
+}
+
+export interface CommunityTeamsSearchParams {
+  region: string;
+  questId: number;
+  phase?: number;
+  enemyHash?: string;
+  includeSimilar?: boolean;
+}
+
+export interface CommunityTeamsProvider {
+  /** Offline-first lookup over local & GitHub-subscribed battle collections. */
+  searchLocalCollections: (params: CommunityTeamsSearchParams) => PublicTeamRecord[];
+  /** Optional online lookup over GitHub Discussions when public network read is allowed. */
+  searchDiscussions?: (params: CommunityTeamsSearchParams) => Promise<PublicTeamRecord[]>;
+}
+
+let defaultCommunityTeamsProvider: CommunityTeamsProvider | null = null;
+
+export function setDefaultCommunityTeamsProvider(provider: CommunityTeamsProvider | null): void {
+  defaultCommunityTeamsProvider = provider;
+}
+
+export function getDefaultCommunityTeamsProvider(): CommunityTeamsProvider | null {
+  return defaultCommunityTeamsProvider;
+}
+
+/**
+ * Converts a local or subscribed BattleEntry containing `fgaa_chaldea` metadata
+ * into a PublicTeamRecord consumable by `teams.search` / `teams.get` / `teams.match`.
+ */
+export function buildPublicTeamRecordFromBattleEntry(
+  entry: BattleEntry,
+  meta: {
+    source: 'github_collection' | 'local_template';
+    collectionId?: string;
+    collectionName?: string;
+    author?: string;
+    originUrl?: string | null;
+  },
+): PublicTeamRecord | null {
+  const chaldeaState = readChaldeaConfig(entry.data);
+  if (chaldeaState.kind !== 'ready') return null;
+  const chaldea = chaldeaState.value;
+  if (!chaldea.formation && !chaldea.quest) return null;
+
+  const rawRegion =
+    chaldea.region ??
+    (typeof entry.data.battle_config_server === 'string'
+      ? chaldeaRegionForFga(entry.data.battle_config_server)
+      : null) ??
+    'cn';
+  const region = rawRegion.toUpperCase();
+  const questId = chaldea.quest?.id ?? 0;
+  const phase = chaldea.quest?.phase ?? 1;
+  const enemyHash = chaldea.quest?.enemyHash;
+  const title = String(entry.data.autoskill_name ?? '').trim() || `配队 ${entry.id.slice(0, 8)}`;
+  const notes = String(entry.data.autoskill_notes ?? '').trim();
+  const cmd = String(entry.data.autoskill_cmd ?? '');
+  const requiresConditionalCards =
+    cmd.includes('?') || cmd.includes('if') || 'conditionalBranches' in chaldea;
+
+  const formation = chaldea.formation;
+  const slots: BattleDraftData['slots'] = formation
+    ? formation.slots
+        .map((slot, index) => ({
+          position: index + 1,
+          role: (index === formation.supportSlot ? 'support' : 'own') as 'own' | 'support',
+          ...(slot.svtId ? { servantId: slot.svtId } : {}),
+          ...(slot.ceId ? { ceId: slot.ceId } : {}),
+          ...(slot.ceLimitBreak !== null ? { ceMlb: slot.ceLimitBreak } : {}),
+          requireSkills: [
+            slot.skillLvs[0] ?? null,
+            slot.skillLvs[1] ?? null,
+            slot.skillLvs[2] ?? null,
+          ] as [number | null, number | null, number | null],
+          ...(slot.tdLv ? { requireNpLevel: slot.tdLv } : {}),
+        }))
+        .filter((s) => s.servantId !== undefined || s.role === 'support')
+    : [];
+
+  const bonusCeCount = formation
+    ? formation.slots.filter((s) => typeof s.ceId === 'number' && s.ceId > 0).length
+    : 0;
+
+  return {
+    teamId: `${meta.source}:${meta.collectionId ?? 'local'}:${entry.id}`,
+    author: meta.author ?? meta.collectionName ?? 'local',
+    source: meta.source,
+    region,
+    questId,
+    phase,
+    ...(enemyHash ? { enemyHash } : {}),
+    title,
+    notes,
+    likes: 0,
+    bonusCeCount,
+    requiresConditionalCards,
+    originUrl: meta.originUrl ?? null,
+    collectionId: meta.collectionId,
+    collectionName: meta.collectionName,
+    draft: {
+      draftId: `draft_${entry.id}`,
+      name: title,
+      slots,
+      ...(formation?.mysticCode?.id ? { mysticCodeId: formation.mysticCode.id } : {}),
+      wavesPlan: [
+        {
+          wave: 1,
+          attackerPosition: 1,
+          baseNpDamageAtNp1: 0,
+          npGainPercent: 100,
+          skillClicks: Math.max(1, cmd.split(',').filter(Boolean).length),
+          conditionalBranch: requiresConditionalCards,
+        },
+      ],
+      fgaExpressible: true,
+      liveRecognizable: true,
+    },
+  };
 }
 
 export type TeamMatchBucket =
@@ -234,31 +374,124 @@ export function registerBattleGenerationAndTuningTools(
   deps: {
     snapshotStore: AccountSnapshotStore;
     dataset?: BattleToolDataset;
+    chaldeaProvider?: ChaldeaDataProvider;
+    communityTeamsProvider?: CommunityTeamsProvider;
+    /** When false (production), never silently fall back to hardcoded sample catalog fixtures. */
+    allowTestDatasetFallback?: boolean;
   },
 ): void {
   const dataset = deps.dataset ?? DEFAULT_BATTLE_DATASET;
+  const allowFallback = deps.allowTestDatasetFallback ?? !deps.chaldeaProvider;
+  const dynamicTeamCache = new Map<string, PublicTeamRecord>();
+  const resolveCommunityProvider = () =>
+    deps.communityTeamsProvider ?? defaultCommunityTeamsProvider;
 
   registry.register({
     name: 'catalog.resolve',
     label: '消歧义解析从者与礼装',
     description:
-      'Resolve a servant/CE name or alias against region catalog. Returns all ambiguous matches instead of guessing.',
+      'Resolve a servant/CE/mystic code/item/quest name or alias against real Chaldea catalog (active region + JP deduped in parallel by default). Returns all ambiguous matches instead of guessing.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
     parameters: {
       type: 'object',
       properties: {
         query: { type: 'string' },
-        kind: { type: 'string', enum: ['servant', 'ce', 'mystic_code'] },
+        kind: { type: 'string', enum: ['servant', 'ce', 'craftEssence', 'mystic_code', 'mysticCode', 'item', 'quest', 'skill'] },
+        regions: { type: 'array', items: { type: 'string', enum: ['CN', 'JP', 'NA', 'TW', 'KR'] } },
       },
       required: ['query'],
       additionalProperties: false,
     },
-    execute: (params): StructuredToolOutput => {
-      const q = String(params.query).trim().toLowerCase();
-      const kind = params.kind ? String(params.kind) : undefined;
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const qRaw = String(params.query).trim();
+      const q = qRaw.toLowerCase();
+      const kindRaw = params.kind ? String(params.kind) : undefined;
+      const chaldeaKind =
+        kindRaw === 'ce'
+          ? 'craftEssence'
+          : kindRaw === 'mystic_code'
+            ? 'mysticCode'
+            : ((kindRaw as 'servant' | 'craftEssence' | 'mysticCode' | 'item' | 'quest' | 'skill') ?? 'servant');
+      const explicitRegions = Array.isArray(params.regions)
+        ? (params.regions.filter((r): r is AiRegion =>
+            ['CN', 'JP', 'NA', 'TW', 'KR'].includes(String(r).toUpperCase()),
+          ) as AiRegion[])
+        : undefined;
+
+      if (deps.chaldeaProvider) {
+        const lookup = await queryChaldeaDualRegion(deps.chaldeaProvider, {
+          kind: chaldeaKind,
+          activeRegion: ctx.scope.region,
+          explicitRegions,
+          search: qRaw,
+          limit: 20,
+          includeDetails: true,
+          signal: ctx.signal,
+        });
+
+        const statuses = lookup.queriedRegions.map((r) => `${r}:${lookup.byRegion[r]?.status ?? 'unknown'}`);
+        if (lookup.alignedEntities.length > 0) {
+          const single = lookup.alignedEntities.length === 1;
+          const first = lookup.alignedEntities[0];
+          const primaryName =
+            first.regions[ctx.scope.region]?.name ??
+            first.regions.JP?.name ??
+            Object.values(first.regions)[0]?.name ??
+            qRaw;
+          return {
+            status: single ? 'ok' : 'incomplete',
+            summary: single
+              ? `Chaldea 实库解析：${primaryName} (ID ${first.id})，已核对区服 [${lookup.queriedRegions.join(', ')}]（${statuses.join(' / ')}）`
+              : `名称「${qRaw}」在 Chaldea 中存在 ${lookup.alignedEntities.length} 个候选，请确认精确形态`,
+            data: {
+              source: lookup.source,
+              queriedAt: lookup.queriedAt,
+              queriedRegions: lookup.queriedRegions,
+              deduped: lookup.deduped,
+              regionStatuses: lookup.byRegion,
+              ambiguous: !single,
+              ...(single
+                ? { entity: first, candidates: lookup.alignedEntities }
+                : { candidates: lookup.alignedEntities }),
+            },
+            ...(single ? {} : { missingFields: [`disambiguate:${qRaw}`] }),
+          };
+        }
+
+        const allUnavailable = lookup.queriedRegions.every(
+          (r) =>
+            lookup.byRegion[r]?.status === 'not_downloaded' ||
+            lookup.byRegion[r]?.status === 'service_unavailable',
+        );
+        if (!allowFallback || !allUnavailable) {
+          const primaryStatus = lookup.byRegion[ctx.scope.region]?.status ?? 'not_found';
+          const reasonMap: Record<string, string> = {
+            not_downloaded: 'Chaldea 本地数据尚未下载，请先在 Chaldea 页完成数据同步',
+            service_unavailable: 'Chaldea 数据服务暂未就绪，请稍后重试',
+            not_found: `已在 Chaldea（${lookup.queriedRegions.join('/')}）检索，未找到「${qRaw}」`,
+            stale: `Chaldea 缓存已过期且未查到「${qRaw}」`,
+          };
+          return {
+            status: primaryStatus === 'not_found' ? 'incomplete' : 'failed',
+            summary: reasonMap[primaryStatus] ?? `未在 Chaldea 中找到「${qRaw}」`,
+            failureReason: `CHALDEA_${primaryStatus.toUpperCase()}`,
+            data: {
+              source: lookup.source,
+              queriedAt: lookup.queriedAt,
+              queriedRegions: lookup.queriedRegions,
+              deduped: lookup.deduped,
+              regionStatuses: lookup.byRegion,
+              chaldeaStatus: primaryStatus,
+            },
+            missingFields: [`catalog:${qRaw}`],
+          };
+        }
+      }
+
+      const localKind = kindRaw === 'craftEssence' ? 'ce' : kindRaw === 'mysticCode' ? 'mystic_code' : kindRaw;
       const matches = dataset.catalog.filter((e) => {
-        if (kind && e.kind !== kind) return false;
+        if (localKind && e.kind !== localKind) return false;
         return (
           e.name.toLowerCase().includes(q) ||
           String(e.id) === q ||
@@ -291,17 +524,75 @@ export function registerBattleGenerationAndTuningTools(
   registry.register({
     name: 'catalog.effects',
     label: '查询实体技能与效果',
-    description: 'Return catalog effects summary and role tags for an entity ID.',
+    description:
+      'Return real Chaldea catalog skills, NP choices, class boards, and region diffs for an entity ID (active region + JP deduped).',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
     parameters: {
       type: 'object',
-      properties: { entityId: { type: 'number' } },
+      properties: {
+        entityId: { type: 'number' },
+        kind: { type: 'string', enum: ['servant', 'craftEssence', 'mysticCode', 'ce', 'mystic_code'] },
+        regions: { type: 'array', items: { type: 'string', enum: ['CN', 'JP', 'NA', 'TW', 'KR'] } },
+      },
       required: ['entityId'],
       additionalProperties: false,
     },
-    execute: (params): StructuredToolOutput => {
-      const entity = dataset.catalog.find((e) => e.id === Number(params.entityId));
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const entityId = Number(params.entityId);
+      const kindRaw = params.kind ? String(params.kind) : 'servant';
+      const chaldeaKind =
+        kindRaw === 'ce'
+          ? 'craftEssence'
+          : kindRaw === 'mystic_code'
+            ? 'mysticCode'
+            : (kindRaw as 'servant' | 'craftEssence' | 'mysticCode');
+      const explicitRegions = Array.isArray(params.regions)
+        ? (params.regions.filter((r): r is AiRegion =>
+            ['CN', 'JP', 'NA', 'TW', 'KR'].includes(String(r).toUpperCase()),
+          ) as AiRegion[])
+        : undefined;
+
+      if (deps.chaldeaProvider) {
+        const lookup = await queryChaldeaDualRegion(deps.chaldeaProvider, {
+          kind: chaldeaKind,
+          activeRegion: ctx.scope.region,
+          explicitRegions,
+          ids: [entityId],
+          limit: 5,
+          includeDetails: true,
+          signal: ctx.signal,
+        });
+        const aligned = lookup.alignedEntities.find((e) => e.id === entityId);
+        if (aligned) {
+          const primary =
+            aligned.regions[ctx.scope.region] ?? aligned.regions.JP ?? Object.values(aligned.regions)[0];
+          const skillNames = (primary?.entry.skillChoices ?? []).map((s) => `${s.slot}.${s.name}`).join(' / ');
+          return {
+            status: 'ok',
+            summary: `${primary?.name ?? entityId}（已核对 ${lookup.queriedRegions.join('/')}）：${skillNames || '已加载条目详情'}${aligned.versionDiffNotes.length > 0 ? `；${aligned.versionDiffNotes.join(' ')}` : ''}`,
+            data: {
+              source: lookup.source,
+              queriedAt: lookup.queriedAt,
+              queriedRegions: lookup.queriedRegions,
+              deduped: lookup.deduped,
+              regionStatuses: lookup.byRegion,
+              entity: aligned,
+            },
+          };
+        }
+        if (!allowFallback) {
+          const primaryStatus = lookup.byRegion[ctx.scope.region]?.status ?? 'not_found';
+          return {
+            status: primaryStatus === 'not_found' ? 'incomplete' : 'failed',
+            summary: `未在 Chaldea（${lookup.queriedRegions.join('/')}）找到实体 ID ${entityId}（状态：${primaryStatus}）`,
+            failureReason: `CHALDEA_${primaryStatus.toUpperCase()}`,
+            data: { regionStatuses: lookup.byRegion, chaldeaStatus: primaryStatus },
+          };
+        }
+      }
+
+      const entity = dataset.catalog.find((e) => e.id === entityId);
       if (!entity) {
         return { status: 'failed', summary: `未找到实体 ID ${params.entityId}` };
       }
@@ -386,9 +677,9 @@ export function registerBattleGenerationAndTuningTools(
 
   registry.register({
     name: 'teams.search',
-    label: '检索关卡公开队伍',
+    label: '检索关卡公开与订阅合集队伍',
     description:
-      'Search public teams by questId/phase/region. Clearly marks exact quest matches vs similar-quest templates.',
+      'Search public teams and subscribed/local collections by questId/phase/region. Prioritizes offline subscribed collections with fgaa_chaldea metadata, optionally queries GitHub Discussions when online, and wraps all external names/notes in UNTRUSTED_REFERENCE.',
     effect: 'network_public_read',
     allowedScopes: ['chat', 'mcp'],
     parameters: {
@@ -398,25 +689,76 @@ export function registerBattleGenerationAndTuningTools(
         phase: { type: 'number' },
         enemyHash: { type: 'string' },
         includeSimilar: { type: 'boolean' },
+        includeDiscussions: { type: 'boolean' },
       },
       required: ['questId'],
       additionalProperties: false,
     },
-    execute: (params, ctx): StructuredToolOutput => {
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
       const questId = Number(params.questId);
       const phase = params.phase !== undefined ? Number(params.phase) : undefined;
       const enemyHash = params.enemyHash ? String(params.enemyHash) : undefined;
       const includeSimilar = Boolean(params.includeSimilar);
+      const includeDiscussions = params.includeDiscussions !== false;
 
-      const results = dataset.publicTeams
+      const provider = resolveCommunityProvider();
+      const combinedPool: PublicTeamRecord[] = [...dataset.publicTeams];
+      const seenIds = new Set(combinedPool.map((t) => t.teamId));
+
+      // 1. Offline-first: search subscribed & local collections carrying fgaa_chaldea metadata
+      if (provider?.searchLocalCollections) {
+        try {
+          const localTeams = provider.searchLocalCollections({
+            region: ctx.scope.region,
+            questId,
+            phase,
+            enemyHash,
+            includeSimilar,
+          });
+          for (const team of localTeams) {
+            if (!seenIds.has(team.teamId)) {
+              seenIds.add(team.teamId);
+              combinedPool.push(team);
+              dynamicTeamCache.set(team.teamId, team);
+            }
+          }
+        } catch {
+          // Never fail search if collection store is unavailable.
+        }
+      }
+
+      // 2. Optional online GitHub Discussions public read
+      if (includeDiscussions && provider?.searchDiscussions) {
+        try {
+          const remoteTeams = await provider.searchDiscussions({
+            region: ctx.scope.region,
+            questId,
+            phase,
+            enemyHash,
+            includeSimilar,
+          });
+          for (const team of remoteTeams) {
+            if (!seenIds.has(team.teamId)) {
+              seenIds.add(team.teamId);
+              combinedPool.push(team);
+              dynamicTeamCache.set(team.teamId, team);
+            }
+          }
+        } catch {
+          // Offline / rate-limit resilient: still return local & subscribed teams.
+        }
+      }
+
+      const results = combinedPool
         .filter((team) => {
+          const sameRegion = team.region.toUpperCase() === ctx.scope.region.toUpperCase();
           const exact =
-            team.region === ctx.scope.region &&
+            sameRegion &&
             team.questId === questId &&
             (phase === undefined || team.phase === phase) &&
             (!enemyHash || !team.enemyHash || team.enemyHash === enemyHash);
           if (exact) return true;
-          return includeSimilar && team.region === ctx.scope.region;
+          return includeSimilar && sameRegion;
         })
         .map((team) => {
           const exactQuestMatch =
@@ -425,13 +767,19 @@ export function registerBattleGenerationAndTuningTools(
             (!enemyHash || !team.enemyHash || team.enemyHash === enemyHash);
           return {
             teamId: team.teamId,
-            author: team.author,
-            title: team.title,
+            author: wrapUntrustedReference(`${team.source}:author`, team.author),
+            source: team.source,
+            title: wrapUntrustedReference(`${team.source}:title`, team.title),
+            notes: wrapUntrustedReference(`${team.source}:notes`, team.notes),
             questId: team.questId,
             phase: team.phase,
             enemyHash: team.enemyHash,
             likes: team.likes,
             bonusCeCount: team.bonusCeCount,
+            originUrl: team.originUrl ?? null,
+            collectionName: team.collectionName
+              ? wrapUntrustedReference(`${team.source}:collection`, team.collectionName)
+              : undefined,
             exactQuestMatch,
             isTemplateOnly: !exactQuestMatch,
           };
@@ -439,7 +787,7 @@ export function registerBattleGenerationAndTuningTools(
 
       return {
         status: 'ok',
-        summary: `检索到 ${results.length} 支公开队伍（精确匹配 ${results.filter((r) => r.exactQuestMatch).length} 支）`,
+        summary: `检索到 ${results.length} 支队伍（精确匹配 ${results.filter((r) => r.exactQuestMatch).length} 支，含订阅合集/社区来源）`,
         data: { teams: results },
         untrustedExternalData: true,
       };
@@ -449,7 +797,7 @@ export function registerBattleGenerationAndTuningTools(
   registry.register({
     name: 'teams.get',
     label: '读取公开队伍详情',
-    description: 'Fetch full public team record by teamId while wrapping untrusted notes.',
+    description: 'Fetch full public or community team record by teamId while wrapping untrusted notes.',
     effect: 'network_public_read',
     allowedScopes: ['chat', 'mcp'],
     parameters: {
@@ -459,12 +807,28 @@ export function registerBattleGenerationAndTuningTools(
       additionalProperties: false,
     },
     execute: (params): StructuredToolOutput => {
-      const team = dataset.publicTeams.find((t) => t.teamId === String(params.teamId));
+      const id = String(params.teamId);
+      const team =
+        dataset.publicTeams.find((t) => t.teamId === id) ?? dynamicTeamCache.get(id);
       if (!team) return { status: 'failed', summary: `未找到公开队伍 ${params.teamId}` };
+      const sanitizedTeam = {
+        ...team,
+        title: wrapUntrustedReference(`${team.source}:title`, team.title),
+        notes: wrapUntrustedReference(`${team.source}:notes`, team.notes),
+        author: wrapUntrustedReference(`${team.source}:author`, team.author),
+        ...(team.collectionName
+          ? {
+              collectionName: wrapUntrustedReference(
+                `${team.source}:collection`,
+                team.collectionName,
+              ),
+            }
+          : {}),
+      };
       return {
         status: 'ok',
-        summary: `公开队伍 ${team.teamId}（作者 ${team.author}）`,
-        data: team,
+        summary: `公开队伍 ${team.teamId}（来源 ${team.source}）`,
+        data: sanitizedTeam,
         untrustedExternalData: true,
       };
     },
@@ -502,7 +866,15 @@ export function registerBattleGenerationAndTuningTools(
 
       const teamIds = Array.isArray(params.teamIds) ? (params.teamIds as string[]) : null;
       const minBonusCe = Number(params.minBonusCe ?? 0);
-      const candidates = dataset.publicTeams.filter((t) => !teamIds || teamIds.includes(t.teamId));
+      const pool: PublicTeamRecord[] = [...dataset.publicTeams];
+      const existingPoolIds = new Set(pool.map((t) => t.teamId));
+      for (const cached of dynamicTeamCache.values()) {
+        if (!existingPoolIds.has(cached.teamId)) {
+          existingPoolIds.add(cached.teamId);
+          pool.push(cached);
+        }
+      }
+      const candidates = pool.filter((t) => !teamIds || teamIds.includes(t.teamId));
 
       const matched: MatchedTeamEntry[] = [];
       for (const team of candidates) {

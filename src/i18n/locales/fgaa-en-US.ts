@@ -101,7 +101,7 @@ export default {
   notices: {
     title: 'Open-source notices', search: 'Search component name or version', loading: 'Loading bundled notices…',
     error: 'Could not read component notices.', retry: 'Retry', empty: 'No matching components.',
-    noText: 'This dependency package does not include the full license text.',
+    noText: 'This dependency package does not include the full license text.', export: 'Export full notices JSON',
   },
   recordings: {
     title: 'Task recordings', refresh: 'Refresh', play: 'Play', playName: 'Play {{name}}',
@@ -173,6 +173,8 @@ export default {
     filtersDetail: 'Control filters for Servants, Craft Essences and Command Codes.',
     interaction: 'Interaction',
     interactionDetail: 'Configure dragging, text selection and back gestures within Chaldea. Mouse dragging applies to desktop.',
+    voice: 'Servant voice',
+    voiceDetail: 'Download and manage local voice transcription models (Small / Kotoba), mirrors, and local self-test.',
     mirrorsDetail:
       'Enable a service to use its Chaldea China mirror; disable it to use the original host.',
     save: 'Save Chaldea settings',
@@ -409,6 +411,8 @@ export default {
     framework: 'Framework',
     fga: 'FGA',
     chaldea: 'Chaldea',
+    sync: 'Sync & Backup',
+    community: 'Community & Subscriptions',
     groups: {
       storage: 'Storage',
       advanced: 'Advanced',
@@ -854,6 +858,7 @@ export default {
     craftEssences: 'Craft Essences',
     items: 'Items',
     mysticCodes: 'Mystic Codes',
+    commandCodes: 'Command Codes',
     laplace: 'Battle Sim',
   },
   mobileShell: {

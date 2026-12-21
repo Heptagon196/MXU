@@ -76,12 +76,16 @@ export function AboutSection() {
     );
   };
 
+  const isAndroid = '__FGAA_ANDROID__' in window;
+
   return (
     <section id="section-about" className="space-y-4 scroll-mt-4">
-      <h2 className="text-sm font-semibold text-text-primary uppercase tracking-wider flex items-center gap-2">
-        <Info className="w-4 h-4" />
-        {t('about.title')}
-      </h2>
+      {!isAndroid && (
+        <h2 className="text-sm font-semibold text-text-primary uppercase tracking-wider flex items-center gap-2">
+          <Info className="w-4 h-4" />
+          {t('about.title')}
+        </h2>
+      )}
 
       <div className="bg-bg-secondary rounded-xl p-6 border border-border">
         {/* Logo 和名称 */}

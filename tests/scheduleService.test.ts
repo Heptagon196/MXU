@@ -218,3 +218,43 @@ test('invalid weekday data does not break other schedules', async () => {
   assert.deepEqual(f.calls, ['daily 12:00']);
   f.scheduler.stop();
 });
+
+test('notify schedule fires even while instance is running and auto-disables oneShotDate after firing', async () => {
+  const f = fixture();
+  const notified: Array<{ title: string; body: string }> = [];
+  (f.state as Record<string, unknown>).updateInstance = (id: string, patch: { schedulePolicies?: unknown[] }) => {
+    const inst = f.state.instances.find((i) => i.id === id);
+    if (inst && patch.schedulePolicies) {
+      inst.schedulePolicies = patch.schedulePolicies as typeof inst.schedulePolicies;
+    }
+  };
+  f.state.instances[0].isRunning = true;
+  f.state.instances[0].schedulePolicies = [
+    {
+      id: 'notify_1',
+      name: '清体力弹窗提醒',
+      enabled: true,
+      weekdays: [1],
+      times: ['12:00'],
+      actionType: 'notify',
+      notificationTitle: '记得清体力',
+      notificationBody: 'AP 已接近上限',
+      oneShotDate: '2026-01-05',
+    } as unknown as typeof f.policy,
+  ];
+  f.scheduler.setNotifyCallback(async (_inst, policy) => {
+    notified.push({
+      title: (policy as { notificationTitle?: string }).notificationTitle ?? policy.name,
+      body: (policy as { notificationBody?: string }).notificationBody ?? '',
+    });
+  });
+  f.scheduler.start(f.wait);
+  await f.tick(0);
+  assert.equal(notified.length, 1);
+  assert.equal(notified[0].title, '记得清体力');
+  assert.equal(f.state.instances[0].schedulePolicies[0].enabled, false, 'oneShotDate notify must auto-disable');
+  // Re-checking in same minute does not duplicate
+  await f.scheduler.check();
+  assert.equal(notified.length, 1);
+  f.scheduler.stop();
+});

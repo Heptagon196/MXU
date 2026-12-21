@@ -376,6 +376,7 @@ pub fn get_exe_dir() -> Result<String, String> {
 /// - 其他: exe 所在目录
 #[tauri::command]
 pub fn get_data_dir() -> Result<String, String> {
+    crate::startup_metrics::mark_once_per_generation("first_ipc_get_data_dir", None);
     let data_dir = get_app_data_dir()?;
     Ok(data_dir.to_string_lossy().to_string())
 }

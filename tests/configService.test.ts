@@ -52,7 +52,7 @@ test('preview persistence, fallback recovery, legacy migration and storage-denie
     configFile: false,
     optimizeDeps: { noDiscovery: true, include: [] },
     resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null },
     appType: 'custom',
   });
   try {
@@ -174,7 +174,7 @@ test('a failed initial WS handshake reloads a fresh snapshot on its first succes
     configFile: false,
     optimizeDeps: { noDiscovery: true, include: [] },
     resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null },
     appType: 'custom',
   });
   const ws: typeof import('../src/services/wsService.ts') = await server.ssrLoadModule(

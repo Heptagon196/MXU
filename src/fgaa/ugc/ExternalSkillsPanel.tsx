@@ -1,0 +1,923 @@
+import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  AlertTriangle,
+  GitBranch,
+  Globe,
+  Loader2,
+  RefreshCw,
+  Share2,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { formButtonClass, primaryButtonClass } from '@/components/FormControls';
+import { ConfigSubpage } from '../ConfigSubpage';
+import { getSharedAiRuntime, refreshSharedExternalSkills } from '../ai/aiHostBridge';
+import {
+  EXTERNAL_SKILL_ALLOWED_EFFECTS,
+  isForbiddenExternalSkillTool,
+} from '../ai/skillCatalog';
+import {
+  ugcApplyExternalSkillUpdate,
+  ugcCheckGitHubSkillUpdate,
+  ugcFetchGitHubSkills,
+  ugcInspectGitHubRepo,
+  ugcInstallExternalSkill,
+  ugcListExternalSkills,
+  ugcSetExternalSkillEnabled,
+  ugcUninstallExternalSkill,
+} from './ugcBridge';
+import { UgcPlazaModal } from './UgcPlazaModal';
+import type {
+  ExternalSkillDetail,
+  ExternalSkillPackageInput,
+  ExternalSkillSourceMetaInput,
+  GitHubRepoInspectResult,
+  GitHubRepoRef,
+  SkillUpdateCheckResult,
+} from './types';
+
+interface PendingSkillAudit {
+  mode: 'install' | 'update';
+  qualifiedId: string;
+  pkg: ExternalSkillPackageInput;
+  sourceMeta?: ExternalSkillSourceMetaInput;
+  unsupportedTools: string[];
+  updateCheck?: SkillUpdateCheckResult;
+}
+
+export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
+  const { t } = useTranslation('fgaa');
+  const runtime = getSharedAiRuntime();
+  const builtinSkills = runtime.orchestrator.catalog.listBuiltinPackages();
+
+  const [externalSkills, setExternalSkills] = useState<ExternalSkillDetail[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [checkingAll, setCheckingAll] = useState(false);
+  const [checkingId, setCheckingId] = useState<string | null>(null);
+  const [updateMap, setUpdateMap] = useState<Record<string, SkillUpdateCheckResult>>({});
+  const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
+
+  // Repo install modal state
+  const [showRepoModal, setShowRepoModal] = useState(false);
+  const [repoUrl, setRepoUrl] = useState('');
+  const [repoDiscussionUrl, setRepoDiscussionUrl] = useState<string | null>(null);
+  const [repoInspecting, setRepoInspecting] = useState(false);
+  const [repoInspect, setRepoInspect] = useState<GitHubRepoInspectResult | null>(null);
+  const [selectedSubpaths, setSelectedSubpaths] = useState<string[]>([]);
+  const [repoFetching, setRepoFetching] = useState(false);
+
+  // Plaza modal state
+  const [plazaTab, setPlazaTab] = useState<'browse' | 'publish' | null>(null);
+
+  // Permission audit modal & multi-skill sequential audit queue state
+  const [audit, setAudit] = useState<PendingSkillAudit | null>(null);
+  const [auditQueue, setAuditQueue] = useState<PendingSkillAudit[]>([]);
+  const [auditBatchTotal, setAuditBatchTotal] = useState(1);
+  const [approvedTools, setApprovedTools] = useState<string[]>([]);
+  const [approvedEffects, setApprovedEffects] = useState<string[]>([]);
+  const [enableAfterInstall, setEnableAfterInstall] = useState(true);
+  const [confirmExpansion, setConfirmExpansion] = useState(false);
+  const [auditSubmitting, setAuditSubmitting] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const reloadExternal = async () => {
+    setLoading(true);
+    try {
+      const list = await ugcListExternalSkills();
+      setExternalSkills(list);
+      await refreshSharedExternalSkills();
+    } catch (err) {
+      setNotice({ text: err instanceof Error ? err.message : String(err), isError: true });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void reloadExternal();
+  }, []);
+
+  const openAuditModal = (
+    next: PendingSkillAudit,
+    options?: { remainingQueue?: PendingSkillAudit[]; preserveQueue?: boolean },
+  ) => {
+    const unsupportedSet = new Set(next.unsupportedTools);
+    const safeTools = (next.pkg.manifest.tools ?? []).filter(
+      (tool) => !unsupportedSet.has(tool) && !isForbiddenExternalSkillTool(tool),
+    );
+    const safeEffects = (next.pkg.manifest.effects ?? []).filter((ef) =>
+      EXTERNAL_SKILL_ALLOWED_EFFECTS.has(ef),
+    );
+    setAudit(next);
+    if (!options?.preserveQueue) {
+      const remaining = options?.remainingQueue ?? [];
+      setAuditQueue(remaining);
+      setAuditBatchTotal(1 + remaining.length);
+    }
+    setApprovedTools(safeTools);
+    setApprovedEffects(safeEffects);
+    setEnableAfterInstall(true);
+    setConfirmExpansion(false);
+  };
+
+  const advanceAuditQueue = () => {
+    if (auditQueue.length > 0) {
+      const [nextItem, ...rest] = auditQueue;
+      setAuditQueue(rest);
+      openAuditModal(nextItem, { preserveQueue: true });
+    } else {
+      setAudit(null);
+      setAuditBatchTotal(1);
+    }
+  };
+
+  const handleToggleEnabled = async (qualifiedId: string, enabled: boolean) => {
+    setNotice(null);
+    try {
+      await ugcSetExternalSkillEnabled({ qualifiedId, enabled });
+      await reloadExternal();
+    } catch (err) {
+      setNotice({ text: err instanceof Error ? err.message : String(err), isError: true });
+    }
+  };
+
+  const handleUninstall = async (qualifiedId: string) => {
+    setNotice(null);
+    try {
+      await ugcUninstallExternalSkill({ qualifiedId });
+      setUpdateMap((prev) => {
+        const next = { ...prev };
+        delete next[qualifiedId];
+        return next;
+      });
+      await reloadExternal();
+      setNotice({ text: `已卸载外部技能 ${qualifiedId}`, isError: false });
+    } catch (err) {
+      setNotice({ text: err instanceof Error ? err.message : String(err), isError: true });
+    }
+  };
+
+  const handleCheckSingleUpdate = async (qualifiedId: string) => {
+    setCheckingId(qualifiedId);
+    setNotice(null);
+    try {
+      const results = await ugcCheckGitHubSkillUpdate({ qualifiedIds: [qualifiedId] });
+      const res = results[0];
+      if (res) {
+        setUpdateMap((prev) => ({ ...prev, [qualifiedId]: res }));
+        if (res.status === 'update_available' && res.preview) {
+          openAuditModal({
+            mode: 'update',
+            qualifiedId,
+            pkg: res.preview.newPackage,
+            unsupportedTools: res.preview.unsupportedTools,
+            updateCheck: res,
+          });
+        } else if (res.status === 'up_to_date') {
+          setNotice({ text: `${qualifiedId} 已是最新版本`, isError: false });
+        } else if (res.errorMessage) {
+          setNotice({ text: res.errorMessage, isError: true });
+        }
+      }
+    } catch (err) {
+      setNotice({ text: err instanceof Error ? err.message : String(err), isError: true });
+    } finally {
+      setCheckingId(null);
+    }
+  };
+
+  const handleCheckAllUpdates = async () => {
+    const repoSkillIds = externalSkills
+      .filter((s) => s.record.sourceKind === 'github_repo')
+      .map((s) => s.record.qualifiedId);
+    if (repoSkillIds.length === 0) {
+      setNotice({ text: '当前没有来自 GitHub 仓库的可跟踪外部技能', isError: false });
+      return;
+    }
+    setCheckingAll(true);
+    setNotice(null);
+    try {
+      const results = await ugcCheckGitHubSkillUpdate({ qualifiedIds: repoSkillIds });
+      const nextMap: Record<string, SkillUpdateCheckResult> = { ...updateMap };
+      let availableCount = 0;
+      for (const r of results) {
+        nextMap[r.qualifiedId] = r;
+        if (r.hasUpdate) availableCount += 1;
+      }
+      setUpdateMap(nextMap);
+      setNotice({
+        text:
+          availableCount > 0
+            ? `检测到 ${availableCount} 项 GitHub 外部技能有更新`
+            : '所有 GitHub 仓库来源的外部技能均为最新',
+        isError: false,
+      });
+    } catch (err) {
+      setNotice({ text: err instanceof Error ? err.message : String(err), isError: true });
+    } finally {
+      setCheckingAll(false);
+    }
+  };
+
+  const handleInspectRepo = async (overrideUrl?: string) => {
+    const targetUrl = (overrideUrl ?? repoUrl).trim();
+    if (!targetUrl) return;
+    setRepoInspecting(true);
+    setRepoInspect(null);
+    setNotice(null);
+    try {
+      const res = await ugcInspectGitHubRepo({ url: targetUrl, expectedKind: 'ai_skill' });
+      setRepoInspect(res);
+      setSelectedSubpaths(res.skillItems.filter((s) => s.valid).map((s) => s.subpath));
+    } catch (err) {
+      setNotice({ text: err instanceof Error ? err.message : String(err), isError: true });
+    } finally {
+      setRepoInspecting(false);
+    }
+  };
+
+  const handleFetchSelectedRepoSkills = async () => {
+    if (!repoInspect || selectedSubpaths.length === 0) return;
+    setRepoFetching(true);
+    setNotice(null);
+    try {
+      const fetched = await ugcFetchGitHubSkills({
+        repoRef: repoInspect.repoRef,
+        selectedSubpaths,
+      });
+      const validSkills = fetched.filter((f) => f.validation.valid);
+      const invalidSkills = fetched.filter((f) => !f.validation.valid);
+      if (validSkills.length === 0) {
+        const errors = fetched.flatMap((f) => f.validation.errors).join('；');
+        setNotice({ text: errors || '未通过外部技能安全校验', isError: true });
+        return;
+      }
+      if (invalidSkills.length > 0) {
+        setNotice({
+          text: `已跳过 ${invalidSkills.length} 项未通过安全校验的技能，将依次审阅其余 ${validSkills.length} 项合法技能`,
+          isError: false,
+        });
+      }
+      const checkedAt = new Date().toISOString();
+      const audits: PendingSkillAudit[] = validSkills.map((item) => ({
+        mode: 'install',
+        qualifiedId: item.qualifiedId,
+        pkg: item.pkg,
+        unsupportedTools: item.validation.unsupportedTools,
+        sourceMeta: {
+          sourceKind: 'github_repo',
+          namespace: item.repoRef.owner.toLowerCase(),
+          originUrl: repoDiscussionUrl ?? item.repoRef.canonicalUrl,
+          repoTracking: {
+            repoRef: item.repoRef,
+            discussionUrl: repoDiscussionUrl,
+            lastCommitSha: item.commitSha,
+            lastTreeSha: item.treeSha,
+            subtreeFingerprint: item.subtreeFingerprint,
+            etag: item.etag,
+            lastCheckedAt: checkedAt,
+          },
+        },
+      }));
+      setShowRepoModal(false);
+      const [firstAudit, ...restAudits] = audits;
+      openAuditModal(firstAudit, { remainingQueue: restAudits });
+    } catch (err) {
+      setNotice({ text: err instanceof Error ? err.message : String(err), isError: true });
+    } finally {
+      setRepoFetching(false);
+    }
+  };
+
+  const handleLocalFileImport = async (file: File) => {
+    setNotice(null);
+    try {
+      if (file.size > 512 * 1024) throw new Error('单技能文件超过 512 KiB 限制');
+      const raw = JSON.parse(await file.text()) as ExternalSkillPackageInput;
+      if (!raw || !raw.manifest || typeof raw.instructions !== 'string') {
+        throw new Error('无效的外部技能 JSON：缺少 manifest 或 instructions');
+      }
+      const qualifiedId = `ext.local.${raw.manifest.id}`;
+      openAuditModal({
+        mode: 'install',
+        qualifiedId,
+        pkg: raw,
+        unsupportedTools: [],
+        sourceMeta: {
+          sourceKind: 'local_import',
+          namespace: 'local',
+          originUrl: null,
+          repoTracking: null,
+        },
+      });
+    } catch (err) {
+      setNotice({ text: err instanceof Error ? err.message : String(err), isError: true });
+    }
+  };
+
+  const handleConfirmAudit = async () => {
+    if (!audit || auditSubmitting) return;
+    const requiresExpansionConfirm =
+      audit.mode === 'update' && Boolean(audit.updateCheck?.requiresPermissionReapproval);
+    if (requiresExpansionConfirm && !confirmExpansion) return;
+
+    setAuditSubmitting(true);
+    setNotice(null);
+    try {
+      if (audit.mode === 'install') {
+        await ugcInstallExternalSkill({
+          pkg: audit.pkg,
+          sourceMeta: audit.sourceMeta ?? {
+            sourceKind: 'local_import',
+            namespace: 'local',
+            originUrl: null,
+            repoTracking: null,
+          },
+          approvedTools,
+          approvedEffects,
+          enableAfterInstall,
+        });
+        setNotice({ text: `已安装外部技能 ${audit.qualifiedId}`, isError: false });
+      } else {
+        await ugcApplyExternalSkillUpdate({
+          qualifiedId: audit.qualifiedId,
+          approvedTools,
+          approvedEffects,
+          confirmPrivilegeExpansion: requiresExpansionConfirm ? confirmExpansion : true,
+        });
+        setUpdateMap((prev) => {
+          const next = { ...prev };
+          delete next[audit.qualifiedId];
+          return next;
+        });
+        setNotice({ text: `已更新外部技能 ${audit.qualifiedId}`, isError: false });
+      }
+      await reloadExternal();
+      advanceAuditQueue();
+    } catch (err) {
+      setNotice({ text: err instanceof Error ? err.message : String(err), isError: true });
+    } finally {
+      setAuditSubmitting(false);
+    }
+  };
+
+  const repoTrackedCount = externalSkills.filter(
+    (s) => s.record.sourceKind === 'github_repo',
+  ).length;
+
+  return (
+    <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+      <div className="mx-auto max-w-4xl space-y-5">
+        {/* Header & actions */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-text-primary">{t('ugc.skills.title')}</h2>
+              <p className="text-xs text-text-secondary">
+                内置技能 {builtinSkills.length} 项 · 外部技能 {externalSkills.length} 项（已启用{' '}
+                {externalSkills.filter((s) => s.record.enabled).length} 项）
+              </p>
+            </div>
+            {onClose && (
+              <button type="button" onClick={onClose} className={formButtonClass}>
+                返回对话
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPlazaTab('browse')}
+              className={`${formButtonClass} justify-center`}
+            >
+              <Globe size={14} className="shrink-0" />
+              <span className="truncate">{t('ugc.skills.openPlaza')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRepoUrl('');
+                setRepoDiscussionUrl(null);
+                setRepoInspect(null);
+                setShowRepoModal(true);
+              }}
+              className={`${formButtonClass} justify-center`}
+            >
+              <GitBranch size={14} className="shrink-0" />
+              <span className="truncate">{t('ugc.skills.installFromRepo')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className={`${formButtonClass} justify-center`}
+            >
+              <Upload size={14} className="shrink-0" />
+              <span className="truncate">{t('ugc.skills.importLocal')}</span>
+            </button>
+            <button
+              type="button"
+              disabled={externalSkills.length === 0}
+              onClick={() => setPlazaTab('publish')}
+              className={`${formButtonClass} justify-center`}
+            >
+              <Share2 size={14} className="shrink-0" />
+              <span className="truncate">{t('ugc.skills.shareSkill')}</span>
+            </button>
+            {repoTrackedCount > 0 && (
+              <button
+                type="button"
+                disabled={checkingAll}
+                onClick={() => void handleCheckAllUpdates()}
+                className={`${formButtonClass} col-span-2 justify-center sm:col-span-1`}
+              >
+                <RefreshCw size={14} className={checkingAll ? 'animate-spin shrink-0' : 'shrink-0'} />
+                <span>{t('ugc.skills.checkAllUpdates')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,.fgaa-skill.json"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) void handleLocalFileImport(file);
+          }}
+        />
+
+        {notice && (
+          <div
+            role={notice.isError ? 'alert' : 'status'}
+            className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+              notice.isError
+                ? 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-300'
+                : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+            }`}
+          >
+            {notice.text}
+          </div>
+        )}
+
+        {/* External skills section */}
+        <section className="space-y-2.5">
+          <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-text-secondary">
+            <span>{t('ugc.skills.externalSection')}</span>
+            <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-medium text-text-secondary">
+              {externalSkills.length}
+            </span>
+          </h3>
+          {loading ? (
+            <div className="py-6 text-center text-xs text-text-muted">
+              <Loader2 size={16} className="mx-auto mb-1 animate-spin" />
+              正在读取外部技能…
+            </div>
+          ) : externalSkills.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-border bg-bg-secondary/50 p-5 text-center text-xs text-text-muted">
+              {t('ugc.skills.externalEmpty')}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {externalSkills.map(({ record, pkg, unsupportedTools }) => {
+                const updateState = updateMap[record.qualifiedId];
+                const isGitHubRepo = record.sourceKind === 'github_repo';
+                return (
+                  <div
+                    key={record.qualifiedId}
+                    className="rounded-xl border border-border bg-bg-secondary p-3.5 space-y-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-sm text-text-primary">
+                            {record.title}
+                          </span>
+                          <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                            {t('ugc.skills.externalBadge')}
+                          </span>
+                          <span className="font-mono text-[11px] text-text-muted">
+                            {record.qualifiedId} v{record.version}
+                          </span>
+                          <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] text-text-secondary">
+                            {isGitHubRepo
+                              ? t('ugc.skills.repoTracked')
+                              : t('ugc.skills.nonRepoNoUpdate')}
+                          </span>
+                        </div>
+                        <p className="text-text-secondary">{pkg.manifest.when}</p>
+                        {record.originUrl && (
+                          <div className="text-[11px] text-text-muted break-all">
+                            来源：{record.originUrl}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {record.approvedTools.map((tool) => (
+                            <span
+                              key={tool}
+                              className="rounded border border-border bg-bg-primary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary"
+                            >
+                              {tool}
+                            </span>
+                          ))}
+                        </div>
+                        {unsupportedTools.length > 0 && (
+                          <div className="text-[11px] text-amber-600 dark:text-amber-300">
+                            {t('ugc.skills.unsupportedToolsWarning', {
+                              tools: unsupportedTools.join(', '),
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleToggleEnabled(record.qualifiedId, !record.enabled)
+                          }
+                          className={record.enabled ? primaryButtonClass : formButtonClass}
+                        >
+                          {record.enabled ? t('ugc.skills.disable') : t('ugc.skills.enable')}
+                        </button>
+                        {/* Strictly show Check Update ONLY for github_repo sourceKind */}
+                        {isGitHubRepo && (
+                          <button
+                            type="button"
+                            disabled={checkingId === record.qualifiedId}
+                            onClick={() => void handleCheckSingleUpdate(record.qualifiedId)}
+                            className={formButtonClass}
+                          >
+                            <RefreshCw
+                              size={13}
+                              className={
+                                checkingId === record.qualifiedId ? 'animate-spin' : undefined
+                              }
+                            />
+                            <span>{t('ugc.skills.checkUpdate')}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleUninstall(record.qualifiedId)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-2 py-1.5 text-xs text-rose-500 hover:bg-rose-500/10"
+                        >
+                          <Trash2 size={13} />
+                          <span>{t('ugc.skills.uninstall')}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {updateState?.hasUpdate && updateState.preview && (
+                      <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-amber-700 dark:text-amber-300">
+                          发现新版本 v{updateState.preview.newVersion}
+                          {updateState.requiresPermissionReapproval
+                            ? '（包含权限扩大，需重新审阅）'
+                            : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openAuditModal({
+                              mode: 'update',
+                              qualifiedId: record.qualifiedId,
+                              pkg: updateState.preview!.newPackage,
+                              unsupportedTools: updateState.preview!.unsupportedTools,
+                              updateCheck: updateState,
+                            })
+                          }
+                          className={primaryButtonClass}
+                        >
+                          审阅并更新
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Built-in skills section (read-only) */}
+        <section className="space-y-2.5">
+          <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-text-secondary">
+            <span>{t('ugc.skills.builtinSection')}</span>
+            <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-medium text-text-secondary">
+              {builtinSkills.length}
+            </span>
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {builtinSkills.map((skill) => (
+              <div
+                key={skill.id}
+                className="rounded-xl border border-border bg-bg-secondary/60 p-3 space-y-1 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-text-primary">{skill.title}</span>
+                  <span className="font-mono text-[10px] text-text-muted">
+                    {skill.id} v{skill.version}
+                  </span>
+                </div>
+                <p className="text-text-secondary line-clamp-2">{skill.when}</p>
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {skill.tools.slice(0, 5).map((tool) => (
+                    <span
+                      key={tool}
+                      className="rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary"
+                    >
+                      {tool}
+                    </span>
+                  ))}
+                  {skill.tools.length > 5 && (
+                    <span className="text-[10px] text-text-muted">+{skill.tools.length - 5}</span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      {/* GitHub Repo Skill Install Modal */}
+      {showRepoModal && (
+        <ConfigSubpage
+          title={t('ugc.skills.installFromRepo')}
+          onClose={() => setShowRepoModal(false)}
+          footer={
+            <>
+              <button
+                type="button"
+                className={formButtonClass}
+                onClick={() => setShowRepoModal(false)}
+              >
+                {t('skill.cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={!repoInspect || selectedSubpaths.length === 0 || repoFetching}
+                onClick={() => void handleFetchSelectedRepoSkills()}
+                className={primaryButtonClass}
+              >
+                {repoFetching && <Loader2 size={14} className="animate-spin" />}
+                <span>下一步：权限审计</span>
+              </button>
+            </>
+          }
+        >
+          <div className="p-4 max-w-2xl mx-auto space-y-3 text-xs">
+            <div className="flex gap-2">
+              <input
+                type="url"
+                value={repoUrl}
+                onChange={(e) => setRepoUrl(e.target.value)}
+                placeholder="https://github.com/owner/repo/tree/main/skills/my_skill"
+                className="flex-1 rounded-lg border border-border bg-bg-primary px-3 py-2 text-xs"
+              />
+              <button
+                type="button"
+                disabled={!repoUrl.trim() || repoInspecting}
+                onClick={() => void handleInspectRepo()}
+                className={formButtonClass}
+              >
+                {repoInspecting && <Loader2 size={13} className="animate-spin" />}
+                <span>预检仓库</span>
+              </button>
+            </div>
+            {repoInspect && (
+              <div className="space-y-2">
+                <div className="text-text-secondary">
+                  识别类型：{repoInspect.detectedKind} · 共 {repoInspect.skillItems.length} 项
+                </div>
+                {repoInspect.skillItems.map((item) => (
+                  <label
+                    key={item.subpath || item.qualifiedId}
+                    className={`flex items-start gap-2 rounded-lg border p-2.5 ${
+                      item.valid
+                        ? 'border-border bg-bg-secondary'
+                        : 'border-rose-500/40 bg-rose-500/5 opacity-75'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={!item.valid}
+                      checked={selectedSubpaths.includes(item.subpath)}
+                      onChange={(e) =>
+                        setSelectedSubpaths((prev) =>
+                          e.target.checked
+                            ? [...prev, item.subpath]
+                            : prev.filter((p) => p !== item.subpath),
+                        )
+                      }
+                    />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="font-medium text-text-primary">
+                        {item.title}{' '}
+                        <span className="font-mono text-[10px] text-text-muted">
+                          {item.qualifiedId} v{item.version}
+                        </span>
+                      </div>
+                      <div className="text-text-secondary">{item.when}</div>
+                      {!item.valid && (
+                        <div className="text-rose-500">
+                          校验失败：{item.validationErrors.join('；')}
+                        </div>
+                      )}
+                    </div>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+        </ConfigSubpage>
+      )}
+
+      {/* Permission Audit & Privilege-Expansion Re-approval Modal */}
+      {audit && (
+        <ConfigSubpage
+          title={
+            auditBatchTotal > 1
+              ? `${t('ugc.skills.auditTitle')}（${auditBatchTotal - auditQueue.length}/${auditBatchTotal}）`
+              : t('ugc.skills.auditTitle')
+          }
+          onClose={advanceAuditQueue}
+          footer={
+            <>
+              <button type="button" className={formButtonClass} onClick={advanceAuditQueue}>
+                {auditQueue.length > 0 ? '跳过此项并审阅下一项' : t('skill.cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={
+                  auditSubmitting ||
+                  (audit.mode === 'update' &&
+                    Boolean(audit.updateCheck?.requiresPermissionReapproval) &&
+                    !confirmExpansion)
+                }
+                onClick={() => void handleConfirmAudit()}
+                className={primaryButtonClass}
+              >
+                {auditSubmitting && <Loader2 size={14} className="animate-spin" />}
+                <span>
+                  {audit.mode === 'install'
+                    ? t('ugc.skills.auditConfirmInstall')
+                    : t('ugc.skills.auditConfirmUpdate')}
+                </span>
+              </button>
+            </>
+          }
+        >
+          <div className="p-4 max-w-2xl mx-auto space-y-3.5 text-xs">
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-amber-800 dark:text-amber-200 flex items-start gap-2">
+              <ShieldAlert size={16} className="shrink-0 mt-0.5" />
+              <span>{t('ugc.skills.auditRiskNotice')}</span>
+            </div>
+
+            <div className="rounded-xl border border-border bg-bg-secondary p-3 space-y-1">
+              <div className="font-semibold text-sm text-text-primary">
+                {audit.pkg.manifest.title}
+              </div>
+              <div className="font-mono text-[11px] text-text-muted">
+                ID: {audit.qualifiedId} · v{audit.pkg.manifest.version}
+              </div>
+              <p className="text-text-secondary">{audit.pkg.manifest.when}</p>
+            </div>
+
+            {audit.mode === 'update' && audit.updateCheck?.preview && (
+              <div className="rounded-xl border border-border bg-bg-secondary p-3 space-y-2">
+                <div className="font-medium text-text-primary">
+                  版本变更：v{audit.updateCheck.preview.oldVersion} → v
+                  {audit.updateCheck.preview.newVersion}
+                </div>
+                {audit.updateCheck.requiresPermissionReapproval && (
+                  <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-600 dark:text-rose-300 space-y-1.5">
+                    <div className="font-semibold inline-flex items-center gap-1">
+                      <AlertTriangle size={13} />
+                      <span>{t('ugc.skills.auditPrivilegeExpansionTitle')}</span>
+                    </div>
+                    {audit.updateCheck.preview.addedTools.length > 0 && (
+                      <div>新增工具：{audit.updateCheck.preview.addedTools.join(', ')}</div>
+                    )}
+                    {audit.updateCheck.preview.addedEffects.length > 0 && (
+                      <div>新增副作用：{audit.updateCheck.preview.addedEffects.join(', ')}</div>
+                    )}
+                    <label className="flex items-center gap-2 pt-1 font-medium">
+                      <input
+                        type="checkbox"
+                        checked={confirmExpansion}
+                        onChange={(e) => setConfirmExpansion(e.target.checked)}
+                      />
+                      <span>{t('ugc.skills.auditPrivilegeExpansionConfirm')}</span>
+                    </label>
+                  </div>
+                )}
+                {audit.updateCheck.preview.instructionsDiff && (
+                  <pre className="max-h-40 overflow-auto rounded border border-border bg-bg-primary p-2 font-mono text-[11px] whitespace-pre-wrap">
+                    {audit.updateCheck.preview.instructionsDiff}
+                  </pre>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="font-medium text-text-primary">批准授予的安全工具（勾选生效）</div>
+              <div className="flex flex-wrap gap-2">
+                {audit.pkg.manifest.tools.map((tool) => {
+                  const blocked =
+                    audit.unsupportedTools.includes(tool) || isForbiddenExternalSkillTool(tool);
+                  return (
+                    <label
+                      key={tool}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono ${
+                        blocked
+                          ? 'border-rose-500/30 bg-rose-500/5 text-rose-500 line-through'
+                          : 'border-border bg-bg-secondary text-text-primary'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={blocked}
+                        checked={!blocked && approvedTools.includes(tool)}
+                        onChange={(e) =>
+                          setApprovedTools((prev) =>
+                            e.target.checked ? [...prev, tool] : prev.filter((x) => x !== tool),
+                          )
+                        }
+                      />
+                      <span>{tool}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              {audit.unsupportedTools.length > 0 && (
+                <div className="text-amber-600 dark:text-amber-300">
+                  {t('ugc.skills.unsupportedToolsWarning', {
+                    tools: audit.unsupportedTools.join(', '),
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <div className="font-medium text-text-primary inline-flex items-center gap-1">
+                <ShieldCheck size={13} className="text-emerald-500" />
+                <span>SKILL.md 说明正文预览</span>
+              </div>
+              <pre className="max-h-48 overflow-auto rounded-lg border border-border bg-bg-primary p-2.5 font-mono text-[11px] whitespace-pre-wrap">
+                {audit.pkg.instructions}
+              </pre>
+            </div>
+
+            {audit.mode === 'install' && (
+              <label className="inline-flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={enableAfterInstall}
+                  onChange={(e) => setEnableAfterInstall(e.target.checked)}
+                />
+                <span>安装后立即启用此外部技能</span>
+              </label>
+            )}
+          </div>
+        </ConfigSubpage>
+      )}
+
+      {/* Skill Community Plaza Modal */}
+      {plazaTab && (
+        <UgcPlazaModal
+          kind="skill"
+          initialTab={plazaTab}
+          onClose={() => setPlazaTab(null)}
+          onImportDiscussionSkill={(pkg, originUrl, authorLogin) => {
+            const ns = authorLogin.toLowerCase().replace(/[^a-z0-9_-]/g, '_') || 'community';
+            openAuditModal({
+              mode: 'install',
+              qualifiedId: `ext.${ns}.${pkg.manifest.id}`,
+              pkg,
+              unsupportedTools: [],
+              sourceMeta: {
+                sourceKind: 'discussion',
+                namespace: ns,
+                originUrl,
+                repoTracking: null,
+              },
+            });
+          }}
+          onInspectSkillRepo={(repoRef: GitHubRepoRef, discussionUrl: string) => {
+            setRepoUrl(repoRef.canonicalUrl);
+            setRepoDiscussionUrl(discussionUrl);
+            setShowRepoModal(true);
+            void handleInspectRepo(repoRef.canonicalUrl);
+          }}
+        />
+      )}
+    </div>
+  );
+}

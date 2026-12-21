@@ -67,6 +67,10 @@ sentry = { version = "0.49.1", default-features = false, features = [
 ] }
 sysinfo = "0.32"
 sha2 = "0.10"
+ring = "0.17"
+zeroize = "1"
+uuid = { version = "1", features = ["v4"] }
+quick-xml = "0.37"
 cap-std = "3"
 cap-fs-ext = "3"
 dom_smoothie = "0.20"
@@ -74,14 +78,28 @@ encoding_rs = "0.8.41"
 htmd = "0.8"
 scraper = "0.22"
 url = "2"
+libloading = "0.8"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "ogg", "vorbis", "pcm", "isomp4", "aac"] }
 websearch-rs = { path = "../../websearch-rs", default-features = false, features = ["portable"] }
 
 [dev-dependencies]
 sentry = { version = "0.49.1", default-features = false, features = ["logs", "test"] }
 
 [profile.release]
-# 保留调试符号以生成 PDB 文件，便于崩溃分析
+# 保留调试符号以生成 PDB（Windows）与离线归档的未剥离 ELF（Android），便于崩溃分析
 debug = true
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+
+[profile.release-fast]
+# 本地快速验证打包配置：并行 codegen + 增量编译 + 关闭 LTO/PDB，速度提升 5-10x；正式发版仍使用 [profile.release]
+inherits = "release"
+debug = false
+opt-level = 2
+lto = "off"
+codegen-units = 16
+incremental = true
 
 # Android has no system OpenSSL installation. Keep desktop's existing TLS
 # selection while using the already bundled Rustls provider on mobile.

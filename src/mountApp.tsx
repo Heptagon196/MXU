@@ -6,11 +6,11 @@ import { ProductShell } from './fgaa/ProductShell';
 import './i18n';
 import './index.css';
 
-export function mountApp() {
+export function mountApp(hostReadyPromise?: Promise<unknown>) {
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <TooltipProvider delayDuration={300}>
-        <ProductShell>
+        <ProductShell hostReadyPromise={hostReadyPromise}>
           {(automationVisible, mobileSurface) => (
             <App
               settingsInProductShell

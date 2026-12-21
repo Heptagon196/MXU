@@ -1,3 +1,4 @@
+import type { AiPersistenceAdapter } from './aiPersistence';
 import type { ProfileScope } from './types';
 
 export type MemoryCategory =
@@ -50,7 +51,71 @@ export class AccountMemoryStore {
   private readonly entries = new Map<string, MemoryEntry>();
   private readonly searchIndex = new Map<string, Set<string>>();
   private derivedSummaryCache = new Map<string, string>();
+  private persistence: AiPersistenceAdapter | null = null;
   private seq = 0;
+
+  constructor(options?: { persistence?: AiPersistenceAdapter | null }) {
+    this.persistence = options?.persistence ?? null;
+  }
+
+  attachPersistence(adapter: AiPersistenceAdapter | null): void {
+    this.persistence = adapter;
+  }
+
+  async hydrateFromPersistence(scope: ProfileScope): Promise<number> {
+    if (!this.persistence) return 0;
+    const raw = await this.persistence.loadNamespace(scope, 'memory');
+    if (!raw) return 0;
+    try {
+      const parsed = JSON.parse(raw) as { version?: number; entries?: MemoryEntry[] };
+      if (parsed.version !== 1 || !Array.isArray(parsed.entries)) return 0;
+      let count = 0;
+      for (const entry of parsed.entries) {
+        if (entry.profileId !== scope.profileId || entry.region !== scope.region) continue;
+        if (!this.entries.has(entry.id)) {
+          const cloned = structuredClone(entry);
+          this.entries.set(cloned.id, cloned);
+          this.indexEntry(cloned);
+          count += 1;
+        }
+      }
+      if (count > 0) this.derivedSummaryCache.delete(this.scopeKey(scope));
+      return count;
+    } catch {
+      return 0;
+    }
+  }
+
+  exportForSync(scope: ProfileScope): MemoryEntry[] {
+    return this.list(scope, { includePaused: true, includePending: false });
+  }
+
+  applySyncedEntries(scope: ProfileScope, incoming: MemoryEntry[]): void {
+    for (const [id, entry] of [...this.entries.entries()]) {
+      if (entry.profileId === scope.profileId && entry.region === scope.region) {
+        this.unindexEntry(entry);
+        this.entries.delete(id);
+      }
+    }
+    for (const entry of incoming) {
+      if (entry.profileId !== scope.profileId || entry.region !== scope.region) continue;
+      const cloned = structuredClone(entry);
+      this.entries.set(cloned.id, cloned);
+      this.indexEntry(cloned);
+    }
+    this.derivedSummaryCache.delete(this.scopeKey(scope));
+    this.persistScope(scope);
+  }
+
+  private persistScope(scope: ProfileScope): void {
+    if (!this.persistence) return;
+    const list = [...this.entries.values()].filter(
+      (e) => e.profileId === scope.profileId && e.region === scope.region,
+    );
+    void this.persistence
+      .saveNamespace(scope, 'memory', JSON.stringify({ version: 1, entries: list }))
+      .catch(() => {});
+  }
 
   private scopeKey(scope: ProfileScope): string {
     return `${scope.profileId}:${scope.region}`;
@@ -91,6 +156,7 @@ export class AccountMemoryStore {
     this.entries.set(id, entry);
     this.indexEntry(entry);
     this.derivedSummaryCache.delete(this.scopeKey(params.scope));
+    this.persistScope(params.scope);
     return structuredClone(entry);
   }
 
@@ -127,6 +193,7 @@ export class AccountMemoryStore {
     this.entries.set(id, entry);
     this.indexEntry(entry);
     this.derivedSummaryCache.delete(this.scopeKey(params.scope));
+    this.persistScope(params.scope);
     return structuredClone(entry);
   }
 
@@ -148,6 +215,7 @@ export class AccountMemoryStore {
       actor: 'user',
     });
     this.derivedSummaryCache.delete(this.scopeKey(scope));
+    this.persistScope(scope);
     return structuredClone(entry);
   }
 
@@ -167,6 +235,7 @@ export class AccountMemoryStore {
     });
     this.indexEntry(entry);
     this.derivedSummaryCache.delete(this.scopeKey(scope));
+    this.persistScope(scope);
     return structuredClone(entry);
   }
 
@@ -194,6 +263,7 @@ export class AccountMemoryStore {
     this.unindexEntry(entry);
     this.entries.delete(id);
     this.derivedSummaryCache.delete(this.scopeKey(scope));
+    this.persistScope(scope);
     return true;
   }
 

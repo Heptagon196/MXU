@@ -53,7 +53,7 @@ async function harness(desktop: boolean) {
     configFile: false,
     cacheDir: join(tmpdir(), `mxu-skin-tests-${process.pid}-${desktop ? 'desktop' : 'web'}`),
     optimizeDeps: { noDiscovery: true, include: [] },
-    server: { middlewareMode: true, hmr: false },
+    server: { middlewareMode: true, hmr: false, watch: null },
     resolve: { alias: { '@': join(root, 'src') } },
   });
   // Avoid starting the unrelated native file logger in this transport-independent store test.

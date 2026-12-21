@@ -1,3 +1,4 @@
+import type { AiPersistenceAdapter } from './aiPersistence';
 import type { ProfileScope } from './types';
 import type { ClassBoardNodeState } from './verifyBattleTools';
 
@@ -140,7 +141,55 @@ export interface PartialScanPatch {
 export class AccountSnapshotStore {
   private readonly snapshots = new Map<string, ProfileAccountSnapshot>();
   private readonly unclaimed = new Map<string, UnclaimedScanBatch>();
+  private persistence: AiPersistenceAdapter | null = null;
   private reviewSeq = 0;
+
+  constructor(options?: { persistence?: AiPersistenceAdapter | null }) {
+    this.persistence = options?.persistence ?? null;
+  }
+
+  attachPersistence(adapter: AiPersistenceAdapter | null): void {
+    this.persistence = adapter;
+  }
+
+  async hydrateFromPersistence(scope: ProfileScope): Promise<boolean> {
+    if (!this.persistence) return false;
+    const raw = await this.persistence.loadNamespace(scope, 'snapshot');
+    if (!raw) return false;
+    try {
+      const parsed = JSON.parse(raw) as { version?: number; snapshot?: ProfileAccountSnapshot };
+      if (parsed.version !== 1 || !parsed.snapshot) return false;
+      if (parsed.snapshot.profileId !== scope.profileId || parsed.snapshot.region !== scope.region) {
+        return false;
+      }
+      this.snapshots.set(this.keyOf(scope), structuredClone(parsed.snapshot));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  exportForSync(scope: ProfileScope): ProfileAccountSnapshot | null {
+    const snap = this.snapshots.get(this.keyOf(scope));
+    return snap ? structuredClone(snap) : null;
+  }
+
+  applySyncedSnapshot(scope: ProfileScope, snapshot: ProfileAccountSnapshot): void {
+    if (snapshot.profileId !== scope.profileId || snapshot.region !== scope.region) {
+      throw new Error('SNAPSHOT_SCOPE_MISMATCH');
+    }
+    this.snapshots.set(this.keyOf(scope), structuredClone(snapshot));
+    this.persistScope(scope);
+  }
+
+  private persistScope(scope: ProfileScope): void {
+    if (!this.persistence) return;
+    const snap = this.snapshots.get(this.keyOf(scope));
+    if (!snap) return;
+    void this.persistence
+      .saveNamespace(scope, 'snapshot', JSON.stringify({ version: 1, snapshot: snap }))
+      .catch(() => {});
+  }
 
   private keyOf(scope: ProfileScope): string {
     return `${scope.profileId}:${scope.region}`;
@@ -426,6 +475,7 @@ export class AccountSnapshotStore {
     }
     snap.version += 1;
     snap.updatedAt = now;
+    this.persistScope(params.scope);
     return structuredClone(snap);
   }
 

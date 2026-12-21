@@ -2,19 +2,42 @@ import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from '@/utils/paths';
 import { useAppStore } from '@/stores/appStore';
 import type { SchedulePolicy } from '@/types/interface';
+import { useShellNavigationStore } from '../shellNavigationStore';
+import { notifySyncDirty } from '../sync/syncCoordinator';
+import { useBattleStore } from '../battleStore';
+import { useBattleCollectionsStore } from '../ugc/battleCollectionsStore';
+import {
+  syncExternalSkillsToCatalog,
+  ugcGetSettings,
+  ugcListDiscussions,
+  ugcLoadDiscussion,
+} from '../ugc/ugcBridge';
+import type { OnlinePartyMeta } from '../ugc/types';
+import {
+  buildPublicTeamRecordFromBattleEntry,
+  setDefaultCommunityTeamsProvider,
+  type CommunityTeamsProvider,
+  type PublicTeamRecord,
+} from './battleGenerationAndTuning';
+import { createDefaultAiPersistenceAdapter, type AiPersistenceAdapter } from './aiPersistence';
 import { ArtifactStore } from './artifactStore';
+import { ChatSessionStore } from './chatSessionStore';
+import { createLiveChaldeaDataProvider } from './chaldeaDataAdapter';
 import { createFgaaAiRuntime, type FgaaAiRuntimeBundle } from './createFgaaAiRuntime';
 import { IncidentRecorder } from './incidentRecorder';
+import { HostInteractionManager, type DeviceCapabilityContext } from './interactionTools';
 import { LongTaskCenter } from './longTaskCenter';
 import { LongTermPlanStore } from './longTermPlanner';
 import type { SchedulePolicyAdapter } from './plannerTools';
 import { SandboxWorkspaceManager } from './sandboxWorkspace';
+import type { RecoveryTrigger } from './taskScheduler';
 import {
   DEFAULT_AI_HOST_CONFIG,
   type AiConnectionTestResult,
   type AiHostConfig,
   type AiRuntimeCapabilities,
   type AiUsageAccumulator,
+  type ProfileScope,
 } from './types';
 
 let fallbackConfig: AiHostConfig = structuredClone(DEFAULT_AI_HOST_CONFIG);
@@ -44,11 +67,18 @@ export function subscribeAiHostConfig(listener: (config: AiHostConfig) => void):
   };
 }
 
+export const sharedAiPersistence: AiPersistenceAdapter = createDefaultAiPersistenceAdapter();
 export const sharedArtifactStore = new ArtifactStore();
-export const sharedLongTaskCenter = new LongTaskCenter();
+export const sharedLongTaskCenter = new LongTaskCenter({ persistence: sharedAiPersistence });
 export const sharedSandboxManager = new SandboxWorkspaceManager();
-export const sharedPlanStore = new LongTermPlanStore();
+export const sharedPlanStore = new LongTermPlanStore({ persistence: sharedAiPersistence });
 export const sharedIncidentRecorder = new IncidentRecorder();
+export const sharedInteractionManager = new HostInteractionManager({
+  persistence: sharedAiPersistence,
+});
+export const sharedChatSessionStore = new ChatSessionStore({
+  persistence: sharedAiPersistence,
+});
 
 function createAppStoreScheduleAdapter(): SchedulePolicyAdapter {
   return {
@@ -78,6 +108,10 @@ function createAppStoreScheduleAdapter(): SchedulePolicyAdapter {
         enabled: policy.enabled,
         weekdays: [...new Set(policy.weekdays)].sort((a, b) => a - b),
         times: [...new Set(policy.times)].sort((a, b) => a.localeCompare(b)),
+        ...(policy.actionType ? { actionType: policy.actionType } : {}),
+        ...(policy.notificationTitle ? { notificationTitle: policy.notificationTitle } : {}),
+        ...(policy.notificationBody ? { notificationBody: policy.notificationBody } : {}),
+        ...(policy.oneShotDate ? { oneShotDate: policy.oneShotDate } : {}),
       };
       const updated = existing.some((p) => p.id === id)
         ? existing.map((p) => (p.id === id ? next : p))
@@ -115,18 +149,185 @@ function createAppStoreScheduleAdapter(): SchedulePolicyAdapter {
   };
 }
 
+function resolveLiveDeviceCapabilities(scope: ProfileScope): DeviceCapabilityContext {
+  const store = useAppStore.getState();
+  const target =
+    store.instances.find((i) => i.id === scope.profileId) ??
+    store.getActiveInstance() ??
+    store.instances[0];
+  const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
+  const hasConnectedGame = Boolean(target?.controllerId);
+  const isBusyFarming = Boolean(target?.isRunning);
+  const snap = sharedRuntime?.snapshotStore.getOrCreate(scope);
+  return {
+    hasConnectedGame,
+    connectedDeviceLabel: target?.name ?? target?.controllerName ?? undefined,
+    deviceId: target?.controllerId ?? target?.id,
+    supportsBackgroundInstance: !android && store.instances.length > 1,
+    backgroundUnavailableReason: android
+      ? 'Android 端无界面后台 AI 暂未开放，请使用前台已连接实例或手填导入'
+      : '未配置独立的后台可用实例，可使用当前已连接实例或手填导入',
+    hasPreviousSnapshot: Boolean(
+      snap && (Object.keys(snap.servants).length > 0 || Object.keys(snap.inventory).length > 0),
+    ),
+    previousSnapshotTime: snap?.updatedAt,
+    isBusyFarming,
+    activeFarmingLabel: isBusyFarming ? `${target?.name ?? '当前实例'} 刷本中` : undefined,
+  };
+}
+
+function createLiveCommunityTeamsProvider(): CommunityTeamsProvider {
+  return {
+    searchLocalCollections: () => {
+      const collections = useBattleCollectionsStore.getState().collections;
+      const entries = useBattleStore.getState().library.entries;
+      const entryById = new Map(entries.map((e) => [e.id, e]));
+      const results: PublicTeamRecord[] = [];
+
+      // Prioritize GitHub repo subscriptions first, then local collections
+      const ordered = [...collections].sort((a, b) => {
+        if (a.kind === b.kind) return 0;
+        return a.kind === 'github_repo_subscription' ? -1 : 1;
+      });
+
+      for (const col of ordered) {
+        const source =
+          col.kind === 'github_repo_subscription' ? 'github_collection' : 'local_template';
+        const author =
+          col.subscription?.repoRef.owner ?? col.name;
+        for (const entryId of col.entryIds) {
+          const entry = entryById.get(entryId);
+          if (!entry) continue;
+          const record = buildPublicTeamRecordFromBattleEntry(entry, {
+            source,
+            collectionId: col.id,
+            collectionName: col.name,
+            author,
+            originUrl: col.originUrl ?? col.subscription?.repoRef.canonicalUrl ?? null,
+          });
+          if (record) results.push(record);
+        }
+      }
+      return results;
+    },
+    searchDiscussions: async ({ region, questId, phase }) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return [];
+      const settings = await ugcGetSettings();
+      const enabledSources = settings.sources.filter((s) => s.enabled);
+      if (enabledSources.length === 0) return [];
+      const primary = enabledSources[0];
+      const list = await ugcListDiscussions({
+        sourceId: primary.id,
+        kind: 'party',
+        query: questId > 0 ? String(questId) : region,
+        page: 1,
+      });
+      const out: PublicTeamRecord[] = [];
+      for (const item of list.items.slice(0, 5)) {
+        if (item.itemType !== 'party') continue;
+        try {
+          const loaded = await ugcLoadDiscussion({
+            sourceId: primary.id,
+            kind: 'party',
+            discussionId: item.id,
+            discussionNumber: item.number,
+          });
+          if (!loaded.payload || typeof loaded.payload !== 'object') continue;
+          const meta = (loaded.meta ?? {}) as Partial<OnlinePartyMeta>;
+          const mapped = buildPublicTeamRecordFromBattleEntry(
+            { id: `disc_${loaded.number}`, data: loaded.payload as Record<string, never> },
+            {
+              source: 'local_template',
+              author: loaded.authorLogin || item.authorLogin,
+              originUrl: loaded.url,
+            },
+          );
+          if (mapped) {
+            out.push({
+              ...mapped,
+              teamId: `github_discussions:${primary.id}:${loaded.number}`,
+              source: 'github_discussions',
+              title: meta.displayName || loaded.title,
+              notes: loaded.introduction || mapped.notes,
+              questId: meta.questId ?? mapped.questId,
+              phase: phase ?? mapped.phase,
+            });
+          }
+        } catch {
+          // Ignore malformed/unparseable community posts.
+        }
+      }
+      return out;
+    },
+  };
+}
+
 let sharedRuntime: FgaaAiRuntimeBundle | null = null;
 export function getSharedAiRuntime(): FgaaAiRuntimeBundle {
   if (!sharedRuntime) {
+    setDefaultCommunityTeamsProvider(createLiveCommunityTeamsProvider());
+    const liveChaldea = createLiveChaldeaDataProvider();
+    liveChaldea.getDataFreshness = () => {
+      const data = useShellNavigationStore.getState().chaldeaData;
+      return {
+        downloaded: data.readyOnce || data.phase === 'ready',
+        stale: data.phase === 'offline' || data.phase === 'error',
+      };
+    };
+
     sharedRuntime = createFgaaAiRuntime({
       artifacts: sharedArtifactStore,
       taskCenter: sharedLongTaskCenter,
       planStore: sharedPlanStore,
       incidentRecorder: sharedIncidentRecorder,
+      interactionManager: sharedInteractionManager,
+      persistence: sharedAiPersistence,
+      chaldeaProvider: liveChaldea,
+      allowTestDatasetFallback: false,
+      getDeviceCapabilities: resolveLiveDeviceCapabilities,
       scheduleAdapter: createAppStoreScheduleAdapter(),
+      isWebOnline: () => (typeof navigator !== 'undefined' ? navigator.onLine !== false : true),
+      includeBingInAuto: () => true,
+      isBrowserForegroundAvailable: () =>
+        typeof document !== 'undefined' ? document.visibilityState !== 'hidden' : true,
     });
+    sharedRuntime.memoryStore.attachPersistence(sharedAiPersistence);
+    sharedRuntime.snapshotStore.attachPersistence(sharedAiPersistence);
+    void syncExternalSkillsToCatalog(sharedRuntime.orchestrator.catalog);
   }
   return sharedRuntime;
+}
+
+/**
+ * Hot-reloads installed external AI skills into the live ControlledSkillCatalog.
+ */
+export async function refreshSharedExternalSkills(): Promise<void> {
+  const rt = getSharedAiRuntime();
+  await syncExternalSkillsToCatalog(rt.orchestrator.catalog);
+}
+
+/**
+ * Trigger the unified host recovery pipeline on startup, network reconnect, or foreground return.
+ */
+export async function triggerHostAiRecovery(
+  scope: ProfileScope,
+  trigger: RecoveryTrigger,
+): Promise<void> {
+  const rt = getSharedAiRuntime();
+  await Promise.all([
+    sharedChatSessionStore.hydrateFromPersistence(scope),
+    rt.memoryStore.hydrateFromPersistence(scope),
+    rt.snapshotStore.hydrateFromPersistence(scope),
+    rt.planStore.hydrateFromPersistence(scope),
+    rt.interactionManager.hydrateFromPersistence(scope),
+    syncExternalSkillsToCatalog(rt.orchestrator.catalog),
+    useBattleCollectionsStore.getState().load().catch(() => {}),
+    rt.scheduler.recoverAll({
+      scope,
+      trigger,
+      online: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+    }),
+  ]);
 }
 
 export async function loadAiHostConfig(): Promise<AiHostConfig> {
@@ -138,9 +339,11 @@ export async function loadAiHostConfig(): Promise<AiHostConfig> {
 export async function saveAiHostConfig(config: AiHostConfig): Promise<AiHostConfig> {
   if (!isTauri()) {
     fallbackConfig = structuredClone(config);
+    notifySyncDirty('global_settings');
     return publishAiConfig(fallbackConfig);
   }
   const saved = await invoke<AiHostConfig>('fgaa_ai_save_config', { config });
+  notifySyncDirty('global_settings');
   return publishAiConfig(saved);
 }
 

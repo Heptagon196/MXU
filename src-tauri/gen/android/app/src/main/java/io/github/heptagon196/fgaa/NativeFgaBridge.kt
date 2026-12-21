@@ -17,6 +17,7 @@ import kotlinx.serialization.json.put
 object NativeFgaBridge {
     init { System.loadLibrary("mxu_lib") }
     private lateinit var nativeDirectory: File
+    @Volatile private var maaLibraryDirectory: File? = null
     private lateinit var applicationContext: Context
     private val running = AtomicBoolean(false)
     @Volatile private var activeInstance: String? = null
@@ -55,11 +56,27 @@ object NativeFgaBridge {
         }, 10000)
     }
     private var installed = false
-    private val dispatcher by lazy {
-        MaaRuntime(nativeDirectory) // Validate the pinned ABI before accepting tasks.
-        MaaActionDispatcher(nativeDirectory)
+    private fun effectiveMaaDirectory(): File =
+        maaLibraryDirectory?.takeIf { File(it, "libMaaFramework.so").isFile } ?: nativeDirectory
+
+    @Suppress("unused")
+    fun setMaaLibraryDirectory(path: String): String = try {
+        val dir = File(path.trim())
+        check(dir.isDirectory && File(dir, "libMaaFramework.so").isFile) {
+            "Invalid MaaFramework component directory: $path"
+        }
+        maaLibraryDirectory = dir
+        ""
+    } catch (error: Exception) {
+        error.message ?: error.javaClass.simpleName
     }
-    private val gameAreaRecognition by lazy { io.github.fgaa.host.MaaGameAreaRecognition(nativeDirectory) }
+
+    private val dispatcher by lazy {
+        val dir = effectiveMaaDirectory()
+        MaaRuntime(dir) // Validate the pinned ABI before accepting tasks.
+        MaaActionDispatcher(dir)
+    }
+    private val gameAreaRecognition by lazy { io.github.fgaa.host.MaaGameAreaRecognition(effectiveMaaDirectory()) }
     private val gameAreaCallback by lazy {
         gameAreaRecognition.callback { android.util.Log.e("FGAA", "Game-area recognition failed", it) }
     }

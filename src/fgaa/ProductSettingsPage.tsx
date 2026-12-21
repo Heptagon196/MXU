@@ -1,11 +1,14 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Swords, BookOpen, Sparkles } from 'lucide-react';
+import { Swords, BookOpen, Sparkles, Cloud, Globe } from 'lucide-react';
 import { SettingsPage as FrameworkSettings } from '@/components/SettingsPage';
 import { GlobalSettingsPage, type FgaSubView } from './GlobalSettingsPage';
 import { ChaldeaSettingsPage } from './ChaldeaSettingsPage';
 import { AiSettingsSection } from './ai/AiSettingsSection';
+import { WebDavSyncSettingsPage } from './sync/WebDavSyncSettingsPage';
+import { UgcSettingsSection } from './ugc/UgcSettingsSection';
 import { AndroidRuntimeStatusPanel } from './AndroidRuntimeStatusPanel';
+import { AutomationComponentPanel } from './AutomationComponentPanel';
 
 export function ProductSettingsPage({ active, onClose }: { active: boolean; onClose(): void }) {
   useTranslation('fgaa');
@@ -46,6 +49,29 @@ export function ProductSettingsPage({ active, onClose }: { active: boolean; onCl
         group: 'core' as const,
         content: <ChaldeaSettingsPage active={active} embedded />,
       },
+      {
+        id: 'fgaa-sync',
+        labelKey: 'fgaa:globals.sync',
+        subtitle: 'WebDAV 跨端同步、客户端加密、冲突处理与本地恢复点',
+        icon: Cloud,
+        iconTone: 'accent' as const,
+        group: 'system' as const,
+        content: (
+          <WebDavSyncSettingsPage
+            embedded
+            onJumpRepairStorage={() => setFgaSubView('storage')}
+          />
+        ),
+      },
+      {
+        id: 'fgaa-ugc',
+        labelKey: 'fgaa:globals.community',
+        subtitle: 'GitHub Discussions 社区源、个人令牌（PAT）与网络代理',
+        icon: Globe,
+        iconTone: 'emerald' as const,
+        group: 'system' as const,
+        content: <UgcSettingsSection embedded />,
+      },
     ],
     [active, fgaSubView],
   );
@@ -56,7 +82,12 @@ export function ProductSettingsPage({ active, onClose }: { active: boolean; onCl
         active={active}
         onClose={onClose}
         extraSections={sections}
-        maintenanceExtra={android ? <AndroidRuntimeStatusPanel mode="maintenance" /> : undefined}
+        maintenanceExtra={
+          <>
+            <AutomationComponentPanel />
+            {android ? <AndroidRuntimeStatusPanel mode="maintenance" /> : null}
+          </>
+        }
         onJumpFgaSubView={(sub) => setFgaSubView(sub as FgaSubView)}
       />
     </div>

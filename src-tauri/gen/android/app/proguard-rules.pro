@@ -1,29 +1,72 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# FGAA Android Release R8 / ProGuard keep rules.
+# Preserves JNI bridges, Tauri plugin reflection, Shizuku UserService, JNA,
+# OpenCV native bindings, kotlinx.serialization, and stack-trace metadata.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+-keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod,*Annotation*,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# --- Native / JNI methods across all classes ---
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
-
-# Rust calls this object by JNI class/method name; JNA resolves C entry points
-# from interface method names. Keep both boundaries intact in release builds.
+# --- FGAA JNI bridges (called from Rust and calling into Rust) ---
 -keep class io.github.heptagon196.fgaa.NativeFgaBridge { *; }
--keep interface io.github.fgaa.host.** extends com.sun.jna.Library { *; }
--keep interface io.github.fgaa.host.** extends com.sun.jna.Callback { *; }
+-keep class io.github.heptagon196.fgaa.NativeFrameBridge { *; }
+
+# --- Tauri Android runtime, plugins, commands, and reflected invoke args ---
+-keep class app.tauri.** { *; }
+-keep @app.tauri.annotation.TauriPlugin class * { *; }
+-keep @app.tauri.annotation.InvokeArg class * { *; }
+-keepclassmembers class * {
+    @app.tauri.annotation.Command <methods>;
+}
+-keep class io.github.heptagon196.fgaa.*Plugin { *; }
+-keep class io.github.heptagon196.fgaa.*Plugin$** { *; }
+-keep class io.github.heptagon196.fgaa.LocalGestureArgs { *; }
+-keep class io.github.heptagon196.fgaa.LocalTouchArgs { *; }
+-keep class io.github.heptagon196.fgaa.NativeStartGameArgs { *; }
+-keep class io.github.heptagon196.fgaa.MainActivity { *; }
+
+# --- Shizuku UserService & AIDL binders (instantiated via reflection) ---
 -keep class io.github.heptagon196.fgaa.VirtualDisplayService { *; }
--keep class io.github.heptagon196.fgaa.IVirtualDisplayService$Stub { *; }
+-keep class io.github.heptagon196.fgaa.IVirtualDisplayService** { *; }
+-keep class rikka.shizuku.** { *; }
+-keep class moe.shizuku.** { *; }
+
+# --- JNA native interface & callbacks (used by MaaRuntime / MaaActionDispatcher) ---
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.Library { *; }
+-keep class * implements com.sun.jna.Callback { *; }
+-keep class * extends com.sun.jna.Structure { *; }
+-keepclassmembers class * extends com.sun.jna.Structure {
+    public <fields>;
+}
+
+# --- OpenCV Java/JNI bindings ---
+-keep class org.opencv.** { *; }
+-dontwarn org.opencv.R$styleable
+
+# --- FGA / Host runtime & kotlinx.serialization ---
+-keep class io.github.fgaa.** { *; }
+-keep class io.github.fate_grand_automata.** { *; }
+
+-keep,includedescriptorclasses class **$$serializer { *; }
+-keepclassmembers class * {
+    *** Companion;
+}
+-keepclasseswithmembers class * {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep @kotlinx.serialization.Serializable class * { *; }
+
+# --- Jackson / JSON reflection used by Tauri Android plugin invoke args ---
+-keep class com.fasterxml.jackson.** { *; }
+-dontwarn com.fasterxml.jackson.**
+
+# --- Optional/hidden platform APIs accessed reflectively ---
+-dontwarn java.awt.**
+-dontwarn javax.swing.**
+-dontwarn javax.imageio.**
+-dontwarn sun.misc.**
+-dontwarn org.slf4j.**
+-dontwarn com.sun.jna.**

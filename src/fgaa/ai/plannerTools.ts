@@ -1,6 +1,12 @@
 import type { SchedulePolicy } from '@/types/interface';
 import type { AccountSnapshotStore } from './accountSnapshot';
 import {
+  computeServantGrowthCost,
+  queryChaldeaDualRegion,
+  type ChaldeaDataProvider,
+  type ServantGrowthTable,
+} from './chaldeaDataAdapter';
+import {
   allocateInventory,
   compareFarmingRoutes,
   type EventScheduleItem,
@@ -46,6 +52,10 @@ export function createInMemoryScheduleAdapter(): SchedulePolicyAdapter {
         enabled: policy.enabled,
         weekdays: [...new Set(policy.weekdays)].sort((a, b) => a - b),
         times: [...new Set(policy.times)].sort((a, b) => a.localeCompare(b)),
+        ...(policy.actionType ? { actionType: policy.actionType } : {}),
+        ...(policy.notificationTitle ? { notificationTitle: policy.notificationTitle } : {}),
+        ...(policy.notificationBody ? { notificationBody: policy.notificationBody } : {}),
+        ...(policy.oneShotDate ? { oneShotDate: policy.oneShotDate } : {}),
       };
       const idx = entry.policies.findIndex((p) => p.id === id);
       if (idx >= 0) entry.policies[idx] = next;
@@ -76,6 +86,7 @@ const MINUTE_TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 export interface PlannerDataset {
   events: EventScheduleItem[];
   permanentQuests: EventScheduleItem['farmingQuests'];
+  servantGrowthTables?: Record<number, ServantGrowthTable>;
   dataVersion: string;
   nowIso?: () => string;
 }
@@ -94,6 +105,7 @@ export function registerPlannerTools(
     planStore: LongTermPlanStore;
     dataset: PlannerDataset;
     scheduleAdapter?: SchedulePolicyAdapter;
+    chaldeaProvider?: ChaldeaDataProvider;
   },
 ): void {
   const nowIso = () => deps.dataset.nowIso?.() ?? new Date().toISOString();
@@ -202,32 +214,125 @@ export function registerPlannerTools(
   registry.register({
     name: 'growth.cost',
     label: '展开从者养成消耗',
-    description: 'Expand ascension/skill/append growth costs per stage without adding unrequested Grail/Append steps.',
+    description:
+      'Compute ascension, active skill, append skill, QP, lore, and material costs from servantId/stages using real growth tables, or merge explicit target items without adding unrequested Grail/Append steps.',
     effect: 'local_compute',
     allowedScopes: ['chat', 'mcp'],
     parameters: {
       type: 'object',
       properties: {
         servantName: { type: 'string' },
+        servantId: { type: 'number' },
+        rarity: { type: 'number' },
+        currentAscension: { type: 'number' },
+        targetAscension: { type: 'number' },
+        currentSkills: { type: 'array', items: { type: 'number' } },
+        targetSkills: { type: 'array', items: { type: 'number' } },
+        currentAppendSkills: { type: 'array', items: { type: 'number' } },
+        targetAppendSkills: { type: 'array', items: { type: 'number' } },
         targets: { type: 'array', items: { type: 'object' } },
       },
-      required: ['servantName', 'targets'],
+      required: ['servantName'],
       additionalProperties: false,
     },
-    execute: (params): StructuredToolOutput => {
-      const targets = (params.targets as Array<{ itemId: string; name: string; required: number }>) ?? [];
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const servantName = String(params.servantName ?? '').trim();
+      const targets = Array.isArray(params.targets)
+        ? (params.targets as Array<{ itemId: string; name: string; required: number }>)
+        : [];
       const merged = new Map<string, { itemId: string; name: string; required: number }>();
       for (const t of targets) {
+        if (!t?.itemId) continue;
         const prev = merged.get(t.itemId);
         merged.set(t.itemId, {
           itemId: t.itemId,
           name: t.name,
-          required: (prev?.required ?? 0) + t.required,
+          required: (prev?.required ?? 0) + Number(t.required || 0),
         });
       }
+
+      const hasStageSpec =
+        params.servantId !== undefined ||
+        params.targetAscension !== undefined ||
+        Array.isArray(params.targetSkills) ||
+        Array.isArray(params.targetAppendSkills);
+
+      if (hasStageSpec) {
+        let servantId = typeof params.servantId === 'number' ? params.servantId : 0;
+        let rarity = typeof params.rarity === 'number' ? params.rarity : 4;
+        let resolvedName = servantName;
+
+        if (deps.chaldeaProvider && (!servantId || params.rarity === undefined)) {
+          const lookup = await queryChaldeaDualRegion(deps.chaldeaProvider, {
+            kind: 'servant',
+            activeRegion: ctx.scope.region,
+            ...(servantId > 0 ? { ids: [servantId] } : { search: servantName }),
+            limit: 5,
+            signal: ctx.signal,
+          });
+          const first = lookup.alignedEntities[0];
+          const primary =
+            first?.regions[ctx.scope.region] ?? first?.regions.JP ?? (first ? Object.values(first.regions)[0] : undefined);
+          if (first && primary) {
+            if (!servantId) servantId = first.id;
+            if (params.rarity === undefined && typeof primary.rarity === 'number') rarity = primary.rarity;
+            if (primary.name) resolvedName = primary.name;
+          }
+        }
+
+        const table = servantId > 0 ? deps.dataset.servantGrowthTables?.[servantId] : undefined;
+        const computed = computeServantGrowthCost({
+          servantId,
+          name: resolvedName,
+          rarity: table?.rarity ?? rarity,
+          currentAscension: typeof params.currentAscension === 'number' ? params.currentAscension : undefined,
+          targetAscension: typeof params.targetAscension === 'number' ? params.targetAscension : undefined,
+          currentSkills: Array.isArray(params.currentSkills)
+            ? ([
+                Number(params.currentSkills[0] ?? 1),
+                Number(params.currentSkills[1] ?? 1),
+                Number(params.currentSkills[2] ?? 1),
+              ] as [number, number, number])
+            : undefined,
+          targetSkills: Array.isArray(params.targetSkills)
+            ? ([
+                Number(params.targetSkills[0] ?? 1),
+                Number(params.targetSkills[1] ?? 1),
+                Number(params.targetSkills[2] ?? 1),
+              ] as [number, number, number])
+            : undefined,
+          currentAppendSkills: Array.isArray(params.currentAppendSkills)
+            ? params.currentAppendSkills.map(Number)
+            : undefined,
+          targetAppendSkills: Array.isArray(params.targetAppendSkills)
+            ? params.targetAppendSkills.map(Number)
+            : undefined,
+          table,
+        });
+        for (const item of computed.items) {
+          const prev = merged.get(item.itemId);
+          merged.set(item.itemId, {
+            itemId: item.itemId,
+            name: item.name,
+            required: (prev?.required ?? 0) + item.required,
+          });
+        }
+        return {
+          status: computed.missingMaterialTable && targets.length === 0 ? 'incomplete' : 'ok',
+          summary: `${resolvedName} 养成计算：总 QP ${computed.totalQp.toLocaleString()}，传承结晶 ${computed.crystallizedLoreCount}，共 ${merged.size} 项需求${computed.missingMaterialTable ? '（缺少细分素材消耗表，已给出准确 QP/结晶/硬币基线）' : ''}`,
+          data: {
+            ...computed,
+            items: [...merged.values()],
+          },
+          ...(computed.missingMaterialTable && targets.length === 0
+            ? { missingFields: [`growth_material_table:${servantId || resolvedName}`] }
+            : {}),
+        };
+      }
+
       return {
         status: 'ok',
-        summary: `${params.servantName} 养成共涉及 ${merged.size} 种素材`,
+        summary: `${servantName} 养成共涉及 ${merged.size} 种素材`,
         data: { items: [...merged.values()] },
       };
     },
@@ -631,9 +736,9 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'schedule.upsert',
-    label: '创建或修改定时执行策略',
+    label: '创建或修改定时任务/定时弹窗提醒',
     description:
-      'Create or update a scheduled execution policy (weekdays 0-6, HH:mm times, enabled) in the Schedule engine.',
+      'Create or update a scheduled policy in the Schedule engine. Supports actionType="run_task" (launch MAA farming) or actionType="notify" (popup + system notification reminder; supports recurring weekdays 0-6 or single oneShotDate YYYY-MM-DD).',
     effect: 'draft_write',
     allowedScopes: ['chat'],
     serial: true,
@@ -643,39 +748,76 @@ export function registerPlannerTools(
         instanceId: { type: 'string' },
         policyId: { type: 'string' },
         name: { type: 'string' },
+        actionType: {
+          type: 'string',
+          enum: ['run_task', 'notify'],
+          description: 'run_task to start a farming task; notify to pop up a reminder notification',
+        },
+        notificationTitle: { type: 'string', description: 'Popup title when actionType is notify' },
+        notificationBody: { type: 'string', description: 'Popup body message when actionType is notify' },
+        oneShotDate: {
+          type: 'string',
+          description: 'Optional YYYY-MM-DD for a one-time reminder (auto-disables after firing)',
+        },
         weekdays: { type: 'array', items: { type: 'number' } },
         times: { type: 'array', items: { type: 'string' } },
         enabled: { type: 'boolean' },
       },
-      required: ['name', 'weekdays', 'times'],
+      required: ['name', 'times'],
       additionalProperties: false,
     },
     execute: (params): StructuredToolOutput => {
       const instances = scheduleAdapter.listInstances();
       const targetInstanceId =
         (params.instanceId ? String(params.instanceId) : instances[0]?.instanceId) || 'default';
-      const rawWeekdays = Array.isArray(params.weekdays)
+      const actionType = params.actionType === 'notify' ? 'notify' : 'run_task';
+      const oneShotDate =
+        typeof params.oneShotDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(params.oneShotDate.trim())
+          ? params.oneShotDate.trim()
+          : undefined;
+      let rawWeekdays = Array.isArray(params.weekdays)
         ? params.weekdays.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
         : [];
+      if (rawWeekdays.length === 0 && oneShotDate) {
+        const parsed = new Date(`${oneShotDate}T00:00:00`);
+        if (!Number.isNaN(parsed.getTime())) {
+          rawWeekdays = [parsed.getDay()];
+        }
+      }
       const rawTimes = Array.isArray(params.times)
         ? params.times.map(String).filter((t) => MINUTE_TIME_RE.test(t))
         : [];
-      if (rawWeekdays.length === 0 || rawTimes.length === 0) {
+      if ((rawWeekdays.length === 0 && !oneShotDate) || rawTimes.length === 0) {
         return {
           status: 'failed',
-          summary: '定时策略需要至少一个有效星期 (0-6) 和 HH:mm 时间点',
+          summary: '定时策略需要至少一个有效星期 (0-6) 或 oneShotDate (YYYY-MM-DD)，以及至少一个 HH:mm 时间点',
         };
       }
       const saved = scheduleAdapter.upsertPolicy(targetInstanceId, {
         id: params.policyId ? String(params.policyId) : undefined,
-        name: String(params.name).trim() || 'AI 定时策略',
+        name: String(params.name).trim() || (actionType === 'notify' ? 'AI 定时提醒' : 'AI 定时策略'),
         weekdays: rawWeekdays,
         times: rawTimes,
         enabled: params.enabled !== false,
+        actionType,
+        notificationTitle:
+          typeof params.notificationTitle === 'string' && params.notificationTitle.trim()
+            ? params.notificationTitle.trim()
+            : actionType === 'notify'
+              ? String(params.name).trim() || 'AI 定时提醒'
+              : undefined,
+        notificationBody:
+          typeof params.notificationBody === 'string' && params.notificationBody.trim()
+            ? params.notificationBody.trim()
+            : undefined,
+        oneShotDate,
       });
       return {
         status: 'ok',
-        summary: `已保存定时策略「${saved.name}」（${saved.times.join(', ')}）`,
+        summary:
+          actionType === 'notify'
+            ? `已设置定时弹窗提醒「${saved.name}」（${saved.oneShotDate ? `${saved.oneShotDate} ` : ''}${saved.times.join(', ')}）`
+            : `已保存定时执行策略「${saved.name}」（${saved.times.join(', ')}）`,
         data: { instanceId: targetInstanceId, policy: saved },
       };
     },

@@ -11,7 +11,7 @@ test('PI UI ignores private fields while retaining standard options and Linux co
     value: { getItem: () => null, setItem: () => {} },
   });
   const server = await createServer({
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null },
     optimizeDeps: { noDiscovery: true, include: [] },
     appType: 'custom',
   });
@@ -190,7 +190,7 @@ test('IOS passes the selected UDID and xdb options through controller creation',
 
 test('PI loader keeps IOS and filters deprecated controllers on every host platform', async (t) => {
   const server = await createServer({
-    server: { middlewareMode: true, hmr: false },
+    server: { middlewareMode: true, hmr: false, watch: null },
     optimizeDeps: { noDiscovery: true, include: [] },
     appType: 'custom',
   });

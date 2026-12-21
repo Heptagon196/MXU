@@ -569,16 +569,28 @@ fn publish_controller_connection(
 // 初始化和版本命令
 // ============================================================================
 
+/// Single-flight lock so lazy preheat and explicit connect/run never race on `maa_init`.
+static MAA_INIT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// 初始化 MaaFramework
 /// 如果提供 lib_dir 则使用该路径，否则自动从 exe 目录/maafw 加载
 #[tauri::command]
 pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, lib_dir: Option<String>) -> Result<String, String> {
+    let _init_guard = MAA_INIT_LOCK.lock().await;
+    let init_start = Instant::now();
+    crate::startup_metrics::mark("maa_init_start", None);
     info!("maa_init called, lib_dir: {:?}", lib_dir);
 
     #[cfg(target_os = "android")]
-    let default_directory = crate::fgaa_android_runtime::library_directory(&app).await?;
+    let default_directory = match crate::automation_component::resolve_active_maafw_dir() {
+        Some(dir) => dir,
+        None => crate::fgaa_android_runtime::library_directory(&app).await?,
+    };
     #[cfg(not(target_os = "android"))]
-    let default_directory = { let _ = app; get_maafw_dir()? };
+    let default_directory = match crate::automation_component::resolve_active_maafw_dir() {
+        Some(dir) => dir,
+        None => get_maafw_dir()?,
+    };
     let lib_path = match lib_dir {
         Some(dir) if !dir.is_empty() => std::path::PathBuf::from(&dir),
         _ => default_directory,
@@ -592,6 +604,7 @@ pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, li
             lib_path.display()
         );
         error!("{}", err);
+        crate::host_readiness::set_maa_state(Some(&app), "missing", Some(err.clone()));
         return Err(err);
     }
 
@@ -611,7 +624,6 @@ pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, li
         }
     }
 
-    // 先设置 lib_dir
     let effective_dir = if lib_path.is_file() {
         lib_path
             .parent()
@@ -620,7 +632,7 @@ pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, li
     } else {
         lib_path.clone()
     };
-    *state.lib_dir.lock().map_err(|e| e.to_string())? = Some(effective_dir);
+    *state.lib_dir.lock().map_err(|e| e.to_string())? = Some(effective_dir.clone());
 
     // 加载库
     // 允许用户指定具体的文件路径，或者只指定目录
@@ -636,16 +648,71 @@ pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, li
         lib_path.join(name)
     };
 
-    match maa_framework::load_library(&dll_path) {
-        Ok(()) => info!("maa_init library loaded successfully"),
+    if !dll_path.exists() {
+        let err = format!(
+            "AUTOMATION_COMPONENT_REQUIRED: MaaFramework library not found: {}",
+            dll_path.display()
+        );
+        error!("{}", err);
+        crate::host_readiness::set_maa_state(Some(&app), "missing", Some(err.clone()));
+        crate::startup_metrics::record_span(
+            "maa_init_done",
+            init_start.elapsed().as_millis() as u64,
+            Some("status=missing".into()),
+        );
+        return Err(err);
+    }
+
+    // Android: pre-load Maa's DT_NEEDED dependencies with RTLD_NOW | RTLD_GLOBAL from the
+    // verified component directory and inform NativeFgaBridge before dlopen'ing libMaaFramework.so.
+    #[cfg(target_os = "android")]
+    {
+        if effective_dir.join("libopencv_world4.so").is_file() {
+            if let Err(err) = crate::automation_component::preload_android_maa_dependencies(&effective_dir) {
+                error!("{}", err);
+                crate::host_readiness::set_maa_state(Some(&app), "error", Some(err.clone()));
+                return Err(err);
+            }
+        }
+        if let Err(err) = crate::fgaa_android_host::set_maa_library_directory(&effective_dir) {
+            warn!("Failed to propagate Maa library directory to NativeFgaBridge: {}", err);
+        }
+    }
+
+    crate::host_readiness::set_maa_state(Some(&app), "loading", None);
+    let load_start = Instant::now();
+    let already_loaded = match maa_framework::load_library(&dll_path) {
+        Ok(()) => {
+            info!("maa_init library loaded successfully");
+            false
+        }
         Err(e) if e.contains("already loaded") => {
             info!("maa_init library already loaded, skipping");
+            true
         }
-        Err(e) => return Err(e),
-    }
+        Err(e) => {
+            #[cfg(windows)]
+            if dll_path.exists() {
+                warn!(
+                    "DLLs exist but failed to load, possibly missing VC++ runtime: {}",
+                    e
+                );
+                crate::commands::system::set_vcredist_missing(true);
+            }
+            crate::host_readiness::set_maa_state(Some(&app), "error", Some(e.clone()));
+            crate::startup_metrics::record_span(
+                "maa_init_done",
+                init_start.elapsed().as_millis() as u64,
+                Some("status=err".into()),
+            );
+            return Err(e);
+        }
+    };
+    let load_ms = load_start.elapsed().as_millis() as u64;
 
     // 初始化 Toolkit
     // 初始化 Toolkit 配置，user_path 指向应用数据目录
+    let toolkit_start = Instant::now();
     let data_dir = crate::commands::utils::get_app_data_dir()
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
     let user_path_str = data_dir.to_string_lossy();
@@ -655,8 +722,17 @@ pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, li
     if let Err(e) = Toolkit::init_option(&user_path_str, "{}") {
         warn!("Failed to init toolkit option: {}", e);
     }
+    let toolkit_ms = toolkit_start.elapsed().as_millis() as u64;
 
     let version = maa_framework::maa_version().to_string();
+    crate::host_readiness::set_maa_state(Some(&app), "ready", None);
+    crate::startup_metrics::record_span(
+        "maa_init_done",
+        init_start.elapsed().as_millis() as u64,
+        Some(format!(
+            "status=ok already_loaded={already_loaded} load_ms={load_ms} toolkit_ms={toolkit_ms} version={version}"
+        )),
+    );
     info!("maa_init success, version: {}", version);
 
     Ok(version)
@@ -749,9 +825,18 @@ pub fn maa_check_version(state: State<Arc<MaaState>>) -> Result<VersionCheckResu
 // 设备搜索命令
 // ============================================================================
 
+/// Guard execution/discovery commands so deferred or missing MaaFramework can never panic or misfire.
+pub(crate) fn ensure_maa_loaded() -> Result<(), String> {
+    if maa_framework::sys::loaded_library().is_none() {
+        return Err("MAAFW_NOT_INITIALIZED".to_string());
+    }
+    Ok(())
+}
+
 /// 查找 ADB 设备（结果会缓存到 MaaState）
 /// 查找 ADB 设备的内部实现（可从 Tauri 命令和 HTTP 处理器共享调用）
 pub async fn find_adb_devices_impl(state: Arc<MaaState>) -> Result<Vec<AdbDevice>, String> {
+    ensure_maa_loaded()?;
     tokio::task::spawn_blocking(move || {
         let devices = Toolkit::find_adb_devices().map_err(|e| e.to_string())?;
 
@@ -799,6 +884,7 @@ pub async fn find_win32_windows_impl(
     class_regex: Option<String>,
     window_regex: Option<String>,
 ) -> Result<Vec<Win32Window>, String> {
+    ensure_maa_loaded()?;
     tokio::task::spawn_blocking(move || {
         let class_re = compile_window_filter(class_regex.as_deref())?;
         let window_re = compile_window_filter(window_regex.as_deref())?;
@@ -1865,9 +1951,14 @@ pub fn load_resource_impl(
 
     let resource = instance.resource.as_ref().unwrap();
     let mut res_ids = Vec::new();
+    let mut ocr_already_present = false;
 
     for path in paths {
-        let normalized = normalize_path(path).to_string_lossy().to_string();
+        let normalized_path = normalize_path(path);
+        if crate::automation_component::resource_dir_has_valid_ocr(&normalized_path) {
+            ocr_already_present = true;
+        }
+        let normalized = normalized_path.to_string_lossy().to_string();
         match resource.post_bundle(&normalized) {
             Ok(job) => {
                 info!("Posted resource bundle: {} -> id: {}", normalized, job.id);
@@ -1877,6 +1968,24 @@ pub fn load_resource_impl(
                 warn!("Failed to post resource bundle {}: {}", normalized, e);
             }
         }
+    }
+
+    if !ocr_already_present {
+        let ocr_overlay = crate::automation_component::resolve_active_ocr_resource_dir().ok_or_else(
+            || {
+                "AUTOMATION_COMPONENT_REQUIRED: 缺少已校验的中英文 OCR 模型组件，请先安装或修复自动化组件"
+                    .to_string()
+            },
+        )?;
+        let ocr_str = ocr_overlay.to_string_lossy().to_string();
+        let job = resource
+            .post_bundle(&ocr_str)
+            .map_err(|e| format!("加载自动化组件 OCR 资源失败 ({ocr_str}): {e}"))?;
+        info!(
+            "Posted Automation Component OCR overlay bundle: {} -> id: {}",
+            ocr_str, job.id
+        );
+        res_ids.push(job.id);
     }
 
     Ok(res_ids)
@@ -1891,6 +2000,7 @@ pub fn maa_load_resource(
     instance_id: String,
     paths: Vec<String>,
 ) -> Result<Vec<i64>, String> {
+    ensure_maa_loaded()?;
     let res_ids = load_resource_impl(
         &state,
         &instance_id,
@@ -2170,6 +2280,7 @@ pub fn maa_run_task(
     pipeline_override: String,
     selected_task_id: Option<String>,
 ) -> Result<i64, String> {
+    ensure_maa_loaded()?;
     info!("maa_run_task called, entry: {}", entry);
     let app_clone = app.clone();
     let result = run_task_impl(

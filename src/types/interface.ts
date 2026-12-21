@@ -439,6 +439,16 @@ export interface SavedDeviceInfo {
   connectedProgramPath?: string;
 }
 
+export type ScheduleActionType = 'run_task' | 'notify';
+
+export interface ScheduleTriggerResultRecord {
+  batchId: string;
+  triggeredAt: string;
+  status: 'triggered' | 'skipped_running' | 'failed' | 'notified';
+  deviceId: string;
+  message?: string;
+}
+
 // 定时执行策略
 export interface SchedulePolicy {
   id: string;
@@ -446,6 +456,34 @@ export interface SchedulePolicy {
   enabled: boolean; // 是否启用
   weekdays: number[]; // 重复日期 (0-6, 0=周日)
   times: string[]; // 开始时间点 ("HH:mm"，已排序去重)
+  /** 触发动作类型：run_task（执行任务，默认）或 notify（定时弹出系统/应用内通知提醒） */
+  actionType?: ScheduleActionType;
+  /** notify 模式下的自定义通知标题（留空则使用策略名称） */
+  notificationTitle?: string;
+  /** notify 模式下的通知正文内容 */
+  notificationBody?: string;
+  /** 可选单次提醒日期 ("YYYY-MM-DD")；命中触发后自动关闭策略 */
+  oneShotDate?: string;
+  /** IANA 时区标识，例如 Asia/Shanghai */
+  timezone?: string;
+  /** 唯一指定执行设备 ID（默认创建端） */
+  executorDeviceId?: string;
+  /** 执行设备显示名称 */
+  executorDeviceName?: string;
+  /** 非执行端修改后置 true，界面显示「等待执行设备同步」，执行端同步确认后清零 */
+  pendingExecutorAck?: boolean;
+  /** 最近在非执行端编辑此规则的设备 ID */
+  pendingEditByDeviceId?: string;
+  /** 更换执行端前由原执行端确认停用的设备 ID（必须等于原 executorDeviceId 才允许转移） */
+  deactivationConfirmedBy?: string;
+  /** 原执行端确认停用的时间戳 */
+  deactivationConfirmedAt?: string;
+  /** 最近一次触发结果（跨端只读可见，用于同批次防重） */
+  lastTriggerResult?: ScheduleTriggerResultRecord;
+  /** 同一规则与计划触发时刻的稳定批次 ID */
+  stableBatchId?: string;
+  /** 最近修改时间（ISO8601） */
+  updatedAt?: string;
 }
 
 // pre-action config

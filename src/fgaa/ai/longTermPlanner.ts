@@ -1,3 +1,4 @@
+import type { AiPersistenceAdapter } from './aiPersistence';
 import type { ProfileScope } from './types';
 
 export type ScheduleConfidence =
@@ -564,7 +565,64 @@ export function generateLocalChatRecommendations(params: {
  */
 export class LongTermPlanStore {
   private readonly plans = new Map<string, LongTermPlanRecord>();
+  private persistence: AiPersistenceAdapter | null = null;
   private seq = 0;
+
+  constructor(options?: { persistence?: AiPersistenceAdapter | null }) {
+    this.persistence = options?.persistence ?? null;
+  }
+
+  attachPersistence(adapter: AiPersistenceAdapter | null): void {
+    this.persistence = adapter;
+  }
+
+  async hydrateFromPersistence(scope: ProfileScope): Promise<number> {
+    if (!this.persistence) return 0;
+    const raw = await this.persistence.loadNamespace(scope, 'plans');
+    if (!raw) return 0;
+    try {
+      const parsed = JSON.parse(raw) as { version?: number; plans?: LongTermPlanRecord[] };
+      if (parsed.version !== 1 || !Array.isArray(parsed.plans)) return 0;
+      let count = 0;
+      for (const p of parsed.plans) {
+        if (p.profileId !== scope.profileId || p.region !== scope.region) continue;
+        if (!this.plans.has(p.planId)) {
+          this.plans.set(p.planId, structuredClone(p));
+          count += 1;
+        }
+      }
+      return count;
+    } catch {
+      return 0;
+    }
+  }
+
+  exportForSync(scope: ProfileScope): LongTermPlanRecord[] {
+    return this.list(scope);
+  }
+
+  applySyncedPlans(scope: ProfileScope, incoming: LongTermPlanRecord[]): void {
+    for (const [id, p] of [...this.plans.entries()]) {
+      if (p.profileId === scope.profileId && p.region === scope.region) {
+        this.plans.delete(id);
+      }
+    }
+    for (const p of incoming) {
+      if (p.profileId !== scope.profileId || p.region !== scope.region) continue;
+      this.plans.set(p.planId, structuredClone(p));
+    }
+    this.persistScope(scope);
+  }
+
+  private persistScope(scope: ProfileScope): void {
+    if (!this.persistence) return;
+    const list = [...this.plans.values()].filter(
+      (p) => p.profileId === scope.profileId && p.region === scope.region,
+    );
+    void this.persistence
+      .saveNamespace(scope, 'plans', JSON.stringify({ version: 1, plans: list }))
+      .catch(() => {});
+  }
 
   createDraft(params: {
     scope: ProfileScope;
@@ -627,6 +685,7 @@ export class LongTermPlanStore {
       updatedAt: now,
     };
     this.plans.set(planId, record);
+    this.persistScope(params.scope);
     return structuredClone(record);
   }
 
@@ -635,6 +694,7 @@ export class LongTermPlanStore {
     const plan = this.requirePlan(planId, scope);
     plan.status = 'active';
     plan.updatedAt = new Date().toISOString();
+    this.persistScope(scope);
     return structuredClone(plan);
   }
 
@@ -713,6 +773,7 @@ export class LongTermPlanStore {
         reservedAllocations: { ...plan.reservedAllocations },
       },
     });
+    this.persistScope(params.scope);
     return structuredClone(plan);
   }
 
@@ -744,6 +805,7 @@ export class LongTermPlanStore {
       plan.reservedAllocations = {};
       plan.reminders = plan.reminders.map((r) => ({ ...r, status: 'cancelled' }));
     }
+    this.persistScope(scope);
     return structuredClone(plan);
   }
 
@@ -751,7 +813,9 @@ export class LongTermPlanStore {
     const plan = this.requirePlan(planId, scope);
     plan.reservedAllocations = {};
     plan.reminders = plan.reminders.map((r) => ({ ...r, status: 'cancelled' }));
-    return this.plans.delete(planId);
+    const deleted = this.plans.delete(planId);
+    if (deleted) this.persistScope(scope);
+    return deleted;
   }
 
   /** Total inventory occupied by OTHER active plans (excluding draft/archived/completed and selfPlanId). */

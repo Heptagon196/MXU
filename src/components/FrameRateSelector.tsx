@@ -67,10 +67,10 @@ export function FrameRateSelector({ compact = false, className }: FrameRateSelec
   // 完整模式：带标题和图标，用于设置页面
   return (
     <div className={clsx('bg-bg-secondary rounded-xl p-4 border border-border', className)}>
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <Camera className="w-5 h-5 text-accent" />
-          <div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-3 min-w-0">
+          <Camera className="w-5 h-5 text-accent shrink-0" />
+          <div className="min-w-0">
             <span className="font-medium text-text-primary">{t('screenshot.frameRate.title')}</span>
             <p className="text-xs text-text-muted mt-0.5">{t('screenshot.frameRate.hint')}</p>
           </div>
@@ -185,13 +185,13 @@ function FrameRateDropdown({ value, onChange }: FrameRateDropdownProps) {
   };
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className="relative w-full sm:w-auto sm:shrink-0">
       <button
         type="button"
         id={triggerId}
         ref={triggerRef}
         className={clsx(
-          'min-w-[160px] px-3 py-1.5 rounded-lg border text-sm flex items-center justify-between gap-2',
+          'w-full sm:w-auto sm:min-w-[160px] px-3 py-2 sm:py-1.5 rounded-lg border text-sm flex items-center justify-between gap-2',
           'bg-bg-tertiary border-border text-text-primary',
           'hover:bg-bg-hover transition-colors',
           'focus:outline-none focus:ring-2 focus:ring-accent/50',

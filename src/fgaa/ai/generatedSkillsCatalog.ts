@@ -43,7 +43,9 @@ export const BUNDLED_SKILLS_CATALOG: readonly BundledSkillPackage[] = [
       "inventory.items",
       "equipment.search",
       "boards.inspect",
-      "scan.propose"
+      "scan.propose",
+      "user.ask",
+      "permission.request"
     ],
     "produces": [
       "AccountSnapshot"
@@ -58,7 +60,7 @@ export const BUNDLED_SKILLS_CATALOG: readonly BundledSkillPackage[] = [
       "empty_needs_import"
     ],
     "maxToolCalls": 8,
-    "instructions": "---\nid: audit_account\nversion: 1\ntitle: 核对账号资料\nwhen: 需要核对当前账号的库存、从者多副本练度、礼装、职阶/冠位星图覆盖及缺项补扫清单\nrequires: []\noptional: [Constraints, QuestRef]\ntools: [account.coverage, roster.search, inventory.items, equipment.search, boards.inspect, scan.propose]\nproduces: [AccountSnapshot]\neffects: [local_read, local_compute]\noutcomes: [complete, partial_needs_scan, empty_needs_import]\n---\n\n# 技能：核对账号资料 (`audit_account`)\n\n1. 始终以当前绑定档案和区服调用 `account.coverage` 检查字段覆盖（区分已确认零、未知、过期、未扫描）。\n2. 按需调用 `roster.search`、`inventory.items`、`equipment.search` 和 `boards.inspect` 仅提取最少必要摘要；保留同 ID 不同副本，禁止拼装多份最高属性，禁止由星图总分倒推具体点亮节点。\n3. 缺少必要资料时调用 `scan.propose` 生成最少补扫页面与扫描请求卡，等待玩家手动启动扫描或手填导入；严禁模型直接操作游戏扫描。"
+    "instructions": "---\nid: audit_account\nversion: 1\ntitle: 核对账号资料\nwhen: 需要核对当前账号的库存、从者多副本练度、礼装、职阶/冠位星图覆盖及缺项补扫清单\nrequires: []\noptional: [Constraints, QuestRef]\ntools: [account.coverage, roster.search, inventory.items, equipment.search, boards.inspect, scan.propose, user.ask, permission.request]\nproduces: [AccountSnapshot]\neffects: [local_read, local_compute]\noutcomes: [complete, partial_needs_scan, empty_needs_import]\n---\n\n# 技能：核对账号资料 (`audit_account`)\n\n1. 始终以当前绑定档案和区服调用 `account.coverage` 检查字段覆盖（区分已确认零、未知、过期、未扫描）。\n2. 按需调用 `roster.search`、`inventory.items`、`equipment.search` 和 `boards.inspect` 仅提取最少必要摘要；保留同 ID 不同副本，禁止拼装多份最高属性，禁止由星图总分倒推具体点亮节点。\n3. 缺少必要资料时，先给出基于公开资料能先回答的部分（如总需求），再调用 `scan.propose` / `user.ask` / `permission.request` 由宿主渲染可选补充方式、范围、设备和数据去向卡片，等待玩家确认；严禁模型直接操作游戏扫描。"
   },
   {
     "id": "calculate_budget",
@@ -274,17 +276,22 @@ export const BUNDLED_SKILLS_CATALOG: readonly BundledSkillPackage[] = [
     "version": 1,
     "title": "编排计划和任务",
     "titleEn": "Orchestrate Plans & Tasks",
-    "when": "需要输出长期计划草稿、本地提醒预览和刷本任务队列差异预览",
-    "requires": [
-      "FarmPlan"
-    ],
+    "when": "需要输出长期计划草稿、查看/修改定时任务或定时弹窗提醒、本地提醒预览和刷本任务队列差异预览",
+    "requires": [],
     "optional": [
+      "FarmPlan",
       "BattleDraft",
       "Constraints"
     ],
     "tools": [
+      "plans.list",
+      "plans.read",
       "plans.draft",
       "reminders.preview",
+      "schedule.list",
+      "schedule.upsert",
+      "schedule.toggle",
+      "schedule.delete",
       "route.capabilities",
       "task.preview"
     ],
@@ -302,7 +309,7 @@ export const BUNDLED_SKILLS_CATALOG: readonly BundledSkillPackage[] = [
       "route_manual_only"
     ],
     "maxToolCalls": 6,
-    "instructions": "---\nid: orchestrate_plan_and_tasks\nversion: 1\ntitle: 编排计划和任务\nwhen: 需要生成可编辑长期计划草稿、本地提醒预览或已验证刷本任务队列差异预览\nrequires: [FarmPlan]\noptional: [BattleDraft, Constraints]\ntools: [plans.draft, reminders.preview, route.capabilities, task.preview]\nproduces: [FarmPlan, TaskDraft]\neffects: [local_compute, draft_write]\noutcomes: [preview_ready, awaiting_confirmation, route_manual_only]\n---\n\n# 技能：编排计划和任务 (`orchestrate_plan_and_tasks`)\n\n1. 调用 `plans.draft` 生成独立计划草稿（不占用正式库存）与 `reminders.preview` 预览本地提醒（预测档期仅提醒「复核排期」）。\n2. 生成刷本队列前调用 `route.capabilities` 与 `task.preview` 核对导航覆盖、转换损失和资源预算，绝不自动启动任务。\n3. 保存计划与授权日常托管必须分开确认。"
+    "instructions": "---\nid: orchestrate_plan_and_tasks\nversion: 1\ntitle: 编排计划和任务\nwhen: 需要生成可编辑长期计划草稿、设置定时任务或定时弹窗提醒、预览本地提醒或已验证刷本任务队列差异预览\nrequires: []\noptional: [FarmPlan, BattleDraft, Constraints]\ntools: [plans.list, plans.read, plans.draft, reminders.preview, schedule.list, schedule.upsert, schedule.toggle, schedule.delete, route.capabilities, task.preview]\nproduces: [FarmPlan, TaskDraft]\neffects: [local_compute, draft_write]\noutcomes: [preview_ready, awaiting_confirmation, route_manual_only]\n---\n\n# 技能：编排计划和任务 (`orchestrate_plan_and_tasks`)\n\n1. 调用 `plans.list` / `plans.read` / `plans.draft` 管理独立计划草稿（不占用正式库存）与 `reminders.preview` 预览本地提醒（预测档期仅提醒「复核排期」）。\n2. 当玩家需要设定提醒或定时执行时，先用 `schedule.list` 核对现有策略，再用 `schedule.upsert`（提醒使用 `actionType: \"notify\"`，刷本使用 `actionType: \"run_task\"`）、`schedule.toggle` 或 `schedule.delete` 配置；单次提醒结合当前精确时间填写 `oneShotDate`（YYYY-MM-DD）。\n3. 生成刷本队列前调用 `route.capabilities` 与 `task.preview` 核对导航覆盖、转换损失和资源预算，绝不自动启动任务。\n4. 保存计划与授权日常托管必须分开确认。"
   },
   {
     "id": "review_and_recalculate",

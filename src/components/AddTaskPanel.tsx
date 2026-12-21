@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   GripHorizontal,
+  X,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
@@ -30,6 +31,7 @@ import {
   getAllMxuSpecialTasks,
   MXU_LAUNCH_TASK_NAME,
   MXU_KILLPROC_TASK_NAME,
+  MXU_POWER_TASK_NAME,
   MXU_WEBHOOK_TASK_NAME,
 } from '@/types/specialTasks';
 import { getPretaskItems, pretaskName, pretaskItemId, buildPretaskDef } from '@/types/pretasks';
@@ -130,13 +132,6 @@ function TaskButton({
             <AlertCircle className="w-3 h-3" />
           </span>
         )}
-        {/* 新增任务标记 - 仅在非禁用时显示 */}
-        {isNew && !disabled && (
-          <span className="absolute -top-2 -right-2 flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-full bg-accent text-on-accent animate-pulse-glow-accent">
-            <Sparkles className="w-3 h-3" />
-            new
-          </span>
-        )}
         <PiIcon
           icon={task.icon}
           fallback={
@@ -146,6 +141,12 @@ function TaskButton({
           }
         />
         <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">{label}</span>
+        {isNew && !disabled && (
+          <span className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-semibold uppercase rounded-full bg-accent/15 text-accent">
+            <Sparkles className="w-2.5 h-2.5" />
+            new
+          </span>
+        )}
         {count > 0 && (
           <span
             className={clsx(
@@ -197,10 +198,25 @@ export function AddTaskPanel() {
     setAddTaskPanelHeight,
   } = useAppStore();
 
+  const isAndroid = '__FGAA_ANDROID__' in window;
+
   // Webhook 保留在注册表中以兼容已有任务，但不再提供新增入口。
+  // Android 端隐藏仅适用于桌面端的进程/电源类特殊任务。
   const specialTasks = useMemo(
-    () => getAllMxuSpecialTasks().filter((task) => task.taskName !== MXU_WEBHOOK_TASK_NAME),
-    [],
+    () =>
+      getAllMxuSpecialTasks().filter((task) => {
+        if (task.taskName === MXU_WEBHOOK_TASK_NAME) return false;
+        if (
+          isAndroid &&
+          (task.taskName === MXU_LAUNCH_TASK_NAME ||
+            task.taskName === MXU_KILLPROC_TASK_NAME ||
+            task.taskName === MXU_POWER_TASK_NAME)
+        ) {
+          return false;
+        }
+        return true;
+      }),
+    [isAndroid],
   );
 
   const pretasks = useMemo(() => getPretaskItems(projectInterface), [projectInterface]);
@@ -495,7 +511,9 @@ export function AddTaskPanel() {
         {tasks.map((task) => {
           const count = taskCounts[task.name] || 0;
           const label = resolveI18nText(task.label, langKey) || task.name;
-          const isNew = newTaskNames.includes(task.name);
+          const totalTaskCount = projectInterface?.task?.length ?? 0;
+          const showNewBadge = totalTaskCount > 0 && newTaskNames.length < totalTaskCount;
+          const isNew = showNewBadge && newTaskNames.includes(task.name);
           const { isIncompatible, reason, supportedControllerHint } = getTaskCompatibility(task);
 
           return (
@@ -733,11 +751,22 @@ export function AddTaskPanel() {
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t('addTaskPanel.searchPlaceholder')}
               className={clsx(
-                'w-full pl-9 pr-3 py-2 text-sm rounded-md border border-border',
+                'w-full pl-9 py-2 text-sm rounded-md border border-border',
+                searchQuery ? 'pr-8' : 'pr-3',
                 'bg-bg-secondary text-text-primary placeholder:text-text-muted',
                 'focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/20',
               )}
             />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label={t('common.clear', '清除')}
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
           <button
             onClick={() => setShowAddTaskPanel(false)}
@@ -823,24 +852,26 @@ export function AddTaskPanel() {
                 )}
                 {specialExpanded && (
                   <div id={specialContentId} className="mt-1 flex gap-2 flex-wrap">
-                    {/* 前置任务按钮：可添加多个 */}
-                    <button
-                      onClick={() => {
-                        addPreAction(
-                          instance.id,
-                          createDefaultAction(instance.savedDevice?.connectedProgramPath),
-                        );
-                        setShowAddTaskPanel(false);
-                      }}
-                      disabled={instance.isRunning}
-                      className={clsx(
-                        'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs transition-colors',
-                        'bg-bg-secondary/70 hover:bg-bg-hover text-text-secondary border border-border/70 hover:border-accent',
-                        instance.isRunning && 'opacity-50 cursor-not-allowed',
-                      )}
-                    >
-                      <span>{t('action.preAction')}</span>
-                    </button>
+                    {/* 前置任务按钮：可添加多个（仅桌面端） */}
+                    {!isAndroid && (
+                      <button
+                        onClick={() => {
+                          addPreAction(
+                            instance.id,
+                            createDefaultAction(instance.savedDevice?.connectedProgramPath),
+                          );
+                          setShowAddTaskPanel(false);
+                        }}
+                        disabled={instance.isRunning}
+                        className={clsx(
+                          'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs transition-colors',
+                          'bg-bg-secondary/70 hover:bg-bg-hover text-text-secondary border border-border/70 hover:border-accent',
+                          instance.isRunning && 'opacity-50 cursor-not-allowed',
+                        )}
+                      >
+                        <span>{t('action.preAction')}</span>
+                      </button>
+                    )}
                     {/* 动态渲染所有注册的特殊任务按钮 */}
                     {specialTasks.map((specialTask) => {
                       return (

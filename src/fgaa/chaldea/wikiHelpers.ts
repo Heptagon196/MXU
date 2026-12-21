@@ -1,0 +1,387 @@
+export function cardMeta(card: number): {
+  code: 'A' | 'B' | 'Q';
+  label: string;
+  bg: string;
+  border: string;
+  text: string;
+  headerBg: string;
+} {
+  switch (card) {
+    case 1:
+      return {
+        code: 'A',
+        label: 'Arts',
+        bg: 'bg-blue-600/15',
+        border: 'border-blue-500/40',
+        text: 'text-blue-600 dark:text-blue-400',
+        headerBg: 'from-blue-600/90 to-blue-700/90',
+      };
+    case 3:
+      return {
+        code: 'Q',
+        label: 'Quick',
+        bg: 'bg-emerald-600/15',
+        border: 'border-emerald-500/40',
+        text: 'text-emerald-600 dark:text-emerald-400',
+        headerBg: 'from-emerald-600/90 to-emerald-700/90',
+      };
+    default:
+      return {
+        code: 'B',
+        label: 'Buster',
+        bg: 'bg-red-600/15',
+        border: 'border-red-500/40',
+        text: 'text-red-600 dark:text-red-400',
+        headerBg: 'from-red-600/90 to-red-700/90',
+      };
+  }
+}
+
+export function npTypeLabel(npType: string): string {
+  switch (npType) {
+    case 'aoe':
+      return '群体';
+    case 'st':
+      return '单体';
+    default:
+      return '辅助';
+  }
+}
+
+export function rarityFrameClass(rarity: number): string {
+  if (rarity >= 4) return 'border-amber-400/70 bg-amber-500/10';
+  if (rarity === 3) return 'border-slate-400/70 bg-slate-400/10';
+  if (rarity >= 1) return 'border-orange-700/50 bg-orange-700/10';
+  return 'border-zinc-500/50 bg-zinc-500/10';
+}
+
+export function rarityTextClass(rarity: number): string {
+  if (rarity >= 4) return 'text-amber-500 dark:text-amber-400';
+  if (rarity === 3) return 'text-slate-500 dark:text-slate-300';
+  if (rarity >= 1) return 'text-orange-700 dark:text-orange-400';
+  return 'text-text-muted';
+}
+
+export function attributeLabelCn(attr: string): string {
+  switch (attr) {
+    case 'human':
+      return '人';
+    case 'sky':
+      return '天';
+    case 'earth':
+      return '地';
+    case 'star':
+      return '星';
+    case 'beast':
+      return '兽';
+    default:
+      return attr || '—';
+  }
+}
+
+export function genderLabelCn(gender: string): string {
+  switch (gender) {
+    case 'male':
+      return '男性';
+    case 'female':
+      return '女性';
+    case 'unknown':
+      return '无 / 未知';
+    default:
+      return gender || '—';
+  }
+}
+
+export function alignmentLabelCn(policy: string, personality: string): string {
+  const pMap: Record<string, string> = {
+    lawful: '秩序',
+    neutral: '中立',
+    chaotic: '混沌',
+  };
+  const sMap: Record<string, string> = {
+    good: '善',
+    balanced: '中庸',
+    evil: '恶',
+    madness: '狂',
+    summer: '夏',
+    bride: '花嫁',
+    insane: '狂',
+  };
+  const a = pMap[policy] ?? policy;
+  const b = sMap[personality] ?? personality;
+  if (!a && !b) return '—';
+  if (a && b) return `${a}·${b}`;
+  return a || b;
+}
+
+export function classNameDisplay(className: string): string {
+  const trimmed = className.trim();
+  if (!trimmed) return '';
+  const map: Record<string, string> = {
+    ビースト: 'Beast',
+    アンビースト: 'Unbeast',
+    シールダー: 'Shielder',
+    セイバー: 'Saber',
+    アーチャー: 'Archer',
+    ランサー: 'Lancer',
+    ライダー: 'Rider',
+    キャスター: 'Caster',
+    アサシン: 'Assassin',
+    バーサーカー: 'Berserker',
+    ルーラー: 'Ruler',
+    アヴェンジャー: 'Avenger',
+    ムーンキャンサー: 'MoonCancer',
+    アルターエゴ: 'Alterego',
+    フォーリナー: 'Foreigner',
+    プリテンダー: 'Pretender',
+  };
+  return map[trimmed] ?? trimmed;
+}
+
+export function normalizeCompareName(name?: string | null): string {
+  if (!name) return '';
+  return name
+    .normalize('NFKC')
+    .replace(/[\s·・•\-–—_（）()「」『』【】\[\]]+/g, '')
+    .toLowerCase();
+}
+
+export function obtainLabelCn(obtain: string): string {
+  if (!obtain) return '';
+  const map: Record<string, string> = {
+    permanent: '常驻',
+    limited: '限定',
+    storyLocked: '剧情限定',
+    eventReward: '活动赠送',
+    friendPoint: '友情池',
+    heroine: '初始从者',
+    unplayable: '不可召唤',
+    campaign: '活动纪念',
+    bond: '羁绊礼装',
+    valentine: '情人节',
+    eventShop: '活动兑换',
+    eventDrop: '活动掉落',
+    event: '活动限定',
+    gacha: '卡池抽取',
+    manaPrism: '绿方块兑换',
+    rarePrism: '金方块兑换',
+    welfare: '活动赠送',
+    reward: '任务奖励',
+    promo: '特典纪念',
+    exp: '经验礼装',
+  };
+  const labels = obtain
+    .split(',')
+    .map((x) => map[x.trim()] ?? x.trim())
+    .filter(Boolean);
+  return Array.from(new Set(labels)).join(' / ');
+}
+
+export function itemCategoryLabelCn(cat: string): string {
+  switch (cat) {
+    case 'material':
+      return '再临/技能素材';
+    case 'gem':
+      return '辉石/魔石/秘石';
+    case 'piece':
+      return '职阶棋子';
+    case 'currency':
+      return '货币/回复';
+    case 'special':
+      return '圣杯/结晶/特殊';
+    case 'event':
+      return '活动道具';
+    case 'coin':
+      return '从者硬币';
+    default:
+      return '其他';
+  }
+}
+
+export function ceCategoryLabelCn(cat: string): string {
+  switch (cat) {
+    case 'bond':
+      return '羁绊礼装';
+    case 'valentine':
+      return '情人节';
+    case 'exp':
+      return '经验礼装';
+    default:
+      return '常规礼装';
+  }
+}
+
+export function formatQp(qp: number): string {
+  if (!qp) return '0';
+  if (qp >= 100_000_000) return `${(qp / 100_000_000).toFixed(2)} 亿`;
+  if (qp >= 10_000) return `${Math.round(qp / 10_000)} 万`;
+  return qp.toLocaleString();
+}
+
+export function formatBytes(bytes: number): string {
+  if (!bytes) return '0 B';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+/**
+ * Format an FGO Unix timestamp (seconds) as YYYY-MM-DD in JST (UTC+9),
+ * avoiding the UTC off-by-one day shift from `.toISOString().slice(0, 10)`.
+ */
+export function formatEventDate(unixSec: number): string {
+  const jst = new Date((unixSec + 9 * 3600) * 1000);
+  const y = jst.getUTCFullYear();
+  const m = String(jst.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(jst.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Chunk BattlePoint phases into equal-width rows padded with `null`,
+ * matching Chaldea `td_tab.dart:236-263` (10 cols desktop when >5 phases, 5 cols mobile).
+ */
+export function chunkBattlePointPhases<T>(
+  phases: readonly T[],
+  perLine: number,
+): Array<Array<T | null>> {
+  const safePerLine = Math.max(1, Math.floor(perLine));
+  if (!phases.length) return [];
+  const totalRows = Math.ceil(phases.length / safePerLine);
+  const rows: Array<Array<T | null>> = [];
+  for (let row = 0; row < totalRows; row++) {
+    const chunk: Array<T | null> = [];
+    for (let col = 0; col < safePerLine; col++) {
+      const idx = row * safePerLine + col;
+      chunk.push(idx < phases.length ? phases[idx] : null);
+    }
+    rows.push(chunk);
+  }
+  return rows;
+}
+
+/**
+ * Format JP and regional release dates from a SkillUnlockCondition into concise labels.
+ * Avoids duplicating JP when the regional date is absent or belongs to JP.
+ */
+export function formatUnlockReleaseDates(
+  unlock?: {
+    jpReleaseDate?: string;
+    regionReleaseDate?: string;
+    regionReleaseRegion?: string;
+  } | null,
+): string[] {
+  if (!unlock) return [];
+  const out: string[] = [];
+  if (unlock.jpReleaseDate) {
+    out.push(`JP ${unlock.jpReleaseDate}`);
+  }
+  const regCode = (unlock.regionReleaseRegion || 'CN').toUpperCase();
+  if (unlock.regionReleaseDate && regCode !== 'JP') {
+    out.push(`${regCode} ${unlock.regionReleaseDate}`);
+  }
+  return out;
+}
+
+export const MAIN_CLASS_FILTER_ORDER: {
+  id: number;
+  short: string;
+  name: string;
+  matchIds?: number[];
+}[] = [
+  { id: 1, short: '剑', name: 'Saber' },
+  { id: 2, short: '弓', name: 'Archer' },
+  { id: 3, short: '枪', name: 'Lancer' },
+  { id: 4, short: '骑', name: 'Rider' },
+  { id: 5, short: '术', name: 'Caster' },
+  { id: 6, short: '杀', name: 'Assassin' },
+  { id: 7, short: '狂', name: 'Berserker' },
+  { id: 8, short: '盾', name: 'Shielder' },
+  { id: 9, short: '裁', name: 'Ruler' },
+  { id: 11, short: '仇', name: 'Avenger' },
+  { id: 10, short: '丑', name: 'Alter Ego' },
+  { id: 23, short: '月', name: 'Moon Cancer' },
+  { id: 25, short: '降', name: 'Foreigner' },
+  { id: 28, short: '伪', name: 'Pretender' },
+  {
+    id: 33,
+    short: '兽',
+    name: 'Beast',
+    matchIds: [33, 38, 40, 20, 22, 24, 26, 29, 43],
+  },
+];
+
+export interface BattleTraitOption {
+  key: string;
+  label: string;
+  /** Positive = must contain this FGO trait ID; Negative = special matcher */
+  traitId: number;
+}
+
+export const MOONCELL_GENDER_OPTIONS: BattleTraitOption[] = [
+  { key: 'male', label: '男性', traitId: 1 },
+  { key: 'female', label: '女性', traitId: 2 },
+  { key: 'other', label: '其他', traitId: 3 },
+];
+
+export const MOONCELL_POLICY_OPTIONS: BattleTraitOption[] = [
+  { key: 'lawful', label: '秩序', traitId: 300 },
+  { key: 'neutral', label: '中立', traitId: 302 },
+  { key: 'chaotic', label: '混沌', traitId: 301 },
+];
+
+export const MOONCELL_PERSONALITY_OPTIONS: BattleTraitOption[] = [
+  { key: 'good', label: '善', traitId: 303 },
+  { key: 'balanced', label: '中庸', traitId: 305 },
+  { key: 'evil', label: '恶', traitId: 304 },
+  { key: 'other_pers', label: '其他', traitId: -303 },
+];
+
+export const MOONCELL_ATTRIBUTE_OPTIONS: BattleTraitOption[] = [
+  { key: 'sky', label: '天', traitId: 200 },
+  { key: 'earth', label: '地', traitId: 201 },
+  { key: 'human', label: '人', traitId: 202 },
+  { key: 'star', label: '星', traitId: 203 },
+  { key: 'beast', label: '兽', traitId: 204 },
+];
+
+export const MOONCELL_OTHER_TRAIT_OPTIONS: BattleTraitOption[] = [
+  { key: 'dragon', label: '龙', traitId: 2002 },
+  { key: 'riding', label: '骑乘', traitId: 2009 },
+  { key: 'divine', label: '神性', traitId: 2000 },
+  { key: 'wild_beast', label: '猛兽', traitId: 2005 },
+  { key: 'demonic', label: '魔性', traitId: 2019 },
+  { key: 'king', label: '王', traitId: 2113 },
+  { key: 'sky_earth_no_pseudo', label: '天地(拟似除外)', traitId: 2037 },
+  { key: 'roman', label: '罗马', traitId: 2004 },
+  { key: 'arthur', label: '亚瑟', traitId: 2010 },
+  { key: 'saberface', label: '阿尔托莉雅脸', traitId: 2007 },
+  { key: 'ea_immune', label: 'EA不特攻', traitId: -2008 },
+  { key: 'brynhildr', label: '所爱之人', traitId: 2012 },
+  { key: 'greek_male', label: '希腊神话男性', traitId: 2114 },
+  { key: 'threat_humanity', label: '人类的威胁', traitId: 1172 },
+  { key: 'argo', label: '阿尔戈号相关', traitId: 2466 },
+  { key: 'hominidae', label: '人科', traitId: 2631 },
+  { key: 'demonic_beast', label: '魔兽型', traitId: 2632 },
+  { key: 'living_human', label: '活在当下人类', traitId: 2654 },
+  { key: 'giant', label: '巨人', traitId: 2666 },
+  { key: 'child', label: '孩童从者', traitId: 2667 },
+  { key: 'outside_domain', label: '领域外生命', traitId: 2731 },
+  { key: 'oni', label: '鬼', traitId: 1132 },
+  { key: 'genji', label: '源氏', traitId: 2735 },
+  { key: 'has_costume', label: '持有灵衣之人', traitId: 2780 },
+  { key: 'mechanical', label: '机械', traitId: 2781 },
+  { key: 'fairy', label: '妖精', traitId: 1177 },
+  { key: 'round_table', label: '圆桌骑士', traitId: 2795 },
+  { key: 'divine_spirit', label: '神灵', traitId: 2797 },
+  { key: 'fairy_tale', label: '童话特性', traitId: 2810 },
+  { key: 'animal_char', label: '兽科', traitId: 2821 },
+  { key: 'summer', label: '夏日模式从者', traitId: 2838 },
+  { key: 'valkyrie', label: '瓦尔基里', traitId: 2837 },
+  { key: 'shinsengumi', label: '新选组', traitId: 2839 },
+  { key: 'liangshan', label: '梁山泊', traitId: 2840 },
+  { key: 'multi_svt', label: '多人', traitId: 2881 },
+  { key: 'sakura', label: '樱系列', traitId: 2925 },
+  { key: 'bunny', label: '兔女郎', traitId: 2919 },
+  { key: 'snake', label: '蛇', traitId: 1110 },
+];

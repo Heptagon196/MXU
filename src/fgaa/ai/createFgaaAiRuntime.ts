@@ -2,17 +2,24 @@ import { AccountMemoryStore } from './accountMemory';
 import { AccountSnapshotStore } from './accountSnapshot';
 import { registerAccountAndMemoryTools } from './accountTools';
 import { FgaaAiOrchestrator } from './agentOrchestrator';
+import type { AiPersistenceAdapter } from './aiPersistence';
 import {
   DEFAULT_BATTLE_DATASET,
   registerBattleGenerationAndTuningTools,
   type BattleToolDataset,
 } from './battleGenerationAndTuning';
+import type { ChaldeaDataProvider } from './chaldeaDataAdapter';
 import {
   DailyAutomationManager,
   registerDailyAutomationTools,
 } from './dailyAutomationManager';
 import { ExternalMcpGateway } from './externalMcpBridge';
 import { IncidentRecorder } from './incidentRecorder';
+import {
+  HostInteractionManager,
+  registerInteractionTools,
+  type DeviceCapabilityContext,
+} from './interactionTools';
 import { LongTermPlanStore } from './longTermPlanner';
 import { registerPlannerTools, type PlannerDataset, type SchedulePolicyAdapter } from './plannerTools';
 import { SandboxWorkspaceManager } from './sandboxWorkspace';
@@ -21,6 +28,8 @@ import {
   SmartRecoveryController,
   type RecordingGameController,
 } from './smartRecoveryController';
+import { ResumableJobScheduler } from './taskScheduler';
+import type { ProfileScope } from './types';
 import { registerVerifyBattleTools } from './verifyBattleTools';
 import { registerWebTools, type WebToolsHostBridge } from './webTools';
 
@@ -33,7 +42,10 @@ export interface FgaaAiRuntimeBundle {
   incidentRecorder: IncidentRecorder;
   recoveryController: SmartRecoveryController;
   sandboxManager: SandboxWorkspaceManager;
+  interactionManager: HostInteractionManager;
+  scheduler: ResumableJobScheduler;
   mcpGateway: ExternalMcpGateway;
+  discoveryIntegrity: ReturnType<FgaaAiOrchestrator['registry']['validateDiscoveryIntegrity']>;
 }
 
 const NOOP_GAME_CONTROLLER: RecordingGameController = {
@@ -64,12 +76,17 @@ import type { LongTaskCenter } from './longTaskCenter';
 export function createFgaaAiRuntime(options?: {
   battleDataset?: BattleToolDataset;
   plannerDataset?: PlannerDataset;
+  chaldeaProvider?: ChaldeaDataProvider;
+  allowTestDatasetFallback?: boolean;
   gameController?: RecordingGameController;
   scheduleAdapter?: SchedulePolicyAdapter;
   artifacts?: ArtifactStore;
   taskCenter?: LongTaskCenter;
   planStore?: LongTermPlanStore;
   incidentRecorder?: IncidentRecorder;
+  interactionManager?: HostInteractionManager;
+  persistence?: AiPersistenceAdapter | null;
+  getDeviceCapabilities?: (scope: ProfileScope) => DeviceCapabilityContext;
   webToolsBridge?: WebToolsHostBridge;
   isWebOnline?: () => boolean;
   includeBingInAuto?: () => boolean;
@@ -79,6 +96,9 @@ export function createFgaaAiRuntime(options?: {
     artifacts: options?.artifacts,
     taskCenter: options?.taskCenter,
   });
+  if (options?.persistence) {
+    orchestrator.taskCenter.attachPersistence(options.persistence);
+  }
   const memoryStore = new AccountMemoryStore();
   const snapshotStore = new AccountSnapshotStore();
   const planStore = options?.planStore ?? new LongTermPlanStore();
@@ -89,12 +109,22 @@ export function createFgaaAiRuntime(options?: {
     incidentRecorder,
   );
   const sandboxManager = new SandboxWorkspaceManager();
+  const interactionManager =
+    options?.interactionManager ??
+    new HostInteractionManager({ persistence: options?.persistence ?? null });
+  const scheduler = new ResumableJobScheduler(orchestrator.taskCenter);
 
   registerVerifyBattleTools(orchestrator.registry);
   registerAccountAndMemoryTools(orchestrator.registry, { memoryStore, snapshotStore });
+  registerInteractionTools(orchestrator.registry, {
+    interactionManager,
+    getDeviceCapabilities: options?.getDeviceCapabilities,
+  });
   registerBattleGenerationAndTuningTools(orchestrator.registry, {
     snapshotStore,
     dataset: options?.battleDataset ?? DEFAULT_BATTLE_DATASET,
+    chaldeaProvider: options?.chaldeaProvider,
+    allowTestDatasetFallback: options?.allowTestDatasetFallback,
   });
   registerPlannerTools(orchestrator.registry, {
     snapshotStore,
@@ -105,6 +135,7 @@ export function createFgaaAiRuntime(options?: {
       dataVersion: '2026.12',
     },
     scheduleAdapter: options?.scheduleAdapter,
+    chaldeaProvider: options?.chaldeaProvider,
   });
   registerDailyAutomationTools(orchestrator.registry, dailyManager);
   registerRecoveryAndTraceTools(orchestrator.registry, recoveryController);
@@ -113,6 +144,12 @@ export function createFgaaAiRuntime(options?: {
     isOnline: options?.isWebOnline,
     includeBingInAuto: options?.includeBingInAuto,
     isForegroundAvailable: options?.isBrowserForegroundAvailable,
+  });
+
+  const defaultChatGranted = orchestrator.registry.deriveDefaultGrantedTools('chat');
+  const discoveryIntegrity = orchestrator.registry.validateDiscoveryIntegrity({
+    skills: orchestrator.catalog.listAllPackages(),
+    grantedTools: defaultChatGranted,
   });
 
   const mcpGateway = new ExternalMcpGateway({
@@ -130,6 +167,9 @@ export function createFgaaAiRuntime(options?: {
     incidentRecorder,
     recoveryController,
     sandboxManager,
+    interactionManager,
+    scheduler,
     mcpGateway,
+    discoveryIntegrity,
   };
 }

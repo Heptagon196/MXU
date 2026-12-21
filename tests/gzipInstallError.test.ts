@@ -59,7 +59,7 @@ before(async () => {
     cacheDir: join(root, '.cache', 'gzip-install-error-tests'),
     optimizeDeps: { noDiscovery: true, include: [] },
     resolve: { alias: { '@': join(root, 'src') } },
-    server: { middlewareMode: true, hmr: false },
+    server: { middlewareMode: true, hmr: false, watch: null },
     appType: 'custom',
   });
   service = await server.ssrLoadModule('/src/services/updateService.ts');

@@ -90,6 +90,7 @@ export class ExternalMcpGateway {
       scope: 'mcp',
       allowedTools: new Set(grant.allowedTools),
       allowNetworkPublicRead: false,
+      includeExternal: false,
     });
   }
 

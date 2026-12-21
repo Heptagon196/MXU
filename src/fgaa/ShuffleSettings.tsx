@@ -1,3 +1,4 @@
+import { ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { FgaConfig } from './battleLibrary';
 import './battlePreferences.css';
@@ -16,10 +17,9 @@ export function ShuffleSettings({
   const wave = Number(data.shuffle_cards_wave ?? 3);
   return (
     <section className="fga-config-card fga-config-shuffle" aria-label={t('preferences.shuffle')}>
-      <h2>{t('preferences.shuffle')}</h2>
       <div className="fga-config-columns">
         <label className="fga-config-select-row">
-          <span>{t('cards.shuffle')}</span>
+          <span className="fga-config-label">{t('cards.shuffle')}</span>
           <select
             aria-label={t('cards.shuffle')}
             value={condition}
@@ -33,8 +33,8 @@ export function ShuffleSettings({
             {!conditions.includes(condition) && <option value={condition}>{condition}</option>}
           </select>
           <span aria-hidden="true" className="fga-config-selected-value">
-            {conditions.includes(condition) ? t(`cards.options.${condition}`) : condition}
-            <span>⌄</span>
+            <span>{conditions.includes(condition) ? t(`cards.options.${condition}`) : condition}</span>
+            <ChevronDown size={16} className="shrink-0 text-text-muted" />
           </span>
         </label>
         {condition !== 'None' && (

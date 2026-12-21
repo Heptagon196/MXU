@@ -115,11 +115,87 @@ export interface ArtifactRecord<T = unknown> extends ArtifactRef {
 export type LongTaskStatus =
   | 'queued'
   | 'running'
+  | 'pausing'
   | 'awaiting_confirmation'
+  | 'waiting_network'
   | 'paused'
   | 'completed'
   | 'failed'
   | 'cancelled';
+
+export type LongTaskJobType =
+  | 'account_scan'
+  | 'batch_simulate'
+  | 'team_verify'
+  | 'route_plan'
+  | 'asset_download'
+  | 'daily_batch'
+  | 'generic_job';
+
+export interface InteractionOption {
+  id: string;
+  label: string;
+  description?: string;
+  disabled?: boolean;
+  disabledReason?: string;
+  recommended?: boolean;
+}
+
+export interface PendingUserInteraction {
+  requestId: string;
+  kind: 'ask' | 'permission';
+  title: string;
+  description: string;
+  missingFields?: string[];
+  /** Action registered in host (for kind === 'permission'). */
+  registeredAction?: 'scan_account' | 'write_plan' | 'save_draft' | 'schedule_reminder' | 'resume_game_job';
+  selectionMode?: 'single' | 'multi';
+  allowFreeText?: boolean;
+  allowSkip?: boolean;
+  options: InteractionOption[];
+  /** Additional grouped choices (e.g., scan scope, data destination). */
+  groups?: Array<{
+    groupId: string;
+    label: string;
+    selectionMode: 'single' | 'multi';
+    options: InteractionOption[];
+  }>;
+  /** Host-rendered metadata for permission cards. */
+  scopeSummary?: string;
+  targetDeviceLabel?: string;
+  targetProfileLabel?: string;
+  dataDestination?: 'local_only' | 'allow_summary_to_model';
+  riskNotice?: string;
+  estimatedPages?: string[];
+  jobId?: string;
+  sessionId?: string;
+  createdAt: string;
+  expiresAt: string;
+  status: 'pending' | 'resolved' | 'cancelled' | 'expired';
+  resumeContext?: {
+    originalPrompt: string;
+    stepId?: string;
+    missingFields?: string[];
+    publicAnswerSummary?: string;
+  };
+}
+
+export interface PermissionGrantToken {
+  grantId: string;
+  requestId: string;
+  registeredAction: NonNullable<PendingUserInteraction['registeredAction']>;
+  profileId: string;
+  region: AiRegion;
+  deviceId: string;
+  jobId?: string;
+  scope: string[];
+  dataDestination: 'local_only' | 'allow_summary_to_model';
+  generation: number;
+  issuedAt: string;
+  expiresAt: string;
+  consumedAt?: string;
+  revokedAt?: string;
+}
 
 export interface ProgressEvent {
   taskId: string;
@@ -172,26 +248,54 @@ export interface LongTaskCheckpoint {
   region: AiRegion;
   scope: AiSessionScope;
   inputVersions: Record<string, number>;
+  executorVersion?: number;
   lastStepId: string | null;
   lastSeq: number;
   savedAt: string;
   authorizationExpiresAt?: string;
+  cursor?: string | null;
+  completedUnitIds?: string[];
+  dedupeKeys?: string[];
   stateSnapshot: Record<string, unknown>;
 }
 
 export interface LongTaskRecord {
   taskId: string;
+  jobType?: LongTaskJobType;
   title: string;
   profileId: string;
   region: AiRegion;
   scope: AiSessionScope;
   status: LongTaskStatus;
+  statusReason?: string;
+  waitingReason?: string;
+  nextStepHint?: string;
+  requiresGame?: boolean;
+  targetDeviceLabel?: string;
+  pendingGameAction?: string;
+  sourceSessionId?: string;
+  dedupeBatchKey?: string;
+  inputSnapshot?: Record<string, unknown>;
+  inputVersion?: number;
+  executorVersion?: number;
+  dependencies?: Array<{ refId: string; version: number }>;
+  generation?: number;
+  leaseOwner?: string | null;
+  leaseExpiresAt?: string | null;
+  lastHeartbeatAt?: string | null;
+  retryCount?: number;
+  nextRetryAt?: string | null;
+  lastEventSeq?: number;
+  manuallyPaused?: boolean;
+  failureReason?: string;
+  retryableStepId?: string;
   currentStep: string;
   modelLabel: string;
   activeSkills: string[];
   dataScopeSummary: string;
   startedAt: string;
   updatedAt: string;
+  lastSavedAt?: string;
   elapsedMs: number;
   completed?: number;
   total?: number;

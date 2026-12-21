@@ -16,6 +16,7 @@ import { getSupportedLanguages, type LanguagePreference, type SupportedLanguage 
 import { useAppStore } from '@/stores/appStore';
 import { getAccentInfoList, type AccentColor, type CustomAccent } from '@/themes';
 import { SortableAccentTile } from './SortableAccentTile';
+import { SwitchButton } from '@/components/FormControls';
 import { isTauri } from '@/utils/windowUtils';
 import { BuiltinSkinCompanion } from '@/components/skins/BuiltinSkinCompanion';
 import deepseekThumbnail from '@/assets/skins/deepseek.png';
@@ -99,12 +100,16 @@ export function AppearanceSection({
     [customAccentIds, reorderCustomAccents],
   );
 
+  const isAndroid = '__FGAA_ANDROID__' in window;
+
   return (
     <section id="section-appearance" className="space-y-4 scroll-mt-4">
-      <h2 className="text-sm font-semibold text-text-primary uppercase tracking-wider flex items-center gap-2">
-        <Palette className="w-4 h-4" />
-        {t('settings.appearance')}
-      </h2>
+      {!isAndroid && (
+        <h2 className="text-sm font-semibold text-text-primary uppercase tracking-wider flex items-center gap-2">
+          <Palette className="w-4 h-4" />
+          {t('settings.appearance')}
+        </h2>
+      )}
 
       <div className="divide-y divide-border rounded-xl border border-border bg-bg-secondary">
         <label className="appearance-row">
@@ -143,7 +148,7 @@ export function AppearanceSection({
                 className={clsx(
                   'rounded-md px-2.5 py-1.5 text-sm transition-colors',
                   theme === mode
-                    ? 'bg-bg-secondary text-text-primary font-semibold shadow-sm'
+                    ? 'bg-accent text-white font-semibold shadow-xs'
                     : 'text-text-secondary hover:bg-bg-hover',
                 )}
               >
@@ -232,20 +237,19 @@ export function AppearanceSection({
             </pre>
           </details>
         )}
-        <div className="border-t border-border pt-3">
-          <label className="flex cursor-pointer items-center gap-2 text-sm text-text-primary">
-            <input
-              type="checkbox"
-              checked={skinReducedMotion}
-              onChange={(event) => setSkinReducedMotion(event.target.checked)}
-              aria-describedby="settings-skin-motion-hint"
-              className="h-4 w-4 accent-accent"
-            />
-            {t('settings.skinReducedMotion')}
-          </label>
-          <p id="settings-skin-motion-hint" className="mt-1 text-xs text-text-muted">
-            {t('settings.skinReducedMotionHint')}
-          </p>
+        <div className="border-t border-border pt-3 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <span className="text-sm font-medium text-text-primary">
+              {t('settings.skinReducedMotion')}
+            </span>
+            <p id="settings-skin-motion-hint" className="mt-0.5 text-xs text-text-muted">
+              {t('settings.skinReducedMotionHint')}
+            </p>
+          </div>
+          <SwitchButton
+            value={skinReducedMotion}
+            onChange={(checked) => setSkinReducedMotion(checked)}
+          />
         </div>
         {skinId !== 'default' && (
           <div className="rounded-lg bg-bg-tertiary p-3">

@@ -115,14 +115,20 @@ export function resolveActiveProfileScope(params: {
   };
 }
 
-/**
- * Build non-private game environment context injected into AI system prompts.
- * Intentionally excludes `profileId`, device serials, instance names, and account inventory.
- */
-export function buildNonPrivateEnvironmentContext(
-  region: GameRegion,
-  nowDate?: Date | string,
-): string {
+const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
+
+export interface FormattedLocalTime {
+  dateStr: string;
+  timeStr: string;
+  dateTimeStr: string;
+  weekdayIndex: number;
+  weekdayLabel: string;
+  timeZone: string;
+  utcOffset: string;
+  isoString: string;
+}
+
+export function formatLocalDateTimeWithSeconds(nowDate?: Date | string): FormattedLocalTime {
   const dateObj =
     nowDate instanceof Date
       ? nowDate
@@ -133,6 +139,58 @@ export function buildNonPrivateEnvironmentContext(
   const yyyy = safeDate.getFullYear();
   const mm = String(safeDate.getMonth() + 1).padStart(2, '0');
   const dd = String(safeDate.getDate()).padStart(2, '0');
+  const hh = String(safeDate.getHours()).padStart(2, '0');
+  const mi = String(safeDate.getMinutes()).padStart(2, '0');
+  const ss = String(safeDate.getSeconds()).padStart(2, '0');
+  const weekdayIndex = safeDate.getDay();
+  const weekdayLabel = WEEKDAY_LABELS[weekdayIndex] ?? '周日';
+
+  const offsetMinutes = -safeDate.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const absMinutes = Math.abs(offsetMinutes);
+  const offH = String(Math.floor(absMinutes / 60)).padStart(2, '0');
+  const offM = String(absMinutes % 60).padStart(2, '0');
+  const utcOffset = `UTC${sign}${offH}:${offM}`;
+
+  let timeZone = 'Local';
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz) timeZone = tz;
+  } catch {
+    // Fallback to Local
+  }
+
+  const dateStr = `${yyyy}-${mm}-${dd}`;
+  const timeStr = `${hh}:${mi}:${ss}`;
+  return {
+    dateStr,
+    timeStr,
+    dateTimeStr: `${dateStr} ${timeStr}`,
+    weekdayIndex,
+    weekdayLabel,
+    timeZone,
+    utcOffset,
+    isoString: safeDate.toISOString(),
+  };
+}
+
+/**
+ * Build an exact per-turn timestamp snippet (accurate to HH:mm:ss) injected on every user turn.
+ */
+export function buildPerTurnTimeContext(nowDate?: Date | string): string {
+  const t = formatLocalDateTimeWithSeconds(nowDate);
+  return `当前精确时间：${t.dateTimeStr}（${t.weekdayLabel}，weekday=${t.weekdayIndex}，时区=${t.timeZone} ${t.utcOffset}）。`;
+}
+
+/**
+ * Build non-private game environment context injected into AI system prompts.
+ * Intentionally excludes `profileId`, device serials, instance names, and account inventory.
+ */
+export function buildNonPrivateEnvironmentContext(
+  region: GameRegion,
+  nowDate?: Date | string,
+): string {
+  const t = formatLocalDateTimeWithSeconds(nowDate);
   const label = REGION_DISPLAY_LABELS[region] ?? region;
-  return `环境上下文（非隐私）：区服=${region}（${label}），日期=${yyyy}-${mm}-${dd}。默认按该区服核对活动与数据，不含账号标识。`;
+  return `环境上下文（非隐私）：区服=${region}（${label}），当前时间=${t.dateTimeStr}（${t.weekdayLabel},w=${t.weekdayIndex},${t.timeZone} ${t.utcOffset}）。不含账号标识。`;
 }

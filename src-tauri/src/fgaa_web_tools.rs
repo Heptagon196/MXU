@@ -8,7 +8,7 @@
 //! - `browser` (`fgaa_web_browser_action`): Isolated public-page session (no Tauri IPC, no game input,
 //!   no personal cookies/login, no arbitrary JS execution, no background popup).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -54,10 +54,12 @@ pub struct WebSearchInput {
     pub max_results: usize,
     #[serde(default)]
     pub engines: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub include_bing_in_auto: bool,
     #[serde(default = "default_true")]
     pub online_enabled: bool,
+    #[serde(default)]
+    pub disabled_engines: Option<Vec<String>>,
 }
 
 fn default_lang() -> String {
@@ -893,7 +895,137 @@ fn extract_published_time(parsed: &Html) -> Option<String> {
 // Core implementations (testable without Tauri AppHandle)
 // ---------------------------------------------------------------------------
 
+const CAPTCHA_COOLDOWN_SECS: u64 = 600;
+
+fn engine_cooldowns() -> &'static Mutex<HashMap<String, std::time::Instant>> {
+    static COOLDOWNS: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+    COOLDOWNS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn is_engine_in_cooldown(engine: &str) -> Option<u64> {
+    let mut map = engine_cooldowns().lock().ok()?;
+    let now = std::time::Instant::now();
+    if let Some(&until) = map.get(engine) {
+        if until > now {
+            return Some((until - now).as_secs());
+        }
+        map.remove(engine);
+    }
+    None
+}
+
+fn mark_engine_captcha_cooldown(engine: &str, secs: u64) {
+    if let Ok(mut map) = engine_cooldowns().lock() {
+        map.insert(
+            engine.to_owned(),
+            std::time::Instant::now() + Duration::from_secs(secs),
+        );
+    }
+}
+
+#[cfg(test)]
+pub fn clear_engine_cooldowns_for_test() {
+    if let Ok(mut map) = engine_cooldowns().lock() {
+        map.clear();
+    }
+}
+
+pub fn select_search_engines(
+    explicit_engines: Option<&[String]>,
+    include_bing_in_auto: bool,
+    disabled_engines: Option<&[String]>,
+) -> (Vec<String>, bool) {
+    let disabled: HashSet<String> = disabled_engines
+        .unwrap_or(&[])
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    match explicit_engines {
+        Some(list) if !list.is_empty() => {
+            let mut out = Vec::new();
+            for raw in list {
+                let name = raw.trim().to_ascii_lowercase();
+                if matches!(name.as_str(), "bing" | "baidu" | "sogou")
+                    && !disabled.contains(&name)
+                    && !out.contains(&name)
+                {
+                    out.push(name);
+                }
+            }
+            (out, false)
+        }
+        _ => {
+            let mut defaults = Vec::new();
+            if include_bing_in_auto && !disabled.contains("bing") {
+                defaults.push("bing".to_owned());
+            }
+            if !disabled.contains("baidu") {
+                defaults.push("baidu".to_owned());
+            }
+            if !disabled.contains("sogou") {
+                defaults.push("sogou".to_owned());
+            }
+            (defaults, true)
+        }
+    }
+}
+
 pub async fn run_web_search(input: WebSearchInput) -> Result<WebSearchOutput, String> {
+    let http_cfg = HttpConfig {
+        timeout: Some(Duration::from_secs(8)),
+        max_retries: 0,
+        ..HttpConfig::default()
+    };
+    run_web_search_with_runner(input, move |engine, req| {
+        let cfg = http_cfg.clone();
+        async move {
+            let http = match HttpClient::new(&cfg) {
+                Ok(c) => c,
+                Err(e) => {
+                    return (
+                        Vec::new(),
+                        EngineReport {
+                            engine,
+                            outcome: EngineOutcome::Unavailable,
+                            http_status: None,
+                            landing_domain: None,
+                            result_count: 0,
+                            elapsed_ms: 0,
+                            reason: Some(e.to_string()),
+                        },
+                    );
+                }
+            };
+            match engine.as_str() {
+                "bing" => Bing::new().search_detailed(&http, &req).await,
+                "baidu" => Baidu::new().search_detailed(&http, &req).await,
+                "sogou" => Sogou::new().search_detailed(&http, &req).await,
+                _ => (
+                    Vec::new(),
+                    EngineReport {
+                        engine,
+                        outcome: EngineOutcome::Unavailable,
+                        http_status: None,
+                        landing_domain: None,
+                        result_count: 0,
+                        elapsed_ms: 0,
+                        reason: Some("unsupported engine".to_owned()),
+                    },
+                ),
+            }
+        }
+    })
+    .await
+}
+
+pub async fn run_web_search_with_runner<F, Fut>(
+    input: WebSearchInput,
+    mut runner: F,
+) -> Result<WebSearchOutput, String>
+where
+    F: FnMut(String, TextSearchRequest) -> Fut,
+    Fut: std::future::Future<Output = (Vec<websearch_rs::TextResult>, EngineReport)>,
+{
     let clean_query = input.query.trim();
     if clean_query.is_empty() {
         return Err("QUERY_EMPTY: 搜索关键词不能为空".to_owned());
@@ -917,60 +1049,48 @@ pub async fn run_web_search(input: WebSearchInput) -> Result<WebSearchOutput, St
         None => clean_query.to_owned(),
     };
 
-    let selected: Vec<String> = match input.engines {
-        Some(list) if !list.is_empty() => list
-            .into_iter()
-            .map(|e| e.trim().to_ascii_lowercase())
-            .filter(|e| matches!(e.as_str(), "baidu" | "sogou" | "bing"))
-            .collect(),
-        _ => {
-            let mut defaults = vec!["baidu".to_owned(), "sogou".to_owned()];
-            if input.include_bing_in_auto {
-                defaults.push("bing".to_owned());
-            }
-            defaults
-        }
-    };
+    let (selected, is_auto_mode) = select_search_engines(
+        input.engines.as_deref(),
+        input.include_bing_in_auto,
+        input.disabled_engines.as_deref(),
+    );
 
     let region = input
         .market
         .parse()
         .unwrap_or_else(|_| "CN-zh".parse().expect("valid CN-zh region"));
     let req = TextSearchRequest::new(&full_query).region(region);
-    let http_cfg = HttpConfig {
-        timeout: Some(Duration::from_secs(8)),
-        max_retries: 0,
-        ..HttpConfig::default()
-    };
 
     let mut per_engine_results: Vec<(String, Vec<websearch_rs::TextResult>)> = Vec::new();
     let mut engine_reports: Vec<EngineReport> = Vec::new();
 
     for engine in selected {
-        let http = match HttpClient::new(&http_cfg) {
-            Ok(c) => c,
-            Err(e) => {
-                engine_reports.push(EngineReport {
-                    engine,
-                    outcome: EngineOutcome::Unavailable,
-                    http_status: None,
-                    landing_domain: None,
-                    result_count: 0,
-                    elapsed_ms: 0,
-                    reason: Some(e.to_string()),
-                });
-                continue;
-            }
-        };
-        let (hits, report) = match engine.as_str() {
-            "baidu" => Baidu::new().search_detailed(&http, &req).await,
-            "sogou" => Sogou::new().search_detailed(&http, &req).await,
-            "bing" => Bing::new().search_detailed(&http, &req).await,
-            _ => continue,
-        };
+        if let Some(remaining) = is_engine_in_cooldown(&engine) {
+            engine_reports.push(EngineReport {
+                engine,
+                outcome: EngineOutcome::AccessRestricted,
+                http_status: None,
+                landing_domain: None,
+                result_count: 0,
+                elapsed_ms: 0,
+                reason: Some(format!(
+                    "ENGINE_COOLDOWN_ACTIVE: 该源此前触发验证页，冷却剩余 {remaining}s，已自动跳过"
+                )),
+            });
+            continue;
+        }
+        let (hits, report) = runner(engine.clone(), req.clone()).await;
+        if report.outcome == EngineOutcome::AccessRestricted {
+            mark_engine_captcha_cooldown(&engine, CAPTCHA_COOLDOWN_SECS);
+        }
+        let sufficient = report.outcome == EngineOutcome::Success && !hits.is_empty();
         engine_reports.push(report);
         if !hits.is_empty() {
             per_engine_results.push((engine, hits));
+        }
+        // Auto mode: stop as soon as relevant evidence is retrieved (zero requests to remaining engines)
+        if is_auto_mode && sufficient {
+            break;
         }
     }
 
@@ -1514,6 +1634,7 @@ mod tests {
             engines: None,
             include_bing_in_auto: false,
             online_enabled: false,
+            disabled_engines: None,
         })
         .await
         .unwrap();
@@ -1633,5 +1754,148 @@ mod tests {
         .unwrap();
         assert_eq!(found.table_matches.len(), 1);
         assert_eq!(found.table_matches[0].row[0], "第1波");
+    }
+
+    #[tokio::test]
+    async fn auto_search_routes_bing_then_baidu_then_sogou_with_early_stop_and_captcha_cooldown() {
+        clear_engine_cooldowns_for_test();
+
+        // 1. Auto order defaults to Bing -> Baidu -> Sogou, and stops immediately when Bing succeeds
+        let mut called_engines: Vec<String> = Vec::new();
+        let res = run_web_search_with_runner(
+            WebSearchInput {
+                query: "FGO 山南敬助 技能".into(),
+                language: "zh".into(),
+                market: "CN-zh".into(),
+                site: None,
+                max_results: 5,
+                engines: None,
+                include_bing_in_auto: true,
+                online_enabled: true,
+                disabled_engines: None,
+            },
+            |engine, _req| {
+                called_engines.push(engine.clone());
+                async move {
+                    (
+                        vec![websearch_rs::TextResult {
+                            title: "山南敬助 技能组 - Mooncell".into(),
+                            href: "https://fgo.wiki/w/山南敬助".into(),
+                            body: "山南敬助二技能充能与增伤".into(),
+                        }],
+                        EngineReport {
+                            engine,
+                            outcome: EngineOutcome::Success,
+                            http_status: Some(200),
+                            landing_domain: Some("cn.bing.com".into()),
+                            result_count: 1,
+                            elapsed_ms: 15,
+                            reason: None,
+                        },
+                    )
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(called_engines, vec!["bing"]);
+        assert_eq!(res.hits.len(), 1);
+
+        // 2. When Bing hits CAPTCHA (AccessRestricted), auto falls back to Baidu and puts Bing on cooldown
+        let mut called_fallback: Vec<String> = Vec::new();
+        let res2 = run_web_search_with_runner(
+            WebSearchInput {
+                query: "FGO 活动兑换".into(),
+                language: "zh".into(),
+                market: "CN-zh".into(),
+                site: None,
+                max_results: 5,
+                engines: None,
+                include_bing_in_auto: true,
+                online_enabled: true,
+                disabled_engines: None,
+            },
+            |engine, _req| {
+                called_fallback.push(engine.clone());
+                async move {
+                    if engine == "bing" {
+                        (
+                            Vec::new(),
+                            EngineReport {
+                                engine,
+                                outcome: EngineOutcome::AccessRestricted,
+                                http_status: Some(429),
+                                landing_domain: Some("cn.bing.com".into()),
+                                result_count: 0,
+                                elapsed_ms: 20,
+                                reason: Some("captcha".into()),
+                            },
+                        )
+                    } else {
+                        (
+                            vec![websearch_rs::TextResult {
+                                title: "FGO 活动兑换截止时间".into(),
+                                href: "https://game.bilibili.com/fgo/event".into(),
+                                body: "兑换截止公告".into(),
+                            }],
+                            EngineReport {
+                                engine,
+                                outcome: EngineOutcome::Success,
+                                http_status: Some(200),
+                                landing_domain: Some("www.baidu.com".into()),
+                                result_count: 1,
+                                elapsed_ms: 25,
+                                reason: None,
+                            },
+                        )
+                    }
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(called_fallback, vec!["bing", "baidu"]);
+        assert_eq!(res2.hits.len(), 1);
+
+        // 3. Subsequent search automatically skips cooled-down Bing with zero request to Bing
+        let mut called_after_cooldown: Vec<String> = Vec::new();
+        let _res3 = run_web_search_with_runner(
+            WebSearchInput {
+                query: "FGO 活动公告".into(),
+                language: "zh".into(),
+                market: "CN-zh".into(),
+                site: None,
+                max_results: 5,
+                engines: None,
+                include_bing_in_auto: true,
+                online_enabled: true,
+                disabled_engines: None,
+            },
+            |engine, _req| {
+                called_after_cooldown.push(engine.clone());
+                async move {
+                    (
+                        vec![websearch_rs::TextResult {
+                            title: "FGO 公告".into(),
+                            href: "https://game.bilibili.com/fgo/news".into(),
+                            body: "公告正文".into(),
+                        }],
+                        EngineReport {
+                            engine,
+                            outcome: EngineOutcome::Success,
+                            http_status: Some(200),
+                            landing_domain: Some("www.baidu.com".into()),
+                            result_count: 1,
+                            elapsed_ms: 18,
+                            reason: None,
+                        },
+                    )
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(called_after_cooldown, vec!["baidu"]);
+        clear_engine_cooldowns_for_test();
     }
 }

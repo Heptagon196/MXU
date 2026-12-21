@@ -1,97 +1,87 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ArrowLeft } from 'lucide-react';
 import { bindChaldeaWindow } from './chaldeaSettings';
 import { useShellNavigationStore } from './shellNavigationStore';
+import { markStartup } from './startupMetrics';
+import { ChaldeaWikiPage } from './chaldea/ChaldeaWikiPage';
 
-/** Load the bundled Chaldea app once; switching product tabs preserves its state. */
+/**
+ * Chaldea Wiki & On-Demand Laplace Host.
+ *
+ * - All Wiki browsing (Servants, Craft Essences, Items, Mystic Codes, Command Codes,
+ *   Search, Filters, Details) is rendered 100% by our native-speed React Wiki backed
+ *   by the Rust `chaldea_data` disk index (~10-20ms cold load, zero white screen, low RAM).
+ * - Initial Chaldea data check/download happens cleanly on the App Startup Screen (`AppBootScreen`).
+ * - The legacy Flutter Laplace simulator iframe is NEVER mounted on startup or Wiki browsing;
+ *   it mounts strictly on-demand if the user explicitly launches Laplace or starts a battle simulation.
+ */
 export function ChaldeaPage({ active }: { active: boolean }) {
   const { t } = useTranslation('fgaa');
-  const androidTauri = '__FGAA_ANDROID__' in window && '__TAURI_INTERNALS__' in window;
-  // On native Android APK builds, /chaldea/index.html is always bundled locally — mount the iframe
-  // immediately on first render without waiting for an extra fetch() round-trip.
-  const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'missing'>(() =>
-    androidTauri ? 'ready' : 'idle',
-  );
-  const [attempt, setAttempt] = useState(0);
-  const updateChaldeaData = useShellNavigationStore((s) => s.updateChaldeaData);
-  const chaldeaData = useShellNavigationStore((s) => s.chaldeaData);
+  const chaldeaWarmupRequested = useShellNavigationStore((s) => s.chaldeaWarmupRequested);
+  const [laplaceVisible, setLaplaceVisible] = useState(false);
+
+  // Mount headless/visible Laplace engine ONLY when explicitly requested by user or simulation RPC.
+  const mountLaplaceIframe = laplaceVisible || chaldeaWarmupRequested;
 
   useEffect(() => {
-    if (state === 'ready') return;
-    const controller = new AbortController();
-    setState('loading');
-    updateChaldeaData({ moduleMissing: false });
-    fetch('/chaldea/index.html', { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok || !(await response.text()).includes('data-fgaa="true"'))
-          throw new Error('Chaldea module unavailable');
-        setState('ready');
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setState('missing');
-          updateChaldeaData({ moduleMissing: true, phase: 'idle' });
-        }
+    if (active) {
+      markStartup('chaldea_page_enter', {
+        once: true,
+        detail: { nativeWiki: true, laplaceMounted: mountLaplaceIframe },
       });
-    return () => controller.abort();
-    // The first successful probe owns the iframe for this application session.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attempt]);
+    }
+  }, [active, mountLaplaceIframe]);
 
-  const showInTabCacheLoader =
-    state === 'ready' &&
-    !chaldeaData.readyOnce &&
-    !chaldeaData.skipped &&
-    (chaldeaData.phase === 'idle' || chaldeaData.phase === 'checking');
+  useEffect(() => {
+    if (!mountLaplaceIframe) {
+      bindChaldeaWindow(null);
+    }
+  }, [mountLaplaceIframe]);
 
-  if (state === 'ready')
-    return (
-      <div className="relative h-full w-full">
-        <iframe
-          title={t('chaldea')}
-          tabIndex={active ? 0 : -1}
-          src="/chaldea/index.html"
-          className="h-full w-full border-0"
-          onLoad={(event) => bindChaldeaWindow(event.currentTarget.contentWindow)}
-        />
-        {showInTabCacheLoader && (
-          <div
-            aria-live="polite"
-            className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-bg-primary px-6 text-center"
-          >
-            <img
-              src="/fgaa-icon.svg"
-              alt="Chaldea"
-              className="h-12 w-12 rounded-2xl border border-border bg-bg-secondary p-2 shadow-sm"
-            />
-            <div className="w-40 space-y-1.5">
-              <div className="h-1 w-full overflow-hidden rounded-full bg-border">
-                {typeof chaldeaData.progress === 'number' && chaldeaData.progress > 0 ? (
-                  <div
-                    className="h-full rounded-full bg-accent transition-all duration-150"
-                    style={{
-                      width: `${Math.max(5, Math.min(100, Math.round(chaldeaData.progress * 100)))}%`,
-                    }}
-                  />
-                ) : (
-                  <div className="fgaa-boot-bar h-full w-[45%] rounded-full bg-accent" />
-                )}
-              </div>
-              <p className="text-xs text-text-secondary">
-                {chaldeaData.detail || '正在载入 Chaldea 本地缓存…'}
-              </p>
-            </div>
-          </div>
-        )}
-      </div>
-    );
   return (
-    <div className="p-6 text-sm text-text-secondary" role="status">
-      <span>{t(state === 'missing' ? 'chaldeaModuleMissing' : 'chaldeaLoading')}</span>
-      {state === 'missing' && (
-        <button className="ml-3 text-accent" onClick={() => setAttempt((value) => value + 1)}>
-          {t('chaldeaRetry')}
-        </button>
+    <div className="relative h-full w-full overflow-hidden">
+      {/* Native-speed Mooncell + Chaldea hybrid React Wiki */}
+      <div className={laplaceVisible ? 'hidden h-full w-full' : 'h-full w-full'}>
+        <ChaldeaWikiPage
+          active={active && !laplaceVisible}
+          onLaunchLaplace={() => setLaplaceVisible(true)}
+        />
+      </div>
+
+      {/* Strictly on-demand Laplace simulator iframe (0 MB RAM unless explicitly launched) */}
+      {mountLaplaceIframe && (
+        <div
+          className={
+            laplaceVisible
+              ? 'flex h-full w-full flex-col bg-bg-primary'
+              : 'pointer-events-none fixed -left-[9999px] top-0 h-px w-px opacity-0'
+          }
+          aria-hidden={!laplaceVisible}
+        >
+          {laplaceVisible && (
+            <div className="flex shrink-0 items-center justify-between border-b border-border bg-bg-secondary px-3 py-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setLaplaceVisible(false)}
+                className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 font-medium text-text-primary hover:bg-bg-hover"
+              >
+                <ArrowLeft size={14} />
+                <span>返回 FGAA 图鉴</span>
+              </button>
+              <span className="text-text-secondary">Laplace 独立模拟器（按需加载）</span>
+            </div>
+          )}
+          <iframe
+            title={t('chaldea')}
+            tabIndex={active && laplaceVisible ? 0 : -1}
+            src="/chaldea/index.html"
+            className="min-h-0 flex-1 w-full border-0"
+            onLoad={(event) => {
+              bindChaldeaWindow(event.currentTarget.contentWindow);
+            }}
+          />
+        </div>
       )}
     </div>
   );

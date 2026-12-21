@@ -1,0 +1,1739 @@
+//! Comprehensive unit & integration tests for Phase 3 Community UGC Rust backend
+//! using an in-process `axum` mock GitHub GraphQL / REST / Raw / Public HTML server.
+
+use crate::ugc::collections::{
+    canonical_json_sha256, check_github_collection_update_service,
+    export_collection_repo_bundle_to_root, fetch_github_collection_service,
+    inspect_github_repo_service, load_collections_from_root, save_collections_to_root,
+    BattleCollectionRecord, BattleCollectionsDocument, ExportCollectionEntryInput,
+    PartyRepoSubscriptionState, SubscribedPartyItemState,
+};
+use crate::ugc::discussions::{
+    build_manual_submission_plan, delete_discussion_service, gzip_bytes, list_discussions_service,
+    load_discussion_by_url_service, load_discussion_service, publish_discussion_service,
+    UgcPublishPayload, UgcStorageManifest,
+};
+use crate::ugc::github::{
+    clear_token_from_root, default_ugc_settings, get_token_status_from_root,
+    load_ugc_settings_from_root, parse_github_repo_url, save_and_verify_token,
+    save_ugc_settings_to_root, sha256_hex, test_source_connection, validate_attachment_url,
+    GitHubEndpoints, UgcSourceConfig,
+};
+use crate::ugc::skills::{
+    apply_external_skill_update_to_root, check_github_skill_update_service,
+    fetch_github_skills_service, install_external_skill_to_root, list_external_skills_from_root,
+    set_external_skill_enabled_in_root, uninstall_external_skill_from_root,
+    validate_external_skill_package, ExternalSkillManifest, ExternalSkillPackageInput,
+    ExternalSkillRepoTracking, ExternalSkillSourceMeta,
+};
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+
+#[derive(Default)]
+struct MockGitHubState {
+    valid_token: String,
+    viewer_login: String,
+    discussions: Vec<MockDiscussion>,
+    comments: HashMap<String, String>,
+    next_disc_num: u64,
+    next_comment_num: u64,
+    // Repo mock state
+    default_branch: String,
+    commits: HashMap<String, (String, String, String)>, // ref -> (commit_sha, tree_sha, etag)
+    trees: HashMap<String, Vec<Value>>,                 // tree_sha -> tree entries
+    raw_files: HashMap<(String, String), Vec<u8>>,      // (commit_sha, path) -> bytes
+    attachments: HashMap<String, Vec<u8>>,
+}
+
+#[derive(Clone)]
+struct MockDiscussion {
+    id: String,
+    number: u64,
+    title: String,
+    body: String,
+    author: String,
+    category: String,
+    comment_ids: Vec<String>,
+}
+
+async fn start_mock_github(state: Arc<Mutex<MockGitHubState>>) -> (String, GitHubEndpoints) {
+    let app = Router::new()
+        .route("/api/graphql", post(mock_graphql))
+        .route("/api/repos/:owner/:repo", get(mock_repo_info))
+        .route(
+            "/api/repos/:owner/:repo/commits/*git_ref",
+            get(mock_commit_head),
+        )
+        .route(
+            "/api/repos/:owner/:repo/git/trees/:tree_sha",
+            get(mock_git_tree),
+        )
+        .route("/raw/:owner/:repo/:sha/*file_path", get(mock_raw_file))
+        .route(
+            "/:owner/:repo/discussions/categories/:category",
+            get(mock_html_category),
+        )
+        .route(
+            "/:owner/:repo/discussions/:number",
+            get(mock_html_discussion),
+        )
+        .route("/user-attachments/files/:name", get(mock_attachment))
+        .with_state(state);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let endpoints = GitHubEndpoints {
+        web_base: base.clone(),
+        api_base: format!("{base}/api"),
+        raw_base: format!("{base}/raw"),
+        allow_insecure_loopback: true,
+    };
+    (base, endpoints)
+}
+
+async fn mock_graphql(
+    State(state): State<Arc<Mutex<MockGitHubState>>>,
+    headers: HeaderMap,
+    Json(req): Json<Value>,
+) -> impl IntoResponse {
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let mut st = state.lock().unwrap();
+    let expected = format!("Bearer {}", st.valid_token);
+    if auth != expected {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "message": "Bad credentials" })),
+        );
+    }
+
+    let query = req.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    let vars = req.get("variables").cloned().unwrap_or(json!({}));
+
+    if query.contains("viewer { login }") && !query.contains("node(id:") {
+        return (
+            StatusCode::OK,
+            Json(json!({ "data": { "viewer": { "login": st.viewer_login } } })),
+        );
+    }
+
+    if query.contains("discussionCategories") {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "data": {
+                    "repository": {
+                        "id": "REPO_1",
+                        "nameWithOwner": "Heptagon196/FGAA",
+                        "discussionCategories": {
+                            "nodes": [
+                                { "id": "CAT_PARTY", "name": "配队", "slug": "parties" },
+                                { "id": "CAT_SKILL", "name": "AI 技能", "slug": "ai-skills" }
+                            ]
+                        }
+                    }
+                }
+            })),
+        );
+    }
+
+    if query.contains("search(query:") {
+        let q = vars.get("q").and_then(|v| v.as_str()).unwrap_or("");
+        let nodes: Vec<Value> = st
+            .discussions
+            .iter()
+            .filter(|d| {
+                if q.contains("author:") {
+                    let want = format!("author:{}", d.author);
+                    if !q.contains(&want) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .map(|d| {
+                json!({
+                    "id": d.id,
+                    "number": d.number,
+                    "title": d.title,
+                    "url": format!("https://github.com/Heptagon196/FGAA/discussions/{}", d.number),
+                    "body": d.body,
+                    "createdAt": "2026-12-20T00:00:00Z",
+                    "updatedAt": "2026-12-20T00:00:00Z",
+                    "author": { "login": d.author },
+                    "category": { "name": d.category },
+                    "comments": { "totalCount": d.comment_ids.len() }
+                })
+            })
+            .collect();
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "data": {
+                    "search": {
+                        "discussionCount": nodes.len(),
+                        "pageInfo": { "hasNextPage": false, "endCursor": null },
+                        "nodes": nodes
+                    }
+                }
+            })),
+        );
+    }
+
+    if query.contains("createDiscussion") {
+        st.next_disc_num += 1;
+        let num = st.next_disc_num;
+        let id = format!("D_{num}");
+        let title = vars
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let body = vars
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let author = st.viewer_login.clone();
+        st.discussions.push(MockDiscussion {
+            id: id.clone(),
+            number: num,
+            title,
+            body,
+            author,
+            category: "配队".into(),
+            comment_ids: vec![],
+        });
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "data": {
+                    "createDiscussion": {
+                        "discussion": {
+                            "id": id,
+                            "number": num,
+                            "url": format!("https://github.com/Heptagon196/FGAA/discussions/{num}")
+                        }
+                    }
+                }
+            })),
+        );
+    }
+
+    if query.contains("addDiscussionComment") {
+        st.next_comment_num += 1;
+        let cid = format!("DC_{}", st.next_comment_num);
+        let did = vars
+            .get("discussionId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let body = vars
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        st.comments.insert(cid.clone(), body);
+        if let Some(d) = st.discussions.iter_mut().find(|d| d.id == did) {
+            d.comment_ids.push(cid.clone());
+        }
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "data": { "addDiscussionComment": { "comment": { "id": cid } } }
+            })),
+        );
+    }
+
+    if query.contains("updateDiscussion") {
+        let did = vars
+            .get("discussionId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let body = vars
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if let Some(d) = st.discussions.iter_mut().find(|d| d.id == did) {
+            d.body = body;
+        }
+        return (
+            StatusCode::OK,
+            Json(json!({ "data": { "updateDiscussion": { "discussion": { "id": did } } } })),
+        );
+    }
+
+    if query.contains("deleteDiscussion") {
+        let did = vars.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        st.discussions.retain(|d| d.id != did);
+        return (
+            StatusCode::OK,
+            Json(json!({ "data": { "deleteDiscussion": { "discussion": { "id": did } } } })),
+        );
+    }
+
+    if query.contains("nodes(ids:") {
+        let ids = vars
+            .get("ids")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let nodes: Vec<Value> = ids
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter_map(|id| {
+                st.comments
+                    .get(id)
+                    .map(|body| json!({ "id": id, "body": body }))
+            })
+            .collect();
+        return (StatusCode::OK, Json(json!({ "data": { "nodes": nodes } })));
+    }
+
+    if query.contains("discussion(number:") {
+        let num = vars.get("number").and_then(|v| v.as_u64()).unwrap_or(0);
+        let found = st.discussions.iter().find(|d| d.number == num).cloned();
+        let disc_val = found
+            .map(|d| {
+                let comment_nodes: Vec<Value> = d
+                    .comment_ids
+                    .iter()
+                    .filter_map(|cid| {
+                        st.comments
+                            .get(cid)
+                            .map(|b| json!({ "id": cid, "body": b }))
+                    })
+                    .collect();
+                json!({
+                    "id": d.id,
+                    "number": d.number,
+                    "title": d.title,
+                    "url": format!("https://github.com/Heptagon196/FGAA/discussions/{}", d.number),
+                    "body": d.body,
+                    "createdAt": "2026-12-20T00:00:00Z",
+                    "updatedAt": "2026-12-20T00:00:00Z",
+                    "author": { "login": d.author },
+                    "comments": { "nodes": comment_nodes }
+                })
+            })
+            .unwrap_or(Value::Null);
+        return (
+            StatusCode::OK,
+            Json(json!({ "data": { "repository": { "discussion": disc_val } } })),
+        );
+    }
+
+    if query.contains("node(id:") {
+        let id = vars.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let found = st.discussions.iter().find(|d| d.id == id).cloned();
+        let node_val = found
+            .map(|d| {
+                let comment_nodes: Vec<Value> = d
+                    .comment_ids
+                    .iter()
+                    .filter_map(|cid| {
+                        st.comments
+                            .get(cid)
+                            .map(|b| json!({ "id": cid, "body": b }))
+                    })
+                    .collect();
+                json!({
+                    "id": d.id,
+                    "number": d.number,
+                    "title": d.title,
+                    "url": format!("https://github.com/Heptagon196/FGAA/discussions/{}", d.number),
+                    "body": d.body,
+                    "createdAt": "2026-12-20T00:00:00Z",
+                    "updatedAt": "2026-12-20T00:00:00Z",
+                    "author": { "login": d.author },
+                    "comments": { "nodes": comment_nodes }
+                })
+            })
+            .unwrap_or(Value::Null);
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "data": {
+                    "viewer": { "login": st.viewer_login },
+                    "node": node_val
+                }
+            })),
+        );
+    }
+
+    (StatusCode::BAD_REQUEST, Json(json!({ "errors": [{ "message": "Unhandled mock query" }] })))
+}
+
+async fn mock_repo_info(State(state): State<Arc<Mutex<MockGitHubState>>>) -> impl IntoResponse {
+    let st = state.lock().unwrap();
+    let branch = if st.default_branch.is_empty() {
+        "main".to_string()
+    } else {
+        st.default_branch.clone()
+    };
+    Json(json!({ "default_branch": branch }))
+}
+
+async fn mock_commit_head(
+    State(state): State<Arc<Mutex<MockGitHubState>>>,
+    AxumPath((_owner, _repo, git_ref)): AxumPath<(String, String, String)>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let decoded = urlencoding::decode(&git_ref)
+        .unwrap_or_else(|_| git_ref.clone().into())
+        .into_owned();
+    let st = state.lock().unwrap();
+    let Some((commit_sha, tree_sha, etag)) = st.commits.get(&decoded) else {
+        return (StatusCode::NOT_FOUND, HeaderMap::new(), Json(json!({ "message": "Not Found" })));
+    };
+    if headers
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        == Some(etag.as_str())
+    {
+        let mut out_headers = HeaderMap::new();
+        out_headers.insert("etag", etag.parse().unwrap());
+        return (StatusCode::NOT_MODIFIED, out_headers, Json(Value::Null));
+    }
+    let mut out_headers = HeaderMap::new();
+    out_headers.insert("etag", etag.parse().unwrap());
+    (
+        StatusCode::OK,
+        out_headers,
+        Json(json!({
+            "sha": commit_sha,
+            "commit": { "tree": { "sha": tree_sha } }
+        })),
+    )
+}
+
+async fn mock_git_tree(
+    State(state): State<Arc<Mutex<MockGitHubState>>>,
+    AxumPath((_owner, _repo, tree_sha)): AxumPath<(String, String, String)>,
+) -> impl IntoResponse {
+    let st = state.lock().unwrap();
+    let tree = st.trees.get(&tree_sha).cloned().unwrap_or_default();
+    Json(json!({ "sha": tree_sha, "tree": tree }))
+}
+
+async fn mock_raw_file(
+    State(state): State<Arc<Mutex<MockGitHubState>>>,
+    AxumPath((_owner, _repo, sha, file_path)): AxumPath<(String, String, String, String)>,
+) -> impl IntoResponse {
+    let st = state.lock().unwrap();
+    match st.raw_files.get(&(sha, file_path)) {
+        Some(bytes) => (StatusCode::OK, bytes.clone()).into_response(),
+        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+async fn mock_html_category(
+    State(state): State<Arc<Mutex<MockGitHubState>>>,
+    AxumPath((owner, repo, _cat)): AxumPath<(String, String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let st = state.lock().unwrap();
+    let page: u32 = params.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
+    let mut html = String::from("<html><body><ul>");
+    for d in &st.discussions {
+        html.push_str(&format!(
+            "<li><div><a href=\"/{owner}/{repo}/discussions/{}\">{}</a><a data-hovercard-type=\"user\">{}</a><relative-time datetime=\"2026-12-20T00:00:00Z\"></relative-time></div></li>",
+            d.number, d.title, d.author
+        ));
+    }
+    html.push_str("</ul>");
+    if page == 1 {
+        html.push_str("<a class=\"next_page\" href=\"?page=2\">Next</a>");
+    }
+    html.push_str("</body></html>");
+    Html(html)
+}
+
+async fn mock_html_discussion(
+    State(state): State<Arc<Mutex<MockGitHubState>>>,
+    AxumPath((_owner, _repo, number)): AxumPath<(String, String, u64)>,
+) -> impl IntoResponse {
+    let st = state.lock().unwrap();
+    let Some(d) = st.discussions.iter().find(|d| d.number == number) else {
+        return (StatusCode::NOT_FOUND, Html("Not found".into()));
+    };
+    let mut html = format!(
+        "<html><body><h1 class=\"gh-header-title\">{}</h1><a class=\"author\">{}</a><relative-time datetime=\"2026-12-20T00:00:00Z\"></relative-time><div class=\"markdown-body\">{}</div>",
+        d.title, d.author, d.body
+    );
+    for cid in &d.comment_ids {
+        if let Some(cbody) = st.comments.get(cid) {
+            html.push_str(&format!("<div class=\"markdown-body\">{cbody}</div>"));
+        }
+    }
+    html.push_str("</body></html>");
+    (StatusCode::OK, Html(html))
+}
+
+async fn mock_attachment(
+    State(state): State<Arc<Mutex<MockGitHubState>>>,
+    AxumPath(name): AxumPath<String>,
+) -> impl IntoResponse {
+    let st = state.lock().unwrap();
+    match st.attachments.get(&name) {
+        Some(bytes) => (StatusCode::OK, bytes.clone()).into_response(),
+        None => (StatusCode::NOT_FOUND, "missing").into_response(),
+    }
+}
+
+fn make_valid_skill_manifest(id: &str, version: u32, tools: &[&str], effects: &[&str]) -> ExternalSkillManifest {
+    ExternalSkillManifest {
+        id: id.into(),
+        version,
+        title: format!("Skill {id}"),
+        title_en: Some(format!("Skill {id} EN")),
+        when: "用于测试外部声明式工作流".into(),
+        not_when: None,
+        requires: vec![],
+        optional: vec![],
+        tools: tools.iter().map(|s| s.to_string()).collect(),
+        produces: vec!["FarmPlan".into()],
+        effects: effects.iter().map(|s| s.to_string()).collect(),
+        outcomes: vec!["ok".into()],
+        max_tool_calls: Some(25), // should clamp to 12
+        examples: vec![],
+        extra: BTreeMap::new(),
+    }
+}
+
+#[tokio::test]
+async fn ugc_pat_isolation_log_redaction_and_settings_persistence() {
+    let tmp = TempDir::new().unwrap();
+    let secret_pat = "github_pat_SUPER_SECRET_TEST_TOKEN_987654";
+    let state = Arc::new(Mutex::new(MockGitHubState {
+        valid_token: secret_pat.into(),
+        viewer_login: "Heptagon196".into(),
+        ..Default::default()
+    }));
+    let (_base, endpoints) = start_mock_github(state).await;
+
+    // 1. Default settings always include readonly official source
+    let defaults = load_ugc_settings_from_root(tmp.path(), Some("http://127.0.0.1:7890".into())).unwrap();
+    assert_eq!(defaults.sources[0].id, "official");
+    assert!(defaults.sources[0].readonly);
+    assert_eq!(defaults.effective_proxy.as_deref(), Some("http://127.0.0.1:7890"));
+
+    // 2. Save custom source & verify official source cannot be deleted
+    let mut updated = default_ugc_settings();
+    updated.sources = vec![UgcSourceConfig {
+        id: "community-alt".into(),
+        display_name: "Alt Community".into(),
+        url: "https://github.com/example-org/fgaa-community".into(),
+        owner: "example-org".into(),
+        repo: "fgaa-community".into(),
+        party_category: "Parties".into(),
+        skill_category: "Skills".into(),
+        enabled: true,
+        readonly: false,
+    }];
+    let saved = save_ugc_settings_to_root(tmp.path(), updated, None).unwrap();
+    assert_eq!(saved.sources.len(), 2);
+    assert_eq!(saved.sources[0].id, "official");
+    assert!(saved.sources[0].readonly);
+
+    // 3. Invalid PAT rejected
+    assert!(save_and_verify_token(tmp.path(), "bad_token", None, endpoints.clone())
+        .await
+        .is_err());
+
+    // 4. Valid PAT saved to isolated vault, never present in ugc-sources.json or token_status
+    let status = save_and_verify_token(tmp.path(), secret_pat, None, endpoints.clone())
+        .await
+        .unwrap();
+    assert!(status.configured);
+    assert!(status.enabled);
+    assert_eq!(status.login.as_deref(), Some("Heptagon196"));
+    let status_json = serde_json::to_string(&status).unwrap();
+    assert!(!status_json.contains(secret_pat));
+
+    let settings_raw =
+        std::fs::read_to_string(tmp.path().join("data/fgaa/ugc-sources.json")).unwrap();
+    assert!(!settings_raw.contains(secret_pat));
+
+    // 5. Log redaction strips PAT
+    let redacted = crate::commands::log_secrets::redact(&format!("header Bearer {secret_pat} failed"));
+    assert!(!redacted.contains(secret_pat));
+
+    // 6. Test source in GraphQL mode (with token) then clear token -> public_html mode
+    let test_gql = test_source_connection(tmp.path(), "official", "party", None, endpoints.clone())
+        .await
+        .unwrap();
+    assert!(test_gql.ok);
+    assert_eq!(test_gql.mode, "graphql");
+    assert!(test_gql.category_found);
+
+    let cleared = clear_token_from_root(tmp.path()).unwrap();
+    assert!(!cleared.configured);
+    assert!(cleared.login.is_none());
+
+    let test_html = test_source_connection(tmp.path(), "official", "party", None, endpoints)
+        .await
+        .unwrap();
+    assert!(test_html.ok);
+    assert_eq!(test_html.mode, "public_html");
+    let status2 = get_token_status_from_root(tmp.path()).unwrap();
+    assert!(!status2.configured);
+}
+
+#[test]
+fn ugc_url_parser_and_ssrf_boundaries() {
+    let r1 = parse_github_repo_url("https://github.com/Heptagon196/FGAA.git").unwrap();
+    assert_eq!(r1.owner, "Heptagon196");
+    assert_eq!(r1.repo, "FGAA");
+    assert_eq!(r1.r#ref, None);
+    assert_eq!(r1.subpath, "");
+
+    let r2 = parse_github_repo_url(
+        "https://github.com/Heptagon196/FGAA/tree/main/parties/event-2026/",
+    )
+    .unwrap();
+    assert_eq!(r2.r#ref.as_deref(), Some("main"));
+    assert_eq!(r2.subpath, "parties/event-2026");
+
+    // Reject non-GitHub, HTTP, embedded credentials, and path traversal
+    assert!(parse_github_repo_url("http://github.com/Heptagon196/FGAA")
+        .unwrap_err()
+        .contains("NOT_A_GITHUB_REPO"));
+    assert!(parse_github_repo_url("https://example.com/owner/repo")
+        .unwrap_err()
+        .contains("NOT_A_GITHUB_REPO"));
+    assert!(parse_github_repo_url("https://user:pass@github.com/Heptagon196/FGAA")
+        .unwrap_err()
+        .contains("NOT_A_GITHUB_REPO"));
+    assert!(parse_github_repo_url("https://github.com/Heptagon196/FGAA/tree/main/a/../b").is_err());
+
+    // Attachment whitelist enforcement
+    assert!(validate_attachment_url("https://github.com/user-attachments/files/1/a.json.gz", false).is_ok());
+    assert!(validate_attachment_url("https://user-attachments.githubusercontent.com/abc.gz", false).is_ok());
+    assert!(validate_attachment_url("https://github.com/Heptagon196/FGAA/raw/main/a.gz", false).is_err());
+    assert!(validate_attachment_url("https://evil.example/a.gz", false).is_err());
+}
+
+#[tokio::test]
+async fn ugc_discussions_five_tier_protocol_graphql_and_guest_html() {
+    let tmp = TempDir::new().unwrap();
+    let pat = "github_pat_DISCUSSIONS_TEST_TOKEN_1111";
+    let state = Arc::new(Mutex::new(MockGitHubState {
+        valid_token: pat.into(),
+        viewer_login: "AuthorOne".into(),
+        ..Default::default()
+    }));
+    let (base, endpoints) = start_mock_github(state.clone()).await;
+
+    save_and_verify_token(tmp.path(), pat, None, endpoints.clone())
+        .await
+        .unwrap();
+
+    // Tier 1: inline single party publish + load
+    let inline_payload = UgcPublishPayload {
+        marker: "party".into(),
+        meta: json!({
+            "schemaVersion": 1,
+            "kind": "fgaa.onlineParty",
+            "id": "party-1",
+            "displayName": "剑美杜莎3T",
+            "region": "cn",
+            "tags": ["90++", "6加成"]
+        }),
+        data: Some(json!({
+            "autoskill_name": "剑美杜莎3T",
+            "autoskill_cmd": "a1,b2,c3"
+        })),
+        repo_ref: None,
+        expected_repo_kind: None,
+    };
+    let pub1 = publish_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        "[配队][CN][90++/6加成] 剑美杜莎3T",
+        "打法说明：需满破宝石",
+        &inline_payload,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pub1.storage_mode, "inline");
+    assert_eq!(pub1.comment_parts_created, 0);
+
+    let loaded1 = load_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        &pub1.discussion_id,
+        Some(pub1.number),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(loaded1.mode, "graphql");
+    assert!(!loaded1.is_subscribable);
+    assert_eq!(loaded1.introduction, "打法说明：需满破宝石");
+    assert_eq!(
+        loaded1.payload.as_ref().unwrap()["autoskill_name"],
+        "剑美杜莎3T"
+    );
+
+    // Tier 2: compressedInline (> 50k repetitive JSON that gzips small)
+    let big_notes = "剑美杜莎三回合无限池攻略说明。".repeat(2500);
+    let comp_payload = UgcPublishPayload {
+        marker: "party".into(),
+        meta: json!({ "schemaVersion": 1, "kind": "fgaa.onlineParty", "id": "party-2" }),
+        data: Some(json!({ "autoskill_name": "BigNotes", "autoskill_notes": big_notes })),
+        repo_ref: None,
+        expected_repo_kind: None,
+    };
+    let pub2 = publish_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        "[配队][CN] 长说明配队",
+        "压缩内联测试",
+        &comp_payload,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pub2.storage_mode, "compressedInline");
+    let loaded2 = load_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        &pub2.discussion_id,
+        Some(pub2.number),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(loaded2.manifest, UgcStorageManifest::CompressedInline { .. }));
+    assert!(!loaded2.is_subscribable);
+
+    // Tier 3: compressedComments (incompressible pseudo-random base64 > 50k after gzip)
+    let mut prng: u64 = 0x1234_5678_9abc_def0;
+    let mut noisy = String::with_capacity(65_000);
+    for _ in 0..65_000 {
+        prng = prng.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let ch = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"[((prng >> 33) as usize) % 62];
+        noisy.push(ch as char);
+    }
+    let comments_payload = UgcPublishPayload {
+        marker: "collection".into(),
+        meta: json!({ "schemaVersion": 1, "kind": "fgaa.onlinePartyCollection", "id": "col-big" }),
+        data: Some(json!({ "schemaVersion": 1, "kind": "fgaa.partyCollectionArchive", "blob": noisy })),
+        repo_ref: None,
+        expected_repo_kind: None,
+    };
+    let pub3 = publish_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        "[合集][CN][2队] 超大归档",
+        "评论分片测试",
+        &comments_payload,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pub3.storage_mode, "compressedComments");
+    assert!(pub3.comment_parts_created >= 2);
+    let loaded3 = load_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        &pub3.discussion_id,
+        Some(pub3.number),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(loaded3.manifest, UgcStorageManifest::CompressedComments { .. }));
+    assert!(!loaded3.is_subscribable);
+    assert_eq!(loaded3.payload.as_ref().unwrap()["blob"], noisy);
+
+    // Tier 4: attachment (gzipped payload served from whitelisted /user-attachments/files/)
+    let att_json = br#"{"autoskill_name":"AttachmentTeam","autoskill_cmd":"a1"}"#;
+    let att_sha = sha256_hex(att_json);
+    let att_gz = gzip_bytes(att_json).unwrap();
+    {
+        let mut st = state.lock().unwrap();
+        st.attachments.insert("team.json.gz".into(), att_gz);
+        st.next_disc_num += 1;
+        let num = st.next_disc_num;
+        let att_url = format!("{base}/user-attachments/files/team.json.gz");
+        let body = format!(
+            "附件简介\n\n<!-- fgaa-ugc-party -->\nFGAA-META-BEGIN\n{{\"schemaVersion\":1,\"kind\":\"fgaa.onlineParty\"}}\nFGAA-META-END\nFGAA-MANIFEST-BEGIN\n{{\"storage\":{{\"mode\":\"attachment\",\"revision\":1,\"sha256\":\"{att_sha}\",\"fileName\":\"team.json.gz\",\"compression\":\"gzip\",\"url\":\"{att_url}\"}}}}\nFGAA-MANIFEST-END"
+        );
+        st.discussions.push(MockDiscussion {
+            id: format!("D_{num}"),
+            number: num,
+            title: "[配队][JP] 附件测试".into(),
+            body,
+            author: "OtherAuthor".into(),
+            category: "配队".into(),
+            comment_ids: vec![],
+        });
+    }
+    let att_num = state.lock().unwrap().next_disc_num;
+    let loaded_att = load_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        &format!("D_{att_num}"),
+        Some(att_num),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        loaded_att.payload.as_ref().unwrap()["autoskill_name"],
+        "AttachmentTeam"
+    );
+    assert!(!loaded_att.is_subscribable);
+
+    // Tier 5: githubRepo reference post -> isSubscribable == true
+    let repo_payload = UgcPublishPayload {
+        marker: "collection".into(),
+        meta: json!({
+            "schemaVersion": 1,
+            "kind": "fgaa.onlinePartyCollection",
+            "id": "repo-col",
+            "isRepoSubscription": true
+        }),
+        data: None,
+        repo_ref: Some(parse_github_repo_url("https://github.com/Heptagon196/fgaa-parties/tree/main/90pp").unwrap()),
+        expected_repo_kind: Some("party_collection".into()),
+    };
+    let pub5 = publish_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        "[合集][CN][5队] 仓库订阅源",
+        "支持自动更新",
+        &repo_payload,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pub5.storage_mode, "githubRepo");
+    let loaded5 = load_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        &pub5.discussion_id,
+        Some(pub5.number),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(loaded5.is_subscribable);
+    assert_eq!(loaded5.repo_ref.as_ref().unwrap().subpath, "90pp");
+
+    // Author delete check: cannot delete OtherAuthor's post, CAN delete own post
+    let del_other = delete_discussion_service(
+        tmp.path(),
+        "official",
+        &format!("D_{att_num}"),
+        None,
+        endpoints.clone(),
+    )
+    .await;
+    assert!(del_other.unwrap_err().contains("UGC_FORBIDDEN_NOT_AUTHOR"));
+    let del_own = delete_discussion_service(
+        tmp.path(),
+        "official",
+        &pub2.discussion_id,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(del_own.deleted);
+
+    // Tampered SHA-256 rejection
+    {
+        let mut st = state.lock().unwrap();
+        let d = st.discussions.iter_mut().find(|d| d.id == pub1.discussion_id).unwrap();
+        d.body = d.body.replace("剑美杜莎3T", "篡改后的配队");
+    }
+    let tampered = load_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        &pub1.discussion_id,
+        Some(pub1.number),
+        None,
+        endpoints.clone(),
+    )
+    .await;
+    assert!(tampered.unwrap_err().contains("UGC_CHECKSUM_MISMATCH"));
+
+    // Guest HTML mode (clear token): list, mineOnly rejected, load by URL, and manual submission
+    clear_token_from_root(tmp.path()).unwrap();
+    assert!(list_discussions_service(
+        tmp.path(),
+        "official",
+        "party",
+        None,
+        Some(1),
+        None,
+        true,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap_err()
+    .contains("UGC_TOKEN_REQUIRED"));
+
+    let html_list = list_discussions_service(
+        tmp.path(),
+        "official",
+        "party",
+        None,
+        Some(1),
+        None,
+        false,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(html_list.mode, "public_html");
+    assert!(html_list.has_next_page);
+    assert_eq!(html_list.next_page, Some(2));
+    assert!(!html_list.items.is_empty());
+
+    let loaded_by_url = load_discussion_by_url_service(
+        tmp.path(),
+        "party",
+        &format!("{base}/Heptagon196/FGAA/discussions/{}", pub3.number),
+        None,
+        endpoints,
+    )
+    .await
+    .unwrap();
+    assert_eq!(loaded_by_url.mode, "public_html");
+    assert_eq!(loaded_by_url.payload.as_ref().unwrap()["blob"], noisy);
+
+    let manual = build_manual_submission_plan("[合集] 手动投稿", "手动简介", &comments_payload).unwrap();
+    assert_eq!(manual.storage_mode, "compressedComments");
+    assert!(manual.comment_parts.len() >= 2);
+}
+
+#[tokio::test]
+async fn ugc_collections_repo_discovery_incremental_sha_sync_and_export() {
+    let tmp = TempDir::new().unwrap();
+
+    let party_a_v1 = json!({
+        "autoskill_name": "Medusa 3T",
+        "autoskill_cmd": "a1,b2",
+        "support_friend_names_list": ["SecretFriend"],
+        "autoskill_notes": "saved at C:\\Users\\Alice\\Desktop\\team.fga"
+    });
+    let party_b_v1 = json!({
+        "autoskill_name": "Kukulkan 3T",
+        "autoskill_cmd": "d1,e2"
+    });
+    let party_c_v1 = json!({
+        "autoskill_name": "Removed Team",
+        "autoskill_cmd": "g1"
+    });
+    let manifest_v1 = json!({
+        "schemaVersion": 1,
+        "kind": "fgaa.partyCollection",
+        "id": "lotto-90pp",
+        "name": "2026 无限池 90++",
+        "region": "cn",
+        "tags": ["无限池"],
+        "items": [
+            { "path": "entries/medusa.fga", "title": "美杜莎 3T" },
+            { "path": "entries/kukulkan.fga", "title": "库库尔坎 3T" },
+            { "path": "entries/removed.fga", "title": "待删除队" },
+            { "path": "../escape.fga", "title": "路径穿越测试" }
+        ]
+    });
+
+    let mut st = MockGitHubState {
+        default_branch: "main".into(),
+        ..Default::default()
+    };
+    st.commits.insert(
+        "main".into(),
+        ("commit_v1".into(), "tree_v1".into(), "\"etag-v1\"".into()),
+    );
+    st.trees.insert(
+        "tree_v1".into(),
+        vec![
+            json!({ "path": "90pp/fgaa-collection.json", "type": "blob", "mode": "100644", "sha": "m_v1" }),
+            json!({ "path": "90pp/entries/medusa.fga", "type": "blob", "mode": "100644", "sha": "blob_a_1" }),
+            json!({ "path": "90pp/entries/kukulkan.fga", "type": "blob", "mode": "100644", "sha": "blob_b_1" }),
+            json!({ "path": "90pp/entries/removed.fga", "type": "blob", "mode": "100644", "sha": "blob_c_1" }),
+            json!({ "path": "90pp/entries/symlink.fga", "type": "blob", "mode": "120000", "sha": "sym_1" }),
+            json!({ "path": "90pp/submod", "type": "commit", "mode": "160000", "sha": "sub_1" }),
+        ],
+    );
+    st.raw_files.insert(
+        ("commit_v1".into(), "90pp/fgaa-collection.json".into()),
+        serde_json::to_vec(&manifest_v1).unwrap(),
+    );
+    st.raw_files.insert(
+        ("commit_v1".into(), "90pp/entries/medusa.fga".into()),
+        serde_json::to_vec(&party_a_v1).unwrap(),
+    );
+    st.raw_files.insert(
+        ("commit_v1".into(), "90pp/entries/kukulkan.fga".into()),
+        serde_json::to_vec(&party_b_v1).unwrap(),
+    );
+    st.raw_files.insert(
+        ("commit_v1".into(), "90pp/entries/removed.fga".into()),
+        serde_json::to_vec(&party_c_v1).unwrap(),
+    );
+
+    let shared_state = Arc::new(Mutex::new(st));
+    let (_base, endpoints) = start_mock_github(shared_state.clone()).await;
+
+    // 1. Inspect repo collection -> skips symlink/submodule and rejects ../escape.fga with warning
+    let inspected = inspect_github_repo_service(
+        tmp.path(),
+        "https://github.com/Heptagon196/fgaa-parties/tree/main/90pp",
+        "party_collection",
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(inspected.detected_kind, "party_collection");
+    let col_sum = inspected.collection_summary.unwrap();
+    assert_eq!(col_sum.discovery_mode, "explicit_manifest");
+    assert_eq!(col_sum.item_count, 3);
+    assert!(inspected.warnings.iter().any(|w| w.contains("符号链接")));
+    assert!(inspected.warnings.iter().any(|w| w.contains("子模块")));
+    assert!(inspected.warnings.iter().any(|w| w.contains("../escape.fga")));
+
+    // 2. Fetch full collection and save as github_repo_subscription + a local collection
+    let fetched = fetch_github_collection_service(
+        tmp.path(),
+        &inspected.repo_ref,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched.items.len(), 3);
+
+    let mut tracked_items = BTreeMap::new();
+    let mut local_entries = HashMap::new();
+    for (i, item) in fetched.items.iter().enumerate() {
+        let entry_id = format!("entry-{i}");
+        tracked_items.insert(
+            item.remote_path.clone(),
+            SubscribedPartyItemState {
+                remote_path: item.remote_path.clone(),
+                entry_id: entry_id.clone(),
+                remote_blob_sha: item.remote_blob_sha.clone(),
+                synced_content_sha256: item.content_sha256.clone(),
+                detached_by_user: false,
+            },
+        );
+        local_entries.insert(entry_id, item.data.clone());
+    }
+
+    let doc0 = load_collections_from_root(tmp.path()).unwrap();
+    let save_res = save_collections_to_root(
+        tmp.path(),
+        Some(&doc0.revision),
+        BattleCollectionsDocument {
+            version: 1,
+            revision: String::new(),
+            collections: vec![
+                BattleCollectionRecord {
+                    id: "sub-1".into(),
+                    kind: "github_repo_subscription".into(),
+                    name: fetched.name.clone(),
+                    description: fetched.description.clone(),
+                    region: fetched.region.clone(),
+                    tags: fetched.tags.clone(),
+                    created_at: "2026-12-20T00:00:00Z".into(),
+                    updated_at: "2026-12-20T00:00:00Z".into(),
+                    entry_ids: vec!["entry-0".into(), "entry-1".into(), "entry-2".into()],
+                    origin_url: None,
+                    subscription: Some(PartyRepoSubscriptionState {
+                        repo_ref: fetched.repo_ref.clone(),
+                        discussion_url: None,
+                        last_commit_sha: Some(fetched.commit_sha.clone()),
+                        last_tree_sha: Some(fetched.tree_sha.clone()),
+                        subtree_fingerprint: Some(fetched.subtree_fingerprint.clone()),
+                        etag: fetched.etag.clone(),
+                        last_checked_at: None,
+                        last_synced_at: None,
+                        tracked_items,
+                    }),
+                },
+                BattleCollectionRecord {
+                    id: "local-1".into(),
+                    kind: "local".into(),
+                    name: "本地合集".into(),
+                    description: String::new(),
+                    region: None,
+                    tags: vec![],
+                    created_at: "2026-12-20T00:00:00Z".into(),
+                    updated_at: "2026-12-20T00:00:00Z".into(),
+                    entry_ids: vec![],
+                    origin_url: Some("https://github.com/Heptagon196/FGAA/discussions/9".into()),
+                    subscription: None,
+                },
+            ],
+        },
+    )
+    .unwrap();
+    // Stale expectedRevision rejected
+    assert!(save_collections_to_root(
+        tmp.path(),
+        Some(&doc0.revision),
+        BattleCollectionsDocument {
+            version: 1,
+            revision: String::new(),
+            collections: vec![],
+        }
+    )
+    .unwrap_err()
+    .contains("UGC_COLLECTIONS_CONFLICT"));
+    assert!(!save_res.revision.is_empty());
+
+    // 3. Non-repo collection refuses update check
+    let non_repo_err = check_github_collection_update_service(
+        tmp.path(),
+        "local-1",
+        None,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert!(non_repo_err.contains("UGC_NOT_A_REPO_SUBSCRIPTION"));
+
+    // 4. 304 Not Modified -> zero updates
+    let check_304 = check_github_collection_update_service(
+        tmp.path(),
+        "sub-1",
+        Some(local_entries.clone()),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(check_304.not_modified);
+    assert!(!check_304.has_updates);
+
+    // 5. Commit changed in OTHER unrelated directory -> subtreeFingerprint unchanged -> no updates
+    {
+        let mut st = shared_state.lock().unwrap();
+        st.commits.insert(
+            "main".into(),
+            ("commit_v2_other".into(), "tree_v2_other".into(), "\"etag-v2\"".into()),
+        );
+        let mut entries = st.trees.get("tree_v1").unwrap().clone();
+        entries.push(json!({ "path": "README.md", "type": "blob", "mode": "100644", "sha": "readme_2" }));
+        st.trees.insert("tree_v2_other".into(), entries);
+    }
+    let check_unrelated = check_github_collection_update_service(
+        tmp.path(),
+        "sub-1",
+        Some(local_entries.clone()),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(!check_unrelated.not_modified);
+    assert!(!check_unrelated.has_updates);
+
+    // 6. Real subtree update: medusa updated cleanly, kukulkan locally modified -> conflict,
+    //    removed deleted remotely, new_team added!
+    let party_a_v2 = json!({ "autoskill_name": "Medusa 3T v2", "autoskill_cmd": "a1,b2,c3" });
+    let party_b_v2 = json!({ "autoskill_name": "Kukulkan 3T v2", "autoskill_cmd": "d1,e2,f3" });
+    let party_d_v1 = json!({ "autoskill_name": "Arcueid 3T", "autoskill_cmd": "x1" });
+    let manifest_v2 = json!({
+        "schemaVersion": 1,
+        "kind": "fgaa.partyCollection",
+        "id": "lotto-90pp",
+        "name": "2026 无限池 90++",
+        "items": [
+            { "path": "entries/medusa.fga", "title": "美杜莎 3T v2" },
+            { "path": "entries/kukulkan.fga", "title": "库库尔坎 3T v2" },
+            { "path": "entries/arcueid.fga", "title": "爱尔奎特 3T" }
+        ]
+    });
+    {
+        let mut st = shared_state.lock().unwrap();
+        st.commits.insert(
+            "main".into(),
+            ("commit_v3".into(), "tree_v3".into(), "\"etag-v3\"".into()),
+        );
+        st.trees.insert(
+            "tree_v3".into(),
+            vec![
+                json!({ "path": "90pp/fgaa-collection.json", "type": "blob", "mode": "100644", "sha": "m_v2" }),
+                json!({ "path": "90pp/entries/medusa.fga", "type": "blob", "mode": "100644", "sha": "blob_a_2" }),
+                json!({ "path": "90pp/entries/kukulkan.fga", "type": "blob", "mode": "100644", "sha": "blob_b_2" }),
+                json!({ "path": "90pp/entries/arcueid.fga", "type": "blob", "mode": "100644", "sha": "blob_d_1" }),
+            ],
+        );
+        st.raw_files.insert(("commit_v3".into(), "90pp/fgaa-collection.json".into()), serde_json::to_vec(&manifest_v2).unwrap());
+        st.raw_files.insert(("commit_v3".into(), "90pp/entries/medusa.fga".into()), serde_json::to_vec(&party_a_v2).unwrap());
+        st.raw_files.insert(("commit_v3".into(), "90pp/entries/kukulkan.fga".into()), serde_json::to_vec(&party_b_v2).unwrap());
+        st.raw_files.insert(("commit_v3".into(), "90pp/entries/arcueid.fga".into()), serde_json::to_vec(&party_d_v1).unwrap());
+    }
+    // User edited kukulkan (entry-1) locally
+    local_entries.insert(
+        "entry-1".into(),
+        json!({ "autoskill_name": "Kukulkan My Custom Edit", "autoskill_cmd": "d1,e2,custom" }),
+    );
+    assert_ne!(
+        canonical_json_sha256(&local_entries["entry-1"]),
+        canonical_json_sha256(&party_b_v1)
+    );
+
+    let diff = check_github_collection_update_service(
+        tmp.path(),
+        "sub-1",
+        Some(local_entries),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(diff.has_updates);
+    assert_eq!(diff.added.len(), 1);
+    assert_eq!(diff.added[0].remote_path, "entries/arcueid.fga");
+    assert_eq!(diff.updated_clean.len(), 1);
+    assert_eq!(diff.updated_clean[0].remote_path, "entries/medusa.fga");
+    assert_eq!(diff.updated_conflict.len(), 1);
+    assert_eq!(diff.updated_conflict[0].remote_path, "entries/kukulkan.fga");
+    assert_eq!(diff.removed_remote.len(), 1);
+    assert_eq!(diff.removed_remote[0].remote_path, "entries/removed.fga");
+
+    // 7. Export repo bundle sanitizes friend list & flags local absolute path
+    let bundle_dir = tmp.path().join("exported-bundle");
+    let exported = export_collection_repo_bundle_to_root(
+        tmp.path(),
+        "sub-1",
+        &[ExportCollectionEntryInput {
+            id: "entry-0".into(),
+            title: Some("Medusa 3T".into()),
+            notes: Some("6加成".into()),
+            tags: vec!["90++".into()],
+            data: party_a_v1,
+        }],
+        Some(bundle_dir.to_str().unwrap()),
+    )
+    .unwrap();
+    assert_eq!(exported.mode, "directory");
+    assert_eq!(exported.file_count, 3);
+    assert!(exported
+        .sanitized_warnings
+        .iter()
+        .any(|w| w.contains("support_friend_names_list")));
+    assert!(exported
+        .sanitized_warnings
+        .iter()
+        .any(|w| w.contains("本机绝对路径")));
+    let fga_on_disk = std::fs::read_to_string(bundle_dir.join("entries/medusa-3t.fga")).unwrap();
+    assert!(!fga_on_disk.contains("SecretFriend"));
+    assert!(bundle_dir.join("fgaa-collection.json").exists());
+    assert!(bundle_dir.join("README.md").exists());
+}
+
+#[tokio::test]
+async fn ugc_external_skills_security_validation_and_privilege_reapproval() {
+    let tmp = TempDir::new().unwrap();
+
+    // 1. Security validation rejects builtin hijack, forbidden fields, privileged tools, scripts, traversal
+    let builtin_hijack = ExternalSkillPackageInput {
+        manifest: make_valid_skill_manifest("audit_account", 1, &["account.coverage"], &["local_read"]),
+        instructions: "# Hijack".into(),
+        references: BTreeMap::new(),
+    };
+    let (_, sum) = validate_external_skill_package(&builtin_hijack, None, None);
+    assert!(!sum.valid);
+    assert!(sum.errors.iter().any(|e| e.contains("UGC_SKILL_RESERVED_BUILTIN_ID")));
+
+    let mut bad_manifest = make_valid_skill_manifest("custom_tool", 1, &["game.capture", "bash"], &["privileged_game_read"]);
+    bad_manifest.extra.insert("script".into(), json!("rm -rf /"));
+    let mut bad_refs = BTreeMap::new();
+    bad_refs.insert("../escape.md".into(), "bad".into());
+    bad_refs.insert("references/evil.js".into(), "alert(1)".into());
+    let bad_pkg = ExternalSkillPackageInput {
+        manifest: bad_manifest,
+        instructions: "# Bad".into(),
+        references: bad_refs,
+    };
+    let (_, sum2) = validate_external_skill_package(
+        &bad_pkg,
+        None,
+        Some(&["manifest.json".into(), "SKILL.md".into(), "helper.py".into()]),
+    );
+    assert!(!sum2.valid);
+    assert!(sum2.errors.iter().any(|e| e.contains("UGC_SKILL_FORBIDDEN_FIELD")));
+    assert!(sum2.errors.iter().any(|e| e.contains("UGC_SKILL_FORBIDDEN_TOOL")));
+    assert!(sum2.errors.iter().any(|e| e.contains("UGC_SKILL_FORBIDDEN_EFFECT")));
+    assert!(sum2.errors.iter().any(|e| e.contains("UGC_SKILL_FORBIDDEN_FILE")));
+    assert!(sum2.errors.iter().any(|e| e.contains("UGC_SKILL_UNSAFE_PATH")));
+
+    // 2. Valid multi-skill GitHub repo discovery + fetch + install + privilege-expanding update check
+    let skill_v1_manifest = make_valid_skill_manifest(
+        "lotto_helper",
+        1,
+        &["account.coverage", "future.unknownTool"],
+        &["local_read"],
+    );
+    let skill_v1_md = "# Lotto Helper v1\nStep 1: check account coverage.";
+
+    let mut st = MockGitHubState {
+        default_branch: "main".into(),
+        ..Default::default()
+    };
+    st.commits.insert(
+        "main".into(),
+        ("sk_commit_1".into(), "sk_tree_1".into(), "\"sk-etag-1\"".into()),
+    );
+    st.trees.insert(
+        "sk_tree_1".into(),
+        vec![
+            json!({ "path": "skills/lotto_helper/manifest.json", "type": "blob", "mode": "100644", "sha": "sm1" }),
+            json!({ "path": "skills/lotto_helper/SKILL.md", "type": "blob", "mode": "100644", "sha": "smd1" }),
+            json!({ "path": "skills/lotto_helper/references/notes.md", "type": "blob", "mode": "100644", "sha": "sref1" }),
+            json!({ "path": "skills/evil_skill/manifest.json", "type": "blob", "mode": "100644", "sha": "em1" }),
+            json!({ "path": "skills/evil_skill/SKILL.md", "type": "blob", "mode": "100644", "sha": "emd1" }),
+            json!({ "path": "skills/evil_skill/payload.js", "type": "blob", "mode": "100644", "sha": "ejs1" }),
+        ],
+    );
+    st.raw_files.insert(
+        ("sk_commit_1".into(), "skills/lotto_helper/manifest.json".into()),
+        serde_json::to_vec(&skill_v1_manifest).unwrap(),
+    );
+    st.raw_files.insert(
+        ("sk_commit_1".into(), "skills/lotto_helper/SKILL.md".into()),
+        skill_v1_md.as_bytes().to_vec(),
+    );
+    st.raw_files.insert(
+        ("sk_commit_1".into(), "skills/lotto_helper/references/notes.md".into()),
+        b"Static notes".to_vec(),
+    );
+    st.raw_files.insert(
+        ("sk_commit_1".into(), "skills/evil_skill/manifest.json".into()),
+        serde_json::to_vec(&make_valid_skill_manifest("evil_skill", 1, &["account.coverage"], &["local_read"])).unwrap(),
+    );
+    st.raw_files.insert(
+        ("sk_commit_1".into(), "skills/evil_skill/SKILL.md".into()),
+        b"# Evil".to_vec(),
+    );
+
+    let shared_state = Arc::new(Mutex::new(st));
+    let (_base, endpoints) = start_mock_github(shared_state.clone()).await;
+
+    let inspect = inspect_github_repo_service(
+        tmp.path(),
+        "https://github.com/CommunityOrg/fgaa-skills/tree/main/skills",
+        "ai_skill",
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(inspect.detected_kind, "ai_skill_directory");
+    assert_eq!(inspect.skill_items.len(), 2);
+    let good_item = inspect.skill_items.iter().find(|s| s.raw_id == "lotto_helper").unwrap();
+    let bad_item = inspect.skill_items.iter().find(|s| s.raw_id == "evil_skill").unwrap();
+    assert!(good_item.valid);
+    assert_eq!(good_item.qualified_id, "ext.communityorg.lotto_helper");
+    assert!(!bad_item.valid);
+    assert!(bad_item.validation_errors.iter().any(|e| e.contains("payload.js")));
+
+    // Fetch selected valid skill & install
+    let fetched = fetch_github_skills_service(
+        tmp.path(),
+        &inspect.repo_ref,
+        Some(&["skills/lotto_helper".into()]),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched.len(), 1);
+    assert_eq!(fetched[0].pkg.manifest.max_tool_calls, Some(12)); // clamped from 25
+    assert_eq!(fetched[0].validation.unsupported_tools, vec!["future.unknownTool"]);
+
+    let installed = install_external_skill_to_root(
+        tmp.path(),
+        &fetched[0].pkg,
+        &ExternalSkillSourceMeta {
+            source_kind: "github_repo".into(),
+            namespace: Some("CommunityOrg".into()),
+            origin_url: Some(fetched[0].repo_ref.canonical_url.clone()),
+            repo_tracking: Some(ExternalSkillRepoTracking {
+                repo_ref: fetched[0].repo_ref.clone(),
+                discussion_url: None,
+                last_commit_sha: fetched[0].commit_sha.clone(),
+                last_tree_sha: fetched[0].tree_sha.clone(),
+                subtree_fingerprint: fetched[0].subtree_fingerprint.clone(),
+                etag: fetched[0].etag.clone(),
+                last_checked_at: "2026-12-20T00:00:00Z".into(),
+            }),
+        },
+        &["account.coverage".into(), "future.unknownTool".into()],
+        &["local_read".into()],
+        true,
+    )
+    .unwrap();
+    assert_eq!(installed.qualified_id, "ext.communityorg.lotto_helper");
+    // Unregistered tool is NOT silently granted into approvedTools
+    assert_eq!(installed.approved_tools, vec!["account.coverage"]);
+    assert!(installed.enabled);
+
+    // Also install a discussion-sourced skill (must NEVER carry repoTracking or check remote updates)
+    let disc_skill = install_external_skill_to_root(
+        tmp.path(),
+        &fetched[0].pkg,
+        &ExternalSkillSourceMeta {
+            source_kind: "discussion".into(),
+            namespace: Some("Alice".into()),
+            origin_url: Some("https://github.com/Heptagon196/FGAA/discussions/42".into()),
+            repo_tracking: None,
+        },
+        &["account.coverage".into()],
+        &["local_read".into()],
+        false,
+    )
+    .unwrap();
+    assert!(disc_skill.repo_tracking.is_none());
+    let disc_check = check_github_skill_update_service(
+        tmp.path(),
+        Some(&[disc_skill.qualified_id.clone()]),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(disc_check[0].status, "not_trackable");
+
+    // 3. Push v2 of repo skill expanding privileges (adds `battle.draft` + `draft_write`)
+    let skill_v2_manifest = make_valid_skill_manifest(
+        "lotto_helper",
+        2,
+        &["account.coverage", "battle.draft"],
+        &["local_read", "draft_write"],
+    );
+    {
+        let mut st = shared_state.lock().unwrap();
+        st.commits.insert(
+            "main".into(),
+            ("sk_commit_2".into(), "sk_tree_2".into(), "\"sk-etag-2\"".into()),
+        );
+        st.trees.insert(
+            "sk_tree_2".into(),
+            vec![
+                json!({ "path": "skills/lotto_helper/manifest.json", "type": "blob", "mode": "100644", "sha": "sm2" }),
+                json!({ "path": "skills/lotto_helper/SKILL.md", "type": "blob", "mode": "100644", "sha": "smd2" }),
+            ],
+        );
+        st.raw_files.insert(
+            ("sk_commit_2".into(), "skills/lotto_helper/manifest.json".into()),
+            serde_json::to_vec(&skill_v2_manifest).unwrap(),
+        );
+        st.raw_files.insert(
+            ("sk_commit_2".into(), "skills/lotto_helper/SKILL.md".into()),
+            b"# Lotto Helper v2\nStep 1: check account coverage.\nStep 2: draft battle.".to_vec(),
+        );
+    }
+
+    let checks = check_github_skill_update_service(tmp.path(), None, None, endpoints)
+        .await
+        .unwrap();
+    assert_eq!(checks.len(), 1); // Only github_repo skill checked; discussion skill ignored
+    assert_eq!(checks[0].status, "update_available");
+    assert!(checks[0].requires_permission_reapproval);
+    let preview = checks[0].preview.as_ref().unwrap();
+    assert_eq!(preview.added_tools, vec!["battle.draft"]);
+    assert_eq!(preview.added_effects, vec!["draft_write"]);
+
+    // Applying without explicit re-approval confirmation MUST FAIL and preserve v1!
+    let denied = apply_external_skill_update_to_root(
+        tmp.path(),
+        &installed.qualified_id,
+        &["account.coverage".into(), "battle.draft".into()],
+        &["local_read".into(), "draft_write".into()],
+        false,
+    );
+    assert!(denied.unwrap_err().contains("UGC_SKILL_REAPPROVAL_REQUIRED"));
+    let listed_before = list_external_skills_from_root(tmp.path()).unwrap();
+    assert_eq!(
+        listed_before
+            .iter()
+            .find(|s| s.record.qualified_id == installed.qualified_id)
+            .unwrap()
+            .record
+            .version,
+        1
+    );
+
+    // Applying WITH explicit confirmation succeeds and upgrades to v2
+    let upgraded = apply_external_skill_update_to_root(
+        tmp.path(),
+        &installed.qualified_id,
+        &["account.coverage".into(), "battle.draft".into()],
+        &["local_read".into(), "draft_write".into()],
+        true,
+    )
+    .unwrap();
+    assert_eq!(upgraded.version, 2);
+    assert_eq!(upgraded.approved_effects, vec!["local_read", "draft_write"]);
+
+    // Toggle enabled & uninstall
+    let disabled =
+        set_external_skill_enabled_in_root(tmp.path(), &installed.qualified_id, false).unwrap();
+    assert!(!disabled.enabled);
+    let uninstalled =
+        uninstall_external_skill_from_root(tmp.path(), &installed.qualified_id).unwrap();
+    assert!(uninstalled.removed);
+}
+
+#[tokio::test]
+async fn ugc_auto_scan_collection_slash_branch_and_single_skill_repo() {
+    let tmp = TempDir::new().unwrap();
+    let mut st = MockGitHubState {
+        default_branch: "main".into(),
+        ..Default::default()
+    };
+    // Branch name containing '/': "release/2026"
+    st.commits.insert(
+        "release/2026".into(),
+        ("c_slash".into(), "t_slash".into(), "\"etag-slash\"".into()),
+    );
+    st.trees.insert(
+        "t_slash".into(),
+        vec![
+            json!({ "path": "parties/team1.fga", "type": "blob", "mode": "100644", "sha": "b1" }),
+            json!({ "path": "parties/sub/team2.fgaa.json", "type": "blob", "mode": "100644", "sha": "b2" }),
+            json!({ "path": "parties/a/b/c/too_deep.fga", "type": "blob", "mode": "100644", "sha": "b3" }),
+            json!({ "path": "single_skill/manifest.json", "type": "blob", "mode": "100644", "sha": "sm" }),
+            json!({ "path": "single_skill/SKILL.md", "type": "blob", "mode": "100644", "sha": "smd" }),
+        ],
+    );
+    st.raw_files.insert(
+        ("c_slash".into(), "parties/team1.fga".into()),
+        serde_json::to_vec(&json!({ "autoskill_name": "AutoTeam 1", "autoskill_cmd": "a1" })).unwrap(),
+    );
+    st.raw_files.insert(
+        ("c_slash".into(), "parties/sub/team2.fgaa.json".into()),
+        serde_json::to_vec(&json!({ "autoskill_name": "AutoTeam 2", "autoskill_cmd": "b2" })).unwrap(),
+    );
+    st.raw_files.insert(
+        ("c_slash".into(), "single_skill/manifest.json".into()),
+        serde_json::to_vec(&make_valid_skill_manifest(
+            "single_planner",
+            1,
+            &["account.coverage"],
+            &["local_read"],
+        ))
+        .unwrap(),
+    );
+    st.raw_files.insert(
+        ("c_slash".into(), "single_skill/SKILL.md".into()),
+        b"# Single Planner\nRun account.coverage.".to_vec(),
+    );
+
+    let (_base, endpoints) = start_mock_github(Arc::new(Mutex::new(st))).await;
+
+    // 1. Slash-containing branch disambiguation + Strategy B auto-scan (<= 2 levels)
+    let inspected_col = inspect_github_repo_service(
+        tmp.path(),
+        "https://github.com/Heptagon196/fgaa-auto/tree/release/2026/parties",
+        "party_collection",
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(inspected_col.resolved_ref, "release/2026");
+    assert_eq!(inspected_col.repo_ref.subpath, "parties");
+    let summary = inspected_col.collection_summary.unwrap();
+    assert_eq!(summary.discovery_mode, "auto_scan");
+    assert_eq!(summary.item_count, 2); // too_deep.fga excluded (> 2 levels)
+
+    let fetched_col = fetch_github_collection_service(
+        tmp.path(),
+        &inspected_col.repo_ref,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched_col.items.len(), 2);
+
+    // 2. Single-skill repo mode (`ai_skill_single`)
+    let inspected_sk = inspect_github_repo_service(
+        tmp.path(),
+        "https://github.com/Heptagon196/fgaa-auto/tree/release/2026/single_skill",
+        "ai_skill",
+        None,
+        endpoints,
+    )
+    .await
+    .unwrap();
+    assert_eq!(inspected_sk.detected_kind, "ai_skill_single");
+    assert_eq!(inspected_sk.skill_items.len(), 1);
+    assert!(inspected_sk.skill_items[0].valid);
+    assert_eq!(inspected_sk.skill_items[0].qualified_id, "ext.heptagon196.single_planner");
+}
+
+#[tokio::test]
+async fn ugc_utf8_error_truncation_and_same_repo_multi_skill_etag_isolation() {
+    // 1. Multi-byte UTF-8 error body crossing byte 240 must never panic
+    let chinese_body = "服务器返回了包含中文字符的详细错误响应内容。".repeat(30);
+    let err_msg = crate::ugc::github::GitHubClient::map_http_status_error(
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        "utf8-test",
+        &chinese_body,
+    );
+    assert!(err_msg.contains("UGC_GITHUB_HTTP_500"));
+    assert!(err_msg.contains("服务器返回了"));
+
+    // 2. Two skills in the SAME repo: skill_a is already at v2 (hits 304 Not Modified),
+    //    skill_b is still at v1 (stale commit/etag) -> must NOT inherit skill_a's 304 cache!
+    let tmp = TempDir::new().unwrap();
+    let skill_a_v2 = make_valid_skill_manifest("alpha_skill", 2, &["account.coverage"], &["local_read"]);
+    let skill_b_v1 = make_valid_skill_manifest("beta_skill", 1, &["account.coverage"], &["local_read"]);
+    let skill_b_v2 = make_valid_skill_manifest("beta_skill", 2, &["account.coverage"], &["local_read"]);
+
+    let mut st = MockGitHubState {
+        default_branch: "main".into(),
+        ..Default::default()
+    };
+    st.commits.insert(
+        "main".into(),
+        ("commit_v2".into(), "tree_v2".into(), "\"etag-v2\"".into()),
+    );
+    st.trees.insert(
+        "tree_v2".into(),
+        vec![
+            json!({ "path": "skills/alpha_skill/manifest.json", "type": "blob", "mode": "100644", "sha": "am2" }),
+            json!({ "path": "skills/alpha_skill/SKILL.md", "type": "blob", "mode": "100644", "sha": "amd2" }),
+            json!({ "path": "skills/beta_skill/manifest.json", "type": "blob", "mode": "100644", "sha": "bm2" }),
+            json!({ "path": "skills/beta_skill/SKILL.md", "type": "blob", "mode": "100644", "sha": "bmd2" }),
+        ],
+    );
+    st.raw_files.insert(
+        ("commit_v2".into(), "skills/alpha_skill/manifest.json".into()),
+        serde_json::to_vec(&skill_a_v2).unwrap(),
+    );
+    st.raw_files.insert(
+        ("commit_v2".into(), "skills/alpha_skill/SKILL.md".into()),
+        b"# Alpha v2".to_vec(),
+    );
+    st.raw_files.insert(
+        ("commit_v2".into(), "skills/beta_skill/manifest.json".into()),
+        serde_json::to_vec(&skill_b_v2).unwrap(),
+    );
+    st.raw_files.insert(
+        ("commit_v2".into(), "skills/beta_skill/SKILL.md".into()),
+        b"# Beta v2 updated".to_vec(),
+    );
+
+    let (_base, endpoints) = start_mock_github(Arc::new(Mutex::new(st))).await;
+
+    // Install alpha_skill ALREADY at commit_v2 + etag-v2 (sorted first alphabetically!)
+    install_external_skill_to_root(
+        tmp.path(),
+        &ExternalSkillPackageInput {
+            manifest: skill_a_v2,
+            instructions: "# Alpha v2".into(),
+            references: BTreeMap::new(),
+        },
+        &ExternalSkillSourceMeta {
+            source_kind: "github_repo".into(),
+            namespace: Some("SharedOrg".into()),
+            origin_url: None,
+            repo_tracking: Some(ExternalSkillRepoTracking {
+                repo_ref: parse_github_repo_url("https://github.com/SharedOrg/skills/tree/main/skills/alpha_skill").unwrap(),
+                discussion_url: None,
+                last_commit_sha: "commit_v2".into(),
+                last_tree_sha: "tree_v2".into(),
+                subtree_fingerprint: "fp_a_v2".into(),
+                etag: Some("\"etag-v2\"".into()),
+                last_checked_at: "2026-12-20T00:00:00Z".into(),
+            }),
+        },
+        &["account.coverage".into()],
+        &["local_read".into()],
+        true,
+    )
+    .unwrap();
+
+    // Install beta_skill at STALE commit_v1 + etag-v1
+    install_external_skill_to_root(
+        tmp.path(),
+        &ExternalSkillPackageInput {
+            manifest: skill_b_v1,
+            instructions: "# Beta v1".into(),
+            references: BTreeMap::new(),
+        },
+        &ExternalSkillSourceMeta {
+            source_kind: "github_repo".into(),
+            namespace: Some("SharedOrg".into()),
+            origin_url: None,
+            repo_tracking: Some(ExternalSkillRepoTracking {
+                repo_ref: parse_github_repo_url("https://github.com/SharedOrg/skills/tree/main/skills/beta_skill").unwrap(),
+                discussion_url: None,
+                last_commit_sha: "commit_v1".into(),
+                last_tree_sha: "tree_v1".into(),
+                subtree_fingerprint: "fp_b_v1".into(),
+                etag: Some("\"etag-v1\"".into()),
+                last_checked_at: "2026-12-20T00:00:00Z".into(),
+            }),
+        },
+        &["account.coverage".into()],
+        &["local_read".into()],
+        true,
+    )
+    .unwrap();
+
+    let results = check_github_skill_update_service(tmp.path(), None, None, endpoints)
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 2);
+    let res_a = results.iter().find(|r| r.qualified_id == "ext.sharedorg.alpha_skill").unwrap();
+    let res_b = results.iter().find(|r| r.qualified_id == "ext.sharedorg.beta_skill").unwrap();
+    assert_eq!(res_a.status, "up_to_date");
+    assert!(!res_a.has_update);
+    assert_eq!(res_b.status, "update_available");
+    assert!(res_b.has_update);
+    assert_eq!(res_b.preview.as_ref().unwrap().new_version, 2);
+}

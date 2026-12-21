@@ -16,8 +16,6 @@ use axum::{
     routing::get,
     Json, Router,
 };
-#[cfg(not(debug_assertions))]
-use rust_embed::RustEmbed;
 use tower_http::cors::Any;
 use tower_http::cors::CorsLayer;
 
@@ -74,13 +72,6 @@ fn detect_local_ip() -> Option<String> {
 pub fn get_local_ip() -> Option<&'static str> {
     LOCAL_LAN_IP.get_or_init(detect_local_ip).as_deref()
 }
-
-/// 编译时嵌入的前端构建产物（../dist 目录）
-/// release 构建时由 beforeBuildCommand (`pnpm build`) 生成
-#[cfg(not(debug_assertions))]
-#[derive(RustEmbed)]
-#[folder = "../dist"]
-struct FrontendAssets;
 
 /// dev 构建中，Vite dev server 的地址（与 tauri.conf.json devUrl 保持一致）
 #[cfg(debug_assertions)]
@@ -148,27 +139,32 @@ fn guess_mime(path: &str) -> &'static str {
     mime_from_extension(path.rsplit('.').next().unwrap_or(""))
 }
 
-/// 从内嵌资源提供前端文件，支持 SPA 路由回退（未匹配路径返回 index.html）
+/// 从 Tauri 已内嵌的构建产物提供前端文件，避免在二进制中重复打包一份 ../dist；
+/// 支持 SPA 路由回退（未匹配路径返回 index.html）
 #[cfg(not(debug_assertions))]
-async fn serve_embedded(uri: axum::http::Uri) -> impl IntoResponse {
+async fn serve_embedded(
+    app_handle: tauri::AppHandle,
+    uri: axum::http::Uri,
+) -> impl IntoResponse {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
 
-    if let Some(file) = FrontendAssets::get(path) {
+    let resolver = app_handle.asset_resolver();
+    if let Some(asset) = resolver.get(path.to_string()) {
         return (
             StatusCode::OK,
             [(header::CONTENT_TYPE, guess_mime(path))],
-            file.data.into_owned(),
+            asset.bytes,
         )
             .into_response();
     }
 
     // SPA fallback: 非文件路径一律返回 index.html，由前端路由接管
-    if let Some(file) = FrontendAssets::get("index.html") {
+    if let Some(asset) = resolver.get("index.html".to_string()) {
         return (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            file.data.into_owned(),
+            asset.bytes,
         )
             .into_response();
     }
@@ -196,6 +192,9 @@ pub async fn start_web_server(
     port: u16,
     allow_lan_access: bool,
 ) {
+    let start_at = std::time::Instant::now();
+    #[cfg(not(debug_assertions))]
+    let embedded_app_handle = app_handle.clone();
     let state = WebState {
         app_config,
         maa_state,
@@ -205,6 +204,17 @@ pub async fn start_web_server(
 
     // API 路由
     let api_routes = Router::new()
+        .route("/startup-metrics", get(handle_get_startup_metrics))
+        .route("/chaldea/status", get(handle_chaldea_status))
+        .route("/chaldea/index", get(handle_chaldea_index))
+        .route("/chaldea/servant/:id", get(handle_chaldea_servant_detail))
+        .route("/chaldea/servant/:id/lore", get(handle_chaldea_servant_lore))
+        .route("/chaldea/ce/:id", get(handle_chaldea_ce_detail))
+        .route("/chaldea/item/:id", get(handle_chaldea_item_detail))
+        .route("/chaldea/mc/:id", get(handle_chaldea_mc_detail))
+        .route("/chaldea/cc/:id", get(handle_chaldea_cc_detail))
+        .route("/chaldea/catalog", axum::routing::post(handle_chaldea_catalog))
+        .route("/chaldea/sync", axum::routing::post(handle_chaldea_sync))
         .route("/focus/pending", get(handle_pending_focus))
         .route(
             "/focus/:id/ack",
@@ -355,8 +365,10 @@ pub async fn start_web_server(
                     )),
             );
         } else {
-            log::info!("Web server: serving embedded frontend assets");
-            app = app.fallback(serve_embedded);
+            log::info!("Web server: serving embedded frontend assets from Tauri asset resolver");
+            app = app.fallback(move |uri: axum::http::Uri| {
+                serve_embedded(embedded_app_handle.clone(), uri)
+            });
         }
     }
 
@@ -433,6 +445,11 @@ pub async fn start_web_server(
     match listener {
         Some((listener, actual_port)) => {
             ACTUAL_PORT.store(actual_port, Ordering::Relaxed);
+            crate::startup_metrics::record_span(
+                "web_server_ready",
+                start_at.elapsed().as_millis() as u64,
+                Some(format!("port={actual_port} bind={bind_host}")),
+            );
             if actual_port != port {
                 log::info!(
                     "Web server listening on http://{}:{} (fallback from default port {})",
@@ -1534,6 +1551,79 @@ async fn handle_stop_pretask(
         .pre_action_stop_requests
         .set(instance_id, body.stop);
     Json(serde_json::json!({ "ok": true }))
+}
+
+async fn handle_get_startup_metrics() -> impl IntoResponse {
+    Json(crate::startup_metrics::get_startup_metrics())
+}
+
+async fn handle_chaldea_status() -> impl IntoResponse {
+    Json(crate::chaldea_data::chaldea_data_status())
+}
+
+async fn handle_chaldea_index() -> impl IntoResponse {
+    match crate::chaldea_data::get_wiki_index_impl() {
+        Ok(payload) => (StatusCode::OK, Json(serde_json::to_value(payload).unwrap_or_default())).into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn handle_chaldea_servant_detail(axum::extract::Path(id): axum::extract::Path<i64>) -> impl IntoResponse {
+    match crate::chaldea_data::get_servant_detail_impl(id, "cn") {
+        Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn handle_chaldea_servant_lore(axum::extract::Path(id): axum::extract::Path<i64>) -> impl IntoResponse {
+    match crate::chaldea_data::get_servant_lore_impl(id, false).await {
+        Ok(lore) => (StatusCode::OK, Json(serde_json::to_value(lore).unwrap_or_default())).into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn handle_chaldea_ce_detail(axum::extract::Path(id): axum::extract::Path<i64>) -> impl IntoResponse {
+    match crate::chaldea_data::get_ce_detail_impl(id, "cn") {
+        Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn handle_chaldea_item_detail(axum::extract::Path(id): axum::extract::Path<i64>) -> impl IntoResponse {
+    match crate::chaldea_data::get_item_detail_impl(id, "cn") {
+        Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn handle_chaldea_mc_detail(axum::extract::Path(id): axum::extract::Path<i64>) -> impl IntoResponse {
+    match crate::chaldea_data::get_mystic_code_detail_impl(id, "cn") {
+        Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn handle_chaldea_cc_detail(axum::extract::Path(id): axum::extract::Path<i64>) -> impl IntoResponse {
+    match crate::chaldea_data::get_command_code_detail_impl(id, "cn") {
+        Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn handle_chaldea_catalog(
+    Json(query): Json<crate::chaldea_data::CatalogQueryRequest>,
+) -> impl IntoResponse {
+    match crate::chaldea_data::query_catalog_impl(query) {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn handle_chaldea_sync(State(state): State<WebState>) -> impl IntoResponse {
+    match crate::chaldea_data::sync_data_impl(Some(state.app_handle), false, None).await {
+        Ok(st) => (StatusCode::OK, Json(serde_json::to_value(st).unwrap_or_default())).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
 }
 
 async fn handle_pending_focus() -> impl IntoResponse {

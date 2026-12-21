@@ -66,6 +66,8 @@ import type { ProjectInterface } from '@/types/interface';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { useOverlayPresets } from '@/fgaa/useOverlayPresets';
+import { resolveStartupScheduleConfig } from '@/fgaa/startupConfig';
+import { markStartup } from '@/fgaa/startupMetrics';
 import { useShallow } from 'zustand/react/shallow';
 // register/unregisterAll 在 useEffect 内动态导入，此处仅声明类型引用
 // （动态导入可避免浏览器环境加载失败）
@@ -224,6 +226,61 @@ function AppContent({
   useEffect(() => {
     void startGlobalCallbackListener().catch(() => {});
   }, []);
+
+  // Batch 2: MaaFramework 延迟加载（主屏配置完成后、自动化页可见时在首帧后预热；支持 eager 对照实验）
+  const maaPreheatedRef = useRef(false);
+  useEffect(() => {
+    if (loadingState !== 'success' || maaPreheatedRef.current) return;
+    const schedule = resolveStartupScheduleConfig(automationVisible ? 'automation' : 'chaldea');
+    if (schedule.maaPreload === 'defer' && !automationVisible) return;
+    maaPreheatedRef.current = true;
+
+    let cancelled = false;
+    const runInit = async () => {
+      markStartup('maa_lazy_preheat_start', {
+        once: true,
+        detail: { mode: schedule.maaPreload, automationVisible },
+      });
+      try {
+        try {
+          await maaService.init();
+        } catch (initErr) {
+          log.warn('MaaFramework 延迟初始化失败:', initErr);
+        }
+        if (cancelled) return;
+        const versionCheck = await maaService.checkVersion();
+        if (!cancelled && !versionCheck.is_compatible) {
+          log.warn(
+            'MaaFramework 版本过低:',
+            versionCheck.current,
+            '< 最低要求:',
+            versionCheck.minimum,
+          );
+          setVersionWarning({
+            current: versionCheck.current,
+            minimum: versionCheck.minimum,
+          });
+        }
+      } catch (err) {
+        log.warn('版本检查失败:', err);
+      }
+    };
+
+    if (schedule.maaPreload === 'eager') {
+      void runInit();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const frameId = requestAnimationFrame(() => {
+      if (!cancelled) void runInit();
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frameId);
+    };
+  }, [loadingState, automationVisible]);
 
   useEffect(() => {
     initRunHistoryRecorder(useAppStore);
@@ -937,35 +994,10 @@ function AppContent({
         log.warn('恢复运行日志失败:', err);
       }
 
-      // 检查 MaaFramework 版本兼容性
-      // 注意：即使完整库加载失败（旧版本缺少某些函数），版本检查仍应工作
-      try {
-        // 尝试初始化，即使失败也会设置 lib_dir
-        try {
-          await maaService.init();
-        } catch (initErr) {
-          log.warn('MaaFramework 初始化失败（可能是版本过低）:', initErr);
-        }
-
-        // 版本检查使用独立的版本获取，不依赖完整库加载
-        const versionCheck = await maaService.checkVersion();
-        if (!versionCheck.is_compatible) {
-          log.warn(
-            'MaaFramework 版本过低:',
-            versionCheck.current,
-            '< 最低要求:',
-            versionCheck.minimum,
-          );
-          setVersionWarning({
-            current: versionCheck.current,
-            minimum: versionCheck.minimum,
-          });
-        }
-      } catch (err) {
-        log.warn('版本检查失败:', err);
-      }
-
+      // Batch 2: 不在配置初始化链路同步阻塞等待 MaaFramework 加载；
+      // 界面配置与可读状态先行就绪，Maa 在自动化页可见后（或按需连接时）异步初始化。
       log.info('加载完成, 项目:', result.interface.name);
+      markStartup('automation_config_ready', { once: true });
       setLoadingState('success');
       // 完成配置加载后，允许后续状态变更自动保存
       markFallbackConfigReady(captureConfigForDraft());
@@ -1085,12 +1117,21 @@ function AppContent({
         autoStartTasksPending = false;
         autoTaskLaunchPendingRef.current = true;
         setTimeout(() => {
-          dispatchAutoStartTasks(() => {
-            autoTaskLaunchPendingRef.current = false;
-            // 启动失败时任务不会产生 running -> idle 状态变化，需要在这里补一次安装检查；
-            // 启动成功时仍处于运行态，本次检查会直接返回，并在任务结束后再次触发。
-            tryAutoInstallUpdate();
-          });
+          void maaService
+            .ensureInitialized()
+            .then(() => {
+              dispatchAutoStartTasks(() => {
+                autoTaskLaunchPendingRef.current = false;
+                // 启动失败时任务不会产生 running -> idle 状态变化，需要在这里补一次安装检查；
+                // 启动成功时仍处于运行态，本次检查会直接返回，并在任务结束后再次触发。
+                tryAutoInstallUpdate();
+              });
+            })
+            .catch((err) => {
+              autoTaskLaunchPendingRef.current = false;
+              log.warn('自动执行已跳过：MaaFramework 尚未就绪或缺失:', err);
+              tryAutoInstallUpdate();
+            });
         }, 500);
       };
 
@@ -1710,9 +1751,15 @@ function AppContent({
   // 禁用浏览器默认右键菜单（让自定义菜单生效）
   useEffect(() => {
     const handleContextMenu = (e: MouseEvent) => {
-      // 允许输入框和文本区域的默认右键菜单
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+      // 允许输入框、文本区域以及标记允许选字复制的区域（如 Chaldea Wiki）使用原生右键与长按选字菜单
+      const target = e.target as HTMLElement | null;
+      if (
+        !target ||
+        target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.isContentEditable ||
+        Boolean(target.closest?.('[data-allow-text-select="true"]'))
+      ) {
         return;
       }
       e.preventDefault();

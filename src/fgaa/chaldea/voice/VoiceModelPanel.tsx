@@ -1,0 +1,1057 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { toast } from 'sonner';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Cpu,
+  Download,
+  FolderOpen,
+  Globe,
+  HardDrive,
+  Loader2,
+  Pause,
+  Play,
+  RefreshCw,
+  ShieldAlert,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react';
+import {
+  settingsInputClass,
+  settingsPrimaryButtonClass,
+  settingsSecondaryButtonClass,
+} from '@/components/settings/SettingsPrimitives';
+import { formatBytes } from '../wikiHelpers';
+import {
+  BOTH_MODELS_STORAGE_MIB_LABEL,
+  VOICE_MODEL_ORDER,
+  VOICE_MODEL_SPECS,
+  type VoiceAsrStatus,
+  type VoiceBenchmarkRecord,
+  type VoiceDownloadProgressEvent,
+  type VoiceDownloadProvider,
+  type VoiceModelId,
+  type VoiceModelStatus,
+  type VoiceSelfTestCandidate,
+} from './types';
+import {
+  createDefaultVoiceAsrStatus,
+  getVoiceBridge,
+  MultiSegmentAudioPlayer,
+  validateCustomVoiceSourceUrl,
+} from './voiceBridge';
+
+export interface VoiceModelPanelProps {
+  /** Render inline inside ChaldeaSettingsPage instead of modal header styling. */
+  embedded?: boolean;
+  /** Optional pre-loaded status from parent to avoid flash. */
+  initialStatus?: VoiceAsrStatus | null;
+  /** Optional list of voice lines from the current servant for 「本机试转」. */
+  selfTestCandidates?: VoiceSelfTestCandidate[];
+  /** Called whenever status changes (selection, download, delete, source update). */
+  onStatusChange?: (status: VoiceAsrStatus) => void;
+  /** Called when closing the modal variant. */
+  onClose?: () => void;
+}
+
+function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0 ms';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
+}
+
+export function VoiceModelPanel({
+  embedded = false,
+  initialStatus = null,
+  selfTestCandidates = [],
+  onStatusChange,
+  onClose,
+}: VoiceModelPanelProps) {
+  const { t } = useTranslation('fgaa');
+  const [status, setStatus] = useState<VoiceAsrStatus>(
+    () => initialStatus ?? createDefaultVoiceAsrStatus(),
+  );
+  const [loading, setLoading] = useState(!initialStatus);
+  const [progressByModel, setProgressByModel] = useState<
+    Partial<Record<VoiceModelId, VoiceDownloadProgressEvent>>
+  >({});
+  const [busyModelId, setBusyModelId] = useState<VoiceModelId | null>(null);
+
+  // Download source configuration (independent from GitHub proxy)
+  const [sourceProvider, setSourceProvider] = useState<VoiceDownloadProvider>(
+    initialStatus?.downloadSource.provider ?? 'huggingface',
+  );
+  const [customBaseUrl, setCustomBaseUrl] = useState<string>(
+    initialStatus?.downloadSource.customBaseUrl ?? '',
+  );
+  const [savingSource, setSavingSource] = useState(false);
+
+  // Offline import state
+  const [importModelId, setImportModelId] = useState<VoiceModelId | null>(null);
+  const [importPath, setImportPath] = useState('');
+  const [importActivate, setImportActivate] = useState(true);
+  const [importing, setImporting] = useState(false);
+
+  // Delete confirmation modal state
+  const [pendingDeleteModel, setPendingDeleteModel] = useState<VoiceModelStatus | null>(null);
+
+  // Local self-test state
+  const [selectedCandidateIdx, setSelectedCandidateIdx] = useState(0);
+  const [selfTestModelId, setSelfTestModelId] = useState<VoiceModelId | ''>('');
+  const [selfTesting, setSelfTesting] = useState(false);
+  const [selfTestResult, setSelfTestResult] = useState<VoiceBenchmarkRecord | null>(null);
+  const [playingTestAudio, setPlayingTestAudio] = useState(false);
+  const playerRef = useRef<MultiSegmentAudioPlayer | null>(null);
+
+  const publishStatus = useCallback(
+    (next: VoiceAsrStatus) => {
+      setStatus(next);
+      setSourceProvider(next.downloadSource.provider);
+      setCustomBaseUrl(next.downloadSource.customBaseUrl ?? '');
+      onStatusChange?.(next);
+    },
+    [onStatusChange],
+  );
+
+  const refreshStatus = useCallback(async () => {
+    setLoading(true);
+    try {
+      const next = await getVoiceBridge().getStatus();
+      publishStatus(next);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [publishStatus]);
+
+  useEffect(() => {
+    void refreshStatus();
+  }, [refreshStatus]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let mounted = true;
+    void getVoiceBridge()
+      .listenDownloadProgress((ev) => {
+        if (!mounted) return;
+        setProgressByModel((prev) => ({ ...prev, [ev.modelId]: ev }));
+        if (ev.phase === 'completed' || ev.phase === 'cancelled' || ev.phase === 'error') {
+          void refreshStatus();
+        }
+      })
+      .then((fn) => {
+        if (mounted) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, [refreshStatus]);
+
+  useEffect(() => {
+    return () => {
+      playerRef.current?.stop();
+    };
+  }, []);
+
+  const modelsById = useMemo(() => {
+    const map: Record<VoiceModelId, VoiceModelStatus> = {} as Record<
+      VoiceModelId,
+      VoiceModelStatus
+    >;
+    const defaults = createDefaultVoiceAsrStatus().models;
+    for (const def of defaults) {
+      map[def.id] = status.models.find((m) => m.id === def.id) ?? def;
+    }
+    return map;
+  }, [status.models]);
+
+  const installedModels = useMemo(
+    () => VOICE_MODEL_ORDER.map((id) => modelsById[id]).filter((m) => m.installed),
+    [modelsById],
+  );
+
+  useEffect(() => {
+    if (!selfTestModelId) {
+      if (status.activeModelId) setSelfTestModelId(status.activeModelId);
+      else if (installedModels[0]) setSelfTestModelId(installedModels[0].id);
+    }
+  }, [status.activeModelId, installedModels, selfTestModelId]);
+
+  const handleSaveSource = async () => {
+    let normalizedCustom: string | null = null;
+    if (sourceProvider === 'custom') {
+      const check = validateCustomVoiceSourceUrl(customBaseUrl);
+      if (!check.ok || !check.normalized) {
+        toast.error(t('voiceAsr.source.invalidCustomUrl'));
+        return;
+      }
+      normalizedCustom = check.normalized;
+    }
+    setSavingSource(true);
+    try {
+      const saved = await getVoiceBridge().setDownloadSource({
+        provider: sourceProvider,
+        customBaseUrl: normalizedCustom,
+        allowAutoFallback: false,
+      });
+      publishStatus({ ...status, downloadSource: saved });
+      toast.success(t('voiceAsr.source.saved'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingSource(false);
+    }
+  };
+
+  const handleDownload = async (modelId: VoiceModelId, activateAfterDownload: boolean) => {
+    setBusyModelId(modelId);
+    try {
+      await getVoiceBridge().downloadModel({
+        modelId,
+        activateAfterDownload,
+      });
+      await refreshStatus();
+      toast.success(
+        activateAfterDownload
+          ? `${VOICE_MODEL_SPECS[modelId].titleZh} 下载并校验完成，已启用`
+          : `${VOICE_MODEL_SPECS[modelId].titleZh} 仅下载完成，可随时切换使用`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      await refreshStatus();
+    } finally {
+      setBusyModelId(null);
+    }
+  };
+
+  const handlePauseDownload = async (modelId: VoiceModelId) => {
+    try {
+      await getVoiceBridge().pauseDownload(modelId);
+      await refreshStatus();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCancelDownload = async (modelId: VoiceModelId) => {
+    try {
+      await getVoiceBridge().cancelDownload(modelId, true);
+      setProgressByModel((prev) => {
+        const next = { ...prev };
+        delete next[modelId];
+        return next;
+      });
+      await refreshStatus();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSelectModel = async (modelId: VoiceModelId) => {
+    if (status.busy) {
+      toast.warning('当前有语音正在转写，请等待完成或先取消后再切换模型');
+      return;
+    }
+    setBusyModelId(modelId);
+    try {
+      const res = await getVoiceBridge().selectModel(modelId);
+      await refreshStatus();
+      if (res.ok) {
+        toast.success(
+          `已切换为 ${VOICE_MODEL_SPECS[modelId].titleZh}${
+            res.loadTimeMs ? `（试加载 ${formatDurationMs(res.loadTimeMs)}）` : ''
+          }`,
+        );
+      } else {
+        toast.error(
+          `切换模型失败，已恢复原选择${res.error ? `：${res.error}` : ''}`,
+        );
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      await refreshStatus();
+    } finally {
+      setBusyModelId(null);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDeleteModel) return;
+    const target = pendingDeleteModel;
+    setPendingDeleteModel(null);
+    setBusyModelId(target.id);
+    try {
+      const next = await getVoiceBridge().deleteModel(target.id);
+      publishStatus(next);
+      toast.success(
+        target.active
+          ? `已删除 ${VOICE_MODEL_SPECS[target.id].titleZh}（已保存字幕均已保留，当前为未启用状态）`
+          : `已删除 ${VOICE_MODEL_SPECS[target.id].titleZh}（已保存字幕均已保留）`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyModelId(null);
+    }
+  };
+
+  const handlePickOfflineFile = async () => {
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const selected = await open({
+        multiple: false,
+        filters: [{ name: 'Whisper GGML Model', extensions: ['bin'] }],
+      });
+      if (typeof selected === 'string') {
+        setImportPath(selected);
+      }
+    } catch {
+      // Fallback: user can paste file path directly.
+    }
+  };
+
+  const handleImportOffline = async () => {
+    if (!importModelId || !importPath.trim()) return;
+    setImporting(true);
+    try {
+      await getVoiceBridge().importModel({
+        modelId: importModelId,
+        sourcePath: importPath.trim(),
+        activateAfterImport: importActivate,
+      });
+      setImportModelId(null);
+      setImportPath('');
+      await refreshStatus();
+      toast.success('离线模型校验与导入成功');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const selectedCandidate = selfTestCandidates[selectedCandidateIdx] ?? selfTestCandidates[0] ?? null;
+
+  const handleRunSelfTest = async () => {
+    const modelId = (selfTestModelId || status.activeModelId || installedModels[0]?.id) as
+      | VoiceModelId
+      | undefined;
+    if (!modelId) {
+      toast.warning('请先下载或导入至少一个转写模型');
+      return;
+    }
+    if (!selectedCandidate) {
+      toast.warning(t('voiceAsr.selfTest.emptyAudio'));
+      return;
+    }
+    setSelfTesting(true);
+    try {
+      const record = await getVoiceBridge().benchmark({
+        svtId: selectedCandidate.svtId,
+        voiceKey: selectedCandidate.voiceKey,
+        groupType: selectedCandidate.groupType,
+        audioAssets: selectedCandidate.audioAssets,
+        delay: selectedCandidate.delay,
+        modelId,
+        useInitialPrompt: status.defaultUseInitialPrompt,
+        relatedSvtIds: selectedCandidate.relatedSvtIds,
+      });
+      setSelfTestResult(record);
+      await refreshStatus();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSelfTesting(false);
+    }
+  };
+
+  const handleToggleSelfTestAudio = () => {
+    if (!selectedCandidate) return;
+    if (!playerRef.current) {
+      playerRef.current = new MultiSegmentAudioPlayer();
+    }
+    if (playingTestAudio) {
+      playerRef.current.stop();
+      setPlayingTestAudio(false);
+      return;
+    }
+    setPlayingTestAudio(true);
+    const segments = selectedCandidate.audioAssets
+      .filter((u) => Boolean(u && u.trim()))
+      .map((url, idx) => ({
+        index: idx,
+        url,
+        delaySecs: selectedCandidate.delay?.[idx] ?? 0,
+      }));
+    void playerRef.current
+      .play(
+        `selftest:${selectedCandidate.voiceKey}`,
+        { segments, isEmptyTrack: segments.length === 0 },
+        {
+          onSegmentError: (idx, total) => {
+            toast.error(t('voiceAsr.line.segmentPlayFailed', { index: idx + 1, total }));
+          },
+          onFinish: () => {
+            setPlayingTestAudio(false);
+          },
+        },
+      )
+      .catch(() => setPlayingTestAudio(false));
+  };
+
+  const renderStatusBadge = (model: VoiceModelStatus) => {
+    if (model.active && model.installed) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+          <CheckCircle2 size={11} />
+          {t('voiceAsr.status.active')}
+        </span>
+      );
+    }
+    if (model.installed) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+          <Check size={11} />
+          {t('voiceAsr.status.installed')}
+        </span>
+      );
+    }
+    if (model.state === 'downloading') {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-semibold text-accent">
+          <Loader2 size={11} className="animate-spin" />
+          {t('voiceAsr.status.downloading')}
+        </span>
+      );
+    }
+    if (model.state === 'paused') {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+          {t('voiceAsr.status.paused')}
+        </span>
+      );
+    }
+    if (model.state === 'verifying') {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-2 py-0.5 text-[11px] font-semibold text-violet-700 dark:text-violet-300">
+          <Loader2 size={11} className="animate-spin" />
+          {t('voiceAsr.status.verifying')}
+        </span>
+      );
+    }
+    if (model.state === 'error') {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+          {t('voiceAsr.status.error')}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-medium text-text-muted">
+        {t('voiceAsr.status.notInstalled')}
+      </span>
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Header bar when rendered in modal */}
+      {!embedded && (
+        <div className="flex items-center justify-between gap-2 border-b border-border pb-3">
+          <div className="min-w-0">
+            <h3 className="text-sm font-bold text-text-primary">{t('voiceAsr.sectionTitle')}</h3>
+            <p className="mt-0.5 text-xs text-text-secondary">{t('voiceAsr.firstVisitNotice')}</p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void refreshStatus()}
+              disabled={loading}
+              className="rounded-lg border border-border bg-bg-primary p-1.5 text-text-secondary hover:bg-bg-hover"
+              title="刷新状态"
+            >
+              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+            </button>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-border bg-bg-primary p-1.5 text-text-secondary hover:bg-bg-hover"
+                aria-label={t('voiceAsr.actions.close')}
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Advisory notices */}
+      <div className="rounded-2xl border border-border bg-bg-secondary p-3.5 space-y-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-semibold text-text-primary">
+            <Cpu size={14} className="text-accent shrink-0" />
+            <span>{t('voiceAsr.deviceSpecNotice')}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-text-muted">
+            {status.availableStorageBytes > 0 && (
+              <span className="inline-flex items-center gap-1">
+                <HardDrive size={11} />
+                可用存储：{formatBytes(status.availableStorageBytes)}
+              </span>
+            )}
+            {status.availableMemoryBytes > 0 && (
+              <span>
+                可用内存：{formatBytes(status.availableMemoryBytes)} / {formatBytes(status.totalMemoryBytes)}
+              </span>
+            )}
+          </div>
+        </div>
+        <p className="text-[11px] text-text-secondary leading-relaxed">
+          {t('voiceAsr.storageBothHint')}（两者共存约 {BOTH_MODELS_STORAGE_MIB_LABEL}）
+        </p>
+        <p className="text-[11px] text-text-muted">{t('voiceAsr.scopeNotice')}</p>
+
+        {status.lowMemoryWarning && (
+          <div className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+            <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+            <span>{t('voiceAsr.storage.lowMemoryWarning')}</span>
+          </div>
+        )}
+
+        {!status.runtimeAvailable && status.runtimeError && (
+          <div className="flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300">
+            <ShieldAlert size={14} className="mt-0.5 shrink-0" />
+            <span>原生语音推理库未就绪：{status.runtimeError}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Side-by-side Model Cards (stacked vertically on mobile portrait) */}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        {VOICE_MODEL_ORDER.map((id) => {
+          const spec = VOICE_MODEL_SPECS[id];
+          const model = modelsById[id];
+          const ev = progressByModel[id];
+          const isBusy = busyModelId === id;
+          const isDownloading = model.state === 'downloading' || ev?.phase === 'downloading';
+          const isPaused = model.state === 'paused' || ev?.phase === 'paused';
+          const isVerifying =
+            model.state === 'verifying' ||
+            ev?.phase === 'verifying' ||
+            ev?.phase === 'trial_loading' ||
+            ev?.phase === 'publishing';
+          const downloadedBytes = ev?.downloadedBytes ?? model.partialBytes ?? 0;
+          const totalBytes = ev?.totalBytes || model.expectedBytes || spec.expectedBytes;
+          const pct =
+            totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
+          const missingBytes = ev?.missingStorageBytes ?? model.missingStorageBytes ?? null;
+          const savedBench = status.deviceBenchmarks?.[id];
+
+          return (
+            <div
+              key={id}
+              data-testid={`voice-model-card-${id}`}
+              className={`flex flex-col justify-between rounded-2xl border p-4 transition ${
+                model.active
+                  ? 'border-accent bg-accent/5 shadow-xs'
+                  : 'border-border bg-bg-secondary'
+              }`}
+            >
+              <div className="space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-bold text-text-primary">{spec.titleZh}</h4>
+                    <p className="text-[11px] font-mono text-text-muted">{spec.actualModelName}</p>
+                  </div>
+                  {renderStatusBadge(model)}
+                </div>
+
+                {/* Spec Table */}
+                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[11px]">
+                  <dt className="text-text-muted">{t('voiceAsr.fields.whoFor')}</dt>
+                  <dd className="text-text-primary">{spec.whoFor}</dd>
+
+                  <dt className="text-text-muted">{t('voiceAsr.fields.downloadSize')}</dt>
+                  <dd className="font-mono text-text-primary">{spec.downloadSizeLabel}</dd>
+
+                  <dt className="text-text-muted">{t('voiceAsr.fields.currentUsage')}</dt>
+                  <dd className="font-mono text-text-secondary">
+                    {model.localBytes > 0
+                      ? formatBytes(model.localBytes)
+                      : model.partialBytes > 0
+                        ? `未完成 ${formatBytes(model.partialBytes)}`
+                        : '0 B'}
+                  </dd>
+
+                  <dt className="text-text-muted">{t('voiceAsr.fields.recommendedFreeStorage')}</dt>
+                  <dd className="text-text-secondary">{spec.recommendedFreeStorageLabel}</dd>
+
+                  <dt className="text-text-muted">{t('voiceAsr.fields.windowsSpec')}</dt>
+                  <dd className="text-text-secondary">{spec.windowsSpec}</dd>
+
+                  <dt className="text-text-muted">{t('voiceAsr.fields.androidSpec')}</dt>
+                  <dd className="text-text-secondary">{spec.androidSpec}</dd>
+
+                  <dt className="text-text-muted">{t('voiceAsr.fields.recommendedAvailRam')}</dt>
+                  <dd className="text-text-secondary">{spec.recommendedFreeMemoryLabel}</dd>
+
+                  <dt className="text-text-muted">{t('voiceAsr.fields.usageTip')}</dt>
+                  <dd className="text-text-primary">{spec.usageTip}</dd>
+
+                  <dt className="text-text-muted">{t('voiceAsr.fields.source')}</dt>
+                  <dd className="truncate font-mono text-text-muted" title={spec.repo}>
+                    {model.sourceLabel || spec.repo}
+                  </dd>
+                </dl>
+
+                {/* Progress bar when downloading or paused */}
+                {(isDownloading || isPaused || isVerifying) && (
+                  <div className="space-y-1 rounded-xl border border-border bg-bg-primary/70 p-2.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-text-secondary">
+                        {isVerifying
+                          ? '正在校验 SHA-256 与试加载…'
+                          : isPaused
+                            ? `已暂停 · ${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}`
+                            : `${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}`}
+                      </span>
+                      <span className="font-mono text-text-muted">
+                        {pct}%
+                        {ev && ev.speedBytesPerSec > 0 && isDownloading
+                          ? ` · ${formatBytes(ev.speedBytesPerSec)}/s`
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-border">
+                      <div
+                        className="h-full rounded-full bg-accent transition-all duration-200"
+                        style={{ width: `${Math.max(2, pct)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Insufficient storage notice */}
+                {missingBytes && missingBytes > 0 && (
+                  <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-700 dark:text-rose-300">
+                    <strong>{t('voiceAsr.storage.insufficientTitle')}：</strong>
+                    {t('voiceAsr.storage.insufficientDetail', {
+                      missing: formatBytes(missingBytes),
+                    })}
+                  </div>
+                )}
+
+                {/* Last error */}
+                {model.lastError && !missingBytes && (
+                  <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-300">
+                    {model.lastError}
+                  </div>
+                )}
+
+                {/* Saved benchmark summary */}
+                {savedBench && (
+                  <div className="rounded-xl border border-border/70 bg-bg-primary/60 px-2.5 py-1.5 text-[11px] text-text-secondary">
+                    本机试转记录：加载 {formatDurationMs(savedBench.loadTimeMs)} · 转写{' '}
+                    {formatDurationMs(savedBench.transcribeTimeMs)} · 音频{' '}
+                    {formatDurationMs(savedBench.audioDurationMs)}
+                  </div>
+                )}
+              </div>
+
+              {/* Action Buttons (Download & Use are explicitly separated) */}
+              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/70 pt-3">
+                {!model.installed && !isDownloading && !isPaused && !isVerifying && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleDownload(id, true)}
+                      className={settingsPrimaryButtonClass}
+                    >
+                      <Download size={13} />
+                      <span>{t('voiceAsr.actions.downloadAndUse')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleDownload(id, false)}
+                      className={settingsSecondaryButtonClass}
+                    >
+                      <span>{t('voiceAsr.actions.downloadOnly')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setImportModelId(id);
+                        setImportPath('');
+                        setImportActivate(true);
+                      }}
+                      className={settingsSecondaryButtonClass}
+                    >
+                      <FolderOpen size={13} />
+                      <span>{t('voiceAsr.actions.importOffline')}</span>
+                    </button>
+                    {model.partialBytes > 0 && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleCancelDownload(id)}
+                        className={settingsSecondaryButtonClass}
+                      >
+                        <Trash2 size={13} />
+                        <span>清理未完成文件</span>
+                      </button>
+                    )}
+                  </>
+                )}
+
+                {isDownloading && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handlePauseDownload(id)}
+                      className={settingsSecondaryButtonClass}
+                    >
+                      <Pause size={13} />
+                      <span>{t('voiceAsr.actions.pause')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCancelDownload(id)}
+                      className={settingsSecondaryButtonClass}
+                    >
+                      <span>{t('voiceAsr.actions.cancelDownload')}</span>
+                    </button>
+                  </>
+                )}
+
+                {isPaused && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleDownload(id, !status.activeModelId)}
+                      className={settingsPrimaryButtonClass}
+                    >
+                      <Play size={13} />
+                      <span>{t('voiceAsr.actions.resume')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCancelDownload(id)}
+                      className={settingsSecondaryButtonClass}
+                    >
+                      <span>{t('voiceAsr.actions.cancelDownload')}</span>
+                    </button>
+                  </>
+                )}
+
+                {model.installed && (
+                  <>
+                    {model.active ? (
+                      <button
+                        type="button"
+                        disabled
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
+                      >
+                        <CheckCircle2 size={13} />
+                        <span>{t('voiceAsr.actions.inUse')}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isBusy || status.busy}
+                        onClick={() => void handleSelectModel(id)}
+                        className={settingsPrimaryButtonClass}
+                      >
+                        {isBusy ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
+                        <span>{t('voiceAsr.actions.use')}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isBusy || status.busy}
+                      onClick={() => setPendingDeleteModel(model)}
+                      className={settingsSecondaryButtonClass}
+                    >
+                      <Trash2 size={13} />
+                      <span>{t('voiceAsr.actions.delete')}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Offline Model Import Inline Drawer */}
+      {importModelId && (
+        <div className="rounded-2xl border border-accent/40 bg-bg-secondary p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-xs font-bold text-text-primary">
+              离线导入：{VOICE_MODEL_SPECS[importModelId].titleZh}（{VOICE_MODEL_SPECS[importModelId].filename}）
+            </h4>
+            <button
+              type="button"
+              onClick={() => setImportModelId(null)}
+              className="text-text-muted hover:text-text-primary"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <p className="text-[11px] text-text-secondary">
+            导入后会执行精确字节数与 SHA-256 核验并试加载，校验失败会拒绝发布并保留原有状态。
+          </p>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              type="text"
+              value={importPath}
+              onChange={(e) => setImportPath(e.target.value)}
+              placeholder="本地 .bin 模型文件路径…"
+              className={settingsInputClass}
+            />
+            <button
+              type="button"
+              onClick={() => void handlePickOfflineFile()}
+              className={settingsSecondaryButtonClass}
+            >
+              <FolderOpen size={13} />
+              <span>浏览文件</span>
+            </button>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-text-secondary">
+            <input
+              type="checkbox"
+              checked={importActivate}
+              onChange={(e) => setImportActivate(e.target.checked)}
+            />
+            <span>导入并通过试加载后立即启用此模型</span>
+          </label>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={importing || !importPath.trim()}
+              onClick={() => void handleImportOffline()}
+              className={settingsPrimaryButtonClass}
+            >
+              {importing && <Loader2 size={13} className="animate-spin" />}
+              <span>校验并导入</span>
+            </button>
+            <button
+              type="button"
+              disabled={importing}
+              onClick={() => setImportModelId(null)}
+              className={settingsSecondaryButtonClass}
+            >
+              <span>{t('voiceAsr.actions.cancel')}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Independent Download Source Configuration */}
+      <div className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-3">
+        <div className="flex items-center gap-1.5 text-xs font-bold text-text-primary">
+          <Globe size={14} className="text-accent" />
+          <span>{t('voiceAsr.source.title')}</span>
+        </div>
+        <p className="text-[11px] text-text-secondary">{t('voiceAsr.source.hint')}</p>
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              { id: 'huggingface', label: t('voiceAsr.source.official') },
+              { id: 'hf_mirror', label: t('voiceAsr.source.hfMirror') },
+              { id: 'custom', label: t('voiceAsr.source.custom') },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setSourceProvider(opt.id)}
+              className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                sourceProvider === opt.id
+                  ? 'border-accent bg-accent/12 text-accent'
+                  : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        {sourceProvider === 'custom' && (
+          <input
+            type="url"
+            value={customBaseUrl}
+            onChange={(e) => setCustomBaseUrl(e.target.value)}
+            placeholder={t('voiceAsr.source.customPlaceholder')}
+            className={settingsInputClass}
+          />
+        )}
+        <div className="flex items-center justify-end">
+          <button
+            type="button"
+            disabled={savingSource}
+            onClick={() => void handleSaveSource()}
+            className={settingsSecondaryButtonClass}
+          >
+            {savingSource && <Loader2 size={13} className="animate-spin" />}
+            <span>{t('voiceAsr.source.saveSource')}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Local Self-Test (「本机试转」) */}
+      <div className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-xs font-bold text-text-primary">{t('voiceAsr.selfTest.title')}</h4>
+          <span className="text-[11px] text-text-muted">{t('voiceAsr.deviceSpecNotice')}</span>
+        </div>
+
+        {selfTestCandidates.length === 0 ? (
+          <p className="text-xs text-text-muted">{t('voiceAsr.selfTest.emptyAudio')}</p>
+        ) : (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <select
+                aria-label={t('voiceAsr.selfTest.selectLine')}
+                value={selectedCandidateIdx}
+                onChange={(e) => setSelectedCandidateIdx(Number(e.target.value))}
+                className={settingsInputClass}
+              >
+                {selfTestCandidates.map((cand, idx) => (
+                  <option key={`${cand.svtId}:${cand.voiceKey}`} value={idx}>
+                    {cand.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="选择试转模型"
+                value={selfTestModelId}
+                onChange={(e) => setSelfTestModelId(e.target.value as VoiceModelId)}
+                className={settingsInputClass}
+              >
+                {VOICE_MODEL_ORDER.map((id) => (
+                  <option key={id} value={id} disabled={!modelsById[id].installed}>
+                    {VOICE_MODEL_SPECS[id].titleZh}
+                    {modelsById[id].installed ? '' : '（未下载）'}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={selfTesting || installedModels.length === 0}
+                onClick={() => void handleRunSelfTest()}
+                className={settingsPrimaryButtonClass}
+              >
+                {selfTesting ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <Play size={13} />
+                )}
+                <span>
+                  {selfTesting ? t('voiceAsr.actions.selfTesting') : t('voiceAsr.actions.selfTest')}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleSelfTestAudio}
+                className={settingsSecondaryButtonClass}
+              >
+                {playingTestAudio ? <Pause size={13} /> : <Volume2 size={13} />}
+                <span>
+                  {playingTestAudio
+                    ? t('voiceAsr.selfTest.stopAudio')
+                    : t('voiceAsr.selfTest.playAudio')}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {selfTestResult && (
+          <div className="space-y-2 rounded-xl border border-border bg-bg-primary/80 p-3 text-xs">
+            <div className="flex flex-wrap gap-3 text-[11px] text-text-secondary">
+              <span>
+                {t('voiceAsr.selfTest.loadTime')}：
+                <strong className="font-mono text-text-primary">
+                  {formatDurationMs(selfTestResult.loadTimeMs)}
+                </strong>
+              </span>
+              <span>
+                {t('voiceAsr.selfTest.transcribeTime')}：
+                <strong className="font-mono text-text-primary">
+                  {formatDurationMs(selfTestResult.transcribeTimeMs)}
+                </strong>
+              </span>
+              <span>
+                {t('voiceAsr.selfTest.audioDuration')}：
+                <strong className="font-mono text-text-primary">
+                  {formatDurationMs(selfTestResult.audioDurationMs)}
+                </strong>
+              </span>
+            </div>
+            {selfTestResult.unreliable && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+                {t('voiceAsr.selfTest.unreliableNotice')}
+              </div>
+            )}
+            <div className="rounded-lg border border-border/70 bg-bg-secondary px-3 py-2 text-text-primary whitespace-pre-line">
+              {selfTestResult.text || '（空文本）'}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Delete Confirmation Dialog */}
+      {pendingDeleteModel && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[1700] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-border bg-bg-secondary p-5 shadow-2xl space-y-3">
+            <h4 className="text-sm font-bold text-text-primary">
+              {t('voiceAsr.deleteConfirm.title', {
+                name: VOICE_MODEL_SPECS[pendingDeleteModel.id].titleZh,
+              })}
+            </h4>
+            <p className="text-xs leading-relaxed text-text-secondary">
+              {pendingDeleteModel.active
+                ? t('voiceAsr.deleteConfirm.bodyActive')
+                : t('voiceAsr.deleteConfirm.bodyInactive')}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteModel(null)}
+                className={settingsSecondaryButtonClass}
+              >
+                <span>{t('voiceAsr.actions.cancel')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDelete()}
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-rose-500/50 bg-rose-600 px-4 py-2 text-xs font-medium text-white hover:bg-rose-700"
+              >
+                <Trash2 size={13} />
+                <span>{t('voiceAsr.actions.confirm')}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

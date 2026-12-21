@@ -7,7 +7,8 @@ export const aiZhCN = {
     title: 'AI 助手',
     tabs: {
       chat: '对话',
-      plans: '定时',
+      history: '历史',
+      plans: '长期计划',
       tasks: '长任务中心',
     },
     settings: {
@@ -76,7 +77,8 @@ export const aiEnUS = {
     title: 'AI Assistant',
     tabs: {
       chat: 'Chat',
-      plans: 'Schedule',
+      history: 'History',
+      plans: 'Long-Term Plans',
       tasks: 'Task Center',
     },
     settings: {

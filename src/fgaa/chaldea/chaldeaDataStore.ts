@@ -1,0 +1,1164 @@
+import { create } from 'zustand';
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { markStartup } from '../startupMetrics';
+import { useHostReadinessStore } from '../hostReadinessStore';
+
+export const CHALDEA_DATA_STATUS_EVENT = 'fgaa-chaldea-data-status';
+
+export type ChaldeaEnginePhase =
+  | 'checking'
+  | 'missing'
+  | 'downloading'
+  | 'compiling'
+  | 'ready'
+  | 'error';
+
+export interface ChaldeaDataStatus {
+  phase: ChaldeaEnginePhase;
+  ready: boolean;
+  hasCache: boolean;
+  dataVersion: number;
+  updatedUtc: string;
+  progress: number;
+  completedFiles: number;
+  totalFiles: number;
+  currentFile: string;
+  detail: string;
+  error: string | null;
+  mirrorCn: boolean;
+  atlasMirrorCn: boolean;
+  servantCount: number;
+  ceCount: number;
+  itemCount: number;
+  mcCount: number;
+  ccCount: number;
+  cacheSizeBytes: number;
+}
+
+export interface WikiServantSummary {
+  id: number;
+  collectionNo: number;
+  nameCn: string;
+  nameJp: string;
+  nameEn: string;
+  aliases: string[];
+  classId: number;
+  className: string;
+  rarity: number;
+  cost: number;
+  cards: number[];
+  npCard: number;
+  npType: 'aoe' | 'st' | 'support' | string;
+  atkMax: number;
+  hpMax: number;
+  gender: string;
+  attribute: string;
+  traitIds?: number[];
+  fieldCreateIds?: number[];
+  fieldEffectIds?: number[];
+  icon: string | null;
+  classIcon: string | null;
+  obtain: string;
+  svtType: string;
+  shardFile: string;
+}
+
+export interface WikiCeSummary {
+  id: number;
+  collectionNo: number;
+  nameCn: string;
+  nameJp: string;
+  nameEn: string;
+  aliases: string[];
+  rarity: number;
+  cost: number;
+  atkMax: number;
+  hpMax: number;
+  icon: string | null;
+  equipFace: string | null;
+  category: 'normal' | 'bond' | 'exp' | 'valentine' | string;
+  bondSvtId: number | null;
+  skillBrief: string;
+  shardFile: string;
+}
+
+export interface WikiItemSummary {
+  id: number;
+  nameCn: string;
+  nameJp: string;
+  nameEn: string;
+  aliases: string[];
+  rarity: number;
+  itemType: string;
+  category: string;
+  icon: string | null;
+  detail: string;
+  priority: number;
+}
+
+export interface WikiMysticCodeSummary {
+  id: number;
+  nameCn: string;
+  nameJp: string;
+  nameEn: string;
+  aliases: string[];
+  icon: string | null;
+  masterFaceMale: string | null;
+  masterFaceFemale: string | null;
+  skillNames: string[];
+}
+
+export interface WikiCommandCodeSummary {
+  id: number;
+  collectionNo: number;
+  nameCn: string;
+  nameJp: string;
+  nameEn: string;
+  aliases: string[];
+  rarity: number;
+  icon: string | null;
+  skillBrief: string;
+}
+
+export interface WikiEnemySummary {
+  id: number;
+  nameCn: string;
+  nameJp: string;
+  nameEn: string;
+  classId: number;
+  className: string;
+  rarity: number;
+  attribute: string;
+  gender: string;
+  svtType: string;
+  traitIds: number[];
+  icon: string | null;
+  classIcon: string | null;
+  hasDetail?: boolean;
+}
+
+export interface WikiTraitCatalogEntry {
+  id: number;
+  name: string;
+  category: 'class' | 'gender' | 'attribute' | 'alignment' | 'field' | 'trait' | string;
+  servantCount: number;
+  enemyCount: number;
+}
+
+export interface WikiTraitRef {
+  id: number;
+  name: string;
+}
+
+export interface TraitExprTerm {
+  kind: 'term';
+  traitId: number;
+  name: string;
+  negated?: boolean;
+}
+
+export interface TraitExprGroup {
+  kind: 'group';
+  op: 'and' | 'or';
+  negated?: boolean;
+  children: TraitExprNode[];
+}
+
+export type TraitExprNode = TraitExprTerm | TraitExprGroup;
+
+export interface WikiTraitLink {
+  slot: 'condition' | 'label' | 'value' | string;
+  text: string;
+  title: string;
+  expr: TraitExprNode;
+}
+
+export interface WikiIndexPayload {
+  dataVersion: number;
+  updatedUtc: string;
+  atlasMirrorCn: boolean;
+  servants: WikiServantSummary[];
+  enemies?: WikiEnemySummary[];
+  traitCatalog?: WikiTraitCatalogEntry[];
+  craftEssences: WikiCeSummary[];
+  items: WikiItemSummary[];
+  mysticCodes: WikiMysticCodeSummary[];
+  commandCodes: WikiCommandCodeSummary[];
+  classNames: Record<string, string>;
+}
+
+export interface EffectMetricRow {
+  key: string;
+  label: string;
+  unit: string;
+  divisor: number;
+  isOc: boolean;
+  varies: boolean;
+  values: string[];
+  rawValues?: Array<number | null>;
+  matrixValues?: string[][];
+}
+
+export interface TriggerMeta {
+  timing: string;
+  skillId: number;
+  skillIds?: number[];
+  skillName?: string;
+  levels?: number[];
+  state: 'resolved' | 'cycle' | 'missing' | 'truncated' | string;
+}
+
+export interface SkillEffectRow {
+  funcId?: number;
+  position?: number;
+  funcType?: string;
+  buffType?: string;
+  targetType?: string;
+  targetTeam?: string;
+  label: string;
+  target: string;
+  values: string[];
+  isOc: boolean;
+  duration?: string;
+  rate?: string;
+  useRate?: string;
+  condition?: string;
+  stateModifiers?: string[];
+  optionKind?: 'select' | 'random' | string;
+  optionGroup?: number;
+  optionLabel?: string;
+  randomWeight?: number;
+  metrics?: EffectMetricRow[];
+  trigger?: TriggerMeta;
+  subEffects?: SkillEffectRow[];
+  traitLinks?: WikiTraitLink[];
+  unresolvedNotes?: string[];
+}
+
+export interface SkillNameVariant {
+  name: string;
+  originalName: string;
+  nameUntranslated?: boolean;
+  condQuestId?: number;
+  condQuestName?: string;
+  condQuestNameUntranslated?: boolean;
+  condSummary?: string;
+}
+
+export interface SkillUnlockCondition {
+  condQuestId?: number;
+  condQuestPhase?: number;
+  condQuestName?: string;
+  condLimitCount?: number;
+  condLv?: number;
+  condFriendshipRank?: number;
+  summary?: string;
+  summaryUntranslated?: boolean;
+  jpReleaseDate?: string;
+  regionReleaseDate?: string;
+  regionReleaseRegion?: string;
+}
+
+export interface SkillOptionButton {
+  index: number;
+  name: string;
+  originalName: string;
+  nameUntranslated?: boolean;
+}
+
+export interface SkillSelectOptionInfo {
+  title?: string;
+  originalTitle?: string;
+  titleUntranslated?: boolean;
+  buttons: SkillOptionButton[];
+}
+
+export interface WikiSkillDetail {
+  id: number;
+  slot: number;
+  strengthStatus: number;
+  priority: number;
+  name: string;
+  originalName: string;
+  nameUntranslated?: boolean;
+  icon: string | null;
+  coolDown: number[];
+  detail: string;
+  detailUntranslated?: boolean;
+  effects: SkillEffectRow[];
+  variantLabel?: string;
+  unlockCondition?: SkillUnlockCondition;
+  nameVariants?: SkillNameVariant[];
+  castConditions?: string[];
+  selectOptions?: SkillSelectOptionInfo;
+  scriptNotes?: string[];
+  isMlb?: boolean;
+  isDefault?: boolean;
+}
+
+export interface WikiNpGainRates {
+  arts: number;
+  buster: number;
+  quick: number;
+  extra: number;
+  np: number;
+  defence: number;
+}
+
+export interface WikiNpOverwriteVariant {
+  label: string;
+  ascensions?: number[];
+  costumeIds?: number[];
+  name?: string;
+  originalName?: string;
+  nameUntranslated?: boolean;
+  ruby?: string;
+  rubyUntranslated?: boolean;
+  rank?: string;
+  npTypeLabel?: string;
+}
+
+export interface WikiNpDetail {
+  id: number;
+  slot: number;
+  strengthStatus: number;
+  priority: number;
+  card: number;
+  rank: string;
+  npTypeLabel: string;
+  npCategory: string;
+  name: string;
+  originalName: string;
+  nameUntranslated?: boolean;
+  ruby: string;
+  rubyUntranslated?: boolean;
+  detail: string;
+  detailUntranslated?: boolean;
+  npHits: number;
+  npDistribution?: number[];
+  npGain?: WikiNpGainRates;
+  unlockCondition?: SkillUnlockCondition;
+  castConditions?: string[];
+  overwriteVariants?: WikiNpOverwriteVariant[];
+  scriptNotes?: string[];
+  effects: SkillEffectRow[];
+  isDefault?: boolean;
+}
+
+export interface MaterialAmount {
+  itemId: number;
+  name: string;
+  icon: string | null;
+  amount: number;
+}
+
+export interface UpgradeStageCost {
+  stage: string;
+  qp: number;
+  items: MaterialAmount[];
+}
+
+export interface WikiPortrait {
+  label: string;
+  url: string;
+}
+
+export interface WikiCombatForm {
+  id: string;
+  label: string;
+  npIds: number[];
+  skillIds: number[];
+  classPassiveIds?: number[];
+  defaultSelected: boolean;
+  displayName?: string;
+}
+
+export interface WikiOverwritePassiveGroup {
+  key: string;
+  label: string;
+  labelUntranslated?: boolean;
+  costumeIds?: number[];
+  ascensions?: number[];
+  passiveIds: number[];
+  skills: WikiSkillDetail[];
+}
+
+export interface WikiExtraPassiveEntry {
+  category: 'fixed' | 'main' | 'event' | string;
+  eventId?: number;
+  eventName?: string;
+  startedAt?: number;
+  endedAt?: number;
+  isExpired: boolean;
+  skill: WikiSkillDetail;
+}
+
+export interface WikiBattlePointPhase {
+  phase: number;
+  value: number;
+  displayValue: string;
+  name: string;
+  originalName: string;
+}
+
+export interface WikiBattlePoint {
+  id: number;
+  name: string;
+  originalName: string;
+  isPercentage?: boolean;
+  phases: WikiBattlePointPhase[];
+}
+
+export interface WikiServantDetail {
+  id: number;
+  collectionNo: number;
+  name: string;
+  nameJp: string;
+  nameEn: string;
+  aliases: string[];
+  classId: number;
+  className: string;
+  classIcon: string | null;
+  rarity: number;
+  cost: number;
+  lvMax: number;
+  gender: string;
+  attribute: string;
+  policy: string;
+  personality: string;
+  cv: string;
+  illustrator: string;
+  obtain: string;
+  icon: string | null;
+  portraits: WikiPortrait[];
+  cards: number[];
+  cardHits: Record<string, number>;
+  atkBase: number;
+  atkMax: number;
+  hpBase: number;
+  hpMax: number;
+  starAbsorb: number;
+  starGen: number;
+  instantDeathChance: number;
+  npGainAtk: number;
+  npGainDef: number;
+  npGain?: WikiNpGainRates;
+  params: Record<string, string>;
+  traits: string[];
+  traitItems?: WikiTraitRef[];
+  noblePhantasms: WikiNpDetail[];
+  battlePoints?: WikiBattlePoint[];
+  activeSkills: WikiSkillDetail[];
+  combatForms?: WikiCombatForm[];
+  classPassives: WikiSkillDetail[];
+  overwriteClassPassives?: WikiOverwritePassiveGroup[];
+  extraPassivesFixed?: WikiExtraPassiveEntry[];
+  extraPassivesMain?: WikiExtraPassiveEntry[];
+  extraPassivesEvent?: WikiExtraPassiveEntry[];
+  appendSkills: WikiSkillDetail[];
+  ascensionMaterials: UpgradeStageCost[];
+  skillMaterials: UpgradeStageCost[];
+  appendMaterials: UpgradeStageCost[];
+  totalAscensionSkillMaterials: MaterialAmount[];
+  totalQp: number;
+  bondCeId: number | null;
+  bondCeName: string | null;
+  bondCeIcon: string | null;
+  costumes: WikiPortrait[];
+  mcLink: string | null;
+  untranslatedFields?: string[];
+}
+
+export interface WikiCeDetail {
+  id: number;
+  collectionNo: number;
+  name: string;
+  nameJp: string;
+  nameEn: string;
+  rarity: number;
+  cost: number;
+  lvMax: number;
+  atkBase: number;
+  atkMax: number;
+  hpBase: number;
+  hpMax: number;
+  illustrator: string;
+  obtain: string;
+  category: string;
+  icon: string | null;
+  portrait: string | null;
+  profile: string;
+  skills: WikiSkillDetail[];
+  bondSvtId: number | null;
+  bondSvtName: string | null;
+  bondSvtIcon: string | null;
+  untranslatedFields?: string[];
+}
+
+export interface ItemUsageEntry {
+  svtId: number;
+  collectionNo: number;
+  nameCn: string;
+  icon: string | null;
+  rarity: number;
+  ascension: number;
+  skill: number;
+  append: number;
+  total: number;
+}
+
+export interface WikiItemDetail {
+  id: number;
+  name: string;
+  nameJp: string;
+  nameEn: string;
+  rarity: number;
+  itemType: string;
+  category: string;
+  icon: string | null;
+  detail: string;
+  usedBy: ItemUsageEntry[];
+  untranslatedFields?: string[];
+}
+
+export interface WikiMysticCodeDetail {
+  id: number;
+  name: string;
+  nameJp: string;
+  nameEn: string;
+  detail: string;
+  maxLv: number;
+  totalExp: number;
+  icon: string | null;
+  figureMale: string | null;
+  figureFemale: string | null;
+  faceMale: string | null;
+  faceFemale: string | null;
+  skills: WikiSkillDetail[];
+  untranslatedFields?: string[];
+}
+
+export interface WikiCommandCodeDetail {
+  id: number;
+  collectionNo: number;
+  name: string;
+  nameJp: string;
+  nameEn: string;
+  rarity: number;
+  illustrator: string;
+  comment: string;
+  icon: string | null;
+  portrait: string | null;
+  skills: WikiSkillDetail[];
+  untranslatedFields?: string[];
+}
+
+export interface WikiLoreComment {
+  id: number;
+  title: string;
+  condMessage: string;
+  comment: string;
+}
+
+export interface WikiVoiceLine {
+  key: string;
+  name: string;
+  subtitle: string;
+  audioUrl: string | null;
+  condHint?: string;
+  svtId?: number;
+  groupType?: string;
+  voicePrefix?: number;
+  form?: number[];
+  voiceIds?: string[];
+  audioAssets?: string[];
+  delay?: number[];
+  subtitleJp?: string | null;
+  subtitleCn?: string | null;
+  jpSource?: string | null;
+  cnSource?: string | null;
+  relatedSvtIds?: number[];
+}
+
+export interface WikiVoiceGroup {
+  groupType: string;
+  label: string;
+  lines: WikiVoiceLine[];
+}
+
+export interface WikiServantLore {
+  id: number;
+  sourceRegion: string;
+  comments: WikiLoreComment[];
+  voiceGroups: WikiVoiceGroup[];
+}
+
+export type WikiTranslationKind = 'servant' | 'craftEssence' | 'commandCode' | 'mysticCode' | 'item';
+
+export interface WikiAiTranslationRecord {
+  kind: WikiTranslationKind;
+  id: number;
+  enabled: boolean;
+  model: string;
+  updatedAt: string;
+  fields: Record<string, string>;
+}
+
+const DEFAULT_STATUS: ChaldeaDataStatus = {
+  phase: 'checking',
+  ready: false,
+  hasCache: false,
+  dataVersion: 0,
+  updatedUtc: '',
+  progress: 0,
+  completedFiles: 0,
+  totalFiles: 0,
+  currentFile: '',
+  detail: '正在检查本地图鉴数据…',
+  error: null,
+  mirrorCn: true,
+  atlasMirrorCn: true,
+  servantCount: 0,
+  ceCount: 0,
+  itemCount: 0,
+  mcCount: 0,
+  ccCount: 0,
+  cacheSizeBytes: 0,
+};
+
+const isTauriRuntime = () =>
+  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+async function callWithTimeoutRetry<T>(
+  fn: () => Promise<T>,
+  timeoutMs: number,
+  maxAttempts: number,
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const p = fn();
+      void p.catch(() => {});
+      return await Promise.race([
+        p,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('IPC_TIMEOUT')), timeoutMs);
+        }),
+      ]);
+    } catch (err) {
+      lastError = err;
+      if (attempt + 1 < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError ?? 'IPC_TIMEOUT'));
+}
+
+async function fetchStatusBackend(): Promise<ChaldeaDataStatus> {
+  if (isTauriRuntime()) {
+    return callWithTimeoutRetry(() => invoke<ChaldeaDataStatus>('chaldea_data_status'), 600, 6);
+  }
+  const resp = await fetch('/api/chaldea/status');
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  return (await resp.json()) as ChaldeaDataStatus;
+}
+
+async function fetchIndexBackend(): Promise<WikiIndexPayload> {
+  if (isTauriRuntime()) {
+    return callWithTimeoutRetry(() => invoke<WikiIndexPayload>('chaldea_get_wiki_index'), 6000, 2);
+  }
+  const resp = await fetch('/api/chaldea/index');
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  return (await resp.json()) as WikiIndexPayload;
+}
+
+const servantDetailCache = new Map<number, WikiServantDetail>();
+const skillDetailCache = new Map<string, WikiSkillDetail>();
+const ceDetailCache = new Map<number, WikiCeDetail>();
+const itemDetailCache = new Map<number, WikiItemDetail>();
+const mcDetailCache = new Map<number, WikiMysticCodeDetail>();
+const ccDetailCache = new Map<number, WikiCommandCodeDetail>();
+const loreCache = new Map<number, WikiServantLore>();
+
+export function clearChaldeaDetailCaches(): void {
+  servantDetailCache.clear();
+  skillDetailCache.clear();
+  ceDetailCache.clear();
+  itemDetailCache.clear();
+  mcDetailCache.clear();
+  ccDetailCache.clear();
+  loreCache.clear();
+}
+
+export async function fetchServantLore(id: number, forceRefresh = false): Promise<WikiServantLore> {
+  if (!forceRefresh) {
+    const hit = loreCache.get(id);
+    if (hit) return hit;
+  }
+  const data = isTauriRuntime()
+    ? await invoke<WikiServantLore>('chaldea_get_servant_lore', { id, forceRefresh })
+    : ((await (await fetch(`/api/chaldea/servant/${id}/lore`)).json()) as WikiServantLore);
+  loreCache.set(id, data);
+  return data;
+}
+
+export async function fetchAiTranslation(
+  kind: WikiTranslationKind,
+  id: number,
+): Promise<WikiAiTranslationRecord | null> {
+  if (!isTauriRuntime()) {
+    try {
+      const raw = localStorage.getItem(`fgaa_wiki_tr_${kind}_${id}`);
+      return raw ? (JSON.parse(raw) as WikiAiTranslationRecord) : null;
+    } catch {
+      return null;
+    }
+  }
+  return invoke<WikiAiTranslationRecord | null>('chaldea_get_ai_translation', { kind, id });
+}
+
+export async function saveAiTranslation(
+  record: WikiAiTranslationRecord,
+): Promise<WikiAiTranslationRecord> {
+  if (!isTauriRuntime()) {
+    try {
+      localStorage.setItem(`fgaa_wiki_tr_${record.kind}_${record.id}`, JSON.stringify(record));
+    } catch {
+      // ignore storage quota errors
+    }
+    return record;
+  }
+  return invoke<WikiAiTranslationRecord>('chaldea_save_ai_translation', { record });
+}
+
+export async function setAiTranslationEnabled(
+  kind: WikiTranslationKind,
+  id: number,
+  enabled: boolean,
+): Promise<WikiAiTranslationRecord | null> {
+  if (!isTauriRuntime()) {
+    const existing = await fetchAiTranslation(kind, id);
+    if (!existing) return null;
+    return saveAiTranslation({ ...existing, enabled });
+  }
+  return invoke<WikiAiTranslationRecord | null>('chaldea_set_ai_translation_enabled', {
+    kind,
+    id,
+    enabled,
+  });
+}
+
+export async function deleteAiTranslation(
+  kind: WikiTranslationKind,
+  id: number,
+): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    try {
+      localStorage.removeItem(`fgaa_wiki_tr_${kind}_${id}`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return invoke<boolean>('chaldea_delete_ai_translation', { kind, id });
+}
+
+export async function fetchServantDetail(id: number): Promise<WikiServantDetail> {
+  const hit = servantDetailCache.get(id);
+  if (hit) return hit;
+  const data = isTauriRuntime()
+    ? await invoke<WikiServantDetail>('chaldea_get_servant_detail', { id, region: 'cn' })
+    : ((await (await fetch(`/api/chaldea/servant/${id}`)).json()) as WikiServantDetail);
+  servantDetailCache.set(id, data);
+  return data;
+}
+
+export async function fetchSkillDetail(id: number, region = 'cn'): Promise<WikiSkillDetail> {
+  const key = `${region}:${id}`;
+  const hit = skillDetailCache.get(key);
+  if (hit) return hit;
+  const data = isTauriRuntime()
+    ? await invoke<WikiSkillDetail>('chaldea_get_skill_detail', { id, region })
+    : ((await (await fetch(`/api/chaldea/skill/${id}?region=${encodeURIComponent(region)}`)).json()) as WikiSkillDetail);
+  skillDetailCache.set(key, data);
+  return data;
+}
+
+export async function fetchCeDetail(id: number): Promise<WikiCeDetail> {
+  const hit = ceDetailCache.get(id);
+  if (hit) return hit;
+  const data = isTauriRuntime()
+    ? await invoke<WikiCeDetail>('chaldea_get_ce_detail', { id, region: 'cn' })
+    : ((await (await fetch(`/api/chaldea/ce/${id}`)).json()) as WikiCeDetail);
+  ceDetailCache.set(id, data);
+  return data;
+}
+
+export async function fetchItemDetail(id: number): Promise<WikiItemDetail> {
+  const hit = itemDetailCache.get(id);
+  if (hit) return hit;
+  const data = isTauriRuntime()
+    ? await invoke<WikiItemDetail>('chaldea_get_item_detail', { id, region: 'cn' })
+    : ((await (await fetch(`/api/chaldea/item/${id}`)).json()) as WikiItemDetail);
+  itemDetailCache.set(id, data);
+  return data;
+}
+
+export async function fetchMysticCodeDetail(id: number): Promise<WikiMysticCodeDetail> {
+  const hit = mcDetailCache.get(id);
+  if (hit) return hit;
+  const data = isTauriRuntime()
+    ? await invoke<WikiMysticCodeDetail>('chaldea_get_mystic_code_detail', { id, region: 'cn' })
+    : ((await (await fetch(`/api/chaldea/mc/${id}`)).json()) as WikiMysticCodeDetail);
+  mcDetailCache.set(id, data);
+  return data;
+}
+
+export async function fetchCommandCodeDetail(id: number): Promise<WikiCommandCodeDetail> {
+  const hit = ccDetailCache.get(id);
+  if (hit) return hit;
+  const data = isTauriRuntime()
+    ? await invoke<WikiCommandCodeDetail>('chaldea_get_command_code_detail', { id, region: 'cn' })
+    : ((await (await fetch(`/api/chaldea/cc/${id}`)).json()) as WikiCommandCodeDetail);
+  ccDetailCache.set(id, data);
+  return data;
+}
+
+interface ChaldeaDataStore {
+  status: ChaldeaDataStatus;
+  wikiIndex: WikiIndexPayload | null;
+  /** True while the App Startup Screen is handling initial Chaldea check/download. */
+  bootGateActive: boolean;
+  /** True if user chose "暂不下载，先进入应用" on startup screen. */
+  bootSkipped: boolean;
+  /** True once initial boot check has started. */
+  bootStarted: boolean;
+  backgroundUpdating: boolean;
+  initAtAppBoot: () => Promise<void>;
+  refreshIndex: () => Promise<WikiIndexPayload | null>;
+  syncData: (opts?: { force?: boolean; mirrorCn?: boolean; background?: boolean }) => Promise<void>;
+  cancelSync: () => Promise<void>;
+  clearCache: () => Promise<void>;
+  skipBootDownload: (opts?: { cancel?: boolean }) => void;
+  resetForTests: (overrides?: Partial<ChaldeaDataStore>) => void;
+}
+
+let statusUnlisten: UnlistenFn | null = null;
+let statusListenerPending: Promise<void> | null = null;
+let inFlightBoot: Promise<void> | null = null;
+let inFlightIndexRefresh: Promise<WikiIndexPayload | null> | null = null;
+let activeForegroundSyncSeq = 0;
+let userCancelledSync = false;
+
+function isPreHostReadyError(message: string): boolean {
+  return message.includes('Mobile paths not initialized') || message.includes('IPC_TIMEOUT');
+}
+
+async function ensureStatusListener(): Promise<void> {
+  if (!isTauriRuntime() || statusUnlisten) return;
+  if (statusListenerPending) {
+    await statusListenerPending;
+    return;
+  }
+
+  const setup = (async () => {
+    try {
+      const listenPromise = listen<ChaldeaDataStatus>(CHALDEA_DATA_STATUS_EVENT, (event) => {
+        const payload = event.payload;
+        if (!payload) return;
+        const prev = useChaldeaDataStore.getState();
+        useChaldeaDataStore.setState({
+          status: payload,
+          ...(payload.ready && prev.bootGateActive ? { bootGateActive: false } : {}),
+        });
+        if (payload.ready) {
+          const prevVersion = prev.wikiIndex?.dataVersion ?? 0;
+          if (!prev.wikiIndex || payload.dataVersion !== prevVersion) {
+            void useChaldeaDataStore.getState().refreshIndex();
+          }
+        }
+      });
+
+      void listenPromise.then(
+        (unlisten) => {
+          if (!statusUnlisten) {
+            statusUnlisten = unlisten;
+          } else {
+            try {
+              unlisten();
+            } catch {
+              // ignore duplicate unlisten
+            }
+          }
+        },
+        () => {
+          // Allow retry on subsequent boot/sync calls if early Android IPC wasn't attached yet.
+        },
+      );
+
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        listenPromise.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 500);
+        }),
+      ]);
+      clearTimeout(timer);
+    } catch {
+      // Non-fatal in test/browser environments.
+    } finally {
+      statusListenerPending = null;
+    }
+  })();
+
+  statusListenerPending = setup;
+  await setup;
+}
+
+export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
+  status: DEFAULT_STATUS,
+  wikiIndex: null,
+  bootGateActive: isTauriRuntime(),
+  bootSkipped: false,
+  bootStarted: false,
+  backgroundUpdating: false,
+
+  refreshIndex: async () => {
+    if (inFlightIndexRefresh) return inFlightIndexRefresh;
+    inFlightIndexRefresh = (async () => {
+      try {
+        const t0 = performance.now();
+        const idx = await fetchIndexBackend();
+        clearChaldeaDetailCaches();
+        set({ wikiIndex: idx });
+        markStartup('chaldea_index_ready', {
+          once: true,
+          durationMs: performance.now() - t0,
+          detail: {
+            servants: idx.servants.length,
+            craftEssences: idx.craftEssences.length,
+            items: idx.items.length,
+            nativeRust: true,
+          },
+        });
+        return idx;
+      } catch {
+        return null;
+      } finally {
+        inFlightIndexRefresh = null;
+      }
+    })();
+    return inFlightIndexRefresh;
+  },
+
+  initAtAppBoot: async () => {
+    if (inFlightBoot) return inFlightBoot;
+    if (get().bootStarted) return;
+    set({ bootStarted: true });
+
+    const run = (async () => {
+      if (!isTauriRuntime()) {
+        // Non-Tauri environment (tests or standalone web): try HTTP non-blockingly and dismiss boot gate.
+        set({ bootGateActive: false });
+        try {
+          const st = await fetchStatusBackend();
+          set({ status: st });
+          if (st.ready) {
+            await get().refreshIndex();
+          }
+        } catch {
+          // Ignore in unit tests without backend.
+        }
+        return;
+      }
+
+      await ensureStatusListener();
+
+      try {
+        let st = await fetchStatusBackend();
+        set({ status: st });
+
+        // Wait briefly if Rust background prewarm is still finishing (normally < 15ms).
+        let polls = 0;
+        while (st.phase === 'checking' && polls < 40) {
+          await new Promise((r) => setTimeout(r, 25));
+          st = await fetchStatusBackend();
+          set({ status: st });
+          polls += 1;
+        }
+
+        // On Android cold start, init_mobile_paths may still be extracting embedded assets.
+        // Defer cleanly instead of falling into an error state so ProductShell retries once pathsReady flips true.
+        if (st.phase === 'checking' && !useHostReadinessStore.getState().pathsReady) {
+          set({ bootStarted: false });
+          return;
+        }
+
+        if (st.ready) {
+          // Local cache HIT: load compact index (~10ms) and enter App immediately with ZERO inner loader!
+          await get().refreshIndex();
+          set({ bootGateActive: false });
+          // Schedule silent background version check after user is comfortably browsing.
+          if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+            window.setTimeout(() => {
+              void get().syncData({ force: false, background: true });
+            }, 4500);
+          }
+          return;
+        }
+
+        if (userCancelledSync) return;
+
+        // Local cache MISSING: keep user on App Startup Screen (unless already skipped) and download cleanly!
+        // Even if the user dismissed the boot gate early, continue the ~5 MB download seamlessly in the background.
+        if (!get().bootSkipped) {
+          set({ bootGateActive: true });
+        }
+        await get().syncData({ force: false, mirrorCn: st.mirrorCn });
+        if (get().status.ready) {
+          if (!get().wikiIndex) {
+            await get().refreshIndex();
+          }
+          if (get().bootGateActive) {
+            set({ bootGateActive: false });
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isPreHostReadyError(msg) && !useHostReadinessStore.getState().pathsReady) {
+          set({ bootStarted: false });
+          return;
+        }
+        if (userCancelledSync) return;
+        set((prev) => ({
+          status: {
+            ...prev.status,
+            phase: 'error',
+            error: msg,
+            detail: msg,
+          },
+        }));
+      }
+    })().finally(() => {
+      inFlightBoot = null;
+    });
+
+    inFlightBoot = run;
+    return run;
+  },
+
+  syncData: async (opts) => {
+    const background = opts?.background === true;
+    let mySeq = activeForegroundSyncSeq;
+    if (background) {
+      set({ backgroundUpdating: true });
+    } else {
+      userCancelledSync = false;
+      mySeq = ++activeForegroundSyncSeq;
+      set((prev) => ({
+        status: {
+          ...prev.status,
+          error: null,
+          ...(opts?.mirrorCn !== undefined ? { mirrorCn: opts.mirrorCn } : {}),
+        },
+      }));
+    }
+    try {
+      await ensureStatusListener();
+      const next = isTauriRuntime()
+        ? await invoke<ChaldeaDataStatus>('chaldea_sync_data', {
+            force: opts?.force ?? false,
+            mirrorCn: opts?.mirrorCn ?? null,
+          })
+        : ((await (await fetch('/api/chaldea/sync', { method: 'POST' })).json()) as ChaldeaDataStatus);
+      if (!background && mySeq !== activeForegroundSyncSeq) {
+        return;
+      }
+      set({ status: next });
+      if (next.ready) {
+        const prevVersion = get().wikiIndex?.dataVersion ?? 0;
+        if (!get().wikiIndex || next.dataVersion !== prevVersion || opts?.force) {
+          await get().refreshIndex();
+        }
+        if (get().bootGateActive) {
+          set({ bootGateActive: false });
+        }
+      }
+    } catch (err) {
+      if (!background && mySeq === activeForegroundSyncSeq) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isPreHostReadyError(msg) && !useHostReadinessStore.getState().pathsReady) {
+          set({ bootStarted: false });
+          return;
+        }
+        set((prev) => ({
+          status: {
+            ...prev.status,
+            phase: prev.status.hasCache ? 'ready' : 'error',
+            error: msg,
+            detail: msg,
+          },
+        }));
+      }
+    } finally {
+      if (background) {
+        set({ backgroundUpdating: false });
+      }
+    }
+  },
+
+  cancelSync: async () => {
+    userCancelledSync = true;
+    if (isTauriRuntime()) {
+      await invoke('chaldea_cancel_sync').catch(() => {});
+    }
+  },
+
+  clearCache: async () => {
+    if (isTauriRuntime()) {
+      const next = await invoke<ChaldeaDataStatus>('chaldea_clear_cache');
+      clearChaldeaDetailCaches();
+      set({ status: next, wikiIndex: null });
+    }
+  },
+
+  skipBootDownload: (opts) => {
+    if (opts?.cancel === true) {
+      userCancelledSync = true;
+      void get().cancelSync();
+    }
+    set({ bootSkipped: true, bootGateActive: false });
+  },
+
+  resetForTests: (overrides) => {
+    inFlightBoot = null;
+    inFlightIndexRefresh = null;
+    statusListenerPending = null;
+    activeForegroundSyncSeq = 0;
+    userCancelledSync = false;
+    const unlisten = statusUnlisten;
+    statusUnlisten = null;
+    if (unlisten) {
+      try {
+        void Promise.resolve(unlisten()).catch(() => {});
+      } catch {
+        // Ignore cleanup errors in mocked test environments.
+      }
+    }
+    clearChaldeaDetailCaches();
+    set({
+      status: { ...DEFAULT_STATUS },
+      wikiIndex: null,
+      bootGateActive: isTauriRuntime(),
+      bootSkipped: false,
+      bootStarted: false,
+      backgroundUpdating: false,
+      ...(overrides ?? {}),
+    });
+  },
+}));

@@ -1,8 +1,14 @@
 import { create } from 'zustand';
 
 export type ProductPage = 'chaldea' | 'automation' | 'battle' | 'assistant' | 'logs' | 'settings';
-export type AssistantSubTab = 'chat' | 'plans' | 'tasks';
-export type ChaldeaSubRoute = 'servants' | 'craftEssences' | 'items' | 'mysticCodes' | 'laplace';
+export type AssistantSubTab = 'chat' | 'history' | 'plans' | 'tasks' | 'skills';
+export type ChaldeaSubRoute =
+  | 'servants'
+  | 'craftEssences'
+  | 'items'
+  | 'mysticCodes'
+  | 'commandCodes'
+  | 'laplace';
 
 export type ChaldeaDataPhase =
   | 'idle'
@@ -28,6 +34,7 @@ export const CHALDEA_SUB_ROUTES: readonly ChaldeaSubRoute[] = [
   'craftEssences',
   'items',
   'mysticCodes',
+  'commandCodes',
   'laplace',
 ] as const;
 
@@ -58,18 +65,25 @@ export interface MobileSubHeader {
 interface ShellNavigationState {
   page: ProductPage;
   assistantSubTab: AssistantSubTab;
+  /** Currently opened chat session ID; null means blank new chat (persisted only on first send). */
+  activeChatSessionId: string | null;
   chaldeaRoute: ChaldeaSubRoute;
   chaldeaData: ChaldeaDataState;
+  chaldeaWarmupRequested: boolean;
   drawerOpen: boolean;
   battleDrawerSlot: HTMLElement | null;
   settingsDrawerSlot: HTMLElement | null;
   mobileSubHeaderStack: MobileSubHeader[];
   setPage: (page: ProductPage) => void;
   setAssistantSubTab: (tab: AssistantSubTab) => void;
+  setActiveChatSessionId: (sessionId: string | null) => void;
+  startNewChat: () => void;
+  openChatSession: (sessionId: string) => void;
   openScheduleTab: () => void;
   setChaldeaRoute: (route: ChaldeaSubRoute) => void;
   updateChaldeaData: (patch: Partial<ChaldeaDataState>) => void;
   skipChaldeaStartupDownload: () => void;
+  requestChaldeaWarmup: () => void;
   setDrawerOpen: (open: boolean) => void;
   closeDrawer: () => void;
   setBattleDrawerSlot: (slot: HTMLElement | null) => void;
@@ -83,8 +97,10 @@ interface ShellNavigationState {
 export const useShellNavigationStore = create<ShellNavigationState>((set) => ({
   page: isAndroidRuntime() ? 'chaldea' : 'automation',
   assistantSubTab: 'chat',
+  activeChatSessionId: null,
   chaldeaRoute: 'servants',
   chaldeaData: initialChaldeaData(),
+  chaldeaWarmupRequested: false,
   drawerOpen: false,
   battleDrawerSlot: null,
   settingsDrawerSlot: null,
@@ -92,9 +108,29 @@ export const useShellNavigationStore = create<ShellNavigationState>((set) => ({
   setPage: (page) =>
     set((state) => ({
       page,
+      // Re-entering assistant from another product tab starts a fresh blank chat by default
+      activeChatSessionId:
+        page === 'assistant' && state.page !== 'assistant' ? null : state.activeChatSessionId,
+      assistantSubTab:
+        page === 'assistant' && state.page !== 'assistant' ? 'chat' : state.assistantSubTab,
       mobileSubHeaderStack: page === state.page ? state.mobileSubHeaderStack : [],
     })),
   setAssistantSubTab: (assistantSubTab) => set({ assistantSubTab }),
+  setActiveChatSessionId: (activeChatSessionId) => set({ activeChatSessionId }),
+  startNewChat: () =>
+    set({
+      page: 'assistant',
+      assistantSubTab: 'chat',
+      activeChatSessionId: null,
+      drawerOpen: false,
+    }),
+  openChatSession: (sessionId) =>
+    set({
+      page: 'assistant',
+      assistantSubTab: 'chat',
+      activeChatSessionId: sessionId,
+      drawerOpen: false,
+    }),
   openScheduleTab: () => set({ page: 'assistant', assistantSubTab: 'plans', drawerOpen: false }),
   setChaldeaRoute: (chaldeaRoute) => set({ chaldeaRoute }),
   updateChaldeaData: (patch) =>
@@ -116,6 +152,8 @@ export const useShellNavigationStore = create<ShellNavigationState>((set) => ({
         skipped: true,
       },
     })),
+  requestChaldeaWarmup: () =>
+    set((state) => (state.chaldeaWarmupRequested ? state : { chaldeaWarmupRequested: true })),
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
   closeDrawer: () => set({ drawerOpen: false }),
   setBattleDrawerSlot: (battleDrawerSlot) => set({ battleDrawerSlot }),
@@ -139,6 +177,7 @@ export const useShellNavigationStore = create<ShellNavigationState>((set) => ({
     set({
       page: isAndroidRuntime() ? 'chaldea' : 'automation',
       assistantSubTab: 'chat',
+      activeChatSessionId: null,
       drawerOpen: false,
       mobileSubHeaderStack: [],
     }),

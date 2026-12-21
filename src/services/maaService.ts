@@ -1,4 +1,5 @@
 import { isAndroidNativeHost, useAndroidConnectionStore } from '@/fgaa/androidConnection';
+import { useHostReadinessStore } from '@/fgaa/hostReadinessStore';
 // MaaFramework 服务层
 // 封装 Tauri 命令调用，提供前端友好的 API
 
@@ -171,6 +172,14 @@ export interface SelfStopRequestedEvent {
 }
 
 /** MaaFramework 服务 */
+let maaInitInFlight: Promise<string> | null = null;
+let maaInitializedVersion: string | null = null;
+
+export function resetMaaInitCacheForTests(): void {
+  maaInitInFlight = null;
+  maaInitializedVersion = null;
+}
+
 export const maaService = {
   async pendingFocus(): Promise<
     {
@@ -203,32 +212,77 @@ export const maaService = {
     else await apiPost('/log-secrets', { secrets });
   },
   /**
-   * 初始化 MaaFramework
+   * 初始化 MaaFramework（单飞去重，避免延迟预热与首次连接并发重复加载）
    * @param libDir MaaFramework 库目录（可选，默认从 exe 目录/maafw 加载）
    * @returns 版本号
    */
   async init(libDir?: string): Promise<string> {
-    log.info('初始化 MaaFramework, libDir:', libDir || '(默认)');
-
-    if (!isTauri()) {
-      // 浏览器模式：查询后端是否已初始化，直接复用 Tauri WebView 的初始化结果
-      const result = await apiGet<{ initialized: boolean; version: string | null }>(
-        '/maa/initialized',
-      );
-      const version = result.version ?? '';
-      if (result.initialized) {
-        await syncMaaVersionToStore(version || 'unknown');
-        log.info('MaaFramework 已初始化 (HTTP)，版本:', version || '(未知)');
-      } else {
-        log.warn('MaaFramework 后端尚未初始化');
-      }
-      return version;
+    if (!libDir && maaInitializedVersion) {
+      return maaInitializedVersion;
+    }
+    if (!libDir && maaInitInFlight) {
+      return maaInitInFlight;
     }
 
-    const version = await invoke<string>('maa_init', { libDir: libDir || null });
-    await syncMaaVersionToStore(version);
-    log.info('MaaFramework 版本:', version);
-    return version;
+    const run = (async () => {
+      log.info('初始化 MaaFramework, libDir:', libDir || '(默认)');
+
+      if (!isTauri()) {
+        // 浏览器模式：查询后端是否已初始化，直接复用 Tauri WebView 的初始化结果
+        const result = await apiGet<{ initialized: boolean; version: string | null }>(
+          '/maa/initialized',
+        );
+        const version = result.version ?? '';
+        if (result.initialized) {
+          maaInitializedVersion = version || 'unknown';
+          useHostReadinessStore.getState().setMaaStateLocal('ready', null);
+          await syncMaaVersionToStore(version || 'unknown');
+          log.info('MaaFramework 已初始化 (HTTP)，版本:', version || '(未知)');
+        } else {
+          log.warn('MaaFramework 后端尚未初始化');
+        }
+        return version;
+      }
+
+      useHostReadinessStore.getState().setMaaStateLocal('loading', null);
+      try {
+        const version = await invoke<string>('maa_init', { libDir: libDir || null });
+        maaInitializedVersion = version || 'unknown';
+        useHostReadinessStore.getState().setMaaStateLocal('ready', null);
+        await syncMaaVersionToStore(version);
+        log.info('MaaFramework 版本:', version);
+        return version;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const isMissing = /not found|missing/i.test(msg);
+        useHostReadinessStore
+          .getState()
+          .setMaaStateLocal(isMissing ? 'missing' : 'error', msg);
+        throw err;
+      }
+    })();
+
+    if (!libDir) {
+      maaInitInFlight = run.finally(() => {
+        maaInitInFlight = null;
+      });
+      return maaInitInFlight;
+    }
+    return run;
+  },
+
+  /**
+   * 确保自动化组件已按需加载；缺失或未就绪时明确报错，防止执行入口误触发。
+   */
+  async ensureInitialized(): Promise<string> {
+    const readiness = useHostReadinessStore.getState();
+    if (!readiness.pathsReady) {
+      throw new Error('本地服务尚未就绪，请稍候重试');
+    }
+    if (readiness.maaState === 'missing') {
+      throw new Error(readiness.maaError || '未找到 MaaFramework 组件');
+    }
+    return this.init();
   },
 
   /**
@@ -313,6 +367,7 @@ export const maaService = {
    * 查找 ADB 设备
    */
   async findAdbDevices(): Promise<AdbDevice[]> {
+    if (isTauri()) await this.ensureInitialized();
     log.info('搜索 ADB 设备...');
     const devices = isTauri()
       ? await invoke<AdbDevice[]>('maa_find_adb_devices')
@@ -333,6 +388,7 @@ export const maaService = {
    */
   async findWin32Windows(classRegex?: string, windowRegex?: string): Promise<Win32Window[]> {
     try {
+      if (isTauri()) await this.ensureInitialized();
       log.info(
         '搜索桌面窗口, classRegex:',
         classRegex || '(无)',
@@ -450,6 +506,7 @@ export const maaService = {
         return result.connId;
       }
 
+      if (isTauri()) await this.ensureInitialized();
       const ctrlId = await invoke<number>('maa_connect_controller', {
         instanceId,
         config,
@@ -498,6 +555,7 @@ export const maaService = {
       log.info('资源加载请求已发送 (HTTP), resIds:', resIds);
       return resIds;
     }
+    await this.ensureInitialized();
     const resIds = await invoke<number[]>('maa_load_resource', { instanceId, paths });
     log.info('资源加载请求已发送, resIds:', resIds);
     return resIds;
@@ -556,6 +614,7 @@ export const maaService = {
     pipelineOverride: string = '{}',
     selectedTaskId?: string,
   ): Promise<number> {
+    if (isTauri()) await this.ensureInitialized();
     await this.registerLogSecrets();
     log.info(
       '运行任务, 实例:',
@@ -774,6 +833,7 @@ export const maaService = {
     logRedactSecrets?: string[],
     startupRun = false,
   ): Promise<number[]> {
+    if (isTauri()) await this.ensureInitialized();
     await this.registerLogSecrets(logRedactSecrets);
     log.info('启动任务, 实例:', instanceId, ', 任务数:', tasks.length, ', cwd:', cwd || '.');
     tasks.forEach((task, i) => {

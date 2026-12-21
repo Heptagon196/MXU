@@ -564,6 +564,27 @@ async fn start_single_agent(
 
         // 启动子进程
         let mut args = agent.child_args.clone().unwrap_or_default();
+        // Slim Windows distribution: rewrite `--mxu ./maafw` when the legacy sibling folder is absent
+        // so the JVM Agent loads MaaFramework.dll & MaaAgentServer.dll from the verified component dir.
+        if let Some(mxu_idx) = args.iter().position(|a| a == "--mxu") {
+            if let Some(dir_arg) = args.get_mut(mxu_idx + 1) {
+                let candidate = Path::new(&cwd).join(dir_arg.as_str());
+                let has_legacy_maa = candidate.join("MaaFramework.dll").is_file()
+                    || candidate.join("libMaaFramework.so").is_file()
+                    || candidate.join("libMaaFramework.dylib").is_file();
+                if !has_legacy_maa {
+                    if let Some(component_maa) = crate::automation_component::resolve_active_maafw_dir() {
+                        info!(
+                            "[agent#{}] Redirecting --mxu from {} to verified component dir {}",
+                            agent_index,
+                            dir_arg,
+                            component_maa.display()
+                        );
+                        *dir_arg = component_maa.to_string_lossy().to_string();
+                    }
+                }
+            }
+        }
         args.push(socket_id.clone());
 
         let child_exec = agent.child_exec.trim();
@@ -1135,6 +1156,7 @@ pub async fn maa_start_tasks(
     controller_info: Option<ControllerInfo>,
     startup_run: Option<bool>,
 ) -> Result<Vec<i64>, String> {
+    super::maa_core::ensure_maa_loaded()?;
     start_tasks_impl(
         app,
         &state,

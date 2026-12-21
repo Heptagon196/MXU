@@ -16,7 +16,14 @@ export interface ToolExecutionContext {
   sessionScope: AiSessionScope;
   artifacts: ArtifactStore;
   taskCenter?: LongTaskCenter;
+  /** Per-turn chat run ID (never implies a LongTaskCenter job). */
+  runId?: string;
+  /** Resumable background job ID if and only if this execution belongs to a LongTaskCenter job. */
   taskId?: string;
+  /** Callback invoked when a tool submits a real resumable job to LongTaskCenter. */
+  attachJobId?: (jobId: string) => void;
+  /** Session ID originating this turn, for linking independent jobs back to chat. */
+  sourceSessionId?: string;
   signal?: AbortSignal;
   /** Optional idempotency key for write/action tools. */
   idempotencyKey?: string;
@@ -104,6 +111,138 @@ export class HostToolRegistry {
 
   listNames(): string[] {
     return [...this.specs.keys()].sort();
+  }
+
+  listSpecs(): HostToolSpec[] {
+    return [...this.specs.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /**
+   * Derive the unified host-registered tool inventory for a session scope,
+   * strictly separating discoverable, wired, approval-required, and executable tools.
+   */
+  describeCapabilities(options: {
+    sessionScope: AiSessionScope;
+    grantedTools?: ReadonlySet<string>;
+    allowNetworkPublicRead?: boolean;
+  }): Array<{
+    name: string;
+    label: string;
+    effect: ToolEffectKind;
+    discoverable: boolean;
+    wired: boolean;
+    approvalRequired: boolean;
+    executable: boolean;
+    reason?: string;
+  }> {
+    const out: Array<{
+      name: string;
+      label: string;
+      effect: ToolEffectKind;
+      discoverable: boolean;
+      wired: boolean;
+      approvalRequired: boolean;
+      executable: boolean;
+      reason?: string;
+    }> = [];
+    for (const spec of this.listSpecs()) {
+      const inScope = spec.allowedScopes.includes(options.sessionScope);
+      const isPrivileged =
+        spec.effect === 'privileged_game_read' || spec.effect === 'privileged_game_input';
+      const mcpBlocked = options.sessionScope === 'mcp' && isPrivileged;
+      const networkBlocked =
+        options.allowNetworkPublicRead === false && spec.effect === 'network_public_read';
+      const approvalRequired = isPrivileged || spec.name === 'permission.request';
+      const discoverable = inScope && !mcpBlocked;
+      const wired = true;
+      const granted = options.grantedTools ? options.grantedTools.has(spec.name) : discoverable;
+      const executable = discoverable && wired && granted && !networkBlocked;
+      let reason: string | undefined;
+      if (mcpBlocked) reason = 'MCP_PRIVILEGED_BLOCKED';
+      else if (!inScope) reason = `SCOPE_NOT_ALLOWED:${options.sessionScope}`;
+      else if (networkBlocked) reason = 'NETWORK_PUBLIC_READ_DISABLED';
+      else if (!granted) reason = 'NOT_GRANTED';
+      out.push({
+        name: spec.name,
+        label: spec.label,
+        effect: spec.effect,
+        discoverable,
+        wired,
+        approvalRequired,
+        executable,
+        reason,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Derive the default host-permitted tools for a given session scope directly from the
+   * live registry, preventing stale or phantom tool names from breaking discovery.
+   */
+  deriveDefaultGrantedTools(
+    sessionScope: AiSessionScope,
+    options?: { includePrivileged?: boolean; includeNetworkPublicRead?: boolean },
+  ): string[] {
+    const includePrivileged = options?.includePrivileged ?? false;
+    const includeNetwork = options?.includeNetworkPublicRead ?? true;
+    const result: string[] = [];
+    for (const spec of this.listSpecs()) {
+      if (!spec.allowedScopes.includes(sessionScope)) continue;
+      const isPrivileged =
+        spec.effect === 'privileged_game_read' || spec.effect === 'privileged_game_input';
+      if (isPrivileged && !includePrivileged) continue;
+      if (spec.effect === 'network_public_read' && !includeNetwork) continue;
+      result.push(spec.name);
+    }
+    return result;
+  }
+
+  /**
+   * Startup integrity check: detect invalid tool names in granted lists or unreachable
+   * skill tool dependencies.
+   */
+  validateDiscoveryIntegrity(params: {
+    skills: ReadonlyArray<{ id: string; tools: readonly string[] }>;
+    grantedTools?: readonly string[];
+    alwaysExposedTools?: readonly string[];
+  }): {
+    ok: boolean;
+    invalidGrantedTools: string[];
+    invalidAlwaysExposedTools: string[];
+    unreachableSkillTools: Array<{ skillId: string; toolName: string; reason: 'unregistered' | 'not_granted' }>;
+  } {
+    const builtinDiscovery = new Set(['skills.find', 'skills.open']);
+    const invalidGrantedTools = (params.grantedTools ?? []).filter(
+      (name) => !builtinDiscovery.has(name) && !this.specs.has(name),
+    );
+    const invalidAlwaysExposedTools = (params.alwaysExposedTools ?? []).filter(
+      (name) => !builtinDiscovery.has(name) && !this.specs.has(name),
+    );
+    const grantedSet = params.grantedTools ? new Set(params.grantedTools) : null;
+    const unreachableSkillTools: Array<{
+      skillId: string;
+      toolName: string;
+      reason: 'unregistered' | 'not_granted';
+    }> = [];
+    for (const skill of params.skills) {
+      for (const toolName of skill.tools) {
+        if (!this.specs.has(toolName)) {
+          unreachableSkillTools.push({ skillId: skill.id, toolName, reason: 'unregistered' });
+        } else if (grantedSet && !grantedSet.has(toolName)) {
+          unreachableSkillTools.push({ skillId: skill.id, toolName, reason: 'not_granted' });
+        }
+      }
+    }
+    return {
+      ok:
+        invalidGrantedTools.length === 0 &&
+        invalidAlwaysExposedTools.length === 0 &&
+        unreachableSkillTools.length === 0,
+      invalidGrantedTools,
+      invalidAlwaysExposedTools,
+      unreachableSkillTools,
+    };
   }
 
   /**

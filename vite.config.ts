@@ -50,11 +50,14 @@ export default defineConfig(async () => ({
         manualChunks(id) {
           const normalizedId = id.replace(/\\/g, "/");
           if (normalizedId.includes("node_modules")) {
-            // React 核心 - 必须精确匹配 react-dom
-            if (normalizedId.includes("/react-dom/")) {
-              return "vendor-react-dom";
-            }
-            if (normalizedId.includes("/react/")) {
+            // React 核心与国际化统一并入 vendor-react，避免 react/react-dom 跨 chunk 循环依赖导致运行时 TDZ 错误
+            if (
+              normalizedId.includes("/react-dom/") ||
+              normalizedId.includes("/react/") ||
+              normalizedId.includes("/scheduler/") ||
+              normalizedId.includes("/i18next/") ||
+              normalizedId.includes("/react-i18next/")
+            ) {
               return "vendor-react";
             }
             // Markdown 渲染
@@ -69,10 +72,6 @@ export default defineConfig(async () => ({
               normalizedId.includes("/loglevel/")
             ) {
               return "vendor-utils";
-            }
-            // 国际化（并入 React vendor，避免 chunk 环依赖）
-            if (normalizedId.includes("/i18next/") || normalizedId.includes("/react-i18next/")) {
-              return "vendor-react";
             }
             // UI 组件
             if (

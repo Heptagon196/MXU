@@ -1,7 +1,8 @@
 use crate::fgaa_storage::{atomic_write, storage_root};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -9,6 +10,7 @@ use std::sync::{
     Arc, Mutex, OnceLock,
 };
 use std::time::{Duration, Instant};
+use tauri::Emitter;
 
 const AI_CONFIG_VERSION: u32 = 1;
 const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
@@ -156,6 +158,23 @@ pub struct AiProxyChatRequest {
     pub max_tokens: Option<u32>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub stream: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProxyStreamEvent {
+    pub request_id: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -564,10 +583,42 @@ fn classify_http_error(status: u16, body: &str, secret: Option<&str>) -> String 
     }
 }
 
-async fn execute_proxy_chat(
+struct InFlightGuard {
+    request_id: String,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut inflight) = in_flight_map().lock() {
+            inflight.remove(&self.request_id);
+        }
+    }
+}
+
+fn register_in_flight(request_id: &str) -> (Arc<AtomicBool>, InFlightGuard) {
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut inflight = in_flight_map().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = inflight.insert(request_id.to_owned(), cancel_flag.clone()) {
+            prev.store(true, Ordering::SeqCst);
+        }
+    }
+    (
+        cancel_flag,
+        InFlightGuard {
+            request_id: request_id.to_owned(),
+        },
+    )
+}
+
+pub async fn execute_proxy_chat_stream<F>(
     root: &Path,
     request: AiProxyChatRequest,
-) -> Result<AiProxyChatResponse, String> {
+    mut on_event: F,
+) -> Result<AiProxyChatResponse, String>
+where
+    F: FnMut(AiProxyStreamEvent),
+{
     if request.request_id.trim().is_empty() {
         return Err("requestId cannot be empty".into());
     }
@@ -596,24 +647,23 @@ async fn execute_proxy_chat(
         return Err("AI model cannot be empty".into());
     }
 
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut inflight = in_flight_map().lock().unwrap_or_else(|e| e.into_inner());
-        inflight.insert(request.request_id.clone(), cancel_flag.clone());
-    }
-
+    let (cancel_flag, _guard) = register_in_flight(&request.request_id);
     let started = Instant::now();
-    let timeout = Duration::from_millis(request.timeout_ms.unwrap_or(60_000).clamp(1_000, 180_000));
+    let timeout = Duration::from_millis(request.timeout_ms.unwrap_or(90_000).clamp(1_000, 300_000));
     let client = reqwest::Client::builder()
         .timeout(timeout)
         .build()
         .map_err(|e| format!("AI_NETWORK_ERROR: {e}"))?;
 
+    let want_stream = request.stream.unwrap_or(true);
     let mut body = json!({
         "model": model,
         "messages": request.messages,
-        "stream": false,
+        "stream": want_stream,
     });
+    if want_stream {
+        body["stream_options"] = json!({ "include_usage": true });
+    }
     if let Some(tools) = &request.tools {
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools.clone());
@@ -629,10 +679,22 @@ async fn execute_proxy_chat(
         body["max_tokens"] = json!(max_tokens);
     }
 
+    on_event(AiProxyStreamEvent {
+        request_id: request.request_id.clone(),
+        kind: "stage".into(),
+        text: None,
+        stage_label: Some("正在连接模型服务…".into()),
+        finish_reason: None,
+        error_message: None,
+    });
+
     let endpoint = build_chat_completions_url(&provider.base_url);
     let mut builder = client
         .post(&endpoint)
         .header("Content-Type", "application/json");
+    if want_stream {
+        builder = builder.header("Accept", "text/event-stream");
+    }
     if let Some(key) = secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         builder = builder.header("Authorization", format!("Bearer {key}"));
     }
@@ -646,27 +708,14 @@ async fn execute_proxy_chat(
                 if cancel_check.load(Ordering::SeqCst) {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
         } => {
-            if let Ok(mut inflight) = in_flight_map().lock() {
-                inflight.remove(&request.request_id);
-            }
             let elapsed = started.elapsed().as_millis() as u64;
             record_usage(&request.provider_id, false, true, None, elapsed);
             return Err("AI_CANCELLED: Request cancelled by user".into());
         }
     };
-
-    if let Ok(mut inflight) = in_flight_map().lock() {
-        inflight.remove(&request.request_id);
-    }
-
-    if cancel_flag.load(Ordering::SeqCst) {
-        let elapsed = started.elapsed().as_millis() as u64;
-        record_usage(&request.provider_id, false, true, None, elapsed);
-        return Err("AI_CANCELLED: Request cancelled by user".into());
-    }
 
     let response = match response_result {
         Ok(resp) => resp,
@@ -679,27 +728,268 @@ async fn execute_proxy_chat(
     };
 
     let status_code = response.status().as_u16();
-    let text = match response.text().await {
-        Ok(t) => t,
-        Err(err) => {
-            let elapsed = started.elapsed().as_millis() as u64;
-            record_usage(&request.provider_id, false, false, None, elapsed);
-            let safe = redact_secret_from_text(&err.to_string(), secret.as_deref());
-            return Err(format!("AI_NETWORK_ERROR: {safe}"));
-        }
-    };
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
 
-    let duration_ms = started.elapsed().as_millis() as u64;
     if !(200..300).contains(&status_code) {
+        let text = response.text().await.unwrap_or_default();
+        let duration_ms = started.elapsed().as_millis() as u64;
         record_usage(&request.provider_id, false, false, None, duration_ms);
         return Err(classify_http_error(status_code, &text, secret.as_deref()));
     }
 
-    let parsed: Value = serde_json::from_str(&text).map_err(|_| {
-        record_usage(&request.provider_id, false, false, None, duration_ms);
-        "AI_PARSE_ERROR: Invalid JSON response from model endpoint".to_string()
-    })?;
+    if !want_stream || !content_type.contains("text/event-stream") {
+        on_event(AiProxyStreamEvent {
+            request_id: request.request_id.clone(),
+            kind: "stage".into(),
+            text: None,
+            stage_label: Some("模型已返回完整回复".into()),
+            finish_reason: None,
+            error_message: None,
+        });
+        let cancel_body = cancel_flag.clone();
+        let text_res = tokio::select! {
+            res = response.text() => res,
+            _ = async {
+                loop {
+                    if cancel_body.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            } => {
+                let elapsed = started.elapsed().as_millis() as u64;
+                record_usage(&request.provider_id, false, true, None, elapsed);
+                return Err("AI_CANCELLED: Request cancelled by user".into());
+            }
+        };
+        let text = match text_res {
+            Ok(t) => t,
+            Err(err) => {
+                let elapsed = started.elapsed().as_millis() as u64;
+                record_usage(&request.provider_id, false, false, None, elapsed);
+                let safe = redact_secret_from_text(&err.to_string(), secret.as_deref());
+                return Err(format!("AI_NETWORK_ERROR: {safe}"));
+            }
+        };
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let parsed: Value = serde_json::from_str(&text).map_err(|_| {
+            record_usage(&request.provider_id, false, false, None, duration_ms);
+            "AI_PARSE_ERROR: Invalid JSON response from model endpoint".to_string()
+        })?;
+        let resp = parse_full_chat_json(&request, &model, status_code, duration_ms, &parsed)?;
+        if !resp.content.is_empty() {
+            on_event(AiProxyStreamEvent {
+                request_id: request.request_id.clone(),
+                kind: "text_delta".into(),
+                text: Some(resp.content.clone()),
+                stage_label: None,
+                finish_reason: None,
+                error_message: None,
+            });
+        }
+        on_event(AiProxyStreamEvent {
+            request_id: request.request_id.clone(),
+            kind: "done".into(),
+            text: None,
+            stage_label: None,
+            finish_reason: Some(resp.finish_reason.clone()),
+            error_message: None,
+        });
+        return Ok(resp);
+    }
 
+    let mut byte_stream = response.bytes_stream();
+    let mut line_buf = String::new();
+    let mut acc_content = String::new();
+    let mut acc_model = model.clone();
+    let mut finish_reason: Option<String> = None;
+    let mut usage = AiProxyUsage {
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        known: false,
+    };
+    let mut tool_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+
+    loop {
+        if cancel_flag.load(Ordering::SeqCst) {
+            let elapsed = started.elapsed().as_millis() as u64;
+            record_usage(&request.provider_id, false, true, None, elapsed);
+            return Err("AI_CANCELLED: Request cancelled by user".into());
+        }
+
+        let cancel_chunk = cancel_flag.clone();
+        let next_chunk = tokio::select! {
+            chunk = byte_stream.next() => chunk,
+            _ = async {
+                loop {
+                    if cancel_chunk.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            } => {
+                let elapsed = started.elapsed().as_millis() as u64;
+                record_usage(&request.provider_id, false, true, None, elapsed);
+                return Err("AI_CANCELLED: Request cancelled by user".into());
+            }
+        };
+
+        let Some(chunk_res) = next_chunk else {
+            break;
+        };
+        let bytes = match chunk_res {
+            Ok(b) => b,
+            Err(err) => {
+                let elapsed = started.elapsed().as_millis() as u64;
+                record_usage(&request.provider_id, false, false, None, elapsed);
+                let safe = redact_secret_from_text(&err.to_string(), secret.as_deref());
+                return Err(format!("AI_NETWORK_ERROR: {safe}"));
+            }
+        };
+        line_buf.push_str(&String::from_utf8_lossy(&bytes));
+
+        while let Some(pos) = line_buf.find('\n') {
+            let raw_line = line_buf[..pos].trim_end_matches('\r').to_string();
+            line_buf.drain(..=pos);
+
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with(':') {
+                continue;
+            }
+            let Some(data_part) = trimmed.strip_prefix("data:") else {
+                continue;
+            };
+            let payload = data_part.trim();
+            if payload == "[DONE]" {
+                break;
+            }
+            let Ok(chunk_json) = serde_json::from_str::<Value>(payload) else {
+                continue;
+            };
+            if let Some(m) = chunk_json.get("model").and_then(|v| v.as_str()) {
+                if !m.is_empty() {
+                    acc_model = m.to_string();
+                }
+            }
+            if let Some(u) = chunk_json.get("usage").filter(|v| v.is_object()) {
+                let p = u.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                let c = u.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                let t = u.get("total_tokens").and_then(|v| v.as_u64()).unwrap_or(p + c);
+                usage = AiProxyUsage {
+                    prompt_tokens: p,
+                    completion_tokens: c,
+                    total_tokens: t,
+                    known: true,
+                };
+            }
+            if let Some(choice) = chunk_json
+                .get("choices")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.first())
+            {
+                if let Some(fr) = choice.get("finish_reason").and_then(|v| v.as_str()) {
+                    if !fr.is_empty() {
+                        finish_reason = Some(fr.to_string());
+                    }
+                }
+                if let Some(delta) = choice.get("delta") {
+                    if let Some(text) = delta.get("content").and_then(|v| v.as_str()) {
+                        if !text.is_empty() {
+                            acc_content.push_str(text);
+                            on_event(AiProxyStreamEvent {
+                                request_id: request.request_id.clone(),
+                                kind: "text_delta".into(),
+                                text: Some(text.to_string()),
+                                stage_label: None,
+                                finish_reason: None,
+                                error_message: None,
+                            });
+                        }
+                    }
+                    if let Some(tc_arr) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+                        for tc in tc_arr {
+                            let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                            let entry = tool_acc.entry(idx).or_insert_with(|| {
+                                (format!("call_{idx}"), String::new(), String::new())
+                            });
+                            if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+                                if !id.is_empty() {
+                                    entry.0 = id.to_string();
+                                }
+                            }
+                            if let Some(func) = tc.get("function") {
+                                if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
+                                    entry.1.push_str(name);
+                                }
+                                if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) {
+                                    entry.2.push_str(args);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let tool_calls: Vec<AiProxyToolCall> = tool_acc
+        .into_values()
+        .filter(|(_, name, _)| !name.is_empty())
+        .map(|(id, name, args)| AiProxyToolCall {
+            id,
+            name,
+            arguments: if args.is_empty() { "{}".to_string() } else { args },
+        })
+        .collect();
+    let final_finish = finish_reason.unwrap_or_else(|| {
+        if tool_calls.is_empty() {
+            "stop".to_string()
+        } else {
+            "tool_calls".to_string()
+        }
+    });
+    record_usage(
+        &request.provider_id,
+        true,
+        false,
+        usage.known.then_some(&usage),
+        duration_ms,
+    );
+    on_event(AiProxyStreamEvent {
+        request_id: request.request_id.clone(),
+        kind: "done".into(),
+        text: None,
+        stage_label: None,
+        finish_reason: Some(final_finish.clone()),
+        error_message: None,
+    });
+    Ok(AiProxyChatResponse {
+        request_id: request.request_id,
+        provider_id: request.provider_id,
+        model: acc_model,
+        content: acc_content,
+        tool_calls,
+        finish_reason: final_finish,
+        usage,
+        duration_ms,
+        status_code,
+    })
+}
+
+fn parse_full_chat_json(
+    request: &AiProxyChatRequest,
+    model: &str,
+    status_code: u16,
+    duration_ms: u64,
+    parsed: &Value,
+) -> Result<AiProxyChatResponse, String> {
     let choice = parsed
         .get("choices")
         .and_then(|c| c.as_array())
@@ -790,11 +1080,11 @@ async fn execute_proxy_chat(
         .get("model")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
-        .unwrap_or(model);
+        .unwrap_or_else(|| model.to_string());
 
     Ok(AiProxyChatResponse {
-        request_id: request.request_id,
-        provider_id: request.provider_id,
+        request_id: request.request_id.clone(),
+        provider_id: request.provider_id.clone(),
         model: echoed_model,
         content,
         tool_calls,
@@ -803,6 +1093,14 @@ async fn execute_proxy_chat(
         duration_ms,
         status_code,
     })
+}
+
+async fn execute_proxy_chat(
+    root: &Path,
+    mut request: AiProxyChatRequest,
+) -> Result<AiProxyChatResponse, String> {
+    request.stream = Some(false);
+    execute_proxy_chat_stream(root, request, |_| {}).await
 }
 
 async fn execute_test_connection(
@@ -1044,6 +1342,23 @@ pub async fn fgaa_ai_proxy_chat(request: AiProxyChatRequest) -> Result<AiProxyCh
 }
 
 #[tauri::command]
+pub async fn fgaa_ai_proxy_chat_stream(
+    app: tauri::AppHandle,
+    mut request: AiProxyChatRequest,
+) -> Result<AiProxyChatResponse, String> {
+    let root = tokio::task::spawn_blocking(storage_root)
+        .await
+        .map_err(|e| e.to_string())??;
+    if request.stream.is_none() {
+        request.stream = Some(true);
+    }
+    execute_proxy_chat_stream(&root, request, |evt| {
+        let _ = app.emit("fgaa:ai:stream", evt);
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn fgaa_ai_proxy_cancel(request_id: String) -> Result<bool, String> {
     let map = in_flight_map().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(flag) = map.get(&request_id) {
@@ -1267,6 +1582,7 @@ mod tests {
                 temperature: None,
                 max_tokens: None,
                 timeout_ms: Some(5000),
+                stream: Some(false),
             },
         )
         .await
@@ -1291,6 +1607,7 @@ mod tests {
                 temperature: None,
                 max_tokens: None,
                 timeout_ms: Some(5000),
+                stream: Some(false),
             },
         )
         .await
@@ -1313,6 +1630,7 @@ mod tests {
                 temperature: None,
                 max_tokens: None,
                 timeout_ms: Some(5000),
+                stream: Some(false),
             },
         )
         .await
@@ -1334,6 +1652,7 @@ mod tests {
                     temperature: None,
                     max_tokens: None,
                     timeout_ms: Some(10_000),
+                    stream: Some(false),
                 },
             )
             .await

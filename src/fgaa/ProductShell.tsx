@@ -1,18 +1,22 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
+import { Toaster } from 'sonner';
 import {
+  Blocks,
   BookOpen,
   CalendarClock,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   FlaskConical,
+  History,
   ListChecks,
   ListTodo,
   Menu,
   MessageSquare,
   Package,
+  Plus,
   ScrollText,
   Settings,
   Shirt,
@@ -24,16 +28,19 @@ import {
 } from 'lucide-react';
 import './i18n';
 import './productShell.css';
-import { BattleLibraryPage } from './BattleLibraryPage';
-import { ProductSettingsPage } from './ProductSettingsPage';
-import { AiAssistantPage } from './ai/AiAssistantPage';
+import { triggerHostAiRecovery } from './ai/aiHostBridge';
+import { getSharedSyncCoordinator } from './sync/syncCoordinator';
+import { resolveActiveProfileScope } from './ai/profileScopeResolver';
+import { FGAA_REMINDER_POPUP_EVENT, type ReminderPopupPayload } from './ai/reminderNotifier';
 import { useBattleStore } from './battleStore';
 import { useAppStore } from '@/stores/appStore';
 import { useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
+import { maaService } from '@/services';
 import { RuntimeStatus } from './RuntimeStatus';
 import { ChaldeaPage } from './ChaldeaPage';
+import { AppBootScreen } from './AppBootScreen';
+import { useChaldeaDataStore } from './chaldea/chaldeaDataStore';
 import { TitleBar } from '@/components/TitleBar';
-import { LogsPanel } from '@/components/LogsPanel';
 import { NavigationDrawer } from './NavigationDrawer';
 import { withBattleChoices, taskOptionKey, refillResources } from './taskInterface';
 import {
@@ -42,7 +49,112 @@ import {
   type ChaldeaSubRoute,
   type ProductPage,
 } from './shellNavigationStore';
-import { navigateChaldeaRoute, sendChaldeaDataAction } from './chaldeaSettings';
+import { navigateChaldeaRoute } from './chaldeaSettings';
+import {
+  retryHostReadinessHandshake,
+  useHostReadinessStore,
+} from './hostReadinessStore';
+import { markStartup } from './startupMetrics';
+import { AutomationComponentPromptModal } from './AutomationComponentPromptModal';
+import {
+  resolveUnifiedBootGate,
+  useAutomationComponentStore,
+} from './automationComponent';
+
+const LazyBattleLibraryPage = lazy(() =>
+  import('./BattleLibraryPage').then((m) => ({ default: m.BattleLibraryPage })),
+);
+const LazyProductSettingsPage = lazy(() =>
+  import('./ProductSettingsPage').then((m) => ({ default: m.ProductSettingsPage })),
+);
+const LazyAiAssistantPage = lazy(() =>
+  import('./ai/AiAssistantPage').then((m) => ({ default: m.AiAssistantPage })),
+);
+const LazyLogsPanel = lazy(() =>
+  import('@/components/LogsPanel').then((m) => ({ default: m.LogsPanel })),
+);
+
+function HostCapabilityBanner({
+  slowConnecting,
+  hostError,
+  maaState,
+  maaError,
+  showMaaStatus = false,
+  onRetryHost,
+  onRetryMaa,
+  onInstallComponent,
+}: {
+  slowConnecting: boolean;
+  hostError: string | null;
+  maaState: string;
+  maaError: string | null;
+  showMaaStatus?: boolean;
+  onRetryHost: () => void;
+  onRetryMaa: () => void;
+  onInstallComponent?: () => void;
+}) {
+  if (hostError) {
+    return (
+      <div
+        role="alert"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-error/30 bg-error/10 px-3 py-1.5 text-xs text-error"
+      >
+        <span>本地服务暂不可用：{hostError}（只读浏览与本地草稿仍可用）</span>
+        <button
+          type="button"
+          onClick={onRetryHost}
+          className="rounded border border-error/40 bg-bg-primary px-2.5 py-0.5 font-medium text-error hover:bg-bg-hover"
+        >
+          重试连接
+        </button>
+      </div>
+    );
+  }
+  if (slowConnecting) {
+    return (
+      <div
+        role="status"
+        className="flex items-center gap-2 border-b border-border bg-bg-secondary/95 px-3 py-1.5 text-xs text-text-secondary"
+      >
+        <RefreshCw size={12} className="animate-spin text-accent" />
+        <span>正在连接本地服务，本地内容与草稿可先行查看…</span>
+      </div>
+    );
+  }
+  if (showMaaStatus && (maaState === 'missing' || maaState === 'error')) {
+    return (
+      <div
+        role="alert"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-700 dark:text-amber-300"
+      >
+        <span>
+          {maaState === 'missing'
+            ? '自动化组件（MaaFramework + OCR）未安装，连接与执行入口已保护；编队、图鉴与设置仍可离线使用。'
+            : `自动化组件加载失败：${maaError || '未知错误'}`}
+        </span>
+        <div className="flex items-center gap-1.5">
+          {onInstallComponent && (
+            <button
+              type="button"
+              onClick={onInstallComponent}
+              className="rounded bg-accent px-2.5 py-0.5 font-medium text-white hover:opacity-95"
+            >
+              {maaState === 'missing' ? '下载安装组件' : '修复 / 重装组件'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onRetryMaa}
+            className="rounded border border-amber-500/40 bg-bg-primary px-2.5 py-0.5 font-medium hover:bg-bg-hover"
+          >
+            重试加载
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return null;
+}
 
 const desktopPages = [
   { id: 'automation', icon: ListChecks },
@@ -64,17 +176,67 @@ const chaldeaRouteIcons: Record<ChaldeaSubRoute, typeof UserRound> = {
   craftEssences: Layers,
   items: Package,
   mysticCodes: Shirt,
+  commandCodes: Sparkles,
   laplace: FlaskConical,
 };
 
 /** Feature pages are independent of MXU's original per-instance TabBar. */
 export function ProductShell({
   children,
+  hostReadyPromise,
 }: {
   children: (automationVisible: boolean, mobileSurface?: 'automation') => ReactNode;
+  hostReadyPromise?: Promise<unknown>;
 }) {
+  const pathsReady = useHostReadinessStore((s) => s.pathsReady);
+  const slowConnecting = useHostReadinessStore((s) => s.slowConnecting);
+  const hostError = useHostReadinessStore((s) => s.hostError);
+  const maaState = useHostReadinessStore((s) => s.maaState);
+  const maaError = useHostReadinessStore((s) => s.maaError);
+
   useEffect(() => {
-    if (!('__FGAA_ANDROID__' in window)) return;
+    markStartup('shell_mounted', { once: true });
+    const frameId = requestAnimationFrame(() => {
+      markStartup('first_interactive_control', {
+        once: true,
+        detail: { initialPage: useShellNavigationStore.getState().page },
+      });
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, []);
+
+  useEffect(() => {
+    if (!hostReadyPromise) {
+      markStartup('native_host_ready', { once: true, detail: { mode: 'immediate' } });
+      return;
+    }
+    let cancelled = false;
+    hostReadyPromise.catch((error) => {
+      if (!cancelled) {
+        markStartup('native_host_error', {
+          once: true,
+          detail: { error: error instanceof Error ? error.message : String(error) },
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hostReadyPromise]);
+
+  // Once host paths become ready, hydrate blocked host-backed stores without overwriting local defaults.
+  useEffect(() => {
+    if (!pathsReady) return;
+    if (useFgaaSettingsStore.getState().blocked) {
+      void useFgaaSettingsStore.getState().retry();
+    }
+    if (useBattleStore.getState().blocked) {
+      void useBattleStore.getState().retry();
+    }
+  }, [pathsReady]);
+
+  useEffect(() => {
+    if (!('__FGAA_ANDROID__' in window) || !pathsReady) return;
     const sync = () => {
       void invoke('fgaa_android_system_theme', {
         dark: document.documentElement.classList.contains('dark'),
@@ -88,7 +250,7 @@ export function ProductShell({
       observer.disconnect();
       window.removeEventListener('focus', sync);
     };
-  }, []);
+  }, [pathsReady]);
 
   const { t } = useTranslation('fgaa');
   const android = '__FGAA_ANDROID__' in window;
@@ -96,9 +258,101 @@ export function ProductShell({
   const setPage = useShellNavigationStore((state) => state.setPage);
   const assistantSubTab = useShellNavigationStore((state) => state.assistantSubTab);
   const setAssistantSubTab = useShellNavigationStore((state) => state.setAssistantSubTab);
+  const startNewChat = useShellNavigationStore((state) => state.startNewChat);
   const openScheduleTab = useShellNavigationStore((state) => state.openScheduleTab);
+  const [activeReminderPopup, setActiveReminderPopup] = useState<ReminderPopupPayload | null>(null);
+
+  // Track which lazy pages have been mounted so non-active pages don't block first frame,
+  // then prefetch them during idle after first interactive render (and immediately on click).
+  const [mountedPages, setMountedPages] = useState<Record<ProductPage, boolean>>(() => ({
+    chaldea: page === 'chaldea',
+    automation: page === 'automation',
+    battle: page === 'battle',
+    assistant: page === 'assistant',
+    logs: page === 'logs',
+    settings: page === 'settings',
+  }));
+
+  useEffect(() => {
+    setMountedPages((prev) => (prev[page] ? prev : { ...prev, [page]: true }));
+  }, [page]);
+
+  useEffect(() => {
+    const prefetch = () => {
+      setMountedPages((prev) => ({
+        ...prev,
+        battle: true,
+        settings: true,
+        assistant: true,
+        ...(android ? { logs: true } : {}),
+      }));
+    };
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(prefetch, { timeout: 600 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = setTimeout(prefetch, 250);
+    return () => clearTimeout(timer);
+  }, [android]);
+
+  // Unified AI recovery trigger across app startup (only once pathsReady), network reconnect, and foreground return.
+  useEffect(() => {
+    if (!pathsReady) return;
+    const runRecovery = (trigger: 'startup' | 'network_online' | 'foreground') => {
+      const st = useAppStore.getState();
+      const { scope } = resolveActiveProfileScope({
+        instances: st.instances,
+        activeInstanceId: st.activeInstanceId,
+      });
+      void triggerHostAiRecovery(scope, trigger).catch(() => {});
+    };
+    runRecovery('startup');
+    const onOnline = () => runRecovery('network_online');
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        runRecovery('foreground');
+      }
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [pathsReady]);
+
+  // Start WebDAV sync coordinator once host paths are ready (handles startup/foreground pull,
+  // debounced local-change upload, offline queue reconnect flush, and deviceId alignment).
+  useEffect(() => {
+    if (!pathsReady) return;
+    const coordinator = getSharedSyncCoordinator();
+    coordinator.start();
+    return () => {
+      coordinator.stop();
+    };
+  }, [pathsReady]);
+
+  // Global in-app popup banner for scheduled notify reminders
+  useEffect(() => {
+    const onPopup = (evt: Event) => {
+      const detail = (evt as CustomEvent<ReminderPopupPayload>).detail;
+      if (detail) setActiveReminderPopup(detail);
+    };
+    window.addEventListener(FGAA_REMINDER_POPUP_EVENT, onPopup);
+    return () => window.removeEventListener(FGAA_REMINDER_POPUP_EVENT, onPopup);
+  }, []);
   const chaldeaRoute = useShellNavigationStore((state) => state.chaldeaRoute);
-  const chaldeaData = useShellNavigationStore((state) => state.chaldeaData);
+  const chaldeaBootGateActive = useChaldeaDataStore((state) => state.bootGateActive);
+  const automationBootGateActive = useAutomationComponentStore((state) => state.bootGateActive);
+  const bootGateActive = resolveUnifiedBootGate({
+    chaldeaGateActive: chaldeaBootGateActive,
+    automationGateActive: automationBootGateActive,
+  });
+  const chaldeaBackgroundUpdating = useChaldeaDataStore((state) => state.backgroundUpdating);
   const drawerOpen = useShellNavigationStore((state) => state.drawerOpen);
   const setDrawerOpen = useShellNavigationStore((state) => state.setDrawerOpen);
   const closeDrawer = useShellNavigationStore((state) => state.closeDrawer);
@@ -109,9 +363,6 @@ export function ProductShell({
     mobileSubHeaderStack.length > 0
       ? mobileSubHeaderStack[mobileSubHeaderStack.length - 1]
       : null;
-  const skipChaldeaStartupDownload = useShellNavigationStore(
-    (state) => state.skipChaldeaStartupDownload,
-  );
 
   type SidebarSection = 'chaldea' | 'workspace' | 'battle' | 'settings';
   const defaultSectionForPage = (target: ProductPage): SidebarSection | null => {
@@ -241,6 +492,22 @@ export function ProductShell({
     }
   })();
 
+  useEffect(() => {
+    void useChaldeaDataStore.getState().initAtAppBoot();
+  }, []);
+
+  useEffect(() => {
+    if (!pathsReady) return;
+    void useChaldeaDataStore.getState().initAtAppBoot();
+    void useAutomationComponentStore.getState().initAtAppBoot();
+  }, [pathsReady]);
+
+  useEffect(() => {
+    if (hostError && !pathsReady) {
+      useAutomationComponentStore.getState().markBootError(hostError);
+    }
+  }, [hostError, pathsReady]);
+
   const handleSelectChaldeaRoute = (route: ChaldeaSubRoute) => {
     navigateChaldeaRoute(route);
     setPage('chaldea');
@@ -252,27 +519,33 @@ export function ProductShell({
     closeDrawer();
   };
 
-  // Only block the whole app with the full-screen download/skip screen during ACTUAL network
-  // download or error on first launch; local cache loading ('checking') stays decoupled & non-blocking!
-  const showChaldeaStartupOverlay =
-    !chaldeaData.skipped &&
-    !chaldeaData.readyOnce &&
-    !chaldeaData.moduleMissing &&
-    (chaldeaData.phase === 'downloading' || chaldeaData.phase === 'error');
+  const handleRetryHost = () => {
+    const retry = retryHostReadinessHandshake();
+    if (retry) {
+      void retry.catch(() => {});
+    } else {
+      location.reload();
+    }
+  };
 
-  // When Chaldea is loaded & active on mobile, Chaldea's own 52px AppBar (with ≡ opening FGAA's
-  // global drawer and native Search/Filter/Actions) serves as the single unified TopBar!
-  const chaldeaOwnsMobileTopBar =
-    android &&
-    page === 'chaldea' &&
-    !activeSubHeader &&
-    chaldeaData.readyOnce &&
-    !chaldeaData.moduleMissing;
+  const handleRetryMaa = () => {
+    void maaService.init().catch(() => {});
+  };
 
-  const showChaldeaCompactBanner =
-    chaldeaData.readyOnce &&
-    !chaldeaData.skipped &&
-    (chaldeaData.phase === 'downloading' || chaldeaData.phase === 'error');
+  // App-level startup screen owns initial Chaldea data + MaaFramework/OCR component preparation
+  // before entering the main shell. Each item can be skipped individually or bypassed on network error.
+  if (bootGateActive) {
+    return (
+      <div
+        className={`fgaa-product-shell h-full flex flex-col bg-bg-primary text-text-primary ${android ? 'fgaa-product-shell-mobile' : ''}`}
+      >
+        {!android && <TitleBar />}
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <AppBootScreen />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -280,8 +553,8 @@ export function ProductShell({
     >
       {!android && <TitleBar />}
 
-      {/* Mobile fixed top app bar — ALWAYS a single unified bar (handles both root menu and nested back navigation) */}
-      {android && !chaldeaOwnsMobileTopBar && (
+      {/* Mobile fixed top app bar — ALWAYS owned by FGAA so navigation and back behavior never disappear */}
+      {android && (
         <header className="fgaa-mobile-topbar flex shrink-0 items-center gap-1.5 border-b border-border bg-bg-secondary px-2 py-1">
           {activeSubHeader ? (
             <button
@@ -330,51 +603,16 @@ export function ProductShell({
               <Menu size={19} />
             </button>
           )}
-          {!activeSubHeader && chaldeaData.phase === 'downloading' && chaldeaData.skipped && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">
+          {!activeSubHeader && chaldeaBackgroundUpdating && (
+            <span
+              title="后台检查图鉴数据更新"
+              className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent"
+            >
               <RefreshCw size={11} className="animate-spin" />
-              {typeof chaldeaData.progress === 'number'
-                ? `${Math.round(chaldeaData.progress * 100)}%`
-                : '…'}
+              <span>同步</span>
             </span>
           )}
         </header>
-      )}
-
-      {/* Non-blocking background Chaldea update notice after startup */}
-      {showChaldeaCompactBanner && (
-        <div
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bg-secondary/95 px-3 py-1.5 text-xs"
-        >
-          <span className="text-text-secondary">
-            {chaldeaData.phase === 'error'
-              ? t('mobileShell.chaldeaStartupError')
-              : `${t('mobileShell.chaldeaStartupDownloading')}${
-                  typeof chaldeaData.progress === 'number'
-                    ? ` ${Math.round(chaldeaData.progress * 100)}%`
-                    : ''
-                }`}
-          </span>
-          <div className="flex items-center gap-2">
-            {chaldeaData.phase === 'error' && (
-              <button
-                type="button"
-                onClick={() => sendChaldeaDataAction('refresh')}
-                className="rounded border border-border px-2 py-0.5 text-text-primary hover:bg-bg-hover"
-              >
-                {t('mobileShell.chaldeaStartupRetry')}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => sendChaldeaDataAction('skip')}
-              className="rounded border border-border px-2 py-0.5 text-text-secondary hover:bg-bg-hover"
-            >
-              {t('mobileShell.chaldeaStartupSkip')}
-            </button>
-          </div>
-        </div>
       )}
 
       {/* Unified Global Sidebar (Mobile): ALWAYS contains all sections; auto-expands the active page's group */}
@@ -458,6 +696,15 @@ export function ProductShell({
                   </button>
                   <button
                     type="button"
+                    id="fgaa-drawer-ai-new-chat"
+                    onClick={startNewChat}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-accent hover:bg-accent/10 transition-colors"
+                  >
+                    <Plus size={16} className="shrink-0" />
+                    <span>新建对话</span>
+                  </button>
+                  <button
+                    type="button"
                     id="fgaa-drawer-ai-chat"
                     aria-current={page === 'assistant' && assistantSubTab === 'chat' ? 'page' : undefined}
                     onClick={() => {
@@ -475,6 +722,23 @@ export function ProductShell({
                   </button>
                   <button
                     type="button"
+                    id="fgaa-drawer-ai-history"
+                    aria-current={page === 'assistant' && assistantSubTab === 'history' ? 'page' : undefined}
+                    onClick={() => {
+                      setAssistantSubTab('history');
+                      handleNavigate('assistant');
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                      page === 'assistant' && assistantSubTab === 'history'
+                        ? 'bg-accent/15 font-medium text-accent'
+                        : 'text-text-primary hover:bg-bg-hover'
+                    }`}
+                  >
+                    <History size={16} className="shrink-0" />
+                    <span>{t('ai.tabs.history', '历史')}</span>
+                  </button>
+                  <button
+                    type="button"
                     id="fgaa-drawer-schedule"
                     aria-current={page === 'assistant' && assistantSubTab === 'plans' ? 'page' : undefined}
                     onClick={openScheduleTab}
@@ -485,7 +749,7 @@ export function ProductShell({
                     }`}
                   >
                     <CalendarClock size={16} className="shrink-0" />
-                    <span>{t('mobileShell.scheduleEntry')}</span>
+                    <span>{t('ai.tabs.plans', '长期计划')}</span>
                   </button>
                   <button
                     type="button"
@@ -503,6 +767,23 @@ export function ProductShell({
                   >
                     <ListTodo size={16} className="shrink-0" />
                     <span>{t('ai.tabs.tasks')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="fgaa-drawer-ai-skills"
+                    aria-current={page === 'assistant' && assistantSubTab === 'skills' ? 'page' : undefined}
+                    onClick={() => {
+                      setAssistantSubTab('skills');
+                      handleNavigate('assistant');
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                      page === 'assistant' && assistantSubTab === 'skills'
+                        ? 'bg-accent/15 font-medium text-accent'
+                        : 'text-text-primary hover:bg-bg-hover'
+                    }`}
+                  >
+                    <Blocks size={16} className="shrink-0" />
+                    <span>{t('ugc.skills.tabLabel', '技能库')}</span>
                   </button>
                 </div>
               </div>
@@ -633,47 +914,125 @@ export function ProductShell({
         })}
       </nav>
 
-      {/* Settings page */}
+      {/* Settings page: categories, search, and static info open immediately; host-backed writes unlock when pathsReady */}
       <div
         id="fgaa-page-settings"
         role="tabpanel"
         aria-labelledby={android ? 'fgaa-drawer-settings' : 'fgaa-tab-settings'}
         hidden={page !== 'settings'}
-        className="flex-1 min-h-0 overflow-hidden"
+        className="flex-1 min-h-0 flex flex-col overflow-hidden"
       >
-        <ProductSettingsPage
-          active={page === 'settings'}
-          onClose={() => setPage(android ? 'chaldea' : 'automation')}
+        <HostCapabilityBanner
+          slowConnecting={slowConnecting}
+          hostError={hostError}
+          maaState={maaState}
+          maaError={maaError}
+          onRetryHost={handleRetryHost}
+          onRetryMaa={handleRetryMaa}
+          onInstallComponent={() => {
+            void useAutomationComponentStore.getState().refreshStatus();
+            useAutomationComponentStore.getState().openPrompt();
+          }}
         />
+        <div className="flex-1 min-h-0 overflow-hidden">
+          {mountedPages.settings && (
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center p-6 text-sm text-text-secondary">
+                  正在载入设置…
+                </div>
+              }
+            >
+              <LazyProductSettingsPage
+                active={page === 'settings'}
+                onClose={() => setPage(android ? 'chaldea' : 'automation')}
+              />
+            </Suspense>
+          )}
+        </div>
       </div>
 
-      {/* Dedicated Run Logs page (mobile sidebar entry) */}
+      {/* Dedicated Run Logs page (mobile sidebar entry): opens immediately with existing logs */}
       {android && (
         <div
           id="fgaa-page-logs"
           role="tabpanel"
           aria-labelledby="fgaa-drawer-logs"
           hidden={page !== 'logs'}
-          className="flex-1 min-h-0 flex flex-col overflow-hidden p-2"
+          className="flex-1 min-h-0 flex flex-col overflow-hidden"
         >
-          <LogsPanel />
+          <HostCapabilityBanner
+            slowConnecting={slowConnecting}
+            hostError={hostError}
+            maaState={maaState}
+            maaError={maaError}
+            onRetryHost={handleRetryHost}
+            onRetryMaa={handleRetryMaa}
+          />
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-2">
+            {mountedPages.logs && (
+              <Suspense
+                fallback={
+                  <div className="flex h-full items-center justify-center p-6 text-sm text-text-secondary">
+                    正在载入日志…
+                  </div>
+                }
+              >
+                <LazyLogsPanel />
+              </Suspense>
+            )}
+          </div>
         </div>
       )}
 
-      {/* Keep the original app mounted: running tasks and instance state survive page changes. */}
+      {/* Keep the original app mounted once host paths are ready: running tasks and instance state survive page changes. */}
       <div
         id="fgaa-page-automation"
         role="tabpanel"
         aria-labelledby="fgaa-tab-automation"
         hidden={page !== 'automation'}
-        className="flex-1 min-h-0"
+        className="flex-1 min-h-0 flex flex-col"
       >
-        <div className="h-full flex flex-col">
-          <RuntimeStatus />
-          <div className="flex-1 min-h-0">
-            {children(page === 'automation', android ? 'automation' : undefined)}
+        <HostCapabilityBanner
+          slowConnecting={slowConnecting}
+          hostError={hostError}
+          maaState={maaState}
+          maaError={maaError}
+          showMaaStatus
+          onRetryHost={handleRetryHost}
+          onRetryMaa={handleRetryMaa}
+          onInstallComponent={() => {
+            void useAutomationComponentStore.getState().refreshStatus();
+            useAutomationComponentStore.getState().openPrompt();
+          }}
+        />
+        {pathsReady ? (
+          <div className="flex-1 min-h-0 flex flex-col">
+            <RuntimeStatus />
+            <div className="flex-1 min-h-0">
+              {children(page === 'automation', android ? 'automation' : undefined)}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-text-secondary">
+            <span>
+              {hostError
+                ? `自动化服务启动失败：${hostError}`
+                : slowConnecting
+                  ? '正在连接自动化本地服务…（其他页面可正常切换使用）'
+                  : '正在准备自动化工作区…'}
+            </span>
+            {hostError && (
+              <button
+                type="button"
+                className="rounded-lg bg-accent px-4 py-2 text-xs font-medium text-white"
+                onClick={handleRetryHost}
+              >
+                重试连接
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <div
@@ -681,9 +1040,33 @@ export function ProductShell({
         role="tabpanel"
         aria-labelledby="fgaa-tab-battle"
         hidden={page !== 'battle'}
-        className="flex-1 min-h-0"
+        className="flex-1 min-h-0 flex flex-col"
       >
-        <BattleLibraryPage active={page === 'battle'} />
+        <HostCapabilityBanner
+          slowConnecting={slowConnecting}
+          hostError={hostError}
+          maaState={maaState}
+          maaError={maaError}
+          onRetryHost={handleRetryHost}
+          onRetryMaa={handleRetryMaa}
+          onInstallComponent={() => {
+            void useAutomationComponentStore.getState().refreshStatus();
+            useAutomationComponentStore.getState().openPrompt();
+          }}
+        />
+        <div className="flex-1 min-h-0">
+          {mountedPages.battle && (
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center p-6 text-sm text-text-secondary">
+                  正在载入战斗配置…
+                </div>
+              }
+            >
+              <LazyBattleLibraryPage active={page === 'battle'} />
+            </Suspense>
+          )}
+        </div>
       </div>
 
       <div
@@ -701,105 +1084,81 @@ export function ProductShell({
         role="tabpanel"
         aria-labelledby="fgaa-tab-assistant"
         hidden={page !== 'assistant'}
-        className="flex-1 min-h-0"
+        className="flex-1 min-h-0 flex flex-col"
       >
-        <AiAssistantPage />
-      </div>
-
-      {/* Unified full-screen brand launch screen: seamlessly continues index.html boot screen with Chaldea data check/download & Skip */}
-      {showChaldeaStartupOverlay && (
-        <div
-          id="fgaa-chaldea-startup-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('mobileShell.chaldeaStartupDownloading')}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-bg-primary px-6 py-8"
-        >
-          <div className="flex w-full max-w-[320px] flex-col items-center text-center gap-3.5">
-            <img
-              src="/fgaa-icon.svg"
-              alt="FGAA"
-              className="h-[72px] w-[72px] rounded-[18px] border border-border bg-bg-secondary p-2.5 shadow-lg"
-            />
-            <div className="space-y-1">
-              <h2 className="text-2xl font-bold tracking-wide text-text-primary">FGAA</h2>
-              <p className="text-[13px] text-text-secondary">FGO Automation &amp; Assistant</p>
-            </div>
-
-            {chaldeaData.phase !== 'error' && (
-              <div className="mt-2 w-[200px] space-y-1.5">
-                <div className="h-1 w-full overflow-hidden rounded-full bg-border">
-                  {typeof chaldeaData.progress === 'number' && chaldeaData.progress > 0 ? (
-                    <div
-                      className="h-full rounded-full bg-accent transition-all duration-200"
-                      style={{
-                        width: `${Math.max(4, Math.min(100, Math.round(chaldeaData.progress * 100)))}%`,
-                      }}
-                    />
-                  ) : (
-                    <div className="fgaa-boot-bar h-full w-[45%] rounded-full bg-accent" />
-                  )}
+        <HostCapabilityBanner
+          slowConnecting={slowConnecting}
+          hostError={hostError}
+          maaState={maaState}
+          maaError={maaError}
+          onRetryHost={handleRetryHost}
+          onRetryMaa={handleRetryMaa}
+          onInstallComponent={() => {
+            void useAutomationComponentStore.getState().refreshStatus();
+            useAutomationComponentStore.getState().openPrompt();
+          }}
+        />
+        <div className="flex-1 min-h-0">
+          {mountedPages.assistant && (
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center p-6 text-sm text-text-secondary">
+                  正在载入 AI 助手…
                 </div>
-                {typeof chaldeaData.progress === 'number' && chaldeaData.progress > 0 && (
-                  <p className="text-[11px] font-mono text-text-muted">
-                    {Math.round(chaldeaData.progress * 100)}%
-                  </p>
-                )}
-              </div>
-            )}
-
-            <div className="space-y-1">
-              <p
-                className={`text-xs ${
-                  chaldeaData.phase === 'error' ? 'text-error' : 'text-text-secondary'
-                }`}
-              >
-                {chaldeaData.phase === 'error'
-                  ? t('mobileShell.chaldeaStartupError')
-                  : chaldeaData.phase === 'downloading'
-                    ? t('mobileShell.chaldeaStartupDownloading')
-                    : chaldeaData.detail || t('mobileShell.chaldeaStartupChecking')}
-              </p>
-              {chaldeaData.phase !== 'checking' && chaldeaData.detail && (
-                <p className="text-[11px] text-text-muted truncate max-w-[280px]">
-                  {chaldeaData.detail}
-                </p>
-              )}
+              }
+            >
+              <LazyAiAssistantPage />
+            </Suspense>
+          )}
+        </div>
+      </div>
+      <AutomationComponentPromptModal
+        onOpenSettings={() => {
+          useAppStore.getState().setSettingsTargetSection('maintenance');
+          setPage('settings');
+        }}
+      />
+      {page !== 'automation' && (
+        <Toaster
+          position="top-center"
+          offset={android ? 56 : 48}
+          richColors
+          closeButton
+          toastOptions={{ style: { fontSize: '13px' } }}
+        />
+      )}
+      {activeReminderPopup && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-label={activeReminderPopup.title}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-amber-500/40 bg-bg-primary p-5 shadow-xl space-y-3">
+            <div className="flex items-center gap-2 text-amber-600 dark:text-amber-300">
+              <CalendarClock size={18} />
+              <h3 className="text-sm font-semibold">{activeReminderPopup.title}</h3>
             </div>
-
-            <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-              {chaldeaData.phase === 'error' && (
-                <button
-                  type="button"
-                  onClick={() => sendChaldeaDataAction('refresh')}
-                  className="rounded-lg bg-accent px-4 py-2 text-xs font-medium text-white hover:opacity-90"
-                >
-                  {t('mobileShell.chaldeaStartupRetry')}
-                </button>
-              )}
+            <p className="text-xs leading-relaxed text-text-primary whitespace-pre-wrap">
+              {activeReminderPopup.body}
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() =>
-                  sendChaldeaDataAction('setMirror', chaldeaData.mirror === true ? false : true)
-                }
-                className="rounded-lg border border-border bg-bg-secondary px-3 py-2 text-xs text-text-primary hover:bg-bg-hover"
+                onClick={() => {
+                  setActiveReminderPopup(null);
+                  openScheduleTab();
+                }}
+                className="rounded-lg border border-border bg-bg-secondary px-3 py-1.5 text-xs text-text-primary hover:bg-bg-hover"
               >
-                {t('mobileShell.chaldeaStartupSwitchMirror')} (
-                {chaldeaData.mirror
-                  ? t('mobileShell.chaldeaStartupMirrorGlobal')
-                  : t('mobileShell.chaldeaStartupMirrorCn')}
-                )
+                查看计划与提醒
               </button>
               <button
                 type="button"
-                id="fgaa-chaldea-startup-skip"
-                onClick={() => {
-                  skipChaldeaStartupDownload();
-                  sendChaldeaDataAction('skip');
-                }}
-                className="rounded-lg border border-border bg-bg-secondary px-4 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover"
+                onClick={() => setActiveReminderPopup(null)}
+                className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
               >
-                {t('mobileShell.chaldeaStartupSkip')}
+                知道了
               </button>
             </div>
           </div>

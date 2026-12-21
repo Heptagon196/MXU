@@ -152,15 +152,20 @@ export function GeneralSection() {
   ];
   const selectedOption = dropdownOptions.find((opt) => opt.id === (autoStartInstanceId ?? ''));
 
+  const isAndroid = '__FGAA_ANDROID__' in window;
+
   return (
     <section id="section-general" className="space-y-4 scroll-mt-4">
-      <h2 className="text-sm font-semibold text-text-primary uppercase tracking-wider flex items-center gap-2">
-        <Settings2 className="w-4 h-4" />
-        {t('settings.general')}
-      </h2>
+      {!isAndroid && (
+        <h2 className="text-sm font-semibold text-text-primary uppercase tracking-wider flex items-center gap-2">
+          <Settings2 className="w-4 h-4" />
+          {t('settings.general')}
+        </h2>
+      )}
 
-      {/* 自动化启动设置组 */}
-      <DesktopOnlyWrapper>
+      {/* 自动化启动设置组（Android 端不适用桌面开机自启与托盘，隐藏） */}
+      {!isAndroid && (
+        <DesktopOnlyWrapper>
         <div className="bg-bg-secondary rounded-xl p-4 border border-border space-y-4">
           {/* ① 开机自启动 */}
           {isDesktopTauri() && (
@@ -279,25 +284,28 @@ export function GeneralSection() {
             />
           </div>
         </div>
-      </DesktopOnlyWrapper>
+        </DesktopOnlyWrapper>
+      )}
 
-      {/* ④ 最小化到托盘 */}
-      <DesktopOnlyWrapper>
-        <div className="bg-bg-secondary rounded-xl p-4 border border-border">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <AppWindowMac className="w-5 h-5 text-accent" />
-              <div>
-                <span className="font-medium text-text-primary">
-                  {t('settings.minimizeToTray')}
-                </span>
-                <p className="text-xs text-text-muted mt-0.5">{t('settings.minimizeToTrayHint')}</p>
+      {/* ④ 最小化到托盘（仅桌面端） */}
+      {!isAndroid && (
+        <DesktopOnlyWrapper>
+          <div className="bg-bg-secondary rounded-xl p-4 border border-border">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <AppWindowMac className="w-5 h-5 text-accent" />
+                <div>
+                  <span className="font-medium text-text-primary">
+                    {t('settings.minimizeToTray')}
+                  </span>
+                  <p className="text-xs text-text-muted mt-0.5">{t('settings.minimizeToTrayHint')}</p>
+                </div>
               </div>
+              <SwitchButton value={minimizeToTray} onChange={(v) => setMinimizeToTray(v)} />
             </div>
-            <SwitchButton value={minimizeToTray} onChange={(v) => setMinimizeToTray(v)} />
           </div>
-        </div>
-      </DesktopOnlyWrapper>
+        </DesktopOnlyWrapper>
+      )}
 
       {/* ⑤ 多开检测（仅 Windows，重启生效） */}
       {isTauri() && backendOS === 'windows' && (
