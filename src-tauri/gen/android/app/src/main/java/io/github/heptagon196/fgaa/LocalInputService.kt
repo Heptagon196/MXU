@@ -15,11 +15,8 @@ import android.view.accessibility.AccessibilityEvent
 class LocalInputService : AccessibilityService() {
     companion object { @Volatile var instance: LocalInputService? = null; private set }
     private val main = Handler(Looper.getMainLooper())
-    private val runControls by lazy { RunControls(this) }
-    fun refreshRunControls() { main.post {
-        if (instance === this) runCatching { runControls.refresh() }
-            .onFailure { android.util.Log.w("FGAA", "Unable to refresh run controls", it) }
-    } }
+    private val overlayHost by lazy { AccessibilityOverlayHost(this) }
+    fun refreshRunControls() { RunControlsCoordinator.refresh() }
     private var pending: ((String?) -> Unit)? = null
     private var timeout: Runnable? = null
     private var generation = 0L
@@ -37,7 +34,10 @@ class LocalInputService : AccessibilityService() {
         .put("pending", pending != null || draining).put("fault", fault ?: "")
         .put("orientation", runCatching { rotation() }.getOrDefault(0))
 
-    override fun onServiceConnected() { instance = this; refreshRunControls() }
+    override fun onServiceConnected() {
+        instance = this
+        RunControlsCoordinator.registerAccessibilityHost(overlayHost)
+    }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
     override fun onInterrupt() {
         NativeFgaBridge.stopActiveTask()
@@ -48,7 +48,7 @@ class LocalInputService : AccessibilityService() {
         // requestStop runs and must not bind to this departing service.
         if (instance === this) instance = null
         NativeFgaBridge.stopActiveTask()
-        runControls.destroy()
+        RunControlsCoordinator.unregisterAccessibilityHost(overlayHost)
         finish("Accessibility service disconnected")
         contacts.clear()
         touchWidth = 0
@@ -93,7 +93,7 @@ class LocalInputService : AccessibilityService() {
                 draining = true
                 drainIfIdle()
             } else {
-                runControls.setInputActive(false)
+                RunControlsCoordinator.setAccessibilityInputActive(false)
                 onDone(null)
             }
         }
@@ -306,7 +306,7 @@ class LocalInputService : AccessibilityService() {
     private fun dispatchProtected(description: GestureDescription, token: Long,
                                   callback: GestureResultCallback, accepted: () -> Unit = {}) {
         try {
-            runControls.prepareInput(description) {
+            RunControlsCoordinator.prepareGestureInput(description) {
                 if (token == generation && pending != null && instance === this) {
                     try {
                         if (dispatchGesture(description, callback, main)) accepted()
@@ -331,7 +331,7 @@ class LocalInputService : AccessibilityService() {
         fault = if (systemCancelled) null else error
         val callback = pending
         pending = null
-        runControls.setInputActive(fault == null && contacts.isNotEmpty())
+        RunControlsCoordinator.setAccessibilityInputActive(fault == null && contacts.isNotEmpty())
         callback?.invoke(error)
         drainIfIdle()
     }

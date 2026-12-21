@@ -59,7 +59,8 @@ pub struct DavResourceEntry {
 }
 
 /// Validates a WebDAV server URL.
-/// Enforces `https://` in production; permits loopback `http://127.0.0.1` / `localhost` in tests.
+/// Enforces `https://` for all remote/LAN endpoints; permits strictly loopback
+/// (`127.0.0.1`, `localhost`, `[::1]`) `http://` for local tunnels / `adb reverse` testing.
 pub fn validate_webdav_base_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -78,11 +79,8 @@ pub fn validate_webdav_base_url(raw: &str) -> Result<String, String> {
         );
     }
 
-    #[cfg(test)]
-    let allow_http_loopback =
-        scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1");
-    #[cfg(not(test))]
-    let allow_http_loopback = false;
+    let is_loopback = matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]");
+    let allow_http_loopback = scheme == "http" && is_loopback;
 
     if scheme != "https" && !allow_http_loopback {
         return Err("WEBDAV_HTTPS_REQUIRED: WebDAV sync only allows https:// endpoints".into());
@@ -123,17 +121,16 @@ impl WebDavClient {
     ) -> Result<Self, String> {
         let normalized_url = validate_webdav_base_url(base_url)?;
         let normalized_dir = normalize_remote_dir(remote_dir)?;
-        #[allow(unused_mut)]
         let mut builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
             .connect_timeout(Duration::from_secs(12))
             .redirect(reqwest::redirect::Policy::limited(5));
-        #[cfg(test)]
-        {
-            if let Ok(parsed) = Url::parse(&normalized_url) {
-                if matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1")) {
-                    builder = builder.no_proxy();
-                }
+        if let Ok(parsed) = Url::parse(&normalized_url) {
+            if matches!(
+                parsed.host_str(),
+                Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+            ) {
+                builder = builder.no_proxy();
             }
         }
         let http = builder

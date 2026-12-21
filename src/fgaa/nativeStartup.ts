@@ -1,3 +1,4 @@
+import i18next from 'i18next';
 import {
   incrementNativeHostLateResponse,
   markStartup,
@@ -90,5 +91,12 @@ export async function waitForNativeHost(
   }
   settled = true;
   publishStats(false);
-  throw new Error('原生服务启动超时，请重试。');
+  throw new Error(
+    i18next.isInitialized
+      ? i18next.t('shell.nativeHostTimeout', {
+          ns: 'fgaa',
+          defaultValue: 'Native host startup timed out. Please retry.',
+        })
+      : 'Native host startup timed out. Please retry.',
+  );
 }

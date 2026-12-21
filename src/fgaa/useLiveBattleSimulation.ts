@@ -1,27 +1,72 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import type { FgaConfig } from './battleLibrary';
 import { readChaldeaConfig } from './chaldeaConfig';
-import {
-  prepareSimulation,
-  simulationRequest,
-  validateSimulationState,
-  type SimulationEnvironment,
-  type SimulationState,
-} from './chaldeaSimulation';
+import type { SimulationState } from './chaldeaSimulation';
 import type { LiveSimulationHookProps } from './FgoBattleStageEditor';
-import { convertSimulationTrace } from './simulationImport';
+import { convertBattleTraceToDraft } from './laplace/battleDraftBridge';
+import {
+  snapshotToLegacySimulationState,
+  useBattleSessionStore,
+} from './laplace/useBattleSessionStore';
+import type { BattleStepAction } from './laplace/types';
 import { nextSimulationStep, type SimulationCard } from './simulationPlan';
 import type { Action } from './skillPlan';
 
-const DEFAULT_LIVE_ENV: SimulationEnvironment = {
-  random: 900,
-  threshold: 1000,
-  simulateAi: false,
-  simulateEnemy: false,
-  disableEvent: false,
-  commandSpells: 3,
-};
+function legacyDecisionToV2Action(raw: Record<string, unknown>): BattleStepAction {
+  const type = String(raw.type ?? '');
+  if (type === 'target') {
+    return {
+      kind: 'target',
+      ...(typeof raw.enemy === 'number' ? { enemy: raw.enemy } : {}),
+      ...(typeof raw.ally === 'number' ? { ally: raw.ally } : {}),
+    };
+  }
+  if (type === 'orderChange') {
+    return {
+      kind: 'orderChange',
+      starting: Number(raw.starting ?? 0),
+      backup: Number(raw.backup ?? 0),
+    };
+  }
+  if (type === 'commandSpell') {
+    return {
+      kind: 'commandSpell',
+      effect: (raw.effect as 'np' | 'hp' | 'revive') ?? 'np',
+      ally: Number(raw.ally ?? 0),
+    };
+  }
+  if (type === 'skill') {
+    if (raw.actor === null || raw.actor === undefined) {
+      return {
+        kind: 'masterSkill',
+        skill: Number(raw.skill ?? 0),
+        ...(typeof raw.ally === 'number' ? { ally: raw.ally } : {}),
+      };
+    }
+    return {
+      kind: 'skill',
+      actor: Number(raw.actor),
+      skill: Number(raw.skill ?? 0),
+      ...(typeof raw.ally === 'number' ? { ally: raw.ally } : {}),
+      ...(Array.isArray(raw.targets) ? { targets: raw.targets as number[] } : {}),
+    };
+  }
+  if (type === 'attack') {
+    return {
+      kind: 'attack',
+      cards: Array.isArray(raw.cards)
+        ? (raw.cards as Array<{ actor: number; card: number | 'np'; critical: boolean }>)
+        : [],
+    };
+  }
+  return { kind: 'setEnv' };
+}
 
+/**
+ * Thin adapter over the SINGLE unified `useBattleSessionStore`.
+ * Guarantees 100% shared live battle state, undo stack, and trace across
+ * `FgoBattleStageEditor` (horizontal) and `LaplaceVerticalEditor` (vertical).
+ */
 export function useLiveBattleSimulation({
   configuration,
   onWriteBackCommand,
@@ -29,7 +74,10 @@ export function useLiveBattleSimulation({
   configuration?: FgaConfig;
   onWriteBackCommand(command: string): void;
 }): LiveSimulationHookProps | undefined {
+  const store = useBattleSessionStore();
+
   const canLink = useMemo(() => {
+    if (store.active && store.snapshot) return true;
     if (!configuration) return false;
     const state = readChaldeaConfig(configuration);
     if (state.kind !== 'ready') return false;
@@ -41,172 +89,91 @@ export function useLiveBattleSimulation({
         c.formation &&
         c.formation.slots.some((s) => s.svtId !== null),
     );
-  }, [configuration]);
+  }, [configuration, store.active, store.snapshot]);
 
-  const controllerRef = useRef<AbortController | null>(null);
-  const [active, setActive] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [state, setState] = useState<SimulationState | null>(null);
-
-  const stop = useCallback(() => {
-    controllerRef.current?.abort();
-    controllerRef.current = null;
-    setActive(false);
-    setBusy(false);
-    setState(null);
-    setError('');
-    void simulationRequest('cancel', {}).catch(() => {});
-  }, []);
-
-  useEffect(
-    () => () => {
-      controllerRef.current?.abort();
-      void simulationRequest('cancel', {}).catch(() => {});
-    },
-    [],
+  const legacyState = useMemo(
+    () => snapshotToLegacySimulationState(store.snapshot, store.sessionId ?? 'laplace-session'),
+    [store.snapshot, store.sessionId],
   );
 
-  const start = useCallback(async () => {
-    if (!configuration || !canLink) return;
-    stop();
-    const ctrl = new AbortController();
-    controllerRef.current = ctrl;
-    setBusy(true);
-    setError('');
-    try {
-      const prepared = await prepareSimulation(configuration, DEFAULT_LIVE_ENV, ctrl.signal);
-      if (ctrl.signal.aborted) return;
-      if (!prepared.ready || !prepared.snapshotId) {
-        const firstIssue = prepared.issues[0];
-        setError(firstIssue ? `${firstIssue.code}` : 'simulation_failed');
-        return;
-      }
-      const started = validateSimulationState(
-        await simulationRequest(
-          'start',
-          {
-            snapshotId: prepared.snapshotId,
-            acceptedAssumptions: (prepared.assumptions ?? []).map((a) => a.code),
-          },
-          ctrl.signal,
-        ),
-        prepared.snapshotId,
-      );
-      if (ctrl.signal.aborted) return;
-      setState(started);
-      setActive(true);
-    } catch (reason) {
-      if (!(reason instanceof DOMException && reason.name === 'AbortError')) {
-        setError(reason instanceof Error ? reason.message : 'simulation_failed');
-      }
-    } finally {
-      if (controllerRef.current === ctrl) setBusy(false);
-    }
-  }, [configuration, canLink, stop]);
+  const start = useCallback(() => {
+    if (!configuration && !store.formation) return;
+    void store.startSession({
+      configuration: configuration ?? store.configuration ?? undefined,
+    });
+  }, [configuration, store]);
+
+  const stop = useCallback(() => {
+    void store.dispose();
+  }, [store]);
 
   const stepSkill = useCallback(
     async (action: Action) => {
-      const ctrl = controllerRef.current;
-      if (!active || !state || !ctrl) return;
+      if (!store.active || !legacyState) return;
       const decision = nextSimulationStep(
-        [{ wave: state.wave, turn: state.turn, action }],
+        [{ wave: legacyState.wave, turn: legacyState.turn, action }],
         0,
-        state,
+        legacyState,
       );
-      if (decision.kind !== 'step') {
-        if (decision.kind === 'error') setError(decision.code);
-        return;
-      }
-      setBusy(true);
-      setError('');
-      try {
-        const next = validateSimulationState(
-          await simulationRequest(
-            'step',
-            { snapshotId: state.snapshotId, action: decision.action },
-            ctrl.signal,
-          ),
-          state.snapshotId,
-        );
-        if (!ctrl.signal.aborted) setState(next);
-      } catch (reason) {
-        if (!(reason instanceof DOMException && reason.name === 'AbortError')) {
-          setError(reason instanceof Error ? reason.message : 'simulation_failed');
-        }
-      } finally {
-        if (controllerRef.current === ctrl) setBusy(false);
-      }
+      if (decision.kind !== 'step') return;
+      await store.step(legacyDecisionToV2Action(decision.action));
     },
-    [active, state],
+    [store, legacyState],
   );
 
   const stepAttack = useCallback(
-    async (nps: string[], cards: SimulationCard[], beforeNP: number): Promise<SimulationState | null> => {
-      const ctrl = controllerRef.current;
-      if (!active || !state || !ctrl) return null;
+    async (
+      nps: string[],
+      cards: SimulationCard[],
+      beforeNP: number,
+    ): Promise<SimulationState | null> => {
+      if (!store.active || !legacyState) return null;
       const action: Action = { type: 'attack', nps, cardsBeforeNP: beforeNP };
       const decision = nextSimulationStep(
-        [{ wave: state.wave, turn: state.turn, action }],
+        [{ wave: legacyState.wave, turn: legacyState.turn, action }],
         0,
-        state,
+        legacyState,
         cards,
       );
-      if (decision.kind !== 'step') {
-        if (decision.kind === 'error') setError(decision.code);
-        return null;
-      }
-      setBusy(true);
-      setError('');
-      try {
-        const next = validateSimulationState(
-          await simulationRequest(
-            'step',
-            { snapshotId: state.snapshotId, action: decision.action },
-            ctrl.signal,
-          ),
-          state.snapshotId,
-        );
-        if (!ctrl.signal.aborted) {
-          setState(next);
-          return next;
-        }
-        return null;
-      } catch (reason) {
-        if (!(reason instanceof DOMException && reason.name === 'AbortError')) {
-          setError(reason instanceof Error ? reason.message : 'simulation_failed');
-        }
-        return null;
-      } finally {
-        if (controllerRef.current === ctrl) setBusy(false);
-      }
+      if (decision.kind !== 'step') return null;
+      const nextSnap = await store.step(legacyDecisionToV2Action(decision.action));
+      return snapshotToLegacySimulationState(nextSnap, store.sessionId ?? 'laplace-session');
     },
-    [active, state],
+    [store, legacyState],
   );
 
   const conversion = useMemo(
-    () => (state?.trace.length ? convertSimulationTrace(state.trace) : null),
-    [state],
+    () =>
+      store.trace.length > 0
+        ? convertBattleTraceToDraft({
+            trace: store.trace,
+            baseConfig: configuration ?? store.configuration,
+            formation: store.formation,
+            questRef: store.questRef,
+            region: store.region,
+          })
+        : null,
+    [store.trace, configuration, store.configuration, store.formation, store.questRef, store.region],
   );
 
   const importTrace = useCallback(() => {
-    if (conversion?.command) {
-      onWriteBackCommand(conversion.command);
+    if (conversion?.autoskillCmd) {
+      onWriteBackCommand(conversion.autoskillCmd);
     }
   }, [conversion, onWriteBackCommand]);
 
   if (!canLink) return undefined;
 
   return {
-    active,
-    busy,
-    error,
-    state,
-    onStart: () => void start(),
+    active: store.active,
+    busy: store.busy,
+    error: store.error ?? '',
+    state: legacyState,
+    onStart: start,
     onStop: stop,
     onStepSkill: stepSkill,
     onStepAttack: stepAttack,
     onImportTrace: importTrace,
-    canImportTrace: Boolean(conversion?.command),
+    canImportTrace: Boolean(conversion?.autoskillCmd),
   };
 }

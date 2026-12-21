@@ -2,7 +2,8 @@ import { useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '@/stores/appStore';
 import { useBattleStore } from './battleStore';
-import { snapshotGlobals, useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
+import { snapshotGlobalsDocument, useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
+import { useAndroidServerStore } from '@/stores/androidServerStore';
 import { isAndroidNativeHost, useAndroidConnectionStore } from './androidConnection';
 import { currentFgaTaskSnapshot } from './taskSnapshot';
 import i18n from '@/i18n';
@@ -38,11 +39,11 @@ export function useOverlayPresets() {
       let context = null;
       if (project?.name === 'FGAA' && ownerId && state.instances.some(item => item.id === ownerId)) {
         try {
-          const globals = snapshotGlobals();
+          const { values: globals, serverOverrides } = snapshotGlobalsDocument();
           const battles = useBattleStore.getState();
           if (battles.blocked || battles.loading) throw new Error('Battle library is not ready');
           context = { instanceId: ownerId, globals, launchers: collectOverlayLaunchers(project, battles.library,
-            globals, key => i18n.t(key, { ns: 'fgaa' })) };
+            globals, key => i18n.t(key, { ns: 'fgaa' }), serverOverrides) };
         }
         catch { /* Unreadable settings must not silently fall back to defaults. */ }
       }
@@ -50,7 +51,8 @@ export function useOverlayPresets() {
       void publish();
     };
     const off = [useAppStore.subscribe(update), useBattleStore.subscribe(update),
-      useFgaaSettingsStore.subscribe(update), useAndroidConnectionStore.subscribe(update)];
+      useFgaaSettingsStore.subscribe(update), useAndroidConnectionStore.subscribe(update),
+      useAndroidServerStore.subscribe(update)];
     i18n.on('languageChanged', update);
     update();
     return () => { stopped = true; off.forEach(unsubscribe => unsubscribe()); i18n.off('languageChanged', update); };

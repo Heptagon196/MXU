@@ -37,9 +37,7 @@ test('feature tabs retain a saved FGA library and export unknown fields intact',
   await page.getByRole('button', { name: '保存配置库', exact: true }).click();
   await expect(page.getByRole('status')).toHaveText('已保存');
   await page.getByRole('tab', { name: 'Chaldea', exact: true }).click();
-  await expect(
-    page.getByText('未找到 Chaldea 模块，请安装完整应用。', { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: 'Chaldea', exact: true })).toBeVisible();
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
   await expect(page.getByRole('region', { name: '配置名称', exact: true })).toContainText(
     '素材本 · MXU',
@@ -248,6 +246,7 @@ test('battle settings export original FGA types and retain inactive support valu
   await page.getByRole('button', { name: '配置区服', exact: true }).click();
   await page.getByRole('radio', { name: '国服', exact: true }).check();
   await page.getByRole('button', { name: '返回', exact: true }).click();
+  await page.locator('summary', { hasText: '历史兼容（FGA）' }).click();
   await page.getByRole('button', { name: '素材统计', exact: true }).click();
   await page.getByRole('searchbox', { name: '搜索素材' }).fill('Bone');
   await page.getByRole('checkbox', { name: '凶骨', exact: true }).check();
@@ -386,6 +385,10 @@ test.describe('mobile skill maker', () => {
   test('requests landscape fullscreen and restores display on exit', async ({ page }) => {
     await page.addInitScript(() => {
       localStorage.setItem('mxu-language', 'zh-CN');
+      localStorage.setItem(
+        'fgaa.editor-preferences.v1',
+        JSON.stringify({ classicSkillEditor: true, battleEditorView: 'classic', skillConfirm: false }),
+      );
       const calls: string[] = [];
       Object.assign(window, { skillDisplayCalls: calls });
       let fullscreen = false;

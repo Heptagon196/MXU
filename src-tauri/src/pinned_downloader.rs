@@ -91,7 +91,18 @@ pub fn build_public_http_client(timeout_secs: Option<u64>) -> Result<reqwest::Cl
     }
     builder
         .build()
-        .map_err(|e| format!("初始化公开下载客户端失败: {e}"))
+        .map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr(
+                    "初始化公开下载客户端失败",
+                    "初始化公開下載用戶端失敗",
+                    "Failed to initialize public download client",
+                    "公開ダウンロードクライアントの初期化に失敗しました",
+                    "공개 다운로드 클라이언트 초기화 실패",
+                )
+            )
+        })
 }
 
 pub fn looks_like_html_error(content_type: Option<&str>, first_chunk: &[u8]) -> bool {
@@ -146,37 +157,91 @@ pub fn evaluate_resume_response(
     reject_200_on_resume: bool,
 ) -> ResumeDecision {
     if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-        return ResumeDecision::Reject("服务器返回 HTTP 416，续传偏移超出范围".to_string());
+        return ResumeDecision::Reject(
+            crate::app_lang::tr(
+                "服务器返回 HTTP 416，续传偏移超出范围",
+                "伺服器回傳 HTTP 416，續傳位移超出範圍",
+                "Server returned HTTP 416: resume offset out of range",
+                "サーバーが HTTP 416 を返しました。再開オフセットが範囲外です",
+                "서버가 HTTP 416을 반환했습니다. 이어받기 오프셋이 범위를 벗어났습니다",
+            )
+            .to_string(),
+        );
     }
 
     if resume_offset == 0 {
         if status == reqwest::StatusCode::OK || status == reqwest::StatusCode::PARTIAL_CONTENT {
             if let Some(cl) = content_length {
                 if status == reqwest::StatusCode::OK && cl != expected_size {
-                    return ResumeDecision::Reject(format!(
-                        "远端文件总长度不匹配: 期望 {expected_size} 字节，实际 {cl} 字节"
-                    ));
+                    return ResumeDecision::Reject(match crate::app_lang::current_app_lang() {
+                        crate::app_lang::AppLang::ZhCn => {
+                            format!("远端文件总长度不匹配: 期望 {expected_size} 字节，实际 {cl} 字节")
+                        }
+                        crate::app_lang::AppLang::ZhTw => {
+                            format!("遠端檔案總長度不符: 預期 {expected_size} 位元組，實際 {cl} 位元組")
+                        }
+                        crate::app_lang::AppLang::EnUs => format!(
+                            "Remote file total length mismatch: expected {expected_size} bytes, got {cl} bytes"
+                        ),
+                        crate::app_lang::AppLang::JaJp => format!(
+                            "リモートファイルの総サイズが一致しません: 期待値 {expected_size} バイト、実際 {cl} バイト"
+                        ),
+                        crate::app_lang::AppLang::KoKr => format!(
+                            "원격 파일 전체 크기 불일치: 예상 {expected_size}바이트, 실제 {cl}바이트"
+                        ),
+                    });
                 }
             }
             return ResumeDecision::RestartFromZero {
                 reason: "fresh_download".to_string(),
             };
         }
-        return ResumeDecision::Reject(format!("HTTP 状态异常: {}", status.as_u16()));
+        return ResumeDecision::Reject(format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "HTTP 状态异常",
+                "HTTP 狀態異常",
+                "Unexpected HTTP status",
+                "HTTP ステータス異常",
+                "비정상적인 HTTP 상태",
+            ),
+            status.as_u16()
+        ));
     }
 
     // Resuming an existing partial download (resume_offset > 0)
     if status == reqwest::StatusCode::OK {
         if reject_200_on_resume {
             return ResumeDecision::Reject(
-                "续传请求收到 HTTP 200 整文件而非 HTTP 206 分段，已禁止追加".to_string(),
+                crate::app_lang::tr(
+                    "续传请求收到 HTTP 200 整文件而非 HTTP 206 分段，已禁止追加",
+                    "續傳請求收到 HTTP 200 完整檔案而非 HTTP 206 分段，已禁止附加",
+                    "Resume request received full HTTP 200 body instead of HTTP 206 partial content; appending refused",
+                    "再開リクエストに対して HTTP 206 ではなく HTTP 200 全体が返されたため、追記を拒否しました",
+                    "이어받기 요청에 HTTP 206 분할 응답 대신 HTTP 200 전체 응답이 반환되어 추가를 거부했습니다",
+                )
+                .to_string(),
             );
         }
         if let Some(cl) = content_length {
             if cl != expected_size {
-                return ResumeDecision::Reject(format!(
-                    "HTTP 200 整文件长度不匹配: 期望 {expected_size} 字节，实际 {cl} 字节"
-                ));
+                return ResumeDecision::Reject(match crate::app_lang::current_app_lang() {
+                    crate::app_lang::AppLang::ZhCn => {
+                        format!("HTTP 200 整文件长度不匹配: 期望 {expected_size} 字节，实际 {cl} 字节")
+                    }
+                    crate::app_lang::AppLang::ZhTw => {
+                        format!("HTTP 200 完整檔案長度不符: 預期 {expected_size} 位元組，實際 {cl} 位元組")
+                    }
+                    crate::app_lang::AppLang::EnUs => format!(
+                        "HTTP 200 full body length mismatch: expected {expected_size} bytes, got {cl} bytes"
+                    ),
+                    crate::app_lang::AppLang::JaJp => format!(
+                        "HTTP 200 全体ファイル長が一致しません: 期待値 {expected_size} バイト、実際 {cl} バイト"
+                    ),
+                    crate::app_lang::AppLang::KoKr => format!(
+                        "HTTP 200 전체 파일 크기 불일치: 예상 {expected_size}바이트, 실제 {cl}바이트"
+                    ),
+                });
             }
         }
         return ResumeDecision::RestartFromZero {
@@ -185,42 +250,114 @@ pub fn evaluate_resume_response(
     }
 
     if status != reqwest::StatusCode::PARTIAL_CONTENT {
-        return ResumeDecision::Reject(format!("HTTP 状态异常: {}", status.as_u16()));
+        return ResumeDecision::Reject(format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "HTTP 状态异常",
+                "HTTP 狀態異常",
+                "Unexpected HTTP status",
+                "HTTP ステータス異常",
+                "비정상적인 HTTP 상태",
+            ),
+            status.as_u16()
+        ));
     }
 
     let Some(cr_raw) = content_range_header else {
-        return ResumeDecision::Reject("HTTP 206 缺少 Content-Range 响应头，禁止追加".to_string());
+        return ResumeDecision::Reject(
+            crate::app_lang::tr(
+                "HTTP 206 缺少 Content-Range 响应头，禁止追加",
+                "HTTP 206 缺少 Content-Range 回應標頭，禁止附加",
+                "HTTP 206 response is missing the Content-Range header; appending refused",
+                "HTTP 206 レスポンスに Content-Range ヘッダーがないため、追記を拒否しました",
+                "HTTP 206 응답에 Content-Range 헤더가 없어 추가를 거부했습니다",
+            )
+            .to_string(),
+        );
     };
     let Some(cr) = parse_content_range(cr_raw) else {
         return ResumeDecision::Reject(format!(
-            "HTTP 206 Content-Range 格式非法: {cr_raw}"
+            "{}: {cr_raw}",
+            crate::app_lang::tr(
+                "HTTP 206 Content-Range 格式非法",
+                "HTTP 206 Content-Range 格式無效",
+                "Invalid HTTP 206 Content-Range format",
+                "HTTP 206 Content-Range の形式が無効です",
+                "잘못된 HTTP 206 Content-Range 형식",
+            )
         ));
     };
 
     if cr.start != resume_offset {
-        return ResumeDecision::Reject(format!(
-            "HTTP 206 Content-Range 起始偏移不匹配: 期望 {resume_offset}，实际 {}",
-            cr.start
-        ));
+        return ResumeDecision::Reject(match crate::app_lang::current_app_lang() {
+            crate::app_lang::AppLang::ZhCn => format!(
+                "HTTP 206 Content-Range 起始偏移不匹配: 期望 {resume_offset}，实际 {}",
+                cr.start
+            ),
+            crate::app_lang::AppLang::ZhTw => format!(
+                "HTTP 206 Content-Range 起始位移不符: 預期 {resume_offset}，實際 {}",
+                cr.start
+            ),
+            crate::app_lang::AppLang::EnUs => format!(
+                "HTTP 206 Content-Range start offset mismatch: expected {resume_offset}, got {}",
+                cr.start
+            ),
+            crate::app_lang::AppLang::JaJp => format!(
+                "HTTP 206 Content-Range の開始オフセットが一致しません: 期待値 {resume_offset}、実際 {}",
+                cr.start
+            ),
+            crate::app_lang::AppLang::KoKr => format!(
+                "HTTP 206 Content-Range 시작 오프셋 불일치: 예상 {resume_offset}, 실제 {}",
+                cr.start
+            ),
+        });
     }
     if let Some(total) = cr.total {
         if total != expected_size {
-            return ResumeDecision::Reject(format!(
-                "HTTP 206 Content-Range 总长度不匹配: 期望 {expected_size}，实际 {total}"
-            ));
+            return ResumeDecision::Reject(match crate::app_lang::current_app_lang() {
+                crate::app_lang::AppLang::ZhCn => {
+                    format!("HTTP 206 Content-Range 总长度不匹配: 期望 {expected_size}，实际 {total}")
+                }
+                crate::app_lang::AppLang::ZhTw => {
+                    format!("HTTP 206 Content-Range 總長度不符: 預期 {expected_size}，實際 {total}")
+                }
+                crate::app_lang::AppLang::EnUs => format!(
+                    "HTTP 206 Content-Range total length mismatch: expected {expected_size}, got {total}"
+                ),
+                crate::app_lang::AppLang::JaJp => format!(
+                    "HTTP 206 Content-Range の総サイズが一致しません: 期待値 {expected_size}、実際 {total}"
+                ),
+                crate::app_lang::AppLang::KoKr => format!(
+                    "HTTP 206 Content-Range 전체 크기 불일치: 예상 {expected_size}, 실제 {total}"
+                ),
+            });
         }
     }
     if let (Some(a), Some(b)) = (saved_etag, resp_etag) {
         if a != b {
             return ResumeDecision::Reject(
-                "远端文件 ETag 已变化，无法安全续传，请重新下载".to_string(),
+                crate::app_lang::tr(
+                    "远端文件 ETag 已变化，无法安全续传，请重新下载",
+                    "遠端檔案 ETag 已變更，無法安全續傳，請重新下載",
+                    "Remote file ETag has changed; cannot resume safely, please download again",
+                    "リモートファイルの ETag が変更されたため安全に再開できません。再ダウンロードしてください",
+                    "원격 파일의 ETag가 변경되어 안전하게 이어받을 수 없습니다. 다시 다운로드해 주세요",
+                )
+                .to_string(),
             );
         }
     }
     if let (Some(a), Some(b)) = (saved_lm, resp_lm) {
         if a != b {
             return ResumeDecision::Reject(
-                "远端文件 Last-Modified 已变化，无法安全续传，请重新下载".to_string(),
+                crate::app_lang::tr(
+                    "远端文件 Last-Modified 已变化，无法安全续传，请重新下载",
+                    "遠端檔案 Last-Modified 已變更，無法安全續傳，請重新下載",
+                    "Remote file Last-Modified has changed; cannot resume safely, please download again",
+                    "リモートファイルの Last-Modified が変更されたため安全に再開できません。再ダウンロードしてください",
+                    "원격 파일의 Last-Modified가 변경되어 안전하게 이어받을 수 없습니다. 다시 다운로드해 주세요",
+                )
+                .to_string(),
             );
         }
     }
@@ -235,13 +372,35 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|e| format!("打开文件失败 {}: {e}", path.display()))?;
+    let mut file = File::open(path).map_err(|e| {
+        format!(
+            "{} {}: {e}",
+            crate::app_lang::tr(
+                "打开文件失败",
+                "開啟檔案失敗",
+                "Failed to open file",
+                "ファイルを開けませんでした",
+                "파일 열기 실패",
+            ),
+            path.display()
+        )
+    })?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 128 * 1024];
     loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("读取文件校验失败 {}: {e}", path.display()))?;
+        let n = file.read(&mut buf).map_err(|e| {
+            format!(
+                "{} {}: {e}",
+                crate::app_lang::tr(
+                    "读取文件校验失败",
+                    "讀取檔案校驗失敗",
+                    "Failed to read file for verification",
+                    "検証用ファイルの読み込みに失敗しました",
+                    "검증용 파일 읽기 실패",
+                ),
+                path.display()
+            )
+        })?;
         if n == 0 {
             break;
         }
@@ -308,18 +467,49 @@ fn normalize_path_for_mount_match(path: &Path) -> String {
 /// previous known-good version.
 pub fn atomic_publish_file(staging_path: &Path, final_path: &Path) -> Result<(), String> {
     if !staging_path.is_file() {
-        return Err(format!("待发布临时文件不存在: {}", staging_path.display()));
+        return Err(format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "待发布临时文件不存在",
+                "待發佈暫存檔不存在",
+                "Staging file to publish does not exist",
+                "公開予定の一時ファイルが存在しません",
+                "게시할 임시 파일이 존재하지 않습니다",
+            ),
+            staging_path.display()
+        ));
     }
     if let Some(parent) = final_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr(
+                    "创建目标目录失败",
+                    "建立目標目錄失敗",
+                    "Failed to create target directory",
+                    "出力先ディレクトリの作成に失敗しました",
+                    "대상 디렉터리 생성 실패",
+                )
+            )
+        })?;
     }
 
     let backup_path = final_path.with_extension("prev.bak");
     let had_existing = final_path.exists();
     if had_existing {
         let _ = fs::remove_file(&backup_path);
-        fs::rename(final_path, &backup_path)
-            .map_err(|e| format!("备份旧版本文件失败: {e}"))?;
+        fs::rename(final_path, &backup_path).map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr(
+                    "备份旧版本文件失败",
+                    "備份舊版本檔案失敗",
+                    "Failed to back up previous file version",
+                    "旧バージョンファイルのバックアップに失敗しました",
+                    "이전 버전 파일 백업 실패",
+                )
+            )
+        })?;
     }
 
     match fs::rename(staging_path, final_path) {
@@ -348,7 +538,14 @@ pub fn atomic_publish_file(staging_path: &Path, final_path: &Path) -> Result<(),
                         let _ = fs::rename(&backup_path, final_path);
                     }
                     Err(format!(
-                        "原子发布文件失败: rename={rename_err}; fallback={copy_err}"
+                        "{}: rename={rename_err}; fallback={copy_err}",
+                        crate::app_lang::tr(
+                            "原子发布文件失败",
+                            "原子發佈檔案失敗",
+                            "Failed to atomically publish file",
+                            "ファイルのアトミック公開に失敗しました",
+                            "파일 원자적 게시 실패",
+                        )
                     ))
                 }
             }
@@ -375,7 +572,18 @@ where
     F: FnMut(DownloadProgress),
 {
     if let Some(parent) = part_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建下载缓存目录失败: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr(
+                    "创建下载缓存目录失败",
+                    "建立下載快取目錄失敗",
+                    "Failed to create download cache directory",
+                    "ダウンロードキャッシュディレクトリの作成に失敗しました",
+                    "다운로드 캐시 디렉터리 생성 실패",
+                )
+            )
+        })?;
     }
 
     let saved_meta = fs::read_to_string(meta_path)
@@ -434,8 +642,28 @@ where
         req.send(),
     )
     .await
-    .map_err(|_| "连接或响应超时".to_string())?
-    .map_err(|e| format!("网络请求失败: {e}"))?;
+    .map_err(|_| {
+        crate::app_lang::tr(
+            "连接或响应超时",
+            "連線或回應逾時",
+            "Connection or response timed out",
+            "接続または応答がタイムアウトしました",
+            "연결 또는 응답 시간 초과",
+        )
+        .to_string()
+    })?
+    .map_err(|e| {
+        format!(
+            "{}: {e}",
+            crate::app_lang::tr(
+                "网络请求失败",
+                "網路請求失敗",
+                "Network request failed",
+                "ネットワークリクエストに失敗しました",
+                "네트워크 요청 실패",
+            )
+        )
+    })?;
 
     let status = resp.status();
     let content_type = resp
@@ -493,9 +721,31 @@ where
         OpenOptions::new()
             .append(true)
             .open(part_path)
-            .map_err(|e| format!("打开续传文件失败: {e}"))?
+            .map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    crate::app_lang::tr(
+                        "打开续传文件失败",
+                        "開啟續傳檔案失敗",
+                        "Failed to open partial file for resume",
+                        "再開用ファイルを開けませんでした",
+                        "이어받기 파일 열기 실패",
+                    )
+                )
+            })?
     } else {
-        File::create(part_path).map_err(|e| format!("创建临时下载文件失败: {e}"))?
+        File::create(part_path).map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr(
+                    "创建临时下载文件失败",
+                    "建立暫存下載檔案失敗",
+                    "Failed to create temporary download file",
+                    "一時ダウンロードファイルの作成に失敗しました",
+                    "임시 다운로드 파일 생성 실패",
+                )
+            )
+        })?
     };
 
     let meta = PartialDownloadMeta {
@@ -529,7 +779,14 @@ where
             Ok(item) => item,
             Err(_) => {
                 if last_chunk_at.elapsed() >= stall_limit {
-                    return Err("下载传输停滞超时".to_string());
+                    return Err(crate::app_lang::tr(
+                        "下载传输停滞超时",
+                        "下載傳輸停滯逾時",
+                        "Download transfer stalled and timed out",
+                        "ダウンロード転送が停滞してタイムアウトしました",
+                        "다운로드 전송이 중단되어 시간 초과되었습니다",
+                    )
+                    .to_string());
                 }
                 continue;
             }
@@ -545,7 +802,18 @@ where
             drop(out_file);
             return Err("CANCELLED".to_string());
         }
-        let chunk = chunk_res.map_err(|e| format!("读取响应流失败: {e}"))?;
+        let chunk = chunk_res.map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr(
+                    "读取响应流失败",
+                    "讀取回應串流失敗",
+                    "Failed to read response stream",
+                    "レスポンスストリームの読み込みに失敗しました",
+                    "응답 스트림 읽기 실패",
+                )
+            )
+        })?;
         if chunk.is_empty() {
             continue;
         }
@@ -555,20 +823,50 @@ where
                 drop(out_file);
                 let _ = fs::remove_file(part_path);
                 let _ = fs::remove_file(meta_path);
-                return Err("下载源返回了 HTML 页面而非模型权重文件".to_string());
+                return Err(crate::app_lang::tr(
+                    "下载源返回了 HTML 页面而非模型权重文件",
+                    "下載來源回傳了 HTML 頁面而非模型權重檔案",
+                    "Download source returned an HTML page instead of a model weights file",
+                    "ダウンロード元がモデル重みファイルではなく HTML ページを返しました",
+                    "다운로드 소스에서 모델 가중치 파일 대신 HTML 페이지를 반환했습니다",
+                )
+                .to_string());
             }
         }
         if downloaded.saturating_add(chunk.len() as u64) > expected_size {
             drop(out_file);
             let _ = fs::remove_file(part_path);
             let _ = fs::remove_file(meta_path);
-            return Err(format!(
-                "下载字节数超出预期长度 ({expected_size} 字节)，已中止并清理异常缓存"
-            ));
+            return Err(match crate::app_lang::current_app_lang() {
+                crate::app_lang::AppLang::ZhCn => format!(
+                    "下载字节数超出预期长度 ({expected_size} 字节)，已中止并清理异常缓存"
+                ),
+                crate::app_lang::AppLang::ZhTw => format!(
+                    "下載位元組數超出預期長度 ({expected_size} 位元組)，已中止並清理異常快取"
+                ),
+                crate::app_lang::AppLang::EnUs => format!(
+                    "Downloaded bytes exceeded expected length ({expected_size} bytes); aborted and cleaned corrupt cache"
+                ),
+                crate::app_lang::AppLang::JaJp => format!(
+                    "ダウンロードバイト数が想定サイズ（{expected_size} バイト）を超えたため中止し、異常キャッシュを削除しました"
+                ),
+                crate::app_lang::AppLang::KoKr => format!(
+                    "다운로드된 바이트가 예상 크기({expected_size}바이트)를 초과하여 중단하고 비정상 캐시를 정리했습니다"
+                ),
+            });
         }
-        out_file
-            .write_all(&chunk)
-            .map_err(|e| format!("写入临时文件失败: {e}"))?;
+        out_file.write_all(&chunk).map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr(
+                    "写入临时文件失败",
+                    "寫入暫存檔失敗",
+                    "Failed to write temporary file",
+                    "一時ファイルの書き込みに失敗しました",
+                    "임시 파일 쓰기 실패",
+                )
+            )
+        })?;
         downloaded += chunk.len() as u64;
         bytes_this_session += chunk.len() as u64;
 
@@ -585,27 +883,75 @@ where
         }
     }
 
-    out_file
-        .flush()
-        .map_err(|e| format!("刷新临时文件失败: {e}"))?;
+    out_file.flush().map_err(|e| {
+        format!(
+            "{}: {e}",
+            crate::app_lang::tr(
+                "刷新临时文件失败",
+                "重新整理暫存檔失敗",
+                "Failed to flush temporary file",
+                "一時ファイルのフラッシュに失敗しました",
+                "임시 파일 플러시 실패",
+            )
+        )
+    })?;
     drop(out_file);
 
     let actual_len = fs::metadata(part_path)
-        .map_err(|e| format!("读取已下载文件长度失败: {e}"))?
+        .map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr(
+                    "读取已下载文件长度失败",
+                    "讀取已下載檔案長度失敗",
+                    "Failed to read downloaded file size",
+                    "ダウンロード済みファイルサイズの取得に失敗しました",
+                    "다운로드된 파일 크기 읽기 실패",
+                )
+            )
+        })?
         .len();
     if actual_len != expected_size {
-        return Err(format!(
-            "下载未完成或长度不匹配: 期望 {expected_size} 字节，实际 {actual_len} 字节"
-        ));
+        return Err(match crate::app_lang::current_app_lang() {
+            crate::app_lang::AppLang::ZhCn => {
+                format!("下载未完成或长度不匹配: 期望 {expected_size} 字节，实际 {actual_len} 字节")
+            }
+            crate::app_lang::AppLang::ZhTw => {
+                format!("下載未完成或長度不符: 預期 {expected_size} 位元組，實際 {actual_len} 位元組")
+            }
+            crate::app_lang::AppLang::EnUs => format!(
+                "Download incomplete or size mismatch: expected {expected_size} bytes, got {actual_len} bytes"
+            ),
+            crate::app_lang::AppLang::JaJp => format!(
+                "ダウンロードが未完了またはサイズ不一致です: 期待値 {expected_size} バイト、実際 {actual_len} バイト"
+            ),
+            crate::app_lang::AppLang::KoKr => format!(
+                "다운로드가 완료되지 않았거나 크기가 일치하지 않습니다: 예상 {expected_size}바이트, 실제 {actual_len}바이트"
+            ),
+        });
     }
 
     let actual_sha = sha256_file(part_path)?;
     if !actual_sha.eq_ignore_ascii_case(expected_sha256) {
         let _ = fs::remove_file(part_path);
         let _ = fs::remove_file(meta_path);
-        return Err(format!(
-            "SHA-256 校验失败: 期望 {expected_sha256}，实际 {actual_sha}"
-        ));
+        return Err(match crate::app_lang::current_app_lang() {
+            crate::app_lang::AppLang::ZhCn => {
+                format!("SHA-256 校验失败: 期望 {expected_sha256}，实际 {actual_sha}")
+            }
+            crate::app_lang::AppLang::ZhTw => {
+                format!("SHA-256 校驗失敗: 預期 {expected_sha256}，實際 {actual_sha}")
+            }
+            crate::app_lang::AppLang::EnUs => {
+                format!("SHA-256 verification failed: expected {expected_sha256}, got {actual_sha}")
+            }
+            crate::app_lang::AppLang::JaJp => format!(
+                "SHA-256 検証に失敗しました: 期待値 {expected_sha256}、実際 {actual_sha}"
+            ),
+            crate::app_lang::AppLang::KoKr => {
+                format!("SHA-256 검증 실패: 예상 {expected_sha256}, 실제 {actual_sha}")
+            }
+        });
     }
 
     Ok(DownloadOutcome {

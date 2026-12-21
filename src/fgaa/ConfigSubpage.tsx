@@ -22,20 +22,31 @@ export function ConfigSubpage({
   useModalFocusTrap({ containerRef: root, onEscape: onClose });
   return (
     <ModalPortal>
-      <div className={compact ? 'fga-config-dialog-backdrop' : undefined}>
+      <div
+        className={compact ? 'fga-config-dialog-backdrop' : undefined}
+        onMouseDown={
+          compact
+            ? (event) => {
+                if (event.target === event.currentTarget) onClose();
+              }
+            : undefined
+        }
+      >
         <div
           ref={root}
-          className={`fga-config-surface fga-config-subpage ${compact ? 'fga-config-dialog' : ''}`}
+          className={`mxu-overlay-surface fga-config-surface fga-config-subpage ${compact ? 'fga-config-dialog' : ''}`}
           role="dialog"
           aria-modal="true"
           aria-label={title}
           onContextMenu={(event) => {
+            if (event.defaultPrevented) return;
             event.preventDefault();
+            event.stopPropagation();
             onClose();
           }}
         >
           <header>
-            <button aria-label={t('skill.back')} onClick={onClose}>
+            <button type="button" aria-label={t('skill.back')} onClick={onClose}>
               <ArrowLeft />
             </button>
             <h1>{title}</h1>

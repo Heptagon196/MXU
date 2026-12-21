@@ -2,213 +2,421 @@
   "servant": {
     "Arcueid": {
       "en": "Arcueid",
-      "zh": "Archetype：Earth"
+      "zh": "Archetype：Earth",
+      "zh-CN": "Archetype：Earth",
+      "zh-TW": "Archetype：Earth",
+      "ja": "アーキタイプ：アース",
+      "ko": "아키타입:어스"
     },
     "Artoria (Caster)": {
       "en": "Artoria (Caster)",
-      "zh": "阿尔托莉雅(Caster)"
+      "zh": "阿尔托莉雅(Caster)",
+      "zh-CN": "阿尔托莉雅(Caster)",
+      "zh-TW": "阿爾托莉亞(Caster)",
+      "ja": "アルトリア(キャスター)",
+      "ko": "알트리아 캐스터"
     },
     "BB Dubai": {
       "en": "BB Dubai",
-      "zh": "BB迪拜"
+      "zh": "BB迪拜",
+      "zh-CN": "BB迪拜",
+      "zh-TW": "BB杜拜",
+      "ja": "BBドバイ",
+      "ko": "BB 두바이"
     },
     "Chloe (Avenger)": {
       "en": "Chloe (Avenger)",
-      "zh": "克洛伊(Avenger)"
+      "zh": "克洛伊(Avenger)",
+      "zh-CN": "克洛伊(Avenger)",
+      "zh-TW": "克洛伊(Avenger)",
+      "ja": "クロエ(アヴェンジャー)",
+      "ko": "클로에 폰 아인츠베른(어벤저)"
     },
     "Ciel": {
       "en": "Ciel",
-      "zh": "希耶尔"
+      "zh": "希耶尔",
+      "zh-CN": "希耶尔",
+      "zh-TW": "希耶爾",
+      "ja": "シエル",
+      "ko": "수수께끼의 대행자 C.I.E.L"
     },
     "Douman": {
       "en": "Douman",
-      "zh": "道满"
+      "zh": "道满",
+      "zh-CN": "道满",
+      "zh-TW": "道滿",
+      "ja": "道満",
+      "ko": "아시야 도만"
     },
     "Flora": {
       "en": "Flora",
-      "zh": "芙萝拉"
+      "zh": "芙萝拉",
+      "zh-CN": "芙萝拉",
+      "zh-TW": "Flora",
+      "ja": "フローラ",
+      "ko": "플로라"
     },
     "Jalter": {
       "en": "Jalter",
-      "zh": "贞德〔Alter〕"
+      "zh": "贞德〔Alter〕",
+      "zh-CN": "贞德〔Alter〕",
+      "zh-TW": "貞德〔Alter〕",
+      "ja": "ジャンヌ・ダルク〔オルタ〕",
+      "ko": "잔 다르크 [얼터]"
     },
     "Kazuradrop": {
       "en": "Kazuradrop",
-      "zh": "Kazuradrop"
+      "zh": "Kazuradrop",
+      "zh-CN": "Kazuradrop",
+      "zh-TW": "Kazuradrop",
+      "ja": "カズラドロップ",
+      "ko": "카즈라드롭"
     },
     "Koyanskaya": {
       "en": "Koyanskaya",
-      "zh": "光之高扬斯卡娅"
+      "zh": "光之高扬斯卡娅",
+      "zh-CN": "光之高扬斯卡娅",
+      "zh-TW": "光之高揚斯卡婭",
+      "ja": "光のコヤンスカヤ",
+      "ko": "빛의 코얀스카야"
     },
     "Koyanskaya of the Darkness (Foreigner)": {
       "en": "Koyanskaya (Foreigner)",
-      "zh": "暗之高扬斯卡娅"
+      "zh": "暗之高扬斯卡娅",
+      "zh-CN": "暗之高扬斯卡娅",
+      "zh-TW": "暗之高揚斯卡婭",
+      "ja": "闇のコヤンスカヤ",
+      "ko": "어둠의 코얀스카야"
     },
     "Lady Avalon": {
       "en": "Lady Avalon",
-      "zh": "阿瓦隆女士"
+      "zh": "阿瓦隆女士",
+      "zh-CN": "阿瓦隆女士",
+      "zh-TW": "Lady阿瓦隆",
+      "ja": "レディ・アヴァロン",
+      "ko": "레이디 아발론"
     },
     "Mash": {
       "en": "Mash",
-      "zh": "玛修"
+      "zh": "玛修",
+      "zh-CN": "玛修",
+      "zh-TW": "瑪修",
+      "ja": "マシュ",
+      "ko": "마슈 키리에라이트"
     },
     "Merlin": {
       "en": "Merlin",
-      "zh": "梅林"
+      "zh": "梅林",
+      "zh-CN": "梅林",
+      "zh-TW": "梅林",
+      "ja": "マーリン",
+      "ko": "멀린"
     },
     "Nero (Bride)": {
       "en": "Nero (Bride)",
-      "zh": "尼禄〔新娘〕"
+      "zh": "尼禄〔新娘〕",
+      "zh-CN": "尼禄〔新娘〕",
+      "zh-TW": "尼祿〔Bride〕",
+      "ja": "ネロ〔ブライド〕",
+      "ko": "네로 클라우디우스 [브라이드]"
     },
     "Oberon": {
       "en": "Oberon",
-      "zh": "奥伯龙"
+      "zh": "奥伯龙",
+      "zh-CN": "奥伯龙",
+      "zh-TW": "奧伯隆",
+      "ja": "オベロン",
+      "ko": "오베론"
     },
     "Omii-san": {
       "en": "Omii-san",
-      "zh": "蛇女房"
+      "zh": "蛇女房",
+      "zh-CN": "蛇女房",
+      "zh-TW": "Omii-san",
+      "ja": "蛇女房",
+      "ko": "Omii-san"
     },
     "Sima Yi (Reines)": {
       "en": "Sima Yi (Reines)",
-      "zh": "司马懿(莱妮丝)"
+      "zh": "司马懿(莱妮丝)",
+      "zh-CN": "司马懿(莱妮丝)",
+      "zh-TW": "司馬懿〔萊涅絲〕",
+      "ja": "司馬懿(ライネス)",
+      "ko": "사마의 [라이네스]"
     },
     "Skadi": {
       "en": "Skadi",
-      "zh": "斯卡蒂"
+      "zh": "斯卡蒂",
+      "zh-CN": "斯卡蒂",
+      "zh-TW": "斯卡蒂",
+      "ja": "スカディ",
+      "ko": "스카사하=스카디"
     },
     "Skadi (Ruler)": {
       "en": "Skadi (Ruler)",
-      "zh": "斯卡蒂(Ruler)"
+      "zh": "斯卡蒂(Ruler)",
+      "zh-CN": "斯卡蒂(Ruler)",
+      "zh-TW": "斯卡蒂(Ruler)",
+      "ja": "スカディ(ルーラー)",
+      "ko": "스카사하=스카디(룰러)"
     },
     "Tamamo": {
       "en": "Tamamo",
-      "zh": "玉藻前"
+      "zh": "玉藻前",
+      "zh-CN": "玉藻前",
+      "zh-TW": "玉藻前",
+      "ja": "玉藻の前",
+      "ko": "타마모노마에"
     },
     "Tiamat Summer": {
       "en": "Tiamat Summer",
-      "zh": "提亚马特(Summer)"
+      "zh": "提亚马特(Summer)",
+      "zh-CN": "提亚马特(Summer)",
+      "zh-TW": "Tiamat Summer",
+      "ja": "ティアマト(サマー)",
+      "ko": "Tiamat Summer"
     },
     "U-Olga Marie": {
       "en": "U-Olga Marie",
-      "zh": "U-奥尔加玛丽"
+      "zh": "U-奥尔加玛丽",
+      "zh-CN": "U-奥尔加玛丽",
+      "zh-TW": "U-Olga Marie",
+      "ja": "U-オルガマリー",
+      "ko": "U-Olga Marie"
     },
     "Waver": {
       "en": "Waver",
-      "zh": "诸葛孔明〔埃尔梅罗Ⅱ世〕"
+      "zh": "诸葛孔明〔埃尔梅罗Ⅱ世〕",
+      "zh-CN": "诸葛孔明〔埃尔梅罗Ⅱ世〕",
+      "zh-TW": "諸葛孔明〔埃爾梅羅Ⅱ世〕",
+      "ja": "諸葛孔明〔エルメロイⅡ世〕",
+      "ko": "제갈공명 [엘멜로이 2세]"
     }
   },
   "ce": {
     "Aerial Drive.png": {
       "en": "Aerial Drive",
-      "zh": "天际旋荡"
+      "zh": "天际旋荡",
+      "zh-CN": "天际旋荡",
+      "zh-TW": "天際旋蕩",
+      "ja": "エアリアル・ドライブ",
+      "ko": "에어리얼 드라이브"
     },
     "Bella Lisa.png": {
       "en": "Bella Lisa",
-      "zh": "贝拉·丽莎"
+      "zh": "贝拉·丽莎",
+      "zh-CN": "贝拉·丽莎",
+      "zh-TW": "貝拉．麗莎",
+      "ja": "ベラ・リザ",
+      "ko": "벨라리자"
     },
     "Beyond the Night Without the Snow Flower.png": {
       "en": "To the Beyond, Bereft the Snowy Blossom",
-      "zh": "无雪之夜过后"
+      "zh": "无雪之夜过后",
+      "zh-CN": "无雪之夜过后",
+      "zh-TW": "To the Beyond, Bereft the Snowy Blossom",
+      "ja": "雪花なき夜の先へ",
+      "ko": "눈꽃 없는 밤의 너머로"
     },
     "Black Grail.png": {
       "en": "The Black Grail",
-      "zh": "黑之圣杯"
+      "zh": "黑之圣杯",
+      "zh-CN": "黑之圣杯",
+      "zh-TW": "黑之聖杯",
+      "ja": "黒の聖杯",
+      "ko": "검은 성배"
     },
     "Blessed Bride.png": {
       "en": "Blessed Bride",
-      "zh": "献给幸福的新娘"
+      "zh": "献给幸福的新娘",
+      "zh-CN": "献给幸福的新娘",
+      "zh-TW": "Blessed Bride",
+      "ja": "幸せな花嫁へ",
+      "ko": "행복한 신부에게"
     },
     "Chaldea Dinnertime.png": {
       "en": "Chaldea Dinnertime",
-      "zh": "迦勒底晚餐时光"
+      "zh": "迦勒底晚餐时光",
+      "zh-CN": "迦勒底晚餐时光",
+      "zh-TW": "Chaldea Dinnertime",
+      "ja": "カルデア・ディナータイム",
+      "ko": "칼데아 디너 타임"
     },
     "Chaldea Lunchtime.png": {
       "en": "Chaldea Lunchtime",
-      "zh": "迦勒底午餐时光"
+      "zh": "迦勒底午餐时光",
+      "zh-CN": "迦勒底午餐时光",
+      "zh-TW": "迦勒底午餐時光",
+      "ja": "カルデア・ランチタイム",
+      "ko": "칼데아 런치타임"
     },
     "Chaldea Morning.png": {
       "en": "Chaldea Morning",
-      "zh": "迦勒底之晨"
+      "zh": "迦勒底之晨",
+      "zh-CN": "迦勒底之晨",
+      "zh-TW": "迦勒底晨光",
+      "ja": "カルデア・モーニング",
+      "ko": "칼데아 모닝"
     },
     "Chaldea Teatime.png": {
       "en": "Chaldea Teatime",
-      "zh": "迦勒底午茶时光"
+      "zh": "迦勒底午茶时光",
+      "zh-CN": "迦勒底午茶时光",
+      "zh-TW": "迦勒底午茶時光",
+      "ja": "カルデア・ティータイム",
+      "ko": "칼데아 티타임"
     },
     "Detective Fou.png": {
       "en": "Great Detective Foumes",
-      "zh": "名侦探芙尔摩斯"
+      "zh": "名侦探芙尔摩斯",
+      "zh-CN": "名侦探芙尔摩斯",
+      "zh-TW": "Great Detective Foumes",
+      "ja": "名探偵フォウムズ",
+      "ko": "명탐정 폼즈"
     },
     "Foreign God.png": {
       "en": "Foreign God",
-      "zh": "异星之神"
+      "zh": "异星之神",
+      "zh-CN": "异星之神",
+      "zh-TW": "Foreign God",
+      "ja": "異星の神",
+      "ko": "이성의 신"
     },
     "From NFF with Love.png": {
       "en": "From NFF with Love",
-      "zh": "来自NFF的爱"
+      "zh": "来自NFF的爱",
+      "zh-CN": "来自NFF的爱",
+      "zh-TW": "來自NFF的愛",
+      "ja": "ＮＦＦから愛をこめて",
+      "ko": "NFF에서 사랑을 담아"
     },
     "Golden Sumo.png": {
       "en": "Golden Sumo: Boulder Tournament",
-      "zh": "黄金相扑～岩场～"
+      "zh": "黄金相扑～岩场～",
+      "zh-CN": "黄金相扑～岩场～",
+      "zh-TW": "黃金相撲～岩場～",
+      "ja": "ゴールデン相撲～岩場所～",
+      "ko": "골든 스모 ~이와바쇼~"
     },
     "Great Library of Memories.png": {
       "en": "Great Library of Memories",
-      "zh": "记忆的大图书馆"
+      "zh": "记忆的大图书馆",
+      "zh-CN": "记忆的大图书馆",
+      "zh-TW": "Great Library of Memories",
+      "ja": "記憶の大図書館",
+      "ko": "기억의 대도서관"
     },
     "GudaGuda Poster Girl.png": {
       "en": "GUDAGUDA Poster Girl",
-      "zh": "唠唠叨叨看板娘"
+      "zh": "唠唠叨叨看板娘",
+      "zh-CN": "唠唠叨叨看板娘",
+      "zh-TW": "嘮嘮叨叨看板娘",
+      "ja": "ぐだぐだ看板娘",
+      "ko": "구다구다 마스코트걸"
     },
     "Gun Dealer.png": {
       "en": "Gun Dealer",
-      "zh": "Gun Dealer"
+      "zh": "Gun Dealer",
+      "zh-CN": "Gun Dealer",
+      "zh-TW": "Gun Dealer",
+      "ja": "ガン・ディーラー",
+      "ko": "건 딜러"
     },
     "Holy Night Supper.png": {
       "en": "Holy Night Supper",
-      "zh": "圣夜晚餐"
+      "zh": "圣夜晚餐",
+      "zh-CN": "圣夜晚餐",
+      "zh-TW": "聖夜晚餐",
+      "ja": "聖夜の晩餐",
+      "ko": "성야의 만찬"
     },
     "Kaleidoscope.png": {
       "en": "Kaleidoscope",
-      "zh": "万华镜"
+      "zh": "万华镜",
+      "zh-CN": "万华镜",
+      "zh-TW": "萬華鏡",
+      "ja": "カレイドスコープ",
+      "ko": "컬라이더스코프"
     },
     "Marshal of the Sorcerors.png": {
       "en": "Great Marshal of Magic",
-      "zh": "魔道元帅"
+      "zh": "魔道元帅",
+      "zh-CN": "魔道元帅",
+      "zh-TW": "魔道元帥",
+      "ja": "魔道元帥",
+      "ko": "마도원수"
     },
     "Mona Lisa.png": {
       "en": "Mona Lisa",
-      "zh": "蒙娜丽莎"
+      "zh": "蒙娜丽莎",
+      "zh-CN": "蒙娜丽莎",
+      "zh-TW": "蒙娜麗莎",
+      "ja": "モナ・リザ",
+      "ko": "모나리자"
     },
     "Needle of Sincerity.png": {
       "en": "Needle of Sincerity",
-      "zh": "至诚的一针"
+      "zh": "至诚的一针",
+      "zh-CN": "至诚的一针",
+      "zh-TW": "Needle of Sincerity",
+      "ja": "至誠の一針",
+      "ko": "지성의 한 땀"
     },
     "Painting Summer.png": {
       "en": "Painting Summer",
-      "zh": "绘画之夏"
+      "zh": "绘画之夏",
+      "zh-CN": "绘画之夏",
+      "zh-TW": "繪畫之夏",
+      "ja": "ペインティング・サマー",
+      "ko": "페인팅 서머"
     },
     "Report Check.png": {
       "en": "Checking Reports",
-      "zh": "检查报告"
+      "zh": "检查报告",
+      "zh-CN": "检查报告",
+      "zh-TW": "檢查報告",
+      "ja": "レポートチェック",
+      "ko": "리포트 체크"
     },
     "Rising Against the Azure Sky.png": {
       "en": "Standing beneath the Azure Sky",
-      "zh": "迎向碧空"
+      "zh": "迎向碧空",
+      "zh-CN": "迎向碧空",
+      "zh-TW": "Standing beneath the Azure Sky",
+      "ja": "碧空に立つ",
+      "ko": "창공에 서다"
     },
     "Secret Mission.png": {
       "en": "Secret Mission",
-      "zh": "秘密任务"
+      "zh": "秘密任务",
+      "zh-CN": "秘密任务",
+      "zh-TW": "秘密任務",
+      "ja": "シークレット・ミッション",
+      "ko": "시크릿 미션"
     },
     "Sword Saints of Wandering.png": {
       "en": "Sword Saints of Wandering",
-      "zh": "Sword Saints of Wandering"
+      "zh": "Sword Saints of Wandering",
+      "zh-CN": "Sword Saints of Wandering",
+      "zh-TW": "Sword Saints of Wandering",
+      "ja": "流転の剣聖",
+      "ko": "유전의 검성"
     },
     "The Chaldean.png": {
       "en": "The Chaldean",
-      "zh": "迦勒底之人"
+      "zh": "迦勒底之人",
+      "zh-CN": "迦勒底之人",
+      "zh-TW": "The Chaldean",
+      "ja": "カルデアの者",
+      "ko": "칼데아의 사람"
     },
     "Wings of Manuscript.png": {
       "en": "Manuscript\\'s Wings",
-      "zh": "手稿之翼"
+      "zh": "手稿之翼",
+      "zh-CN": "手稿之翼",
+      "zh-TW": "手稿之翼",
+      "ja": "手稿の翼",
+      "ko": "수고의 날개"
     }
   }
 }

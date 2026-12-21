@@ -1,17 +1,23 @@
 import { chaldeaRegionForFga } from '../chaldeaConfig';
 import type { AiRegion, ProfileScope } from './types';
+import { tai } from './aiLocaleText';
 
 export type GameRegion = AiRegion;
+
+export interface TaskLikeForScope {
+  enabled?: boolean;
+  optionValues?: Record<string, { type?: string; caseName?: string; value?: unknown } | undefined>;
+}
 
 export interface InstanceLikeForScope {
   id: string;
   name?: string;
   resourceId?: string;
   resourceName?: string;
-  tasks?: Array<{
-    enabled?: boolean;
-    optionValues?: Record<string, { type?: string; caseName?: string; value?: unknown } | undefined>;
-  }>;
+  /** Real MXU Instance task list. */
+  selectedTasks?: TaskLikeForScope[];
+  /** Legacy mock alias kept for backward compatibility. */
+  tasks?: TaskLikeForScope[];
 }
 
 const REGION_DISPLAY_LABELS: Record<GameRegion, string> = {
@@ -24,6 +30,18 @@ const REGION_DISPLAY_LABELS: Record<GameRegion, string> = {
 
 export const ALL_GAME_REGIONS: readonly GameRegion[] = ['CN', 'JP', 'NA', 'TW', 'KR'] as const;
 
+const NORMALIZED_FGA_SERVER_MAP: Record<string, GameRegion> = {
+  cn: 'CN',
+  jp: 'JP',
+  'jp bfgo': 'JP',
+  en: 'NA',
+  'en bfgo': 'NA',
+  na: 'NA',
+  us: 'NA',
+  tw: 'TW',
+  kr: 'KR',
+};
+
 export function normalizeGameRegion(raw: string | null | undefined): GameRegion | null {
   if (!raw) return null;
   const trimmed = raw.trim();
@@ -34,23 +52,39 @@ export function normalizeGameRegion(raw: string | null | undefined): GameRegion 
     return fromFga.toUpperCase() as GameRegion;
   }
 
+  const lower = trimmed.toLowerCase().replace(/\s+/g, ' ');
+  if (Object.prototype.hasOwnProperty.call(NORMALIZED_FGA_SERVER_MAP, lower)) {
+    return NORMALIZED_FGA_SERVER_MAP[lower];
+  }
+
   const upper = trimmed.toUpperCase();
   if (upper === 'CN' || upper === 'JP' || upper === 'NA' || upper === 'TW' || upper === 'KR') {
     return upper;
   }
   if (upper === 'EN' || upper === 'US') return 'NA';
-  if (/日服|\bJP\b/i.test(trimmed)) return 'JP';
-  if (/美服|国际服|\bNA\b|\bEN\b/i.test(trimmed)) return 'NA';
+  if (/日服|\bJP(?:\s+BFGO)?\b/i.test(trimmed)) return 'JP';
+  if (/美服|国际服|\bNA\b|\bEN(?:\s+BFGO)?\b/i.test(trimmed)) return 'NA';
   if (/台服|繁中|\bTW\b/i.test(trimmed)) return 'TW';
   if (/韩服|\bKR\b/i.test(trimmed)) return 'KR';
   if (/国服|简中|B服|bilibili|\bCN\b/i.test(trimmed)) return 'CN';
   return null;
 }
 
+function isServerOptionKey(key: string): boolean {
+  return (
+    key === 'server' ||
+    key.endsWith('.server') ||
+    key.endsWith('_server') ||
+    key.endsWith(':server')
+  );
+}
+
 /**
- * Resolve the active FGO region from an MXU instance's FGAA task options
- * (`*_server` select caseName mapped via `chaldeaRegionForFga`), falling back
- * to explicit region cues in resource/instance metadata.
+ * Resolve the active FGO region for an MXU instance in priority order:
+ * 1. Outer-layer server resource (`instance.resourceName` / `instance.resourceId`: Cn/Jp/Jp BFGO/En/En BFGO/Tw/Kr)
+ * 2. Legacy task server option in `instance.selectedTasks` (falling back to `instance.tasks`, matching `server`, `*.server`, `*_server`, `*:server`)
+ * 3. Explicit region cues in `instance.name`
+ * 4. `fallbackRegion` (defaults to `'CN'`)
  */
 export function resolveGameRegionFromInstance(
   instance: InstanceLikeForScope | null | undefined,
@@ -58,7 +92,15 @@ export function resolveGameRegionFromInstance(
 ): GameRegion {
   if (!instance) return fallbackRegion;
 
-  const tasks = instance.tasks ?? [];
+  for (const hint of [instance.resourceName, instance.resourceId]) {
+    const mapped = normalizeGameRegion(hint);
+    if (mapped) return mapped;
+  }
+
+  const tasks =
+    Array.isArray(instance.selectedTasks) && instance.selectedTasks.length > 0
+      ? instance.selectedTasks
+      : (instance.tasks ?? instance.selectedTasks ?? []);
   const orderedTasks = [
     ...tasks.filter((t) => t.enabled !== false),
     ...tasks.filter((t) => t.enabled === false),
@@ -68,24 +110,20 @@ export function resolveGameRegionFromInstance(
     const opts = task.optionValues;
     if (!opts) continue;
     for (const [key, val] of Object.entries(opts)) {
-      if (!val) continue;
-      if (key === 'server' || key.endsWith('_server') || key.endsWith(':server')) {
-        const candidate =
-          typeof val.caseName === 'string'
-            ? val.caseName
-            : typeof val.value === 'string'
-              ? val.value
-              : '';
-        const mapped = normalizeGameRegion(candidate);
-        if (mapped) return mapped;
-      }
+      if (!val || !isServerOptionKey(key)) continue;
+      const candidate =
+        typeof val.caseName === 'string'
+          ? val.caseName
+          : typeof val.value === 'string'
+            ? val.value
+            : '';
+      const mapped = normalizeGameRegion(candidate);
+      if (mapped) return mapped;
     }
   }
 
-  for (const hint of [instance.resourceName, instance.resourceId, instance.name]) {
-    const mapped = normalizeGameRegion(hint);
-    if (mapped) return mapped;
-  }
+  const fromName = normalizeGameRegion(instance.name);
+  if (fromName) return fromName;
 
   return fallbackRegion;
 }
@@ -111,7 +149,7 @@ export function resolveActiveProfileScope(params: {
   return {
     scope: { profileId, region },
     detectedRegion,
-    instanceLabel: active?.name || '默认档案',
+    instanceLabel: active?.name || tai('ai.rt.scope.defaultProfile', '默认档案'),
   };
 }
 

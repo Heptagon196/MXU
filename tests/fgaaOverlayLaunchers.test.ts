@@ -13,7 +13,7 @@ test('current-page launchers use saved battle data, correct server, and original
   const before = JSON.stringify(library);
   const result = collectOverlayLaunchers(createFgaInterface(), library, globalDefaults, key => key);
   assert.deepEqual(result.filter(t => t.mode === 'Battle').map(t => [t.server, t.label]),
-    [['Jp', '日服配置'], ['Jp BFGO', '日服配置'], ['Cn', '国服配置']]);
+    [['Cn', '国服配置'], ['Jp', '日服配置'], ['Jp BFGO', '日服配置']]);
   const battle = result.find(t => t.mode === 'Battle' && t.server === 'Cn')!;
   const parameter = JSON.parse(battle.pipelineOverride)[0].FGAA_Battle.custom_action_param;
   assert.equal(parameter.battleConfig.autoskill_cmd, 'a1');

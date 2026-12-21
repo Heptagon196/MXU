@@ -1,3 +1,4 @@
+import i18n from 'i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from '../../utils/paths';
 import { validateFga, type BattleEntry, type BattleLibrary } from '../battleLibrary';
@@ -60,6 +61,7 @@ import {
   type WebDavInitOrJoinSpaceInput,
   type WebDavManifestBlobEntry,
   type WebDavManifestObjectEntry,
+  type WebDavProfileScope,
   type WebDavPutBlobInput,
   type WebDavPutObjectInput,
   type WebDavRecoveryPointMeta,
@@ -71,8 +73,36 @@ import {
 import {
   createDefaultWebDavConfigView,
   getWebDavHostBridge,
+  normalizeWebDavLinkedScopes,
   type WebDavHostBridge,
 } from './webdavBridge';
+
+function tsync(key: string, fallback: string, options?: Record<string, unknown>): string {
+  if (!i18n.isInitialized) return fallback;
+  const res = i18n.t(key, { ns: 'fgaa', defaultValue: fallback, ...options });
+  return typeof res === 'string' && res.length > 0 ? res : fallback;
+}
+
+function scopeKeyOf(scope: { profileId: string; region: string }): string {
+  return `${scope.profileId}:${scope.region}`;
+}
+
+function scopeOfRecord(
+  rec: { profileId?: string; region?: string },
+  fallback: ProfileScope,
+): ProfileScope {
+  const profileId = rec.profileId?.trim() || fallback.profileId;
+  const region = (rec.region?.trim().toUpperCase() || fallback.region) as AiRegion;
+  return { profileId, region };
+}
+
+function parseScopeKey(key: string, fallback: ProfileScope): ProfileScope {
+  const idx = key.lastIndexOf(':');
+  if (idx <= 0 || idx >= key.length - 1) return fallback;
+  const profileId = key.slice(0, idx).trim() || fallback.profileId;
+  const region = (key.slice(idx + 1).trim().toUpperCase() || fallback.region) as AiRegion;
+  return { profileId, region };
+}
 
 // ============================================================================
 // Local State Provider Interface (decoupled for both live app & deterministic tests)
@@ -87,6 +117,7 @@ export interface CustomSupportImageData {
 
 export interface LocalSyncStateProvider {
   getProfileScope(): ProfileScope;
+  listAvailableProfileScopes?(): Promise<ProfileScope[]>;
   readBattleLibrary(): Promise<BattleLibrary>;
   writeBattleLibrary(library: BattleLibrary): Promise<void>;
   listCustomSupportImages(): Promise<CustomSupportImageData[]>;
@@ -311,12 +342,16 @@ export class WebDavSyncCoordinator {
   }
 
   async initialize(): Promise<WebDavConfigView> {
-    this.config = await this.bridge.getConfig();
+    const loaded = await this.bridge.getConfig();
+    if (loaded && typeof loaded === 'object') {
+      this.config = loaded;
+    }
     this.alignScheduleDeviceId();
     this.lastSyncedAt = this.config.lastSyncedAt;
     this.state = this.recomputeIdleState();
     try {
-      this.recoveryPoints = await this.bridge.listRecoveryPoints();
+      const points = await this.bridge.listRecoveryPoints();
+      this.recoveryPoints = Array.isArray(points) ? points : [];
     } catch {
       this.recoveryPoints = [];
     }
@@ -499,7 +534,7 @@ export class WebDavSyncCoordinator {
     fullSnapshot: LocalFullStateSnapshot;
   }> {
     const scopes = this.config.scopes;
-    const profileScope = this.resolveProfileScope();
+    const profileScopes = this.resolveProfileScopes();
     const nowIso = new Date().toISOString();
     const localObjects: Record<string, LocalSyncObject> = {};
     const localSupportBlobs = new Map<string, CustomSupportImageData>();
@@ -510,21 +545,24 @@ export class WebDavSyncCoordinator {
       customImages,
       globalSettingsBundle,
       schedules,
-      accountSnap,
-      accountMemories,
-      chatSessions,
-      artifacts,
-      plans,
+      perScopeBundles,
     ] = await Promise.all([
       this.stateProvider.readBattleLibrary(),
       this.stateProvider.listCustomSupportImages(),
       this.stateProvider.readGlobalSettings(),
       this.stateProvider.readSchedules(),
-      this.stateProvider.readAccountSnapshot(profileScope),
-      this.stateProvider.readAccountMemories(profileScope),
-      this.stateProvider.readChatSessions(profileScope),
-      this.stateProvider.readArtifacts(profileScope),
-      this.stateProvider.readLongTermPlans(profileScope),
+      Promise.all(
+        profileScopes.map(async (profileScope) => {
+          const [accountSnap, accountMemories, chatSessions, artifacts, plans] = await Promise.all([
+            this.stateProvider.readAccountSnapshot(profileScope),
+            this.stateProvider.readAccountMemories(profileScope),
+            this.stateProvider.readChatSessions(profileScope),
+            this.stateProvider.readArtifacts(profileScope),
+            this.stateProvider.readLongTermPlans(profileScope),
+          ]);
+          return { profileScope, accountSnap, accountMemories, chatSessions, artifacts, plans };
+        }),
+      ),
     ]);
 
     for (const img of customImages) {
@@ -577,62 +615,89 @@ export class WebDavSyncCoordinator {
       }
     }
 
-    // 3. Account Profile (Snapshot + Memory)
-    if (scopes.accountProfile) {
-      if (
-        accountSnap &&
-        (Object.keys(accountSnap.inventory).length > 0 ||
-          Object.keys(accountSnap.servants).length > 0 ||
-          Object.keys(accountSnap.craftEssences).length > 0 ||
-          Object.keys(accountSnap.classBoards).length > 0 ||
-          Object.keys(accountSnap.grandClassBoards).length > 0)
-      ) {
-        const objId = makeOpaqueObjectId(
-          'account_snapshot',
-          `${profileScope.profileId}:${profileScope.region}`,
-        );
-        const payload: SyncedAccountSnapshotPayload = {
-          schemaVersion: 1,
-          profileId: profileScope.profileId,
-          region: profileScope.region,
-          snapshot: structuredClone(accountSnap),
-          updatedAt: accountSnap.updatedAt,
-        };
-        localObjects[objId] = {
-          objectId: objId,
-          category: 'account_snapshot',
-          payload,
-          updatedAt: payload.updatedAt,
-        };
+    // Aggregate per-scope state across all linked (profileId, region) scopes without clobbering
+    const snapshotAccountSnapshots: Record<string, ProfileAccountSnapshot> = {};
+    const snapshotAccountMemories: Record<string, MemoryEntry[]> = {};
+    const allChatSessions = new Map<string, ChatSessionRecord>();
+    const allArtifacts = new Map<string, ArtifactRecord>();
+    const allPlans = new Map<string, LongTermPlanRecord>();
+
+    for (const bundle of perScopeBundles) {
+      const { profileScope, accountSnap, accountMemories, chatSessions, artifacts, plans } = bundle;
+      const scopeKey = scopeKeyOf(profileScope);
+
+      if (accountSnap) {
+        snapshotAccountSnapshots[scopeKey] = structuredClone(accountSnap);
+      }
+      snapshotAccountMemories[scopeKey] = structuredClone(accountMemories);
+
+      // 3. Account Profile (Snapshot + Memory) per scope
+      if (scopes.accountProfile) {
+        if (
+          accountSnap &&
+          (Object.keys(accountSnap.inventory).length > 0 ||
+            Object.keys(accountSnap.servants).length > 0 ||
+            Object.keys(accountSnap.craftEssences).length > 0 ||
+            Object.keys(accountSnap.classBoards).length > 0 ||
+            Object.keys(accountSnap.grandClassBoards).length > 0)
+        ) {
+          const objId = makeOpaqueObjectId('account_snapshot', scopeKey);
+          const payload: SyncedAccountSnapshotPayload = {
+            schemaVersion: 1,
+            profileId: profileScope.profileId,
+            region: profileScope.region,
+            snapshot: structuredClone(accountSnap),
+            updatedAt: accountSnap.updatedAt,
+          };
+          localObjects[objId] = {
+            objectId: objId,
+            category: 'account_snapshot',
+            payload,
+            updatedAt: payload.updatedAt,
+          };
+        }
+
+        if (accountMemories.length > 0) {
+          const objId = makeOpaqueObjectId('account_memory', scopeKey);
+          const payload: SyncedAccountMemoryPayload = {
+            schemaVersion: 1,
+            profileId: profileScope.profileId,
+            region: profileScope.region,
+            entries: structuredClone(accountMemories),
+            updatedAt: accountMemories.reduce(
+              (latest, e) => (e.updatedAt > latest ? e.updatedAt : latest),
+              nowIso,
+            ),
+          };
+          localObjects[objId] = {
+            objectId: objId,
+            category: 'account_memory',
+            payload,
+            updatedAt: payload.updatedAt,
+          };
+        }
       }
 
-      if (accountMemories.length > 0) {
-        const objId = makeOpaqueObjectId(
-          'account_memory',
-          `${profileScope.profileId}:${profileScope.region}`,
-        );
-        const payload: SyncedAccountMemoryPayload = {
-          schemaVersion: 1,
-          profileId: profileScope.profileId,
-          region: profileScope.region,
-          entries: structuredClone(accountMemories),
-          updatedAt: accountMemories.reduce(
-            (latest, e) => (e.updatedAt > latest ? e.updatedAt : latest),
-            nowIso,
-          ),
-        };
-        localObjects[objId] = {
-          objectId: objId,
-          category: 'account_memory',
-          payload,
-          updatedAt: payload.updatedAt,
-        };
+      for (const session of chatSessions) {
+        if (!allChatSessions.has(session.sessionId)) {
+          allChatSessions.set(session.sessionId, structuredClone(session));
+        }
+      }
+      for (const artifact of artifacts) {
+        if (!allArtifacts.has(artifact.refId)) {
+          allArtifacts.set(artifact.refId, structuredClone(artifact));
+        }
+      }
+      for (const plan of plans) {
+        if (!allPlans.has(plan.planId)) {
+          allPlans.set(plan.planId, structuredClone(plan));
+        }
       }
     }
 
     // 4. AI Chats (strictly stripped of LongTaskCenter jobId/progressCard/streaming turns)
     if (scopes.aiChats) {
-      for (const session of chatSessions) {
+      for (const session of allChatSessions.values()) {
         const { payload, blobRefs } = sanitizeChatSessionForSync(session, {
           attachments: scopes.attachments,
           screenshots: scopes.screenshots,
@@ -650,7 +715,7 @@ export class WebDavSyncCoordinator {
 
     // 5. AI Artifacts (explicitly saved reports/drafts, respecting PII/attachments flags)
     if (scopes.attachments || scopes.personalReports) {
-      for (const artifact of artifacts) {
+      for (const artifact of allArtifacts.values()) {
         if (!shouldSyncArtifact(artifact, scopes)) continue;
         const objId = makeOpaqueObjectId('ai_artifact', artifact.refId);
         const payload: SyncedArtifactPayload = {
@@ -683,7 +748,7 @@ export class WebDavSyncCoordinator {
 
     // 7. Long-Term Plans
     if (scopes.longTermPlans) {
-      for (const plan of plans) {
+      for (const plan of allPlans.values()) {
         const objId = makeOpaqueObjectId('long_term_plan', plan.planId);
         const payload: SyncedLongTermPlanPayload = {
           schemaVersion: 1,
@@ -713,17 +778,11 @@ export class WebDavSyncCoordinator {
       battleLibrary: structuredClone(battleLibrary),
       globalSettings: exportedGlobals,
       schedules: structuredClone(schedules),
-      accountSnapshots: accountSnap
-        ? { [`${profileScope.profileId}:${profileScope.region}`]: structuredClone(accountSnap) }
-        : {},
-      accountMemories: {
-        [`${profileScope.profileId}:${profileScope.region}`]: structuredClone(accountMemories),
-      },
-      chatSessions: Object.fromEntries(
-        chatSessions.map((s) => [s.sessionId, structuredClone(s)]),
-      ),
-      artifacts: Object.fromEntries(artifacts.map((a) => [a.refId, structuredClone(a)])),
-      longTermPlans: Object.fromEntries(plans.map((p) => [p.planId, structuredClone(p)])),
+      accountSnapshots: snapshotAccountSnapshots,
+      accountMemories: snapshotAccountMemories,
+      chatSessions: Object.fromEntries(allChatSessions.entries()),
+      artifacts: Object.fromEntries(allArtifacts.entries()),
+      longTermPlans: Object.fromEntries(allPlans.entries()),
       aiHostConfig: globalSettingsBundle.ai ? structuredClone(globalSettingsBundle.ai) : undefined,
     };
 
@@ -736,11 +795,32 @@ export class WebDavSyncCoordinator {
     };
   }
 
-  private resolveProfileScope(): ProfileScope {
+  resolveProfileScopes(): ProfileScope[] {
     const fromProvider = this.stateProvider.getProfileScope();
-    const profileId = this.config.linkedProfileId?.trim() || fromProvider.profileId || 'default';
-    const region = (this.config.linkedRegion?.trim() || fromProvider.region || 'CN') as AiRegion;
-    return { profileId, region };
+    const fallbackProfileId = this.config.linkedProfileId?.trim() || fromProvider.profileId || 'default';
+    const fallbackRegion = (this.config.linkedRegion?.trim() || fromProvider.region || 'CN').toUpperCase();
+    const normalized = normalizeWebDavLinkedScopes(
+      this.config.linkedScopes,
+      fallbackProfileId,
+      fallbackRegion,
+    );
+    return normalized.map((s) => ({
+      profileId: s.profileId,
+      region: s.region as AiRegion,
+    }));
+  }
+
+  private resolveProfileScope(): ProfileScope {
+    return this.resolveProfileScopes()[0];
+  }
+
+  async listAvailableLocalScopes(): Promise<WebDavProfileScope[]> {
+    const primary = this.resolveProfileScope();
+    const detected = await this.stateProvider.listAvailableProfileScopes?.();
+    if (!detected || detected.length === 0) {
+      return [primary];
+    }
+    return normalizeWebDavLinkedScopes(detected, primary.profileId, primary.region);
   }
 
   // ==========================================================================
@@ -763,7 +843,14 @@ export class WebDavSyncCoordinator {
         this.lastErrorCode = 'WEBDAV_UNSUPPORTED_SCHEMA_VERSION';
         this.lastError =
           manifestRes.error ??
-          `远端格式版本 v${manifestRes.schemaVersion} 高于当前客户端支持的版本 v${manifestRes.supportedSchemaVersion}`;
+          tsync(
+            'sync.errors.unsupportedSchema',
+            `Remote schema version v${manifestRes.schemaVersion} is newer than supported v${manifestRes.supportedSchemaVersion}`,
+            {
+              remote: manifestRes.schemaVersion ?? '?',
+              supported: manifestRes.supportedSchemaVersion,
+            },
+          );
         this.emit();
         return null;
       }
@@ -780,7 +867,8 @@ export class WebDavSyncCoordinator {
         if (!bundle.ok) {
           this.state = 'error';
           this.lastErrorCode = bundle.errorCode ?? 'WEBDAV_PULL_FAILED';
-          this.lastError = bundle.error ?? '拉取远端数据失败';
+          this.lastError =
+            bundle.error ?? tsync('sync.errors.pullFailed', 'Failed to pull remote data');
           this.emit();
           return null;
         }
@@ -1166,6 +1254,7 @@ export class WebDavSyncCoordinator {
                 platform: this.platform,
                 linkedProfileId: this.config.linkedProfileId,
                 linkedRegion: this.config.linkedRegion,
+                linkedScopes: this.resolveProfileScopes(),
                 lastSeenAt: nowIso,
               },
             },
@@ -1261,7 +1350,8 @@ export class WebDavSyncCoordinator {
     missingRequiredBlobs: string[];
   }): Promise<void> {
     const { plan, pulledBlobs, localSupportKeys } = params;
-    const profileScope = this.resolveProfileScope();
+    const profileScopes = this.resolveProfileScopes();
+    const primaryScope = profileScopes[0];
 
     // 1. Apply Battles & import referenced custom support images
     const battleApplies = plan.applyLocally.filter((a) => a.category === 'battle');
@@ -1340,17 +1430,17 @@ export class WebDavSyncCoordinator {
       );
     }
 
-    // 3. Apply Account Snapshot & Memory
-    const snapApply = plan.applyLocally.find((a) => a.category === 'account_snapshot');
-    if (snapApply) {
+    // 3. Apply Account Snapshot & Memory across ALL synced scopes
+    const snapApplies = plan.applyLocally.filter((a) => a.category === 'account_snapshot');
+    for (const snapApply of snapApplies) {
       const p = snapApply.payload as SyncedAccountSnapshotPayload;
       await this.stateProvider.writeAccountSnapshot(
         { profileId: p.profileId, region: p.region },
         p.snapshot,
       );
     }
-    const memApply = plan.applyLocally.find((a) => a.category === 'account_memory');
-    if (memApply) {
+    const memApplies = plan.applyLocally.filter((a) => a.category === 'account_memory');
+    for (const memApply of memApplies) {
       const p = memApply.payload as SyncedAccountMemoryPayload;
       await this.stateProvider.writeAccountMemories(
         { profileId: p.profileId, region: p.region },
@@ -1358,44 +1448,94 @@ export class WebDavSyncCoordinator {
       );
     }
 
-    // 4. Apply AI Chat Sessions (preserving branches, zero model requests!)
+    // 4. Apply AI Chat Sessions per (profileId, region) scope (preserving branches, zero model requests!)
     const sessionApplies = plan.applyLocally.filter((a) => a.category === 'ai_session');
     const sessionDeletes = new Set(
       plan.deleteLocally.filter((d) => d.category === 'ai_session').map((d) => d.objectId),
     );
     if (sessionApplies.length > 0 || sessionDeletes.size > 0) {
-      const current = await this.stateProvider.readChatSessions(profileScope);
-      const map = new Map(current.map((s) => [s.sessionId, s]));
-      for (const s of current) {
-        if (sessionDeletes.has(makeOpaqueObjectId('ai_session', s.sessionId))) {
-          map.delete(s.sessionId);
-        }
-      }
+      const appliesByScope = new Map<string, { scope: ProfileScope; items: ChatSessionRecord[] }>();
       for (const item of sessionApplies) {
         const p = item.payload as SyncedChatSessionPayload;
-        map.set(p.session.sessionId, p.session);
+        const targetScope = scopeOfRecord(p.session, primaryScope);
+        const key = scopeKeyOf(targetScope);
+        const bucket = appliesByScope.get(key) ?? { scope: targetScope, items: [] };
+        bucket.items.push(p.session);
+        appliesByScope.set(key, bucket);
       }
-      await this.stateProvider.writeChatSessions(profileScope, [...map.values()]);
+      const scopesToVisit = new Map<string, ProfileScope>();
+      for (const [key, entry] of appliesByScope.entries()) {
+        scopesToVisit.set(key, entry.scope);
+      }
+      if (sessionDeletes.size > 0) {
+        for (const s of profileScopes) {
+          scopesToVisit.set(scopeKeyOf(s), s);
+        }
+      }
+      for (const [key, targetScope] of scopesToVisit.entries()) {
+        const current = await this.stateProvider.readChatSessions(targetScope);
+        const map = new Map(current.map((s) => [s.sessionId, s]));
+        let mutated = false;
+        for (const s of current) {
+          if (sessionDeletes.has(makeOpaqueObjectId('ai_session', s.sessionId))) {
+            map.delete(s.sessionId);
+            mutated = true;
+          }
+        }
+        const incoming = appliesByScope.get(key)?.items ?? [];
+        for (const s of incoming) {
+          map.set(s.sessionId, s);
+          mutated = true;
+        }
+        if (mutated) {
+          await this.stateProvider.writeChatSessions(targetScope, [...map.values()]);
+        }
+      }
     }
 
-    // 5. Apply AI Artifacts
+    // 5. Apply AI Artifacts per (profileId, region) scope
     const artApplies = plan.applyLocally.filter((a) => a.category === 'ai_artifact');
     const artDeletes = new Set(
       plan.deleteLocally.filter((d) => d.category === 'ai_artifact').map((d) => d.objectId),
     );
     if (artApplies.length > 0 || artDeletes.size > 0) {
-      const current = await this.stateProvider.readArtifacts(profileScope);
-      const map = new Map(current.map((a) => [a.refId, a]));
-      for (const a of current) {
-        if (artDeletes.has(makeOpaqueObjectId('ai_artifact', a.refId))) {
-          map.delete(a.refId);
-        }
-      }
+      const appliesByScope = new Map<string, { scope: ProfileScope; items: ArtifactRecord[] }>();
       for (const item of artApplies) {
         const p = item.payload as SyncedArtifactPayload;
-        map.set(p.artifact.refId, p.artifact);
+        const targetScope = scopeOfRecord(p.artifact, primaryScope);
+        const key = scopeKeyOf(targetScope);
+        const bucket = appliesByScope.get(key) ?? { scope: targetScope, items: [] };
+        bucket.items.push(p.artifact);
+        appliesByScope.set(key, bucket);
       }
-      await this.stateProvider.writeArtifacts(profileScope, [...map.values()]);
+      const scopesToVisit = new Map<string, ProfileScope>();
+      for (const [key, entry] of appliesByScope.entries()) {
+        scopesToVisit.set(key, entry.scope);
+      }
+      if (artDeletes.size > 0) {
+        for (const s of profileScopes) {
+          scopesToVisit.set(scopeKeyOf(s), s);
+        }
+      }
+      for (const [key, targetScope] of scopesToVisit.entries()) {
+        const current = await this.stateProvider.readArtifacts(targetScope);
+        const map = new Map(current.map((a) => [a.refId, a]));
+        let mutated = false;
+        for (const a of current) {
+          if (artDeletes.has(makeOpaqueObjectId('ai_artifact', a.refId))) {
+            map.delete(a.refId);
+            mutated = true;
+          }
+        }
+        const incoming = appliesByScope.get(key)?.items ?? [];
+        for (const a of incoming) {
+          map.set(a.refId, a);
+          mutated = true;
+        }
+        if (mutated) {
+          await this.stateProvider.writeArtifacts(targetScope, [...map.values()]);
+        }
+      }
     }
 
     // 6. Apply Schedules
@@ -1418,24 +1558,49 @@ export class WebDavSyncCoordinator {
       await this.stateProvider.writeSchedules([...map.values()]);
     }
 
-    // 7. Apply Long-Term Plans
+    // 7. Apply Long-Term Plans per (profileId, region) scope
     const planApplies = plan.applyLocally.filter((a) => a.category === 'long_term_plan');
     const planDeletes = new Set(
       plan.deleteLocally.filter((d) => d.category === 'long_term_plan').map((d) => d.objectId),
     );
     if (planApplies.length > 0 || planDeletes.size > 0) {
-      const current = await this.stateProvider.readLongTermPlans(profileScope);
-      const map = new Map(current.map((p) => [p.planId, p]));
-      for (const p of current) {
-        if (planDeletes.has(makeOpaqueObjectId('long_term_plan', p.planId))) {
-          map.delete(p.planId);
-        }
-      }
+      const appliesByScope = new Map<string, { scope: ProfileScope; items: LongTermPlanRecord[] }>();
       for (const item of planApplies) {
         const p = item.payload as SyncedLongTermPlanPayload;
-        map.set(p.plan.planId, p.plan);
+        const targetScope = scopeOfRecord(p.plan, primaryScope);
+        const key = scopeKeyOf(targetScope);
+        const bucket = appliesByScope.get(key) ?? { scope: targetScope, items: [] };
+        bucket.items.push(p.plan);
+        appliesByScope.set(key, bucket);
       }
-      await this.stateProvider.writeLongTermPlans(profileScope, [...map.values()]);
+      const scopesToVisit = new Map<string, ProfileScope>();
+      for (const [key, entry] of appliesByScope.entries()) {
+        scopesToVisit.set(key, entry.scope);
+      }
+      if (planDeletes.size > 0) {
+        for (const s of profileScopes) {
+          scopesToVisit.set(scopeKeyOf(s), s);
+        }
+      }
+      for (const [key, targetScope] of scopesToVisit.entries()) {
+        const current = await this.stateProvider.readLongTermPlans(targetScope);
+        const map = new Map(current.map((p) => [p.planId, p]));
+        let mutated = false;
+        for (const p of current) {
+          if (planDeletes.has(makeOpaqueObjectId('long_term_plan', p.planId))) {
+            map.delete(p.planId);
+            mutated = true;
+          }
+        }
+        const incoming = appliesByScope.get(key)?.items ?? [];
+        for (const p of incoming) {
+          map.set(p.planId, p);
+          mutated = true;
+        }
+        if (mutated) {
+          await this.stateProvider.writeLongTermPlans(targetScope, [...map.values()]);
+        }
+      }
     }
   }
 
@@ -1514,7 +1679,6 @@ export class WebDavSyncCoordinator {
    */
   private async buildSanitizedRemoteBackupSnapshot(): Promise<LocalFullStateSnapshot> {
     const scopes = this.config.scopes;
-    const profileScope = this.resolveProfileScope();
     const nowIso = new Date().toISOString();
     const { fullSnapshot } = await this.collectLocalExport();
 
@@ -1553,7 +1717,6 @@ export class WebDavSyncCoordinator {
         ? fullSnapshot.schedules.map((p) => exportSchedulePolicyForSync(p).policy)
         : undefined;
 
-    const scopeKey = `${profileScope.profileId}:${profileScope.region}`;
     const sanitizedRemote: LocalFullStateSnapshot = {
       version: 1,
       capturedAt: nowIso,
@@ -1562,11 +1725,15 @@ export class WebDavSyncCoordinator {
         ? { globalSettings: structuredClone(fullSnapshot.globalSettings) }
         : {}),
       ...(sanitizedSchedules ? { schedules: sanitizedSchedules } : {}),
-      ...(scopes.accountProfile && fullSnapshot.accountSnapshots?.[scopeKey]
-        ? { accountSnapshots: { [scopeKey]: structuredClone(fullSnapshot.accountSnapshots[scopeKey]) } }
+      ...(scopes.accountProfile &&
+      fullSnapshot.accountSnapshots &&
+      Object.keys(fullSnapshot.accountSnapshots).length > 0
+        ? { accountSnapshots: structuredClone(fullSnapshot.accountSnapshots) }
         : {}),
-      ...(scopes.accountProfile && fullSnapshot.accountMemories?.[scopeKey]
-        ? { accountMemories: { [scopeKey]: structuredClone(fullSnapshot.accountMemories[scopeKey]) } }
+      ...(scopes.accountProfile &&
+      fullSnapshot.accountMemories &&
+      Object.keys(fullSnapshot.accountMemories).length > 0
+        ? { accountMemories: structuredClone(fullSnapshot.accountMemories) }
         : {}),
       ...(scopes.aiChats ? { chatSessions: sanitizedSessions } : {}),
       ...(scopes.attachments || scopes.personalReports ? { artifacts: sanitizedArtifacts } : {}),
@@ -1660,36 +1827,62 @@ export class WebDavSyncCoordinator {
         await this.stateProvider.writeSchedules(cleanSchedules);
       }
 
-      const scopeKey = `${profileScope.profileId}:${profileScope.region}`;
-      if (rawSnapshot.accountSnapshots?.[scopeKey]) {
-        await this.stateProvider.writeAccountSnapshot(
-          profileScope,
-          rawSnapshot.accountSnapshots[scopeKey],
-        );
+      if (rawSnapshot.accountSnapshots && isPlainObject(rawSnapshot.accountSnapshots)) {
+        for (const [key, snap] of Object.entries(rawSnapshot.accountSnapshots)) {
+          if (!snap) continue;
+          const targetScope = parseScopeKey(key, profileScope);
+          await this.stateProvider.writeAccountSnapshot(targetScope, snap);
+        }
       }
-      if (rawSnapshot.accountMemories?.[scopeKey]) {
-        await this.stateProvider.writeAccountMemories(
-          profileScope,
-          rawSnapshot.accountMemories[scopeKey],
-        );
+      if (rawSnapshot.accountMemories && isPlainObject(rawSnapshot.accountMemories)) {
+        for (const [key, entries] of Object.entries(rawSnapshot.accountMemories)) {
+          if (!Array.isArray(entries)) continue;
+          const targetScope = parseScopeKey(key, profileScope);
+          await this.stateProvider.writeAccountMemories(targetScope, entries);
+        }
       }
       if (rawSnapshot.chatSessions && isPlainObject(rawSnapshot.chatSessions)) {
-        const cleanSessions = Object.values(rawSnapshot.chatSessions).map(
-          (s) => sanitizeChatSessionForSync(s, { attachments: true, screenshots: true }).payload.session,
-        );
-        await this.stateProvider.writeChatSessions(profileScope, cleanSessions);
+        const byScope = new Map<string, { scope: ProfileScope; items: ChatSessionRecord[] }>();
+        for (const raw of Object.values(rawSnapshot.chatSessions)) {
+          const clean = sanitizeChatSessionForSync(raw, {
+            attachments: true,
+            screenshots: true,
+          }).payload.session;
+          const targetScope = scopeOfRecord(clean, profileScope);
+          const key = scopeKeyOf(targetScope);
+          const bucket = byScope.get(key) ?? { scope: targetScope, items: [] };
+          bucket.items.push(clean);
+          byScope.set(key, bucket);
+        }
+        for (const { scope, items } of byScope.values()) {
+          await this.stateProvider.writeChatSessions(scope, items);
+        }
       }
       if (rawSnapshot.artifacts && isPlainObject(rawSnapshot.artifacts)) {
-        await this.stateProvider.writeArtifacts(
-          profileScope,
-          Object.values(rawSnapshot.artifacts),
-        );
+        const byScope = new Map<string, { scope: ProfileScope; items: ArtifactRecord[] }>();
+        for (const art of Object.values(rawSnapshot.artifacts)) {
+          const targetScope = scopeOfRecord(art, profileScope);
+          const key = scopeKeyOf(targetScope);
+          const bucket = byScope.get(key) ?? { scope: targetScope, items: [] };
+          bucket.items.push(art);
+          byScope.set(key, bucket);
+        }
+        for (const { scope, items } of byScope.values()) {
+          await this.stateProvider.writeArtifacts(scope, items);
+        }
       }
       if (rawSnapshot.longTermPlans && isPlainObject(rawSnapshot.longTermPlans)) {
-        await this.stateProvider.writeLongTermPlans(
-          profileScope,
-          Object.values(rawSnapshot.longTermPlans),
-        );
+        const byScope = new Map<string, { scope: ProfileScope; items: LongTermPlanRecord[] }>();
+        for (const plan of Object.values(rawSnapshot.longTermPlans)) {
+          const targetScope = scopeOfRecord(plan, profileScope);
+          const key = scopeKeyOf(targetScope);
+          const bucket = byScope.get(key) ?? { scope: targetScope, items: [] };
+          bucket.items.push(plan);
+          byScope.set(key, bucket);
+        }
+        for (const { scope, items } of byScope.values()) {
+          await this.stateProvider.writeLongTermPlans(scope, items);
+        }
       }
     } finally {
       this.applyingRemote = false;
@@ -1711,33 +1904,58 @@ export class WebDavSyncCoordinator {
     if (snapshot.schedules) {
       await this.stateProvider.writeSchedules(snapshot.schedules);
     }
-    const scopeKey = `${profileScope.profileId}:${profileScope.region}`;
-    if (snapshot.accountSnapshots?.[scopeKey]) {
-      await this.stateProvider.writeAccountSnapshot(
-        profileScope,
-        snapshot.accountSnapshots[scopeKey],
-      );
+    if (snapshot.accountSnapshots) {
+      for (const [key, snap] of Object.entries(snapshot.accountSnapshots)) {
+        if (!snap) continue;
+        const targetScope = parseScopeKey(key, profileScope);
+        await this.stateProvider.writeAccountSnapshot(targetScope, snap);
+      }
     }
-    if (snapshot.accountMemories?.[scopeKey]) {
-      await this.stateProvider.writeAccountMemories(
-        profileScope,
-        snapshot.accountMemories[scopeKey],
-      );
+    if (snapshot.accountMemories) {
+      for (const [key, entries] of Object.entries(snapshot.accountMemories)) {
+        if (!Array.isArray(entries)) continue;
+        const targetScope = parseScopeKey(key, profileScope);
+        await this.stateProvider.writeAccountMemories(targetScope, entries);
+      }
     }
     if (snapshot.chatSessions) {
-      await this.stateProvider.writeChatSessions(
-        profileScope,
-        Object.values(snapshot.chatSessions),
-      );
+      const byScope = new Map<string, { scope: ProfileScope; items: ChatSessionRecord[] }>();
+      for (const session of Object.values(snapshot.chatSessions)) {
+        const targetScope = scopeOfRecord(session, profileScope);
+        const key = scopeKeyOf(targetScope);
+        const bucket = byScope.get(key) ?? { scope: targetScope, items: [] };
+        bucket.items.push(session);
+        byScope.set(key, bucket);
+      }
+      for (const { scope, items } of byScope.values()) {
+        await this.stateProvider.writeChatSessions(scope, items);
+      }
     }
     if (snapshot.artifacts) {
-      await this.stateProvider.writeArtifacts(profileScope, Object.values(snapshot.artifacts));
+      const byScope = new Map<string, { scope: ProfileScope; items: ArtifactRecord[] }>();
+      for (const art of Object.values(snapshot.artifacts)) {
+        const targetScope = scopeOfRecord(art, profileScope);
+        const key = scopeKeyOf(targetScope);
+        const bucket = byScope.get(key) ?? { scope: targetScope, items: [] };
+        bucket.items.push(art);
+        byScope.set(key, bucket);
+      }
+      for (const { scope, items } of byScope.values()) {
+        await this.stateProvider.writeArtifacts(scope, items);
+      }
     }
     if (snapshot.longTermPlans) {
-      await this.stateProvider.writeLongTermPlans(
-        profileScope,
-        Object.values(snapshot.longTermPlans),
-      );
+      const byScope = new Map<string, { scope: ProfileScope; items: LongTermPlanRecord[] }>();
+      for (const plan of Object.values(snapshot.longTermPlans)) {
+        const targetScope = scopeOfRecord(plan, profileScope);
+        const key = scopeKeyOf(targetScope);
+        const bucket = byScope.get(key) ?? { scope: targetScope, items: [] };
+        bucket.items.push(plan);
+        byScope.set(key, bucket);
+      }
+      for (const { scope, items } of byScope.values()) {
+        await this.stateProvider.writeLongTermPlans(scope, items);
+      }
     }
   }
 
@@ -1778,6 +1996,40 @@ export function createLiveLocalSyncStateProvider(): LocalSyncStateProvider {
   return {
     getProfileScope() {
       return { profileId: 'default', region: 'CN' };
+    },
+    async listAvailableProfileScopes() {
+      const detected: ProfileScope[] = [];
+      try {
+        const [{ useAppStore }, { resolveGameRegionFromInstance }] = await Promise.all([
+          import('../../stores/appStore'),
+          import('../ai/profileScopeResolver'),
+        ]);
+        const { instances } = useAppStore.getState();
+        for (const inst of instances) {
+          detected.push({
+            profileId: inst.id?.trim() || 'default',
+            region: resolveGameRegionFromInstance(inst),
+          });
+        }
+      } catch {
+        // Ignore if appStore is unavailable in isolated environment
+      }
+      if (typeof window !== 'undefined' && '__FGAA_ANDROID__' in window) {
+        try {
+          const { useAndroidServerStore } = await import('../../stores/androidServerStore');
+          const androidRegion = useAndroidServerStore.getState().region as AiRegion;
+          detected.push({ profileId: 'default', region: androidRegion || 'CN' });
+        } catch {
+          // Ignore if androidServerStore is unavailable
+        }
+      }
+      if (detected.length === 0) {
+        return [{ profileId: 'default', region: 'CN' }];
+      }
+      return normalizeWebDavLinkedScopes(detected, 'default', 'CN').map((s) => ({
+        profileId: s.profileId,
+        region: s.region as AiRegion,
+      }));
     },
     async readBattleLibrary() {
       const { useBattleStore } = await import('../battleStore');

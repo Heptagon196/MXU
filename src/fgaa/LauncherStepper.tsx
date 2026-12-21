@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { formInputClass } from '@/components/FormControls';
 
 export function LauncherStepper({
   field,
@@ -30,6 +31,7 @@ export function LauncherStepper({
       </button>
       <input
         type="number"
+        className={formInputClass}
         min={min}
         max={max}
         step={1}

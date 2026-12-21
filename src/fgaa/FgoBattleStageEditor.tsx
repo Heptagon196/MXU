@@ -14,16 +14,17 @@ import {
   X,
 } from 'lucide-react';
 import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
+import { CheckboxInput } from '@/components/FormControls';
 import type { FgaConfig } from './battleLibrary';
 import {
   describeActionVisual,
   getClassAffinity,
+  getTimelineSeparator,
   useBattleVisualContext,
   type BattleSkillVisual,
 } from './battleVisualContext';
 import { useEditorPreferences } from './editorPreferences';
 import { CARD_META, FgoAssetImage } from './FgoAssetImage';
-import { SimulationPanel } from './SimulationPanel';
 import {
   actionCommand,
   insertAction,
@@ -35,6 +36,7 @@ import {
 } from './skillPlan';
 import type { SimulationState } from './chaldeaSimulation';
 import type { SimulationCard } from './simulationPlan';
+import type { BattleEditorViewMode } from './laplace/types';
 
 const servantAccentColors = ['#dc2626', '#2563eb', '#d97706'];
 
@@ -81,8 +83,9 @@ export function FgoBattleStageEditor({
   canUndo,
   canRedo,
   configuration,
-  onImportSimulation,
+  onImportSimulation: _onImportSimulation,
   liveSim,
+  onSwitchView,
 }: {
   command: string;
   name: string;
@@ -95,10 +98,10 @@ export function FgoBattleStageEditor({
   configuration?: FgaConfig;
   onImportSimulation?(value: FgaConfig): void;
   liveSim?: LiveSimulationHookProps;
+  onSwitchView?(mode: BattleEditorViewMode): void;
 }) {
   const { t } = useTranslation('fgaa');
   const [editorPrefs, updateEditorPrefs] = useEditorPreferences();
-  const [simulating, setSimulating] = useState(false);
 
   const parsed = useMemo(() => {
     try {
@@ -324,17 +327,6 @@ export function FgoBattleStageEditor({
 
   return (
     <ModalPortal>
-      {simulating && configuration && onImportSimulation && (
-        <SimulationPanel
-          configuration={configuration}
-          onClose={() => setSimulating(false)}
-          onEditConfiguration={() => {
-            setSimulating(false);
-            onClose();
-          }}
-          onImport={onImportSimulation}
-        />
-      )}
       <div
         ref={root}
         role="dialog"
@@ -425,6 +417,16 @@ export function FgoBattleStageEditor({
               </div>
 
               <div className="fgo-top-right">
+                {onSwitchView && (
+                  <button
+                    type="button"
+                    data-testid="stage-switch-to-laplace-btn"
+                    className="fgo-tool-btn"
+                    onClick={() => onSwitchView('laplace')}
+                  >
+                    <span>{t('laplace.view.laplace')}</span>
+                  </button>
+                )}
                 <div className="fgo-telemetry-pill" title={snapshot.questName || name}>
                   <span>
                     W{wave + 1}/{snapshot.totalWaves}
@@ -734,55 +736,67 @@ export function FgoBattleStageEditor({
                       &gt;
                     </button>
                     {plan.flatMap((waveActions, w) =>
-                      waveActions.flatMap((turnActions, tr) => [
-                        ...(w > 0 || tr > 0
-                          ? [
+                      waveActions.flatMap((turnActions, tr) => {
+                        const separator = getTimelineSeparator(waveActions, w, tr);
+                        return [
+                          ...(separator
+                            ? [
+                                <button
+                                  key={`${w}-${tr}-sep`}
+                                  type="button"
+                                  className={
+                                    separator.kind === 'wave'
+                                      ? 'fgo-action-chip fgo-action-chip-neutral fgo-action-chip-wave'
+                                      : 'fgo-action-chip fgo-action-chip-neutral'
+                                  }
+                                  title={
+                                    separator.kind === 'wave'
+                                      ? t('skill.wave', { number: separator.number })
+                                      : t('skill.turn', { number: separator.number })
+                                  }
+                                  aria-label={
+                                    separator.kind === 'wave'
+                                      ? t('skill.wave', { number: separator.number })
+                                      : t('skill.turn', { number: separator.number })
+                                  }
+                                  aria-pressed={wave === w && turn === tr && cursor === 0}
+                                  onClick={() => {
+                                    setWave(w);
+                                    setTurn(tr);
+                                    setCursor(0);
+                                  }}
+                                >
+                                  {separator.label}
+                                </button>,
+                              ]
+                            : []),
+                          ...turnActions.map((action, i) => {
+                            const cmdText = actionCommand(action);
+                            const vis = describeActionVisual(action, snapshot, cmdText);
+                            return (
                               <button
-                                key={`${w}-${tr}-sep`}
+                                key={`${w}-${tr}-${i}`}
                                 type="button"
-                                className="fgo-action-chip fgo-action-chip-neutral"
-                                aria-label={
-                                  tr === 0
-                                    ? t('skill.wave', { number: w + 1 })
-                                    : t('skill.turn', { number: tr + 1 })
-                                }
-                                aria-pressed={wave === w && turn === tr && cursor === 0}
+                                className="fgo-action-chip"
+                                style={{ backgroundColor: actionChipColor(action) }}
+                                title={vis.tooltip}
+                                aria-label={`${i + 1}. ${cmdText}`}
+                                aria-pressed={wave === w && turn === tr && cursor === i + 1}
                                 onClick={() => {
                                   setWave(w);
                                   setTurn(tr);
-                                  setCursor(0);
+                                  setCursor(i + 1);
                                 }}
                               >
-                                {tr === 0 ? ',#,' : ','}
-                              </button>,
-                            ]
-                          : []),
-                        ...turnActions.map((action, i) => {
-                          const cmdText = actionCommand(action);
-                          const vis = describeActionVisual(action, snapshot, cmdText);
-                          return (
-                            <button
-                              key={`${w}-${tr}-${i}`}
-                              type="button"
-                              className="fgo-action-chip"
-                              style={{ backgroundColor: actionChipColor(action) }}
-                              title={vis.tooltip}
-                              aria-label={`${i + 1}. ${cmdText}`}
-                              aria-pressed={wave === w && turn === tr && cursor === i + 1}
-                              onClick={() => {
-                                setWave(w);
-                                setTurn(tr);
-                                setCursor(i + 1);
-                              }}
-                            >
-                              {vis.skillIcon && (
-                                <FgoAssetImage src={vis.skillIcon} className="fgo-chip-mini-img" />
-                              )}
-                              <span>{cmdText}</span>
-                            </button>
-                          );
-                        }),
-                      ]),
+                                {vis.skillIcon && (
+                                  <FgoAssetImage src={vis.skillIcon} className="fgo-chip-mini-img" />
+                                )}
+                                <span>{cmdText}</span>
+                              </button>
+                            );
+                          }),
+                        ];
+                      }),
                     )}
                   </div>
 
@@ -831,11 +845,11 @@ export function FgoBattleStageEditor({
                       <RotateCcw size={14} />
                       <span>{t('skill.reset')}</span>
                     </button>
-                    {configuration && onImportSimulation && (
+                    {configuration && onSwitchView && (
                       <button
                         type="button"
                         className="fgo-tool-btn"
-                        onClick={() => setSimulating(true)}
+                        onClick={() => onSwitchView('laplace')}
                       >
                         <Sparkles size={14} />
                         <span>{t('simulation.title')}</span>
@@ -1040,9 +1054,10 @@ export function FgoBattleStageEditor({
             {masterDrawerOpen && (
               <div className="fgo-overlay-backdrop" onClick={() => setMasterDrawerOpen(false)}>
                 <section
-                  className="fgo-overlay-panel"
+                  className="mxu-overlay-surface fgo-overlay-panel"
                   style={{ width: 'min(480px, 100%)' }}
                   role="dialog"
+                  aria-modal="true"
                   aria-label={t('skill.masterSkills')}
                   onClick={(e) => e.stopPropagation()}
                 >
@@ -1128,9 +1143,10 @@ export function FgoBattleStageEditor({
             {confirmSkill && (
               <div className="fgo-overlay-backdrop" onClick={() => setConfirmSkill(null)}>
                 <section
-                  className="fgo-overlay-panel"
+                  className="mxu-overlay-surface fgo-overlay-panel"
                   style={{ width: 'min(480px, 100%)' }}
                   role="dialog"
+                  aria-modal="true"
                   aria-label={t('skill.confirmUseTitle')}
                   onClick={(e) => e.stopPropagation()}
                 >
@@ -1204,7 +1220,9 @@ export function FgoBattleStageEditor({
             {choice && (
               <div className="fgo-overlay-backdrop" onClick={() => setChoice(null)}>
                 <section
-                  className={`fgo-overlay-panel ${choice.type === 'commandSpell' ? 'fgo-overlay-panel-crimson' : ''}`}
+                  className={`mxu-overlay-surface fgo-overlay-panel ${choice.type === 'commandSpell' ? 'fgo-overlay-panel-crimson' : ''}`}
+                  role="dialog"
+                  aria-modal="true"
                   aria-label={t('skill.targetTitle', { skill: choice.skill })}
                   onClick={(e) => e.stopPropagation()}
                 >
@@ -1332,9 +1350,7 @@ export function FgoBattleStageEditor({
                     {choice.type === 'servantSkill' && (
                       <div className="flex flex-wrap items-center gap-1.5">
                         <label className="inline-flex items-center gap-1.5 text-xs text-text-secondary mr-1">
-                          <input
-                            type="checkbox"
-                            className="h-3.5 w-3.5 accent-[var(--color-accent)]"
+                          <CheckboxInput
                             checked={multiple}
                             onChange={(e) => {
                               setMultiple(e.target.checked);
@@ -1396,7 +1412,9 @@ export function FgoBattleStageEditor({
             {swapOpen && (
               <div className="fgo-overlay-backdrop" onClick={() => setSwapOpen(false)}>
                 <section
-                  className="fgo-overlay-panel"
+                  className="mxu-overlay-surface fgo-overlay-panel"
+                  role="dialog"
+                  aria-modal="true"
                   aria-label={t('skill.swap')}
                   onClick={(e) => e.stopPropagation()}
                 >
@@ -1521,12 +1539,14 @@ export function FgoBattleStageEditor({
         </footer>
 
         {resetting && (
-          <div className="fgo-overlay-backdrop">
+          <div className="fgo-overlay-backdrop" onClick={() => setResetting(false)}>
             <section
-              className="fgo-overlay-panel"
+              className="mxu-overlay-surface fgo-overlay-panel"
               style={{ width: 'min(400px, 92vw)' }}
               role="alertdialog"
+              aria-modal="true"
               aria-label={t('skill.reset')}
+              onClick={(e) => e.stopPropagation()}
             >
               <h2 className="fgo-overlay-title">{t('skill.resetQuestion')}</h2>
               <div className="flex justify-end gap-2">

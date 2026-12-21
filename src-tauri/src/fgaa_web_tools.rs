@@ -1031,6 +1031,7 @@ where
         return Err("QUERY_EMPTY: 搜索关键词不能为空".to_owned());
     }
     let queried_at = Utc::now().to_rfc3339();
+    let lang = crate::app_lang::current_app_lang();
     if !input.online_enabled {
         return Ok(WebSearchOutput {
             status: "offline".to_owned(),
@@ -1040,7 +1041,15 @@ where
             queried_at,
             hits: Vec::new(),
             engine_reports: Vec::new(),
-            notice: "联网检索已关闭，未发出任何外部请求；仍可查询本地资料与快照。".to_owned(),
+            notice: lang
+                .pick(
+                    "联网检索已关闭，未发出任何外部请求；仍可查询本地资料与快照。",
+                    "聯網檢索已關閉，未發出任何外部請求；仍可查詢本機資料與快照。",
+                    "Online search is disabled; no external requests were sent. Local data and snapshots remain queryable.",
+                    "オンライン検索は無効です。外部リクエストは送信されていません（ローカルデータとスナップショットは照会可能です）。",
+                    "온라인 검색이 비활성화되어 외부 요청을 보내지 않았습니다. 로컬 데이터와 스냅샷은 계속 조회할 수 있습니다.",
+                )
+                .to_owned(),
         });
     }
 
@@ -1115,11 +1124,32 @@ where
         .iter()
         .any(|r| r.outcome == EngineOutcome::AccessRestricted);
     let notice = if any_restricted && report_summary.hits.is_empty() {
-        "部分或全部搜索引擎返回了验证页，已立即停止该源（不绕过验证）；可在浏览器中自行打开公开链接核对。".to_owned()
+        lang.pick(
+            "部分或全部搜索引擎返回了验证页，已立即停止该源（不绕过验证）；可在浏览器中自行打开公开链接核对。",
+            "部分或全部搜尋引擎傳回了驗證頁，已立即停止該來源（不繞過驗證）；可在瀏覽器中自行開啟公開連結核對。",
+            "One or more search engines returned a verification page and were halted (never bypassed). Open public links directly in a browser to verify.",
+            "一部またはすべての検索エンジンが認証ページを返したため停止しました（バイパスは行いません）。必要に応じてブラウザで公開リンクを確認してください。",
+            "일부 또는 모든 검색 엔진이 인증 페이지를 반환하여 중단되었습니다(우회하지 않음). 브라우저에서 공개 링크를 직접 확인하세요.",
+        )
+        .to_owned()
     } else if report_summary.hits.is_empty() {
-        "未获取到有效结果；请查看 engineReports 区分有效空结果与抓取/结构异常。".to_owned()
+        lang.pick(
+            "未获取到有效结果；请查看 engineReports 区分有效空结果与抓取/结构异常。",
+            "未取得有效結果；請查看 engineReports 區分有效空結果與抓取/結構異常。",
+            "No valid results found; inspect engineReports to distinguish empty results from fetch/parse errors.",
+            "有効な結果が取得できませんでした。engineReports で空の結果と取得エラーを区別してください。",
+            "유효한 결과를 찾지 못했습니다. engineReports에서 빈 결과와 수집/파싱 오류를 확인하세요.",
+        )
+        .to_owned()
     } else {
-        "仅搜索摘要命中时尚属待核实，建议对目标出处调用 web.read 与 web.find 核对原文。".to_owned()
+        lang.pick(
+            "仅搜索摘要命中时尚属待核实，建议对目标出处调用 web.read 与 web.find 核对原文。",
+            "僅搜尋摘要命中時尚屬待核實，建議對目標出處呼叫 web.read 與 web.find 核對原文。",
+            "Search snippets are unverified; call web.read and web.find on source pages to confirm the full text.",
+            "検索スニペットのみでは未検証です。対象ページに対して web.read と web.find で原文を確認してください。",
+            "검색 요약만으로는 미검증 상태입니다. 대상 페이지에 web.read 및 web.find를 호출해 원문을 확인하세요.",
+        )
+        .to_owned()
     };
 
     Ok(WebSearchOutput {
@@ -1136,7 +1166,15 @@ where
 
 pub async fn run_web_read(input: WebReadInput) -> Result<WebDocument, String> {
     if !input.online_enabled {
-        return Err("OFFLINE_MODE: 联网检索已关闭，无法读取外部网页（本地资料仍可查询）".to_owned());
+        return Err(crate::app_lang::current_app_lang()
+            .pick(
+                "OFFLINE_MODE: 联网检索已关闭，无法读取外部网页（本地资料仍可查询）",
+                "OFFLINE_MODE: 聯網檢索已關閉，無法讀取外部網頁（本機資料仍可查詢）",
+                "OFFLINE_MODE: Online search is disabled; cannot fetch external pages (local data remains available)",
+                "OFFLINE_MODE: オンライン検索が無効のため外部ページを読み込めません（ローカルデータは照会可能です）",
+                "OFFLINE_MODE: 온라인 검색이 비활성화되어 외부 웹페이지를 읽을 수 없습니다(로컬 데이터는 계속 조회 가능)",
+            )
+            .to_owned());
     }
     let max_bytes = input
         .max_bytes
@@ -1286,16 +1324,39 @@ pub fn run_web_find(input: WebFindInput) -> Result<WebFindOutput, String> {
         }
     }
 
+    let lang = crate::app_lang::current_app_lang();
     let note = if paragraph_matches.is_empty() && table_matches.is_empty() {
-        "当前已读版本中无匹配项；注意：无命中不等于网页未加载完整，如需动态渲染可按需申请 browser 会话。".to_owned()
-    } else {
-        format!(
-            "在本地已读文档 {} (v{}) 中命中 {} 条正文与 {} 条表格行，未重复下载。",
-            doc.doc_id,
-            doc.version,
-            paragraph_matches.len(),
-            table_matches.len()
+        lang.pick(
+            "当前已读版本中无匹配项；注意：无命中不等于网页未加载完整，如需动态渲染可按需申请 browser 会话。",
+            "目前己讀版本中無符合項目；注意：無命中不等於網頁未載入完整，如需動態渲染可按需申請 browser 工作階段。",
+            "No matches in the cached page snapshot; note that no match does not prove incomplete loading—request a browser session if dynamic rendering is needed.",
+            "キャッシュ済みページに一致する項目はありません。未一致は読み込み不完全を意味しません。動的レンダリングが必要な場合はブラウザセッションを申請してください。",
+            "캐시된 페이지에서 일치 항목을 찾지 못했습니다. 미일치가 페이지 로드 불완전을 의미하지는 않으며, 동적 렌더링이 필요하면 브라우저 세션을 요청하세요.",
         )
+        .to_owned()
+    } else {
+        match lang {
+            crate::app_lang::AppLang::ZhCn => format!(
+                "在本地已读文档 {} (v{}) 中命中 {} 条正文与 {} 条表格行，未重复下载。",
+                doc.doc_id, doc.version, paragraph_matches.len(), table_matches.len()
+            ),
+            crate::app_lang::AppLang::ZhTw => format!(
+                "在本機已讀文件 {} (v{}) 中命中 {} 筆正文與 {} 筆表格列，未重複下載。",
+                doc.doc_id, doc.version, paragraph_matches.len(), table_matches.len()
+            ),
+            crate::app_lang::AppLang::JaJp => format!(
+                "ローカルキャッシュ文書 {} (v{}) で本文 {} 件・表 {} 行が一致しました（再ダウンロードなし）。",
+                doc.doc_id, doc.version, paragraph_matches.len(), table_matches.len()
+            ),
+            crate::app_lang::AppLang::KoKr => format!(
+                "로컬 캐시 문서 {} (v{})에서 본문 {}건, 표 {}행이 일치했습니다(재다운로드 없음).",
+                doc.doc_id, doc.version, paragraph_matches.len(), table_matches.len()
+            ),
+            crate::app_lang::AppLang::EnUs => format!(
+                "Matched {} paragraph(s) and {} table row(s) in cached document {} (v{}) without re-downloading.",
+                paragraph_matches.len(), table_matches.len(), doc.doc_id, doc.version
+            ),
+        }
     };
 
     Ok(WebFindOutput {
@@ -1345,7 +1406,15 @@ pub async fn run_browser_action(input: BrowserActionInput) -> Result<BrowserActi
             visible_paragraphs: Vec::new(),
             elements: Vec::new(),
             isolation,
-            message: "已关闭隔离浏览器会话并清理临时状态。".to_owned(),
+            message: crate::app_lang::current_app_lang()
+                .pick(
+                    "已关闭隔离浏览器会话并清理临时状态。",
+                    "已關閉隔離瀏覽器工作階段並清理暫存狀態。",
+                    "Closed isolated browser session and cleared temporary state.",
+                    "隔離ブラウザセッションを閉じ、一時状態をクリアしました。",
+                    "격리된 브라우저 세션을 닫고 임시 상태를 정리했습니다.",
+                )
+                .to_owned(),
         });
     }
 
@@ -1361,7 +1430,15 @@ pub async fn run_browser_action(input: BrowserActionInput) -> Result<BrowserActi
             visible_paragraphs: Vec::new(),
             elements: Vec::new(),
             isolation,
-            message: "前台隔离浏览器容器当前不可用（禁止后台擅自弹窗）；请切换至前台后再查看公开页面。".to_owned(),
+            message: crate::app_lang::current_app_lang()
+                .pick(
+                    "前台隔离浏览器容器当前不可用（禁止后台擅自弹窗）；请切换至前台后再查看公开页面。",
+                    "前景隔離瀏覽器容器目前無法使用（禁止背景擅自彈窗）；請切換至前景後再查看公開頁面。",
+                    "Foreground isolated browser container is currently unavailable (background popups are disabled); switch to foreground to view public pages.",
+                    "フォアグラウンドの隔離ブラウザコンテナが利用できません（バックグラウンド起動不可）。フォアグラウンドに切り替えて確認してください。",
+                    "포그라운드 격리 브라우저 컨테이너를 현재 사용할 수 없습니다(백그라운드 팝업 금지). 포그라운드로 전환한 후 확인하세요.",
+                )
+                .to_owned(),
         });
     }
 
@@ -1620,7 +1697,15 @@ mod tests {
         })
         .unwrap();
         assert!(miss.paragraph_matches.is_empty());
-        assert!(miss.note.contains("无命中不等于网页未加载完整"));
+        assert!(
+            miss.note.contains("无命中不等于网页未加载完整")
+                || miss.note.contains("無命中不等於網頁未載入完整")
+                || miss.note.contains("does not prove incomplete loading")
+                || miss.note.contains("未一致は読み込み不完全を意味しません")
+                || miss.note.contains("불완전을 의미하지는"),
+            "unexpected miss note: {}",
+            miss.note
+        );
     }
 
     #[tokio::test]

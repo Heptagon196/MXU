@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
-import { primaryButtonClass } from '@/components/FormControls';
-import { formButtonClass } from '@/components/FormControls';
+import { CheckboxInput, formButtonClass, formInputClass, primaryButtonClass } from '@/components/FormControls';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -8,6 +8,7 @@ import {
   ArrowUp,
   Copy,
   Download,
+  FlaskConical,
   FolderPlus,
   GitBranch,
   Globe,
@@ -45,12 +46,17 @@ import { ugcExportCollectionRepoBundle } from './ugc/ugcBridge';
 import { CollectionRepoSubscribeModal } from './ugc/CollectionRepoSubscribeModal';
 import { UgcPlazaModal } from './ugc/UgcPlazaModal';
 import type { BattleCollectionRecord, GitHubRepoRef } from './ugc/types';
+import { ChaldeaTeamsSearchPage } from './laplace/ChaldeaTeamsSearchPage';
+import { LaplaceVerticalEditor } from './laplace/LaplaceVerticalEditor';
+import { ModalDialog } from '@/components/ui/Modal';
 
 const button = formButtonClass;
 const serverOrder = ['', 'En', 'En BFGO', 'Jp', 'Jp BFGO', 'Cn', 'Tw', 'Kr'];
 
 export function BattleLibraryPage({ active: _active = true }: { active?: boolean }) {
   const { t } = useTranslation('fgaa');
+  const [chaldeaTeamsOpen, setChaldeaTeamsOpen] = useState(false);
+  const [laplaceReplayOpen, setLaplaceReplayOpen] = useState(false);
   const state = useBattleStore();
   const android = '__FGAA_ANDROID__' in window;
   const battleDrawerSlot = useShellNavigationStore((s) => s.battleDrawerSlot);
@@ -226,7 +232,9 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
       a.download = `${col.name.replace(/[\\/:*?"<>|]/g, '_') || 'collection'}.fgaa-collection.json`;
       a.click();
       URL.revokeObjectURL(url);
-      setUgcStatusMessage(`已导出脱敏合集归档（共 ${members.length} 队）`);
+      setUgcStatusMessage(
+        t('battleLibrary.exportedArchive', { count: members.length }),
+      );
     } catch (err) {
       setUgcErrorMessage(err instanceof Error ? err.message : String(err));
     }
@@ -252,7 +260,12 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
             .sanitized,
         })),
       });
-      setUgcStatusMessage(`已导出 GitHub 仓库包（${res.fileCount} 个文件）：${res.outputPath}`);
+      setUgcStatusMessage(
+        t('battleLibrary.exportedRepoBundle', {
+          count: res.fileCount,
+          path: res.outputPath,
+        }),
+      );
     } catch (err) {
       setUgcErrorMessage(err instanceof Error ? err.message : String(err));
     }
@@ -275,6 +288,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
 
   const managementActions = <>
         <button
+          type="button"
           className={button}
           disabled={state.blocked}
           onClick={() => {
@@ -289,6 +303,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
           {t('new')}
         </button>
         <button
+          type="button"
           className={button}
           disabled={state.blocked || importing}
           onClick={() => {
@@ -301,6 +316,18 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
         >
           <Upload size={15} />
           {t('import')}
+        </button>
+        <button
+          type="button"
+          data-testid="battle-library-search-chaldea-teams-btn"
+          className={button}
+          onClick={() => {
+            if (android) closeGlobalDrawer();
+            setChaldeaTeamsOpen(true);
+          }}
+        >
+          <FlaskConical size={15} />
+          <span>{t('laplace.teams.title')}</span>
         </button>
   </>;
   const navigation = (
@@ -414,7 +441,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
             {(localCollections.length > 0 || subscribedCollections.length > 0) && (
               <div
                 role="group"
-                aria-label="合集筛选"
+                aria-label={t('battleLibrary.collectionFilterAria')}
                 className="flex flex-wrap items-center gap-1"
               >
                 <button
@@ -464,6 +491,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     type="button"
                     className={`${button} text-xs`}
                     onClick={() => void collectionsState.checkAllSubscriptionUpdates()}
+                    aria-label={t('ugc.collections.checkAllUpdates')}
                     title={t('ugc.collections.checkAllUpdates')}
                   >
                     <RefreshCw size={11} />
@@ -507,8 +535,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                 )}
               <div key={entry.id} className="flex items-center gap-2">
                 {selecting && (
-                  <input
-                    type="checkbox"
+                  <CheckboxInput
                     aria-label={t('selectBattleNamed', {
                       name: String(entry.data.autoskill_name || t('newName')),
                     })}
@@ -523,6 +550,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                   />
                 )}
                 <button
+                  type="button"
                   key={entry.id}
                   onClick={() =>
                     selecting
@@ -552,34 +580,22 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
   );
   return (
     <div className="h-full min-h-0 flex flex-col text-text-primary">
-      {deleting && (
-        <ConfigSubpage
-          compact
-          title={t('deleteBattle')}
-          onClose={() => setDeleting(null)}
-          footer={
-            <>
-              <button type="button" className={button} onClick={() => setDeleting(null)}>
-                {t('skill.cancel')}
-              </button>
-              <button
-                type="button"
-                className={primaryButtonClass}
-                disabled={state.blocked || state.loading || state.saving}
-                onClick={() => {
-                  state.removeMany(deleting.ids);
-                  setCheckedIds((ids) => ids.filter((id) => !deleting.ids.includes(id)));
-                  setDeleting(null);
-                }}
-              >
-                {t('confirmDeleteBattle')}
-              </button>
-            </>
-          }
-        >
-          <p className="p-4">{t('deleteBattleMessage', { name: deleting.name })}</p>
-        </ConfigSubpage>
-      )}
+      <ConfirmDialog
+        open={Boolean(deleting)}
+        title={t('deleteBattle')}
+        message={deleting ? t('deleteBattleMessage', { name: deleting.name }) : undefined}
+        confirmText={t('confirmDeleteBattle')}
+        cancelText={t('skill.cancel')}
+        destructive
+        confirmDisabled={state.blocked || state.loading || state.saving}
+        onCancel={() => setDeleting(null)}
+        onConfirm={() => {
+          if (!deleting) return;
+          state.removeMany(deleting.ids);
+          setCheckedIds((ids) => ids.filter((id) => !deleting.ids.includes(id)));
+          setDeleting(null);
+        }}
+      />
       {editing && selected && (
         <SkillEditor
           key={selected.id}
@@ -609,6 +625,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
           </span>
           {managementActions}
           <button
+            type="button"
             className={primaryButtonClass}
             disabled={state.blocked || state.saving || !state.dirty}
             onClick={state.save}
@@ -650,7 +667,10 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     if (useBattleStore.getState().blocked) throw new Error('storageUnavailable');
                     const { collection } = await collectionsState.importCollectionArchive(archive);
                     setUgcStatusMessage(
-                      `已导入本地合集「${collection.name}」（共 ${collection.entryIds.length} 队；一次性导入，无订阅轮询）`,
+                      t('battleLibrary.importedLocalCollection', {
+                        name: collection.name,
+                        count: collection.entryIds.length,
+                      }),
                     );
                     importedAsArchive = true;
                   }
@@ -688,18 +708,18 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
         >
           <span>{ugcStatusMessage}</span>
           <button type="button" onClick={() => setUgcStatusMessage(null)} className="underline">
-            关闭
+            {t('battleLibrary.close')}
           </button>
         </div>
       )}
       {ugcErrorMessage && (
         <div
           role="alert"
-          className="mx-4 mt-2 flex items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300"
+          className="mx-4 mt-2 flex items-center justify-between gap-2 rounded-lg border border-error/40 bg-error/10 px-3 py-2 text-xs text-error"
         >
           <span>{ugcErrorMessage}</span>
           <button type="button" onClick={() => setUgcErrorMessage(null)} className="underline">
-            关闭
+            {t('battleLibrary.close')}
           </button>
         </div>
       )}
@@ -712,7 +732,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
               )}
               <span>{activeCollection.name}</span>
               <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] font-normal text-text-secondary">
-                {activeCollection.entryIds.length} 队
+                {t('battleLibrary.partyCount', { count: activeCollection.entryIds.length })}
               </span>
             </div>
             {activeCollection.description && (
@@ -777,7 +797,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
             </button>
             <button
               type="button"
-              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-2 py-1 text-xs text-rose-500 hover:bg-rose-500/10"
+              className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-error/30 px-2.5 py-1 text-xs text-error hover:bg-error/10"
               onClick={() => setDeletingCollection(activeCollection)}
             >
               <Trash2 size={13} />
@@ -812,6 +832,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
           {importError && t('importFailed', { message: importError })}
           {state.error && (
             <button
+              type="button"
               className={`${button} ml-3`}
               disabled={state.loading || state.saving}
               onClick={state.retry}
@@ -825,6 +846,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
         <div className="m-4 rounded-xl border border-border bg-bg-secondary p-4 text-sm">
           <p>{t('recoveryHint')}</p>
           <button
+            type="button"
             className={`${button} mt-2`}
             disabled={state.blocked || state.loading}
             onClick={state.restoreDraft}
@@ -891,7 +913,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     type="button"
                     aria-label={t('skill.undo')}
                     title={t('skill.undo')}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-transparent text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary disabled:opacity-35"
+                    className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl border border-transparent text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary disabled:opacity-35"
                     disabled={!state.undoStacks[selected!.id]?.length}
                     onClick={state.undo}
                   >
@@ -901,7 +923,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     type="button"
                     aria-label={t('skill.redo')}
                     title={t('skill.redo')}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-transparent text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary disabled:opacity-35"
+                    className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl border border-transparent text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary disabled:opacity-35"
                     disabled={!state.redoStacks[selected!.id]?.length}
                     onClick={state.redo}
                   >
@@ -912,7 +934,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     type="button"
                     aria-label={t('copy')}
                     title={t('copy')}
-                    className="inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary"
+                    className="inline-flex h-10 w-10 sm:h-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary"
                     onClick={() =>
                       state.add({
                         ...data,
@@ -927,7 +949,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     type="button"
                     aria-label={t('ugc.collections.shareParty')}
                     title={t('ugc.collections.shareParty')}
-                    className="inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary"
+                    className="inline-flex h-10 w-10 sm:h-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary"
                     onClick={() =>
                       setPlazaState({ tab: 'publish', sharePartyId: selected!.id })
                     }
@@ -939,7 +961,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     type="button"
                     aria-label={t('export')}
                     title={t('export')}
-                    className="inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary disabled:opacity-35"
+                    className="inline-flex h-10 w-10 sm:h-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary disabled:opacity-35"
                     disabled={exporting}
                     onClick={exportSelected}
                   >
@@ -950,7 +972,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     type="button"
                     aria-label={t('deleteBattle')}
                     title={t('deleteBattle')}
-                    className="inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-rose-500 transition-colors enabled:hover:bg-rose-500/10 disabled:opacity-35"
+                    className="inline-flex h-10 w-10 sm:h-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-error transition-colors enabled:hover:bg-error/10 disabled:opacity-35"
                     disabled={state.blocked || state.loading || state.saving}
                     onClick={() =>
                       setDeleting({
@@ -1018,26 +1040,32 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
         >
           <div className="p-4 space-y-3 text-xs">
             <div className="space-y-1">
-              <label className="block text-text-secondary">合集名称</label>
+              <label className="block text-text-secondary">
+                {t('battleLibrary.collectionNameLabel')}
+              </label>
               <input
                 type="text"
                 value={newCollectionName}
                 onChange={(e) => setNewCollectionName(e.target.value)}
-                placeholder="例如：国服 2026 无限池 90++"
-                className="w-full rounded-lg border border-border bg-bg-primary px-3 py-2"
+                placeholder={t('battleLibrary.collectionNamePlaceholder')}
+                className={`${formInputClass} w-full rounded-lg bg-bg-primary py-2`}
               />
             </div>
             <div className="space-y-1">
-              <label className="block text-text-secondary">合集描述（可选）</label>
+              <label className="block text-text-secondary">
+                {t('battleLibrary.collectionDescLabel')}
+              </label>
               <textarea
                 rows={2}
                 value={newCollectionDesc}
                 onChange={(e) => setNewCollectionDesc(e.target.value)}
-                className="w-full rounded-lg border border-border bg-bg-primary px-3 py-2"
+                className={`${formInputClass} w-full rounded-lg bg-bg-primary py-2`}
               />
             </div>
             {selecting && checkedIds.length > 0 && (
-              <p className="text-text-muted">将自动包含当前已勾选的 {checkedIds.length} 个配队。</p>
+              <p className="text-text-muted">
+                {t('battleLibrary.collectionAutoInclude', { count: checkedIds.length })}
+              </p>
             )}
           </div>
         </ConfigSubpage>
@@ -1072,7 +1100,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                   className={primaryButtonClass}
                   onClick={() => setManagingCollectionId(null)}
                 >
-                  完成
+                  {t('catalog.done')}
                 </button>
               </>
             }
@@ -1080,7 +1108,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
             <div className="p-4 max-w-2xl mx-auto space-y-4 text-xs">
               <div className="space-y-2">
                 <div className="font-semibold text-text-primary">
-                  合集内成员（{col.entryIds.length}）
+                  {t('battleLibrary.collectionMembersHeading', { count: col.entryIds.length })}
                 </div>
                 {col.entryIds.map((eid, idx) => {
                   const entry = byId.get(eid);
@@ -1097,6 +1125,8 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                         <button
                           type="button"
                           disabled={idx === 0}
+                          aria-label={t('formation.workspace.turns.moveUp')}
+                          title={t('formation.workspace.turns.moveUp')}
                           onClick={() => void collectionsState.reorderCollectionEntry(col.id, eid, 'up')}
                           className={button}
                         >
@@ -1105,6 +1135,8 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                         <button
                           type="button"
                           disabled={idx === col.entryIds.length - 1}
+                          aria-label={t('formation.workspace.turns.moveDown')}
+                          title={t('formation.workspace.turns.moveDown')}
                           onClick={() =>
                             void collectionsState.reorderCollectionEntry(col.id, eid, 'down')
                           }
@@ -1119,7 +1151,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                           }
                           className={button}
                         >
-                          移出合集
+                          {t('battleLibrary.removeFromCollection')}
                         </button>
                       </div>
                     </div>
@@ -1128,7 +1160,9 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
               </div>
               {nonMembers.length > 0 && (
                 <div className="space-y-2">
-                  <div className="font-semibold text-text-primary">添加现有配队到合集</div>
+                  <div className="font-semibold text-text-primary">
+                    {t('battleLibrary.addExistingToCollection')}
+                  </div>
                   <div className="max-h-48 overflow-y-auto space-y-1">
                     {nonMembers.map((entry) => (
                       <div
@@ -1146,7 +1180,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                           className={button}
                         >
                           <Plus size={12} />
-                          <span>添加</span>
+                          <span>{t('battleLibrary.add')}</span>
                         </button>
                       </div>
                     ))}
@@ -1158,44 +1192,33 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
         );
       })()}
 
-      {deletingCollection && (
-        <ConfigSubpage
-          compact
-          title={t('ugc.collections.deleteCollection')}
-          onClose={() => setDeletingCollection(null)}
-        >
-          <div className="p-4 space-y-3 text-xs">
-            <p className="text-text-secondary">
-              请选择删除合集「{deletingCollection.name}」的方式：
-            </p>
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                className={button}
-                onClick={async () => {
-                  await collectionsState.deleteCollection(deletingCollection.id, 'dissolve_only');
-                  setDeletingCollection(null);
-                }}
-              >
-                {t('ugc.collections.deleteDissolveOnly')}
-              </button>
-              <button
-                type="button"
-                className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-left font-medium text-rose-600 dark:text-rose-300 hover:bg-rose-500/15"
-                onClick={async () => {
-                  await collectionsState.deleteCollection(
-                    deletingCollection.id,
-                    'delete_exclusive_entries',
-                  );
-                  setDeletingCollection(null);
-                }}
-              >
-                {t('ugc.collections.deleteWithExclusive')}
-              </button>
-            </div>
-          </div>
-        </ConfigSubpage>
-      )}
+      <ConfirmDialog
+        open={Boolean(deletingCollection)}
+        title={t('ugc.collections.deleteCollection')}
+        message={
+          deletingCollection
+            ? t('battleLibrary.deleteCollectionPrompt', { name: deletingCollection.name })
+            : undefined
+        }
+        cancelText={t('skill.cancel')}
+        secondaryConfirmText={t('ugc.collections.deleteDissolveOnly')}
+        confirmText={t('ugc.collections.deleteWithExclusive')}
+        destructive
+        onCancel={() => setDeletingCollection(null)}
+        onSecondaryConfirm={() => {
+          if (!deletingCollection) return;
+          void collectionsState.deleteCollection(deletingCollection.id, 'dissolve_only');
+          setDeletingCollection(null);
+        }}
+        onConfirm={() => {
+          if (!deletingCollection) return;
+          void collectionsState.deleteCollection(
+            deletingCollection.id,
+            'delete_exclusive_entries',
+          );
+          setDeletingCollection(null);
+        }}
+      />
 
       {repoModalState && (
         <CollectionRepoSubscribeModal
@@ -1212,7 +1235,9 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
           onCompleted={(colId) => {
             collectionsState.setActiveCollectionId(colId);
             setUgcStatusMessage(
-              repoModalState.mode === 'subscribe' ? '已成功订阅 GitHub 仓库合集' : '合集更新已同步应用',
+              repoModalState.mode === 'subscribe'
+                ? t('battleLibrary.repoSubscribed')
+                : t('battleLibrary.repoUpdated'),
             );
           }}
         />
@@ -1258,6 +1283,41 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
           }
           saveLabel={t('save')}
           onSave={state.save}
+        />
+      )}
+
+      <ModalDialog
+        open={chaldeaTeamsOpen}
+        onClose={() => setChaldeaTeamsOpen(false)}
+        ariaLabel={t('laplace.teams.title')}
+        zIndexClass="z-50"
+        backdropClassName="p-0 sm:p-4"
+        panelClassName="h-[100dvh] sm:h-[90vh] max-h-[100dvh] sm:max-h-[90vh] max-w-6xl rounded-none sm:rounded-2xl bg-bg-primary"
+      >
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <ChaldeaTeamsSearchPage
+            region={defaultNewRegion}
+            onClose={() => setChaldeaTeamsOpen(false)}
+            onReplayTeamInVerticalEditor={() => {
+              setChaldeaTeamsOpen(false);
+              setLaplaceReplayOpen(true);
+            }}
+            onImportDraftToLibrary={(draft) => {
+              state.add(draft);
+              setChaldeaTeamsOpen(false);
+            }}
+          />
+        </div>
+      </ModalDialog>
+
+      {laplaceReplayOpen && (
+        <LaplaceVerticalEditor
+          asModal
+          onClose={() => setLaplaceReplayOpen(false)}
+          onSaveExtendedDraft={(draft) => {
+            state.add(draft);
+            setLaplaceReplayOpen(false);
+          }}
         />
       )}
     </div>

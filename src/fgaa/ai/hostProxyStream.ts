@@ -13,6 +13,7 @@ import {
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
 import type { AiProviderConfig, AiRequestAuditEntry } from './types';
+import { tai } from './aiLocaleText';
 
 export interface HostProxyChatPayload {
   requestId: string;
@@ -682,7 +683,11 @@ export function createOpenAiHttpTransport(params: {
 
     const ct = (response.headers.get('content-type') ?? '').toLowerCase();
     if (!wantStream || !ct.includes('text/event-stream') || !response.body) {
-      onChunk?.({ requestId: payload.requestId, kind: 'stage', stageLabel: '模型已返回完整回复' });
+      onChunk?.({
+        requestId: payload.requestId,
+        kind: 'stage',
+        stageLabel: tai('ai.rt.stream.fullReplyReceived', '模型已返回完整回复'),
+      });
       const text = await response.text();
       return parseFullOpenAiResponse(payload, text, response.status, Date.now() - started);
     }

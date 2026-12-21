@@ -71,7 +71,6 @@ export function ConnectionPanel({
   onOpenScreenshot?: () => void;
 } = {}) {
   const nativeAndroid = isAndroidNativeHost();
-  const [mobileDetailsExpanded, setMobileDetailsExpanded] = useState(false);
   const { t } = useTranslation();
   const {
     projectInterface,
@@ -1489,6 +1488,11 @@ export function ConnectionPanel({
   }
 
   if (compactMobile && nativeAndroid) {
+    const resourceOptions = allResources.map((resource) => ({
+      name: resource.name,
+      label: getResourceDisplayName(resource),
+      disabled: getResourceCompatibility(resource).isIncompatible,
+    }));
     return (
       <div id="connection-panel" data-skin-slot="connection" className="space-y-2">
         <AndroidNativeConnection
@@ -1497,26 +1501,18 @@ export function ConnectionPanel({
           running={instances.some((item) => item.isRunning)}
           shortSide={currentController?.display_short_side}
           compactMobile
-          expanded={mobileDetailsExpanded}
-          onToggleExpanded={() => setMobileDetailsExpanded((v) => !v)}
           onOpenScreenshot={onOpenScreenshot}
+          resources={resourceOptions}
+          currentResourceName={currentResourceName}
+          onSelectResource={(name) => {
+            const found = allResources.find((r) => r.name === name);
+            if (found && !getResourceCompatibility(found).isIncompatible && !resourceSwitchDisabled) {
+              void handleResourceSelect(found);
+            }
+          }}
+          resourceError={resourceError}
+          resourceDisabled={resourceSwitchDisabled}
         />
-        {mobileDetailsExpanded && allResources.length > 0 && (
-          <div className="rounded-lg border border-border bg-bg-primary p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2 text-xs text-text-secondary">
-              <span>{t('resource.title')}</span>
-              <span className="truncate font-medium text-text-primary">
-                {currentResource ? getResourceDisplayName(currentResource) : '—'}
-              </span>
-            </div>
-            {resourceError && (
-              <div className="flex items-center gap-2 rounded-md bg-error/10 px-2.5 py-1.5 text-xs text-error">
-                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                <span>{resourceError}</span>
-              </div>
-            )}
-          </div>
-        )}
       </div>
     );
   }

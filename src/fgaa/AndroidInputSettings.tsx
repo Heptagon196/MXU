@@ -76,7 +76,7 @@ export function AndroidInputSettings() {
             role="status"
             className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
               status?.enabled && !status.fault
-                ? 'bg-emerald-500/15 text-emerald-500'
+                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                 : error || status?.fault
                   ? 'bg-error/15 text-error'
                   : 'bg-bg-tertiary text-text-secondary'

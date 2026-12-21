@@ -38,16 +38,114 @@ pub(crate) fn revoke_input(session: i32) -> Option<i64> {
     Some(generation)
 }
 
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct NativeControllerReady {
+    pub(crate) library_path: String,
+    pub(crate) session: i32,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    pub(crate) display_id: i32,
+    #[serde(default)]
+    pub(crate) orientation: Option<i32>,
+    #[serde(default)]
+    pub(crate) backend: Option<String>,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn parse_native_controller_config_json(
+    raw: &str,
+) -> Result<NativeControllerReady, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Native controller configuration is unavailable".into());
+    }
+    let value: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|error| format!("Invalid native controller config JSON: {error}"))?;
+    if let Some(error) = value
+        .get("error")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Err(error.to_string());
+    }
+    serde_json::from_value(value)
+        .map_err(|error| format!("Invalid native controller config fields: {error}"))
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn plan_overlay_local_shizuku_rebind(
+    current_config: Option<&crate::commands::types::ControllerConfig>,
+    has_controller: bool,
+    native_capture_valid: bool,
+    ready: &NativeControllerReady,
+) -> Option<crate::commands::types::ControllerConfig> {
+    let (eligible, display_short_side) = match current_config {
+        None => (true, None),
+        Some(crate::commands::types::ControllerConfig::AndroidNative {
+            display_short_side,
+            ..
+        }) => (!has_controller || !native_capture_valid, *display_short_side),
+        Some(_) => (false, None),
+    };
+    if !eligible {
+        return None;
+    }
+    if ready.backend.as_deref() != Some("LOCAL_SHIZUKU")
+        || ready.session < 0
+        || ready.display_id != 0
+        || ready.width <= 0
+        || ready.height <= 0
+        || ready.library_path.trim().is_empty()
+    {
+        return None;
+    }
+    Some(crate::commands::types::ControllerConfig::AndroidNative {
+        capture_session: ready.session,
+        display_short_side,
+    })
+}
+
+#[cfg(any(target_os = "android", test))]
+fn validate_native_controller_ready(
+    ready: NativeControllerReady,
+    expected_session: i32,
+) -> Result<(NativeControllerReady, u32), String> {
+    if ready.session != expected_session {
+        return Err("Screen capture session changed; reconnect".into());
+    }
+    if ready.library_path.trim().is_empty() {
+        return Err("Android native library path is missing".into());
+    }
+    if ready.width <= 0 || ready.height <= 0 {
+        return Err("Invalid capture resolution".into());
+    }
+    let display_id = u32::try_from(ready.display_id).map_err(|_| "Invalid capture display")?;
+    match ready.backend.as_deref() {
+        Some("VIRTUAL_SHIZUKU") if display_id == 0 => {
+            return Err("Virtual capture backend requires a non-default display".into());
+        }
+        Some("LOCAL_SHIZUKU" | "LOCAL_ACCESSIBILITY") if display_id != 0 => {
+            return Err("Local capture backend requires default display".into());
+        }
+        _ => {}
+    }
+    Ok((ready, display_id))
+}
+
 #[cfg(target_os = "android")]
 pub(crate) fn controller_config(session: i32) -> Result<maa_framework::common::AndroidNativeControllerConfig, String> {
-    #[derive(serde::Deserialize)]
-    struct Ready { library_path: String, session: i32, width: i32, height: i32, display_id: i32 }
-    let app = current_native_app().ok_or("Android runtime is not initialized")?;
-    let ready: Ready = app.state::<AndroidRuntime>().0
-        .run_mobile_plugin("nativeControllerConfig", serde_json::json!({}))
-        .map_err(|error| error.to_string())?;
-    if ready.session != session { return Err("Screen capture session changed; reconnect".into()); }
-    let display_id = u32::try_from(ready.display_id).map_err(|_| "Invalid capture display")?;
+    let ready = match crate::fgaa_android_host::native_controller_config_direct() {
+        Ok(ready) => ready,
+        Err(direct_err) => {
+            let Some(app) = current_native_app() else { return Err(direct_err); };
+            app.state::<AndroidRuntime>().0
+                .run_mobile_plugin::<NativeControllerReady>("nativeControllerConfig", serde_json::json!({}))
+                .map_err(|error| format!("{direct_err}; plugin fallback: {error}"))?
+        }
+    };
+    let (ready, display_id) = validate_native_controller_ready(ready, session)?;
     crate::fgaa_android_frames::bind_session(session)?;
     Ok(maa_framework::common::AndroidNativeControllerConfig {
         library_path: ready.library_path,
@@ -191,6 +289,74 @@ pub async fn fgaa_android_shizuku_status(app: tauri::AppHandle) -> Result<serde_
 #[tauri::command]
 pub async fn fgaa_android_shizuku_request(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     invoke_input(&app, "shizukuRequest", serde_json::json!({})).await
+}
+
+fn local_shizuku_start_payload(
+    preferred_tier: Option<i32>,
+    foreground_app_guard_enabled: Option<bool>,
+    target_package: Option<String>,
+) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    if let Some(tier) = preferred_tier {
+        map.insert("preferredTier".into(), serde_json::json!(tier));
+    }
+    if let Some(enabled) = foreground_app_guard_enabled {
+        map.insert(
+            "foregroundAppGuardEnabled".into(),
+            serde_json::json!(enabled),
+        );
+    }
+    if let Some(pkg) = target_package {
+        map.insert("targetPackage".into(), serde_json::json!(pkg.trim()));
+    }
+    serde_json::Value::Object(map)
+}
+
+#[tauri::command]
+pub async fn fgaa_android_local_shizuku_status(
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "localShizukuStatus", serde_json::json!({})).await
+}
+
+#[tauri::command]
+pub async fn fgaa_android_local_shizuku_start(
+    app: tauri::AppHandle,
+    preferred_tier: Option<i32>,
+    foreground_app_guard_enabled: Option<bool>,
+    target_package: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let payload =
+        local_shizuku_start_payload(preferred_tier, foreground_app_guard_enabled, target_package);
+    invoke_input(&app, "startLocalShizuku", payload).await
+}
+
+#[tauri::command]
+pub async fn fgaa_android_local_shizuku_stop(
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "stopLocalShizuku", serde_json::json!({})).await
+}
+
+#[tauri::command]
+pub async fn fgaa_android_overlay_permission_status(
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "overlayPermissionStatus", serde_json::json!({})).await
+}
+
+#[tauri::command]
+pub async fn fgaa_android_open_overlay_settings(
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "openOverlaySettings", serde_json::json!({})).await
+}
+
+#[tauri::command]
+pub async fn fgaa_android_grant_overlay_via_shizuku(
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "grantOverlayViaShizuku", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -380,6 +546,136 @@ pub async fn fgaa_android_task_supervisor_cancel(
     invoke_input(&app, "taskSupervisorCancel", payload).await
 }
 
+fn validate_overlay_server(server: &str) -> Result<String, String> {
+    let trimmed = server.trim();
+    if matches!(trimmed, "Cn" | "Tw" | "Jp" | "Jp BFGO" | "En" | "En BFGO" | "Kr") {
+        Ok(trimmed.to_string())
+    } else {
+        Err(format!("Unsupported FGA overlay server: {trimmed}"))
+    }
+}
+
+#[tauri::command]
+pub async fn fgaa_android_get_overlay_server(
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    invoke_input(&app, "getOverlayServer", serde_json::json!({})).await
+}
+
+#[tauri::command]
+pub async fn fgaa_android_set_overlay_server(
+    app: tauri::AppHandle,
+    server: String,
+) -> Result<serde_json::Value, String> {
+    let validated = validate_overlay_server(&server)?;
+    invoke_input(&app, "setOverlayServer", serde_json::json!({ "server": validated })).await
+}
+
+#[tauri::command]
+pub async fn fgaa_android_pi_capabilities(
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let direct = tokio::task::spawn_blocking(crate::fgaa_android_host::probe_headless_pi_capabilities)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Ok(raw) = direct {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                return Ok(parsed);
+            }
+        }
+        invoke_input(&app, "piCapabilities", serde_json::json!({})).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("Android headless Pi runtime requires Android".into())
+    }
+}
+
+#[tauri::command]
+pub async fn fgaa_android_pi_recovery_status(
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let direct = tokio::task::spawn_blocking(crate::fgaa_android_host::headless_pi_recovery_status)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Ok(raw) = direct {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                return Ok(parsed);
+            }
+        }
+        invoke_input(&app, "piRecoveryStatus", serde_json::json!({})).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("Android headless Pi runtime requires Android".into())
+    }
+}
+
+#[tauri::command]
+pub async fn fgaa_android_pi_trigger_recovery(
+    app: tauri::AppHandle,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let payload = request.to_string();
+        let payload_direct = payload.clone();
+        let direct = tokio::task::spawn_blocking(move || {
+            crate::fgaa_android_host::headless_pi_trigger_recovery(&payload_direct)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if let Ok(raw) = direct {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                return Ok(parsed);
+            }
+        }
+        invoke_input(&app, "piTriggerRecovery", serde_json::json!({ "requestJson": payload })).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, request);
+        Err("Android headless Pi runtime requires Android".into())
+    }
+}
+
+#[tauri::command]
+pub async fn fgaa_android_pi_cancel_recovery(
+    app: tauri::AppHandle,
+    reason: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let resolved = reason
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "user_requested".to_string());
+    #[cfg(target_os = "android")]
+    {
+        let reason_direct = resolved.clone();
+        let direct = tokio::task::spawn_blocking(move || {
+            crate::fgaa_android_host::headless_pi_cancel_recovery(&reason_direct)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if let Ok(raw) = direct {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                return Ok(parsed);
+            }
+        }
+        invoke_input(&app, "piCancelRecovery", serde_json::json!({ "reason": resolved })).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, resolved);
+        Err("Android headless Pi runtime requires Android".into())
+    }
+}
+
 #[cfg(target_os = "android")]
 pub(crate) async fn open_recording(app: &tauri::AppHandle, name: &str) -> Result<(), String> {
     invoke_input(app, "openRecording", serde_json::json!({ "name": name })).await.map(|_| ())
@@ -482,6 +778,218 @@ mod tests {
                 "density": 0,
                 "compatibleOnly": true,
             })
+        );
+    }
+
+    #[test]
+    fn overlay_server_validation_accepts_all_seven_servers() {
+        for s in ["Cn", "Tw", "Jp", "Jp BFGO", "En", "En BFGO", "Kr"] {
+            assert_eq!(validate_overlay_server(s).unwrap(), s);
+        }
+        assert!(validate_overlay_server("").is_err());
+        assert!(validate_overlay_server("Unknown").is_err());
+    }
+
+    #[test]
+    fn local_shizuku_start_payload_omits_unset_fields_and_forwards_camel_case() {
+        assert_eq!(
+            local_shizuku_start_payload(None, None, None),
+            serde_json::json!({})
+        );
+        assert_eq!(
+            local_shizuku_start_payload(
+                Some(2),
+                Some(false),
+                Some("  com.bilibili.fatego  ".into()),
+            ),
+            serde_json::json!({
+                "preferredTier": 2,
+                "foregroundAppGuardEnabled": false,
+                "targetPackage": "com.bilibili.fatego",
+            })
+        );
+        assert_eq!(
+            local_shizuku_start_payload(Some(0), Some(true), None),
+            serde_json::json!({
+                "preferredTier": 0,
+                "foregroundAppGuardEnabled": true,
+            })
+        );
+    }
+
+    #[test]
+    fn native_controller_ready_handles_local_shizuku_virtual_and_legacy_payloads() {
+        let local_shizuku: NativeControllerReady = serde_json::from_value(serde_json::json!({
+            "library_path": "/data/app/lib/arm64/libmxu_lib.so",
+            "session": 7,
+            "width": 1920,
+            "height": 1080,
+            "display_id": 0,
+            "orientation": 1,
+            "backend": "LOCAL_SHIZUKU",
+        }))
+        .unwrap();
+        let (validated, display_id) = validate_native_controller_ready(local_shizuku, 7).unwrap();
+        assert_eq!(display_id, 0);
+        assert_eq!(validated.orientation, Some(1));
+        assert_eq!(validated.backend.as_deref(), Some("LOCAL_SHIZUKU"));
+
+        let virtual_payload: NativeControllerReady = serde_json::from_value(serde_json::json!({
+            "library_path": "/data/app/lib/arm64/libmxu_lib.so",
+            "session": 9,
+            "width": 1280,
+            "height": 720,
+            "display_id": 12,
+            "orientation": 0,
+            "backend": "VIRTUAL_SHIZUKU",
+            "active": true,
+            "draining": false,
+            "error": "",
+        }))
+        .unwrap();
+        let (_, virtual_display_id) = validate_native_controller_ready(virtual_payload, 9).unwrap();
+        assert_eq!(virtual_display_id, 12);
+
+        let legacy: NativeControllerReady = serde_json::from_value(serde_json::json!({
+            "library_path": "/data/app/lib/arm64/libmxu_lib.so",
+            "session": 3,
+            "width": 1920,
+            "height": 1080,
+            "display_id": 0,
+        }))
+        .unwrap();
+        let (legacy_validated, legacy_display_id) =
+            validate_native_controller_ready(legacy, 3).unwrap();
+        assert_eq!(legacy_display_id, 0);
+        assert_eq!(legacy_validated.orientation, None);
+        assert_eq!(legacy_validated.backend, None);
+    }
+
+    #[test]
+    fn native_controller_ready_rejects_mismatched_display_session_or_resolution() {
+        let base = |session: i32, display_id: i32, width: i32, height: i32, backend: Option<&str>| {
+            NativeControllerReady {
+                library_path: "/data/app/lib/arm64/libmxu_lib.so".into(),
+                session,
+                width,
+                height,
+                display_id,
+                orientation: Some(0),
+                backend: backend.map(str::to_string),
+            }
+        };
+        assert!(validate_native_controller_ready(base(2, 0, 1920, 1080, Some("LOCAL_SHIZUKU")), 1).is_err());
+        assert!(validate_native_controller_ready(base(1, 0, 1920, 1080, Some("VIRTUAL_SHIZUKU")), 1).is_err());
+        assert!(validate_native_controller_ready(base(1, 5, 1920, 1080, Some("LOCAL_SHIZUKU")), 1).is_err());
+        assert!(validate_native_controller_ready(base(1, 5, 1920, 1080, Some("LOCAL_ACCESSIBILITY")), 1).is_err());
+        assert!(validate_native_controller_ready(base(1, -1, 1920, 1080, None), 1).is_err());
+        assert!(validate_native_controller_ready(base(1, 0, 0, 1080, Some("LOCAL_SHIZUKU")), 1).is_err());
+    }
+
+    #[test]
+    fn parse_native_controller_config_json_handles_success_and_error_payloads() {
+        let parsed = parse_native_controller_config_json(
+            r#"{"library_path":"/data/app/lib/arm64/libmxu_lib.so","session":2,"width":2400,"height":1080,"display_id":0,"orientation":1,"backend":"LOCAL_SHIZUKU"}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.session, 2);
+        assert_eq!(parsed.display_id, 0);
+        assert_eq!(parsed.width, 2400);
+        assert_eq!(parsed.height, 1080);
+        assert_eq!(parsed.orientation, Some(1));
+        assert_eq!(parsed.backend.as_deref(), Some("LOCAL_SHIZUKU"));
+
+        assert_eq!(
+            parse_native_controller_config_json(r#"{"error":"Capture is inactive"}"#),
+            Err("Capture is inactive".to_string())
+        );
+        assert!(parse_native_controller_config_json("").is_err());
+        assert!(parse_native_controller_config_json("not-json").is_err());
+    }
+
+    #[test]
+    fn overlay_local_shizuku_rebind_plans_rebind_after_rotation_and_guards_other_backends() {
+        use crate::commands::types::ControllerConfig;
+
+        let local_shizuku_ready = NativeControllerReady {
+            library_path: "/data/app/lib/arm64/libmxu_lib.so".into(),
+            session: 2,
+            width: 2400,
+            height: 1080,
+            display_id: 0,
+            orientation: Some(1),
+            backend: Some("LOCAL_SHIZUKU".into()),
+        };
+
+        // Rotation invalidated old session=1; rebind to session=2 while preserving display_short_side.
+        let stale = ControllerConfig::AndroidNative {
+            capture_session: 1,
+            display_short_side: Some(720),
+        };
+        assert_eq!(
+            plan_overlay_local_shizuku_rebind(Some(&stale), true, false, &local_shizuku_ready),
+            Some(ControllerConfig::AndroidNative {
+                capture_session: 2,
+                display_short_side: Some(720),
+            })
+        );
+
+        // No controller configured yet; auto-bind to active LOCAL_SHIZUKU session.
+        assert_eq!(
+            plan_overlay_local_shizuku_rebind(None, false, true, &local_shizuku_ready),
+            Some(ControllerConfig::AndroidNative {
+                capture_session: 2,
+                display_short_side: None,
+            })
+        );
+
+        // Already connected and capture session valid; no redundant rebind.
+        assert_eq!(
+            plan_overlay_local_shizuku_rebind(Some(&stale), true, true, &local_shizuku_ready),
+            None
+        );
+
+        // Non-LOCAL_SHIZUKU backends never trigger LOCAL_SHIZUKU overlay auto-rebind.
+        let mut virtual_ready = local_shizuku_ready.clone();
+        virtual_ready.backend = Some("VIRTUAL_SHIZUKU".into());
+        virtual_ready.display_id = 5;
+        assert_eq!(
+            plan_overlay_local_shizuku_rebind(Some(&stale), true, false, &virtual_ready),
+            None
+        );
+
+        let mut a11y_ready = local_shizuku_ready.clone();
+        a11y_ready.backend = Some("LOCAL_ACCESSIBILITY".into());
+        assert_eq!(
+            plan_overlay_local_shizuku_rebind(Some(&stale), true, false, &a11y_ready),
+            None
+        );
+
+        // Reject invalid display_id != 0 or negative session on LOCAL_SHIZUKU.
+        let mut bad_display = local_shizuku_ready.clone();
+        bad_display.display_id = 1;
+        assert_eq!(
+            plan_overlay_local_shizuku_rebind(Some(&stale), true, false, &bad_display),
+            None
+        );
+        let mut bad_session = local_shizuku_ready.clone();
+        bad_session.session = -1;
+        assert_eq!(
+            plan_overlay_local_shizuku_rebind(Some(&stale), true, false, &bad_session),
+            None
+        );
+
+        // External non-AndroidNative controller is never overwritten.
+        let external = ControllerConfig::Custom {
+            name: "ext".into(),
+            display_short_side: None,
+            display_long_side: None,
+            display_expand: None,
+            display_raw: None,
+        };
+        assert_eq!(
+            plan_overlay_local_shizuku_rebind(Some(&external), false, false, &local_shizuku_ready),
+            None
         );
     }
 }

@@ -39,8 +39,8 @@ export function SimulationEventPoints({configuration,disabled,selected,onChange,
   const groups=[...new Set(buffs?.map(b=>b.groupId)??[])];
   return <fieldset disabled={disabled} className="rounded-xl bg-bg-secondary p-4 space-y-3 fgaa-event-points">
     <legend>{t('simulation.eventPoints')}</legend><p>{t('simulation.eventPointsHint')}</p>
-    <button className={formButtonClass} disabled={busy||!config?.region||!config.quest?.phase} onClick={()=>void load()}>{t('simulation.loadEventPoints')}</button>
-    <button className={formButtonClass} disabled={!selected.length} onClick={()=>onChange([])}>{t('simulation.clearPointBuffs')}</button>
+    <button type="button" className={formButtonClass} disabled={busy||!config?.region||!config.quest?.phase} onClick={()=>void load()}>{t('simulation.loadEventPoints')}</button>
+    <button type="button" className={formButtonClass} disabled={!selected.length} onClick={()=>onChange([])}>{t('simulation.clearPointBuffs')}</button>
     {busy&&<p role="status">{t('simulation.working')}</p>}{error&&<p role="alert">{t('simulation.eventPointsError')}</p>}
     {buffs?.length===0&&<p>{t('simulation.eventPointsNone')}</p>}
     {groups.map(group=>{const choices=buffs!.filter(b=>b.groupId===group);return <label key={group} className="flex flex-col gap-1">{t('simulation.pointBuffGroup',{id:group})}
@@ -48,7 +48,7 @@ export function SimulationEventPoints({configuration,disabled,selected,onChange,
         <option value="">{t('simulation.pointBuffOff')}</option>{choices.map(b=><option key={b.id} value={b.id}>{t('simulation.pointBuffOption',{...b})}</option>)}
       </select></label>;})}
     <h3>{t('simulation.enemyCopies')}</h3><p>{t('simulation.enemyCopiesHint')}</p>
-    <button className={formButtonClass} onClick={()=>onEnemyChange([])}>{t('simulation.enemyCopiesClear')}</button>
+    <button type="button" className={formButtonClass} onClick={()=>onEnemyChange([])}>{t('simulation.enemyCopiesClear')}</button>
     {enemyIds===undefined&&<p>{t('simulation.enemyCopiesOriginal')}</p>}
     {traits.map(trait=><label key={trait.id} className="flex items-center gap-2"><CheckboxInput checked={enemyIds?.includes(trait.id)??false}
       onChange={e=>onEnemyChange(e.target.checked?[...(enemyIds??[]),trait.id]:(enemyIds??[]).filter(id=>id!==trait.id))}/>{trait.name} · ID {trait.id}</label>)}

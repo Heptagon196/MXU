@@ -36,8 +36,8 @@ export function QuestVariantSettings({ region, questId, phase, value, onChange }
       </select>
     </label>
     <p className="text-sm text-text-secondary">{t('catalog.enemyVariantHint')}</p>
-    <button className={formButtonClass} disabled={busy} onClick={() => void load()}>{t('catalog.loadEnemyVariants')}</button>
-    {busy && <button className={formButtonClass} onClick={() => { controller.current?.abort(); setBusy(false); }}>{t('simulation.cancel')}</button>}
+    <button type="button" className={formButtonClass} disabled={busy} onClick={() => void load()}>{t('catalog.loadEnemyVariants')}</button>
+    {busy && <button type="button" className={formButtonClass} onClick={() => { controller.current?.abort(); setBusy(false); }}>{t('simulation.cancel')}</button>}
     {hashes?.length === 0 && <p>{t('catalog.noEnemyVariants')}</p>}
     {error && <p role="alert">{t('simulation.otherError', { code: error })}</p>}
   </div>;

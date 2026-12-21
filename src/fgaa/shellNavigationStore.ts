@@ -74,6 +74,7 @@ interface ShellNavigationState {
   battleDrawerSlot: HTMLElement | null;
   settingsDrawerSlot: HTMLElement | null;
   mobileSubHeaderStack: MobileSubHeader[];
+  automationScreenshotHandler: (() => void) | null;
   setPage: (page: ProductPage) => void;
   setAssistantSubTab: (tab: AssistantSubTab) => void;
   setActiveChatSessionId: (sessionId: string | null) => void;
@@ -91,6 +92,7 @@ interface ShellNavigationState {
   pushMobileSubHeader: (entry: MobileSubHeader) => void;
   removeMobileSubHeader: (id: string) => void;
   clearMobileSubHeaders: () => void;
+  setAutomationScreenshotHandler: (handler: (() => void) | null) => void;
   resetForPlatform: () => void;
 }
 
@@ -105,6 +107,7 @@ export const useShellNavigationStore = create<ShellNavigationState>((set) => ({
   battleDrawerSlot: null,
   settingsDrawerSlot: null,
   mobileSubHeaderStack: [],
+  automationScreenshotHandler: null,
   setPage: (page) =>
     set((state) => ({
       page,
@@ -173,6 +176,8 @@ export const useShellNavigationStore = create<ShellNavigationState>((set) => ({
       mobileSubHeaderStack: state.mobileSubHeaderStack.filter((item) => item.id !== id),
     })),
   clearMobileSubHeaders: () => set({ mobileSubHeaderStack: [] }),
+  setAutomationScreenshotHandler: (automationScreenshotHandler) =>
+    set({ automationScreenshotHandler }),
   resetForPlatform: () =>
     set({
       page: isAndroidRuntime() ? 'chaldea' : 'automation',

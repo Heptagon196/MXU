@@ -290,13 +290,13 @@ function InputField({
     try {
       const regex = new RegExp(input.verify);
       if (!regex.test(value)) {
-        return patternMsg || `输入不符合格式要求`;
+        return patternMsg || (t ? t('fgaa:optionExtra.invalidFormat') : 'Invalid format');
       }
     } catch {
       // 正则无效，跳过验证
     }
     return null;
-  }, [input.verify, value, patternMsg]);
+  }, [input.verify, value, patternMsg, t]);
 
   return (
     <div className="space-y-1">

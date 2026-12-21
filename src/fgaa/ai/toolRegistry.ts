@@ -2,6 +2,7 @@ import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { AiSessionScope, ProfileScope } from './types';
 import type { ArtifactStore } from './artifactStore';
 import type { LongTaskCenter } from './longTaskCenter';
+import { tai } from './aiLocaleText';
 
 export type ToolEffectKind =
   | 'local_read'
@@ -298,7 +299,7 @@ export class HostToolRegistry {
     if (ctx.signal?.aborted) {
       return {
         status: 'failed',
-        summary: '工具调用已取消',
+        summary: tai('ai.rt.tool.cancelled', '工具调用已取消'),
         failureReason: 'ABORTED',
       };
     }
@@ -321,7 +322,9 @@ export class HostToolRegistry {
       if (params[reqField] === undefined || params[reqField] === null || params[reqField] === '') {
         return {
           status: 'incomplete',
-          summary: `缺少必需参数字段: ${reqField}`,
+          summary: tai('ai.rt.tool.missingParam', '缺少必需参数字段: {{field}}', {
+            field: reqField,
+          }),
           missingFields: [reqField],
           failureReason: `MISSING_PARAM:${reqField}`,
         };
@@ -333,7 +336,7 @@ export class HostToolRegistry {
       if (error) {
         return {
           status: 'failed',
-          summary: `参数校验失败: ${error}`,
+          summary: tai('ai.rt.tool.invalidParam', '参数校验失败: {{error}}', { error }),
           failureReason: `INVALID_PARAM:${error}`,
         };
       }

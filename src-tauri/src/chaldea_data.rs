@@ -26,9 +26,75 @@ const DATA_HOST_CN: &str = "https://data-cn.chaldea.center";
 const DATA_HOST_GLOBAL: &str = "https://data.chaldea.center";
 const ATLAS_ASSET_GLOBAL: &str = "https://static.atlasacademy.io";
 const ATLAS_ASSET_CN: &str = "https://static.atlas.chaldea.center";
-const ATLAS_API_GLOBAL: &str = "https://api.atlasacademy.io";
-const ATLAS_API_CN: &str = "https://api.atlas.chaldea.center";
-const INDEX_SCHEMA_VERSION: u32 = 6;
+pub(crate) const ATLAS_API_GLOBAL: &str = "https://api.atlasacademy.io";
+pub(crate) const ATLAS_API_CN: &str = "https://api.atlas.chaldea.center";
+const INDEX_SCHEMA_VERSION: u32 = 7;
+
+thread_local! {
+    static WIKI_LANG_OVERRIDE: std::cell::Cell<Option<crate::app_lang::AppLang>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn current_wiki_lang() -> crate::app_lang::AppLang {
+    WIKI_LANG_OVERRIDE
+        .with(|c| c.get())
+        .unwrap_or(crate::app_lang::AppLang::ZhCn)
+}
+
+fn with_wiki_lang<R>(lang: crate::app_lang::AppLang, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<crate::app_lang::AppLang>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            WIKI_LANG_OVERRIDE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = WIKI_LANG_OVERRIDE.with(|c| c.replace(Some(lang)));
+    let _guard = Reset(prev);
+    f()
+}
+
+fn resolve_request_wiki_lang(lang: Option<&str>) -> crate::app_lang::AppLang {
+    match lang.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => crate::app_lang::AppLang::parse(raw),
+        None => crate::app_lang::current_app_lang(),
+    }
+}
+
+fn wiki_lang_mapping_region(lang: crate::app_lang::AppLang) -> &'static str {
+    match lang {
+        crate::app_lang::AppLang::ZhCn => "cn",
+        crate::app_lang::AppLang::ZhTw => "tw",
+        crate::app_lang::AppLang::EnUs => "na",
+        crate::app_lang::AppLang::JaJp => "jp",
+        crate::app_lang::AppLang::KoKr => "kr",
+    }
+}
+
+fn pick_display_name(
+    cn: &str,
+    tw: &str,
+    jp: &str,
+    en: &str,
+    kr: &str,
+    lang: crate::app_lang::AppLang,
+) -> String {
+    let pick = |candidates: &[&str]| -> String {
+        for c in candidates {
+            let trimmed = c.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        String::new()
+    };
+    match lang {
+        crate::app_lang::AppLang::ZhCn => pick(&[cn, tw, jp, en]),
+        crate::app_lang::AppLang::ZhTw => pick(&[tw, cn, jp, en]),
+        crate::app_lang::AppLang::EnUs => pick(&[en, jp, cn]),
+        crate::app_lang::AppLang::JaJp => pick(&[jp, en, cn]),
+        crate::app_lang::AppLang::KoKr => pick(&[kr, en, jp, cn]),
+    }
+}
 
 /// Keys from `version.json` required for Wiki browsing, Detail views, Enemy trait lookup, and Battle Catalog queries.
 /// Keeps download size compact (~5.7 MiB gzipped instead of full 77 MiB raw dump).
@@ -136,7 +202,15 @@ impl Default for ChaldeaDataStatus {
             completed_files: 0,
             total_files: 0,
             current_file: String::new(),
-            detail: "正在检查本地图鉴数据…".to_string(),
+            detail: crate::app_lang::current_app_lang()
+                .pick(
+                    "正在检查本地图鉴数据…",
+                    "正在檢查本機圖鑑資料…",
+                    "Checking local Chaldea data…",
+                    "ローカル図鑑データを確認中…",
+                    "로컬 도감 데이터를 확인 중…",
+                )
+                .to_string(),
             error: None,
             mirror_cn: settings.data,
             atlas_mirror_cn: settings.atlas_asset,
@@ -215,8 +289,12 @@ pub struct WikiServantSummary {
     pub id: i64,
     pub collection_no: i64,
     pub name_cn: String,
+    #[serde(default)]
+    pub name_tw: String,
     pub name_jp: String,
     pub name_en: String,
+    #[serde(default)]
+    pub name_kr: String,
     pub aliases: Vec<String>,
     pub class_id: i64,
     pub class_name: String,
@@ -249,8 +327,12 @@ pub struct WikiCeSummary {
     pub id: i64,
     pub collection_no: i64,
     pub name_cn: String,
+    #[serde(default)]
+    pub name_tw: String,
     pub name_jp: String,
     pub name_en: String,
+    #[serde(default)]
+    pub name_kr: String,
     pub aliases: Vec<String>,
     pub rarity: i64,
     pub cost: i64,
@@ -270,8 +352,12 @@ pub struct WikiCeSummary {
 pub struct WikiItemSummary {
     pub id: i64,
     pub name_cn: String,
+    #[serde(default)]
+    pub name_tw: String,
     pub name_jp: String,
     pub name_en: String,
+    #[serde(default)]
+    pub name_kr: String,
     pub aliases: Vec<String>,
     pub rarity: i64,
     pub item_type: String,
@@ -286,8 +372,12 @@ pub struct WikiItemSummary {
 pub struct WikiMysticCodeSummary {
     pub id: i64,
     pub name_cn: String,
+    #[serde(default)]
+    pub name_tw: String,
     pub name_jp: String,
     pub name_en: String,
+    #[serde(default)]
+    pub name_kr: String,
     pub aliases: Vec<String>,
     pub icon: Option<String>,
     pub master_face_male: Option<String>,
@@ -301,8 +391,12 @@ pub struct WikiCommandCodeSummary {
     pub id: i64,
     pub collection_no: i64,
     pub name_cn: String,
+    #[serde(default)]
+    pub name_tw: String,
     pub name_jp: String,
     pub name_en: String,
+    #[serde(default)]
+    pub name_kr: String,
     pub aliases: Vec<String>,
     pub rarity: i64,
     pub icon: Option<String>,
@@ -315,8 +409,12 @@ pub struct WikiQuestSummary {
     pub id: i64,
     pub war_id: i64,
     pub name_cn: String,
+    #[serde(default)]
+    pub name_tw: String,
     pub name_jp: String,
     pub name_en: String,
+    #[serde(default)]
+    pub name_kr: String,
     pub quest_type: String,
     pub icon: Option<String>,
     pub phases: Vec<i64>,
@@ -845,8 +943,12 @@ pub struct WikiServantDetail {
     pub id: i64,
     pub collection_no: i64,
     pub name: String,
+    #[serde(default)]
+    pub name_tw: String,
     pub name_jp: String,
     pub name_en: String,
+    #[serde(default)]
+    pub name_kr: String,
     pub aliases: Vec<String>,
     pub class_id: i64,
     pub class_name: String,
@@ -916,8 +1018,12 @@ pub struct WikiCeDetail {
     pub id: i64,
     pub collection_no: i64,
     pub name: String,
+    #[serde(default)]
+    pub name_tw: String,
     pub name_jp: String,
     pub name_en: String,
+    #[serde(default)]
+    pub name_kr: String,
     pub rarity: i64,
     pub cost: i64,
     pub lv_max: i64,
@@ -944,8 +1050,12 @@ pub struct WikiCeDetail {
 pub struct WikiItemDetail {
     pub id: i64,
     pub name: String,
+    #[serde(default)]
+    pub name_tw: String,
     pub name_jp: String,
     pub name_en: String,
+    #[serde(default)]
+    pub name_kr: String,
     pub rarity: i64,
     pub item_type: String,
     pub category: String,
@@ -961,8 +1071,12 @@ pub struct WikiItemDetail {
 pub struct WikiMysticCodeDetail {
     pub id: i64,
     pub name: String,
+    #[serde(default)]
+    pub name_tw: String,
     pub name_jp: String,
     pub name_en: String,
+    #[serde(default)]
+    pub name_kr: String,
     pub detail: String,
     pub max_lv: i64,
     pub total_exp: i64,
@@ -982,8 +1096,12 @@ pub struct WikiCommandCodeDetail {
     pub id: i64,
     pub collection_no: i64,
     pub name: String,
+    #[serde(default)]
+    pub name_tw: String,
     pub name_jp: String,
     pub name_en: String,
+    #[serde(default)]
+    pub name_kr: String,
     pub rarity: i64,
     pub illustrator: String,
     pub comment: String,
@@ -1031,16 +1149,16 @@ struct EventBrief {
 /// `svtId -> regionCode("CN"/"TW"/"NA"/"KR") -> (skillOrTdId -> priority)`
 type RegionPriorityMap = HashMap<i64, HashMap<String, HashMap<i64, i64>>>;
 
-struct RawLookupCache {
-    data_version: i64,
-    base_skills: HashMap<i64, Value>,
-    base_tds: HashMap<i64, Value>,
-    base_functions: HashMap<i64, Value>,
-    mappings: HashMap<String, HashMap<String, HashMap<String, String>>>,
+pub(crate) struct RawLookupCache {
+    pub(crate) data_version: i64,
+    pub(crate) base_skills: HashMap<i64, Value>,
+    pub(crate) base_tds: HashMap<i64, Value>,
+    pub(crate) base_functions: HashMap<i64, Value>,
+    pub(crate) mappings: HashMap<String, HashMap<String, HashMap<String, String>>>,
     #[allow(dead_code)]
-    const_data: Value,
-    class_boards: Vec<Value>,
-    grand_graphs: Vec<Value>,
+    pub(crate) const_data: Value,
+    pub(crate) class_boards: Vec<Value>,
+    pub(crate) grand_graphs: Vec<Value>,
     wiki_servants: HashMap<i64, Value>,
     wiki_ces: HashMap<i64, Value>,
     wiki_ccs: HashMap<i64, Value>,
@@ -1068,6 +1186,20 @@ static LOOKUP_STORE: OnceLock<RwLock<Option<Arc<RawLookupCache>>>> = OnceLock::n
 static SETTINGS_STORE: OnceLock<RwLock<Option<ChaldeaSettings>>> = OnceLock::new();
 
 const SYNC_CANCELLED_ERR: &str = "下载已取消";
+
+fn sync_cancelled_msg() -> &'static str {
+    crate::app_lang::tr(
+        SYNC_CANCELLED_ERR,
+        "下載已取消",
+        "Download cancelled",
+        "ダウンロードがキャンセルされました",
+        "다운로드가 취소되었습니다",
+    )
+}
+
+fn is_sync_cancelled_err(err: &str) -> bool {
+    err == SYNC_CANCELLED_ERR || err == sync_cancelled_msg()
+}
 
 #[derive(Clone)]
 struct SyncCancelToken {
@@ -1171,7 +1303,7 @@ fn settings_lock() -> &'static RwLock<Option<ChaldeaSettings>> {
     SETTINGS_STORE.get_or_init(|| RwLock::new(None))
 }
 
-fn chaldea_root_dir() -> Result<PathBuf, String> {
+pub(crate) fn chaldea_root_dir() -> Result<PathBuf, String> {
     let data_dir = crate::commands::utils::get_app_data_dir()?;
     let root = data_dir.join("chaldea-data");
     fs::create_dir_all(&root).map_err(|e| format!("Failed to create chaldea-data dir: {e}"))?;
@@ -1355,7 +1487,14 @@ fn prewarm_from_disk_with_root(
                         st.phase = "checking".to_string();
                         st.ready = false;
                         st.has_cache = false;
-                        st.detail = "正在等待本地目录就绪…".to_string();
+                        st.detail = crate::app_lang::tr(
+                            "正在等待本地目录就绪…",
+                            "正在等待本機目錄就緒…",
+                            "Waiting for local directory…",
+                            "ローカルディレクトリの準備を待っています…",
+                            "로컬 디렉터리 준비 대기 중…",
+                        )
+                        .to_string();
                         st.error = None;
                         st.mirror_cn = settings.data;
                         st.atlas_mirror_cn = settings.atlas_asset;
@@ -1475,7 +1614,14 @@ fn prewarm_from_disk_with_root(
         st.has_cache = false;
         st.data_version = 0;
         st.progress = 0.0;
-        st.detail = "尚未下载图鉴数据".to_string();
+        st.detail = crate::app_lang::tr(
+            "尚未下载图鉴数据",
+            "尚未下載圖鑑資料",
+            "Wiki data not downloaded yet",
+            "図鑑データはまだダウンロードされていません",
+            "도감 데이터가 아직 다운로드되지 않았습니다",
+        )
+        .to_string();
         st.error = None;
         st.mirror_cn = settings.data;
         st.atlas_mirror_cn = settings.atlas_asset;
@@ -1492,7 +1638,7 @@ pub fn prewarm_async(app: AppHandle) {
 // Native Parallel Download + Compilation
 // ============================================================================
 
-fn build_http_client() -> Result<reqwest::Client, String> {
+pub(crate) fn build_http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("FGAA/0.1 (ChaldeaNativeEngine)")
         .connect_timeout(std::time::Duration::from_secs(12))
@@ -1513,7 +1659,7 @@ async fn fetch_bytes_gzip_with_cancel(
     let mut last_err = String::new();
     for attempt in 0..2 {
         if cancel.is_some_and(|t| t.is_cancelled()) {
-            return Err(SYNC_CANCELLED_ERR.to_string());
+            return Err(sync_cancelled_msg().to_string());
         }
         let send_fut = client
             .get(url)
@@ -1522,7 +1668,7 @@ async fn fetch_bytes_gzip_with_cancel(
         let res = match cancel {
             Some(tok) => tokio::select! {
                 biased;
-                _ = tok.cancelled() => return Err(SYNC_CANCELLED_ERR.to_string()),
+                _ = tok.cancelled() => return Err(sync_cancelled_msg().to_string()),
                 r = send_fut => r,
             },
             None => send_fut.await,
@@ -1542,7 +1688,7 @@ async fn fetch_bytes_gzip_with_cancel(
                     let bytes_res = match cancel {
                         Some(tok) => tokio::select! {
                             biased;
-                            _ = tok.cancelled() => return Err(SYNC_CANCELLED_ERR.to_string()),
+                            _ = tok.cancelled() => return Err(sync_cancelled_msg().to_string()),
                             r = bytes_fut => r,
                         },
                         None => bytes_fut.await,
@@ -1570,7 +1716,7 @@ async fn fetch_bytes_gzip_with_cancel(
             match cancel {
                 Some(tok) => tokio::select! {
                     biased;
-                    _ = tok.cancelled() => return Err(SYNC_CANCELLED_ERR.to_string()),
+                    _ = tok.cancelled() => return Err(sync_cancelled_msg().to_string()),
                     _ = sleep_fut => {}
                 },
                 None => sleep_fut.await,
@@ -1728,7 +1874,12 @@ async fn sync_data_with_hosts(
         }
     }
 
-    let base_host = if use_cn { host_cn } else { host_global };
+    let primary_host = if use_cn { host_cn } else { host_global };
+    let fallback_host = if use_cn && host_cn != host_global {
+        Some(host_global)
+    } else {
+        None
+    };
     let raw_dir = root.join("raw");
     let staging_dir = root.join("staging");
     let has_existing_index = index_lock()
@@ -1760,16 +1911,35 @@ async fn sync_data_with_hosts(
         return finish_failure(run_guard, msg.clone(), msg);
     }
 
+    let app_lang = crate::app_lang::current_app_lang();
     update_status_for_run(run_id, &token, app.as_ref(), false, |st| {
         st.phase = "downloading".to_string();
         st.progress = 0.02;
         st.completed_files = 0;
         st.total_files = 0;
         st.current_file = "version.json".to_string();
-        st.detail = format!(
-            "正在连接 {} 检查数据版本…",
-            if use_cn { "国内镜像" } else { "国际源" }
-        );
+        st.detail = match app_lang {
+            crate::app_lang::AppLang::ZhCn => format!(
+                "正在连接 {} 检查数据版本…",
+                if use_cn { "国内镜像" } else { "国际源" }
+            ),
+            crate::app_lang::AppLang::ZhTw => format!(
+                "正在連線 {} 檢查資料版本…",
+                if use_cn { "中國鏡像" } else { "國際源" }
+            ),
+            crate::app_lang::AppLang::JaJp => format!(
+                "{} に接続してデータバージョンを確認中…",
+                if use_cn { "CN ミラー" } else { "グローバルソース" }
+            ),
+            crate::app_lang::AppLang::KoKr => format!(
+                "{}에 연결하여 데이터 버전 확인 중…",
+                if use_cn { "CN 미러" } else { "글로벌 소스" }
+            ),
+            crate::app_lang::AppLang::EnUs => format!(
+                "Connecting to {} to check data version…",
+                if use_cn { "CN mirror" } else { "global source" }
+            ),
+        };
         st.error = None;
         st.mirror_cn = use_cn;
         st.atlas_mirror_cn = settings.atlas_asset;
@@ -1779,18 +1949,40 @@ async fn sync_data_with_hosts(
         Ok(c) => c,
         Err(err) => return finish_failure(run_guard, err.clone(), err),
     };
-    let version_url = format!("{base_host}/version.json");
+    let mut active_host = primary_host.to_string();
+    let version_url = format!("{active_host}/version.json");
     let version_bytes = match fetch_bytes_gzip_with_cancel(&client, &version_url, Some(&token)).await {
         Ok(b) => b,
-        Err(err) => {
-            let detail = if err == SYNC_CANCELLED_ERR {
-                err.clone()
+        Err(err) if is_sync_cancelled_err(&err) => {
+            return finish_failure(run_guard, err.clone(), err);
+        }
+        Err(primary_err) => {
+            if let Some(fb) = fallback_host {
+                log::warn!(
+                    "[chaldea] CN mirror version.json failed ({primary_err}), falling back to global host {fb}"
+                );
+                let fb_url = format!("{fb}/version.json");
+                match fetch_bytes_gzip_with_cancel(&client, &fb_url, Some(&token)).await {
+                    Ok(b) => {
+                        active_host = fb.to_string();
+                        b
+                    }
+                    Err(fb_err) => {
+                        let detail = if is_sync_cancelled_err(&fb_err) {
+                            fb_err.clone()
+                        } else {
+                            format!("Failed fetching version.json (CN: {primary_err}; Global: {fb_err})")
+                        };
+                        return finish_failure(run_guard, fb_err, detail);
+                    }
+                }
             } else {
-                format!("获取版本信息失败：{err}")
-            };
-            return finish_failure(run_guard, err, detail);
+                let detail = format!("Failed fetching version.json: {primary_err}");
+                return finish_failure(run_guard, primary_err, detail);
+            }
         }
     };
+    let base_host = active_host.as_str();
 
     let manifest: VersionManifest = match serde_json::from_slice(&version_bytes) {
         Ok(m) => m,
@@ -1829,7 +2021,14 @@ async fn sync_data_with_hosts(
             st.ready = true;
             st.has_cache = true;
             st.progress = 1.0;
-            st.detail = "当前已是最新图鉴数据".to_string();
+            st.detail = crate::app_lang::tr(
+                "当前已是最新图鉴数据",
+                "目前已是最新圖鑑資料",
+                "Wiki data is already up to date",
+                "図鑑データはすでに最新です",
+                "도감 데이터가 이미 최신 상태입니다",
+            )
+            .to_string();
             st.error = None;
         });
         return run_guard.finish(Ok(st));
@@ -1841,7 +2040,13 @@ async fn sync_data_with_hosts(
         st.total_files = total_files;
         st.completed_files = 0;
         st.progress = 0.05;
-        st.detail = format!("正在下载图鉴数据 (0/{total_files})…");
+        st.detail = match crate::app_lang::current_app_lang() {
+            crate::app_lang::AppLang::ZhCn => format!("正在下载图鉴数据 (0/{total_files})…"),
+            crate::app_lang::AppLang::ZhTw => format!("正在下載圖鑑資料 (0/{total_files})…"),
+            crate::app_lang::AppLang::EnUs => format!("Downloading wiki data (0/{total_files})…"),
+            crate::app_lang::AppLang::JaJp => format!("図鑑データをダウンロード中 (0/{total_files})…"),
+            crate::app_lang::AppLang::KoKr => format!("도감 데이터 다운로드 중 (0/{total_files})…"),
+        };
     });
 
     // Download required files concurrently (max 6 in-flight, reuse valid cached/staged files).
@@ -1857,16 +2062,17 @@ async fn sync_data_with_hosts(
         let completed = completed.clone();
         let app_clone = app.clone();
         let base_host = base_host.to_string();
+        let fallback_host = fallback_host.map(str::to_string);
         let task_token = token.clone();
 
         handles.push(tokio::spawn(async move {
             let _permit = tokio::select! {
                 biased;
-                _ = task_token.cancelled() => return Err(SYNC_CANCELLED_ERR.to_string()),
+                _ = task_token.cancelled() => return Err(sync_cancelled_msg().to_string()),
                 permit = sem.acquire() => permit.map_err(|_| "Semaphore closed".to_string())?,
             };
             if task_token.is_cancelled() {
-                return Err(SYNC_CANCELLED_ERR.to_string());
+                return Err(sync_cancelled_msg().to_string());
             }
 
             let raw_path = raw_dir.join(&entry.filename);
@@ -1881,20 +2087,40 @@ async fn sync_data_with_hosts(
                 });
             } else {
                 let url = format!("{base_host}/{}", entry.filename);
-                let bytes = fetch_bytes_gzip_with_cancel(&client, &url, Some(&task_token)).await?;
+                let (used_url, bytes) = match fetch_bytes_gzip_with_cancel(&client, &url, Some(&task_token)).await {
+                    Ok(b) => (url, b),
+                    Err(err) if is_sync_cancelled_err(&err) => return Err(err),
+                    Err(primary_err) => {
+                        if let Some(ref fb) = fallback_host {
+                            if fb != &base_host {
+                                let fb_url = format!("{fb}/{}", entry.filename);
+                                log::warn!(
+                                    "[chaldea] mirror download failed for {} ({primary_err}), falling back to {fb}",
+                                    entry.filename
+                                );
+                                let b = fetch_bytes_gzip_with_cancel(&client, &fb_url, Some(&task_token)).await?;
+                                (fb_url, b)
+                            } else {
+                                return Err(primary_err);
+                            }
+                        } else {
+                            return Err(primary_err);
+                        }
+                    }
+                };
                 if task_token.is_cancelled() {
-                    return Err(SYNC_CANCELLED_ERR.to_string());
+                    return Err(sync_cancelled_msg().to_string());
                 }
                 if entry.size > 0
                     && bytes.len() as u64 != entry.size
                     && !(entry.min_size > 0 && bytes.len() as u64 == entry.min_size)
                 {
                     // Retry once with cache-bust query param
-                    let bust_url = format!("{url}?t={}", manifest.timestamp);
+                    let bust_url = format!("{used_url}?t={}", manifest.timestamp);
                     let retry_bytes =
                         fetch_bytes_gzip_with_cancel(&client, &bust_url, Some(&task_token)).await?;
                     if task_token.is_cancelled() {
-                        return Err(SYNC_CANCELLED_ERR.to_string());
+                        return Err(sync_cancelled_msg().to_string());
                     }
                     fs::write(&stage_path, &retry_bytes)
                         .map_err(|e| format!("Write {} failed: {e}", entry.filename))?;
@@ -1903,7 +2129,7 @@ async fn sync_data_with_hosts(
                         .map_err(|e| format!("Write {} failed: {e}", entry.filename))?;
                 }
                 if task_token.is_cancelled() {
-                    return Err(SYNC_CANCELLED_ERR.to_string());
+                    return Err(sync_cancelled_msg().to_string());
                 }
                 if fs::rename(&stage_path, &raw_path).is_err() {
                     fs::copy(&stage_path, &raw_path)
@@ -1913,7 +2139,7 @@ async fn sync_data_with_hosts(
             }
 
             if task_token.is_cancelled() {
-                return Err(SYNC_CANCELLED_ERR.to_string());
+                return Err(sync_cancelled_msg().to_string());
             }
             let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
             let prog = 0.05 + 0.85 * (done as f64 / total_files.max(1) as f64);
@@ -1923,7 +2149,13 @@ async fn sync_data_with_hosts(
                 st.total_files = total_files;
                 st.progress = prog;
                 st.current_file = entry.filename.clone();
-                st.detail = format!("正在下载图鉴数据 ({done}/{total_files})…");
+                st.detail = match crate::app_lang::current_app_lang() {
+                    crate::app_lang::AppLang::ZhCn => format!("正在下载图鉴数据 ({done}/{total_files})…"),
+                    crate::app_lang::AppLang::ZhTw => format!("正在下載圖鑑資料 ({done}/{total_files})…"),
+                    crate::app_lang::AppLang::EnUs => format!("Downloading wiki data ({done}/{total_files})…"),
+                    crate::app_lang::AppLang::JaJp => format!("図鑑データをダウンロード中 ({done}/{total_files})…"),
+                    crate::app_lang::AppLang::KoKr => format!("도감 데이터 다운로드 중 ({done}/{total_files})…"),
+                };
             });
             Ok::<(), String>(())
         }));
@@ -1937,7 +2169,7 @@ async fn sync_data_with_hosts(
                 for rem in handles.iter().skip(idx) {
                     rem.abort();
                 }
-                first_err = Some(SYNC_CANCELLED_ERR.to_string());
+                first_err = Some(sync_cancelled_msg().to_string());
                 break;
             }
             res = &mut handles[idx] => res,
@@ -1956,7 +2188,7 @@ async fn sync_data_with_hosts(
                     rem.abort();
                 }
                 let msg = if token.is_cancelled() {
-                    SYNC_CANCELLED_ERR.to_string()
+                    sync_cancelled_msg().to_string()
                 } else {
                     format!("Download task panicked: {join_err}")
                 };
@@ -1973,8 +2205,8 @@ async fn sync_data_with_hosts(
     if token.is_cancelled() {
         return finish_failure(
             run_guard,
-            SYNC_CANCELLED_ERR.to_string(),
-            SYNC_CANCELLED_ERR.to_string(),
+            sync_cancelled_msg().to_string(),
+            sync_cancelled_msg().to_string(),
         );
     }
 
@@ -1988,7 +2220,14 @@ async fn sync_data_with_hosts(
         st.phase = "compiling".to_string();
         st.progress = 0.93;
         st.current_file = "index.v1.json".to_string();
-        st.detail = "正在构建本地高速图鉴索引…".to_string();
+        st.detail = crate::app_lang::tr(
+            "正在构建本地高速图鉴索引…",
+            "正在建構本機高速圖鑑索引…",
+            "Building local fast wiki index…",
+            "ローカル高速図鑑インデックスを構築中…",
+            "로컬 고속 도감 인덱스 구축 중…",
+        )
+        .to_string();
     });
 
     let root_for_compile = root.clone();
@@ -2016,8 +2255,8 @@ async fn sync_data_with_hosts(
     if token.is_cancelled() {
         return finish_failure(
             run_guard,
-            SYNC_CANCELLED_ERR.to_string(),
-            SYNC_CANCELLED_ERR.to_string(),
+            sync_cancelled_msg().to_string(),
+            sync_cancelled_msg().to_string(),
         );
     }
 
@@ -2113,7 +2352,7 @@ pub fn clear_cache_impl(app: Option<&AppHandle>) -> Result<ChaldeaDataStatus, St
 // Index Compiler (raw/*.json -> index.v1.json)
 // ============================================================================
 
-fn read_json_file(path: &Path) -> Result<Value, String> {
+pub(crate) fn read_json_file(path: &Path) -> Result<Value, String> {
     let raw = fs::read(path).map_err(|e| format!("Read {} failed: {e}", path.display()))?;
     serde_json::from_slice(&raw).map_err(|e| format!("Parse {} failed: {e}", path.display()))
 }
@@ -2251,12 +2490,20 @@ fn strip_fgo_style_tags(input: &str) -> String {
         .replace("[-]", "")
 }
 
+fn effective_text_region(region: &str) -> &str {
+    match WIKI_LANG_OVERRIDE.with(|c| c.get()) {
+        Some(lang) => wiki_lang_mapping_region(lang),
+        None => region,
+    }
+}
+
 fn translate_detail_text_with_hit(
     mappings: &HashMap<String, HashMap<String, HashMap<String, String>>>,
     category: &str,
     obj: &Value,
     region: &str,
 ) -> (String, bool) {
+    let text_region = effective_text_region(region);
     // mappingData.1.json keys `skill_detail` and `td_detail` primarily by `unmodifiedDetail` (with [{0}]),
     // with FGO style tags like `[g][o]▲[/o][/g]` stripped down to plain `▲`!
     let unmod = obj.get("unmodifiedDetail").and_then(|x| x.as_str()).unwrap_or("");
@@ -2266,12 +2513,12 @@ fn translate_detail_text_with_hit(
 
     let try_candidates = [unmod, unmod_stripped.as_str(), mod_det, mod_stripped.as_str()];
     let mut chosen = String::new();
-    let mut hit = translate_region_code(region) == "JP";
+    let mut hit = translate_region_code(text_region) == "JP";
     for cand in try_candidates {
         if cand.is_empty() {
             continue;
         }
-        let (tr, ok) = translate_for_region(mappings, category, cand, region);
+        let (tr, ok) = translate_for_region(mappings, category, cand, text_region);
         if ok {
             chosen = tr;
             hit = true;
@@ -2369,7 +2616,7 @@ fn translate_for_region(
     jp: &str,
     region: &str,
 ) -> (String, bool) {
-    let code = translate_region_code(region);
+    let code = translate_region_code(effective_text_region(region));
     if code == "JP" {
         return (jp.to_string(), true);
     }
@@ -2379,6 +2626,10 @@ fn translate_for_region(
     if code == "CN" {
         if let Some(tw) = translate_map(mappings, category, jp, "TW") {
             return (tw, true);
+        }
+    } else if code == "TW" {
+        if let Some(cn) = translate_map(mappings, category, jp, "CN") {
+            return (cn, true);
         }
     }
     (jp.to_string(), false)
@@ -2550,7 +2801,7 @@ fn first_face_url(svt: &Value) -> Option<String> {
     asc.values().find_map(|v| v.as_str().map(|s| s.to_string()))
 }
 
-fn collect_shard_files(raw_dir: &Path, prefix: &str) -> Vec<(String, PathBuf)> {
+pub(crate) fn collect_shard_files(raw_dir: &Path, prefix: &str) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = fs::read_dir(raw_dir)
         .ok()
         .into_iter()
@@ -2630,7 +2881,9 @@ fn compile_index_from_raw(
             };
             let name_jp = v.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let (name_cn, _) = translate_for_region(&mappings, "item_names", &name_jp, "cn");
+            let (name_tw, _) = translate_for_region(&mappings, "item_names", &name_jp, "tw");
             let (name_en, _) = translate_for_region(&mappings, "item_names", &name_jp, "na");
+            let (name_kr, _) = translate_for_region(&mappings, "item_names", &name_jp, "kr");
             let aliases = all_translations(&mappings, "item_names", &name_jp);
             let item_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let bg = v.get("background").and_then(|x| x.as_str()).unwrap_or("");
@@ -2642,8 +2895,10 @@ fn compile_index_from_raw(
             items.push(WikiItemSummary {
                 id,
                 name_cn,
+                name_tw,
                 name_jp,
                 name_en,
+                name_kr,
                 aliases,
                 rarity,
                 item_type,
@@ -2674,7 +2929,9 @@ fn compile_index_from_raw(
             let svt_type = svt.get("type").and_then(|x| x.as_str()).unwrap_or("normal").to_string();
             let name_jp = svt.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let (name_cn, _) = translate_for_region(&mappings, "svt_names", &name_jp, "cn");
+            let (name_tw, _) = translate_for_region(&mappings, "svt_names", &name_jp, "tw");
             let (name_en, _) = translate_for_region(&mappings, "svt_names", &name_jp, "na");
+            let (name_kr, _) = translate_for_region(&mappings, "svt_names", &name_jp, "kr");
             let mut aliases = all_translations(&mappings, "svt_names", &name_jp);
             let mut obtain = String::new();
             if let Some(wiki) = wiki_svts.get(&collection_no) {
@@ -2912,8 +3169,10 @@ fn compile_index_from_raw(
                 id,
                 collection_no,
                 name_cn,
+                name_tw,
                 name_jp,
                 name_en,
+                name_kr,
                 aliases,
                 class_id,
                 class_name: cls_name,
@@ -2955,7 +3214,9 @@ fn compile_index_from_raw(
             let collection_no = ce.get("collectionNo").and_then(|x| x.as_i64()).unwrap_or(0);
             let name_jp = ce.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let (name_cn, _) = translate_for_region(&mappings, "ce_names", &name_jp, "cn");
+            let (name_tw, _) = translate_for_region(&mappings, "ce_names", &name_jp, "tw");
             let (name_en, _) = translate_for_region(&mappings, "ce_names", &name_jp, "na");
+            let (name_kr, _) = translate_for_region(&mappings, "ce_names", &name_jp, "kr");
             let aliases = all_translations(&mappings, "ce_names", &name_jp);
             let rarity = ce.get("rarity").and_then(|x| x.as_i64()).unwrap_or(0);
             let cost = ce.get("cost").and_then(|x| x.as_i64()).unwrap_or(0);
@@ -2993,8 +3254,10 @@ fn compile_index_from_raw(
                 id,
                 collection_no,
                 name_cn,
+                name_tw,
                 name_jp,
                 name_en,
+                name_kr,
                 aliases,
                 rarity,
                 cost,
@@ -3020,7 +3283,9 @@ fn compile_index_from_raw(
             };
             let name_jp = mc.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let (name_cn, _) = translate_for_region(&mappings, "mc_names", &name_jp, "cn");
+            let (name_tw, _) = translate_for_region(&mappings, "mc_names", &name_jp, "tw");
             let (name_en, _) = translate_for_region(&mappings, "mc_names", &name_jp, "na");
+            let (name_kr, _) = translate_for_region(&mappings, "mc_names", &name_jp, "kr");
             let aliases = all_translations(&mappings, "mc_names", &name_jp);
             let icon = mc
                 .pointer("/extraAssets/item/male")
@@ -3057,8 +3322,10 @@ fn compile_index_from_raw(
             mystic_codes.push(WikiMysticCodeSummary {
                 id,
                 name_cn,
+                name_tw,
                 name_jp,
                 name_en,
+                name_kr,
                 aliases,
                 icon,
                 master_face_male,
@@ -3079,7 +3346,9 @@ fn compile_index_from_raw(
             let collection_no = cc.get("collectionNo").and_then(|x| x.as_i64()).unwrap_or(0);
             let name_jp = cc.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let (name_cn, _) = translate_for_region(&mappings, "cc_names", &name_jp, "cn");
+            let (name_tw, _) = translate_for_region(&mappings, "cc_names", &name_jp, "tw");
             let (name_en, _) = translate_for_region(&mappings, "cc_names", &name_jp, "na");
+            let (name_kr, _) = translate_for_region(&mappings, "cc_names", &name_jp, "kr");
             let aliases = all_translations(&mappings, "cc_names", &name_jp);
             let rarity = cc.get("rarity").and_then(|x| x.as_i64()).unwrap_or(0);
             let icon = cc
@@ -3099,8 +3368,10 @@ fn compile_index_from_raw(
                 id,
                 collection_no,
                 name_cn,
+                name_tw,
                 name_jp,
                 name_en,
+                name_kr,
                 aliases,
                 rarity,
                 icon,
@@ -3135,7 +3406,9 @@ fn compile_index_from_raw(
                     }
                     let name_jp = q.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
                     let (name_cn, _) = translate_for_region(&mappings, "quest_names", &name_jp, "cn");
+                    let (name_tw, _) = translate_for_region(&mappings, "quest_names", &name_jp, "tw");
                     let (name_en, _) = translate_for_region(&mappings, "quest_names", &name_jp, "na");
+                    let (name_kr, _) = translate_for_region(&mappings, "quest_names", &name_jp, "kr");
                     let quest_type = q.get("type").and_then(|x| x.as_str()).unwrap_or("main").to_string();
                     let phases: Vec<i64> = q
                         .get("phases")
@@ -3152,8 +3425,10 @@ fn compile_index_from_raw(
                         id: qid,
                         war_id,
                         name_cn,
+                        name_tw,
                         name_jp,
                         name_en,
+                        name_kr,
                         quest_type,
                         icon,
                         phases,
@@ -4078,7 +4353,7 @@ fn push_trait_link_uniq(links: &mut Vec<WikiTraitLink>, link: WikiTraitLink) {
     }
 }
 
-fn ensure_index() -> Result<Arc<CompiledWikiIndex>, String> {
+pub(crate) fn ensure_index() -> Result<Arc<CompiledWikiIndex>, String> {
     if let Some(idx) = index_lock().read().unwrap_or_else(|e| e.into_inner()).clone() {
         return Ok(idx);
     }
@@ -4351,7 +4626,7 @@ fn load_wiki_ccs(raw_dir: &Path) -> HashMap<i64, Value> {
     out
 }
 
-fn ensure_raw_lookup() -> Result<Arc<RawLookupCache>, String> {
+pub(crate) fn ensure_raw_lookup() -> Result<Arc<RawLookupCache>, String> {
     let idx = ensure_index()?;
     if let Some(cached) = lookup_lock().read().unwrap_or_else(|e| e.into_inner()).clone() {
         if cached.data_version == idx.data_version {
@@ -4804,7 +5079,7 @@ fn format_class_relation_summary(bf: &Value) -> Option<String> {
     bf.pointer("/buffs/0").and_then(format_class_relation_summary_for_buff)
 }
 
-fn resolve_sval_series(arr: &[Value]) -> Vec<Map<String, Value>> {
+pub(crate) fn resolve_sval_series(arr: &[Value]) -> Vec<Map<String, Value>> {
     let base = arr.first().and_then(|v| v.as_object()).cloned().unwrap_or_default();
     arr.iter()
         .map(|entry| {
@@ -4830,52 +5105,76 @@ fn format_percent(raw: i64, divisor: f64) -> String {
 }
 
 fn target_label_cn(target: &str) -> String {
-    match target {
-        "self" | "commandTypeSelfTreasureDevice" => "自身",
-        "ptOne" | "ptOneNoSub" | "playerAttackPreselectTargetPtOne" => "己方单体",
-        "ptOneHpLowestValue" | "ptOneHpLowestRate" => "己方HP最低单体",
-        "ptOneOther" | "ptAnother" => "除自身外己方单体",
-        "ptSelfBefore" => "自身前方己方",
-        "ptSelfAfter" => "自身后方己方",
-        "ptSelfAnotherFirst" => "最前己方",
-        "ptSelfAnotherLast" => "最末己方",
-        "ptSelfAnotherRandom" => "除自身外己方随机",
-        "ptselectOneSub" | "ptselectSub" => "己方替补单体",
-        "ptRandom" | "ptOneAnotherRandom" => "己方随机",
-        "ptAll" => "己方全体",
-        "ptFull" => "己方全体（含后排）",
-        "ptOther" => "己方其他全体",
-        "ptOtherFull" => "己方其他全体（含后排）",
-        "ptAllIndiv" => "己方特定全体",
-        "ptFullIndiv" => "己方特定全体（含后排）",
-        "enemy" | "enemyOneNoTargetNoAction" => "敌方单体",
-        "enemyAnother" => "除目标外敌方单体",
-        "enemyAll" => "敌方全体",
-        "enemyFull" => "敌方全体（含后排）",
-        "enemyAllIndiv" => "敌方特定全体",
-        "enemyFullIndiv" => "敌方特定全体（含后排）",
-        "enemyRandom" | "enemyOneAnotherRandom" => "敌方随机",
-        "enemyOther" => "敌方其他全体",
-        "enemyOtherFull" => "敌方其他全体（含后排）",
-        "enemyRange" => "敌方范围",
-        "handCommandcardRandomOne" => "手牌随机1张",
-        "ptAndEnemyAll" | "field" | "fieldAll" | "all" => "敌我全体",
-        "fieldOther" => "除自身外敌我全体",
-        "fieldRandom" => "敌我随机",
-        "noTarget" => "场地",
-        _ => target,
+    let lang = current_wiki_lang();
+    let (zh_cn, zh_tw, en, ja, ko) = match target {
+        "self" | "commandTypeSelfTreasureDevice" => ("自身", "自身", "Self", "自身", "자신"),
+        "ptOne" | "ptOneNoSub" | "playerAttackPreselectTargetPtOne" => ("己方单体", "己方單體", "One Ally", "味方単体", "아군 단일"),
+        "ptOneHpLowestValue" | "ptOneHpLowestRate" => ("己方HP最低单体", "己方HP最低單體", "Lowest HP Ally", "味方HP最低単体", "아군 HP 최저 단일"),
+        "ptOneOther" | "ptAnother" => ("除自身外己方单体", "除自身外己方單體", "One Other Ally", "自身以外の味方単体", "자신 외 아군 단일"),
+        "ptSelfBefore" => ("自身前方己方", "自身前方己方", "Ally in Front", "自身より前の味方", "자신 앞 아군"),
+        "ptSelfAfter" => ("自身后方己方", "自身後方己方", "Ally Behind", "自身より後の味方", "자신 뒤 아군"),
+        "ptSelfAnotherFirst" => ("最前己方", "最前己方", "First Other Ally", "先頭の味方", "맨 앞 아군"),
+        "ptSelfAnotherLast" => ("最末己方", "最末己方", "Last Other Ally", "最後尾の味方", "맨 뒤 아군"),
+        "ptSelfAnotherRandom" => ("除自身外己方随机", "除自身外己方隨機", "Random Other Ally", "自身以外の味方ランダム", "자신 외 아군 무작위"),
+        "ptselectOneSub" | "ptselectSub" => ("己方替补单体", "己方替補單體", "One Sub Ally", "控えの味方単体", "후열 아군 단일"),
+        "ptRandom" | "ptOneAnotherRandom" => ("己方随机", "己方隨機", "Random Ally", "味方ランダム", "아군 무작위"),
+        "ptAll" => ("己方全体", "己方全體", "All Allies", "味方全体", "아군 전체"),
+        "ptFull" => ("己方全体（含后排）", "己方全體（含後排）", "All Allies (incl. Sub)", "味方全体(控え含む)", "아군 전체(후열 포함)"),
+        "ptOther" => ("己方其他全体", "己方其他全體", "Other Allies", "自身以外の味方全体", "자신 외 아군 전체"),
+        "ptOtherFull" => ("己方其他全体（含后排）", "己方其他全體（含後排）", "Other Allies (incl. Sub)", "自身以外の味方全体(控え含む)", "자신 외 아군 전체(후열 포함)"),
+        "ptAllIndiv" => ("己方特定全体", "己方特定全體", "All Matching Allies", "味方特定全体", "아군 특정 전체"),
+        "ptFullIndiv" => ("己方特定全体（含后排）", "己方特定全體（含後排）", "Matching Allies (incl. Sub)", "味方特定全体(控え含む)", "아군 특정 전체(후열 포함)"),
+        "enemy" | "enemyOneNoTargetNoAction" => ("敌方单体", "敵方單體", "One Enemy", "敵単体", "적 단일"),
+        "enemyAnother" => ("除目标外敌方单体", "除目標外敵方單體", "Another Enemy", "対象以外の敵単体", "대상 외 적 단일"),
+        "enemyAll" => ("敌方全体", "敵方全體", "All Enemies", "敵全体", "적 전체"),
+        "enemyFull" => ("敌方全体（含后排）", "敵方全體（含後排）", "All Enemies (incl. Sub)", "敵全体(控え含む)", "적 전체(후열 포함)"),
+        "enemyAllIndiv" => ("敌方特定全体", "敵方特定全體", "All Matching Enemies", "敵特定全体", "적 특정 전체"),
+        "enemyFullIndiv" => ("敌方特定全体（含后排）", "敵方特定全體（含後排）", "Matching Enemies (incl. Sub)", "敵特定全体(控え含む)", "적 특정 전체(후열 포함)"),
+        "enemyRandom" | "enemyOneAnotherRandom" => ("敌方随机", "敵方隨機", "Random Enemy", "敵ランダム", "적 무작위"),
+        "enemyOther" => ("敌方其他全体", "敵方其他全體", "Other Enemies", "対象以外の敵全体", "대상 외 적 전체"),
+        "enemyOtherFull" => ("敌方其他全体（含后排）", "敵方其他全體（含後排）", "Other Enemies (incl. Sub)", "対象以外の敵全体(控え含む)", "대상 외 적 전체(후열 포함)"),
+        "enemyRange" => ("敌方范围", "敵方範圍", "Enemy Range", "敵範囲", "적 범위"),
+        "handCommandcardRandomOne" => ("手牌随机1张", "手牌隨機1張", "1 Random Command Card", "ランダムなコマンドカード1枚", "무작위 커맨드 카드 1장"),
+        "ptAndEnemyAll" | "field" | "fieldAll" | "all" => ("敌我全体", "敵我全體", "All Allies & Enemies", "敵味方全体", "적아군 전체"),
+        "fieldOther" => ("除自身外敌我全体", "除自身外敵我全體", "All Others on Field", "自身以外の敵味方全体", "자신 외 적아군 전체"),
+        "fieldRandom" => ("敌我随机", "敵我隨機", "Random on Field", "敵味方ランダム", "적아군 무작위"),
+        "noTarget" => ("场地", "場地", "Field", "フィールド", "필드"),
+        _ => return target.to_string(),
+    };
+    lang.pick(zh_cn, zh_tw, en, ja, ko).to_string()
+}
+
+fn format_count_unit(c: i64) -> String {
+    match current_wiki_lang() {
+        crate::app_lang::AppLang::ZhCn | crate::app_lang::AppLang::ZhTw => format!("{c}次"),
+        crate::app_lang::AppLang::EnUs => format!("{c}x"),
+        crate::app_lang::AppLang::JaJp => format!("{c}回"),
+        crate::app_lang::AppLang::KoKr => format!("{c}회"),
     }
-    .to_string()
+}
+
+fn format_turn_unit(t: i64) -> String {
+    match current_wiki_lang() {
+        crate::app_lang::AppLang::ZhCn | crate::app_lang::AppLang::ZhTw => format!("{t}回合"),
+        crate::app_lang::AppLang::EnUs => format!("{t}T"),
+        crate::app_lang::AppLang::JaJp => format!("{t}T"),
+        crate::app_lang::AppLang::KoKr => format!("{t}턴"),
+    }
 }
 
 #[allow(dead_code)]
 fn format_duration_hint(sval: &Map<String, Value>) -> Option<String> {
     let count = sval.get("Count").and_then(|x| x.as_i64()).filter(|&c| c > 0);
     let turn = sval.get("Turn").and_then(|x| x.as_i64()).filter(|&t| t > 0);
+    let sep = match current_wiki_lang() {
+        crate::app_lang::AppLang::EnUs => " · ",
+        crate::app_lang::AppLang::JaJp => "・",
+        _ => "·",
+    };
     match (count, turn) {
-        (Some(c), Some(t)) => Some(format!("{c}次·{t}回合")),
-        (Some(c), None) => Some(format!("{c}次")),
-        (None, Some(t)) => Some(format!("{t}回合")),
+        (Some(c), Some(t)) => Some(format!("{}{sep}{}", format_count_unit(c), format_turn_unit(t))),
+        (Some(c), None) => Some(format_count_unit(c)),
+        (None, Some(t)) => Some(format_turn_unit(t)),
         (None, None) => None,
     }
 }
@@ -4902,13 +5201,13 @@ fn split_scaling_duration(series: &[Map<String, Value>]) -> Option<(Vec<String>,
         return None;
     }
     if count_varies && !turn_varies && counts.iter().all(|c| c.is_some()) {
-        let vals = counts.iter().map(|c| format!("{}次", c.unwrap())).collect();
-        let fixed_turn = turns.first().copied().flatten().map(|t| format!("{t}回合"));
+        let vals = counts.iter().map(|c| format_count_unit(c.unwrap())).collect();
+        let fixed_turn = turns.first().copied().flatten().map(format_turn_unit);
         return Some((vals, fixed_turn));
     }
     if turn_varies && !count_varies && turns.iter().all(|t| t.is_some()) {
-        let vals = turns.iter().map(|t| format!("{}回合", t.unwrap())).collect();
-        let fixed_count = counts.first().copied().flatten().map(|c| format!("{c}次"));
+        let vals = turns.iter().map(|t| format_turn_unit(t.unwrap())).collect();
+        let fixed_count = counts.first().copied().flatten().map(format_count_unit);
         return Some((vals, fixed_count));
     }
     let combined: Vec<String> = series.iter().filter_map(format_duration_hint).collect();
@@ -5219,14 +5518,15 @@ fn format_cond_value_percent(raw: &str, base: i64) -> String {
 }
 
 fn resolve_card_or_trait_name_cn(lookup: &RawLookupCache, tid: i64) -> Option<String> {
+    let lang = current_wiki_lang();
     match tid {
         4001 => Some("Arts".to_string()),
         4002 => Some("Buster".to_string()),
         4003 => Some("Quick".to_string()),
         4004 => Some("Extra".to_string()),
-        4007 => Some("宝具".to_string()),
-        4008 => Some("普攻".to_string()),
-        4100 => Some("暴击".to_string()),
+        4007 => Some(lang.pick("宝具", "寶具", "NP", "宝具", "보구").to_string()),
+        4008 => Some(lang.pick("普攻", "普攻", "Normal Attack", "通常攻撃", "일반 공격").to_string()),
+        4100 => Some(lang.pick("暴击", "暴擊", "Critical", "クリティカル", "크리티컬").to_string()),
         _ => resolve_trait_name_cn(lookup, tid),
     }
 }
@@ -5278,8 +5578,12 @@ fn format_trait_refs_clause(
 }
 
 fn resolve_trait_name_cn(lookup: &RawLookupCache, trait_id: i64) -> Option<String> {
+    let lang = current_wiki_lang();
     if trait_id == 5000 {
-        return Some("在场角色".to_string());
+        return Some(
+            lang.pick("在场角色", "在場角色", "Active on Field", "場にいるサーヴァント", "전장 캐릭터")
+                .to_string(),
+        );
     }
     let key = trait_id.to_string();
     let langs = lookup
@@ -5288,15 +5592,21 @@ fn resolve_trait_name_cn(lookup: &RawLookupCache, trait_id: i64) -> Option<Strin
         .and_then(|m| m.get(&key))
         .or_else(|| lookup.mappings.get("event_trait").and_then(|m| m.get(&key)))
         .or_else(|| lookup.mappings.get("field_trait").and_then(|m| m.get(&key)))?;
-    let raw = langs
-        .get("CN")
-        .or_else(|| langs.get("TW"))
-        .or_else(|| langs.get("JP"))
-        .or_else(|| langs.get("NA"))
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())?;
+    let order: &[&str] = match lang {
+        crate::app_lang::AppLang::ZhCn => &["CN", "TW", "JP", "NA"],
+        crate::app_lang::AppLang::ZhTw => &["TW", "CN", "JP", "NA"],
+        crate::app_lang::AppLang::EnUs => &["NA", "EN", "JP", "CN"],
+        crate::app_lang::AppLang::JaJp => &["JP", "NA", "CN"],
+        crate::app_lang::AppLang::KoKr => &["KR", "NA", "JP", "CN"],
+    };
+    let raw = order
+        .iter()
+        .find_map(|k| langs.get(*k).map(|s| s.trim()).filter(|s| !s.is_empty()))?;
     if raw == "canBeInBattle" {
-        return Some("在场角色".to_string());
+        return Some(
+            lang.pick("在场角色", "在場角色", "Active on Field", "場にいるサーヴァント", "전장 캐릭터")
+                .to_string(),
+        );
     }
     // Strip redundant taxonomy prefix like "性别:男性" -> "男性", "阵营:恶" -> "恶", "场地:水边" -> "水边", "buff毒" -> "毒"
     let cleaned = raw
@@ -5308,6 +5618,10 @@ fn resolve_trait_name_cn(lookup: &RawLookupCache, trait_id: i64) -> Option<Strin
         .or_else(|| raw.strip_prefix("职阶:"))
         .or_else(|| raw.strip_prefix("场地:"))
         .or_else(|| raw.strip_prefix("場地:"))
+        .or_else(|| raw.strip_prefix("gender:"))
+        .or_else(|| raw.strip_prefix("attribute:"))
+        .or_else(|| raw.strip_prefix("alignment:"))
+        .or_else(|| raw.strip_prefix("field:"))
         .or_else(|| raw.strip_prefix("buff"))
         .unwrap_or(raw)
         .trim();
@@ -5760,99 +6074,100 @@ fn buff_type_percent_base(bt: &str) -> Option<i64> {
 }
 
 fn buff_type_label_cn(bt: &str) -> String {
-    match bt {
-        "upAtk" => "攻击力提升",
-        "downAtk" => "攻击力下降",
-        "upDefence" => "防御力提升",
-        "downDefence" => "防御力下降",
-        "upDamage" => "威力提升",
-        "downDamage" => "威力下降",
-        "addDamage" => "伤害附加",
-        "subDamage" => "伤害减少",
-        "subSelfdamage" | "subFixedSelfdamage" => "被伤害减免",
-        "addSelfdamage" => "被伤害增加",
-        "upCriticaldamage" => "暴击威力提升",
-        "downCriticaldamage" => "暴击威力下降",
-        "upDefenceCriticaldamage" => "暴击防御提升",
-        "downDefenceCriticaldamage" => "暴击防御下降",
-        "upNpdamage" | "upNpdamageIndividualitySum" => "宝具威力提升",
-        "downNpdamage" => "宝具威力下降",
-        "upDefenceNpdamage" => "宝具防御提升",
-        "downDefenceNpdamage" => "宝具防御下降",
-        "upCommandall" => "指令卡性能提升",
-        "downCommandall" => "指令卡性能下降",
-        "upCommandatk" => "指令卡威力提升",
-        "downCommandatk" => "指令卡威力下降",
-        "upCommandnp" => "指令卡NP获取提升",
-        "downCommandnp" => "指令卡NP获取下降",
-        "upCommandstar" => "指令卡暴击星掉落提升",
-        "downCommandstar" => "指令卡暴击星掉落下降",
-        "upStarweight" => "暴击星集中度提升",
-        "downStarweight" => "暴击星集中度下降",
-        "upCriticalpoint" => "暴击星掉落率提升",
-        "downCriticalpoint" => "暴击星掉落率下降",
-        "upCriticalrate" => "暴击发生率提升",
-        "downCriticalrate" => "暴击发生率下降",
-        "upDropnp" => "NP获得量提升",
-        "downDropnp" => "NP获得量下降",
-        "upGrantInstantdeath" => "即死成功率提升",
-        "downGrantInstantdeath" => "即死成功率下降",
-        "upResistInstantdeath" => "即死耐性提升",
-        "upNonresistInstantdeath" => "即死耐性下降",
-        "upTolerance" => "弱化耐性提升",
-        "downTolerance" => "弱化耐性下降",
-        "upToleranceSubstate" => "强化解除耐性提升",
-        "downToleranceSubstate" => "强化解除耐性下降",
-        "upGrantstate" => "强化成功率提升",
-        "downGrantstate" => "强化成功率下降",
-        "upGainHp" => "HP回复量提升",
-        "downGainHp" => "HP回复量下降",
-        "upMaxhp" | "addMaxhp" => "最大HP提升",
-        "downMaxhp" | "subMaxhp" => "最大HP下降",
-        "upBaseHp" | "addBaseHp" => "基础HP提升",
-        "upSpecialdefence" => "特殊耐性提升",
-        "downSpecialdefence" => "特殊耐性下降",
-        "upDamageIndividuality" | "upDamageIndividualityActiveonly" | "upDamageSpecial" => "特攻状态",
-        "upChagetd" => "宝具充能阶段提升",
-        "upHate" | "upHateToGrantedOpponent" => "目标集中",
-        "avoidance" | "avoidanceIndividuality" => "回避",
-        "breakAvoidance" | "sureHit" => "必中",
-        "invincible" => "无敌",
-        "pierceInvincible" => "无敌贯通",
-        "specialInvincible" => "对肃正防御",
-        "pierceSpecialInvincible" => "无视对肃正防御",
-        "pierceDefence" => "无视防御",
-        "pierceSubdamage" => "无视减伤",
-        "guts" | "gutsRatio" | "shiftGuts" | "shiftGutsRatio" => "毅力",
-        "upGutsHp" => "毅力回复量提升",
-        "downGutsHp" => "毅力回复量下降",
-        "regainNp" => "每回合获得NP",
-        "reduceNp" | "lossNp" => "每回合减少NP",
-        "regainHp" => "每回合回复HP",
-        "reduceHp" => "每回合减少HP",
-        "regainStar" => "每回合获得暴击星",
-        "poison" => "毒",
-        "burn" => "灼伤",
-        "curse" => "诅咒",
-        "donotAct" => "无法行动",
-        "donotSkill" => "技能封印",
-        "donotNoble" => "宝具封印",
-        "donotRecovery" => "回复无效",
-        "limitMaxNp" => "NP上限限制",
-        "limitMinNp" => "NP下限限制",
-        "addSpecialdamage" => "特攻伤害附加",
-        "subSpecialdamage" => "特攻伤害减免",
-        "addFuncHpReduce" => "HP减少量增加",
-        "subFuncHpReduce" => "自损HP减免",
-        "upNpturnval" => "充能增加量提升",
-        "downNpturnval" => "充能减少",
-        "upActionCount" => "行动次数增加",
-        "downActionCount" => "行动次数减少",
-        "extendActionCount" => "行动次数延长",
-        "substituteInstantDeath" => "即死替身",
-        other => other,
-    }
-    .to_string()
+    let lang = current_wiki_lang();
+    let (zh_cn, zh_tw, en, ja, ko) = match bt {
+        "upAtk" => ("攻击力提升", "攻擊力提升", "ATK Up", "攻撃力アップ", "공격력 증가"),
+        "downAtk" => ("攻击力下降", "攻擊力下降", "ATK Down", "攻撃力ダウン", "공격력 감소"),
+        "upDefence" => ("防御力提升", "防禦力提升", "DEF Up", "防御力アップ", "방어력 증가"),
+        "downDefence" => ("防御力下降", "防禦力下降", "DEF Down", "防御力ダウン", "방어력 감소"),
+        "upDamage" => ("威力提升", "威力提升", "Damage Up", "ダメージアップ", "위력 증가"),
+        "downDamage" => ("威力下降", "威力下降", "Damage Down", "ダメージダウン", "위력 감소"),
+        "addDamage" => ("伤害附加", "傷害附加", "Damage Plus", "ダメージプラス", "대미지 플러스"),
+        "subDamage" => ("伤害减少", "傷害減少", "Damage Minus", "ダメージマイナス", "대미지 마이너스"),
+        "subSelfdamage" | "subFixedSelfdamage" => ("被伤害减免", "被傷害減免", "Damage Cut", "被ダメージカット", "피해 컷"),
+        "addSelfdamage" => ("被伤害增加", "被傷害增加", "Damage Taken Up", "被ダメージプラス", "받는 피해 증가"),
+        "upCriticaldamage" => ("暴击威力提升", "暴擊威力提升", "Crit Damage Up", "クリティカル威力アップ", "크리티컬 위력 증가"),
+        "downCriticaldamage" => ("暴击威力下降", "暴擊威力下降", "Crit Damage Down", "クリティカル威力ダウン", "크리티컬 위력 감소"),
+        "upDefenceCriticaldamage" => ("暴击防御提升", "暴擊防禦提升", "Crit Damage Resist Up", "クリティカル防御アップ", "크리티컬 방어 증가"),
+        "downDefenceCriticaldamage" => ("暴击防御下降", "暴擊防禦下降", "Crit Damage Resist Down", "クリティカル防御ダウン", "크리티컬 방어 감소"),
+        "upNpdamage" | "upNpdamageIndividualitySum" => ("宝具威力提升", "寶具威力提升", "NP Damage Up", "宝具威力アップ", "보구 위력 증가"),
+        "downNpdamage" => ("宝具威力下降", "寶具威力下降", "NP Damage Down", "宝具威力ダウン", "보구 위력 감소"),
+        "upDefenceNpdamage" => ("宝具防御提升", "寶具防禦提升", "NP Damage Resist Up", "宝具防御アップ", "보구 방어 증가"),
+        "downDefenceNpdamage" => ("宝具防御下降", "寶具防禦下降", "NP Damage Resist Down", "宝具防御ダウン", "보구 방어 감소"),
+        "upCommandall" => ("指令卡性能提升", "指令卡性能提升", "Card Effectiveness Up", "カード性能アップ", "커맨드 카드 성능 증가"),
+        "downCommandall" => ("指令卡性能下降", "指令卡性能下降", "Card Effectiveness Down", "カード性能ダウン", "커맨드 카드 성능 감소"),
+        "upCommandatk" => ("指令卡威力提升", "指令卡威力提升", "Card Damage Up", "カード威力アップ", "커맨드 카드 위력 증가"),
+        "downCommandatk" => ("指令卡威力下降", "指令卡威力下降", "Card Damage Down", "カード威力ダウン", "커맨드 카드 위력 감소"),
+        "upCommandnp" => ("指令卡NP获取提升", "指令卡NP獲取提升", "Card NP Gain Up", "カードNP獲得量アップ", "커맨드 카드 NP 획득량 증가"),
+        "downCommandnp" => ("指令卡NP获取下降", "指令卡NP獲取下降", "Card NP Gain Down", "カードNP獲得量ダウン", "커맨드 카드 NP 획득량 감소"),
+        "upCommandstar" => ("指令卡暴击星掉落提升", "指令卡暴擊星掉落提升", "Card Star Gen Up", "カードスター発生率アップ", "커맨드 카드 스타 발생률 증가"),
+        "downCommandstar" => ("指令卡暴击星掉落下降", "指令卡暴擊星掉落下降", "Card Star Gen Down", "カードスター発生率ダウン", "커맨드 카드 스타 발생률 감소"),
+        "upStarweight" => ("暴击星集中度提升", "暴擊星集中度提升", "Star Gather Rate Up", "スター集中度アップ", "스타 집중도 증가"),
+        "downStarweight" => ("暴击星集中度下降", "暴擊星集中度下降", "Star Gather Rate Down", "スター集中度ダウン", "스타 집중도 감소"),
+        "upCriticalpoint" => ("暴击星掉落率提升", "暴擊星掉落率提升", "Star Drop Rate Up", "スター発生率アップ", "스타 발생률 증가"),
+        "downCriticalpoint" => ("暴击星掉落率下降", "暴擊星掉落率下降", "Star Drop Rate Down", "スター発生率ダウン", "스타 발생률 감소"),
+        "upCriticalrate" => ("暴击发生率提升", "暴擊發生率提升", "Crit Rate Up", "クリティカル発生率アップ", "크리티컬 발생률 증가"),
+        "downCriticalrate" => ("暴击发生率下降", "暴擊發生率下降", "Crit Rate Down", "クリティカル発生率ダウン", "크리티컬 발생률 감소"),
+        "upDropnp" => ("NP获得量提升", "NP獲得量提升", "NP Gain Up", "NP獲得量アップ", "NP 획득량 증가"),
+        "downDropnp" => ("NP获得量下降", "NP獲得量下降", "NP Gain Down", "NP獲得量ダウン", "NP 획득량 감소"),
+        "upGrantInstantdeath" => ("即死成功率提升", "即死成功率提升", "Death Success Rate Up", "即死付与成功率アップ", "즉사 성공률 증가"),
+        "downGrantInstantdeath" => ("即死成功率下降", "即死成功率下降", "Death Success Rate Down", "即死付与成功率ダウン", "즉사 성공률 감소"),
+        "upResistInstantdeath" => ("即死耐性提升", "即死耐性提升", "Death Resist Up", "即死耐性アップ", "즉사 내성 증가"),
+        "upNonresistInstantdeath" => ("即死耐性下降", "即死耐性下降", "Death Resist Down", "即死耐性ダウン", "즉사 내성 감소"),
+        "upTolerance" => ("弱化耐性提升", "弱化耐性提升", "Debuff Resist Up", "弱体耐性アップ", "약화 내성 증가"),
+        "downTolerance" => ("弱化耐性下降", "弱化耐性下降", "Debuff Resist Down", "弱体耐性ダウン", "약화 내성 감소"),
+        "upToleranceSubstate" => ("强化解除耐性提升", "強化解除耐性提升", "Buff Removal Resist Up", "強化解除耐性アップ", "강화 해제 내성 증가"),
+        "downToleranceSubstate" => ("强化解除耐性下降", "強化解除耐性下降", "Buff Removal Resist Down", "強化解除耐性ダウン", "강화 해제 내성 감소"),
+        "upGrantstate" => ("强化成功率提升", "強化成功率提升", "Buff Success Rate Up", "強化成功率アップ", "강화 성공률 증가"),
+        "downGrantstate" => ("强化成功率下降", "強化成功率下降", "Buff Success Rate Down", "強化成功率ダウン", "강화 성공률 감소"),
+        "upGainHp" => ("HP回复量提升", "HP回復量提升", "HP Recovery Up", "HP回復量アップ", "HP 회복량 증가"),
+        "downGainHp" => ("HP回复量下降", "HP回復量下降", "HP Recovery Down", "HP回復量ダウン", "HP 회복량 감소"),
+        "upMaxhp" | "addMaxhp" => ("最大HP提升", "最大HP提升", "Max HP Up", "最大HPアップ", "최대 HP 증가"),
+        "downMaxhp" | "subMaxhp" => ("最大HP下降", "最大HP下降", "Max HP Down", "最大HPダウン", "최대 HP 감소"),
+        "upBaseHp" | "addBaseHp" => ("基础HP提升", "基礎HP提升", "Base HP Up", "基礎HPアップ", "기본 HP 증가"),
+        "upSpecialdefence" => ("特殊耐性提升", "特殊耐性提升", "Special DEF Up", "特殊耐性アップ", "특수 내성 증가"),
+        "downSpecialdefence" => ("特殊耐性下降", "特殊耐性下降", "Special DEF Down", "特殊耐性ダウン", "특수 내성 감소"),
+        "upDamageIndividuality" | "upDamageIndividualityActiveonly" | "upDamageSpecial" => ("特攻状态", "特攻狀態", "Special ATK Up", "特攻付与", "특공 상태"),
+        "upChagetd" => ("宝具充能阶段提升", "寶具充能階段提升", "Overcharge Stage Up", "宝具チャージ段階上昇", "오버차지 단계 증가"),
+        "upHate" | "upHateToGrantedOpponent" => ("目标集中", "目標集中", "Target Focus", "ターゲット集中", "타깃 집중"),
+        "avoidance" | "avoidanceIndividuality" => ("回避", "迴避", "Evade", "回避", "회피"),
+        "breakAvoidance" | "sureHit" => ("必中", "必中", "Sure Hit", "必中", "필중"),
+        "invincible" => ("无敌", "無敵", "Invincible", "無敵", "무적"),
+        "pierceInvincible" => ("无敌贯通", "無敵貫通", "Ignore Invincible", "無敵貫通", "무적 관통"),
+        "specialInvincible" => ("对肃正防御", "對肅正防禦", "Anti-Purge Defense", "対粛正防御", "대숙정방어"),
+        "pierceSpecialInvincible" => ("无视对肃正防御", "無視對肅正防禦", "Ignore Anti-Purge Defense", "対粛正防御貫通", "대숙정방어 관통"),
+        "pierceDefence" => ("无视防御", "無視防禦", "Ignore DEF", "防御無視", "방어 무시"),
+        "pierceSubdamage" => ("无视减伤", "無視減傷", "Ignore Damage Cut", "ダメージカット無視", "피해 컷 무시"),
+        "guts" | "gutsRatio" | "shiftGuts" | "shiftGutsRatio" => ("毅力", "毅力", "Guts", "ガッツ", "거츠"),
+        "upGutsHp" => ("毅力回复量提升", "毅力回復量提升", "Guts Recovery Up", "ガッツ回復量アップ", "거츠 회복량 증가"),
+        "downGutsHp" => ("毅力回复量下降", "毅力回復量下降", "Guts Recovery Down", "ガッツ回復量ダウン", "거츠 회복량 감소"),
+        "regainNp" => ("每回合获得NP", "每回合獲得NP", "NP Per Turn", "毎ターンNP獲得", "매 턴 NP 획득"),
+        "reduceNp" | "lossNp" => ("每回合减少NP", "每回合減少NP", "NP Drain Per Turn", "毎ターンNP減少", "매 턴 NP 감소"),
+        "regainHp" => ("每回合回复HP", "每回合回復HP", "HP Regen Per Turn", "毎ターンHP回復", "매 턴 HP 회복"),
+        "reduceHp" => ("每回合减少HP", "每回合減少HP", "HP Loss Per Turn", "毎ターンHP減少", "매 턴 HP 감소"),
+        "regainStar" => ("每回合获得暴击星", "每回合獲得暴擊星", "Stars Per Turn", "毎ターンスター獲得", "매 턴 스타 획득"),
+        "poison" => ("毒", "毒", "Poison", "毒", "독"),
+        "burn" => ("灼伤", "灼傷", "Burn", "やけど", "화상"),
+        "curse" => ("诅咒", "詛咒", "Curse", "呪い", "저주"),
+        "donotAct" => ("无法行动", "無法行動", "Stun / Immobilize", "行動不能", "행동 불능"),
+        "donotSkill" => ("技能封印", "技能封印", "Skill Seal", "スキル封印", "스킬 봉인"),
+        "donotNoble" => ("宝具封印", "寶具封印", "NP Seal", "宝具封印", "보구 봉인"),
+        "donotRecovery" => ("回复无效", "回復無效", "Recovery Disabled", "回復無効", "회복 무효"),
+        "limitMaxNp" => ("NP上限限制", "NP上限限制", "Max NP Limit", "NP上限制限", "최대 NP 제한"),
+        "limitMinNp" => ("NP下限限制", "NP下限限制", "Min NP Limit", "NP下限制限", "최소 NP 제한"),
+        "addSpecialdamage" => ("特攻伤害附加", "特攻傷害附加", "Special Damage Plus", "特攻ダメージプラス", "특공 피해 추가"),
+        "subSpecialdamage" => ("特攻伤害减免", "特攻傷害減免", "Special Damage Cut", "特攻ダメージカット", "특공 피해 감소"),
+        "addFuncHpReduce" => ("HP减少量增加", "HP減少量增加", "Self HP Loss Up", "HP減少量増加", "HP 감소량 증가"),
+        "subFuncHpReduce" => ("自损HP减免", "自損HP減免", "Self HP Loss Cut", "HP減少量軽減", "자해 HP 경감"),
+        "upNpturnval" => ("充能增加量提升", "充能增加量提升", "Charge Gain Up", "チャージ増加量アップ", "차지 증가량 증가"),
+        "downNpturnval" => ("充能减少", "充能減少", "Charge Drain", "チャージ減少", "차지 감소"),
+        "upActionCount" => ("行动次数增加", "行動次數增加", "Action Count Up", "行動回数増加", "행동 횟수 증가"),
+        "downActionCount" => ("行动次数减少", "行動次數減少", "Action Count Down", "行動回数減少", "행동 횟수 감소"),
+        "extendActionCount" => ("行动次数延长", "行動次數延長", "Action Count Extended", "行動回数延長", "행동 횟수 연장"),
+        "substituteInstantDeath" => ("即死替身", "即死替身", "Death Substitute", "即死身代わり", "즉사 대신"),
+        other => return other.to_string(),
+    };
+    lang.pick(zh_cn, zh_tw, en, ja, ko).to_string()
 }
 
 fn func_type_from_id(id: i64) -> Option<&'static str> {
@@ -5933,47 +6248,48 @@ fn func_type_from_id(id: i64) -> Option<&'static str> {
 }
 
 fn func_type_label_cn(ft: &str) -> String {
-    match ft {
+    let lang = current_wiki_lang();
+    let (zh_cn, zh_tw, en, ja, ko) = match ft {
         "addState" | "addStateShort" | "addStateToField" | "addStateShortToField"
-        | "addStateUserEquipSkillAvailable" | "addStateShortUserEquipSkillAvailable" => "赋予状态",
-        "subState" => "解除状态",
-        "damage" => "造成伤害",
+        | "addStateUserEquipSkillAvailable" | "addStateShortUserEquipSkillAvailable" => ("赋予状态", "賦予狀態", "Apply Status", "状態付与", "상태 부여"),
+        "subState" => ("解除状态", "解除狀態", "Remove Status", "状態解除", "상태 해제"),
+        "damage" => ("造成伤害", "造成傷害", "Deal Damage", "ダメージ", "대미지"),
         "damageNp" | "damageNpPierce" | "damageNpIndividual" | "damageNpRare"
         | "damageNpIndividualSum" | "damageNpAndOrCheckIndividuality" | "damageNpHpratioLow"
         | "damageNpStateIndividualFix" | "damageNpBattlePointPhase" | "damageFuncType164"
-        | "damageFuncType165" => "宝具伤害",
-        "gainStar" => "获得暴击星",
-        "lossStar" => "消耗暴击星",
-        "gainHp" | "gainHpPer" | "gainHpFromTargets" => "HP回复",
-        "lossHp" | "lossHpSafe" | "lossHpPer" | "lossHpPerSafe" => "HP减少",
+        | "damageFuncType165" => ("宝具伤害", "寶具傷害", "NP Damage", "宝具ダメージ", "보구 대미지"),
+        "gainStar" => ("获得暴击星", "獲得暴擊星", "Gain Crit Stars", "スター獲得", "스타 획득"),
+        "lossStar" => ("消耗暴击星", "消耗暴擊星", "Consume Crit Stars", "スター減少", "스타 소모"),
+        "gainHp" | "gainHpPer" | "gainHpFromTargets" => ("HP回复", "HP回復", "Restore HP", "HP回復", "HP 회복"),
+        "lossHp" | "lossHpSafe" | "lossHpPer" | "lossHpPerSafe" => ("HP减少", "HP減少", "Reduce HP", "HP減少", "HP 감소"),
         "gainNp" | "gainNpFromTargets" | "gainNpTargetSum" | "gainNpIndividualSum"
-        | "gainNpBuffIndividualSum" | "gainNpCriticalstarSum" => "NP增加",
-        "lossNp" => "NP减少",
-        "shortenSkill" => "技能冷却减少",
-        "extendSkill" => "技能冷却延长",
-        "shortenUserEquipSkill" => "御主技能冷却减少",
-        "extendUserEquipSkill" => "御主技能冷却延长",
-        "extendBuffturn" => "状态回合延长",
-        "shortenBuffturn" => "状态回合减少",
-        "extendBuffcount" => "状态次数增加",
-        "shortenBuffcount" => "状态次数减少",
-        "hastenNpturn" => "充能增加",
-        "delayNpturn" => "充能减少",
-        "absorbNpturn" => "吸收充能",
-        "instantDeath" => "即死",
-        "forceInstantDeath" => "强制即死",
-        "damageValue" | "damageValueSafe" | "damageValueSafeOnce" => "固定伤害",
-        "cardReset" => "指令卡重洗",
-        "fixCommandcard" => "指令卡锁定",
-        "replaceMember" => "换人",
-        "moveState" => "转移状态",
-        "transformServant" => "形态变换",
-        "addBattlePoint" => "计量槽增加",
-        "subBattlePoint" => "计量槽减少",
-        "generateBattleSkillDrop" => "生成掉落技能",
-        other => other,
-    }
-    .to_string()
+        | "gainNpBuffIndividualSum" | "gainNpCriticalstarSum" => ("NP增加", "NP增加", "Charge NP", "NPチャージ", "NP 충전"),
+        "lossNp" => ("NP减少", "NP減少", "Drain NP", "NP減少", "NP 감소"),
+        "shortenSkill" => ("技能冷却减少", "技能冷卻減少", "Reduce Skill Cooldown", "スキルチャージ短縮", "스킬 쿨타임 감소"),
+        "extendSkill" => ("技能冷却延长", "技能冷卻延長", "Increase Skill Cooldown", "スキルチャージ延長", "스킬 쿨타임 증가"),
+        "shortenUserEquipSkill" => ("御主技能冷却减少", "御主技能冷卻減少", "Reduce Master Skill CD", "マスタースキルCT短縮", "마스터 스킬 쿨타임 감소"),
+        "extendUserEquipSkill" => ("御主技能冷却延长", "御主技能冷卻延長", "Increase Master Skill CD", "マスタースキルCT延長", "마스터 스킬 쿨타임 증가"),
+        "extendBuffturn" => ("状态回合延长", "狀態回合延長", "Extend Buff Turns", "状態ターン延長", "상태 턴 연장"),
+        "shortenBuffturn" => ("状态回合减少", "狀態回合減少", "Shorten Buff Turns", "状態ターン短縮", "상태 턴 단축"),
+        "extendBuffcount" => ("状态次数增加", "狀態次數增加", "Add Buff Count", "状態回数増加", "상태 횟수 증가"),
+        "shortenBuffcount" => ("状态次数减少", "狀態次數減少", "Reduce Buff Count", "状態回数減少", "상태 횟수 감소"),
+        "hastenNpturn" => ("充能增加", "充能增加", "Increase Charge", "チャージ増加", "차지 증가"),
+        "delayNpturn" => ("充能减少", "充能減少", "Decrease Charge", "チャージ減少", "차지 감소"),
+        "absorbNpturn" => ("吸收充能", "吸收充能", "Drain Charge", "チャージ吸収", "차지 흡수"),
+        "instantDeath" => ("即死", "即死", "Instant Death", "即死", "즉사"),
+        "forceInstantDeath" => ("强制即死", "強制即死", "Guaranteed Instant Death", "強制即死", "강제 즉사"),
+        "damageValue" | "damageValueSafe" | "damageValueSafeOnce" => ("固定伤害", "固定傷害", "Fixed Damage", "固定ダメージ", "고정 대미지"),
+        "cardReset" => ("指令卡重洗", "指令卡重洗", "Shuffle Command Cards", "コマンドカードシャッフル", "커맨드 카드 셔플"),
+        "fixCommandcard" => ("指令卡锁定", "指令卡鎖定", "Lock Command Cards", "コマンドカード固定", "커맨드 카드 고정"),
+        "replaceMember" => ("换人", "換人", "Order Change", "オーダーチェンジ", "오더 체인지"),
+        "moveState" => ("转移状态", "轉移狀態", "Transfer Status", "状態移動", "상태 이동"),
+        "transformServant" => ("形态变换", "形態變換", "Transform", "変身", "변신"),
+        "addBattlePoint" => ("计量槽增加", "計量槽增加", "Increase Gauge", "バトルポイント増加", "배틀 포인트 증가"),
+        "subBattlePoint" => ("计量槽减少", "計量槽減少", "Decrease Gauge", "バトルポイント減少", "배틀 포인트 감소"),
+        "generateBattleSkillDrop" => ("生成掉落技能", "生成掉落技能", "Generate Skill Drop", "ドロップスキル生成", "드롭 스킬 생성"),
+        other => return other.to_string(),
+    };
+    lang.pick(zh_cn, zh_tw, en, ja, ko).to_string()
 }
 
 fn func_target_type_from_id(id: i64) -> Option<&'static str> {
@@ -6019,19 +6335,21 @@ fn func_target_type_from_id(id: i64) -> Option<&'static str> {
 }
 
 fn buff_cond_target_cn(id: i64) -> String {
-    match id {
-        0 => "自身".to_string(),
-        1 => "己方全体".to_string(),
-        2 => "敌方全体".to_string(),
-        3 => "敌我全体".to_string(),
-        4 => "己方全体（含后排）".to_string(),
-        5 => "敌方全体（含后排）".to_string(),
-        6 => "己方其他全体".to_string(),
-        7 => "己方其他全体（含后排）".to_string(),
-        8 => "除自身外敌我全体".to_string(),
-        9 => "相对位置友方".to_string(),
-        other => format!("目标类型{other}"),
-    }
+    let lang = current_wiki_lang();
+    let (zh_cn, zh_tw, en, ja, ko) = match id {
+        0 => ("自身", "自身", "Self", "自身", "자신"),
+        1 => ("己方全体", "己方全體", "All Allies", "味方全体", "아군 전체"),
+        2 => ("敌方全体", "敵方全體", "All Enemies", "敵全体", "적 전체"),
+        3 => ("敌我全体", "敵我全體", "All on Field", "敵味方全体", "적아군 전체"),
+        4 => ("己方全体（含后排）", "己方全體（含後排）", "All Allies (incl. Sub)", "味方全体(控え含む)", "아군 전체(후열 포함)"),
+        5 => ("敌方全体（含后排）", "敵方全體（含後排）", "All Enemies (incl. Sub)", "敵全体(控え含む)", "적 전체(후열 포함)"),
+        6 => ("己方其他全体", "己方其他全體", "Other Allies", "自身以外の味方全体", "자신 외 아군 전체"),
+        7 => ("己方其他全体（含后排）", "己方其他全體（含後排）", "Other Allies (incl. Sub)", "自身以外の味方全体(控え含む)", "자신 외 아군 전체(후열 포함)"),
+        8 => ("除自身外敌我全体", "除自身外敵我全體", "All Others on Field", "自身以外の敵味方全体", "자신 외 적아군 전체"),
+        9 => ("相对位置友方", "相對位置友方", "Relative Ally", "相対位置の味方", "상대 위치 아군"),
+        other => return format!("Target#{other}"),
+    };
+    lang.pick(zh_cn, zh_tw, en, ja, ko).to_string()
 }
 
 fn is_ce_farming_func_type(ft: &str) -> bool {
@@ -8044,6 +8362,8 @@ fn func_label_cn_for_buff_with_known(
     cur_buff: Option<&Value>,
     lookup: &RawLookupCache,
 ) -> (String, bool) {
+    let lang = current_wiki_lang();
+    let lang_region = wiki_lang_mapping_region(lang);
     let ft = bf.get("funcType").and_then(|x| x.as_str()).unwrap_or("");
     if let Some(b0) = cur_buff {
         if let Some(bname) = b0.get("name").and_then(|x| x.as_str()) {
@@ -8058,46 +8378,101 @@ fn func_label_cn_for_buff_with_known(
                 && popup_raw != "なし"
                 && popup_raw != bname;
             if !bname.is_empty() && bname != "なし" && !skip_generic_avoid_name {
-                let (cn, hit) = translate_for_region(&lookup.mappings, "buff_names", bname, "cn");
+                let (tr, hit) = translate_for_region(&lookup.mappings, "buff_names", bname, lang_region);
                 if hit {
-                    return (cn, true);
+                    return (tr, true);
                 }
-                let (fp_cn, fp_hit) = translate_for_region(&lookup.mappings, "func_popuptext", bname, "cn");
+                let (fp_tr, fp_hit) = translate_for_region(&lookup.mappings, "func_popuptext", bname, lang_region);
                 if fp_hit {
-                    return (fp_cn, true);
+                    return (fp_tr, true);
                 }
-                let (sk_cn, sk_hit) = translate_for_region(&lookup.mappings, "skill_names", bname, "cn");
+                let (sk_tr, sk_hit) = translate_for_region(&lookup.mappings, "skill_names", bname, lang_region);
                 if sk_hit {
-                    return (sk_cn, true);
+                    return (sk_tr, true);
                 }
-                return (cn, true);
+                if lang != crate::app_lang::AppLang::ZhCn && !btype.is_empty() {
+                    let typed = buff_type_label_cn(btype);
+                    if typed != btype {
+                        return (typed, true);
+                    }
+                }
+                return (tr, true);
             }
         }
     }
     if let Some(popup) = bf.get("funcPopupText").and_then(|x| x.as_str()) {
         if !popup.is_empty() && popup != "なし" {
-            let (cn, hit) = translate_for_region(&lookup.mappings, "func_popuptext", popup, "cn");
+            let (tr, hit) = translate_for_region(&lookup.mappings, "func_popuptext", popup, lang_region);
             if hit {
-                return (cn, true);
+                return (tr, true);
             }
-            let (bn_cn, bn_hit) = translate_for_region(&lookup.mappings, "buff_names", popup, "cn");
+            let (bn_tr, bn_hit) = translate_for_region(&lookup.mappings, "buff_names", popup, lang_region);
             if bn_hit {
-                return (bn_cn, true);
+                return (bn_tr, true);
             }
-            return (cn, true);
+            return (tr, true);
         }
     }
     if ft == "damageNpCounter" {
-        return ("反击伤害倍率".to_string(), true);
+        return (
+            lang.pick("反击伤害倍率", "反擊傷害倍率", "Counter NP Damage", "カウンター宝具倍率", "반격 보구 배율")
+                .to_string(),
+            true,
+        );
     }
     if is_damage_np_func_type(ft) {
-        return ("宝具倍率".to_string(), true);
+        return (
+            lang.pick("宝具倍率", "寶具倍率", "NP Damage", "宝具倍率", "보구 배율")
+                .to_string(),
+            true,
+        );
     }
     if is_add_state_func_type(ft) {
         let bt = cur_buff
             .and_then(|b| b.get("type"))
             .and_then(|x| x.as_str())
             .unwrap_or("");
+        if lang != crate::app_lang::AppLang::ZhCn {
+            if is_trigger_buff_type(bt) {
+                return (trigger_timing_cn(bt).to_string(), true);
+            }
+            let localized = buff_type_label_cn(bt);
+            if !bt.is_empty() && localized != bt {
+                return (localized, true);
+            }
+            let extra = match bt {
+                "preventDeathByDamage" => Some(lang.pick("防致死", "防致死", "Prevent Death by Damage", "致死ダメージ無効", "치사 피해 무효")),
+                "hpReduceToRegain" => Some(lang.pick("持续伤害转回复", "持續傷害轉回復", "Convert DoT to Heal", "スリップダメージを回復に変換", "지속 피해를 회복으로 전환")),
+                "buffConvert" => Some(lang.pick("状态转换", "狀態轉換", "Convert Status", "状態変換", "상태 변환")),
+                "overwriteBattleclass" => Some(lang.pick("职阶变更", "職階變更", "Change Class", "クラス変更", "클래스 변경")),
+                "overwriteSubattribute" => Some(lang.pick("副属性变更", "副屬性變更", "Change Attribute", "属性変更", "속성 변경")),
+                "overwriteSvtCardType" | "changeCommandCardType" => Some(lang.pick("指令卡类型变更", "指令卡類型變更", "Change Card Type", "カードタイプ変更", "커맨드 카드 타입 변경")),
+                "addIndividuality" => Some(lang.pick("赋予特性", "賦予特性", "Grant Trait", "特性付与", "특성 부여")),
+                "subIndividuality" => Some(lang.pick("解除特性", "解除特性", "Remove Trait", "特性解除", "특성 해제")),
+                "fieldIndividuality" => Some(lang.pick("场地特性", "場地特性", "Field Trait", "フィールド特性", "필드 특성")),
+                "subFieldIndividuality" | "toFieldSubIndividualityField" => Some(lang.pick("解除场地特性", "解除場地特性", "Remove Field Trait", "フィールド特性解除", "필드 특성 해제")),
+                "toFieldChangeField" => Some(lang.pick("场地变更", "場地變更", "Change Field", "フィールド変更", "필드 변경")),
+                "changeBgm" => Some(lang.pick("BGM变更", "BGM變更", "Change BGM", "BGM変更", "BGM 변경")),
+                "fixCommandcard" => Some(lang.pick("指令卡锁定", "指令卡鎖定", "Lock Command Cards", "コマンドカード固定", "커맨드 카드 고정")),
+                "avoidFunctionExecuteSelf" => Some(lang.pick("禁止自身效果发动", "禁止自身效果發動", "Disable Self Effect", "自身効果発動禁止", "자신 효과 발동 금지")),
+                "donotNobleCondMismatch" => Some(lang.pick("宝具发动条件限制", "寶具發動條件限制", "NP Condition Lock", "宝具発動条件制限", "보구 발동 조건 제한")),
+                "donotSkillSelect" => Some(lang.pick("技能选择封锁", "技能選擇封鎖", "Skill Selection Lock", "スキル選択封印", "스킬 선택 봉인")),
+                "donotReplace" => Some(lang.pick("不可换人", "不可換人", "Cannot Order Change", "オーダーチェンジ不可", "오더 체인지 불가")),
+                "avoidState" => Some(lang.pick("状态无效", "狀態無效", "Status Immunity", "状態無効", "상태 무효")),
+                "skillRankUp" => Some(lang.pick("技能阶段提升", "技能階段提升", "Skill Rank Up", "スキル段階アップ", "스킬 단계 증가")),
+                "tdTypeChangeArts" => Some(lang.pick("宝具变为Arts", "寶具變為Arts", "Change NP to Arts", "宝具をArtsに変更", "보구를 Arts로 변경")),
+                "tdTypeChangeBuster" => Some(lang.pick("宝具变为Buster", "寶具變為Buster", "Change NP to Buster", "宝具をBusterに変更", "보구를 Buster로 변경")),
+                "tdTypeChangeQuick" => Some(lang.pick("宝具变为Quick", "寶具變為Quick", "Change NP to Quick", "宝具をQuickに変更", "보구를 Quick으로 변경")),
+                _ => None,
+            };
+            if let Some(lbl) = extra {
+                return (lbl.to_string(), true);
+            }
+            if ft == "addFieldChangeToField" {
+                return (lang.pick("场地变更", "場地變更", "Change Field", "フィールド変更", "필드 변경").to_string(), true);
+            }
+            return (if bt.is_empty() { ft.to_string() } else { bt.to_string() }, false);
+        }
         let fallback = match bt {
             "preventDeathByDamage" => Some("防致死"),
             "subFuncHpReduce" => Some("自损HP减免"),
@@ -8167,6 +8542,41 @@ fn func_label_cn_for_buff_with_known(
             return ("场地变更".to_string(), true);
         }
         return (if bt.is_empty() { ft.to_string() } else { bt.to_string() }, false);
+    }
+    if lang != crate::app_lang::AppLang::ZhCn {
+        let localized = func_type_label_cn(ft);
+        if localized != ft {
+            return (localized, true);
+        }
+        let extra = match ft {
+            "gainNpFromOtherUsedNpValue" => Some(lang.pick("NP返还", "NP返還", "Refund NP", "NPリチャージ", "NP 반환")),
+            "gainMultiplyNp" => Some(lang.pick("NP倍率提升", "NP倍率提升", "Multiply NP Gain", "NP倍率アップ", "NP 배율 증가")),
+            "lossMultiplyNp" => Some(lang.pick("NP倍率下降", "NP倍率下降", "Multiply NP Loss", "NP倍率ダウン", "NP 배율 감소")),
+            "moveToLastSubmember" => Some(lang.pick("退场至后备", "退場至後備", "Move to Sub", "控えに移動", "후열로 이동")),
+            "addFieldChangeToField" => Some(lang.pick("场地变更", "場地變更", "Change Field", "フィールド変更", "필드 변경")),
+            "changeBgm" => Some(lang.pick("BGM变更", "BGM變更", "Change BGM", "BGM変更", "BGM 변경")),
+            "eventDropUp" => Some(lang.pick("掉落数增加", "掉落數增加", "Drop Count Up", "ドロップ獲得数アップ", "드롭 수 증가")),
+            "eventDropRateUp" => Some(lang.pick("掉落率提升", "掉落率提升", "Drop Rate Up", "ドロップ率アップ", "드롭률 증가")),
+            "eventPointUp" | "eventPointRateUp" => Some(lang.pick("活动点数增加", "活動點數增加", "Event Points Up", "イベントポイント増加", "이벤트 포인트 증가")),
+            "eventFortificationPointUp" => Some(lang.pick("筑城点数增加", "築城點數增加", "Fortification Points Up", "築城ポイント増加", "축성 포인트 증가")),
+            "qpDropUp" => Some(lang.pick("QP掉落量提升", "QP掉落量提升", "QP Drop Up", "QP獲得量アップ", "QP 획득량 증가")),
+            "qpUp" => Some(lang.pick("通关QP增加", "通關QP增加", "Quest Clear QP Up", "クエストクリアQP増加", "클리어 QP 증가")),
+            "servantFriendshipUp" => Some(lang.pick("羁绊点数提升", "羈絆點數提升", "Bond Points Up", "絆ポイント増加", "인연 포인트 증가")),
+            "userEquipExpUp" => Some(lang.pick("御主礼装经验提升", "御主禮裝經驗提升", "Mystic Code EXP Up", "魔術礼装EXP増加", "마술예장 경험치 증가")),
+            "expUp" => Some(lang.pick("御主经验提升", "御主經驗提升", "Master EXP Up", "マスターEXP増加", "마스터 경험치 증가")),
+            "friendPointUp" => Some(lang.pick("友情点增加", "友情點增加", "Friend Points Up", "フレンドポイント増加", "프렌드 포인트 증가")),
+            "friendPointUpDuplicate" => Some(lang.pick("友情点增加（可叠加）", "友情點增加（可疊加）", "Friend Points Up (Stackable)", "フレンドポイント増加(重複可)", "프렌드 포인트 증가(중복 가능)")),
+            "classDropUp" => Some(lang.pick("职阶掉落数增加", "職階掉落數增加", "Class Drop Count Up", "クラス別ドロップ数増加", "클래스 드롭 수 증가")),
+            "enemyEncountRateUp" => Some(lang.pick("特定敌人出现率提升", "特定敵人出現率提升", "Enemy Appearance Rate Up", "敵出現率アップ", "특정 적 출현율 증가")),
+            "enemyEncountCopyRateUp" => Some(lang.pick("特定敌人追加出现率提升", "特定敵人追加出現率提升", "Bonus Enemy Appearance Up", "敵追加出現率アップ", "특정 적 추가 출현율 증가")),
+            "lastUsePlayerSkillCopy" => Some(lang.pick("复制上次使用的技能", "複製上次使用的技能", "Copy Last Used Skill", "直前のスキルをコピー", "직전 사용 스킬 복사")),
+            "displayBuffstring" => Some(lang.pick("提示信息", "提示訊息", "Display Notice", "メッセージ表示", "안내 메시지")),
+            _ => None,
+        };
+        if let Some(lbl) = extra {
+            return (lbl.to_string(), true);
+        }
+        return (ft.to_string(), false);
     }
     let mapped = match ft {
         "gainNp"
@@ -8414,62 +8824,64 @@ impl TriggerContext {
 }
 
 fn trigger_timing_cn(buff_type: &str) -> &'static str {
-    match buff_type {
-        "delayFunction" => "延迟发动",
-        "gutsFunction" => "毅力触发",
-        "gutsBeforeFunction" => "毅力发动前触发",
-        "multiGutsFunction" => "复数毅力触发",
-        "multiGutsBeforeFunction" => "复数毅力发动前触发",
-        "attackAfterFunction" => "攻击后触发",
-        "attackAfterFunctionMainOnly" => "主动攻击后触发",
-        "attackBeforeFunction" => "攻击前触发",
-        "attackBeforeFunctionMainOnly" => "主动攻击前触发",
-        "attackPhaseStartFunction" => "攻击阶段开始触发",
-        "commandattackAfterFunction" => "普攻后触发",
-        "commandattackAfterFunctionMainOnly" => "主动普攻后触发",
-        "commandattackBeforeFunction" => "普攻前触发",
-        "commandattackBeforeFunctionMainOnly" => "主动普攻前触发",
-        "commandcodeattackBeforeFunction" | "commandcodeattackBeforeFunctionMainOnly" => "刻印卡攻击前触发",
-        "commandcodeattackAfterFunction" | "commandcodeattackAfterFunctionMainOnly" => "刻印卡攻击后触发",
-        "damageFunction" => "受击后触发",
-        "deadFunction" => "退场时触发",
-        "multiDeadFunction" => "复数退场时触发",
-        "deadattackFunction" => "击破敌人时触发",
-        "selfturnstartFunction" => "己方回合开始触发",
-        "selfturnendFunction" => "己方回合结束触发",
-        "selfturnprogressFunction" => "己方回合经过触发",
-        "lastSelfturnprogressFunction" => "倒计时结束触发",
-        "turnendFunction" => "回合结束触发",
-        "entryFunction" => "登场时触发",
-        "stepInAfterFunction" => "进场后触发",
-        "wavestartFunction" | "waveStartFunction" => "波次开始触发",
-        "wavestartAnimationBeforeFunction" => "波次动画前触发",
-        "battlestartFunction" | "battleStartFunction" => "战斗开始触发",
-        "continueFunction" => "续关时触发",
-        "comboStartFunction" => "连锁开始触发",
-        "comboEndFunction" => "连锁结束触发",
-        "npattackPrevBuff" => "宝具前触发",
-        "treasureDeviceBeforeFunction" => "宝具攻击前触发",
-        "otherTreasureDevicePreBeforeFunction" => "他人宝具发动前触发",
-        "treasureDeviceAfterFunction" | "npattackAfterFunction" => "宝具攻击后触发",
-        "treasureDeviceAfterFunctionMainOnly" => "主动宝具攻击后触发",
-        "treasureDevicePostAfterFunction" => "宝具结束后触发",
-        "skillBeforeFunction" => "技能使用前触发",
-        "skillAfterFunction" => "技能使用后触发",
-        "skillAfterFunctionMainOnly" => "主动技能使用后触发",
-        "skillTargetedBeforeFunction" => "成为技能目标前触发",
-        "confirmCommandFunction" => "选卡确认时触发",
-        "functionedFunction" => "受效果作用后触发",
-        "fieldIndividualityChangedFunction" => "场地特性变更时触发",
-        "classboardCommandSpellAfterFunction" => "星盘令咒使用后触发",
-        "counterFunction" => "反击触发",
-        "reflectionFunction" => "反射触发",
-        "substituteInstantDeath" => "即死替身触发",
-        _ => "触发效果",
-    }
+    let lang = current_wiki_lang();
+    let (zh_cn, zh_tw, en, ja, ko) = match buff_type {
+        "delayFunction" => ("延迟发动", "延遲發動", "Delayed Trigger", "遅延発動", "지연 발동"),
+        "gutsFunction" => ("毅力触发", "毅力觸發", "On Guts Trigger", "ガッツ発動時", "거츠 발동 시"),
+        "gutsBeforeFunction" => ("毅力发动前触发", "毅力發動前觸發", "Before Guts Trigger", "ガッツ発動前", "거츠 발동 전"),
+        "multiGutsFunction" => ("复数毅力触发", "複數毅力觸發", "On Multi-Guts", "複数ガッツ発動時", "복수 거츠 발동 시"),
+        "multiGutsBeforeFunction" => ("复数毅力发动前触发", "複數毅力發動前觸發", "Before Multi-Guts", "複数ガッツ発動前", "복수 거츠 발동 전"),
+        "attackAfterFunction" => ("攻击后触发", "攻擊後觸發", "After Attack", "攻撃後発動", "공격 후 발동"),
+        "attackAfterFunctionMainOnly" => ("主动攻击后触发", "主動攻擊後觸發", "After Active Attack", "能動攻撃後発動", "능동 공격 후 발동"),
+        "attackBeforeFunction" => ("攻击前触发", "攻擊前觸發", "Before Attack", "攻撃前発動", "공격 전 발동"),
+        "attackBeforeFunctionMainOnly" => ("主动攻击前触发", "主動攻擊前觸發", "Before Active Attack", "能動攻撃前発動", "능동 공격 전 발동"),
+        "attackPhaseStartFunction" => ("攻击阶段开始触发", "攻擊階段開始觸發", "On Attack Phase Start", "攻撃フェイズ開始時", "공격 페이즈 시작 시"),
+        "commandattackAfterFunction" => ("普攻后触发", "普攻後觸發", "After Normal Attack", "通常攻撃後発動", "일반 공격 후 발동"),
+        "commandattackAfterFunctionMainOnly" => ("主动普攻后触发", "主動普攻後觸發", "After Active Normal Attack", "能動通常攻撃後発動", "능동 일반 공격 후 발동"),
+        "commandattackBeforeFunction" => ("普攻前触发", "普攻前觸發", "Before Normal Attack", "通常攻撃前発動", "일반 공격 전 발동"),
+        "commandattackBeforeFunctionMainOnly" => ("主动普攻前触发", "主動普攻前觸發", "Before Active Normal Attack", "能動通常攻撃前発動", "능동 일반 공격 전 발동"),
+        "commandcodeattackBeforeFunction" | "commandcodeattackBeforeFunctionMainOnly" => ("刻印卡攻击前触发", "刻印卡攻擊前觸發", "Before CC Card Attack", "刻印カード攻撃前", "커맨드 코드 공격 전"),
+        "commandcodeattackAfterFunction" | "commandcodeattackAfterFunctionMainOnly" => ("刻印卡攻击后触发", "刻印卡攻擊後觸發", "After CC Card Attack", "刻印カード攻撃後", "커맨드 코드 공격 후"),
+        "damageFunction" => ("受击后触发", "受擊後觸發", "On Taking Damage", "被ダメージ時", "피격 시"),
+        "deadFunction" => ("退场时触发", "退場時觸發", "On Defeat", "退場時", "퇴장 시"),
+        "multiDeadFunction" => ("复数退场时触发", "複數退場時觸發", "On Multi-Defeat", "複数退場時", "복수 퇴장 시"),
+        "deadattackFunction" => ("击破敌人时触发", "擊破敵人時觸發", "On Defeating Enemy", "敵撃破時", "적 격파 시"),
+        "selfturnstartFunction" => ("己方回合开始触发", "己方回合開始觸發", "On Ally Turn Start", "味方ターン開始時", "아군 턴 시작 시"),
+        "selfturnendFunction" => ("己方回合结束触发", "己方回合結束觸發", "On Ally Turn End", "味方ターン終了時", "아군 턴 종료 시"),
+        "selfturnprogressFunction" => ("己方回合经过触发", "己方回合經過觸發", "On Ally Turn Elapsed", "味方ターン経過時", "아군 턴 경과 시"),
+        "lastSelfturnprogressFunction" => ("倒计时结束触发", "倒數計時結束觸發", "On Countdown End", "カウント終了時", "카운트 종료 시"),
+        "turnendFunction" => ("回合结束触发", "回合結束觸發", "On Turn End", "ターン終了時", "턴 종료 시"),
+        "entryFunction" => ("登场时触发", "登場時觸發", "On Entry", "登場時", "등장 시"),
+        "stepInAfterFunction" => ("进场后触发", "進場後觸發", "After Step-In", "入場後", "입장 후"),
+        "wavestartFunction" | "waveStartFunction" => ("波次开始触发", "波次開始觸發", "On Wave Start", "Wave開始時", "웨이브 시작 시"),
+        "wavestartAnimationBeforeFunction" => ("波次动画前触发", "波次動畫前觸發", "Before Wave Intro", "Wave開始演出前", "웨이브 연출 전"),
+        "battlestartFunction" | "battleStartFunction" => ("战斗开始触发", "戰鬥開始觸發", "On Battle Start", "バトル開始時", "배틀 시작 시"),
+        "continueFunction" => ("续关时触发", "續關時觸發", "On Continue", "コンティニュー時", "컨티뉴 시"),
+        "comboStartFunction" => ("连锁开始触发", "連鎖開始觸發", "On Chain Start", "チェイン開始時", "체인 시작 시"),
+        "comboEndFunction" => ("连锁结束触发", "連鎖結束觸發", "On Chain End", "チェイン終了時", "체인 종료 시"),
+        "npattackPrevBuff" => ("宝具前触发", "寶具前觸發", "Before NP", "宝具前発動", "보구 전 발동"),
+        "treasureDeviceBeforeFunction" => ("宝具攻击前触发", "寶具攻擊前觸發", "Before NP Attack", "宝具攻撃前", "보구 공격 전"),
+        "otherTreasureDevicePreBeforeFunction" => ("他人宝具发动前触发", "他人寶具發動前觸發", "Before Other NP", "味方宝具発動前", "타인 보구 발동 전"),
+        "treasureDeviceAfterFunction" | "npattackAfterFunction" => ("宝具攻击后触发", "寶具攻擊後觸發", "After NP Attack", "宝具攻撃後", "보구 공격 후"),
+        "treasureDeviceAfterFunctionMainOnly" => ("主动宝具攻击后触发", "主動寶具攻擊後觸發", "After Active NP Attack", "能動宝具攻撃後", "능동 보구 공격 후"),
+        "treasureDevicePostAfterFunction" => ("宝具结束后触发", "寶具結束後觸發", "After NP Ends", "宝具終了後", "보구 종료 후"),
+        "skillBeforeFunction" => ("技能使用前触发", "技能使用前觸發", "Before Skill Use", "スキル使用前", "스킬 사용 전"),
+        "skillAfterFunction" => ("技能使用后触发", "技能使用後觸發", "After Skill Use", "スキル使用後", "스킬 사용 후"),
+        "skillAfterFunctionMainOnly" => ("主动技能使用后触发", "主動技能使用後觸發", "After Active Skill Use", "能動スキル使用後", "능동 스킬 사용 후"),
+        "skillTargetedBeforeFunction" => ("成为技能目标前触发", "成為技能目標前觸發", "Before Targeted by Skill", "スキル対象選択前", "스킬 대상 지정 전"),
+        "confirmCommandFunction" => ("选卡确认时触发", "選卡確認時觸發", "On Card Selection", "カード選択確定時", "카드 선택 확정 시"),
+        "functionedFunction" => ("受效果作用后触发", "受效果作用後觸發", "After Effect Applied", "効果付与後", "효과 적용 후"),
+        "fieldIndividualityChangedFunction" => ("场地特性变更时触发", "場地特性變更時觸發", "On Field Trait Change", "フィールド特性変化時", "필드 특성 변경 시"),
+        "classboardCommandSpellAfterFunction" => ("星盘令咒使用后触发", "星盤令咒使用後觸發", "After Command Spell", "令呪使用後", "령주 사용 후"),
+        "counterFunction" => ("反击触发", "反擊觸發", "Counter Trigger", "反撃発動", "반격 발동"),
+        "reflectionFunction" => ("反射触发", "反射觸發", "Reflect Trigger", "反射発動", "반사 발동"),
+        "substituteInstantDeath" => ("即死替身触发", "即死替身觸發", "On Death Substitute", "即死身代わり発動", "즉사 대신 발동"),
+        _ => ("触发效果", "觸發效果", "Triggered Effect", "トリガー効果", "트리거 효과"),
+    };
+    lang.pick(zh_cn, zh_tw, en, ja, ko)
 }
 
-fn is_trigger_buff_type(buff_type: &str) -> bool {
+pub(crate) fn is_trigger_buff_type(buff_type: &str) -> bool {
     (buff_type.contains("Function") && buff_type != "avoidFunctionExecuteSelf")
         || matches!(buff_type, "npattackPrevBuff" | "substituteInstantDeath")
 }
@@ -14781,9 +15193,16 @@ pub fn get_servant_detail_impl(id: i64, region: &str) -> Result<WikiServantDetai
     let item_by_id: HashMap<i64, &WikiItemSummary> = idx.items.iter().map(|i| (i.id, i)).collect();
 
     // Portraits
+    let lang = current_wiki_lang();
+    let stage_labels: [(&str, &str); 4] = [
+        ("1", lang.pick("初始", "初始", "Stage 1", "第1段階", "1단계")),
+        ("2", lang.pick("一破", "一破", "Stage 2", "第2段階", "2단계")),
+        ("3", lang.pick("三破", "三破", "Stage 3", "第3段階", "3단계")),
+        ("4", lang.pick("满破", "滿破", "Final", "最終再臨", "최종 재림")),
+    ];
     let mut portraits = Vec::new();
     if let Some(asc) = svt.pointer("/extraAssets/charaGraph/ascension").and_then(|v| v.as_object()) {
-        for (stage, label) in [("1", "初始"), ("2", "一破"), ("3", "三破"), ("4", "满破")] {
+        for (stage, label) in stage_labels {
             if let Some(u) = asc.get(stage).and_then(|v| v.as_str()).and_then(|s| proxy_asset(Some(s), use_cn)) {
                 portraits.push(WikiPortrait {
                     label: label.to_string(),
@@ -15533,18 +15952,42 @@ pub fn get_servant_detail_impl(id: i64, region: &str) -> Result<WikiServantDetai
         }
     }
 
+    let display_name = if WIKI_LANG_OVERRIDE.with(|c| c.get()).is_some() {
+        pick_display_name(
+            &summary.name_cn,
+            &summary.name_tw,
+            &summary.name_jp,
+            &summary.name_en,
+            &summary.name_kr,
+            current_wiki_lang(),
+        )
+    } else {
+        pick_region_name(
+            &summary.name_cn,
+            &summary.name_tw,
+            &summary.name_jp,
+            &summary.name_en,
+            &summary.name_kr,
+            region,
+        )
+        .0
+    };
+    let bond_ce_display_name = bond_ce_summary.map(|c| {
+        if WIKI_LANG_OVERRIDE.with(|c| c.get()).is_some() {
+            pick_display_name(&c.name_cn, &c.name_tw, &c.name_jp, &c.name_en, &c.name_kr, current_wiki_lang())
+        } else {
+            c.name_cn.clone()
+        }
+    });
+
     Ok(WikiServantDetail {
         id: summary.id,
         collection_no: summary.collection_no,
-        name: if translate_region_code(region) == "JP" {
-            summary.name_jp.clone()
-        } else if translate_region_code(region) == "NA" {
-            summary.name_en.clone()
-        } else {
-            summary.name_cn.clone()
-        },
+        name: display_name,
+        name_tw: summary.name_tw.clone(),
         name_jp: summary.name_jp.clone(),
         name_en: summary.name_en.clone(),
+        name_kr: summary.name_kr.clone(),
         aliases: summary.aliases.clone(),
         class_id: summary.class_id,
         class_name: summary.class_name.clone(),
@@ -15592,7 +16035,7 @@ pub fn get_servant_detail_impl(id: i64, region: &str) -> Result<WikiServantDetai
         total_ascension_skill_materials,
         total_qp,
         bond_ce_id,
-        bond_ce_name: bond_ce_summary.map(|c| c.name_cn.clone()),
+        bond_ce_name: bond_ce_display_name,
         bond_ce_icon: bond_ce_summary.and_then(|c| proxy_asset(c.icon.as_deref(), use_cn)),
         costumes,
         mc_link,
@@ -15703,12 +16146,42 @@ pub fn get_ce_detail_impl(id: i64, region: &str) -> Result<WikiCeDetail, String>
         }
     }
 
+    let ce_display_name = if WIKI_LANG_OVERRIDE.with(|c| c.get()).is_some() {
+        pick_display_name(
+            &summary.name_cn,
+            &summary.name_tw,
+            &summary.name_jp,
+            &summary.name_en,
+            &summary.name_kr,
+            current_wiki_lang(),
+        )
+    } else {
+        pick_region_name(
+            &summary.name_cn,
+            &summary.name_tw,
+            &summary.name_jp,
+            &summary.name_en,
+            &summary.name_kr,
+            region,
+        )
+        .0
+    };
+    let bond_svt_display_name = bond_svt.map(|s| {
+        if WIKI_LANG_OVERRIDE.with(|c| c.get()).is_some() {
+            pick_display_name(&s.name_cn, &s.name_tw, &s.name_jp, &s.name_en, &s.name_kr, current_wiki_lang())
+        } else {
+            s.name_cn.clone()
+        }
+    });
+
     Ok(WikiCeDetail {
         id: summary.id,
         collection_no: summary.collection_no,
-        name: summary.name_cn.clone(),
+        name: ce_display_name,
+        name_tw: summary.name_tw.clone(),
         name_jp: summary.name_jp.clone(),
         name_en: summary.name_en.clone(),
+        name_kr: summary.name_kr.clone(),
         rarity: summary.rarity,
         cost: summary.cost,
         lv_max: ce.get("lvMax").and_then(|x| x.as_i64()).unwrap_or(100),
@@ -15724,7 +16197,7 @@ pub fn get_ce_detail_impl(id: i64, region: &str) -> Result<WikiCeDetail, String>
         profile,
         skills,
         bond_svt_id: summary.bond_svt_id,
-        bond_svt_name: bond_svt.map(|s| s.name_cn.clone()),
+        bond_svt_name: bond_svt_display_name,
         bond_svt_icon: bond_svt.and_then(|s| proxy_asset(s.icon.as_deref(), use_cn)),
         untranslated_fields,
     })
@@ -15769,11 +16242,34 @@ pub fn get_item_detail_impl(id: i64, region: &str) -> Result<WikiItemDetail, Str
         }
     }
 
+    let item_display_name = if WIKI_LANG_OVERRIDE.with(|c| c.get()).is_some() {
+        pick_display_name(
+            &item.name_cn,
+            &item.name_tw,
+            &item.name_jp,
+            &item.name_en,
+            &item.name_kr,
+            current_wiki_lang(),
+        )
+    } else {
+        pick_region_name(
+            &item.name_cn,
+            &item.name_tw,
+            &item.name_jp,
+            &item.name_en,
+            &item.name_kr,
+            region,
+        )
+        .0
+    };
+
     Ok(WikiItemDetail {
         id: item.id,
-        name: item.name_cn.clone(),
+        name: item_display_name,
+        name_tw: item.name_tw.clone(),
         name_jp: item.name_jp.clone(),
         name_en: item.name_en.clone(),
+        name_kr: item.name_kr.clone(),
         rarity: item.rarity,
         item_type: item.item_type.clone(),
         category: item.category.clone(),
@@ -15849,11 +16345,34 @@ pub fn get_mystic_code_detail_impl(id: i64, region: &str) -> Result<WikiMysticCo
         }
     }
 
+    let mc_display_name = if WIKI_LANG_OVERRIDE.with(|c| c.get()).is_some() {
+        pick_display_name(
+            &summary.name_cn,
+            &summary.name_tw,
+            &summary.name_jp,
+            &summary.name_en,
+            &summary.name_kr,
+            current_wiki_lang(),
+        )
+    } else {
+        pick_region_name(
+            &summary.name_cn,
+            &summary.name_tw,
+            &summary.name_jp,
+            &summary.name_en,
+            &summary.name_kr,
+            region,
+        )
+        .0
+    };
+
     Ok(WikiMysticCodeDetail {
         id: summary.id,
-        name: summary.name_cn.clone(),
+        name: mc_display_name,
+        name_tw: summary.name_tw.clone(),
         name_jp: summary.name_jp.clone(),
         name_en: summary.name_en.clone(),
+        name_kr: summary.name_kr.clone(),
         detail,
         max_lv: mc.get("maxLv").and_then(|x| x.as_i64()).unwrap_or(10),
         total_exp,
@@ -15951,12 +16470,35 @@ pub fn get_command_code_detail_impl(id: i64, region: &str) -> Result<WikiCommand
         }
     }
 
+    let cc_display_name = if WIKI_LANG_OVERRIDE.with(|c| c.get()).is_some() {
+        pick_display_name(
+            &summary.name_cn,
+            &summary.name_tw,
+            &summary.name_jp,
+            &summary.name_en,
+            &summary.name_kr,
+            current_wiki_lang(),
+        )
+    } else {
+        pick_region_name(
+            &summary.name_cn,
+            &summary.name_tw,
+            &summary.name_jp,
+            &summary.name_en,
+            &summary.name_kr,
+            region,
+        )
+        .0
+    };
+
     Ok(WikiCommandCodeDetail {
         id: summary.id,
         collection_no: summary.collection_no,
-        name: summary.name_cn.clone(),
+        name: cc_display_name,
+        name_tw: summary.name_tw.clone(),
         name_jp: summary.name_jp.clone(),
         name_en: summary.name_en.clone(),
+        name_kr: summary.name_kr.clone(),
         rarity: summary.rarity,
         illustrator,
         comment,
@@ -16046,14 +16588,22 @@ fn classify_skill_target(bs: &Value, lookup: &RawLookupCache) -> ClassifiedSkill
     }
 }
 
-fn pick_region_name(cn: &str, jp: &str, en: &str, region: &str) -> (String, bool) {
-    match region {
+fn pick_region_name(cn: &str, tw: &str, jp: &str, en: &str, kr: &str, region: &str) -> (String, bool) {
+    match region.to_ascii_lowercase().as_str() {
         "jp" => (jp.to_string(), true),
-        "na" => (!en.is_empty() && en != jp)
+        "na" | "en" => (!en.is_empty() && en != jp)
             .then(|| (en.to_string(), true))
+            .unwrap_or_else(|| (jp.to_string(), false)),
+        "tw" => (!tw.is_empty() && tw != jp)
+            .then(|| (tw.to_string(), true))
+            .or_else(|| (!cn.is_empty() && cn != jp).then(|| (cn.to_string(), true)))
+            .unwrap_or_else(|| (jp.to_string(), false)),
+        "kr" => (!kr.is_empty() && kr != jp)
+            .then(|| (kr.to_string(), true))
             .unwrap_or_else(|| (jp.to_string(), false)),
         _ => (!cn.is_empty() && cn != jp)
             .then(|| (cn.to_string(), true))
+            .or_else(|| (!tw.is_empty() && tw != jp).then(|| (tw.to_string(), true)))
             .unwrap_or_else(|| (jp.to_string(), false)),
     }
 }
@@ -16109,7 +16659,7 @@ pub fn query_catalog_impl(req: CatalogQueryRequest) -> Result<Value, String> {
     match req.kind.as_str() {
         "servant" => {
             for s in &idx.servants {
-                let (name, translated) = pick_region_name(&s.name_cn, &s.name_jp, &s.name_en, &req.region);
+                let (name, translated) = pick_region_name(&s.name_cn, &s.name_tw, &s.name_jp, &s.name_en, &s.name_kr, &req.region);
                 let mut m = Map::new();
                 m.insert("id".into(), json!(s.id));
                 m.insert("name".into(), json!(name));
@@ -16303,7 +16853,7 @@ pub fn query_catalog_impl(req: CatalogQueryRequest) -> Result<Value, String> {
         }
         "craftEssence" => {
             for c in &idx.craft_essences {
-                let (name, translated) = pick_region_name(&c.name_cn, &c.name_jp, &c.name_en, &req.region);
+                let (name, translated) = pick_region_name(&c.name_cn, &c.name_tw, &c.name_jp, &c.name_en, &c.name_kr, &req.region);
                 let mut m = Map::new();
                 m.insert("id".into(), json!(c.id));
                 m.insert("name".into(), json!(name));
@@ -16322,7 +16872,7 @@ pub fn query_catalog_impl(req: CatalogQueryRequest) -> Result<Value, String> {
         }
         "commandCode" => {
             for c in &idx.command_codes {
-                let (name, translated) = pick_region_name(&c.name_cn, &c.name_jp, &c.name_en, &req.region);
+                let (name, translated) = pick_region_name(&c.name_cn, &c.name_tw, &c.name_jp, &c.name_en, &c.name_kr, &req.region);
                 let mut m = Map::new();
                 m.insert("id".into(), json!(c.id));
                 m.insert("name".into(), json!(name));
@@ -16337,7 +16887,7 @@ pub fn query_catalog_impl(req: CatalogQueryRequest) -> Result<Value, String> {
         }
         "item" => {
             for it in &idx.items {
-                let (name, translated) = pick_region_name(&it.name_cn, &it.name_jp, &it.name_en, &req.region);
+                let (name, translated) = pick_region_name(&it.name_cn, &it.name_tw, &it.name_jp, &it.name_en, &it.name_kr, &req.region);
                 let mut m = Map::new();
                 m.insert("id".into(), json!(it.id));
                 m.insert("name".into(), json!(name));
@@ -16352,7 +16902,7 @@ pub fn query_catalog_impl(req: CatalogQueryRequest) -> Result<Value, String> {
         }
         "mysticCode" => {
             for mc in &idx.mystic_codes {
-                let (name, translated) = pick_region_name(&mc.name_cn, &mc.name_jp, &mc.name_en, &req.region);
+                let (name, translated) = pick_region_name(&mc.name_cn, &mc.name_tw, &mc.name_jp, &mc.name_en, &mc.name_kr, &req.region);
                 let mut m = Map::new();
                 m.insert("id".into(), json!(mc.id));
                 m.insert("name".into(), json!(name));
@@ -16415,7 +16965,7 @@ pub fn query_catalog_impl(req: CatalogQueryRequest) -> Result<Value, String> {
                     .unwrap_or_default()
             };
             for q in &loaded_quests {
-                let (name, translated) = pick_region_name(&q.name_cn, &q.name_jp, &q.name_en, &req.region);
+                let (name, translated) = pick_region_name(&q.name_cn, &q.name_tw, &q.name_jp, &q.name_en, &q.name_kr, &req.region);
                 let mut m = Map::new();
                 m.insert("id".into(), json!(q.id));
                 m.insert("name".into(), json!(name));
@@ -16633,7 +17183,11 @@ pub struct WikiAiTranslationRecord {
     pub enabled: bool,
     pub model: String,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_lang: Option<String>,
     pub fields: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_fields: Option<HashMap<String, String>>,
 }
 
 fn clean_fgo_dialogue_text(raw: &str) -> String {
@@ -16650,15 +17204,17 @@ fn clean_fgo_dialogue_text(raw: &str) -> String {
 }
 
 fn voice_group_label(t: &str) -> &'static str {
-    match t {
-        "home" => "个人空间",
-        "firstGet" => "召唤",
-        "groeth" | "growth" => "养成与灵基",
-        "event" => "活动",
-        "battle" => "战斗",
-        "treasureDevice" => "宝具",
-        _ => "其他语音",
-    }
+    let lang = current_wiki_lang();
+    let (zh_cn, zh_tw, en, ja, ko) = match t {
+        "home" => ("个人空间", "個人空間", "My Room", "マイルーム", "마이룸"),
+        "firstGet" => ("召唤", "召喚", "Summon", "召喚", "소환"),
+        "groeth" | "growth" => ("养成与灵基", "養成與靈基", "Leveling & Ascension", "育成・再臨", "육성 및 재림"),
+        "event" => ("活动", "活動", "Event", "イベント", "이벤트"),
+        "battle" => ("战斗", "戰鬥", "Battle", "バトル", "배틀"),
+        "treasureDevice" => ("宝具", "寶具", "Noble Phantasm", "宝具", "보구"),
+        _ => ("其他语音", "其他語音", "Other", "その他", "기타"),
+    };
+    lang.pick(zh_cn, zh_tw, en, ja, ko)
 }
 
 fn build_voice_cond_hint(
@@ -16674,6 +17230,7 @@ fn build_voice_cond_hint(
         }
     };
 
+    let lang = current_wiki_lang();
     let mut handle_cond = |c: &Value| {
         let ct = c.get("condType").and_then(|x| x.as_str()).unwrap_or("");
         let val = c
@@ -16685,9 +17242,21 @@ fn build_voice_cond_hint(
         match ct {
             "svtGet" if val > 0 => {
                 if let Some(nm) = svt_names.get(&val) {
-                    push_unique(format!("持有 {nm}"));
+                    push_unique(match lang {
+                        crate::app_lang::AppLang::ZhCn => format!("持有 {nm}"),
+                        crate::app_lang::AppLang::ZhTw => format!("持有 {nm}"),
+                        crate::app_lang::AppLang::EnUs => format!("Own {nm}"),
+                        crate::app_lang::AppLang::JaJp => format!("{nm} 所持"),
+                        crate::app_lang::AppLang::KoKr => format!("{nm} 보유"),
+                    });
                 } else {
-                    push_unique(format!("持有从者 #{val}"));
+                    push_unique(match lang {
+                        crate::app_lang::AppLang::ZhCn => format!("持有从者 #{val}"),
+                        crate::app_lang::AppLang::ZhTw => format!("持有從者 #{val}"),
+                        crate::app_lang::AppLang::EnUs => format!("Own Servant #{val}"),
+                        crate::app_lang::AppLang::JaJp => format!("サーヴァント #{val} 所持"),
+                        crate::app_lang::AppLang::KoKr => format!("서번트 #{val} 보유"),
+                    });
                 }
             }
             "svtGroup" => {
@@ -16705,46 +17274,132 @@ fn build_voice_cond_hint(
                 }
                 if !names.is_empty() {
                     if names.len() <= 4 {
-                        push_unique(format!("持有 {}", names.join(" / ")));
+                        let joined = names.join(" / ");
+                        push_unique(match lang {
+                            crate::app_lang::AppLang::ZhCn => format!("持有 {joined}"),
+                            crate::app_lang::AppLang::ZhTw => format!("持有 {joined}"),
+                            crate::app_lang::AppLang::EnUs => format!("Own {joined}"),
+                            crate::app_lang::AppLang::JaJp => format!("{joined} 所持"),
+                            crate::app_lang::AppLang::KoKr => format!("{joined} 보유"),
+                        });
                     } else {
-                        push_unique(format!("持有 {} 等{}骑", names[..3].join(" / "), names.len()));
+                        let head = names[..3].join(" / ");
+                        let count = names.len();
+                        push_unique(match lang {
+                            crate::app_lang::AppLang::ZhCn => format!("持有 {head} 等{count}骑"),
+                            crate::app_lang::AppLang::ZhTw => format!("持有 {head} 等{count}騎"),
+                            crate::app_lang::AppLang::EnUs => format!("Own {head} & {count} total"),
+                            crate::app_lang::AppLang::JaJp => format!("{head} ほか計{count}騎所持"),
+                            crate::app_lang::AppLang::KoKr => format!("{head} 외 {count}기 보유"),
+                        });
                     }
                 }
             }
             "friendship" if val > 0 => {
-                if !line_name.contains("羁绊") && !line_name.contains("牵绊") && !line_name.contains("絆") {
-                    push_unique(format!("羁绊 Lv.{val}"));
+                if !line_name.contains("羁绊")
+                    && !line_name.contains("牵绊")
+                    && !line_name.contains("絆")
+                    && !line_name.contains("Bond")
+                    && !line_name.contains("인연")
+                {
+                    push_unique(match lang {
+                        crate::app_lang::AppLang::ZhCn => format!("羁绊 Lv.{val}"),
+                        crate::app_lang::AppLang::ZhTw => format!("羈絆 Lv.{val}"),
+                        crate::app_lang::AppLang::EnUs => format!("Bond Lv.{val}"),
+                        crate::app_lang::AppLang::JaJp => format!("絆 Lv.{val}"),
+                        crate::app_lang::AppLang::KoKr => format!("인연 Lv.{val}"),
+                    });
                 }
             }
             "limitCount" if val > 0 => {
-                if !line_name.contains("再临") && !line_name.contains("再臨") {
-                    push_unique(format!("灵基再临 {val}"));
+                if !line_name.contains("再临")
+                    && !line_name.contains("再臨")
+                    && !line_name.contains("Ascension")
+                    && !line_name.contains("재림")
+                {
+                    push_unique(match lang {
+                        crate::app_lang::AppLang::ZhCn => format!("灵基再临 {val}"),
+                        crate::app_lang::AppLang::ZhTw => format!("靈基再臨 {val}"),
+                        crate::app_lang::AppLang::EnUs => format!("Ascension {val}"),
+                        crate::app_lang::AppLang::JaJp => format!("霊基再臨 {val}"),
+                        crate::app_lang::AppLang::KoKr => format!("영기재림 {val}"),
+                    });
                 }
             }
             "costume" => {
-                if !line_name.contains("灵衣") && !line_name.contains("霊衣") {
-                    push_unique("灵衣开放".to_string());
+                if !line_name.contains("灵衣")
+                    && !line_name.contains("霊衣")
+                    && !line_name.contains("Costume")
+                    && !line_name.contains("영의")
+                {
+                    push_unique(
+                        lang.pick("灵衣开放", "靈衣開放", "Costume Unlocked", "霊衣開放", "영의 개방")
+                            .to_string(),
+                    );
                 }
             }
             "questClear" => {
                 if let Some(qname) = quest_names.get(&val).filter(|s| !s.is_empty()) {
-                    push_unique(format!("通关「{qname}」"));
+                    push_unique(match lang {
+                        crate::app_lang::AppLang::ZhCn => format!("通关「{qname}」"),
+                        crate::app_lang::AppLang::ZhTw => format!("通關「{qname}」"),
+                        crate::app_lang::AppLang::EnUs => format!("Clear \"{qname}\""),
+                        crate::app_lang::AppLang::JaJp => format!("「{qname}」クリア"),
+                        crate::app_lang::AppLang::KoKr => format!("「{qname}」 클리어"),
+                    });
                 } else {
-                    push_unique("通关特定关卡".to_string());
+                    push_unique(
+                        lang.pick(
+                            "通关特定关卡",
+                            "通關特定關卡",
+                            "Clear Specific Quest",
+                            "特定クエストクリア",
+                            "특정 퀘스트 클리어",
+                        )
+                        .to_string(),
+                    );
                 }
             }
             "questNotClear" | "notQuestClear" => {
                 if let Some(qname) = quest_names.get(&val).filter(|s| !s.is_empty()) {
-                    push_unique(format!("未通关「{qname}」"));
+                    push_unique(match lang {
+                        crate::app_lang::AppLang::ZhCn => format!("未通关「{qname}」"),
+                        crate::app_lang::AppLang::ZhTw => format!("未通關「{qname}」"),
+                        crate::app_lang::AppLang::EnUs => format!("Before clearing \"{qname}\""),
+                        crate::app_lang::AppLang::JaJp => format!("「{qname}」未クリア"),
+                        crate::app_lang::AppLang::KoKr => format!("「{qname}」 미클리어"),
+                    });
                 } else {
-                    push_unique("未通关特定关卡".to_string());
+                    push_unique(
+                        lang.pick(
+                            "未通关特定关卡",
+                            "未通關特定關卡",
+                            "Before Specific Quest",
+                            "特定クエスト未クリア",
+                            "특정 퀘스트 미클리어",
+                        )
+                        .to_string(),
+                    );
                 }
             }
-            "eventNoend" => push_unique("活动期间".to_string()),
-            "eventEnd" => push_unique("活动结束后".to_string()),
+            "eventNoend" => push_unique(
+                lang.pick("活动期间", "活動期間", "During Event", "イベント開催中", "이벤트 기간")
+                    .to_string(),
+            ),
+            "eventEnd" => push_unique(
+                lang.pick("活动结束后", "活動結束後", "After Event", "イベント終了後", "이벤트 종료 후")
+                    .to_string(),
+            ),
             "birthDay" => {
-                if !line_name.contains("生日") && !line_name.contains("誕生日") {
-                    push_unique("生日限定".to_string());
+                if !line_name.contains("生日")
+                    && !line_name.contains("誕生日")
+                    && !line_name.contains("Birthday")
+                    && !line_name.contains("생일")
+                {
+                    push_unique(
+                        lang.pick("生日限定", "生日限定", "Birthday Only", "誕生日限定", "생일 한정")
+                            .to_string(),
+                    );
                 }
             }
             _ => {}
@@ -17080,10 +17735,18 @@ pub(crate) fn merge_atlas_lore_regions(
             if text.is_empty() {
                 continue;
             }
+            let lang = current_wiki_lang();
             let title = if idx == 0 {
-                "初始资料".to_string()
+                lang.pick("初始资料", "初始資料", "Initial Profile", "初期プロフィール", "초기 프로필")
+                    .to_string()
             } else {
-                format!("资料 {}", idx)
+                match lang {
+                    crate::app_lang::AppLang::ZhCn => format!("资料 {idx}"),
+                    crate::app_lang::AppLang::ZhTw => format!("資料 {idx}"),
+                    crate::app_lang::AppLang::EnUs => format!("Profile {idx}"),
+                    crate::app_lang::AppLang::JaJp => format!("プロフィール {idx}"),
+                    crate::app_lang::AppLang::KoKr => format!("프로필 {idx}"),
+                }
             };
             comments.push(WikiLoreComment {
                 id: cid,
@@ -17325,11 +17988,32 @@ async fn fetch_atlas_region_lore(
     None
 }
 
-pub async fn get_servant_lore_impl(id: i64, force_refresh: bool) -> Result<WikiServantLore, String> {
+fn normalize_atlas_lore_region(region: Option<&str>) -> &'static str {
+    match region.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("jp") | Some("ja") | Some("ja-jp") => "JP",
+        Some("na") | Some("en") | Some("en-us") => "NA",
+        Some("tw") | Some("zh-tw") => "TW",
+        Some("kr") | Some("ko") | Some("ko-kr") => "KR",
+        _ => "CN",
+    }
+}
+
+pub async fn get_servant_lore_impl(
+    id: i64,
+    force_refresh: bool,
+    region: Option<&str>,
+    lang: Option<&str>,
+) -> Result<WikiServantLore, String> {
+    let req_region = normalize_atlas_lore_region(region);
+    let active_lang = resolve_request_wiki_lang(lang);
     let root = chaldea_root_dir()?;
     let lore_dir = root.join("lore-cache");
     fs::create_dir_all(&lore_dir).map_err(|e| e.to_string())?;
-    let cache_path = lore_dir.join(format!("svt_{id}.json"));
+    let cache_path = lore_dir.join(format!(
+        "svt_{id}_{}_{}.json",
+        req_region.to_ascii_lowercase(),
+        active_lang.code().to_ascii_lowercase()
+    ));
     let settings = load_settings();
 
     if !force_refresh && cache_path.exists() {
@@ -17358,18 +18042,30 @@ pub async fn get_servant_lore_impl(id: i64, force_refresh: bool) -> Result<WikiS
 
     let client = build_http_client()?;
 
-    // Query both CN and JP availability concurrently so we can accurately match official JP and CN
-    // subtitles by (svtId, groupType, voicePrefix, form, voiceIds) instead of short-circuiting.
-    let (cn_val, jp_val) = tokio::join!(
-        fetch_atlas_region_lore(&client, "CN", id, settings.atlas_api),
-        fetch_atlas_region_lore(&client, "JP", id, settings.atlas_api),
-    );
+    // Query requested region + JP fallback concurrently so subtitles align cleanly across regions.
+    let (req_val, jp_val) = if req_region == "JP" {
+        let jp = fetch_atlas_region_lore(&client, "JP", id, settings.atlas_api).await;
+        (None, jp)
+    } else {
+        tokio::join!(
+            fetch_atlas_region_lore(&client, req_region, id, settings.atlas_api),
+            fetch_atlas_region_lore(&client, "JP", id, settings.atlas_api),
+        )
+    };
 
-    let (source_region, primary_val) = match (&cn_val, &jp_val) {
-        (Some(cn), _) => ("CN", cn),
+    let (source_region, primary_val) = match (&req_val, &jp_val) {
+        (Some(rv), _) => (req_region, rv),
         (None, Some(jp)) => ("JP", jp),
         (None, None) => {
-            return Err("无法获取牵绊资料与语音数据，请检查网络连接".to_string());
+            return Err(active_lang
+                .pick(
+                    "无法获取牵绊资料与语音数据，请检查网络连接",
+                    "無法取得羈絆資料與語音資料，請檢查網路連線",
+                    "Unable to fetch servant profile and voice data. Please check your network connection.",
+                    "プロフィール・ボイスデータを取得できませんでした。ネットワーク接続を確認してください。",
+                    "서번트 프로필 및 보이스 데이터를 가져올 수 없습니다. 네트워크 연결을 확인하세요.",
+                )
+                .to_string());
         }
     };
 
@@ -17377,34 +18073,28 @@ pub async fn get_servant_lore_impl(id: i64, force_refresh: bool) -> Result<WikiS
     let mut quest_names: HashMap<i64, String> = HashMap::new();
     if let Ok(idx) = ensure_index() {
         for s in &idx.servants {
-            let label = if !s.name_cn.is_empty() {
-                s.name_cn.clone()
-            } else {
-                s.name_jp.clone()
-            };
+            let label = pick_display_name(&s.name_cn, &s.name_tw, &s.name_jp, &s.name_en, &s.name_kr, active_lang);
             svt_names.insert(s.id, label);
         }
         for q in &idx.quests {
-            let qlabel = if !q.name_cn.is_empty() {
-                q.name_cn.clone()
-            } else {
-                q.name_jp.clone()
-            };
+            let qlabel = pick_display_name(&q.name_cn, &q.name_tw, &q.name_jp, &q.name_en, &q.name_kr, active_lang);
             if !qlabel.is_empty() {
                 quest_names.insert(q.id, qlabel);
             }
         }
     }
-    let lore = merge_atlas_lore_regions(
-        id,
-        source_region,
-        primary_val,
-        cn_val.as_ref(),
-        jp_val.as_ref(),
-        settings.atlas_asset,
-        &svt_names,
-        &quest_names,
-    );
+    let lore = with_wiki_lang(active_lang, || {
+        merge_atlas_lore_regions(
+            id,
+            source_region,
+            primary_val,
+            req_val.as_ref(),
+            jp_val.as_ref(),
+            settings.atlas_asset,
+            &svt_names,
+            &quest_names,
+        )
+    });
     if let Ok(bytes) = serde_json::to_vec(&lore) {
         let _ = fs::write(&cache_path, &bytes);
     }
@@ -17475,16 +18165,24 @@ fn sanitize_translation_kind(kind: &str) -> Result<&'static str, String> {
     }
 }
 
-fn ai_translation_path(kind: &str, id: i64) -> Result<PathBuf, String> {
+pub fn ai_translations_dir_for_root(data_root: &Path) -> PathBuf {
+    data_root.join("chaldea-data").join("ai-translations")
+}
+
+fn ai_translation_path_for_root(data_root: &Path, kind: &str, id: i64) -> Result<PathBuf, String> {
     let k = sanitize_translation_kind(kind)?;
-    let root = chaldea_root_dir()?;
-    let dir = root.join("ai-translations");
+    let dir = ai_translations_dir_for_root(data_root);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join(format!("{k}_{id}.json")))
 }
 
-pub fn get_ai_translation_impl(kind: &str, id: i64) -> Result<Option<WikiAiTranslationRecord>, String> {
-    let path = ai_translation_path(kind, id)?;
+pub fn get_ai_translation_from_root(
+    data_root: &Path,
+    kind: &str,
+    id: i64,
+) -> Result<Option<WikiAiTranslationRecord>, String> {
+    let k = sanitize_translation_kind(kind)?;
+    let path = ai_translations_dir_for_root(data_root).join(format!("{k}_{id}.json"));
     if !path.exists() {
         return Ok(None);
     }
@@ -17493,8 +18191,11 @@ pub fn get_ai_translation_impl(kind: &str, id: i64) -> Result<Option<WikiAiTrans
     Ok(Some(rec))
 }
 
-pub fn save_ai_translation_impl(record: WikiAiTranslationRecord) -> Result<WikiAiTranslationRecord, String> {
-    let path = ai_translation_path(&record.kind, record.id)?;
+pub fn save_ai_translation_to_root(
+    data_root: &Path,
+    record: WikiAiTranslationRecord,
+) -> Result<WikiAiTranslationRecord, String> {
+    let path = ai_translation_path_for_root(data_root, &record.kind, record.id)?;
     let tmp = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
     fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
@@ -17505,26 +18206,271 @@ pub fn save_ai_translation_impl(record: WikiAiTranslationRecord) -> Result<WikiA
     Ok(record)
 }
 
-pub fn set_ai_translation_enabled_impl(
+/// Saves or clears a single manual translation revision in `chaldea-data/ai-translations/<kind>_<id>.json`
+/// without overwriting existing AI `fields`.
+pub fn save_manual_translation_field_in_root(
+    data_root: &Path,
+    kind: &str,
+    id: i64,
+    field_key: &str,
+    text: Option<&str>,
+) -> Result<Option<WikiAiTranslationRecord>, String> {
+    let k = sanitize_translation_kind(kind)?;
+    let existing = get_ai_translation_from_root(data_root, k, id)?;
+    let now = chrono::Utc::now().to_rfc3339();
+    match text.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(clean_text) => {
+            let mut rec = existing.unwrap_or_else(|| WikiAiTranslationRecord {
+                kind: k.to_string(),
+                id,
+                enabled: true,
+                model: "manual".to_string(),
+                updated_at: now.clone(),
+                target_lang: Some("zh-CN".to_string()),
+                fields: HashMap::new(),
+                manual_fields: Some(HashMap::new()),
+            });
+            let map = rec.manual_fields.get_or_insert_with(HashMap::new);
+            map.insert(field_key.to_string(), clean_text.to_string());
+            rec.updated_at = now;
+            let saved = save_ai_translation_to_root(data_root, rec)?;
+            Ok(Some(saved))
+        }
+        None => {
+            let Some(mut rec) = existing else {
+                return Ok(None);
+            };
+            if let Some(map) = rec.manual_fields.as_mut() {
+                map.remove(field_key);
+                if map.is_empty() {
+                    rec.manual_fields = None;
+                }
+            }
+            rec.updated_at = now;
+            if rec.fields.is_empty() && rec.manual_fields.is_none() {
+                let path = ai_translations_dir_for_root(data_root).join(format!("{k}_{id}.json"));
+                if path.exists() {
+                    let _ = fs::remove_file(&path);
+                }
+                return Ok(None);
+            }
+            let saved = save_ai_translation_to_root(data_root, rec)?;
+            Ok(Some(saved))
+        }
+    }
+}
+
+/// Read-only helper collecting all manual translation revisions (`manualFields`) across all entities
+/// under `<data_root>/chaldea-data/ai-translations/` for WebDAV personal revision sync.
+pub fn list_all_manual_translation_fields_from_root(
+    data_root: &Path,
+) -> Result<BTreeMap<String, BTreeMap<String, String>>, String> {
+    let dir = ai_translations_dir_for_root(data_root);
+    let mut out = BTreeMap::new();
+    if !dir.is_dir() {
+        return Ok(out);
+    }
+    let entries = fs::read_dir(&dir).map_err(|e| e.to_string())?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(rec) = serde_json::from_slice::<WikiAiTranslationRecord>(&raw) else {
+            continue;
+        };
+        let Some(manual) = rec.manual_fields else {
+            continue;
+        };
+        if manual.is_empty() {
+            continue;
+        }
+        let key = format!("{}_{}", rec.kind, rec.id);
+        let sorted: BTreeMap<String, String> = manual.into_iter().collect();
+        out.insert(key, sorted);
+    }
+    Ok(out)
+}
+
+/// Read-only helper checking whether a servant currently has missing official CN localization
+/// according to the loaded Chaldea index/detail. Returns `None` if Chaldea data is not loaded.
+pub fn servant_missing_official_cn_if_loaded(svt_id: i64) -> Option<bool> {
+    let detail = get_servant_detail_impl(svt_id, "cn").ok()?;
+    Some(!detail.untranslated_fields.is_empty())
+}
+
+/// Read-only helper returning basic servant metadata if Chaldea data is loaded.
+pub fn get_servant_basic_meta_if_loaded(
+    svt_id: i64,
+) -> Option<(i64, String, String, Option<i64>, Option<String>)> {
+    let detail = get_servant_detail_impl(svt_id, "cn").ok()?;
+    let data_ver = get_wiki_index_impl().ok().map(|idx| idx.data_version.to_string());
+    Some((
+        detail.collection_no,
+        detail.name_jp,
+        detail.name,
+        detail.bond_ce_id,
+        data_ver,
+    ))
+}
+
+fn normalize_ai_translation_lang(lang: Option<&str>) -> &'static str {
+    match lang.map(str::trim).filter(|s| !s.is_empty()) {
+        None => "zh-CN",
+        Some(raw) => crate::app_lang::AppLang::parse(raw).code(),
+    }
+}
+
+fn ai_translation_path_in_dir(
+    root: &Path,
+    kind: &str,
+    id: i64,
+    lang: Option<&str>,
+) -> Result<(PathBuf, &'static str), String> {
+    let k = sanitize_translation_kind(kind)?;
+    let resolved_lang = normalize_ai_translation_lang(lang);
+    let dir = root.join("ai-translations");
+    let filename = if resolved_lang == "zh-CN" {
+        format!("{k}_{id}.json")
+    } else {
+        format!("{k}_{id}_{resolved_lang}.json")
+    };
+    Ok((dir.join(filename), resolved_lang))
+}
+
+fn get_ai_translation_in_dir(
+    root: &Path,
+    kind: &str,
+    id: i64,
+    lang: Option<&str>,
+) -> Result<Option<WikiAiTranslationRecord>, String> {
+    let (path, resolved_lang) = ai_translation_path_in_dir(root, kind, id, lang)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read(&path).map_err(|e| e.to_string())?;
+    let mut rec =
+        serde_json::from_slice::<WikiAiTranslationRecord>(&raw).map_err(|e| e.to_string())?;
+    if rec
+        .target_lang
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none()
+    {
+        rec.target_lang = Some(resolved_lang.to_string());
+    }
+    Ok(Some(rec))
+}
+
+fn save_ai_translation_in_dir(
+    root: &Path,
+    mut record: WikiAiTranslationRecord,
+    lang: Option<&str>,
+) -> Result<WikiAiTranslationRecord, String> {
+    let requested_lang = lang
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            record
+                .target_lang
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    let (path, resolved_lang) =
+        ai_translation_path_in_dir(root, &record.kind, record.id, requested_lang)?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    // Preserve existing manual_fields if the incoming AI translation save did not specify them.
+    if record.manual_fields.is_none() && path.exists() {
+        if let Ok(raw) = fs::read(&path) {
+            if let Ok(prev) = serde_json::from_slice::<WikiAiTranslationRecord>(&raw) {
+                if prev.manual_fields.as_ref().is_some_and(|m| !m.is_empty()) {
+                    record.manual_fields = prev.manual_fields;
+                }
+            }
+        }
+    }
+    record.target_lang = Some(resolved_lang.to_string());
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+    fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    if fs::rename(&tmp, &path).is_err() {
+        fs::copy(&tmp, &path).map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(record)
+}
+
+fn set_ai_translation_enabled_in_dir(
+    root: &Path,
     kind: &str,
     id: i64,
     enabled: bool,
+    lang: Option<&str>,
 ) -> Result<Option<WikiAiTranslationRecord>, String> {
-    let Some(mut rec) = get_ai_translation_impl(kind, id)? else {
+    let resolved_lang = normalize_ai_translation_lang(lang);
+    let Some(mut rec) = get_ai_translation_in_dir(root, kind, id, Some(resolved_lang))? else {
         return Ok(None);
     };
     rec.enabled = enabled;
-    let saved = save_ai_translation_impl(rec)?;
+    let saved = save_ai_translation_in_dir(root, rec, Some(resolved_lang))?;
     Ok(Some(saved))
 }
 
-pub fn delete_ai_translation_impl(kind: &str, id: i64) -> Result<bool, String> {
-    let path = ai_translation_path(kind, id)?;
+fn delete_ai_translation_in_dir(
+    root: &Path,
+    kind: &str,
+    id: i64,
+    lang: Option<&str>,
+) -> Result<bool, String> {
+    let (path, _) = ai_translation_path_in_dir(root, kind, id, lang)?;
     if path.exists() {
         fs::remove_file(&path).map_err(|e| e.to_string())?;
         return Ok(true);
     }
     Ok(false)
+}
+
+pub fn get_ai_translation_impl(
+    kind: &str,
+    id: i64,
+    lang: Option<&str>,
+) -> Result<Option<WikiAiTranslationRecord>, String> {
+    let root = chaldea_root_dir()?;
+    get_ai_translation_in_dir(&root, kind, id, lang)
+}
+
+pub fn save_ai_translation_impl(
+    record: WikiAiTranslationRecord,
+    lang: Option<&str>,
+) -> Result<WikiAiTranslationRecord, String> {
+    let root = chaldea_root_dir()?;
+    save_ai_translation_in_dir(&root, record, lang)
+}
+
+pub fn set_ai_translation_enabled_impl(
+    kind: &str,
+    id: i64,
+    enabled: bool,
+    lang: Option<&str>,
+) -> Result<Option<WikiAiTranslationRecord>, String> {
+    let root = chaldea_root_dir()?;
+    set_ai_translation_enabled_in_dir(&root, kind, id, enabled, lang)
+}
+
+pub fn delete_ai_translation_impl(
+    kind: &str,
+    id: i64,
+    lang: Option<&str>,
+) -> Result<bool, String> {
+    let root = chaldea_root_dir()?;
+    delete_ai_translation_in_dir(&root, kind, id, lang)
 }
 
 // ============================================================================
@@ -17575,23 +18521,51 @@ pub fn chaldea_get_wiki_index() -> Result<WikiIndexPayload, String> {
 }
 
 #[tauri::command]
-pub fn chaldea_get_servant_detail(id: i64, region: Option<String>) -> Result<WikiServantDetail, String> {
-    get_servant_detail_impl(id, region.as_deref().unwrap_or("cn"))
+pub fn chaldea_get_servant_detail(
+    id: i64,
+    region: Option<String>,
+    lang: Option<String>,
+) -> Result<WikiServantDetail, String> {
+    let resolved_lang = resolve_request_wiki_lang(lang.as_deref());
+    with_wiki_lang(resolved_lang, || {
+        get_servant_detail_impl(id, region.as_deref().unwrap_or("cn"))
+    })
 }
 
 #[tauri::command]
-pub fn chaldea_get_ce_detail(id: i64, region: Option<String>) -> Result<WikiCeDetail, String> {
-    get_ce_detail_impl(id, region.as_deref().unwrap_or("cn"))
+pub fn chaldea_get_ce_detail(
+    id: i64,
+    region: Option<String>,
+    lang: Option<String>,
+) -> Result<WikiCeDetail, String> {
+    let resolved_lang = resolve_request_wiki_lang(lang.as_deref());
+    with_wiki_lang(resolved_lang, || {
+        get_ce_detail_impl(id, region.as_deref().unwrap_or("cn"))
+    })
 }
 
 #[tauri::command]
-pub fn chaldea_get_item_detail(id: i64, region: Option<String>) -> Result<WikiItemDetail, String> {
-    get_item_detail_impl(id, region.as_deref().unwrap_or("cn"))
+pub fn chaldea_get_item_detail(
+    id: i64,
+    region: Option<String>,
+    lang: Option<String>,
+) -> Result<WikiItemDetail, String> {
+    let resolved_lang = resolve_request_wiki_lang(lang.as_deref());
+    with_wiki_lang(resolved_lang, || {
+        get_item_detail_impl(id, region.as_deref().unwrap_or("cn"))
+    })
 }
 
 #[tauri::command]
-pub fn chaldea_get_mystic_code_detail(id: i64, region: Option<String>) -> Result<WikiMysticCodeDetail, String> {
-    get_mystic_code_detail_impl(id, region.as_deref().unwrap_or("cn"))
+pub fn chaldea_get_mystic_code_detail(
+    id: i64,
+    region: Option<String>,
+    lang: Option<String>,
+) -> Result<WikiMysticCodeDetail, String> {
+    let resolved_lang = resolve_request_wiki_lang(lang.as_deref());
+    with_wiki_lang(resolved_lang, || {
+        get_mystic_code_detail_impl(id, region.as_deref().unwrap_or("cn"))
+    })
 }
 
 pub fn get_skill_detail_impl(id: i64, region: &str) -> Result<WikiSkillDetail, String> {
@@ -17602,13 +18576,27 @@ pub fn get_skill_detail_impl(id: i64, region: &str) -> Result<WikiSkillDetail, S
 }
 
 #[tauri::command]
-pub fn chaldea_get_command_code_detail(id: i64, region: Option<String>) -> Result<WikiCommandCodeDetail, String> {
-    get_command_code_detail_impl(id, region.as_deref().unwrap_or("cn"))
+pub fn chaldea_get_command_code_detail(
+    id: i64,
+    region: Option<String>,
+    lang: Option<String>,
+) -> Result<WikiCommandCodeDetail, String> {
+    let resolved_lang = resolve_request_wiki_lang(lang.as_deref());
+    with_wiki_lang(resolved_lang, || {
+        get_command_code_detail_impl(id, region.as_deref().unwrap_or("cn"))
+    })
 }
 
 #[tauri::command]
-pub fn chaldea_get_skill_detail(id: i64, region: Option<String>) -> Result<WikiSkillDetail, String> {
-    get_skill_detail_impl(id, region.as_deref().unwrap_or("cn"))
+pub fn chaldea_get_skill_detail(
+    id: i64,
+    region: Option<String>,
+    lang: Option<String>,
+) -> Result<WikiSkillDetail, String> {
+    let resolved_lang = resolve_request_wiki_lang(lang.as_deref());
+    with_wiki_lang(resolved_lang, || {
+        get_skill_detail_impl(id, region.as_deref().unwrap_or("cn"))
+    })
 }
 
 #[tauri::command]
@@ -17620,23 +18608,33 @@ pub fn chaldea_query_catalog(query: CatalogQueryRequest) -> Result<Value, String
 pub async fn chaldea_get_servant_lore(
     id: i64,
     force_refresh: Option<bool>,
+    region: Option<String>,
+    lang: Option<String>,
 ) -> Result<WikiServantLore, String> {
-    get_servant_lore_impl(id, force_refresh.unwrap_or(false)).await
+    get_servant_lore_impl(
+        id,
+        force_refresh.unwrap_or(false),
+        region.as_deref(),
+        lang.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
 pub fn chaldea_get_ai_translation(
     kind: String,
     id: i64,
+    lang: Option<String>,
 ) -> Result<Option<WikiAiTranslationRecord>, String> {
-    get_ai_translation_impl(&kind, id)
+    get_ai_translation_impl(&kind, id, lang.as_deref())
 }
 
 #[tauri::command]
 pub fn chaldea_save_ai_translation(
     record: WikiAiTranslationRecord,
+    lang: Option<String>,
 ) -> Result<WikiAiTranslationRecord, String> {
-    save_ai_translation_impl(record)
+    save_ai_translation_impl(record, lang.as_deref())
 }
 
 #[tauri::command]
@@ -17644,13 +18642,73 @@ pub fn chaldea_set_ai_translation_enabled(
     kind: String,
     id: i64,
     enabled: bool,
+    lang: Option<String>,
 ) -> Result<Option<WikiAiTranslationRecord>, String> {
-    set_ai_translation_enabled_impl(&kind, id, enabled)
+    set_ai_translation_enabled_impl(&kind, id, enabled, lang.as_deref())
+}
+
+pub(crate) async fn fetch_bytes_gzip_pub(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    fetch_bytes_gzip(client, url).await
+}
+
+pub(crate) fn load_merged_mapping_data_value(raw_dir: &Path) -> Value {
+    let mappings = load_mappings(raw_dir);
+    serde_json::to_value(mappings).unwrap_or_else(|_| Value::Object(Map::new()))
+}
+
+pub(crate) fn get_similar_quest_ids_from_const_data(const_data: &Value, quest_id: i64) -> Vec<i64> {
+    let Some(remap) = const_data.get("sameQuestRemap").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut groups: HashMap<i64, BTreeSet<i64>> = HashMap::new();
+    for (k_str, v_val) in remap {
+        let Ok(k) = k_str.parse::<i64>() else {
+            continue;
+        };
+        let Some(v) = v_val.as_i64() else {
+            continue;
+        };
+        if k == v {
+            continue;
+        }
+        let entry = groups.entry(v).or_default();
+        entry.insert(k);
+        entry.insert(v);
+    }
+    let snapshot: Vec<BTreeSet<i64>> = groups.values().cloned().collect();
+    for group in snapshot {
+        for &id in &group {
+            groups.entry(id).or_default().extend(group.iter().copied());
+        }
+    }
+    let Some(set) = groups.get(&quest_id) else {
+        return Vec::new();
+    };
+    if set.len() <= 1 {
+        return Vec::new();
+    }
+    set.iter().copied().collect()
+}
+
+pub(crate) fn get_similar_quest_ids(quest_id: i64) -> Vec<i64> {
+    if let Ok(lookup) = ensure_raw_lookup() {
+        return get_similar_quest_ids_from_const_data(&lookup.const_data, quest_id);
+    }
+    if let Ok(root) = chaldea_root_dir() {
+        if let Ok(cd) = read_json_file(&root.join("raw").join("constData.json")) {
+            return get_similar_quest_ids_from_const_data(&cd, quest_id);
+        }
+    }
+    Vec::new()
 }
 
 #[tauri::command]
-pub fn chaldea_delete_ai_translation(kind: String, id: i64) -> Result<bool, String> {
-    delete_ai_translation_impl(&kind, id)
+pub fn chaldea_delete_ai_translation(
+    kind: String,
+    id: i64,
+    lang: Option<String>,
+) -> Result<bool, String> {
+    delete_ai_translation_impl(&kind, id, lang.as_deref())
 }
 
 #[cfg(debug_assertions)]
@@ -18628,8 +19686,10 @@ pub fn parse_ce_snapshot_in_dir(
         id,
         collection_no,
         name: name_cn,
+        name_tw: String::new(),
         name_jp,
         name_en: String::new(),
+        name_kr: String::new(),
         rarity: ce.get("rarity").and_then(|x| x.as_i64()).unwrap_or(0),
         cost: ce.get("cost").and_then(|x| x.as_i64()).unwrap_or(0),
         lv_max: ce.get("lvMax").and_then(|x| x.as_i64()).unwrap_or(100),
@@ -18719,8 +19779,10 @@ pub fn parse_cc_snapshot_in_dir(
         id,
         collection_no,
         name: name_cn,
+        name_tw: String::new(),
         name_jp,
         name_en: String::new(),
+        name_kr: String::new(),
         rarity: cc.get("rarity").and_then(|x| x.as_i64()).unwrap_or(0),
         illustrator: String::new(),
         comment,
@@ -21078,9 +22140,9 @@ mod tests {
             "explicit cancel must abort in-flight HTTP immediately, took {:?}",
             cancel_at.elapsed()
         );
-        assert_eq!(cancelled.unwrap_err(), SYNC_CANCELLED_ERR);
+        assert_eq!(cancelled.unwrap_err(), sync_cancelled_msg());
         let snap = get_status_snapshot();
-        assert_eq!(snap.error.as_deref(), Some(SYNC_CANCELLED_ERR));
+        assert_eq!(snap.error.as_deref(), Some(sync_cancelled_msg()));
         assert!(!is_sync_in_progress());
 
         // Subsequent retry must start clean and succeed without seeing stale cancellation.
@@ -21147,11 +22209,11 @@ mod tests {
         .await;
 
         assert!(saw_compiling.load(Ordering::SeqCst));
-        assert_eq!(cancelled.unwrap_err(), SYNC_CANCELLED_ERR);
+        assert_eq!(cancelled.unwrap_err(), sync_cancelled_msg());
         let snap = get_status_snapshot();
         assert_eq!(snap.phase, "error", "must never stay stuck in compiling");
         assert!(!snap.ready);
-        assert_eq!(snap.error.as_deref(), Some(SYNC_CANCELLED_ERR));
+        assert_eq!(snap.error.as_deref(), Some(sync_cancelled_msg()));
         assert!(
             index_lock().read().unwrap_or_else(|e| e.into_inner()).is_none(),
             "cancelled compiling run must not publish index_lock"
@@ -21824,8 +22886,10 @@ mod tests {
             id: 100100,
             collection_no: 2,
             name_cn: "呆毛王".to_string(),
+            name_tw: "阿爾托莉亞".to_string(),
             name_jp: "アルトリア".to_string(),
             name_en: "Artoria".to_string(),
+            name_kr: "아르토리아".to_string(),
             aliases: vec![],
             class_id: 1,
             class_name: "Saber".to_string(),
@@ -21876,5 +22940,238 @@ mod tests {
         assert_eq!(waterside.category, "field");
         assert_eq!(waterside.servant_count, 1);
         assert_eq!(waterside.enemy_count, 0);
+    }
+
+    #[test]
+    fn pick_region_name_and_multilang_formatters_cover_all_five_languages() {
+        // 1. pick_region_name handles all 5 regions including TW and KR
+        assert_eq!(
+            pick_region_name("阿尔托莉雅", "阿爾托莉亞", "アルトリア", "Artoria", "아르토리아", "tw"),
+            ("阿爾托莉亞".to_string(), true)
+        );
+        assert_eq!(
+            pick_region_name("阿尔托莉雅", "阿爾托莉亞", "アルトリア", "Artoria", "아르토리아", "kr"),
+            ("아르토리아".to_string(), true)
+        );
+        assert_eq!(
+            pick_region_name("阿尔托莉雅", "阿爾托莉亞", "アルトリア", "Artoria", "아르토리아", "na"),
+            ("Artoria".to_string(), true)
+        );
+        assert_eq!(
+            pick_region_name("阿尔托莉雅", "阿爾托莉亞", "アルトリア", "Artoria", "아르토리아", "jp"),
+            ("アルトリア".to_string(), true)
+        );
+        assert_eq!(
+            pick_region_name("阿尔托莉雅", "阿爾托莉亞", "アルトリア", "Artoria", "아르토리아", "cn"),
+            ("阿尔托莉雅".to_string(), true)
+        );
+
+        // 2. Structured label formatters localize cleanly across en-US, ja-JP, ko-KR, zh-TW, zh-CN
+        let sval: Map<String, Value> = serde_json::from_value(json!({"Count": 2, "Turn": 3})).unwrap();
+        with_wiki_lang(crate::app_lang::AppLang::EnUs, || {
+            assert_eq!(target_label_cn("ptAll"), "All Allies");
+            assert_eq!(buff_type_label_cn("upAtk"), "ATK Up");
+            assert_eq!(func_type_label_cn("gainNp"), "Charge NP");
+            assert_eq!(trigger_timing_cn("attackAfterFunction"), "After Attack");
+            assert_eq!(format_duration_hint(&sval).as_deref(), Some("2x · 3T"));
+            assert_eq!(voice_group_label("home"), "My Room");
+        });
+        with_wiki_lang(crate::app_lang::AppLang::JaJp, || {
+            assert_eq!(target_label_cn("ptAll"), "味方全体");
+            assert_eq!(buff_type_label_cn("upAtk"), "攻撃力アップ");
+            assert_eq!(func_type_label_cn("gainNp"), "NPチャージ");
+            assert_eq!(trigger_timing_cn("attackAfterFunction"), "攻撃後発動");
+            assert_eq!(format_duration_hint(&sval).as_deref(), Some("2回・3T"));
+            assert_eq!(voice_group_label("home"), "マイルーム");
+        });
+        with_wiki_lang(crate::app_lang::AppLang::KoKr, || {
+            assert_eq!(target_label_cn("ptAll"), "아군 전체");
+            assert_eq!(buff_type_label_cn("upAtk"), "공격력 증가");
+            assert_eq!(func_type_label_cn("gainNp"), "NP 충전");
+            assert_eq!(trigger_timing_cn("attackAfterFunction"), "공격 후 발동");
+            assert_eq!(format_duration_hint(&sval).as_deref(), Some("2회·3턴"));
+            assert_eq!(voice_group_label("home"), "마이룸");
+        });
+        with_wiki_lang(crate::app_lang::AppLang::ZhTw, || {
+            assert_eq!(target_label_cn("ptAll"), "己方全體");
+            assert_eq!(buff_type_label_cn("upAtk"), "攻擊力提升");
+            assert_eq!(voice_group_label("home"), "個人空間");
+        });
+        // Default (unset) remains ZhCn for deterministic audit regression tests
+        assert_eq!(target_label_cn("ptAll"), "己方全体");
+        assert_eq!(format_duration_hint(&sval).as_deref(), Some("2次·3回合"));
+    }
+
+    #[test]
+    fn ai_translation_cache_isolates_languages_and_preserves_legacy_zh_cn_path() {
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let unique = format!(
+            "fgaa_ai_translation_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        let _guard = TempDirGuard(root.clone());
+
+        let make_rec = |text: &str, target_lang: Option<&str>| WikiAiTranslationRecord {
+            kind: "servant".to_string(),
+            id: 2,
+            enabled: true,
+            model: "test-model".to_string(),
+            updated_at: "2026-12-21T00:00:00Z".to_string(),
+            target_lang: target_lang.map(str::to_string),
+            fields: HashMap::from([("name".to_string(), text.to_string())]),
+            manual_fields: None,
+        };
+
+        // 1. Legacy zh-CN file without targetLang on disk loads under None and "zh-CN"
+        let legacy_dir = root.join("ai-translations");
+        fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy_path = legacy_dir.join("servant_2.json");
+        fs::write(
+            &legacy_path,
+            serde_json::to_vec(&json!({
+                "kind": "servant",
+                "id": 2,
+                "enabled": true,
+                "model": "legacy-model",
+                "updatedAt": "2026-01-01T00:00:00Z",
+                "fields": { "name": "阿尔托莉雅" },
+                "manualFields": { "name": "呆毛王" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let cn_default = get_ai_translation_in_dir(&root, "servant", 2, None)
+            .unwrap()
+            .expect("legacy zh-CN file should load when lang is None");
+        assert_eq!(cn_default.fields.get("name").map(String::as_str), Some("阿尔托莉雅"));
+        assert_eq!(cn_default.target_lang.as_deref(), Some("zh-CN"));
+
+        let cn_explicit = get_ai_translation_in_dir(&root, "servant", 2, Some("zh-CN"))
+            .unwrap()
+            .expect("legacy zh-CN file should load when lang is zh-CN");
+        assert_eq!(cn_explicit.target_lang.as_deref(), Some("zh-CN"));
+
+        // 2. Non-zh-CN queries must NEVER fall back to legacy zh-CN cache
+        for other in ["en-US", "zh-TW", "ja-JP", "ko-KR"] {
+            assert!(
+                get_ai_translation_in_dir(&root, "servant", 2, Some(other))
+                    .unwrap()
+                    .is_none(),
+                "{other} must not fall back to zh-CN cache"
+            );
+        }
+
+        // 3. Re-saving zh-CN preserves existing manual_fields and stays on servant_2.json
+        let resaved_cn = save_ai_translation_in_dir(&root, make_rec("阿尔托莉雅·潘德拉贡", None), Some("zh-CN"))
+            .unwrap();
+        assert_eq!(resaved_cn.target_lang.as_deref(), Some("zh-CN"));
+        assert_eq!(
+            resaved_cn
+                .manual_fields
+                .as_ref()
+                .and_then(|m| m.get("name"))
+                .map(String::as_str),
+            Some("呆毛王")
+        );
+
+        // 4. Saving en-US writes servant_2_en-US.json without touching servant_2.json
+        let saved_en = save_ai_translation_in_dir(&root, make_rec("Artoria", None), Some("en-US"))
+            .unwrap();
+        assert_eq!(saved_en.target_lang.as_deref(), Some("en-US"));
+        assert!(legacy_dir.join("servant_2_en-US.json").exists());
+        assert!(legacy_path.exists());
+
+        // 5. Saving with target_lang embedded on record (lang arg None) routes to that language
+        let saved_ko = save_ai_translation_in_dir(
+            &root,
+            make_rec("아르토리아", Some("ko-KR")),
+            None,
+        )
+        .unwrap();
+        assert_eq!(saved_ko.target_lang.as_deref(), Some("ko-KR"));
+        assert!(legacy_dir.join("servant_2_ko-KR.json").exists());
+
+        // 6. Explicit lang param takes precedence and normalizes shorthand tags
+        let saved_tw = save_ai_translation_in_dir(
+            &root,
+            make_rec("阿爾托莉亞", Some("en-US")),
+            Some("zh-Hant"),
+        )
+        .unwrap();
+        assert_eq!(saved_tw.target_lang.as_deref(), Some("zh-TW"));
+        assert!(legacy_dir.join("servant_2_zh-TW.json").exists());
+
+        // 7. Verify all cached languages read back independently
+        assert_eq!(
+            get_ai_translation_in_dir(&root, "servant", 2, Some("zh-CN"))
+                .unwrap()
+                .unwrap()
+                .fields
+                .get("name")
+                .map(String::as_str),
+            Some("阿尔托莉雅·潘德拉贡")
+        );
+        assert_eq!(
+            get_ai_translation_in_dir(&root, "servant", 2, Some("en-US"))
+                .unwrap()
+                .unwrap()
+                .fields
+                .get("name")
+                .map(String::as_str),
+            Some("Artoria")
+        );
+        assert_eq!(
+            get_ai_translation_in_dir(&root, "servant", 2, Some("ko-KR"))
+                .unwrap()
+                .unwrap()
+                .fields
+                .get("name")
+                .map(String::as_str),
+            Some("아르토리아")
+        );
+        assert_eq!(
+            get_ai_translation_in_dir(&root, "servant", 2, Some("zh-TW"))
+                .unwrap()
+                .unwrap()
+                .fields
+                .get("name")
+                .map(String::as_str),
+            Some("阿爾托莉亞")
+        );
+
+        // 8. Toggling enabled and deleting stay strictly isolated per language
+        let toggled_en = set_ai_translation_enabled_in_dir(&root, "servant", 2, false, Some("en-US"))
+            .unwrap()
+            .expect("en-US record exists");
+        assert!(!toggled_en.enabled);
+        assert!(
+            get_ai_translation_in_dir(&root, "servant", 2, Some("zh-CN"))
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            get_ai_translation_in_dir(&root, "servant", 2, Some("ko-KR"))
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
+
+        assert!(delete_ai_translation_in_dir(&root, "servant", 2, Some("en-US")).unwrap());
+        assert!(get_ai_translation_in_dir(&root, "servant", 2, Some("en-US")).unwrap().is_none());
+        assert!(get_ai_translation_in_dir(&root, "servant", 2, Some("zh-CN")).unwrap().is_some());
+        assert!(get_ai_translation_in_dir(&root, "servant", 2, Some("ko-KR")).unwrap().is_some());
+        assert!(!delete_ai_translation_in_dir(&root, "servant", 2, Some("ja-JP")).unwrap());
     }
 }

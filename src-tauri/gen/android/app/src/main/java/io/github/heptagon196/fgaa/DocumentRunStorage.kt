@@ -21,10 +21,14 @@ class DocumentRunStorage(
     private val resolver: ContentResolver,
     private val tree: Uri,
     private val temporaryRoot: Path,
+    private val activeServer: String? = null,
 ) : RunStorage {
     private val temporary = JvmStorageProvider(temporaryRoot)
     private val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
     private data class Entry(val name: String, val uri: Uri, val directory: Boolean)
+
+    override fun forServer(server: GameServer): RunStorage =
+        DocumentRunStorage(resolver, tree, temporaryRoot, server.simple)
 
     init { require(tree.scheme == "content" && DocumentsContract.isTreeUri(tree)) { "Expected a document tree" } }
 
@@ -76,20 +80,39 @@ class DocumentRunStorage(
         return checkNotNull(DocumentsContract.createDocument(resolver, parent, mime, name)) { "Cannot create data file" }
     }
 
-    private fun kindPath(kind: SupportImageKind) = "support/${kind.name.lowercase(Locale.ROOT)}"
-    private fun imagePath(kind: SupportImageKind, name: String): String {
+    private fun normalizeServer(server: String?): String? {
+        val trimmed = server?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        return when (trimmed.lowercase(Locale.ROOT)) {
+            "shared", "legacy", "all" -> null
+            "cn" -> "Cn"
+            "jp", "jp bfgo" -> "Jp"
+            "en", "en bfgo", "na" -> "En"
+            "tw" -> "Tw"
+            "kr" -> "Kr"
+            else -> error("Unsupported support image server: $trimmed")
+        }
+    }
+
+    private fun kindPath(kind: SupportImageKind, server: String? = null): String {
+        val simple = normalizeServer(server)
+        val leaf = kind.name.lowercase(Locale.ROOT)
+        return if (simple != null) "support/$simple/$leaf" else "support/$leaf"
+    }
+
+    private fun imagePath(kind: SupportImageKind, name: String, server: String? = null): String {
         val segments = parts(name)
         require(segments.size <= 2 && name.toByteArray(Charsets.UTF_8).size <= 240 &&
             name.endsWith(".png", true) && !name.lowercase(Locale.ROOT).contains("nomedia")) { "Invalid image name" }
-        return "${kindPath(kind)}/$name"
+        return "${kindPath(kind, server)}/$name"
     }
-    fun imageFiles(kind: SupportImageKind): List<String> = children(folder(kindPath(kind))).flatMap { entry ->
+    fun imageFiles(kind: SupportImageKind, server: String? = null): List<String> = children(folder(kindPath(kind, server))).flatMap { entry ->
         if (entry.directory) children(entry.uri).filterNot { it.directory }.map { "${entry.name}/${it.name}" }
         else listOf(entry.name)
-    }.filter { runCatching { imagePath(kind, it) }.isSuccess }.sorted()
+    }.filter { runCatching { imagePath(kind, it, server) }.isSuccess }.sorted()
 
-    fun preview(kind: SupportImageKind, name: String): ByteArray {
-        val segments = parts(imagePath(kind, name))
+    fun preview(kind: SupportImageKind, name: String, server: String? = null): ByteArray {
+        val segments = parts(imagePath(kind, name, server))
         val parent = folder(segments.dropLast(1).joinToString("/"))
         val entry = children(parent).find { it.name == segments.last() && !it.directory } ?: error("Image not found")
         return checkNotNull(resolver.openInputStream(entry.uri)).use { input ->
@@ -107,8 +130,8 @@ class DocumentRunStorage(
         }
     }
 
-    fun importImage(kind: SupportImageKind, name: String, bytes: ByteArray, skipExisting: Boolean = false): Boolean {
-        val segments = parts(imagePath(kind, name))
+    fun importImage(kind: SupportImageKind, name: String, bytes: ByteArray, skipExisting: Boolean = false, server: String? = null): Boolean {
+        val segments = parts(imagePath(kind, name, server))
         validatePng(bytes)
         val parent = folder(segments.dropLast(1).joinToString("/"))
         if (children(parent).any { it.name == segments.last() }) {
@@ -159,13 +182,18 @@ class DocumentRunStorage(
     override fun withSupportImageSession(outcome: ScriptOutcome) = temporary.withSupportImageSession(outcome)
 
     override fun writeSupportImage(kind: SupportImageKind, name: String): OutputStream =
-        checkNotNull(resolver.openOutputStream(document("${kindPath(kind)}/$name", "image/png"), "wt")) {
+        checkNotNull(resolver.openOutputStream(document("${kindPath(kind, activeServer)}/$name", "image/png"), "wt")) {
             "Cannot write support image"
         }
 
     override fun readSupportImage(kind: SupportImageKind, name: String): List<InputStream> {
         require(parts(name).size == 1) { "Support reference must be a file or group" }
-        val target = children(folder(kindPath(kind))).find { it.name == name } ?: error("Support image not found: $name")
+        val scoped = activeServer?.let { srv ->
+            children(folder(kindPath(kind, srv))).find { it.name == name }
+        }
+        val target = scoped
+            ?: children(folder(kindPath(kind, null))).find { it.name == name }
+            ?: error("Support image not found: $name")
         val entries = if (target.directory) children(target.uri).filterNot { it.name.lowercase(Locale.ROOT).contains("nomedia") }.sortedBy { it.name } else listOf(target)
         check(entries.isNotEmpty()) { "Support image group is empty" }
         val streams = mutableListOf<InputStream>()
@@ -181,7 +209,13 @@ class DocumentRunStorage(
         }
     }
 
-    override fun list(kind: SupportImageKind): List<String> = children(folder(kindPath(kind)))
+    override fun list(kind: SupportImageKind): List<String> = if (activeServer != null) {
+        (list(kind, activeServer) + list(kind, null)).distinct().sorted()
+    } else {
+        list(kind, null)
+    }
+
+    fun list(kind: SupportImageKind, server: String?): List<String> = children(folder(kindPath(kind, server)))
         .map { it.name }.filterNot { it.lowercase(Locale.ROOT).contains("nomedia") }.sorted()
 
     private fun uniqueName() = "${System.currentTimeMillis()}-${UUID.randomUUID()}"

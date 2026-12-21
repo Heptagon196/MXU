@@ -14,7 +14,15 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { formButtonClass, primaryButtonClass } from '@/components/FormControls';
+import { toast } from 'sonner';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import {
+  CheckboxInput,
+  formButtonClass,
+  formInputClass,
+  primaryButtonClass,
+} from '@/components/FormControls';
+import { SelectInput } from '@/components/ui/SelectInput';
 import { validateFga, type BattleEntry, type FgaConfig } from '../battleLibrary';
 import { useBattleStore } from '../battleStore';
 import { ConfigSubpage } from '../ConfigSubpage';
@@ -25,7 +33,9 @@ import {
   buildPartyDiscussionTitle,
   buildSkillDiscussionTitle,
   extractOnlinePartyMeta,
+  matchesUgcRegionFilter,
   parsePartyCollectionArchive,
+  resolveDiscussionRegion,
   sanitizePartyForSharing,
 } from './partySanitizer';
 import {
@@ -48,18 +58,36 @@ import type {
   GitHubRepoInspectResult,
   GitHubRepoRef,
   OnlineAiSkillMeta,
+  OnlineLocalizationRepoMeta,
   OnlinePartyCollectionMeta,
   UgcDiscussionKind,
   UgcDiscussionSummary,
   UgcLoadedDiscussion,
   UgcManualSubmission,
   UgcPublishPayload,
+  UgcRegion,
   UgcSettings,
   UgcTokenStatus,
 } from './types';
+import {
+  buildLocalizationRepoDiscussionTitle,
+  importSingleServantPack,
+  matchesLocalizationFilters,
+  subscribeLocalizationRepo,
+} from '../chaldea/localization/wikiLocBridge';
+export { matchesLocalizationFilters };
+import {
+  ALL_LOCALIZATION_MODULES,
+  type LocalizationModule,
+  type ServantLocalizationPack,
+} from '../chaldea/localization/types';
+import { useWikiLocalizationStore } from '../chaldea/localization/useWikiLocalizationStore';
+
+const UGC_REGION_OPTIONS: ReadonlyArray<'ALL' | UgcRegion> = ['ALL', 'cn', 'jp', 'na', 'tw', 'kr'];
 
 export interface UgcPlazaModalProps {
   kind: UgcDiscussionKind;
+  embedded?: boolean;
   initialTab?: 'browse' | 'publish';
   initialShareParty?: BattleEntry | null;
   initialShareCollection?: BattleCollectionRecord | null;
@@ -70,6 +98,10 @@ export interface UgcPlazaModalProps {
   onImportDiscussionSkill?(pkg: ExternalSkillPackageInput, originUrl: string, authorLogin: string): void;
   /** Called when a GitHub repo AI skill index post is selected for inspection & install. */
   onInspectSkillRepo?(repoRef: GitHubRepoRef, discussionUrl: string): void;
+  /** Called when a GitHub localization repo post is selected or subscribed. */
+  onSubscribeLocalizationRepo?(repoRef: GitHubRepoRef, discussionUrl: string): void;
+  /** Called after a single-servant localization pack is installed from the plaza. */
+  onInstalledLocalizationPack?(svtId: number): void;
 }
 
 function downloadBase64Attachment(fileName: string, base64: string): void {
@@ -89,6 +121,7 @@ function downloadBase64Attachment(fileName: string, base64: string): void {
 
 export function UgcPlazaModal({
   kind,
+  embedded = false,
   initialTab = 'browse',
   initialShareParty = null,
   initialShareCollection = null,
@@ -96,6 +129,8 @@ export function UgcPlazaModal({
   onSubscribePartyRepo,
   onImportDiscussionSkill,
   onInspectSkillRepo,
+  onSubscribeLocalizationRepo,
+  onInstalledLocalizationPack,
 }: UgcPlazaModalProps) {
   const { t } = useTranslation('fgaa');
   const battleEntries = useBattleStore((s) => s.library.entries);
@@ -117,6 +152,9 @@ export function UgcPlazaModal({
 
   // Browse state
   const [query, setQuery] = useState('');
+  const [regionFilter, setRegionFilter] = useState<'ALL' | UgcRegion>('ALL');
+  const [locTypeFilter, setLocTypeFilter] = useState<'all' | 'single_pack' | 'repo'>('all');
+  const [locModuleFilter, setLocModuleFilter] = useState<LocalizationModule | null>(null);
   const [mineOnly, setMineOnly] = useState(false);
   const [directUrl, setDirectUrl] = useState('');
   const [listMode, setListMode] = useState<'graphql' | 'public_html' | null>(null);
@@ -126,14 +164,23 @@ export function UgcPlazaModal({
   const [nextPage, setNextPage] = useState<number | null>(null);
   const [loadingList, setLoadingList] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [downloadingDetail, setDownloadingDetail] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<UgcDiscussionSummary | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<UgcLoadedDiscussion | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Publish state
   const [publishMode, setPublishMode] = useState<
-    'single_party' | 'collection_archive' | 'collection_repo' | 'single_skill' | 'skill_repo'
+    | 'single_party'
+    | 'collection_archive'
+    | 'collection_repo'
+    | 'single_skill'
+    | 'skill_repo'
+    | 'localization_repo'
   >(() => {
+    if (kind === 'localization') return 'localization_repo';
     if (kind === 'skill') return 'single_skill';
     if (initialShareCollection) {
       return initialShareCollection.kind === 'github_repo_subscription'
@@ -156,6 +203,7 @@ export function UgcPlazaModal({
   const [publishRepoInspect, setPublishRepoInspect] = useState<GitHubRepoInspectResult | null>(
     null,
   );
+  const [inspectingPublishRepo, setInspectingPublishRepo] = useState(false);
   const [stripLocalPaths, setStripLocalPaths] = useState(false);
   const [clearNotes, setClearNotes] = useState(false);
   const [publishTitle, setPublishTitle] = useState('');
@@ -169,6 +217,18 @@ export function UgcPlazaModal({
     () => settings.sources.filter((s) => s.enabled),
     [settings.sources],
   );
+
+  const visibleItems = useMemo(() => {
+    if (kind === 'party') {
+      return items.filter((item) => matchesUgcRegionFilter(item, regionFilter));
+    }
+    if (kind === 'localization') {
+      return items.filter((item) =>
+        matchesLocalizationFilters(item, locTypeFilter, locModuleFilter),
+      );
+    }
+    return items;
+  }, [items, kind, regionFilter, locTypeFilter, locModuleFilter]);
 
   useEffect(() => {
     void Promise.all([ugcGetSettings(), ugcTokenStatus()])
@@ -256,21 +316,27 @@ export function UgcPlazaModal({
   };
 
   const handleDeleteDiscussion = async (discussionId: string) => {
+    if (deletingId) return;
+    setDeletingId(discussionId);
     setErrorMessage(null);
     try {
       const res = await ugcDeleteDiscussion({ sourceId, discussionId });
       if (res.deleted) {
         setItems((prev) => prev.filter((item) => item.id !== discussionId));
         if (selectedDetail?.id === discussionId) setSelectedDetail(null);
-        setStatusMessage('已删除本人投稿帖');
+        setStatusMessage(t('ugc.plaza.deletedPost'));
       }
+      setPendingDeleteItem(null);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingId(null);
     }
   };
 
   const handleDownloadDetail = async () => {
-    if (!selectedDetail) return;
+    if (!selectedDetail || downloadingDetail) return;
+    setDownloadingDetail(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
@@ -284,7 +350,10 @@ export function UgcPlazaModal({
           const archive = parsePartyCollectionArchive(JSON.stringify(selectedDetail.payload));
           const { collection } = await importCollectionArchive(archive, selectedDetail.url);
           setStatusMessage(
-            `已下载为本地合集「${collection.name}」（共 ${collection.entryIds.length} 队；一次性导入，无远程订阅轮询）`,
+            t('ugc.plaza.downloadedCollection', {
+              name: collection.name,
+              count: collection.entryIds.length,
+            }),
           );
           return;
         }
@@ -293,7 +362,65 @@ export function UgcPlazaModal({
           addBattle(validated);
           await saveBattle();
           setStatusMessage(
-            `已下载为本地配队「${String(validated.autoskill_name || selectedDetail.title)}」`,
+            t('ugc.plaza.downloadedParty', {
+              name: String(validated.autoskill_name || selectedDetail.title),
+            }),
+          );
+          return;
+        }
+      } else if (kind === 'localization') {
+        if (selectedDetail.isSubscribable && selectedDetail.repoRef) {
+          if (onSubscribeLocalizationRepo) {
+            onSubscribeLocalizationRepo(selectedDetail.repoRef, selectedDetail.url);
+            return;
+          }
+          const meta = selectedDetail.meta as Partial<OnlineLocalizationRepoMeta> | null;
+          const res = await subscribeLocalizationRepo({
+            repoRef: selectedDetail.repoRef,
+            discussionUrl: selectedDetail.url,
+            options: {
+              name: meta?.displayName || selectedDetail.title,
+              description: meta?.description || selectedDetail.introduction || '',
+              targetLocale: meta?.targetLocale === 'zh-TW' ? 'zh-TW' : 'zh-CN',
+              enabledModules: meta?.moduleCoverage?.length
+                ? meta.moduleCoverage
+                : [...ALL_LOCALIZATION_MODULES],
+              syncScope: 'all_servants',
+              autoUpdatePolicy: 'auto_apply_safe',
+            },
+          });
+          await Promise.all([
+            useWikiLocalizationStore.getState().loadConfig().catch(() => {}),
+            useWikiLocalizationStore.getState().loadMergedIndex().catch(() => {}),
+          ]);
+          setStatusMessage(
+            t('wikiLoc.plaza.subscribedLocRepo', { name: res.subscription.name }),
+          );
+          return;
+        }
+        if (selectedDetail.payload && typeof selectedDetail.payload === 'object') {
+          const pack = selectedDetail.payload as ServantLocalizationPack;
+          const mods = pack.meta?.modules?.length
+            ? pack.meta.modules
+            : [...ALL_LOCALIZATION_MODULES];
+          const record = await importSingleServantPack({
+            pack,
+            sourceMeta: {
+              sourceKind: 'discussion',
+              originUrl: selectedDetail.url,
+              author: selectedDetail.authorLogin || pack.meta?.author || null,
+              title: selectedDetail.title,
+            },
+            selectedModules: mods,
+          });
+          await Promise.all([
+            useWikiLocalizationStore.getState().loadConfig().catch(() => {}),
+            useWikiLocalizationStore.getState().loadMergedIndex().catch(() => {}),
+            useWikiLocalizationStore.getState().resolveServant(record.svtId, true).catch(() => {}),
+          ]);
+          onInstalledLocalizationPack?.(record.svtId);
+          setStatusMessage(
+            t('wikiLoc.plaza.installedSinglePack', { name: record.servantName || selectedDetail.title }),
           );
           return;
         }
@@ -310,9 +437,11 @@ export function UgcPlazaModal({
           return;
         }
       }
-      setErrorMessage('该帖子未包含可识别的数据载荷');
+      setErrorMessage(t('ugc.plaza.invalidPayload'));
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloadingDetail(false);
     }
   };
 
@@ -357,16 +486,30 @@ export function UgcPlazaModal({
   }, [publishMode, selectedCollection, battleEntries, stripLocalPaths, clearNotes]);
 
   const handleInspectPublishRepo = async () => {
-    if (!publishRepoUrl.trim()) return;
+    if (!publishRepoUrl.trim() || inspectingPublishRepo) return;
+    setInspectingPublishRepo(true);
     setErrorMessage(null);
     try {
       const res = await ugcInspectGitHubRepo({
         url: publishRepoUrl.trim(),
-        expectedKind: publishMode === 'collection_repo' ? 'party_collection' : 'ai_skill',
+        expectedKind:
+          publishMode === 'collection_repo'
+            ? 'party_collection'
+            : publishMode === 'localization_repo'
+              ? 'wiki_localization_repo'
+              : 'ai_skill',
       });
       setPublishRepoInspect(res);
       if (!publishTitle.trim()) {
-        if (res.collectionSummary) {
+        if (res.localizationRepoSummary) {
+          setPublishTitle(
+            buildLocalizationRepoDiscussionTitle({
+              displayName: res.localizationRepoSummary.name,
+              targetLocale: res.localizationRepoSummary.targetLocale,
+              servantCount: res.localizationRepoSummary.servantCount,
+            }),
+          );
+        } else if (res.collectionSummary) {
           setPublishTitle(
             buildCollectionDiscussionTitle({
               schemaVersion: 1,
@@ -405,6 +548,17 @@ export function UgcPlazaModal({
       }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInspectingPublishRepo(false);
+    }
+  };
+
+  const handleCopyManualText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(t('ugc.plaza.copiedNotice'));
+    } catch {
+      toast.error(t('ugc.plaza.copyFailedNotice'));
     }
   };
 
@@ -416,7 +570,7 @@ export function UgcPlazaModal({
     const now = new Date().toISOString();
 
     if (publishMode === 'single_party') {
-      if (!partySanitization) throw new Error('请选择要分享的配队');
+      if (!partySanitization) throw new Error(t('ugc.plaza.errSelectParty'));
       const meta = extractOnlinePartyMeta(partySanitization.sanitized, {
         tags,
         description: publishIntro.trim(),
@@ -433,7 +587,7 @@ export function UgcPlazaModal({
 
     if (publishMode === 'collection_archive') {
       if (!selectedCollection || !collectionArchivePreview) {
-        throw new Error('请选择包含有效配队的合集');
+        throw new Error(t('ugc.plaza.errSelectCollection'));
       }
       const meta: OnlinePartyCollectionMeta = {
         schemaVersion: 1,
@@ -463,7 +617,7 @@ export function UgcPlazaModal({
 
     if (publishMode === 'collection_repo') {
       if (!publishRepoInspect?.collectionSummary) {
-        throw new Error('请先预检 GitHub 配队仓库地址');
+        throw new Error(t('ugc.plaza.errInspectPartyRepo'));
       }
       const cs = publishRepoInspect.collectionSummary;
       const meta: OnlinePartyCollectionMeta = {
@@ -491,9 +645,52 @@ export function UgcPlazaModal({
       };
     }
 
+    if (publishMode === 'localization_repo') {
+      if (!publishRepoInspect?.localizationRepoSummary) {
+        throw new Error(t('wikiLoc.plaza.errInspectLocRepo'));
+      }
+      const ls = publishRepoInspect.localizationRepoSummary;
+      const meta: OnlineLocalizationRepoMeta = {
+        schemaVersion: 1,
+        kind: 'fgaa.onlineLocalizationRepo',
+        id: ls.id,
+        displayName: ls.name,
+        description: publishIntro.trim() || ls.description,
+        targetLocale: ls.targetLocale === 'zh-TW' ? 'zh-TW' : 'zh-CN',
+        servantCount: ls.servantCount,
+        entityCount: ls.entityCount,
+        moduleCoverage: ls.moduleCoverage.length ? ls.moduleCoverage : [...ALL_LOCALIZATION_MODULES],
+        isRepoSubscription: true,
+        previewServants: ls.previewServants.slice(0, 12).map((p) => ({
+          svtId: p.svtId,
+          collectionNo: p.collectionNo,
+          nameCn: p.nameCn || p.nameJp || `ID ${p.svtId}`,
+          modules: p.modules,
+        })),
+        tags,
+        createdAt: now,
+        updatedAt: now,
+      };
+      return {
+        title:
+          publishTitle.trim() ||
+          buildLocalizationRepoDiscussionTitle({
+            displayName: meta.displayName,
+            targetLocale: meta.targetLocale,
+            servantCount: meta.servantCount,
+          }),
+        payload: {
+          marker: 'localization_repo',
+          meta,
+          repoRef: publishRepoInspect.repoRef,
+          expectedRepoKind: 'wiki_localization_repo',
+        },
+      };
+    }
+
     if (publishMode === 'single_skill') {
       const skill = installedSkills.find((s) => s.record.qualifiedId === selectedSkillId);
-      if (!skill) throw new Error('请选择要分享的外部 AI 技能');
+      if (!skill) throw new Error(t('ugc.plaza.errSelectSkill'));
       const meta: OnlineAiSkillMeta = {
         schemaVersion: 1,
         kind: 'fgaa.onlineAiSkill',
@@ -519,7 +716,7 @@ export function UgcPlazaModal({
     }
 
     if (!publishRepoInspect || publishRepoInspect.skillItems.length === 0) {
-      throw new Error('请先预检 GitHub 技能仓库地址');
+      throw new Error(t('ugc.plaza.errInspectSkillRepo'));
     }
     const first = publishRepoInspect.skillItems[0];
     const expectedRepoKind =
@@ -592,43 +789,50 @@ export function UgcPlazaModal({
         : [];
   const hasLocalPathWarning = activeSanitizerWarnings.some((w) => w.kind === 'local_path');
 
-  return (
-    <ConfigSubpage
-      title={kind === 'party' ? t('ugc.plaza.titleParty') : t('ugc.plaza.titleSkill')}
-      onClose={onClose}
-    >
-      <div className="p-4 max-w-4xl mx-auto space-y-4 text-sm">
+  const modalTitle =
+    kind === 'party'
+      ? t('ugc.plaza.titleParty')
+      : kind === 'localization'
+        ? t('wikiLoc.plaza.titleLocalization')
+        : t('ugc.plaza.titleSkill');
+
+  const bodyContent = (
+      <div className={embedded ? 'space-y-4 text-sm' : 'p-4 max-w-4xl mx-auto space-y-4 text-sm'}>
         {/* Top bar: tabs + source selector */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-          <div className="flex items-center gap-1.5">
+          <div role="tablist" aria-label={modalTitle} className="flex items-center gap-1.5">
             <button
               type="button"
+              role="tab"
+              aria-selected={tab === 'browse'}
               onClick={() => setTab('browse')}
-              className={`${formButtonClass} ${tab === 'browse' ? 'bg-accent/15 text-accent border-accent/40' : ''}`}
+              className={`${formButtonClass} min-h-[40px] sm:min-h-0 ${tab === 'browse' ? 'bg-accent/15 text-accent border-accent/40' : ''}`}
             >
               {t('ugc.plaza.browseTab')}
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={tab === 'publish'}
               onClick={() => setTab('publish')}
-              className={`${formButtonClass} ${tab === 'publish' ? 'bg-accent/15 text-accent border-accent/40' : ''}`}
+              className={`${formButtonClass} min-h-[40px] sm:min-h-0 ${tab === 'publish' ? 'bg-accent/15 text-accent border-accent/40' : ''}`}
             >
               {t('ugc.plaza.publishTab')}
             </button>
           </div>
-          <div className="flex items-center gap-2 text-xs">
-            <select
-              aria-label="社区源"
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <SelectInput
+              aria-label={t('ugc.plaza.sourceSelectorLabel')}
               value={sourceId}
-              onChange={(e) => setSourceId(e.target.value)}
-              className="rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs"
+              onValueChange={setSourceId}
+              className="min-w-[160px]"
             >
               {enabledSources.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.displayName}
+                  {s.id === 'official' ? t('ugc.settings.officialSourceName') : s.displayName}
                 </option>
               ))}
-            </select>
+            </SelectInput>
             {listMode && (
               <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] text-text-secondary">
                 {listMode === 'graphql'
@@ -642,7 +846,7 @@ export function UgcPlazaModal({
         {errorMessage && (
           <div
             role="alert"
-            className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-600 dark:text-rose-300"
+            className="rounded-xl border border-error/30 bg-error/10 p-3 text-xs text-error"
           >
             {errorMessage}
           </div>
@@ -661,19 +865,22 @@ export function UgcPlazaModal({
           <div className="space-y-3">
             {/* Search & direct URL import */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-              <div className="flex gap-1.5">
+              <div className="flex min-w-0 flex-wrap gap-1.5">
                 <input
                   type="text"
+                  aria-label={t('ugc.plaza.searchButtonAria')}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void fetchList(false);
                   }}
                   placeholder={t('ugc.plaza.searchPlaceholder')}
-                  className="flex-1 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs"
+                  className={`${formInputClass} min-w-0 flex-1 rounded-lg bg-bg-primary text-xs`}
                 />
                 <button
                   type="button"
+                  aria-label={t('ugc.plaza.searchButtonAria')}
+                  title={t('ugc.plaza.searchButtonAria')}
                   disabled={loadingList}
                   onClick={() => void fetchList(false)}
                   className={formButtonClass}
@@ -681,13 +888,14 @@ export function UgcPlazaModal({
                   <Search size={14} />
                 </button>
               </div>
-              <div className="flex gap-1.5">
+              <div className="flex min-w-0 flex-wrap gap-1.5">
                 <input
                   type="url"
+                  aria-label={t('ugc.plaza.importByUrl')}
                   value={directUrl}
                   onChange={(e) => setDirectUrl(e.target.value)}
                   placeholder={t('ugc.plaza.importByUrlPlaceholder')}
-                  className="flex-1 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs"
+                  className={`${formInputClass} min-w-0 flex-1 rounded-lg bg-bg-primary text-xs`}
                 />
                 <button
                   type="button"
@@ -695,13 +903,104 @@ export function UgcPlazaModal({
                   onClick={() => void handleLoadByUrl()}
                   className={formButtonClass}
                 >
-                  <Link2 size={14} />
+                  {loadingDetail ? <Loader2 size={14} className="animate-spin text-accent" /> : <Link2 size={14} />}
                   <span>{t('ugc.plaza.importByUrl')}</span>
                 </button>
               </div>
             </div>
 
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              {kind === 'party' && (
+                <div
+                  className="flex flex-wrap items-center gap-1"
+                  data-testid="fgaa-ugc-region-filter"
+                  role="group"
+                  aria-label={t('ugc.plaza.regionGroupAria')}
+                >
+                  <span className="text-text-secondary mr-1">
+                    {t('ugc.plaza.regionFilterLabel')}
+                  </span>
+                  {UGC_REGION_OPTIONS.map((reg) => {
+                    const active = regionFilter === reg;
+                    return (
+                      <button
+                        key={reg}
+                        type="button"
+                        aria-pressed={active}
+                        data-testid={`fgaa-ugc-region-btn-${reg.toLowerCase()}`}
+                        onClick={() => setRegionFilter(reg)}
+                        className={`min-h-[40px] sm:min-h-0 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                          active
+                            ? 'border-accent bg-accent/15 text-accent'
+                            : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+                        }`}
+                      >
+                        {reg === 'ALL' ? t('ugc.plaza.regionAll') : reg.toUpperCase()}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {kind === 'localization' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div
+                    className="flex flex-wrap items-center gap-1"
+                    data-testid="fgaa-ugc-loc-type-filter"
+                    role="group"
+                    aria-label={t('ugc.plaza.typeGroupAria')}
+                  >
+                    {(
+                      [
+                        ['all', t('wikiLoc.plaza.typeAll')],
+                        ['single_pack', t('wikiLoc.plaza.typeSinglePack')],
+                        ['repo', t('wikiLoc.plaza.typeRepo')],
+                      ] as const
+                    ).map(([typeKey, label]) => (
+                      <button
+                        key={typeKey}
+                        type="button"
+                        aria-pressed={locTypeFilter === typeKey}
+                        data-testid={`fgaa-ugc-loc-type-${typeKey}`}
+                        onClick={() => setLocTypeFilter(typeKey)}
+                        className={`min-h-[40px] sm:min-h-0 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                          locTypeFilter === typeKey
+                            ? 'border-accent bg-accent/15 text-accent'
+                            : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div
+                    className="flex flex-wrap items-center gap-1"
+                    data-testid="fgaa-ugc-loc-module-filter"
+                    role="group"
+                    aria-label={t('ugc.plaza.moduleGroupAria')}
+                  >
+                    <span className="text-text-secondary">{t('wikiLoc.plaza.moduleFilterLabel')}</span>
+                    {ALL_LOCALIZATION_MODULES.map((mod) => {
+                      const active = locModuleFilter === mod;
+                      return (
+                        <button
+                          key={mod}
+                          type="button"
+                          aria-pressed={active}
+                          data-testid={`fgaa-ugc-loc-mod-${mod}`}
+                          onClick={() => setLocModuleFilter(active ? null : mod)}
+                          className={`min-h-[40px] sm:min-h-0 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                            active
+                              ? 'border-accent bg-accent/15 text-accent'
+                              : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+                          }`}
+                        >
+                          {t(`wikiLoc.module.${mod}`)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <label
                 className={`inline-flex items-center gap-1.5 ${
                   tokenStatus.configured && tokenStatus.enabled
@@ -714,8 +1013,7 @@ export function UgcPlazaModal({
                     : t('ugc.plaza.mineOnlyNeedToken')
                 }
               >
-                <input
-                  type="checkbox"
+                <CheckboxInput
                   disabled={!tokenStatus.configured || !tokenStatus.enabled}
                   checked={mineOnly}
                   onChange={(e) => setMineOnly(e.target.checked)}
@@ -728,25 +1026,27 @@ export function UgcPlazaModal({
             {selectedDetail && (
               <div className="rounded-xl border border-accent/40 bg-bg-secondary p-4 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <div className="font-semibold text-text-primary">{selectedDetail.title}</div>
                     <div className="mt-0.5 text-xs text-text-secondary flex flex-wrap items-center gap-2">
                       <span>@{selectedDetail.authorLogin}</span>
                       <span>·</span>
-                      <span>存储模式：{selectedDetail.manifest.mode}</span>
+                      <span>
+                        {t('ugc.plaza.storageMode', { mode: selectedDetail.manifest.mode })}
+                      </span>
                       {selectedDetail.isSubscribable ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] text-accent">
                           <GitBranch size={11} />
-                          支持 GitHub 仓库更新检测
+                          {t('ugc.plaza.supportsRepoUpdates')}
                         </span>
                       ) : (
                         <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] text-text-secondary">
-                          一次性下载（无订阅轮询）
+                          {t('ugc.plaza.oneTimeDownloadBadge')}
                         </span>
                       )}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <a
                       href={selectedDetail.url}
                       target="_blank"
@@ -754,14 +1054,19 @@ export function UgcPlazaModal({
                       className={formButtonClass}
                     >
                       <ExternalLink size={13} />
-                      <span>原帖</span>
+                      <span>{t('ugc.plaza.originalPost')}</span>
                     </a>
                     <button
                       type="button"
+                      disabled={downloadingDetail}
                       onClick={() => void handleDownloadDetail()}
                       className={primaryButtonClass}
                     >
-                      <Download size={14} />
+                      {downloadingDetail ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <Download size={14} />
+                      )}
                       <span>
                         {kind === 'party'
                           ? selectedDetail.isSubscribable
@@ -769,9 +1074,13 @@ export function UgcPlazaModal({
                             : selectedDetail.marker === 'collection'
                               ? t('ugc.plaza.downloadArchive')
                               : t('ugc.plaza.downloadParty')
-                          : selectedDetail.isSubscribable
-                            ? t('ugc.plaza.inspectRepoSkill')
-                            : t('ugc.plaza.importSingleSkill')}
+                          : kind === 'localization'
+                            ? selectedDetail.isSubscribable
+                              ? t('wikiLoc.plaza.subscribeLocRepo')
+                              : t('wikiLoc.plaza.downloadSinglePack')
+                            : selectedDetail.isSubscribable
+                              ? t('ugc.plaza.inspectRepoSkill')
+                              : t('ugc.plaza.importSingleSkill')}
                       </span>
                     </button>
                   </div>
@@ -786,17 +1095,32 @@ export function UgcPlazaModal({
 
             {/* Discussion cards */}
             {loadingList && items.length === 0 ? (
-              <div className="py-10 text-center text-xs text-text-muted">
-                <Loader2 size={18} className="mx-auto mb-2 animate-spin" />
-                正在加载社区帖子…
+              <div role="status" className="py-10 text-center text-xs text-text-muted">
+                <Loader2 size={18} className="mx-auto mb-2 animate-spin text-accent" />
+                {t('ugc.plaza.loadingPosts')}
               </div>
-            ) : items.length === 0 ? (
-              <div className="py-10 text-center text-xs text-text-muted">
-                {t('ugc.plaza.empty')}
+            ) : visibleItems.length === 0 ? (
+              <div className="py-10 text-center text-xs text-text-muted space-y-2">
+                <div>
+                  {kind === 'party' && regionFilter !== 'ALL' && items.length > 0
+                    ? t('ugc.plaza.emptyForRegion', { region: regionFilter.toUpperCase() })
+                    : t('ugc.plaza.empty')}
+                </div>
+                {kind === 'party' && regionFilter !== 'ALL' && items.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setRegionFilter('ALL')}
+                    className={formButtonClass}
+                  >
+                    {t('ugc.plaza.showAllRegions')}
+                  </button>
+                )}
               </div>
             ) : (
               <div className="space-y-2">
-                {items.map((item) => (
+                {visibleItems.map((item) => {
+                  const itemRegion = resolveDiscussionRegion(item);
+                  return (
                   <div
                     key={item.id}
                     className="rounded-xl border border-border bg-bg-secondary p-3 flex flex-wrap items-center justify-between gap-2 hover:border-accent/40 transition-colors"
@@ -809,14 +1133,14 @@ export function UgcPlazaModal({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-medium text-text-primary truncate">{item.title}</span>
                         {item.isRepoReference && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] text-accent">
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-accent/15 px-1.5 py-0.5 text-[11px] text-accent">
                             <GitBranch size={10} />
-                            GitHub 仓库
+                            {t('ugc.plaza.githubRepoBadge')}
                           </span>
                         )}
-                        {item.region && (
-                          <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] text-text-secondary">
-                            {item.region.toUpperCase()}
+                        {itemRegion && (
+                          <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[11px] text-text-secondary">
+                            {itemRegion.toUpperCase()}
                           </span>
                         )}
                       </div>
@@ -831,21 +1155,28 @@ export function UgcPlazaModal({
                         onClick={() => void handleOpenDetail(item)}
                         className={formButtonClass}
                       >
-                        查看
+                        {t('ugc.plaza.viewPost')}
                       </button>
                       {item.isMine && tokenStatus.configured && tokenStatus.enabled && (
                         <button
                           type="button"
                           title={t('ugc.plaza.deletePost')}
-                          onClick={() => void handleDeleteDiscussion(item.id)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-2 py-1.5 text-xs text-rose-500 hover:bg-rose-500/10"
+                          aria-label={t('ugc.plaza.deletePost')}
+                          disabled={deletingId === item.id}
+                          onClick={() => setPendingDeleteItem(item)}
+                          className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 items-center justify-center gap-1 rounded-lg border border-error/30 px-2 py-1.5 text-xs text-error hover:bg-error/10 disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          <Trash2 size={13} />
+                          {deletingId === item.id ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <Trash2 size={13} />
+                          )}
                         </button>
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
                 {hasNextPage && (
                   <div className="pt-2 text-center">
                     <button
@@ -854,7 +1185,7 @@ export function UgcPlazaModal({
                       onClick={() => void fetchList(true)}
                       className={formButtonClass}
                     >
-                      {loadingList && <Loader2 size={13} className="animate-spin" />}
+                      {loadingList && <Loader2 size={13} className="animate-spin text-accent" />}
                       <span>{t('ugc.plaza.loadMore')}</span>
                     </button>
                   </div>
@@ -867,19 +1198,20 @@ export function UgcPlazaModal({
         {/* PUBLISH TAB */}
         {tab === 'publish' && (
           <div className="space-y-4">
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2" role="group" aria-label={t('ugc.plaza.publishTab')}>
               {kind === 'party' ? (
                 <>
                   {(
                     [
-                      ['single_party', '单配队投稿'],
-                      ['collection_archive', '合集归档快照（一次性）'],
-                      ['collection_repo', 'GitHub 仓库合集订阅帖'],
+                      ['single_party', t('ugc.plaza.modeSingleParty')],
+                      ['collection_archive', t('ugc.plaza.modeCollectionArchive')],
+                      ['collection_repo', t('ugc.plaza.modeCollectionRepo')],
                     ] as const
                   ).map(([m, label]) => (
                     <button
                       key={m}
                       type="button"
+                      aria-pressed={publishMode === m}
                       onClick={() => setPublishMode(m)}
                       className={`${formButtonClass} ${publishMode === m ? 'bg-accent/15 text-accent border-accent/40' : ''}`}
                     >
@@ -887,17 +1219,27 @@ export function UgcPlazaModal({
                     </button>
                   ))}
                 </>
+              ) : kind === 'localization' ? (
+                <button
+                  type="button"
+                  aria-pressed={publishMode === 'localization_repo'}
+                  onClick={() => setPublishMode('localization_repo')}
+                  className={`${formButtonClass} bg-accent/15 text-accent border-accent/40`}
+                >
+                  {t('wikiLoc.plaza.modeLocRepo')}
+                </button>
               ) : (
                 <>
                   {(
                     [
-                      ['single_skill', '单 AI Skill 投稿'],
-                      ['skill_repo', 'GitHub 仓库技能索引帖'],
+                      ['single_skill', t('ugc.plaza.modeSingleSkill')],
+                      ['skill_repo', t('ugc.plaza.modeSkillRepo')],
                     ] as const
                   ).map(([m, label]) => (
                     <button
                       key={m}
                       type="button"
+                      aria-pressed={publishMode === m}
                       onClick={() => setPublishMode(m)}
                       className={`${formButtonClass} ${publishMode === m ? 'bg-accent/15 text-accent border-accent/40' : ''}`}
                     >
@@ -910,66 +1252,89 @@ export function UgcPlazaModal({
 
             {publishMode === 'single_party' && (
               <div className="space-y-2">
-                <label className="block text-xs font-medium text-text-secondary">选择配队</label>
-                <select
+                <label className="block text-xs font-medium text-text-secondary">
+                  {t('ugc.plaza.selectPartyLabel')}
+                </label>
+                <SelectInput
+                  aria-label={t('ugc.plaza.selectPartyLabel')}
                   value={selectedPartyId}
-                  onChange={(e) => setSelectedPartyId(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-bg-primary px-3 py-2 text-xs"
+                  onValueChange={setSelectedPartyId}
+                  className="w-full"
                 >
                   {battleEntries.map((entry) => (
                     <option key={entry.id} value={entry.id}>
                       {String(entry.data.autoskill_name || entry.id)}
                     </option>
                   ))}
-                </select>
+                </SelectInput>
               </div>
             )}
 
             {publishMode === 'collection_archive' && (
               <div className="space-y-2">
-                <label className="block text-xs font-medium text-text-secondary">选择本地合集</label>
-                <select
+                <label className="block text-xs font-medium text-text-secondary">
+                  {t('ugc.plaza.selectCollectionLabel')}
+                </label>
+                <SelectInput
+                  aria-label={t('ugc.plaza.selectCollectionLabel')}
                   value={selectedCollectionId}
-                  onChange={(e) => setSelectedCollectionId(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-bg-primary px-3 py-2 text-xs"
+                  onValueChange={setSelectedCollectionId}
+                  className="w-full"
                 >
                   {collections.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name}（{c.entryIds.length} 队）
+                      {t('ugc.plaza.collectionOptionCount', {
+                        name: c.name,
+                        count: c.entryIds.length,
+                      })}
                     </option>
                   ))}
-                </select>
+                </SelectInput>
               </div>
             )}
 
-            {(publishMode === 'collection_repo' || publishMode === 'skill_repo') && (
+            {(publishMode === 'collection_repo' ||
+              publishMode === 'skill_repo' ||
+              publishMode === 'localization_repo') && (
               <div className="space-y-2">
                 <label className="block text-xs font-medium text-text-secondary">
-                  GitHub 仓库 / 子文件夹地址
+                  {t('ugc.plaza.repoUrlInputLabel')}
                 </label>
-                <div className="flex gap-2">
+                <div className="flex min-w-0 flex-wrap gap-2">
                   <input
                     type="url"
+                    aria-label={t('ugc.plaza.repoUrlInputLabel')}
                     value={publishRepoUrl}
                     onChange={(e) => setPublishRepoUrl(e.target.value)}
-                    placeholder="https://github.com/owner/repo/tree/main/..."
-                    className="flex-1 rounded-lg border border-border bg-bg-primary px-3 py-2 text-xs"
+                    placeholder={t('ugc.plaza.repoUrlPlaceholder')}
+                    className={`${formInputClass} min-w-0 flex-1 rounded-lg bg-bg-primary py-2 text-xs`}
                   />
                   <button
                     type="button"
+                    disabled={!publishRepoUrl.trim() || inspectingPublishRepo}
                     onClick={() => void handleInspectPublishRepo()}
                     className={formButtonClass}
                   >
-                    预检仓库
+                    {inspectingPublishRepo && <Loader2 size={14} className="animate-spin text-accent" />}
+                    <span>{t('ugc.collections.inspectRepo')}</span>
                   </button>
                 </div>
                 {publishRepoInspect && (
                   <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
-                    预检通过：{publishRepoInspect.repoRef.canonicalUrl}（
-                    {publishRepoInspect.collectionSummary
-                      ? `${publishRepoInspect.collectionSummary.itemCount} 队`
-                      : `${publishRepoInspect.skillItems.length} 项技能`}
-                    ）
+                    {publishRepoInspect.localizationRepoSummary
+                      ? t('wikiLoc.plaza.repoInspectPassedLoc', {
+                          url: publishRepoInspect.repoRef.canonicalUrl,
+                          count: publishRepoInspect.localizationRepoSummary.servantCount,
+                        })
+                      : publishRepoInspect.collectionSummary
+                        ? t('ugc.plaza.repoInspectPassedParties', {
+                            url: publishRepoInspect.repoRef.canonicalUrl,
+                            count: publishRepoInspect.collectionSummary.itemCount,
+                          })
+                        : t('ugc.plaza.repoInspectPassedSkills', {
+                            url: publishRepoInspect.repoRef.canonicalUrl,
+                            count: publishRepoInspect.skillItems.length,
+                          })}
                   </div>
                 )}
               </div>
@@ -978,19 +1343,20 @@ export function UgcPlazaModal({
             {publishMode === 'single_skill' && (
               <div className="space-y-2">
                 <label className="block text-xs font-medium text-text-secondary">
-                  选择已安装外部技能
+                  {t('ugc.plaza.selectSkillLabel')}
                 </label>
-                <select
+                <SelectInput
+                  aria-label={t('ugc.plaza.selectSkillLabel')}
                   value={selectedSkillId}
-                  onChange={(e) => setSelectedSkillId(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-bg-primary px-3 py-2 text-xs"
+                  onValueChange={setSelectedSkillId}
+                  className="w-full"
                 >
                   {installedSkills.map((s) => (
                     <option key={s.record.qualifiedId} value={s.record.qualifiedId}>
-                      {s.record.title} ({s.record.qualifiedId})
+                      {`${s.record.title} (${s.record.qualifiedId})`}
                     </option>
                   ))}
-                </select>
+                </SelectInput>
               </div>
             )}
 
@@ -1012,13 +1378,12 @@ export function UgcPlazaModal({
                         {t('ugc.plaza.stripPaths')}
                       </button>
                     )}
-                    <label className="inline-flex items-center gap-1 text-text-secondary">
-                      <input
-                        type="checkbox"
+                    <label className="inline-flex items-center gap-1.5 text-text-secondary">
+                      <CheckboxInput
                         checked={clearNotes}
                         onChange={(e) => setClearNotes(e.target.checked)}
                       />
-                      <span>同时清空备注</span>
+                      <span>{t('ugc.plaza.clearNotesCheckbox')}</span>
                     </label>
                   </div>
                 </div>
@@ -1029,10 +1394,10 @@ export function UgcPlazaModal({
                 ) : (
                   <ul className="space-y-1 text-amber-700 dark:text-amber-300">
                     {activeSanitizerWarnings.map((w, idx) => (
-                      <li key={idx} className="inline-flex items-center gap-1.5 block">
-                        <AlertTriangle size={12} className="shrink-0 inline" />
+                      <li key={idx} className="flex items-center gap-1.5">
+                        <AlertTriangle size={12} className="shrink-0" />
                         <span>
-                          {w.message}（{w.sample}）
+                          {w.message} ({w.sample})
                         </span>
                       </li>
                     ))}
@@ -1043,34 +1408,43 @@ export function UgcPlazaModal({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="block text-xs text-text-secondary">标题（留空按规范自动生成）</label>
+                <label className="block text-xs text-text-secondary">
+                  {t('ugc.plaza.titleInputLabel')}
+                </label>
                 <input
                   type="text"
+                  aria-label={t('ugc.plaza.titleInputLabel')}
                   value={publishTitle}
                   onChange={(e) => setPublishTitle(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs"
+                  className={`${formInputClass} w-full rounded-lg bg-bg-primary text-xs`}
                 />
               </div>
               <div className="space-y-1">
-                <label className="block text-xs text-text-secondary">标签（逗号分隔）</label>
+                <label className="block text-xs text-text-secondary">
+                  {t('ugc.plaza.tagsInputLabel')}
+                </label>
                 <input
                   type="text"
+                  aria-label={t('ugc.plaza.tagsInputLabel')}
                   value={publishTags}
                   onChange={(e) => setPublishTags(e.target.value)}
-                  placeholder="90++, 6加成, 无限池"
-                  className="w-full rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs"
+                  placeholder={t('ugc.plaza.tagsPlaceholder')}
+                  className={`${formInputClass} w-full rounded-lg bg-bg-primary text-xs`}
                 />
               </div>
             </div>
 
             <div className="space-y-1">
-              <label className="block text-xs text-text-secondary">说明简介（Markdown）</label>
+              <label className="block text-xs text-text-secondary">
+                {t('ugc.plaza.introLabel')}
+              </label>
               <textarea
                 rows={3}
+                aria-label={t('ugc.plaza.introLabel')}
                 value={publishIntro}
                 onChange={(e) => setPublishIntro(e.target.value)}
-                placeholder="打法说明、练度门槛、替代思路…"
-                className="w-full rounded-lg border border-border bg-bg-primary px-3 py-2 text-xs"
+                placeholder={t('ugc.plaza.introPlaceholder')}
+                className={`${formInputClass} w-full rounded-lg bg-bg-primary py-2 text-xs`}
               />
             </div>
 
@@ -1101,7 +1475,7 @@ export function UgcPlazaModal({
               <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5">
                   <CheckCircle2 size={14} />
-                  <span>发布成功：{publishedUrl}</span>
+                  <span>{t('ugc.plaza.publishSuccess', { url: publishedUrl })}</span>
                 </span>
                 <a
                   href={publishedUrl}
@@ -1109,7 +1483,7 @@ export function UgcPlazaModal({
                   rel="noreferrer"
                   className="underline font-medium"
                 >
-                  打开帖子
+                  {t('ugc.plaza.openPost')}
                 </a>
               </div>
             )}
@@ -1117,7 +1491,7 @@ export function UgcPlazaModal({
             {manualSubmission && (
               <div className="rounded-xl border border-border bg-bg-secondary p-3.5 space-y-2.5 text-xs">
                 <div className="font-medium text-text-primary">
-                  手动投稿包已生成（存储模式：{manualSubmission.storageMode}）
+                  {t('ugc.plaza.manualPackGenerated', { mode: manualSubmission.storageMode })}
                 </div>
                 <p className="text-text-secondary whitespace-pre-wrap">
                   {manualSubmission.instructions}
@@ -1125,7 +1499,7 @@ export function UgcPlazaModal({
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => void navigator.clipboard?.writeText(manualSubmission.body)}
+                    onClick={() => void handleCopyManualText(manualSubmission.body)}
                     className={formButtonClass}
                   >
                     <Copy size={13} />
@@ -1135,7 +1509,7 @@ export function UgcPlazaModal({
                     <button
                       key={idx}
                       type="button"
-                      onClick={() => void navigator.clipboard?.writeText(part)}
+                      onClick={() => void handleCopyManualText(part)}
                       className={formButtonClass}
                     >
                       <Copy size={13} />
@@ -1162,7 +1536,35 @@ export function UgcPlazaModal({
             )}
           </div>
         )}
+
+        <ConfirmDialog
+          open={Boolean(pendingDeleteItem)}
+          destructive
+          zIndexClass="z-[150]"
+          title={t('ugc.plaza.deletePostConfirmTitle')}
+          message={t('ugc.plaza.deletePostConfirmDesc', {
+            title: pendingDeleteItem?.title ?? '',
+          })}
+          confirmText={t('ugc.plaza.deletePost')}
+          cancelText={t('skill.cancel')}
+          confirmDisabled={Boolean(deletingId)}
+          onConfirm={() => {
+            if (pendingDeleteItem) {
+              void handleDeleteDiscussion(pendingDeleteItem.id);
+            }
+          }}
+          onCancel={() => {
+            if (!deletingId) setPendingDeleteItem(null);
+          }}
+        />
       </div>
+  );
+
+  if (embedded) return bodyContent;
+
+  return (
+    <ConfigSubpage title={modalTitle} onClose={onClose}>
+      {bodyContent}
     </ConfigSubpage>
   );
 }

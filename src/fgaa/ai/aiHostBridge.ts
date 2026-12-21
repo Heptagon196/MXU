@@ -20,6 +20,7 @@ import {
   type PublicTeamRecord,
 } from './battleGenerationAndTuning';
 import { createDefaultAiPersistenceAdapter, type AiPersistenceAdapter } from './aiPersistence';
+import { tai } from './aiLocaleText';
 import { ArtifactStore } from './artifactStore';
 import { ChatSessionStore } from './chatSessionStore';
 import { createLiveChaldeaDataProvider } from './chaldeaDataAdapter';
@@ -42,6 +43,7 @@ import {
 
 let fallbackConfig: AiHostConfig = structuredClone(DEFAULT_AI_HOST_CONFIG);
 let latestConfig: AiHostConfig = structuredClone(DEFAULT_AI_HOST_CONFIG);
+let cachedCapabilities: AiRuntimeCapabilities | null = null;
 const configListeners = new Set<(config: AiHostConfig) => void>();
 
 function publishAiConfig(next: AiHostConfig): AiHostConfig {
@@ -159,26 +161,39 @@ function resolveLiveDeviceCapabilities(scope: ProfileScope): DeviceCapabilityCon
   const hasConnectedGame = Boolean(target?.controllerId);
   const isBusyFarming = Boolean(target?.isRunning);
   const snap = sharedRuntime?.snapshotStore.getOrCreate(scope);
+  const androidBgReady = Boolean(android && cachedCapabilities?.backgroundHeadlessPiReady);
   return {
     hasConnectedGame,
     connectedDeviceLabel: target?.name ?? target?.controllerName ?? undefined,
     deviceId: target?.controllerId ?? target?.id,
-    supportsBackgroundInstance: !android && store.instances.length > 1,
+    supportsBackgroundInstance: android ? androidBgReady : store.instances.length > 1,
     backgroundUnavailableReason: android
-      ? 'Android 端无界面后台 AI 暂未开放，请使用前台已连接实例或手填导入'
-      : '未配置独立的后台可用实例，可使用当前已连接实例或手填导入',
+      ? androidBgReady
+        ? undefined
+        : tai(
+            'ai.rt.host.androidBgUnavailable',
+            'Android 端无界面后台 AI 暂未就绪，请检查系统 WebView / JavaScriptSandbox 支持状态',
+          )
+      : tai(
+          'ai.rt.host.noBgInstance',
+          '未配置独立的后台可用实例，可使用当前已连接实例或手填导入',
+        ),
     hasPreviousSnapshot: Boolean(
       snap && (Object.keys(snap.servants).length > 0 || Object.keys(snap.inventory).length > 0),
     ),
     previousSnapshotTime: snap?.updatedAt,
     isBusyFarming,
-    activeFarmingLabel: isBusyFarming ? `${target?.name ?? '当前实例'} 刷本中` : undefined,
+    activeFarmingLabel: isBusyFarming
+      ? tai('ai.rt.host.busyFarming', '{{name}} 刷本中', {
+          name: target?.name ?? tai('ai.rt.host.currentInstance', '当前实例'),
+        })
+      : undefined,
   };
 }
 
 function createLiveCommunityTeamsProvider(): CommunityTeamsProvider {
   return {
-    searchLocalCollections: () => {
+    searchLocalCollections: ({ region }) => {
       const collections = useBattleCollectionsStore.getState().collections;
       const entries = useBattleStore.getState().library.entries;
       const entryById = new Map(entries.map((e) => [e.id, e]));
@@ -204,6 +219,7 @@ function createLiveCommunityTeamsProvider(): CommunityTeamsProvider {
             collectionName: col.name,
             author,
             originUrl: col.originUrl ?? col.subscription?.repoRef.canonicalUrl ?? null,
+            fallbackRegion: col.region ?? region,
           });
           if (record) results.push(record);
         }
@@ -216,6 +232,7 @@ function createLiveCommunityTeamsProvider(): CommunityTeamsProvider {
       const enabledSources = settings.sources.filter((s) => s.enabled);
       if (enabledSources.length === 0) return [];
       const primary = enabledSources[0];
+      const normalizedTargetRegion = region ? region.trim().toUpperCase() : '';
       const list = await ugcListDiscussions({
         sourceId: primary.id,
         kind: 'party',
@@ -223,8 +240,13 @@ function createLiveCommunityTeamsProvider(): CommunityTeamsProvider {
         page: 1,
       });
       const out: PublicTeamRecord[] = [];
-      for (const item of list.items.slice(0, 5)) {
-        if (item.itemType !== 'party') continue;
+      const candidateItems = list.items.filter((item) => {
+        if (item.itemType !== 'party') return false;
+        if (!normalizedTargetRegion || !item.region) return true;
+        const itemRegion = item.region.trim().toUpperCase();
+        return itemRegion === 'ALL' || itemRegion === normalizedTargetRegion;
+      });
+      for (const item of candidateItems.slice(0, 5)) {
         try {
           const loaded = await ugcLoadDiscussion({
             sourceId: primary.id,
@@ -234,15 +256,33 @@ function createLiveCommunityTeamsProvider(): CommunityTeamsProvider {
           });
           if (!loaded.payload || typeof loaded.payload !== 'object') continue;
           const meta = (loaded.meta ?? {}) as Partial<OnlinePartyMeta>;
+          const explicitRegion = (meta.region ?? item.region ?? '').trim().toUpperCase();
+          if (
+            normalizedTargetRegion &&
+            explicitRegion &&
+            explicitRegion !== 'ALL' &&
+            explicitRegion !== normalizedTargetRegion
+          ) {
+            continue;
+          }
           const mapped = buildPublicTeamRecordFromBattleEntry(
             { id: `disc_${loaded.number}`, data: loaded.payload as Record<string, never> },
             {
               source: 'local_template',
               author: loaded.authorLogin || item.authorLogin,
               originUrl: loaded.url,
+              fallbackRegion: explicitRegion || normalizedTargetRegion || null,
             },
           );
           if (mapped) {
+            if (
+              normalizedTargetRegion &&
+              mapped.region &&
+              mapped.region.toUpperCase() !== 'ALL' &&
+              mapped.region.toUpperCase() !== normalizedTargetRegion
+            ) {
+              continue;
+            }
             out.push({
               ...mapped,
               teamId: `github_discussions:${primary.id}:${loaded.number}`,
@@ -400,7 +440,10 @@ export async function testAiConnection(params: {
       supportsTools: null,
       modelEcho: null,
       errorCode: 'HOST_REQUIRED',
-      message: '请通过桌面或 Android 宿主代理测试连接（密钥不会留在浏览器中）',
+      message: tai(
+        'ai.rt.host.hostRequiredTest',
+        '请通过桌面或 Android 宿主代理测试连接（密钥不会留在浏览器中）',
+      ),
     };
   }
   return await invoke<AiConnectionTestResult>('fgaa_ai_test_connection', {
@@ -413,7 +456,7 @@ export async function testAiConnection(params: {
 
 export async function getAiRuntimeCapabilities(): Promise<AiRuntimeCapabilities> {
   if (!isTauri()) {
-    return {
+    const browserCaps: AiRuntimeCapabilities = {
       platform: 'browser',
       piCoreVersion: '1.10.0',
       credentialBackend: 'none',
@@ -422,8 +465,49 @@ export async function getAiRuntimeCapabilities(): Promise<AiRuntimeCapabilities>
       backgroundStatusReason: 'browser_preview_no_host_proxy',
       hostProxyTransport: false,
     };
+    cachedCapabilities = browserCaps;
+    return browserCaps;
   }
-  return await invoke<AiRuntimeCapabilities>('fgaa_ai_runtime_capabilities');
+  const caps = await invoke<AiRuntimeCapabilities>('fgaa_ai_runtime_capabilities');
+  cachedCapabilities = caps;
+  return caps;
+}
+
+export interface AndroidHeadlessPiRecoveryTriggerRequest {
+  incidentId?: string;
+  incidentSummary?: string;
+  providerId: string;
+  model?: string;
+  grantedTools?: string[];
+  maxSteps?: number;
+  maxClicks?: number;
+  simulationMode?: boolean;
+  delayMs?: number;
+}
+
+export async function getAndroidHeadlessPiRecoveryStatus(): Promise<Record<string, unknown> | null> {
+  if (!isTauri()) return null;
+  return await invoke<Record<string, unknown>>('fgaa_android_pi_recovery_status');
+}
+
+export async function triggerAndroidHeadlessPiRecovery(
+  request: AndroidHeadlessPiRecoveryTriggerRequest,
+): Promise<Record<string, unknown>> {
+  if (!isTauri()) {
+    return { accepted: false, error: 'Android headless Pi runtime requires Android host' };
+  }
+  return await invoke<Record<string, unknown>>('fgaa_android_pi_trigger_recovery', { request });
+}
+
+export async function cancelAndroidHeadlessPiRecovery(
+  reason?: string,
+): Promise<Record<string, unknown>> {
+  if (!isTauri()) {
+    return { cancelled: false };
+  }
+  return await invoke<Record<string, unknown>>('fgaa_android_pi_cancel_recovery', {
+    reason: reason ?? 'user_requested',
+  });
 }
 
 export async function getAiUsageStats(): Promise<AiUsageAccumulator> {

@@ -703,11 +703,16 @@ object NativeTaskSupervisorRuntime {
     @Volatile
     var inputFenceHandler: (() -> Unit)? = null
 
+    val onCancelListeners = CopyOnWriteArrayList<(reason: String) -> Unit>()
+    val onFaultListeners = CopyOnWriteArrayList<(cause: String) -> Unit>()
+
     fun nextAuthorizedSessionEpoch(): Long = authEpochCounter.incrementAndGet()
 
     fun requestCancel(reason: String = "user_requested"): SupervisedTaskSnapshot {
+        val sanitizedReason = reason.ifBlank { "user_requested" }
+        onCancelListeners.forEach { listener -> runCatching { listener(sanitizedReason) } }
         val snapshot = supervisor.requestCancel(
-            reason = reason,
+            reason = sanitizedReason,
             onNativeCancel = { instanceId, _ ->
                 val handler = nativeStopHandler
                 if (handler != null) {
@@ -724,14 +729,16 @@ object NativeTaskSupervisorRuntime {
         return snapshot
     }
 
-    fun onCaptureOrPermissionLost(cause: String, recoveryNote: String): SupervisedTaskSnapshot =
-        supervisor.onCaptureOrPermissionLost(
-            cause = cause,
+    fun onCaptureOrPermissionLost(cause: String, recoveryNote: String): SupervisedTaskSnapshot {
+        val sanitizedCause = cause.ifBlank { "capture_or_permission_lost" }
+        onFaultListeners.forEach { listener -> runCatching { listener(sanitizedCause) } }
+        return supervisor.onCaptureOrPermissionLost(
+            cause = sanitizedCause,
             recoveryNote = recoveryNote,
             invalidateAuthEpoch = true,
             onFenceInput = {
                 inputFenceHandler?.invoke()
-                runCatching { LocalInputService.instance?.cancelAndDiscardPending(cause) }
+                runCatching { LocalInputService.instance?.cancelAndDiscardPending(sanitizedCause) }
             },
             onNativeCancel = { instanceId, _ ->
                 val handler = nativeStopHandler
@@ -742,4 +749,5 @@ object NativeTaskSupervisorRuntime {
                 }
             },
         )
+    }
 }

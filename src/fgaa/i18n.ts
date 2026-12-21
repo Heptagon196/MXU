@@ -1,20 +1,126 @@
 import i18n from '@/i18n';
-import zh from '@/i18n/locales/fgaa-zh-CN';
-import en from '@/i18n/locales/fgaa-en-US';
-import { partyEditorZhCN, partyEditorEnUS } from './partyEditorI18n';
-import { aiZhCN, aiEnUS } from './ai/aiI18n';
-import { syncZhCN, syncEnUS } from './sync/syncI18n';
-import { ugcZhCN, ugcEnUS } from './ugc/ugcI18n';
-import { voiceZhCN, voiceEnUS } from './chaldea/voice/voiceI18n';
-i18n.addResourceBundle('zh-CN', 'fgaa', zh);
-i18n.addResourceBundle('en-US', 'fgaa', en);
-i18n.addResourceBundle('zh-CN', 'fgaa', partyEditorZhCN, true, true);
-i18n.addResourceBundle('en-US', 'fgaa', partyEditorEnUS, true, true);
-i18n.addResourceBundle('zh-CN', 'fgaa', aiZhCN, true, true);
-i18n.addResourceBundle('en-US', 'fgaa', aiEnUS, true, true);
-i18n.addResourceBundle('zh-CN', 'fgaa', syncZhCN, true, true);
-i18n.addResourceBundle('en-US', 'fgaa', syncEnUS, true, true);
-i18n.addResourceBundle('zh-CN', 'fgaa', ugcZhCN, true, true);
-i18n.addResourceBundle('en-US', 'fgaa', ugcEnUS, true, true);
-i18n.addResourceBundle('zh-CN', 'fgaa', voiceZhCN, true, true);
-i18n.addResourceBundle('en-US', 'fgaa', voiceEnUS, true, true);
+import zhCN from '@/i18n/locales/fgaa-zh-CN';
+import zhTW from '@/i18n/locales/fgaa-zh-TW';
+import enUS from '@/i18n/locales/fgaa-en-US';
+import jaJP from '@/i18n/locales/fgaa-ja-JP';
+import koKR from '@/i18n/locales/fgaa-ko-KR';
+import {
+  partyEditorZhCN,
+  partyEditorZhTW,
+  partyEditorEnUS,
+  partyEditorJaJP,
+  partyEditorKoKR,
+} from './partyEditorI18n';
+import { aiZhCN, aiZhTW, aiEnUS, aiJaJP, aiKoKR } from './ai/aiI18n';
+import {
+  aiRuntimeZhCN,
+  aiRuntimeZhTW,
+  aiRuntimeEnUS,
+  aiRuntimeJaJP,
+  aiRuntimeKoKR,
+} from './ai/aiRuntimeI18n';
+import {
+  aiToolsZhCN,
+  aiToolsZhTW,
+  aiToolsEnUS,
+  aiToolsJaJP,
+  aiToolsKoKR,
+} from './ai/aiToolsI18n';
+import { syncZhCN, syncZhTW, syncEnUS, syncJaJP, syncKoKR } from './sync/syncI18n';
+import { ugcZhCN, ugcZhTW, ugcEnUS, ugcJaJP, ugcKoKR } from './ugc/ugcI18n';
+import { voiceZhCN, voiceZhTW, voiceEnUS, voiceJaJP, voiceKoKR } from './chaldea/voice/voiceI18n';
+import { wikiZhCN, wikiZhTW, wikiEnUS, wikiJaJP, wikiKoKR } from './chaldea/wikiI18n';
+import {
+  wikiLocZhCN,
+  wikiLocZhTW,
+  wikiLocEnUS,
+  wikiLocJaJP,
+  wikiLocKoKR,
+} from './chaldea/localization/wikiLocI18n';
+import {
+  laplaceZhCN,
+  laplaceZhTW,
+  laplaceEnUS,
+  laplaceJaJP,
+  laplaceKoKR,
+} from './laplace/laplaceI18n';
+import { coreUiZhCN, coreUiZhTW, coreUiEnUS, coreUiJaJP, coreUiKoKR } from './coreUiI18n';
+
+const fgaaBundles = {
+  'zh-CN': [
+    zhCN,
+    partyEditorZhCN,
+    aiZhCN,
+    aiRuntimeZhCN,
+    aiToolsZhCN,
+    syncZhCN,
+    ugcZhCN,
+    voiceZhCN,
+    wikiZhCN,
+    wikiLocZhCN,
+    laplaceZhCN,
+    coreUiZhCN,
+  ],
+  'zh-TW': [
+    zhTW,
+    partyEditorZhTW,
+    aiZhTW,
+    aiRuntimeZhTW,
+    aiToolsZhTW,
+    syncZhTW,
+    ugcZhTW,
+    voiceZhTW,
+    wikiZhTW,
+    wikiLocZhTW,
+    laplaceZhTW,
+    coreUiZhTW,
+  ],
+  'en-US': [
+    enUS,
+    partyEditorEnUS,
+    aiEnUS,
+    aiRuntimeEnUS,
+    aiToolsEnUS,
+    syncEnUS,
+    ugcEnUS,
+    voiceEnUS,
+    wikiEnUS,
+    wikiLocEnUS,
+    laplaceEnUS,
+    coreUiEnUS,
+  ],
+  'ja-JP': [
+    jaJP,
+    partyEditorJaJP,
+    aiJaJP,
+    aiRuntimeJaJP,
+    aiToolsJaJP,
+    syncJaJP,
+    ugcJaJP,
+    voiceJaJP,
+    wikiJaJP,
+    wikiLocJaJP,
+    laplaceJaJP,
+    coreUiJaJP,
+  ],
+  'ko-KR': [
+    koKR,
+    partyEditorKoKR,
+    aiKoKR,
+    aiRuntimeKoKR,
+    aiToolsKoKR,
+    syncKoKR,
+    ugcKoKR,
+    voiceKoKR,
+    wikiKoKR,
+    wikiLocKoKR,
+    laplaceKoKR,
+    coreUiKoKR,
+  ],
+} as const;
+
+for (const [locale, modules] of Object.entries(fgaaBundles)) {
+  modules.forEach((bundle, index) => {
+    i18n.addResourceBundle(locale, 'fgaa', bundle, index > 0, true);
+  });
+}

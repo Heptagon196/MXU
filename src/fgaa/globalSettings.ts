@@ -52,20 +52,127 @@ export function validateGlobals(value: unknown): GlobalSettings {
   }
   return merged as GlobalSettings;
 }
-export function loadGlobals(storage: Pick<Storage, 'getItem'>): GlobalSettings {
+export const globalSettingServers = ['Cn', 'Jp', 'En', 'Tw', 'Kr'] as const;
+export type GlobalSettingServer = (typeof globalSettingServers)[number];
+export type GlobalSettingsOverride = Partial<GlobalSettings>;
+export type GlobalServerOverrides = Partial<Record<GlobalSettingServer, GlobalSettingsOverride>>;
+export interface GlobalSettingsDocument {
+  version: 1;
+  values: GlobalSettings;
+  serverOverrides?: GlobalServerOverrides;
+}
+
+export function normalizeGlobalSettingServer(
+  server: string | null | undefined,
+): GlobalSettingServer | null {
+  if (!server) return null;
+  const trimmed = server.trim();
+  if (!trimmed) return null;
+  const stripped = trimmed.replace(/\s+BFGO$/i, '').toLowerCase();
+  switch (stripped) {
+    case 'cn':
+      return 'Cn';
+    case 'jp':
+      return 'Jp';
+    case 'en':
+    case 'na':
+    case 'us':
+      return 'En';
+    case 'tw':
+      return 'Tw';
+    case 'kr':
+      return 'Kr';
+    default:
+      return null;
+  }
+}
+
+export function validateGlobalOverride(value: unknown): GlobalSettingsOverride {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('Invalid global settings override');
+  const data = value as Record<string, unknown>;
+  const cleaned: Record<string, boolean | number> = {};
+  for (const [key, item] of Object.entries(data)) {
+    if (item === undefined) continue;
+    if (!globalKeys.includes(key as GlobalKey)) throw new Error('Unknown global setting');
+    const typedKey = key as GlobalKey;
+    if (typeof item !== typeof defaults[typedKey]) throw new Error(`Invalid setting: ${key}`);
+    if (typeof item === 'number') {
+      const [min, max] = bounds(typedKey);
+      if (!Number.isInteger(item) || item < min || item > max)
+        throw new Error(`Invalid setting: ${key}`);
+    }
+    cleaned[key] = item as boolean | number;
+  }
+  return cleaned as GlobalSettingsOverride;
+}
+
+export function validateServerOverrides(value: unknown): GlobalServerOverrides {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'object' || Array.isArray(value))
+    throw new Error('Invalid server global overrides');
+  const result: GlobalServerOverrides = {};
+  for (const [rawServer, rawOverride] of Object.entries(value as Record<string, unknown>)) {
+    const server = normalizeGlobalSettingServer(rawServer);
+    if (!server) throw new Error(`Unknown server override: ${rawServer}`);
+    const validated = validateGlobalOverride(rawOverride);
+    if (Object.keys(validated).length > 0) {
+      result[server] = { ...(result[server] ?? {}), ...validated };
+    }
+  }
+  return result;
+}
+
+export function resolveGlobalsForServer(
+  base: GlobalSettings,
+  server?: string | null,
+  serverOverrides?: GlobalServerOverrides,
+): GlobalSettings {
+  const validatedBase = validateGlobals(base);
+  const normalized = normalizeGlobalSettingServer(server);
+  if (!normalized || !serverOverrides?.[normalized]) return validatedBase;
+  return validateGlobals({ ...validatedBase, ...serverOverrides[normalized] });
+}
+
+export function serializeGlobalsDocument(
+  values: GlobalSettings,
+  serverOverrides?: GlobalServerOverrides,
+): GlobalSettingsDocument {
+  const validated = validateGlobals(values);
+  const validatedOverrides = validateServerOverrides(serverOverrides);
+  const hasOverrides = Object.keys(validatedOverrides).length > 0;
+  return hasOverrides
+    ? { version: 1, values: validated, serverOverrides: validatedOverrides }
+    : { version: 1, values: validated };
+}
+
+export function loadGlobalsDocument(storage: Pick<Storage, 'getItem'>): GlobalSettingsDocument {
   const raw = storage.getItem(settingsKey);
-  if (raw === null) return { ...defaults };
+  if (raw === null) return { version: 1, values: { ...defaults } };
   const document = JSON.parse(raw);
   if (document.version !== 1) throw new Error('Unsupported settings version');
-  return validateGlobals(document.values);
+  return serializeGlobalsDocument(document.values, document.serverOverrides);
+}
+
+export function saveGlobalsDocument(
+  storage: Pick<Storage, 'getItem' | 'setItem'>,
+  values: GlobalSettings,
+  serverOverrides?: GlobalServerOverrides,
+): void {
+  const next = serializeGlobalsDocument(values, serverOverrides);
+  loadGlobalsDocument(storage); // Never overwrite unreadable settings.
+  const previous = storage.getItem(settingsKey);
+  if (previous !== null) storage.setItem(`${settingsKey}.bak`, previous);
+  storage.setItem(settingsKey, JSON.stringify(next));
+}
+
+export function loadGlobals(storage: Pick<Storage, 'getItem'>): GlobalSettings {
+  return loadGlobalsDocument(storage).values;
 }
 export function saveGlobals(
   storage: Pick<Storage, 'getItem' | 'setItem'>,
   values: GlobalSettings,
+  serverOverrides?: GlobalServerOverrides,
 ): void {
-  const validated = validateGlobals(values);
-  loadGlobals(storage); // Never overwrite unreadable settings.
-  const previous = storage.getItem(settingsKey);
-  if (previous !== null) storage.setItem(`${settingsKey}.bak`, previous);
-  storage.setItem(settingsKey, JSON.stringify({ version: 1, values: validated }));
+  saveGlobalsDocument(storage, values, serverOverrides);
 }

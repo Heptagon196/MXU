@@ -1,10 +1,12 @@
 import { LauncherStepper } from './LauncherStepper';
 import { useTranslation } from 'react-i18next';
+import { CheckboxInput } from '@/components/FormControls';
 import { useAppStore } from '@/stores/appStore';
 import { useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
 import type { SelectedTask, OptionValue } from '@/types/interface';
 import { useBattleStore } from './battleStore';
-import { launcherDefaults, refillResources, taskOptionKey, taskServers } from './taskInterface';
+import { useOuterFgaServer } from './outerServer';
+import { launcherDefaults, refillResources, taskOptionKey } from './taskInterface';
 import './battleLauncher.css';
 
 export function BattleLauncher({
@@ -36,7 +38,7 @@ export function BattleLauncher({
   const toggle = (field: string, next: boolean) => commit(field, { type: 'switch', value: next });
   const number = (field: string, next: string) =>
     commit(field, { type: 'input', values: { value: next } });
-  const server = String(value('server'));
+  const server = useOuterFgaServer(instanceId);
   const selected = String(value('battle_config'));
   const configs = library.entries.filter(
     (entry) =>
@@ -57,17 +59,6 @@ export function BattleLauncher({
   );
   return (
     <fieldset className="fga-launcher" disabled={disabled} aria-label={t('tasks.launcher')}>
-      <label className="fga-launch-server">
-        {t('tasks.server')}
-        <select value={server} onChange={(event) => select('server', event.target.value)}>
-          {!taskServers.includes(server) && <option value={server}>{server}</option>}
-          {taskServers.map((item) => (
-            <option key={item} value={item}>
-              {t(`settings.options.${item}`)}
-            </option>
-          ))}
-        </select>
-      </label>
       <div className="fga-launch-columns">
         <div className="fga-launch-configs" role="group" aria-label={t('tasks.battle_config')}>
           <p>{t('tasks.battle_config')}</p>
@@ -98,7 +89,7 @@ export function BattleLauncher({
         </div>
         <div className="fga-launch-parameters">
           <label className="fga-launch-check">
-            <input type="checkbox" checked={checked('navigate_quest')}
+            <CheckboxInput checked={checked('navigate_quest')}
               onChange={(event) => toggle('navigate_quest', event.target.checked)} />
             {t('tasks.navigate_quest')}
           </label>
@@ -125,8 +116,7 @@ export function BattleLauncher({
               ))}
           </div>
           <label className="fga-launch-check">
-            <input
-              type="checkbox"
+            <CheckboxInput
               checked={checked('wait_for_ap_regeneration')}
               onChange={(event) => toggle('wait_for_ap_regeneration', event.target.checked)}
             />
@@ -158,8 +148,7 @@ export function BattleLauncher({
           {limits.map((kind) => (
             <div className="fga-launch-row" key={kind}>
               <label className="fga-launch-check">
-                <input
-                  type="checkbox"
+                <CheckboxInput
                   checked={checked(`should_limit_${kind}`)}
                   onChange={(event) => toggle(`should_limit_${kind}`, event.target.checked)}
                 />

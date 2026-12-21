@@ -85,8 +85,9 @@ fn get_cli_help_text() -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "mxu".to_string());
 
-    format!(
-        "\
+    match crate::app_lang::current_app_lang() {
+        crate::app_lang::AppLang::ZhCn => format!(
+            "\
 MXU 命令行参数
 
 用法:
@@ -112,7 +113,120 @@ MXU 命令行参数
   {exe_name} --autostart --instance \"日常任务\"
   {exe_name} --autostart -i \"日常任务\" --quit-after-run
 "
-    )
+        ),
+        crate::app_lang::AppLang::ZhTw => format!(
+            "\
+MXU 命令列參數
+
+用法:
+  {exe_name} [參數]
+
+參數:
+  -h, --help
+      顯示本說明並結束
+
+  --autostart
+      以開機自動啟動模式執行，並觸發自動執行邏輯
+      通常由 MXU 建立的系統自動啟動工作自動傳入
+
+  -i, --instance <實例名稱>
+      指定自動執行時使用的實例名稱
+      僅在 --autostart 模式下生效
+      也支援 -i=<實例名稱> 與 --instance=<實例名稱> 寫法
+
+  -q, --quit-after-run
+      當本次啟動實際觸發自動執行後，在工作完成時自動結束
+
+範例:
+  {exe_name} --autostart --instance \"日常工作\"
+  {exe_name} --autostart -i \"日常工作\" --quit-after-run
+"
+        ),
+        crate::app_lang::AppLang::EnUs => format!(
+            "\
+MXU Command-Line Options
+
+Usage:
+  {exe_name} [OPTIONS]
+
+Options:
+  -h, --help
+      Show this help message and exit
+
+  --autostart
+      Run in startup autostart mode and trigger auto-run logic
+      Usually passed automatically by the system autostart task created by MXU
+
+  -i, --instance <NAME>
+      Specify the instance name used for auto-run
+      Only effective in --autostart mode
+      Also supports -i=<NAME> and --instance=<NAME> syntax
+
+  -q, --quit-after-run
+      Automatically exit after tasks complete when auto-run was triggered on startup
+
+Examples:
+  {exe_name} --autostart --instance \"Daily\"
+  {exe_name} --autostart -i \"Daily\" --quit-after-run
+"
+        ),
+        crate::app_lang::AppLang::JaJp => format!(
+            "\
+MXU コマンドラインオプション
+
+使い方:
+  {exe_name} [オプション]
+
+オプション:
+  -h, --help
+      このヘルプを表示して終了
+
+  --autostart
+      自動起動モードで実行し、自動実行ロジックを起動します
+      通常は MXU が作成したシステム自動起動タスクから自動的に渡されます
+
+  -i, --instance <インスタンス名>
+      自動実行時に使用するインスタンス名を指定します
+      --autostart モードでのみ有効です
+      -i=<インスタンス名> や --instance=<インスタンス名> 形式にも対応しています
+
+  -q, --quit-after-run
+      今回の起動で実際に自動実行が行われた場合、タスク完了後に自動で終了します
+
+例:
+  {exe_name} --autostart --instance \"デイリー\"
+  {exe_name} --autostart -i \"デイリー\" --quit-after-run
+"
+        ),
+        crate::app_lang::AppLang::KoKr => format!(
+            "\
+MXU 명령줄 옵션
+
+사용법:
+  {exe_name} [옵션]
+
+옵션:
+  -h, --help
+      이 도움말을 표시하고 종료
+
+  --autostart
+      자동 시작 모드로 실행하고 자동 실행 로직을 트리거합니다
+      보통 MXU가 생성한 시스템 자동 시작 작업에서 자동으로 전달합니다
+
+  -i, --instance <인스턴스명>
+      자동 실행 시 사용할 인스턴스 이름을 지정합니다
+      --autostart 모드에서만 유효합니다
+      -i=<인스턴스명> 및 --instance=<인스턴스명> 형식도 지원합니다
+
+  -q, --quit-after-run
+      이번 시작에서 실제로 자동 실행이 수행된 경우 작업 완료 후 자동으로 종료합니다
+
+예시:
+  {exe_name} --autostart --instance \"일일 작업\"
+  {exe_name} --autostart -i \"일일 작업\" --quit-after-run
+"
+        ),
+    }
 }
 
 /// 获取宿主机架构（macOS 上优先识别真实硬件架构，避免 Rosetta 误判）
@@ -212,7 +326,19 @@ pub fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
         if *startup_tasks == StartupTasks::Restarting {
             return Err("TASKER_STOPPING".into());
         }
-        let exe_path = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
+        let exe_path = std::env::current_exe().map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "获取程序路径失败",
+                    "取得程式路徑失敗",
+                    "Failed to get executable path",
+                    "実行ファイルパスの取得に失敗しました",
+                    "실행 파일 경로 가져오기 실패",
+                ),
+                e
+            )
+        })?;
         let skip_startup_tasks =
             *startup_tasks == StartupTasks::Started && !should_skip_startup_tasks();
 
@@ -229,7 +355,23 @@ pub fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
             if !crate::single_instance::reacquire() {
                 warn!("restart_as_admin: 重新获取单实例锁失败，当前进程已无单实例保护");
             }
-            Err(format!("以管理员身份启动失败: 错误码 {}", e.raw()))
+            Err(match crate::app_lang::current_app_lang() {
+                crate::app_lang::AppLang::ZhCn => {
+                    format!("以管理员身份启动失败: 错误码 {}", e.raw())
+                }
+                crate::app_lang::AppLang::ZhTw => {
+                    format!("以系統管理員身分啟動失敗: 錯誤碼 {}", e.raw())
+                }
+                crate::app_lang::AppLang::EnUs => {
+                    format!("Failed to launch as administrator: error code {}", e.raw())
+                }
+                crate::app_lang::AppLang::JaJp => {
+                    format!("管理者として起動できませんでした: エラーコード {}", e.raw())
+                }
+                crate::app_lang::AppLang::KoKr => {
+                    format!("관리자 권한으로 실행 실패: 오류 코드 {}", e.raw())
+                }
+            })
         } else {
             *startup_tasks = StartupTasks::Restarting;
             drop(startup_tasks);
@@ -243,7 +385,14 @@ pub fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = app_handle;
-        Err("此功能仅在 Windows 上可用".to_string())
+        Err(crate::app_lang::tr(
+            "此功能仅在 Windows 上可用",
+            "此功能僅在 Windows 上可用",
+            "This feature is only available on Windows",
+            "この機能は Windows でのみ利用可能です",
+            "이 기능은 Windows에서만 사용할 수 있습니다",
+        )
+        .to_string())
     }
 }
 
@@ -255,7 +404,19 @@ pub fn maa_set_save_draw(enabled: bool) -> Result<bool, String> {
             info!("保存调试图像: {}", if enabled { "启用" } else { "禁用" });
             true
         })
-        .map_err(|e| format!("设置保存调试图像失败: {}", e))
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "设置保存调试图像失败",
+                    "設定儲存除錯影像失敗",
+                    "Failed to set debug image saving",
+                    "デバッグ画像保存の設定に失敗しました",
+                    "디버그 이미지 저장 설정 실패",
+                ),
+                e
+            )
+        })
 }
 
 /// 打开文件（使用系统默认程序）
@@ -956,20 +1117,56 @@ fn autostart_task_xml(exe: &str) -> String {
 fn create_schtask_autostart() -> Result<(), String> {
     use std::io::Write;
     use std::os::windows::process::CommandExt;
-    let exe_path = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
+    let exe_path = std::env::current_exe().map_err(|e| {
+        format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "获取程序路径失败",
+                "取得程式路徑失敗",
+                "Failed to get executable path",
+                "実行ファイルパスの取得に失敗しました",
+                "실행 파일 경로 가져오기 실패",
+            ),
+            e
+        )
+    })?;
     let xml = autostart_task_xml(&exe_path.to_string_lossy());
 
     // schtasks 要求 XML 文件为带 BOM 的 UTF-16 LE
     let mut xml_file = tempfile::Builder::new()
         .suffix(".xml")
         .tempfile()
-        .map_err(|e| format!("创建计划任务临时文件失败: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "创建计划任务临时文件失败",
+                    "建立排程工作暫存檔失敗",
+                    "Failed to create temporary scheduled task file",
+                    "タスクスケジューラ用一時ファイルの作成に失敗しました",
+                    "예약 작업 임시 파일 생성 실패",
+                ),
+                e
+            )
+        })?;
     let mut bytes = vec![0xFF, 0xFE];
     bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
     xml_file
         .write_all(&bytes)
         .and_then(|_| xml_file.flush())
-        .map_err(|e| format!("写入计划任务临时文件失败: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "写入计划任务临时文件失败",
+                    "寫入排程工作暫存檔失敗",
+                    "Failed to write temporary scheduled task file",
+                    "タスクスケジューラ用一時ファイルの書き込みに失敗しました",
+                    "예약 작업 임시 파일 쓰기 실패",
+                ),
+                e
+            )
+        })?;
     // 关闭文件句柄再交给 schtasks，否则会因共享冲突无法读取；路径在离开作用域时自动删除
     let xml_path = xml_file.into_temp_path();
 
@@ -981,10 +1178,32 @@ fn create_schtask_autostart() -> Result<(), String> {
         .arg("/f")
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("执行 schtasks 失败: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "执行 schtasks 失败",
+                    "執行 schtasks 失敗",
+                    "Failed to run schtasks",
+                    "schtasks の実行に失敗しました",
+                    "schtasks 실행 실패",
+                ),
+                e
+            )
+        })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("创建计划任务失败: {}", stderr));
+        return Err(format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "创建计划任务失败",
+                "建立排程工作失敗",
+                "Failed to create scheduled task",
+                "タスクスケジューラの作成に失敗しました",
+                "예약 작업 생성 실패",
+            ),
+            stderr
+        ));
     }
     Ok(())
 }
@@ -1125,7 +1344,14 @@ pub fn autostart_enable() -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        Err("此功能仅在 Windows 上可用".to_string())
+        Err(crate::app_lang::tr(
+            "此功能仅在 Windows 上可用",
+            "此功能僅在 Windows 上可用",
+            "This feature is only available on Windows",
+            "この機能は Windows でのみ利用可能です",
+            "이 기능은 Windows에서만 사용할 수 있습니다",
+        )
+        .to_string())
     }
 }
 
@@ -1139,14 +1365,33 @@ pub fn autostart_disable() -> Result<(), String> {
             .args(["/delete", "/tn", autostart_task_name(), "/f"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
-            .map_err(|e| format!("执行 schtasks 失败: {}", e))?;
+            .map_err(|e| {
+                format!(
+                    "{}: {}",
+                    crate::app_lang::tr(
+                        "执行 schtasks 失败",
+                        "執行 schtasks 失敗",
+                        "Failed to run schtasks",
+                        "schtasks の実行に失敗しました",
+                        "schtasks 실행 실패",
+                    ),
+                    e
+                )
+            })?;
         // 清理旧版注册表条目
         remove_legacy_registry_autostart();
         Ok(())
     }
     #[cfg(not(windows))]
     {
-        Err("此功能仅在 Windows 上可用".to_string())
+        Err(crate::app_lang::tr(
+            "此功能仅在 Windows 上可用",
+            "此功能僅在 Windows 上可用",
+            "This feature is only available on Windows",
+            "この機能は Windows でのみ利用可能です",
+            "이 기능은 Windows에서만 사용할 수 있습니다",
+        )
+        .to_string())
     }
 }
 

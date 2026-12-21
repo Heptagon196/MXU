@@ -5,7 +5,12 @@ import type {
   OptionValue,
 } from '@/types/interface';
 import type { BattleLibrary, FgaConfig } from './battleLibrary';
-import { globalDefaults, validateGlobals, type GlobalSettings } from './globalSettings';
+import {
+  globalDefaults,
+  resolveGlobalsForServer,
+  type GlobalServerOverrides,
+  type GlobalSettings,
+} from './globalSettings';
 import { chaldeaRegionForFga, readChaldeaConfig } from './chaldeaConfig';
 import {
   evaluatePartyEditorRuntimeGuard,
@@ -42,9 +47,57 @@ export const launcherDefaults: Record<string, Record<string, string | number | b
   SupportImageMaker: {},
   Navigate: { quest_config: '' },
 };
-export const taskServers = ['En', 'En BFGO', 'Jp', 'Jp BFGO', 'Cn', 'Tw', 'Kr'];
+/** Default first entry is 'Cn'; exposed as outer-layer ProjectInterface.resource entries. */
+export const taskServers = ['Cn', 'Jp', 'Jp BFGO', 'En', 'En BFGO', 'Tw', 'Kr'];
+export const startGamePackagesByServer: Record<string, readonly string[]> = {
+  Cn: [
+    'com.bilibili.fatego',
+    'com.bilibili.fatego.sharejoy',
+    'com.bilibili.fgo.mi',
+    'com.bilibili.fgo.uc',
+    'com.bilibili.fgo.vivo',
+    'com.bilibili.fgo.m4399',
+    'com.tencent.tmgp.fgo',
+    'com.bilibili.uo.fatego',
+  ],
+  Jp: ['com.aniplex.fategrandorder'],
+  'Jp BFGO': ['io.rayshift.betterfgo'],
+  En: ['com.aniplex.fategrandorder.en'],
+  'En BFGO': ['io.rayshift.betterfgo.en'],
+  Tw: ['com.komoe.fgomycard', 'com.xiaomeng.fategrandorder'],
+  Kr: ['com.netmarble.fgok'],
+};
+export function startGameDefaultPackage(server: string): string {
+  return startGamePackagesByServer[server]?.[0] ?? 'com.bilibili.fatego';
+}
+export function startGameLoginNext(server: string): string[] | undefined {
+  switch (server) {
+    case 'Jp':
+    case 'Jp BFGO':
+      return ['FGAA_Login_Jp_Entry'];
+    case 'En':
+    case 'En BFGO':
+      return ['FGAA_Login_En_Entry'];
+    case 'Tw':
+      return ['FGAA_Login_Tw_Entry'];
+    case 'Kr':
+      return ['FGAA_Login_Kr_Entry'];
+    case 'Cn':
+    default:
+      return undefined;
+  }
+}
+const ANDROID_PACKAGE_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
 export const refillResources = ['none', 'Copper', 'Bronze', 'Silver', 'Gold', 'SQ'];
 export const taskOptionKey = (mode: string, field: string) => `FGAA.${mode}.${field}`;
+
+export function normalizeFgaServerName(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === 'FGA') return null;
+  return taskServers.includes(trimmed) ? trimmed : null;
+}
+
 export function parameterBounds(field: string): [number, number] {
   return [
     field === 'refill_count' || field === 'max_gold_ember_set_size' ? 0 : 1,
@@ -58,24 +111,21 @@ export function parameterBounds(field: string): [number, number] {
   ];
 }
 
-/** Standard MXU task/option definitions; launch values belong to SelectedTask.optionValues. */
+/** Standard MXU task/option definitions; server selection lives in the outer layer (Resource on PC, top bar on Android). */
 export function createFgaInterface(): ProjectInterface {
   const option: Record<string, OptionDefinition> = {};
   const task = Object.entries(launcherDefaults).map(([mode, defaults]) => {
     const keys = Object.keys(defaults).map((field) => taskOptionKey(mode, field));
-    const serverKey = taskOptionKey(mode, 'server');
-    option[serverKey] = {
-      type: 'select',
-      label: '$tasks.server',
-      default_case: 'Cn',
-      cases: taskServers.map((server) => ({ name: server, label: `$settings.options.${server}` })),
-    };
     for (const [field, value] of Object.entries(defaults)) {
       const key = taskOptionKey(mode, field);
-      if (field === 'quest_config') option[key] = {
-        type: 'input', label: '$tasks.quest_config',
-        inputs: [{ name: 'value', label: '$tasks.quest_config', default: '', pipeline_type: 'string' }],
-      };
+      if (field === 'quest_config')
+        option[key] = {
+          type: 'input',
+          label: '$tasks.quest_config',
+          inputs: [
+            { name: 'value', label: '$tasks.quest_config', default: '', pipeline_type: 'string' },
+          ],
+        };
       else if (typeof value === 'boolean')
         option[key] = {
           type: 'switch',
@@ -127,15 +177,29 @@ export function createFgaInterface(): ProjectInterface {
       definition.cases[1].option = fields.map((field) => taskOptionKey(mode, field));
       fields.forEach((field) => dependent.add(taskOptionKey(mode, field)));
     }
+    const visibleOptions = keys.filter((key) => !dependent.has(key));
     return {
       name: `FGAA.${mode}`,
       label: `$tasks.modes.${mode}`,
       description: '$tasks.pendingEngine',
       entry: `FGAA_${mode}`,
       default_check: false,
-      option: [serverKey, ...keys.filter((key) => !dependent.has(key))],
+      ...(visibleOptions.length > 0 ? { option: visibleOptions } : {}),
     };
   });
+  const startGamePackageKey = taskOptionKey('StartGame', 'package');
+  option[startGamePackageKey] = {
+    type: 'input',
+    label: '$tasks.startGamePackage',
+    inputs: [
+      {
+        name: 'value',
+        label: '$tasks.startGamePackage',
+        default: '',
+        pipeline_type: 'string',
+      },
+    ],
+  };
   return {
     interface_version: 2,
     name: 'FGAA',
@@ -143,11 +207,22 @@ export function createFgaInterface(): ProjectInterface {
     icon: 'resource/image/FGAA/icon.png',
     version: '0.1.0',
     controller: [{ name: 'Android', type: 'Adb', display_short_side: 720 }],
-    resource: [{ name: 'FGA', path: ['./resource'] }],
-    task: [...task, {
-      name: 'FGAA.StartGame', label: '$tasks.startGame',
-      description: '$tasks.startGameDetail', entry: 'FGAA_StartGame', default_check: false,
-    }],
+    resource: taskServers.map((server) => ({
+      name: server,
+      label: `$settings.options.${server}`,
+      path: ['./resource'],
+    })),
+    task: [
+      ...task,
+      {
+        name: 'FGAA.StartGame',
+        label: '$tasks.startGame',
+        description: '$tasks.startGameDetail',
+        entry: 'FGAA_StartGame',
+        default_check: false,
+        option: [startGamePackageKey],
+      },
+    ],
     option,
   };
 }
@@ -196,14 +271,52 @@ function resolveValue(
   throw new Error(`Invalid FGA task parameter: ${field}`);
 }
 
+export function resolveFgaTaskServer(
+  selected: SelectedTask,
+  mode: string,
+  outerServer?: string | null,
+): string {
+  const fromOuter = normalizeFgaServerName(outerServer);
+  if (fromOuter) return fromOuter;
+  const legacyOpt = selected.optionValues[taskOptionKey(mode, 'server')];
+  if (legacyOpt !== undefined) {
+    const legacy = resolveValue(legacyOpt, 'Cn', 'server') as string;
+    if (!taskServers.includes(legacy)) throw new Error('Unknown FGA server');
+    return legacy;
+  }
+  return 'Cn';
+}
+
 /** One full override avoids Maa's replacement of successive custom_action_param objects. */
 export function fgaTaskOverride(
   selected: SelectedTask,
   pi: ProjectInterface,
   globals: GlobalSettings = globalDefaults,
   library?: BattleLibrary,
+  serverOverrides?: GlobalServerOverrides,
+  outerServer?: string | null,
+  defaultStartPackage?: string | null,
 ): string {
-  if (selected.taskName === 'FGAA.StartGame' && pi.name === 'FGAA') return '[]';
+  if (selected.taskName === 'FGAA.StartGame' && pi.name === 'FGAA') {
+    const server = resolveFgaTaskServer(selected, 'StartGame', outerServer);
+    const pkgOption = selected.optionValues[taskOptionKey('StartGame', 'package')];
+    const customPkg = pkgOption?.type === 'input' ? (pkgOption.values.value ?? '').trim() : '';
+    if (customPkg && !ANDROID_PACKAGE_RE.test(customPkg)) {
+      throw new Error('Invalid FGA task parameter: package');
+    }
+    const candidateDefaultPkg =
+      defaultStartPackage &&
+      startGamePackagesByServer[server]?.includes(defaultStartPackage.trim())
+        ? defaultStartPackage.trim()
+        : '';
+    const pkg = customPkg || candidateDefaultPkg || startGameDefaultPackage(server);
+    const next = startGameLoginNext(server);
+    return JSON.stringify([
+      {
+        FGAA_StartGame: next ? { package: pkg, next } : { package: pkg },
+      },
+    ]);
+  }
   const mode = selected.taskName.slice('FGAA.'.length);
   const defaults = launcherDefaults[mode];
   if (!defaults || pi.name !== 'FGAA') throw new Error('Unknown FGA task');
@@ -213,12 +326,7 @@ export function fgaTaskOverride(
       resolveValue(selected.optionValues[taskOptionKey(mode, field)], fallback, field),
     ]),
   );
-  const server = resolveValue(
-    selected.optionValues[taskOptionKey(mode, 'server')],
-    'Cn',
-    'server',
-  ) as string;
-  if (!taskServers.includes(server)) throw new Error('Unknown FGA server');
+  const server = resolveFgaTaskServer(selected, mode, outerServer);
   let battleConfig: FgaConfig = {};
   if (mode === 'Navigate') {
     const raw = String(launcher.quest_config);
@@ -276,7 +384,7 @@ export function fgaTaskOverride(
           server,
           launcher: mode === 'Navigate' ? {} : launcher,
           battleConfig,
-          globals: validateGlobals(globals),
+          globals: resolveGlobalsForServer(globals, server, serverOverrides),
         },
       },
     },

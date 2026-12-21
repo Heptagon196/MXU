@@ -85,7 +85,7 @@ export const CARD_META: Record<
     label: 'Arts',
     labelZh: '技击',
     color: '#3b82f6',
-    bg: '/chaldea/assets/res/assets/card_bg_arts.png',
+    bg: '/fgo-cards/card_bg_arts.png',
   },
   2: {
     key: 'buster',
@@ -93,7 +93,7 @@ export const CARD_META: Record<
     label: 'Buster',
     labelZh: '力击',
     color: '#ef4444',
-    bg: '/chaldea/assets/res/assets/card_bg_buster.png',
+    bg: '/fgo-cards/card_bg_buster.png',
   },
   3: {
     key: 'quick',
@@ -101,16 +101,16 @@ export const CARD_META: Record<
     label: 'Quick',
     labelZh: '迅击',
     color: '#22c55e',
-    bg: '/chaldea/assets/res/assets/card_bg_quick.png',
+    bg: '/fgo-cards/card_bg_quick.png',
   },
 };
 
 export function cardIconUrl(cardType: number): string | null {
   const meta = CARD_META[cardType];
-  return meta ? `/chaldea/assets/res/assets/card_icon_${meta.key}.png` : null;
+  return meta ? `/fgo-cards/card_icon_${meta.key}.png` : null;
 }
 
 export function cardTextUrl(cardType: number): string | null {
   const meta = CARD_META[cardType];
-  return meta ? `/chaldea/assets/res/assets/card_txt_${meta.key}.png` : null;
+  return meta ? `/fgo-cards/card_txt_${meta.key}.png` : null;
 }

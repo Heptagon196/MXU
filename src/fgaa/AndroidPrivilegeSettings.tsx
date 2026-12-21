@@ -98,7 +98,7 @@ export function AndroidPrivilegeSettings({ compact = false }: { compact?: boolea
 
   const badgeTone =
     state === 'granted'
-      ? 'bg-emerald-500/15 text-emerald-500'
+      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
       : state === 'error' || state === 'denied' || state === 'unavailable'
         ? 'bg-error/15 text-error'
         : 'bg-bg-tertiary text-text-secondary';

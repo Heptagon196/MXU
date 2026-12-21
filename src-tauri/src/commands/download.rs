@@ -86,10 +86,28 @@ pub async fn get_github_release_by_version(
             info!("[检查更新] 目标: {}", url);
             let reqwest_proxy = reqwest::Proxy::all(proxy).map_err(|e| {
                 error!("代理配置失败: {} (代理地址: {})", e, proxy);
-                format!(
-                    "代理配置失败: {}。请检查代理格式是否正确（支持 http:// 或 socks5://）",
-                    e
-                )
+                match crate::app_lang::current_app_lang() {
+                    crate::app_lang::AppLang::ZhCn => format!(
+                        "代理配置失败: {}。请检查代理格式是否正确（支持 http:// 或 socks5://）",
+                        e
+                    ),
+                    crate::app_lang::AppLang::ZhTw => format!(
+                        "代理設定失敗: {}。請檢查代理格式是否正確（支援 http:// 或 socks5://）",
+                        e
+                    ),
+                    crate::app_lang::AppLang::EnUs => format!(
+                        "Proxy configuration failed: {}. Please check the proxy format (supports http:// or socks5://)",
+                        e
+                    ),
+                    crate::app_lang::AppLang::JaJp => format!(
+                        "プロキシ設定に失敗しました: {}。プロキシの形式が正しいか確認してください（http:// または socks5:// に対応）",
+                        e
+                    ),
+                    crate::app_lang::AppLang::KoKr => format!(
+                        "프록시 설정 실패: {}. 프록시 형식이 올바른지 확인하세요 (http:// 또는 socks5:// 지원)",
+                        e
+                    ),
+                }
             })?;
             client_builder = client_builder.proxy(reqwest_proxy);
         }
@@ -97,7 +115,19 @@ pub async fn get_github_release_by_version(
 
     let client = client_builder
         .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "创建 HTTP 客户端失败",
+                    "建立 HTTP 用戶端失敗",
+                    "Failed to create HTTP client",
+                    "HTTP クライアントの作成に失敗しました",
+                    "HTTP 클라이언트 생성 실패",
+                ),
+                e
+            )
+        })?;
 
     let mut request = client
         .get(&url)
@@ -114,16 +144,50 @@ pub async fn get_github_release_by_version(
     let response = request
         .send()
         .await
-        .map_err(|e| format!("请求失败: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "请求失败",
+                    "請求失敗",
+                    "Request failed",
+                    "リクエストに失敗しました",
+                    "요청 실패",
+                ),
+                e
+            )
+        })?;
 
     if !response.status().is_success() {
-        return Err(format!("GitHub API 错误: {}", response.status()));
+        return Err(format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "GitHub API 错误",
+                "GitHub API 錯誤",
+                "GitHub API error",
+                "GitHub API エラー",
+                "GitHub API 오류",
+            ),
+            response.status()
+        ));
     }
 
     let releases: Vec<GitHubRelease> = response
         .json()
         .await
-        .map_err(|e| format!("解析 JSON 失败: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "解析 JSON 失败",
+                    "解析 JSON 失敗",
+                    "Failed to parse JSON",
+                    "JSON の解析に失敗しました",
+                    "JSON 파싱 실패",
+                ),
+                e
+            )
+        })?;
 
     let normalize = |v: &str| {
         v.trim_start_matches(|c| c == 'v' || c == 'V')
@@ -177,7 +241,19 @@ pub async fn download_file(
 
     // 确保目录存在
     if let Some(parent) = save_path_obj.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目录: {}", e))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "无法创建目录",
+                    "無法建立目錄",
+                    "Failed to create directory",
+                    "ディレクトリを作成できません",
+                    "디렉터리를 생성할 수 없습니다",
+                ),
+                e
+            )
+        })?;
     }
 
     // 构建 HTTP 客户端和请求
@@ -193,10 +269,28 @@ pub async fn download_file(
             info!("[下载] 目标: {}", url);
             let reqwest_proxy = reqwest::Proxy::all(proxy).map_err(|e| {
                 error!("代理配置失败: {} (代理地址: {})", e, proxy);
-                format!(
-                    "代理配置失败: {}。请检查代理格式是否正确（支持 http:// 或 socks5://）",
-                    e
-                )
+                match crate::app_lang::current_app_lang() {
+                    crate::app_lang::AppLang::ZhCn => format!(
+                        "代理配置失败: {}。请检查代理格式是否正确（支持 http:// 或 socks5://）",
+                        e
+                    ),
+                    crate::app_lang::AppLang::ZhTw => format!(
+                        "代理設定失敗: {}。請檢查代理格式是否正確（支援 http:// 或 socks5://）",
+                        e
+                    ),
+                    crate::app_lang::AppLang::EnUs => format!(
+                        "Proxy configuration failed: {}. Please check the proxy format (supports http:// or socks5://)",
+                        e
+                    ),
+                    crate::app_lang::AppLang::JaJp => format!(
+                        "プロキシ設定に失敗しました: {}。プロキシの形式が正しいか確認してください（http:// または socks5:// に対応）",
+                        e
+                    ),
+                    crate::app_lang::AppLang::KoKr => format!(
+                        "프록시 설정 실패: {}. 프록시 형식이 올바른지 확인하세요 (http:// 또는 socks5:// 지원)",
+                        e
+                    ),
+                }
             })?;
             client_builder = client_builder.proxy(reqwest_proxy);
         } else {
@@ -208,16 +302,50 @@ pub async fn download_file(
 
     let client = client_builder
         .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "创建 HTTP 客户端失败",
+                    "建立 HTTP 用戶端失敗",
+                    "Failed to create HTTP client",
+                    "HTTP クライアントの作成に失敗しました",
+                    "HTTP 클라이언트 생성 실패",
+                ),
+                e
+            )
+        })?;
 
     let response = client
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("请求失败: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "请求失败",
+                    "請求失敗",
+                    "Request failed",
+                    "リクエストに失敗しました",
+                    "요청 실패",
+                ),
+                e
+            )
+        })?;
 
     if !response.status().is_success() {
-        return Err(format!("HTTP 错误: {}", response.status()));
+        return Err(format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "HTTP 错误",
+                "HTTP 錯誤",
+                "HTTP error",
+                "HTTP エラー",
+                "HTTP 오류",
+            ),
+            response.status()
+        ));
     }
 
     // 尝试从 Content-Disposition header 或最终 URL 提取文件名
@@ -261,22 +389,62 @@ pub async fn download_file(
 
     let temp_path_for_writer = temp_path.clone();
     let write_handle = tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let file = std::fs::File::create(&temp_path_for_writer)
-            .map_err(|e| format!("无法创建文件: {}", e))?;
+        let file = std::fs::File::create(&temp_path_for_writer).map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "无法创建文件",
+                    "無法建立檔案",
+                    "Failed to create file",
+                    "ファイルを作成できません",
+                    "파일을 생성할 수 없습니다",
+                ),
+                e
+            )
+        })?;
         let mut writer = std::io::BufWriter::with_capacity(512 * 1024, file);
         let mut write_rx = write_rx;
         while let Some(chunk) = write_rx.blocking_recv() {
-            writer
-                .write_all(&chunk)
-                .map_err(|e| format!("写入文件失败: {}", e))?;
+            writer.write_all(&chunk).map_err(|e| {
+                format!(
+                    "{}: {}",
+                    crate::app_lang::tr(
+                        "写入文件失败",
+                        "寫入檔案失敗",
+                        "Failed to write file",
+                        "ファイルの書き込みに失敗しました",
+                        "파일 쓰기 실패",
+                    ),
+                    e
+                )
+            })?;
         }
-        writer
-            .flush()
-            .map_err(|e| format!("刷新写入缓冲区失败: {}", e))?;
-        writer
-            .get_ref()
-            .sync_all()
-            .map_err(|e| format!("同步文件失败: {}", e))?;
+        writer.flush().map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "刷新写入缓冲区失败",
+                    "重新整理寫入緩衝區失敗",
+                    "Failed to flush write buffer",
+                    "書き込みバッファのフラッシュに失敗しました",
+                    "쓰기 버퍼 플러시 실패",
+                ),
+                e
+            )
+        })?;
+        writer.get_ref().sync_all().map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "同步文件失败",
+                    "同步檔案失敗",
+                    "Failed to sync file",
+                    "ファイルの同期に失敗しました",
+                    "파일 동기화 실패",
+                ),
+                e
+            )
+        })?;
         Ok(())
     });
 
@@ -356,21 +524,49 @@ pub async fn download_file(
             || CURRENT_DOWNLOAD_SESSION.load(Ordering::SeqCst) != session_id
         {
             info!("download_file cancelled (session {})", session_id);
-            download_err = Some("下载已取消".to_string());
+            download_err = Some(
+            crate::app_lang::tr(
+                "下载已取消",
+                "下載已取消",
+                "Download cancelled",
+                "ダウンロードがキャンセルされました",
+                "다운로드가 취소되었습니다",
+            )
+            .to_string(),
+        );
             break;
         }
 
         let chunk = match chunk {
             Ok(c) => c,
             Err(e) => {
-                download_err = Some(format!("下载数据失败: {}", e));
+                download_err = Some(format!(
+                    "{}: {}",
+                    crate::app_lang::tr(
+                        "下载数据失败",
+                        "下載資料失敗",
+                        "Failed to download data",
+                        "データのダウンロードに失敗しました",
+                        "데이터 다운로드 실패",
+                    ),
+                    e
+                ));
                 break;
             }
         };
 
         let len = chunk.len() as u64;
         if write_tx.send(chunk).await.is_err() {
-            download_err = Some("磁盘写入线程异常退出".to_string());
+            download_err = Some(
+                crate::app_lang::tr(
+                    "磁盘写入线程异常退出",
+                    "磁碟寫入執行緒異常結束",
+                    "Disk writer thread exited unexpectedly",
+                    "ディスク書き込みスレッドが異常終了しました",
+                    "디스크 쓰기 스레드가 비정상 종료되었습니다",
+                )
+                .to_string(),
+            );
             break;
         }
         downloaded += len;
@@ -386,7 +582,16 @@ pub async fn download_file(
             "download_file cancelled before finalization (session {})",
             session_id
         );
-        download_err = Some("下载已取消".to_string());
+        download_err = Some(
+            crate::app_lang::tr(
+                "下载已取消",
+                "下載已取消",
+                "Download cancelled",
+                "ダウンロードがキャンセルされました",
+                "다운로드가 취소되었습니다",
+            )
+            .to_string(),
+        );
     }
 
     // 关闭发送端，通知写入线程所有数据已发送完毕
@@ -395,7 +600,19 @@ pub async fn download_file(
     // 等待写入线程完成，确保文件句柄关闭后再进行重命名等后续操作
     let write_thread_result = write_handle
         .await
-        .map_err(|e| format!("写入任务异常: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "写入任务异常",
+                    "寫入工作異常",
+                    "Write task failed",
+                    "書き込みタスクでエラーが発生しました",
+                    "쓰기 작업 오류",
+                ),
+                e
+            )
+        })?;
 
     if let Some(err) = download_err {
         // 写入线程通常持有更具体的 I/O 错误信息（如磁盘满），优先返回
@@ -415,10 +632,26 @@ pub async fn download_file(
                 "download_file size mismatch: {} / {} bytes (session {})",
                 downloaded, expected, session_id
             );
-            return Err(format!(
-                "下载不完整：已下载 {} 字节，应为 {} 字节",
-                downloaded, expected
-            ));
+            return Err(match crate::app_lang::current_app_lang() {
+                crate::app_lang::AppLang::ZhCn => {
+                    format!("下载不完整：已下载 {} 字节，应为 {} 字节", downloaded, expected)
+                }
+                crate::app_lang::AppLang::ZhTw => {
+                    format!("下載不完整：已下載 {} 位元組，應為 {} 位元組", downloaded, expected)
+                }
+                crate::app_lang::AppLang::EnUs => format!(
+                    "Incomplete download: downloaded {} bytes, expected {} bytes",
+                    downloaded, expected
+                ),
+                crate::app_lang::AppLang::JaJp => format!(
+                    "ダウンロードが不完全です：{} バイトダウンロード済み（{} バイト必要）",
+                    downloaded, expected
+                ),
+                crate::app_lang::AppLang::KoKr => format!(
+                    "다운로드가 불완전합니다: {}바이트 다운로드됨 (예상 {}바이트)",
+                    downloaded, expected
+                ),
+            });
         }
     }
 
@@ -442,7 +675,19 @@ pub async fn download_file(
     // 重命名临时文件（使用异步版本避免阻塞 runtime 线程）
     tokio::fs::rename(&temp_path, &actual_save_path)
         .await
-        .map_err(|e| format!("重命名文件失败: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "重命名文件失败",
+                    "重新命名檔案失敗",
+                    "Failed to rename file",
+                    "ファイルの名前変更に失敗しました",
+                    "파일 이름 변경 실패",
+                ),
+                e
+            )
+        })?;
     temp_guard.disarm();
 
     info!(

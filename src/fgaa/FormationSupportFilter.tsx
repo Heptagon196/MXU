@@ -136,6 +136,7 @@ export function FormationSupportFilter({
           {t('formation.supportFilter.candidateCount', { count: candidates.length })}
         </span>
         <button
+          type="button"
           disabled={candidates.length >= MAX_SUPPORT_CE_CANDIDATES}
           onClick={() => onPickSupportCe(slotKind)}
         >
@@ -143,6 +144,7 @@ export function FormationSupportFilter({
         </button>
         {candidates.length > 0 && (
           <button
+            type="button"
             onClick={() => updateCriteria((c) => clearSupportCeSlot(c, slotKind))}
           >
             {t('formation.supportFilter.clearSlot')}
@@ -177,6 +179,7 @@ export function FormationSupportFilter({
                 </span>
               </label>
               <button
+                type="button"
                 onClick={() =>
                   updateCriteria((c) => {
                     const key = slotKind === 'normal' ? 'normalCeCandidates' : 'extraCeCandidates';
@@ -295,17 +298,19 @@ export function FormationSupportFilter({
       {activeCriteria && (
         <section className="formation-panel">
           <div className="formation-tools">
-            <button onClick={onPickSupportServant}>
+            <button type="button" onClick={onPickSupportServant}>
               {t('formation.supportFilter.chooseServant')} · {name('servant', activeCriteria.servantId)}
             </button>
             {activeCriteria.servantId !== null && (
               <button
+                type="button"
                 onClick={() => updateCriteria((c) => setSupportCriteriaServant(c, null))}
               >
                 {t('formation.supportFilter.clearServant')}
               </button>
             )}
             <button
+              type="button"
               onClick={() => {
                 const preview = buildCriteriaFromSimulationSlot(
                   formation.slots[formation.supportSlot],
@@ -339,6 +344,7 @@ export function FormationSupportFilter({
               )}
               <div className="formation-tools">
                 <button
+                  type="button"
                   className="confirm"
                   onClick={() => {
                     const next = pendingCopy.next;
@@ -348,7 +354,7 @@ export function FormationSupportFilter({
                 >
                   {t('formation.supportFilter.copyApply')}
                 </button>
-                <button onClick={() => setPendingCopy(null)}>
+                <button type="button" onClick={() => setPendingCopy(null)}>
                   {t('formation.supportFilter.copyCancel')}
                 </button>
               </div>

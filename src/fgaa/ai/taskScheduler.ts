@@ -1,5 +1,6 @@
 import type { LongTaskCenter } from './longTaskCenter';
 import type { LongTaskJobType, LongTaskRecord, ProfileScope } from './types';
+import { tai } from './aiLocaleText';
 
 export type RecoveryTrigger = 'startup' | 'network_online' | 'foreground' | 'manual_resume';
 
@@ -188,7 +189,7 @@ export class ResumableJobScheduler {
             attempt: (latest?.retryCount ?? 0) + 1,
             seq: (latest?.lastEventSeq ?? 0) + 1,
             timestamp: new Date().toISOString(),
-            stageLabel: latest?.currentStep || '执行失败',
+            stageLabel: latest?.currentStep || tai('ai.rt.sched.execFailed', '执行失败'),
             status: 'failed',
             summary: msg,
           });
@@ -285,8 +286,12 @@ export class ResumableJobScheduler {
         });
         if (!check.ok) {
           this.center.markAwaitingConfirmation(job.taskId, {
-            waitingReason: `恢复核验未通过（${check.reason}），已冻结受影响步骤并保留已有成果`,
-            nextStepHint: '请核对档案、重新授权或确认重算范围',
+            waitingReason: tai(
+              'ai.rt.sched.verifyFailed',
+              '恢复核验未通过（{{reason}}），已冻结受影响步骤并保留已有成果',
+              { reason: check.reason },
+            ),
+            nextStepHint: tai('ai.rt.sched.verifyFailedHint', '请核对档案、重新授权或确认重算范围'),
           });
           report.awaitingConfirmationJobIds.push(job.taskId);
           continue;
@@ -295,17 +300,29 @@ export class ResumableJobScheduler {
 
       // If next step requires starting, reconnecting, or operating the game -> NEVER auto-launch!
       if (job.requiresGame) {
+        const unitSuffix = job.unit ? ` ${job.unit}` : '';
         const completedText =
           job.completed !== undefined && job.total !== undefined
-            ? `已完成 ${job.completed}/${job.total}${job.unit ? ` ${job.unit}` : ''}`
+            ? tai('ai.rt.sched.completedOfTotal', '已完成 {{completed}}/{{total}}{{unitSuffix}}', {
+                completed: job.completed,
+                total: job.total,
+                unitSuffix,
+              })
             : job.completed !== undefined
-              ? `已完成 ${job.completed}${job.unit ? ` ${job.unit}` : ''}`
-              : '已保存当前检查点';
+              ? tai('ai.rt.sched.completedCount', '已完成 {{completed}}{{unitSuffix}}', {
+                  completed: job.completed,
+                  unitSuffix,
+                })
+              : tai('ai.rt.sched.checkpointSaved', '已保存当前检查点');
         this.center.markAwaitingConfirmation(job.taskId, {
-          waitingReason: `下一步需要操作游戏（${completedText}），等待玩家确认后继续`,
-          nextStepHint: '选择继续扫描、改用已扫数据、稍后或取消',
+          waitingReason: tai(
+            'ai.rt.sched.needsGameConfirm',
+            '下一步需要操作游戏（{{completedText}}），等待玩家确认后继续',
+            { completedText },
+          ),
+          nextStepHint: tai('ai.rt.sched.needsGameHint', '选择继续扫描、改用已扫数据、稍后或取消'),
           targetDeviceLabel: job.targetDeviceLabel,
-          pendingGameAction: job.pendingGameAction ?? '继续游戏读取',
+          pendingGameAction: job.pendingGameAction ?? tai('ai.rt.sched.continueGameRead', '继续游戏读取'),
         });
         report.awaitingConfirmationJobIds.push(job.taskId);
         continue;

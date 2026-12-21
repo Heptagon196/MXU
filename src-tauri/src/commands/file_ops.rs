@@ -230,7 +230,20 @@ fn collect_files_recursively(dir: &Path, archive_prefix: &str) -> Result<Vec<Exp
 
     while let Some(current_dir) = stack.pop() {
         let entries = std::fs::read_dir(&current_dir)
-            .map_err(|e| format!("读取目录失败 [{}]: {}", current_dir.display(), e))?;
+            .map_err(|e| {
+                format!(
+                    "{} [{}]: {}",
+                    crate::app_lang::tr(
+                        "读取目录失败",
+                        "讀取目錄失敗",
+                        "Failed to read directory",
+                        "ディレクトリの読み込みに失敗しました",
+                        "디렉터리 읽기 실패",
+                    ),
+                    current_dir.display(),
+                    e
+                )
+            })?;
 
         for entry in entries.flatten() {
             let Ok(file_type) = entry.file_type() else {
@@ -299,7 +312,20 @@ fn collect_debug_subdir_files(
     extensions: &[&str],
 ) -> Result<Vec<ExportEntry>, String> {
     let entries = std::fs::read_dir(debug_dir)
-        .map_err(|e| format!("读取日志目录失败 [{}]: {}", debug_dir.display(), e))?;
+        .map_err(|e| {
+            format!(
+                "{} [{}]: {}",
+                crate::app_lang::tr(
+                    "读取日志目录失败",
+                    "讀取日誌目錄失敗",
+                    "Failed to read log directory",
+                    "ログディレクトリの読み込みに失敗しました",
+                    "로그 디렉터리 읽기 실패",
+                ),
+                debug_dir.display(),
+                e
+            )
+        })?;
 
     let mut files = Vec::new();
     for entry in entries.flatten() {
@@ -327,7 +353,17 @@ pub fn resolve_local_file_path(filename: &str) -> Result<PathBuf, String> {
     let file_path = normalize_path(&exe_dir.join(filename).to_string_lossy());
     // 防止路径穿越，确保仍在 exe 目录下
     if !file_path.starts_with(&exe_dir) {
-        return Err(format!("非法文件路径: {}", filename));
+        return Err(format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "非法文件路径",
+                "無效的檔案路徑",
+                "Invalid file path",
+                "無効なファイルパス",
+                "잘못된 파일 경로",
+            ),
+            filename
+        ));
     }
     Ok(file_path)
 }
@@ -338,8 +374,20 @@ pub fn read_local_file(filename: String) -> Result<String, String> {
     let file_path = resolve_local_file_path(&filename)?;
     debug!("Reading local file: {:?}", file_path);
 
-    std::fs::read_to_string(&file_path)
-        .map_err(|e| format!("读取文件失败 [{}]: {}", file_path.display(), e))
+    std::fs::read_to_string(&file_path).map_err(|e| {
+        format!(
+            "{} [{}]: {}",
+            crate::app_lang::tr(
+                "读取文件失败",
+                "讀取檔案失敗",
+                "Failed to read file",
+                "ファイルの読み込みに失敗しました",
+                "파일 읽기 실패",
+            ),
+            file_path.display(),
+            e
+        )
+    })
 }
 
 /// 读取 exe 同目录下的二进制文件，返回 base64 编码
@@ -350,8 +398,20 @@ pub fn read_local_file_base64(filename: String) -> Result<String, String> {
     let file_path = resolve_local_file_path(&filename)?;
     debug!("Reading local file (base64): {:?}", file_path);
 
-    let data = std::fs::read(&file_path)
-        .map_err(|e| format!("读取文件失败 [{}]: {}", file_path.display(), e))?;
+    let data = std::fs::read(&file_path).map_err(|e| {
+        format!(
+            "{} [{}]: {}",
+            crate::app_lang::tr(
+                "读取文件失败",
+                "讀取檔案失敗",
+                "Failed to read file",
+                "ファイルの読み込みに失敗しました",
+                "파일 읽기 실패",
+            ),
+            file_path.display(),
+            e
+        )
+    })?;
 
     Ok(STANDARD.encode(&data))
 }
@@ -608,14 +668,38 @@ pub fn set_executable(file_path: String) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let metadata = std::fs::metadata(&file_path)
-            .map_err(|e| format!("无法获取文件元数据 [{}]: {}", file_path, e))?;
+        let metadata = std::fs::metadata(&file_path).map_err(|e| {
+            format!(
+                "{} [{}]: {}",
+                crate::app_lang::tr(
+                    "无法获取文件元数据",
+                    "無法取得檔案中繼資料",
+                    "Failed to get file metadata",
+                    "ファイルのメタデータを取得できません",
+                    "파일 메타데이터를 가져올 수 없습니다",
+                ),
+                file_path,
+                e
+            )
+        })?;
         let mut permissions = metadata.permissions();
         // 添加可执行权限 (owner, group, others)
         let mode = permissions.mode() | 0o111;
         permissions.set_mode(mode);
-        std::fs::set_permissions(&file_path, permissions)
-            .map_err(|e| format!("无法设置执行权限 [{}]: {}", file_path, e))?;
+        std::fs::set_permissions(&file_path, permissions).map_err(|e| {
+            format!(
+                "{} [{}]: {}",
+                crate::app_lang::tr(
+                    "无法设置执行权限",
+                    "無法設定執行權限",
+                    "Failed to set executable permissions",
+                    "実行権限を設定できません",
+                    "실행 권한을 설정할 수 없습니다",
+                ),
+                file_path,
+                e
+            )
+        })?;
         log::info!("Set executable permission: {}", file_path);
     }
     #[cfg(not(unix))]
@@ -701,7 +785,19 @@ pub async fn export_logs(
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || export_logs_blocking(project_name, project_version))
         .await
-        .map_err(|e| format!("导出任务执行失败: {}", e))?
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "导出任务执行失败",
+                    "匯出工作執行失敗",
+                    "Export task failed",
+                    "エクスポートタスクの実行に失敗しました",
+                    "내보내기 작업 실행 실패",
+                ),
+                e
+            )
+        })?
 }
 
 fn export_logs_blocking(
@@ -741,10 +837,28 @@ fn export_logs_from_dir(
         staging.permissions(std::fs::Permissions::from_mode(0o700));
     }
     let staging_dir = staging.tempdir().map_err(|e| e.to_string())?;
-    let trace_files = trace::stage(trace_dir, staging_dir.path())
-        .map_err(|e| format!("读取 MaaTrace 会话失败 [{}]: {e}", trace_dir.display()))?;
+    let trace_files = trace::stage(trace_dir, staging_dir.path()).map_err(|e| {
+        format!(
+            "{} [{}]: {e}",
+            crate::app_lang::tr(
+                "读取 MaaTrace 会话失败",
+                "讀取 MaaTrace 工作階段失敗",
+                "Failed to read MaaTrace session",
+                "MaaTrace セッションの読み込みに失敗しました",
+                "MaaTrace 세션 읽기 실패",
+            ),
+            trace_dir.display()
+        )
+    })?;
     if !debug_dir.exists() && trace_files.is_empty() {
-        return Err("日志目录不存在".to_string());
+        return Err(crate::app_lang::tr(
+            "日志目录不存在",
+            "日誌目錄不存在",
+            "Log directory does not exist",
+            "ログディレクトリが存在しません",
+            "로그 디렉터리가 존재하지 않습니다",
+        )
+        .to_string());
     }
 
     let now = chrono::Local::now();
@@ -766,8 +880,19 @@ fn export_logs_from_dir(
     let mut regular_entries: Vec<ExportEntry> = Vec::new();
 
     if debug_dir.exists() {
-        let entries =
-            std::fs::read_dir(&debug_dir).map_err(|e| format!("读取日志目录失败: {}", e))?;
+        let entries = std::fs::read_dir(&debug_dir).map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "读取日志目录失败",
+                    "讀取日誌目錄失敗",
+                    "Failed to read log directory",
+                    "ログディレクトリの読み込みに失敗しました",
+                    "로그 디렉터리 읽기 실패",
+                ),
+                e
+            )
+        })?;
         for entry in entries.flatten() {
             let path = entry.path();
             if !entry.file_type().is_ok_and(|file_type| file_type.is_file()) {
@@ -833,7 +958,14 @@ fn export_logs_from_dir(
 
     let total_entries = all_entries.len();
     if total_entries == 0 {
-        return Err("没有可导出的日志文件".to_string());
+        return Err(crate::app_lang::tr(
+            "没有可导出的日志文件",
+            "沒有可匯出的日誌檔案",
+            "No log files available to export",
+            "エクスポート可能なログファイルがありません",
+            "내보낼 수 있는 로그 파일이 없습니다",
+        )
+        .to_string());
     }
 
     prepare_gzip_logs(&mut all_entries, staging_dir.path())?;
@@ -843,7 +975,19 @@ fn export_logs_from_dir(
     let export_dir = tempfile::Builder::new()
         .prefix(".mxu-export-")
         .tempdir_in(&exports_root)
-        .map_err(|e| format!("创建导出目录失败 [{}]: {e}", exports_root.display()))?;
+        .map_err(|e| {
+            format!(
+                "{} [{}]: {e}",
+                crate::app_lang::tr(
+                    "创建导出目录失败",
+                    "建立匯出目錄失敗",
+                    "Failed to create export directory",
+                    "エクスポートディレクトリの作成に失敗しました",
+                    "내보내기 디렉터리 생성 실패",
+                ),
+                exports_root.display()
+            )
+        })?;
     let out_dir = export_dir.path();
 
     // ─── 4. 分卷打包 ───
@@ -862,8 +1006,20 @@ fn export_logs_from_dir(
             volume_idx,
             width = width
         ));
-        let file = File::create(&volume_path)
-            .map_err(|e| format!("创建分卷文件失败 [{}]: {}", volume_path.display(), e))?;
+        let file = File::create(&volume_path).map_err(|e| {
+            format!(
+                "{} [{}]: {}",
+                crate::app_lang::tr(
+                    "创建分卷文件失败",
+                    "建立分卷檔案失敗",
+                    "Failed to create volume archive",
+                    "分割アーカイブの作成に失敗しました",
+                    "분할 압축 파일 생성 실패",
+                ),
+                volume_path.display(),
+                e
+            )
+        })?;
         // 64 KB 缓冲：deflate 输出的 chunk 经常几十到几百 KB，默认 8 KB 太小。
         let (counting, counter) = CountingWriter::new(BufWriter::with_capacity(64 * 1024, file));
         let mut zip = ZipWriter::new(counting);
@@ -919,12 +1075,34 @@ fn export_logs_from_dir(
                 volume_file_count += 1;
                 total_files_written += 1;
             } else if entry.source_path.starts_with(staging_dir.path()) {
-                return Err(format!("写入日志分卷失败: {}", entry.archive_name));
+                return Err(format!(
+                    "{}: {}",
+                    crate::app_lang::tr(
+                        "写入日志分卷失败",
+                        "寫入日誌分卷失敗",
+                        "Failed to write log archive volume",
+                        "ログ分割アーカイブの書き込みに失敗しました",
+                        "로그 분할 압축 파일 쓰기 실패",
+                    ),
+                    entry.archive_name
+                ));
             }
         }
 
-        zip.finish()
-            .map_err(|e| format!("完成分卷压缩失败 [{}]: {}", volume_path.display(), e))?;
+        zip.finish().map_err(|e| {
+            format!(
+                "{} [{}]: {}",
+                crate::app_lang::tr(
+                    "完成分卷压缩失败",
+                    "完成分卷壓縮失敗",
+                    "Failed to finalize archive volume",
+                    "分割アーカイブの完了処理に失敗しました",
+                    "분할 압축 완료 실패",
+                ),
+                volume_path.display(),
+                e
+            )
+        })?;
 
         if let Ok(metadata) = std::fs::metadata(&volume_path) {
             log::info!(
@@ -956,7 +1134,18 @@ fn export_logs_from_dir(
     let pending_name = out_dir.file_name().unwrap().to_string_lossy();
     let unique = pending_name.trim_start_matches(".mxu-export-");
     let final_dir = exports_root.join(format!("{project}-{unique}-{date_str}"));
-    std::fs::rename(out_dir, &final_dir).map_err(|e| format!("发布日志分卷失败: {e}"))?;
+    std::fs::rename(out_dir, &final_dir).map_err(|e| {
+        format!(
+            "{}: {e}",
+            crate::app_lang::tr(
+                "发布日志分卷失败",
+                "發佈日誌分卷失敗",
+                "Failed to publish log archive volumes",
+                "ログ分割アーカイブの公開に失敗しました",
+                "로그 분할 압축 파일 게시 실패",
+            )
+        )
+    })?;
     prune_old_exports(&exports_root, &final_dir);
 
     // 返回 part01.zip 路径，让前端 revealItemInDir 选中第一个分卷.

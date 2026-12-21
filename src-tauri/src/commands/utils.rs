@@ -501,7 +501,16 @@ pub fn get_app_data_dir() -> Result<PathBuf, String> {
     }
     #[cfg(target_os = "macos")]
     {
-        let home = std::env::var("HOME").map_err(|_| "无法获取 HOME 环境变量".to_string())?;
+        let home = std::env::var("HOME").map_err(|_| {
+            crate::app_lang::tr(
+                "无法获取 HOME 环境变量",
+                "無法取得 HOME 環境變數",
+                "Failed to get HOME environment variable",
+                "HOME 環境変数を取得できません",
+                "HOME 환경 변수를 가져올 수 없습니다",
+            )
+            .to_string()
+        })?;
         let path = PathBuf::from(home)
             .join("Library")
             .join("Application Support")
@@ -515,7 +524,19 @@ pub fn get_app_data_dir() -> Result<PathBuf, String> {
         let content = match std::fs::read_to_string(&interface_path) {
             Ok(content) => Some(content),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("读取 interface.json 失败: {}", e)),
+            Err(e) => {
+                return Err(format!(
+                    "{}: {}",
+                    crate::app_lang::tr(
+                        "读取 interface.json 失败",
+                        "讀取 interface.json 失敗",
+                        "Failed to read interface.json",
+                        "interface.json の読み込みに失敗しました",
+                        "interface.json 읽기 실패",
+                    ),
+                    e
+                ));
+            }
         };
         let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
         let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -562,7 +583,19 @@ fn linux_data_dir(
     let interface = interface_content
         .map(super::app_config::parse_jsonc)
         .transpose()
-        .map_err(|e| format!("解析 interface.json 失败: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "解析 interface.json 失败",
+                    "解析 interface.json 失敗",
+                    "Failed to parse interface.json",
+                    "interface.json の解析に失敗しました",
+                    "interface.json 파싱 실패",
+                ),
+                e
+            )
+        })?;
     let project_name = interface
         .as_ref()
         .and_then(|value| value.get("name"))
@@ -575,14 +608,30 @@ fn linux_data_dir(
         || !matches!(components.next(), Some(Component::Normal(_)))
         || components.next().is_some()
     {
-        return Err("interface.json 的项目名不是有效的目录名".to_string());
+        return Err(crate::app_lang::tr(
+            "interface.json 的项目名不是有效的目录名",
+            "interface.json 的專案名稱不是有效的目錄名稱",
+            "Project name in interface.json is not a valid directory name",
+            "interface.json のプロジェクト名は有効なディレクトリ名ではありません",
+            "interface.json의 프로젝트 이름이 유효한 디렉터리 이름이 아닙니다",
+        )
+        .to_string());
     }
 
     let base = match xdg_data_home.filter(|path| path.is_absolute()) {
         Some(path) => path.to_path_buf(),
         None => home
             .filter(|path| path.is_absolute())
-            .ok_or_else(|| "无法获取有效的 HOME 环境变量".to_string())?
+            .ok_or_else(|| {
+                crate::app_lang::tr(
+                    "无法获取有效的 HOME 环境变量",
+                    "無法取得有效的 HOME 環境變數",
+                    "Failed to get a valid HOME environment variable",
+                    "有効な HOME 環境変数を取得できません",
+                    "유효한 HOME 환경 변수를 가져올 수 없습니다",
+                )
+                .to_string()
+            })?
             .join(".local")
             .join("share"),
     };
@@ -640,8 +689,29 @@ pub fn get_exe_directory() -> Result<PathBuf, String> {
     }
     #[cfg(desktop)]
     {
-        let exe_path = std::env::current_exe().map_err(|e| format!("获取 exe 路径失败: {}", e))?;
-        project_dir_for_executable(&exe_path).ok_or_else(|| "无法获取 exe 所在目录".to_string())
+        let exe_path = std::env::current_exe().map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "获取 exe 路径失败",
+                    "取得執行檔路徑失敗",
+                    "Failed to get executable path",
+                    "実行ファイルパスの取得に失敗しました",
+                    "실행 파일 경로 가져오기 실패",
+                ),
+                e
+            )
+        })?;
+        project_dir_for_executable(&exe_path).ok_or_else(|| {
+            crate::app_lang::tr(
+                "无法获取 exe 所在目录",
+                "無法取得執行檔所在目錄",
+                "Failed to get executable directory",
+                "実行ファイルのディレクトリを取得できません",
+                "실행 파일 디렉터리를 가져올 수 없습니다",
+            )
+            .to_string()
+        })
     }
 }
 

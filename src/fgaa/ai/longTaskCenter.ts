@@ -1,4 +1,5 @@
 import type { AiPersistenceAdapter, JobCommitOutcome } from './aiPersistence';
+import { tai } from './aiLocaleText';
 import type {
   AiSessionScope,
   LongTaskCheckpoint,
@@ -68,6 +69,7 @@ export class LongTaskCenter {
   private readonly cancelHandlers = new Map<string, () => void>();
   private readonly pauseHandlers = new Map<string, () => void>();
   private persistence: AiPersistenceAdapter | null = null;
+  private persistChain: Promise<void> | null = null;
   private seq = 0;
 
   constructor(options?: { persistence?: AiPersistenceAdapter | null }) {
@@ -144,7 +146,7 @@ export class LongTaskCenter {
       region: params.scope.region,
       scope: params.sessionScope,
       status: 'queued',
-      currentStep: '排队中',
+      currentStep: tai('ai.rt.task.queued', '排队中'),
       requiresGame: params.requiresGame ?? false,
       targetDeviceLabel: params.targetDeviceLabel,
       pendingGameAction: params.pendingGameAction,
@@ -551,7 +553,7 @@ export class LongTaskCenter {
     const handler = this.pauseHandlers.get(taskId);
     if (task.status === 'running' && handler) {
       task.status = 'pausing';
-      task.waitingReason = '正在保存当前检查点后暂停';
+      task.waitingReason = tai('ai.rt.task.pausingCheckpoint', '正在保存当前检查点后暂停');
       task.progressCard.status = 'pausing';
       this.persistAsync(task);
       this.emit();
@@ -560,7 +562,7 @@ export class LongTaskCenter {
     }
 
     task.status = 'paused';
-    task.waitingReason = '用户手动暂停';
+    task.waitingReason = tai('ai.rt.task.manualPaused', '用户手动暂停');
     task.leaseOwner = null;
     task.leaseExpiresAt = null;
     task.progressCard.status = 'paused';
@@ -575,7 +577,7 @@ export class LongTaskCenter {
     const nowIso = new Date().toISOString();
     task.status = 'paused';
     task.manuallyPaused = true;
-    task.waitingReason = '已保存检查点并暂停';
+    task.waitingReason = tai('ai.rt.task.pausedWithCheckpoint', '已保存检查点并暂停');
     task.leaseOwner = null;
     task.leaseExpiresAt = null;
     task.progressCard.status = 'paused';
@@ -633,8 +635,11 @@ export class LongTaskCenter {
     task.status = retries >= 5 ? 'failed' : 'waiting_network';
     task.waitingReason =
       retries >= 5
-        ? `连续 ${retries} 次网络/服务失败：${reason}（已转为可处理状态）`
-        : `等待网络/服务恢复：${reason}`;
+        ? tai('ai.rt.task.networkFailedLimit', '连续 {{retries}} 次网络/服务失败：{{reason}}（已转为可处理状态）', {
+            retries,
+            reason,
+          })
+        : tai('ai.rt.task.waitingNetwork', '等待网络/服务恢复：{{reason}}', { reason });
     task.failureReason = retries >= 5 ? reason : undefined;
     task.nextRetryAt = retries >= 5 ? null : nextIso;
     task.leaseOwner = null;
@@ -678,7 +683,7 @@ export class LongTaskCenter {
    * Cancel persists terminal state and revokes execution eligibility FIRST,
    * then invokes the active cancel handler to abort in-flight work.
    */
-  cancelTask(taskId: string, reason = '用户已取消任务'): boolean {
+  cancelTask(taskId: string, reason = tai('ai.rt.task.userCancelled', '用户已取消任务')): boolean {
     const task = this.tasks.get(taskId);
     if (!task || TERMINAL_STATUSES.has(task.status)) return false;
     const nowIso = new Date().toISOString();
@@ -706,7 +711,7 @@ export class LongTaskCenter {
     const existing = this.tasks.get(taskId);
     if (!existing) return false;
     if (!TERMINAL_STATUSES.has(existing.status)) {
-      this.cancelTask(taskId, '任务已移除');
+      this.cancelTask(taskId, tai('ai.rt.task.removed', '任务已移除'));
     }
     const deleted = this.tasks.delete(taskId);
     if (deleted) {
@@ -901,27 +906,47 @@ export class LongTaskCenter {
     return this.groupForCenter(scope).needsAttention.length;
   }
 
+  async flushPersistence(): Promise<void> {
+    if (this.persistChain) {
+      await this.persistChain;
+    }
+  }
+
+  private enqueuePersistence(op: () => Promise<unknown>): void {
+    const run = () =>
+      op().then(
+        () => undefined,
+        () => undefined,
+      );
+    const next = this.persistChain ? this.persistChain.then(run, run) : run();
+    const tracked = next.finally(() => {
+      if (this.persistChain === tracked) {
+        this.persistChain = null;
+      }
+    });
+    this.persistChain = tracked;
+  }
+
   private persistAsync(record: LongTaskRecord): void {
     if (!this.persistence) return;
+    const persistence = this.persistence;
     const copy = structuredClone(record);
-    void this.persistence
-      .commitJob({ profileId: copy.profileId, region: copy.region }, copy)
-      .catch(() => {
-        // Non-fatal in sync callers; explicit commitUnitProgress awaits and surfaces errors.
-      });
+    this.enqueuePersistence(() =>
+      persistence.commitJob({ profileId: copy.profileId, region: copy.region }, copy),
+    );
   }
 
   private persistFullScopeAsync(scope: ProfileScope): void {
     if (!this.persistence) return;
+    const persistence = this.persistence;
     const jobs: Record<string, LongTaskRecord> = {};
     for (const task of this.tasks.values()) {
       if (task.profileId === scope.profileId && task.region === scope.region) {
         jobs[task.taskId] = structuredClone(task);
       }
     }
-    void this.persistence
-      .saveNamespace(scope, 'jobs', JSON.stringify({ version: 1, jobs }))
-      .catch(() => {});
+    const payload = JSON.stringify({ version: 1, jobs });
+    this.enqueuePersistence(() => persistence.saveNamespace(scope, 'jobs', payload));
   }
 
   private emit(): void {

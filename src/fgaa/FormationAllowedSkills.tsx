@@ -8,7 +8,7 @@ export function FormationAllowedSkills({selected,entry,onChange}:{selected:numbe
   return <details className="formation-boards formation-allowed-skills">
     <summary>{t('formation.allowedSkills')} · {selected.length}</summary>
     <p>{t('formation.allowedSkillHint')}</p>
-    <div className="formation-tools"><button disabled={!selected.length} onClick={()=>onChange([])}>{t('formation.boardClear')}</button></div>
+    <div className="formation-tools"><button type="button" disabled={!selected.length} onClick={()=>onChange([])}>{t('formation.boardClear')}</button></div>
     <div className="formation-board-grid">
       {choices.map(skill=><label key={`${skill.eventId}:${skill.id}`}>
         <input type="checkbox" value={skill.id} checked={selected.includes(skill.id)} onChange={e=>{

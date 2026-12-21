@@ -127,7 +127,7 @@ export function DeviceSelector({
           setPendingCtrlId(null);
         } else if (message === 'Controller.Action.Failed') {
           log.error('连接失败');
-          setError('连接失败');
+          setError(t('fgaa:deviceExtra.connectFailed'));
           setIsConnected(false);
           onConnectionChange?.(false);
           setIsConnecting(false);
@@ -167,9 +167,7 @@ export function DeviceSelector({
       // 确保 MaaFramework 已初始化
       const initialized = await ensureMaaInitialized();
       if (!initialized) {
-        throw new Error(
-          '无法初始化 MaaFramework，请确保 MaaFramework 和 MaaToolkit 动态库在正确的位置',
-        );
+        throw new Error(t('fgaa:deviceExtra.initMaaToolkitFailed'));
       }
 
       if (controllerType === 'Adb') {
@@ -196,7 +194,7 @@ export function DeviceSelector({
       }
     } catch (err) {
       log.error('搜索设备失败:', err);
-      setError(err instanceof Error ? err.message : '搜索失败');
+      setError(err instanceof Error ? err.message : t('fgaa:deviceExtra.searchFailed'));
     } finally {
       setIsSearching(false);
     }
@@ -211,7 +209,7 @@ export function DeviceSelector({
       // 确保 MaaFramework 已初始化（用户可能跳过刷新直接点连接）
       const initialized = await ensureMaaInitialized();
       if (!initialized) {
-        throw new Error('无法初始化 MaaFramework，请确保 MaaFramework 动态库在正确的位置');
+        throw new Error(t('fgaa:deviceExtra.initMaaFailed'));
       }
 
       // 确保实例已创建
@@ -245,7 +243,7 @@ export function DeviceSelector({
           ...getControllerDisplayOptions(controllerDef),
         };
       } else {
-        throw new Error('请先选择设备');
+        throw new Error(t('fgaa:deviceExtra.selectDeviceFirst'));
       }
 
       const ctrlId = await maaService.connectController(instanceId, config);
@@ -269,7 +267,7 @@ export function DeviceSelector({
       setPendingCtrlId(ctrlId);
     } catch (err) {
       log.error('连接失败:', err);
-      setError(err instanceof Error ? err.message : '连接失败');
+      setError(err instanceof Error ? err.message : t('fgaa:deviceExtra.connectFailed'));
       setIsConnected(false);
       onConnectionChange?.(false);
       setIsConnecting(false);
@@ -313,7 +311,7 @@ export function DeviceSelector({
     try {
       const initialized = await ensureMaaInitialized();
       if (!initialized) {
-        throw new Error('无法初始化 MaaFramework，请确保 MaaFramework 动态库在正确的位置');
+        throw new Error(t('fgaa:deviceExtra.initMaaFailed'));
       }
 
       await maaService.createInstance(instanceId).catch(() => {});
@@ -337,7 +335,7 @@ export function DeviceSelector({
       setPendingCtrlId(ctrlId);
     } catch (err) {
       log.error('自动连接失败:', err);
-      setError(err instanceof Error ? err.message : '连接失败');
+      setError(err instanceof Error ? err.message : t('fgaa:deviceExtra.connectFailed'));
       setIsConnected(false);
       onConnectionChange?.(false);
       setIsConnecting(false);
@@ -356,7 +354,7 @@ export function DeviceSelector({
     try {
       const initialized = await ensureMaaInitialized();
       if (!initialized) {
-        throw new Error('无法初始化 MaaFramework，请确保 MaaFramework 动态库在正确的位置');
+        throw new Error(t('fgaa:deviceExtra.initMaaFailed'));
       }
 
       await maaService.createInstance(instanceId).catch(() => {});
@@ -375,7 +373,7 @@ export function DeviceSelector({
       setPendingCtrlId(ctrlId);
     } catch (err) {
       log.error('自动连接失败:', err);
-      setError(err instanceof Error ? err.message : '连接失败');
+      setError(err instanceof Error ? err.message : t('fgaa:deviceExtra.connectFailed'));
       setIsConnected(false);
       onConnectionChange?.(false);
       setIsConnecting(false);
@@ -396,7 +394,7 @@ export function DeviceSelector({
     if (isDesktopWindowController) {
       return cachedWin32Windows.map((window) => ({
         id: String(window.handle),
-        name: window.window_name || '(无标题)',
+        name: window.window_name || t('fgaa:deviceExtra.untitledWindow'),
         description: window.class_name,
         selected: selectedWindow?.handle === window.handle,
         onClick: () => handleSelectWindow(window),
@@ -562,7 +560,7 @@ export function DeviceSelector({
                   ))
                 ) : (
                   <div className="px-3 py-4 text-center text-text-muted text-sm">
-                    {isSearching ? t('common.loading') : '点击刷新按钮搜索设备'}
+                    {isSearching ? t('common.loading') : t('fgaa:deviceExtra.clickRefreshToSearch')}
                   </div>
                 )}
               </div>

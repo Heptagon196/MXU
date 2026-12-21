@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import { isTauri } from '@/utils/paths';
+import { tai } from './aiLocaleText';
 
 export const FGAA_REMINDER_POPUP_EVENT = 'fgaa:reminder-popup';
 
@@ -24,8 +25,8 @@ export async function deliverReminderNotification(
 ): Promise<{ systemNotified: boolean; inAppNotified: boolean }> {
   const full: ReminderPopupPayload = {
     id: payload.id ?? `rem_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-    title: payload.title.trim() || 'FGAA 定时提醒',
-    body: payload.body.trim() || '到达预定时间，请查看相关事项。',
+    title: payload.title.trim() || tai('ai.rt.reminder.defaultTitle', 'FGAA 定时提醒'),
+    body: payload.body.trim() || tai('ai.rt.reminder.defaultBody', '到达预定时间，请查看相关事项。'),
     source: payload.source,
     timestamp: payload.timestamp ?? new Date().toISOString(),
     instanceId: payload.instanceId,

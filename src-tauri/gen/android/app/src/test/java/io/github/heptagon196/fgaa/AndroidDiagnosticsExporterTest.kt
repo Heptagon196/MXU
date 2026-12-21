@@ -161,4 +161,24 @@ class AndroidDiagnosticsExporterTest {
         assertFalse("friend_names leaked", jsonSecretsText.contains("Alice,Bob"))
         assertEquals("ok", jsonSecrets["metadata"]!!.jsonObject["safeTag"]?.jsonPrimitive?.content)
     }
+
+    @Test
+    fun exportsLocalShizukuAuthorizationModeAndRuntimeFields() {
+        val localShizukuInput = baseInput().copy(
+            authorizationMode = "shizuku_local_display",
+            focusMode = null,
+            requestedFocusMode = null,
+            displayId = 0,
+            localShizukuCaptureTier = LocalShizukuCaptureTier.MIRROR_SURFACE.name,
+            overlayHostType = OverlayHostType.APPLICATION_OVERLAY.name,
+            foregroundAppGuardState = ForegroundAppGuardState.MATCHED.name,
+        )
+        val json = AndroidDiagnosticsExporter.buildJson(localShizukuInput)
+        val runtime = json["runtime"]!!.jsonObject
+        assertEquals("shizuku_local_display", runtime["authorizationMode"]?.jsonPrimitive?.content)
+        assertEquals("MIRROR_SURFACE", runtime["localShizukuCaptureTier"]?.jsonPrimitive?.content)
+        assertEquals("APPLICATION_OVERLAY", runtime["overlayHostType"]?.jsonPrimitive?.content)
+        assertEquals("MATCHED", runtime["foregroundAppGuardState"]?.jsonPrimitive?.content)
+        assertEquals(0, json["capture"]!!.jsonObject["displayId"]?.jsonPrimitive?.int)
+    }
 }

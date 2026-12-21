@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Swords, Terminal } from 'lucide-react';
+import { formInputClass } from '@/components/FormControls';
 import type { FgaConfig } from './battleLibrary';
 import { parseCommand, actionCommand, type Action } from './skillPlan';
 import './battlePreferences.css';
@@ -98,9 +99,20 @@ export function BattleIdentity({
       <label>
         {label}
         {multiline ? (
-          <textarea autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} rows={4} />
+          <textarea
+            className={formInputClass}
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            rows={4}
+          />
         ) : (
-          <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <input
+            className={formInputClass}
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+          />
         )}
       </label>
       {error && (
@@ -126,6 +138,7 @@ export function BattleIdentity({
         ) : (
           <div className="fga-config-skill-row">
             <button
+              type="button"
               className="fga-config-preference"
               aria-label={t('skill.open')}
               onClick={onOpenSkills}
@@ -143,6 +156,7 @@ export function BattleIdentity({
               <Summary command={String(data.autoskill_cmd ?? '')} />
             </button>
             <button
+              type="button"
               className="fga-config-terminal"
               aria-label={t('preferences.editCommand')}
               title={t('preferences.editCommand')}
@@ -163,7 +177,7 @@ export function BattleIdentity({
                 field === 'autoskill_notes',
               )
             ) : (
-              <button className="fga-config-preference fga-config-preference-row" onClick={() => open(field)}>
+              <button type="button" className="fga-config-preference fga-config-preference-row" onClick={() => open(field)}>
                 <span className="min-w-0 flex-1 space-y-0.5">
                   <span className="block fga-config-label">
                     {t(field === 'autoskill_name' ? 'name' : 'notes')}

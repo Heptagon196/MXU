@@ -109,6 +109,8 @@ pub struct WebDavSyncScopeConfig {
     pub schedules: bool,
     #[serde(default = "default_true")]
     pub long_term_plans: bool,
+    #[serde(default = "default_true")]
+    pub wiki_localization: bool,
 }
 
 fn default_true() -> bool {
@@ -128,8 +130,35 @@ impl Default for WebDavSyncScopeConfig {
             personal_reports: false,
             schedules: true,
             long_term_plans: true,
+            wiki_localization: true,
         }
     }
+}
+
+/// A single linked `(profileId, region)` scope for multi-server WebDAV sync (e.g. CN + JP).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavProfileScope {
+    pub profile_id: String,
+    pub region: String,
+}
+
+/// Normalize, deduplicate, and sanitize a list of profile scopes while preserving order.
+pub fn normalize_linked_scopes(scopes: Vec<WebDavProfileScope>) -> Vec<WebDavProfileScope> {
+    let mut out = Vec::new();
+    for scope in scopes {
+        let profile_id = scope.profile_id.trim().to_string();
+        let region = scope.region.trim().to_ascii_uppercase();
+        if profile_id.is_empty() || region.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|existing: &WebDavProfileScope| {
+            existing.profile_id == profile_id && existing.region == region
+        }) {
+            out.push(WebDavProfileScope { profile_id, region });
+        }
+    }
+    out
 }
 
 /// Persisted on disk at `<storage_root>/data/fgaa/webdav-sync.json`.
@@ -159,6 +188,8 @@ pub struct WebDavPersistedConfig {
     pub linked_profile_id: Option<String>,
     #[serde(default)]
     pub linked_region: Option<String>,
+    #[serde(default)]
+    pub linked_scopes: Vec<WebDavProfileScope>,
     #[serde(default = "default_true")]
     pub wifi_only_attachments: bool,
     #[serde(default)]
@@ -197,6 +228,7 @@ impl Default for WebDavPersistedConfig {
             device_name: String::new(),
             linked_profile_id: None,
             linked_region: None,
+            linked_scopes: Vec::new(),
             wifi_only_attachments: true,
             scopes: WebDavSyncScopeConfig::default(),
             supports_conditional_write: None,
@@ -221,6 +253,8 @@ pub struct WebDavConfigView {
     pub device_name: String,
     pub linked_profile_id: Option<String>,
     pub linked_region: Option<String>,
+    #[serde(default)]
+    pub linked_scopes: Vec<WebDavProfileScope>,
     pub wifi_only_attachments: bool,
     pub scopes: WebDavSyncScopeConfig,
     pub supports_conditional_write: Option<bool>,
@@ -256,6 +290,8 @@ pub struct WebDavSyncScopePatch {
     pub schedules: Option<bool>,
     #[serde(default)]
     pub long_term_plans: Option<bool>,
+    #[serde(default)]
+    pub wiki_localization: Option<bool>,
 }
 
 impl WebDavSyncScopeConfig {
@@ -290,6 +326,9 @@ impl WebDavSyncScopeConfig {
         if let Some(v) = patch.long_term_plans {
             self.long_term_plans = v;
         }
+        if let Some(v) = patch.wiki_localization {
+            self.wiki_localization = v;
+        }
     }
 }
 
@@ -322,6 +361,8 @@ pub struct WebDavSaveConfigInput {
     pub linked_profile_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_nullable_option")]
     pub linked_region: Option<Option<String>>,
+    #[serde(default)]
+    pub linked_scopes: Option<Vec<WebDavProfileScope>>,
     #[serde(default)]
     pub wifi_only_attachments: Option<bool>,
     #[serde(default)]
@@ -391,6 +432,8 @@ pub struct WebDavInitOrJoinSpaceInput {
     #[serde(default)]
     pub linked_region: Option<String>,
     #[serde(default)]
+    pub linked_scopes: Option<Vec<WebDavProfileScope>>,
+    #[serde(default)]
     pub passphrase: Option<String>,
 }
 
@@ -404,6 +447,8 @@ pub struct WebDavDeviceRegistration {
     pub linked_profile_id: Option<String>,
     #[serde(default)]
     pub linked_region: Option<String>,
+    #[serde(default)]
+    pub linked_scopes: Vec<WebDavProfileScope>,
     pub last_seen_at: String,
 }
 
@@ -701,4 +746,29 @@ pub struct WebDavSyncStatusEvent {
     pub detail: Option<String>,
     pub space_id: Option<String>,
     pub timestamp: String,
+}
+
+/// Pure-text WebDAV sync payload for Wiki Localization subscriptions config & personal manual revisions.
+/// Strictly EXCLUDES bulk cached servant/entity files under `wiki-localization/subscriptions/*/servants/*`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiLocalizationWebDavSyncPayload {
+    pub schema_version: u32,
+    pub exported_at: String,
+    pub config: crate::ugc::localization::WikiLocalizationConfigDocument,
+    #[serde(default)]
+    pub manual_text_revisions: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
+    pub voice_manual_revisions: Vec<crate::voice_asr::VoiceTranscriptRecord>,
+    #[serde(default)]
+    pub included_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiLocalizationWebDavImportSummary {
+    pub subscriptions_merged: usize,
+    pub manual_text_entities_merged: usize,
+    pub manual_text_fields_merged: usize,
+    pub voice_revisions_imported: usize,
 }

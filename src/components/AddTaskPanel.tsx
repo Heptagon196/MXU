@@ -760,7 +760,7 @@ export function AddTaskPanel() {
             {searchQuery && (
               <button
                 type="button"
-                aria-label={t('common.clear', '清除')}
+                aria-label={t('fgaa:catalog.clear')}
                 onClick={() => setSearchQuery('')}
                 className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"
               >

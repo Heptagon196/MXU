@@ -47,6 +47,7 @@ function Item({
   });
   return (
     <button
+      type="button"
       ref={setNodeRef}
       {...attributes}
       {...listeners}

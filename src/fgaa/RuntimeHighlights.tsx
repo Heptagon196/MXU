@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useFgaaRuntimeStore } from '@/stores/fgaaRuntimeStore';
 
+// Game screenshot recognition overlay exception (docs/ui-design-guidelines.md §2.2.4):
+// fixed high-contrast stroke colors rendered directly over captured game frames.
 const colors = { Error: '#ef4444', Success: '#22c55e', Warning: '#f59e0b', Info: '#38bdf8' };
 
 /** SVG and image share the same contain fit, including letterboxing. */

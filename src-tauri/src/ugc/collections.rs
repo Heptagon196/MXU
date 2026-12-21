@@ -4,12 +4,13 @@
 //!
 //! Strictly NEVER writes to or alters the `battle-library.json` v1 schema.
 
+use crate::app_lang::{current_app_lang, tr, AppLang};
 use crate::commands::app_config::AppConfigState;
 use crate::fgaa_storage::{atomic_write, storage_root};
 use crate::ugc::github::{
     compute_subtree_fingerprint, get_active_token_for_requests, normalize_relative_subpath,
     parse_github_repo_url, read_global_mxu_proxy, sha256_hex, validate_repo_ref, GitHubClient,
-    GitHubEndpoints, GitHubRepoRef, GitTreeBlob, MAX_SINGLE_FILE_BYTES,
+    GitHubEndpoints, GitHubRepoRef, GitTreeBlob, RepoFetchLimits, MAX_SINGLE_FILE_BYTES,
 };
 use base64::Engine as _;
 use chrono::Utc;
@@ -316,11 +317,25 @@ const FGA_LIST_FIELDS: &[&str] = &[
 /// can never corrupt `battle-library.json` v1.
 pub fn validate_fga_value(value: &serde_json::Value) -> Result<(), String> {
     let Some(obj) = value.as_object() else {
-        return Err("invalidFga: 必须为 JSON 对象".into());
+        return Err(tr(
+            "invalidFga: 必须为 JSON 对象",
+            "invalidFga: 必須為 JSON 物件",
+            "invalidFga: Must be a JSON object",
+            "invalidFga: JSON オブジェクトである必要があります",
+            "invalidFga: JSON 객체여야 합니다",
+        )
+        .into());
     };
     if let Some(fmt) = obj.get("format").and_then(|v| v.as_str()) {
         if fmt == "fgaa.battle-config" || fmt == "fgaa.skill-plan" {
-            return Err("invalidFga: 非标准 FGA 配置格式".into());
+            return Err(tr(
+                "invalidFga: 非标准 FGA 配置格式",
+                "invalidFga: 非標準 FGA 設定格式",
+                "invalidFga: Non-standard FGA configuration format",
+                "invalidFga: 非標準の FGA 設定形式です",
+                "invalidFga: 비표준 FGA 설정 형식입니다",
+            )
+            .into());
         }
     }
     for (key, item) in obj {
@@ -378,7 +393,13 @@ fn scan_local_paths_in_value(
     match value {
         serde_json::Value::String(s) => {
             if path_re.is_match(s) {
-                warnings.push(format!("字段 {field_path} 疑似包含本机绝对路径"));
+                warnings.push(match current_app_lang() {
+                    AppLang::ZhCn => format!("字段 {field_path} 疑似包含本机绝对路径"),
+                    AppLang::ZhTw => format!("欄位 {field_path} 疑似包含本機絕對路徑"),
+                    AppLang::EnUs => format!("Field {field_path} appears to contain a local absolute path"),
+                    AppLang::JaJp => format!("フィールド {field_path} にローカル絶対パスが含まれている可能性があります"),
+                    AppLang::KoKr => format!("필드 {field_path}에 로컬 절대 경로가 포함된 것으로 보입니다"),
+                });
             }
         }
         serde_json::Value::Array(arr) => {
@@ -414,7 +435,13 @@ pub fn sanitize_fga_for_share(
                 .is_some_and(|arr| !arr.is_empty());
             if had_friends {
                 *friends = serde_json::json!([]);
-                warnings.push(format!("{label}: 已自动清空 support_friend_names_list 好友隐私"));
+                warnings.push(match current_app_lang() {
+                    AppLang::ZhCn => format!("{label}: 已自动清空 support_friend_names_list 好友隐私"),
+                    AppLang::ZhTw => format!("{label}: 已自動清空 support_friend_names_list 好友隱私"),
+                    AppLang::EnUs => format!("{label}: Automatically cleared support_friend_names_list for friend privacy"),
+                    AppLang::JaJp => format!("{label}: フレンドのプライバシー保護のため support_friend_names_list を自動クリアしました"),
+                    AppLang::KoKr => format!("{label}: 친구 개인정보 보호를 위해 support_friend_names_list를 자동으로 비웠습니다"),
+                });
             }
         }
     }
@@ -696,7 +723,14 @@ async fn discover_collection_entries(
             let safe_rel = match normalize_relative_subpath(&item.path) {
                 Ok(p) if !p.is_empty() => p,
                 _ => {
-                    warnings.push(format!("已跳过不安全清单路径: {}", item.path));
+                    let raw_path = &item.path;
+                    warnings.push(match current_app_lang() {
+                        AppLang::ZhCn => format!("已跳过不安全清单路径: {raw_path}"),
+                        AppLang::ZhTw => format!("已略過不安全清單路徑: {raw_path}"),
+                        AppLang::EnUs => format!("Skipped unsafe manifest path: {raw_path}"),
+                        AppLang::JaJp => format!("安全でないマニフェストパスをスキップしました: {raw_path}"),
+                        AppLang::KoKr => format!("안전하지 않은 매니페스트 경로를 건너뛰었습니다: {raw_path}"),
+                    });
                     continue;
                 }
             };
@@ -704,7 +738,13 @@ async fn discover_collection_entries(
                 continue;
             }
             let Some(blob) = blob_map.get(safe_rel.as_str()) else {
-                warnings.push(format!("清单引用的文件不存在或已跳过: {safe_rel}"));
+                warnings.push(match current_app_lang() {
+                    AppLang::ZhCn => format!("清单引用的文件不存在或已跳过: {safe_rel}"),
+                    AppLang::ZhTw => format!("清單參照的檔案不存在或已略過: {safe_rel}"),
+                    AppLang::EnUs => format!("File referenced by manifest does not exist or was skipped: {safe_rel}"),
+                    AppLang::JaJp => format!("マニフェストが参照するファイルが存在しないかスキップされました: {safe_rel}"),
+                    AppLang::KoKr => format!("매니페스트가 참조하는 파일이 없거나 건너뛰어졌습니다: {safe_rel}"),
+                });
                 continue;
             };
             candidates.push((
@@ -860,23 +900,47 @@ pub async fn fetch_github_collection_service(
         {
             Ok(b) => b,
             Err(err) => {
-                warnings.push(format!("下载 {rel_path} 失败，已跳过: {err}"));
+                warnings.push(match current_app_lang() {
+                    AppLang::ZhCn => format!("下载 {rel_path} 失败，已跳过: {err}"),
+                    AppLang::ZhTw => format!("下載 {rel_path} 失敗，已略過: {err}"),
+                    AppLang::EnUs => format!("Failed to download {rel_path}, skipped: {err}"),
+                    AppLang::JaJp => format!("{rel_path} のダウンロードに失敗したためスキップしました: {err}"),
+                    AppLang::KoKr => format!("{rel_path} 다운로드 실패, 건너뜀: {err}"),
+                });
                 continue;
             }
         };
         if raw_bytes.len() > MAX_SINGLE_FILE_BYTES {
-            warnings.push(format!("{rel_path} 超过 2 MiB 上限，已跳过"));
+            warnings.push(match current_app_lang() {
+                AppLang::ZhCn => format!("{rel_path} 超过 2 MiB 上限，已跳过"),
+                AppLang::ZhTw => format!("{rel_path} 超過 2 MiB 上限，已略過"),
+                AppLang::EnUs => format!("{rel_path} exceeds 2 MiB limit, skipped"),
+                AppLang::JaJp => format!("{rel_path} は 2 MiB 上限を超えているためスキップしました"),
+                AppLang::KoKr => format!("{rel_path}이(가) 2 MiB 한도를 초과하여 건너뛰었습니다"),
+            });
             continue;
         }
         let data: serde_json::Value = match serde_json::from_slice(&raw_bytes) {
             Ok(v) => v,
             Err(err) => {
-                warnings.push(format!("{rel_path} JSON 解析失败，已跳过: {err}"));
+                warnings.push(match current_app_lang() {
+                    AppLang::ZhCn => format!("{rel_path} JSON 解析失败，已跳过: {err}"),
+                    AppLang::ZhTw => format!("{rel_path} JSON 解析失敗，已略過: {err}"),
+                    AppLang::EnUs => format!("Failed to parse JSON in {rel_path}, skipped: {err}"),
+                    AppLang::JaJp => format!("{rel_path} の JSON 解析に失敗したためスキップしました: {err}"),
+                    AppLang::KoKr => format!("{rel_path} JSON 파싱 실패, 건너뜀: {err}"),
+                });
                 continue;
             }
         };
         if let Err(err) = validate_fga_value(&data) {
-            warnings.push(format!("{rel_path} 未通过 FGA 校验，已跳过: {err}"));
+            warnings.push(match current_app_lang() {
+                AppLang::ZhCn => format!("{rel_path} 未通过 FGA 校验，已跳过: {err}"),
+                AppLang::ZhTw => format!("{rel_path} 未通過 FGA 驗證，已略過: {err}"),
+                AppLang::EnUs => format!("{rel_path} failed FGA validation, skipped: {err}"),
+                AppLang::JaJp => format!("{rel_path} は FGA 検証に失敗したためスキップしました: {err}"),
+                AppLang::KoKr => format!("{rel_path}이(가) FGA 검증을 통과하지 못해 건너뛰었습니다: {err}"),
+            });
             continue;
         }
         let content_sha256 = canonical_json_sha256(&data);
@@ -927,13 +991,24 @@ pub async fn check_github_collection_update_service(
         .ok_or_else(|| format!("UGC_COLLECTION_NOT_FOUND: Collection '{collection_id}' not found"))?;
 
     if collection.kind != "github_repo_subscription" {
-        return Err(
-            "UGC_NOT_A_REPO_SUBSCRIPTION: 仅 GitHub 仓库/子文件夹订阅合集支持检测更新（本地或 Discussions 归档合集不建立更新轮询）"
-                .into(),
-        );
+        return Err(tr(
+            "UGC_NOT_A_REPO_SUBSCRIPTION: 仅 GitHub 仓库/子文件夹订阅合集支持检测更新（本地或 Discussions 归档合集不建立更新轮询）",
+            "UGC_NOT_A_REPO_SUBSCRIPTION: 僅 GitHub 儲存庫/子資料夾訂閱合集支援檢查更新（本機或 Discussions 歸檔合集不建立更新輪詢）",
+            "UGC_NOT_A_REPO_SUBSCRIPTION: Only GitHub repository/subfolder subscribed collections support update checks (local or Discussions archive collections do not poll for updates)",
+            "UGC_NOT_A_REPO_SUBSCRIPTION: 更新チェックは GitHub リポジトリ／サブフォルダ購読コレクションのみ対応しています（ローカルまたは Discussions アーカイブは対象外です）",
+            "UGC_NOT_A_REPO_SUBSCRIPTION: GitHub 저장소/하위 폴더 구독 컬렉션만 업데이트 확인을 지원합니다 (로컬 또는 Discussions 아카이브 컬렉션은 업데이트 확인을 지원하지 않습니다)",
+        )
+        .into());
     }
     let sub = collection.subscription.as_ref().ok_or_else(|| {
-        "UGC_NOT_A_REPO_SUBSCRIPTION: 缺少 GitHub 仓库订阅元数据".to_string()
+        tr(
+            "UGC_NOT_A_REPO_SUBSCRIPTION: 缺少 GitHub 仓库订阅元数据",
+            "UGC_NOT_A_REPO_SUBSCRIPTION: 缺少 GitHub 儲存庫訂閱中繼資料",
+            "UGC_NOT_A_REPO_SUBSCRIPTION: Missing GitHub repository subscription metadata",
+            "UGC_NOT_A_REPO_SUBSCRIPTION: GitHub リポジトリ購読メタデータが不足しています",
+            "UGC_NOT_A_REPO_SUBSCRIPTION: GitHub 저장소 구독 메타데이터가 누락되었습니다",
+        )
+        .to_string()
     })?;
 
     let client = GitHubClient::from_root(root, inherited_proxy, endpoints)?;
@@ -1066,19 +1141,37 @@ pub async fn check_github_collection_update_service(
             {
                 Ok(b) => b,
                 Err(err) => {
-                    warnings.push(format!("下载更新 {rel_path} 失败，已跳过: {err}"));
+                    warnings.push(match current_app_lang() {
+                        AppLang::ZhCn => format!("下载更新 {rel_path} 失败，已跳过: {err}"),
+                        AppLang::ZhTw => format!("下載更新 {rel_path} 失敗，已略過: {err}"),
+                        AppLang::EnUs => format!("Failed to download update {rel_path}, skipped: {err}"),
+                        AppLang::JaJp => format!("更新 {rel_path} のダウンロードに失敗したためスキップしました: {err}"),
+                        AppLang::KoKr => format!("업데이트 {rel_path} 다운로드 실패, 건너뜀: {err}"),
+                    });
                     continue;
                 }
             };
             let data: serde_json::Value = match serde_json::from_slice(&raw_bytes) {
                 Ok(v) => v,
                 Err(err) => {
-                    warnings.push(format!("解析更新 {rel_path} 失败，已跳过: {err}"));
+                    warnings.push(match current_app_lang() {
+                        AppLang::ZhCn => format!("解析更新 {rel_path} 失败，已跳过: {err}"),
+                        AppLang::ZhTw => format!("解析更新 {rel_path} 失敗，已略過: {err}"),
+                        AppLang::EnUs => format!("Failed to parse update {rel_path}, skipped: {err}"),
+                        AppLang::JaJp => format!("更新 {rel_path} の解析に失敗したためスキップしました: {err}"),
+                        AppLang::KoKr => format!("업데이트 {rel_path} 파싱 실패, 건너뜀: {err}"),
+                    });
                     continue;
                 }
             };
             if let Err(err) = validate_fga_value(&data) {
-                warnings.push(format!("校验更新 {rel_path} 失败，已跳过: {err}"));
+                warnings.push(match current_app_lang() {
+                    AppLang::ZhCn => format!("校验更新 {rel_path} 失败，已跳过: {err}"),
+                    AppLang::ZhTw => format!("驗證更新 {rel_path} 失敗，已略過: {err}"),
+                    AppLang::EnUs => format!("Failed to validate update {rel_path}, skipped: {err}"),
+                    AppLang::JaJp => format!("更新 {rel_path} の検証に失敗したためスキップしました: {err}"),
+                    AppLang::KoKr => format!("업데이트 {rel_path} 검증 실패, 건너뜀: {err}"),
+                });
                 continue;
             }
             let content_sha256 = canonical_json_sha256(&data);
@@ -1119,19 +1212,37 @@ pub async fn check_github_collection_update_service(
             {
                 Ok(b) => b,
                 Err(err) => {
-                    warnings.push(format!("下载新增 {rel_path} 失败，已跳过: {err}"));
+                    warnings.push(match current_app_lang() {
+                        AppLang::ZhCn => format!("下载新增 {rel_path} 失败，已跳过: {err}"),
+                        AppLang::ZhTw => format!("下載新增 {rel_path} 失敗，已略過: {err}"),
+                        AppLang::EnUs => format!("Failed to download new item {rel_path}, skipped: {err}"),
+                        AppLang::JaJp => format!("新規項目 {rel_path} のダウンロードに失敗したためスキップしました: {err}"),
+                        AppLang::KoKr => format!("신규 항목 {rel_path} 다운로드 실패, 건너뜀: {err}"),
+                    });
                     continue;
                 }
             };
             let data: serde_json::Value = match serde_json::from_slice(&raw_bytes) {
                 Ok(v) => v,
                 Err(err) => {
-                    warnings.push(format!("解析新增 {rel_path} 失败，已跳过: {err}"));
+                    warnings.push(match current_app_lang() {
+                        AppLang::ZhCn => format!("解析新增 {rel_path} 失败，已跳过: {err}"),
+                        AppLang::ZhTw => format!("解析新增 {rel_path} 失敗，已略過: {err}"),
+                        AppLang::EnUs => format!("Failed to parse new item {rel_path}, skipped: {err}"),
+                        AppLang::JaJp => format!("新規項目 {rel_path} の解析に失敗したためスキップしました: {err}"),
+                        AppLang::KoKr => format!("신규 항목 {rel_path} 파싱 실패, 건너뜀: {err}"),
+                    });
                     continue;
                 }
             };
             if let Err(err) = validate_fga_value(&data) {
-                warnings.push(format!("校验新增 {rel_path} 失败，已跳过: {err}"));
+                warnings.push(match current_app_lang() {
+                    AppLang::ZhCn => format!("校验新增 {rel_path} 失败，已跳过: {err}"),
+                    AppLang::ZhTw => format!("驗證新增 {rel_path} 失敗，已略過: {err}"),
+                    AppLang::EnUs => format!("Failed to validate new item {rel_path}, skipped: {err}"),
+                    AppLang::JaJp => format!("新規項目 {rel_path} の検証に失敗したためスキップしました: {err}"),
+                    AppLang::KoKr => format!("신규 항목 {rel_path} 검증 실패, 건너뜀: {err}"),
+                });
                 continue;
             }
             let content_sha256 = canonical_json_sha256(&data);
@@ -1289,7 +1400,13 @@ pub fn export_collection_repo_bundle_to_root(
         readme.push_str(&col_desc);
         readme.push_str("\n\n");
     }
-    readme.push_str("## 包含配队\n\n");
+    readme.push_str(tr(
+        "## 包含配队\n\n",
+        "## 包含配隊\n\n",
+        "## Included Parties\n\n",
+        "## 収録編成\n\n",
+        "## 포함된 파티\n\n",
+    ));
     for item in &manifest_items {
         let t = item.title.as_deref().unwrap_or(&item.path);
         readme.push_str(&format!("- **{t}** (`{}`)", item.path));
@@ -1300,9 +1417,13 @@ pub fn export_collection_repo_bundle_to_root(
         }
         readme.push('\n');
     }
-    readme.push_str(
+    readme.push_str(tr(
         "\n> 将本目录推送到任意 GitHub 仓库或子文件夹后，即可在 FGAA 中通过仓库地址直接订阅并增量更新。\n",
-    );
+        "\n> 將本目錄推送至任意 GitHub 儲存庫或子資料夾後，即可在 FGAA 中透過儲存庫網址直接訂閱並增量更新。\n",
+        "\n> Push this directory to any GitHub repository or subfolder to subscribe directly in FGAA with incremental updates.\n",
+        "\n> このディレクトリを任意の GitHub リポジトリまたはサブフォルダにプッシュすると、FGAA から URL で直接購読し差分更新できます。\n",
+        "\n> 이 디렉터리를 GitHub 저장소나 하위 폴더에 푸시하면 FGAA에서 저장소 주소로 직접 구독하고 증분 업데이트를 받을 수 있습니다.\n",
+    ));
 
     files.push(("fgaa-collection.json".into(), manifest_json));
     files.push(("README.md".into(), readme));
@@ -1353,7 +1474,14 @@ pub fn export_collection_repo_bundle_to_root(
     } else {
         let dir = PathBuf::from(target_path.unwrap());
         if !dir.is_absolute() {
-            return Err("UGC_EXPORT_INVALID_PATH: 目标导出目录必须为绝对路径".into());
+            return Err(tr(
+                "UGC_EXPORT_INVALID_PATH: 目标导出目录必须为绝对路径",
+                "UGC_EXPORT_INVALID_PATH: 目標匯出目錄必須為絕對路徑",
+                "UGC_EXPORT_INVALID_PATH: Target export directory must be an absolute path",
+                "UGC_EXPORT_INVALID_PATH: エクスポート先ディレクトリは絶対パスである必要があります",
+                "UGC_EXPORT_INVALID_PATH: 대상 내보내기 디렉터리는 절대 경로여야 합니다",
+            )
+            .into());
         }
         fs::create_dir_all(&dir).map_err(|e| format!("UGC_EXPORT_IO: {e}"))?;
         for (rel_path, content) in &files {
@@ -1388,6 +1516,8 @@ pub struct GitHubRepoInspectResult {
     pub detected_kind: String,
     pub collection_summary: Option<RepoCollectionInspectSummary>,
     pub skill_items: Vec<crate::ugc::skills::InspectedRepoSkillItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub localization_repo_summary: Option<crate::ugc::localization::LocalizationRepoInspectSummary>,
     pub warnings: Vec<String>,
 }
 
@@ -1417,13 +1547,19 @@ pub async fn inspect_github_repo_service(
         .commit_sha
         .ok_or_else(|| "UGC_API_PARSE_ERROR: Missing commit sha".to_string())?;
     let tree_sha = head.tree_sha.unwrap_or_else(|| commit_sha.clone());
+    let fetch_limits = if expected_kind == "wiki_localization_repo" {
+        RepoFetchLimits::WIKI_LOCALIZATION
+    } else {
+        RepoFetchLimits::STANDARD
+    };
     let (blobs, mut warnings) = client
-        .fetch_subtree_blobs(
+        .fetch_subtree_blobs_with_limits(
             &resolved_repo_ref.owner,
             &resolved_repo_ref.repo,
             &tree_sha,
             &resolved_repo_ref.subpath,
             token.as_deref(),
+            fetch_limits,
         )
         .await?;
     let subtree_fingerprint = compute_subtree_fingerprint(&blobs);
@@ -1448,6 +1584,7 @@ pub async fn inspect_github_repo_service(
                 detected_kind: "party_collection".into(),
                 collection_summary: Some(summary),
                 skill_items: vec![],
+                localization_repo_summary: None,
                 warnings,
             })
         }
@@ -1472,6 +1609,30 @@ pub async fn inspect_github_repo_service(
                 detected_kind,
                 collection_summary: None,
                 skill_items,
+                localization_repo_summary: None,
+                warnings,
+            })
+        }
+        "wiki_localization_repo" => {
+            let summary = crate::ugc::localization::inspect_localization_repo_in_blobs(
+                &client,
+                &resolved_repo_ref,
+                &commit_sha,
+                &blobs,
+                token.as_deref(),
+            )
+            .await?;
+            warnings.extend(summary.warnings.clone());
+            Ok(GitHubRepoInspectResult {
+                repo_ref: resolved_repo_ref,
+                resolved_ref,
+                commit_sha,
+                tree_sha,
+                subtree_fingerprint,
+                detected_kind: "wiki_localization_repo".into(),
+                collection_summary: None,
+                skill_items: vec![],
+                localization_repo_summary: Some(summary),
                 warnings,
             })
         }

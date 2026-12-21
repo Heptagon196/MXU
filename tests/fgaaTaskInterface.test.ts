@@ -16,13 +16,43 @@ const task = (mode: string): SelectedTask => ({
   expanded: true,
   optionValues: {},
 });
-test('FGA and navigation modes expose launch values only as per-task options', () => {
+test('FGA and navigation modes expose launch values as per-task options while server lives in outer resource', () => {
   const pi = createFgaInterface();
   assert.equal(pi.task.length, 9);
-  assert.equal(pi.task.find((entry) => entry.name === 'FGAA.StartGame')?.entry, 'FGAA_StartGame');
-  assert.deepEqual(JSON.parse(fgaTaskOverride(task('StartGame'), pi)), []);
+  assert.deepEqual(
+    pi.resource.map((r) => r.name),
+    ['Cn', 'Jp', 'Jp BFGO', 'En', 'En BFGO', 'Tw', 'Kr'],
+  );
+  const startGameDef = pi.task.find((entry) => entry.name === 'FGAA.StartGame');
+  assert.equal(startGameDef?.entry, 'FGAA_StartGame');
+  assert.deepEqual(startGameDef?.option, [taskOptionKey('StartGame', 'package')]);
+  assert.deepEqual(JSON.parse(fgaTaskOverride(task('StartGame'), pi)), [
+    { FGAA_StartGame: { package: 'com.bilibili.fatego' } },
+  ]);
+  assert.deepEqual(
+    JSON.parse(fgaTaskOverride(task('StartGame'), pi, undefined, undefined, undefined, 'Jp')),
+    [{ FGAA_StartGame: { package: 'com.aniplex.fategrandorder', next: ['FGAA_Login_Jp_Entry'] } }],
+  );
+  assert.deepEqual(
+    JSON.parse(fgaTaskOverride(task('StartGame'), pi, undefined, undefined, undefined, 'Jp BFGO')),
+    [{ FGAA_StartGame: { package: 'io.rayshift.betterfgo', next: ['FGAA_Login_Jp_Entry'] } }],
+  );
+  assert.deepEqual(
+    JSON.parse(fgaTaskOverride(task('StartGame'), pi, undefined, undefined, undefined, 'En')),
+    [{ FGAA_StartGame: { package: 'com.aniplex.fategrandorder.en', next: ['FGAA_Login_En_Entry'] } }],
+  );
+  const customPkgTask = task('StartGame');
+  customPkgTask.optionValues[taskOptionKey('StartGame', 'package')] = {
+    type: 'input',
+    values: { value: 'com.bilibili.fgo.mi' },
+  };
+  assert.deepEqual(JSON.parse(fgaTaskOverride(customPkgTask, pi, undefined, undefined, undefined, 'Cn')), [
+    { FGAA_StartGame: { package: 'com.bilibili.fgo.mi' } },
+  ]);
   assert.equal(pi.global_option, undefined);
   for (const mode of Object.keys(launcherDefaults)) {
+    const taskDef = pi.task.find((entry) => entry.name === `FGAA.${mode}`);
+    assert.ok(!(taskDef?.option ?? []).includes(taskOptionKey(mode, 'server')));
     for (const field of Object.keys(launcherDefaults[mode]))
       assert.ok(pi.option?.[taskOptionKey(mode, field)]);
     if (mode !== 'Battle' && mode !== 'Navigate')
@@ -110,6 +140,10 @@ test('one full task snapshot retains independent launcher fields and battle data
   assert.equal(
     JSON.parse(fgaTaskOverride(copy, pi))[0].FGAA_Battle.custom_action_param.launcher.limit_runs,
     30,
+  );
+  assert.throws(
+    () => fgaTaskOverride(first, pi, undefined, undefined, undefined, 'Jp'),
+    /server/,
   );
   first.optionValues[taskOptionKey('Battle', 'server')] = { type: 'select', caseName: 'Jp' };
   assert.throws(() => fgaTaskOverride(first, pi), /server/);

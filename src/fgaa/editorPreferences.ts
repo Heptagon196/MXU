@@ -3,15 +3,20 @@ import { notifySyncDirty } from './sync/syncCoordinator';
 
 export const editorPreferencesStorageKey = 'fgaa.editor-preferences.v1';
 
+export type BattleEditorView = 'stage' | 'laplace' | 'classic';
+
 export interface EditorPreferences {
   /** Use the legacy minimalist FGA Skill Maker layout instead of the FGO-style battle stage. */
   classicSkillEditor: boolean;
+  /** Preferred battle editor view: horizontal 'stage', vertical 'laplace', or legacy 'classic'. */
+  battleEditorView?: BattleEditorView;
   /** FGO-style "Skill Use Confirmation" toggle (default false: non-targeted skills cast immediately). */
   skillConfirm: boolean;
 }
 
 export const defaultEditorPreferences: EditorPreferences = {
   classicSkillEditor: false,
+  battleEditorView: 'stage',
   skillConfirm: false,
 };
 
@@ -37,11 +42,20 @@ export function loadEditorPreferences(storage: Pick<Storage, 'getItem'> | null =
       return { ...defaultEditorPreferences };
     }
     const record = parsed as Record<string, unknown>;
+    const classicSkillEditor =
+      typeof record.classicSkillEditor === 'boolean'
+        ? record.classicSkillEditor
+        : defaultEditorPreferences.classicSkillEditor;
+    const rawView = record.battleEditorView;
+    const battleEditorView: BattleEditorView =
+      rawView === 'stage' || rawView === 'laplace' || rawView === 'classic'
+        ? rawView
+        : classicSkillEditor
+          ? 'classic'
+          : 'stage';
     return {
-      classicSkillEditor:
-        typeof record.classicSkillEditor === 'boolean'
-          ? record.classicSkillEditor
-          : defaultEditorPreferences.classicSkillEditor,
+      classicSkillEditor: battleEditorView === 'classic',
+      battleEditorView,
       skillConfirm:
         typeof record.skillConfirm === 'boolean'
           ? record.skillConfirm
@@ -56,9 +70,23 @@ export function saveEditorPreferences(
   next: Partial<EditorPreferences>,
   storage: Pick<Storage, 'getItem' | 'setItem'> | null = safeStorage(),
 ): EditorPreferences {
+  const current = loadEditorPreferences(storage);
+  const currentView: BattleEditorView = current.battleEditorView ?? (current.classicSkillEditor ? 'classic' : 'stage');
+  const nextView: BattleEditorView =
+    next.battleEditorView !== undefined
+      ? next.battleEditorView
+      : next.classicSkillEditor !== undefined
+        ? next.classicSkillEditor
+          ? 'classic'
+          : currentView === 'classic'
+            ? 'stage'
+            : currentView
+        : currentView;
   const merged: EditorPreferences = {
-    ...loadEditorPreferences(storage),
+    ...current,
     ...next,
+    battleEditorView: nextView,
+    classicSkillEditor: nextView === 'classic',
   };
   const serialized = JSON.stringify(merged);
   if (storage) {

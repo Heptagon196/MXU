@@ -51,6 +51,8 @@ struct MockGitHubState {
     trees: HashMap<String, Vec<Value>>,                 // tree_sha -> tree entries
     raw_files: HashMap<(String, String), Vec<u8>>,      // (commit_sha, path) -> bytes
     attachments: HashMap<String, Vec<u8>>,
+    raw_fetch_count: usize,
+    force_commit_403: bool,
 }
 
 #[derive(Clone)]
@@ -142,7 +144,8 @@ async fn mock_graphql(
                         "discussionCategories": {
                             "nodes": [
                                 { "id": "CAT_PARTY", "name": "配队", "slug": "parties" },
-                                { "id": "CAT_SKILL", "name": "AI 技能", "slug": "ai-skills" }
+                                { "id": "CAT_SKILL", "name": "AI 技能", "slug": "ai-skills" },
+                                { "id": "CAT_LOC", "name": "图鉴汉化", "slug": "wiki-localization" }
                             ]
                         }
                     }
@@ -397,6 +400,13 @@ async fn mock_commit_head(
         .unwrap_or_else(|_| git_ref.clone().into())
         .into_owned();
     let st = state.lock().unwrap();
+    if st.force_commit_403 {
+        return (
+            StatusCode::FORBIDDEN,
+            HeaderMap::new(),
+            Json(json!({ "message": "API rate limit exceeded" })),
+        );
+    }
     let Some((commit_sha, tree_sha, etag)) = st.commits.get(&decoded) else {
         return (StatusCode::NOT_FOUND, HeaderMap::new(), Json(json!({ "message": "Not Found" })));
     };
@@ -434,7 +444,8 @@ async fn mock_raw_file(
     State(state): State<Arc<Mutex<MockGitHubState>>>,
     AxumPath((_owner, _repo, sha, file_path)): AxumPath<(String, String, String, String)>,
 ) -> impl IntoResponse {
-    let st = state.lock().unwrap();
+    let mut st = state.lock().unwrap();
+    st.raw_fetch_count += 1;
     match st.raw_files.get(&(sha, file_path)) {
         Some(bytes) => (StatusCode::OK, bytes.clone()).into_response(),
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
@@ -542,6 +553,7 @@ async fn ugc_pat_isolation_log_redaction_and_settings_persistence() {
         repo: "fgaa-community".into(),
         party_category: "Parties".into(),
         skill_category: "Skills".into(),
+        localization_category: "图鉴汉化".into(),
         enabled: true,
         readonly: false,
     }];
@@ -1736,4 +1748,1244 @@ async fn ugc_utf8_error_truncation_and_same_repo_multi_skill_etag_isolation() {
     assert_eq!(res_b.status, "update_available");
     assert!(res_b.has_update);
     assert_eq!(res_b.preview.as_ref().unwrap().new_version, 2);
+}
+
+// ============================================================================
+// Spec 3: Wiki Localization & Voice Transcript Community UGC Tests (§9.1 & §9.2)
+// ============================================================================
+
+fn make_sample_loc_pack(
+    svt_id: i64,
+    name_cn: &str,
+    skill_text: &str,
+    lore_text: &str,
+    voice_jp: Option<&str>,
+    voice_zh: Option<&str>,
+    quality: crate::ugc::localization::LocalizationQuality,
+) -> crate::ugc::localization::ServantLocalizationPack {
+    use crate::ugc::localization::*;
+    let mut text_fields = BTreeMap::new();
+    text_fields.insert("svt:name".into(), LocalizedTextValue::Plain(name_cn.into()));
+    text_fields.insert(
+        "skill:1001:detail".into(),
+        LocalizedTextValue::Plain(skill_text.into()),
+    );
+    text_fields.insert(
+        "lore:1:comment".into(),
+        LocalizedTextValue::Plain(lore_text.into()),
+    );
+    if let Some(vz) = voice_zh {
+        text_fields.insert(
+            "voice:v_battle_1:subtitle".into(),
+            LocalizedTextValue::Plain(vz.into()),
+        );
+    }
+    let voice_transcripts = voice_jp.map(|vjp| {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "v_battle_1".into(),
+            CommunityVoiceTranscriptEntry {
+                voice_ids: Some(vec!["0_B010".into()]),
+                audio_content_sha256: Some("abcdef0123456789".into()),
+                text_jp: vjp.into(),
+                origin: if quality == LocalizationQuality::HumanProofread {
+                    VoiceTranscriptOrigin::HumanProofread
+                } else {
+                    VoiceTranscriptOrigin::AsrKotoba
+                },
+                model_version: Some("kotoba-v2".into()),
+                unreliable: Some(false),
+                notes: None,
+                updated_at: Some("2026-12-21T00:00:00Z".into()),
+            },
+        );
+        m
+    });
+    ServantLocalizationPack {
+        schema_version: 1,
+        kind: "fgaa.servantLocalizationPack".into(),
+        servant: ServantPackIdentity {
+            svt_id,
+            collection_no: Some(428),
+            name_jp: Some(format!("サーヴァント{svt_id}")),
+            name_cn: Some(name_cn.into()),
+        },
+        meta: ServantPackMeta {
+            title: Some(format!("{name_cn} 汉化包")),
+            description: Some("Test pack".into()),
+            target_locale: "zh-CN".into(),
+            source_region: Some("jp".into()),
+            modules: LocalizationModule::ALL.to_vec(),
+            quality,
+            translator_model: Some("gpt-test".into()),
+            asr_model: Some("kotoba".into()),
+            author: Some("Tester".into()),
+            contributors: None,
+            license: Some("CC-BY-SA-4.0".into()),
+            chaldea_data_version: Some("20261221".into()),
+            updated_at: "2026-12-21T00:00:00Z".into(),
+        },
+        text_fields: Some(text_fields),
+        voice_transcripts,
+        related_entities: None,
+    }
+}
+
+#[tokio::test]
+async fn wiki_loc_validation_security_and_sibling_isolation() {
+    use crate::ugc::localization::*;
+
+    // 1. Canonical key whitelist
+    assert!(is_valid_canonical_key("svt:name"));
+    assert!(is_valid_canonical_key("skill:901234:detail"));
+    assert!(is_valid_canonical_key("np:1001:overwrite:0:name"));
+    assert!(is_valid_canonical_key("lore:3:comment"));
+    assert!(is_valid_canonical_key("voice:battle_01.a:subtitle"));
+    assert!(!is_valid_canonical_key("evil:inject"));
+    assert!(!is_valid_canonical_key("skill:../escape"));
+    assert!(!is_valid_canonical_key("skill:bad space"));
+
+    // 2. Reject invalid key, data:audio/, >32KiB text, and strip control chars
+    let mut bad_key_pack = make_sample_loc_pack(
+        406200,
+        "测试从者",
+        "技能说明\x00\x07\n第二行",
+        "资料",
+        Some("テスト音声"),
+        Some("测试语音"),
+        LocalizationQuality::HumanProofread,
+    );
+    let (clean_ctrl, _) = validate_and_sanitize_localization_pack(&bad_key_pack).unwrap();
+    assert_eq!(
+        clean_ctrl.text_fields.as_ref().unwrap()["skill:1001:detail"].text(),
+        "技能说明\n第二行"
+    );
+
+    bad_key_pack
+        .text_fields
+        .as_mut()
+        .unwrap()
+        .insert("evil:hack".into(), LocalizedTextValue::Plain("boom".into()));
+    assert!(validate_and_sanitize_localization_pack(&bad_key_pack)
+        .unwrap_err()
+        .contains("WIKI_LOC_INVALID_KEY"));
+
+    let mut audio_uri_pack = make_sample_loc_pack(
+        406200,
+        "测试从者",
+        "data:audio/mp3;base64,SUQzAwAAAA==",
+        "资料",
+        None,
+        None,
+        LocalizationQuality::AiGenerated,
+    );
+    assert!(validate_and_sanitize_localization_pack(&audio_uri_pack)
+        .unwrap_err()
+        .contains("WIKI_LOC_FORBIDDEN_PAYLOAD"));
+
+    audio_uri_pack
+        .text_fields
+        .as_mut()
+        .unwrap()
+        .insert("skill:1001:detail".into(), LocalizedTextValue::Plain("x".repeat(33 * 1024)));
+    assert!(validate_and_sanitize_localization_pack(&audio_uri_pack)
+        .unwrap_err()
+        .contains("WIKI_LOC_FIELD_TOO_LARGE"));
+
+    // 3. Malicious repo entries (../evil.json, symlink 120000, submodule 160000, >512KiB, data:audio/, bad key)
+    // are rejected with warnings WITHOUT breaking valid sibling servants!
+    let tmp = TempDir::new().unwrap();
+    let valid_pack = make_sample_loc_pack(
+        100100,
+        "阿尔托莉雅(合法)",
+        "合法技能译文",
+        "合法羁绊",
+        Some("合法セリフ"),
+        Some("合法语音译文"),
+        LocalizationQuality::HumanProofread,
+    );
+    let valid_bytes = serde_json::to_vec(&valid_pack).unwrap();
+    let audio_bad_bytes = serde_json::to_vec(&make_sample_loc_pack(
+        100200,
+        "恶意从者",
+        "data:audio/mp3;base64,AAA=",
+        "资料",
+        None,
+        None,
+        LocalizationQuality::AiGenerated,
+    ))
+    .unwrap();
+    let bad_key_bytes = serde_json::to_vec(&bad_key_pack).unwrap();
+    let oversized_bytes = vec![b' '; 600 * 1024];
+
+    let mut st = MockGitHubState::default();
+    st.commits
+        .insert("main".into(), ("c_mal_1".into(), "t_mal_1".into(), "\"e_mal\"".into()));
+    st.trees.insert(
+        "t_mal_1".into(),
+        vec![
+            json!({ "path": "servants/svt_100100.json", "mode": "100644", "type": "blob", "sha": "b_valid", "size": valid_bytes.len() }),
+            json!({ "path": "../evil.json", "mode": "100644", "type": "blob", "sha": "b_evil", "size": 100 }),
+            json!({ "path": "servants/svt_999999.json", "mode": "120000", "type": "blob", "sha": "b_sym", "size": 20 }),
+            json!({ "path": "servants/submod", "mode": "160000", "type": "commit", "sha": "b_submod" }),
+            json!({ "path": "servants/svt_100200.json", "mode": "100644", "type": "blob", "sha": "b_audio", "size": audio_bad_bytes.len() }),
+            json!({ "path": "servants/svt_100300.json", "mode": "100644", "type": "blob", "sha": "b_huge", "size": oversized_bytes.len() }),
+            json!({ "path": "servants/svt_406200.json", "mode": "100644", "type": "blob", "sha": "b_badkey", "size": bad_key_bytes.len() }),
+        ],
+    );
+    st.raw_files
+        .insert(("c_mal_1".into(), "servants/svt_100100.json".into()), valid_bytes);
+    st.raw_files
+        .insert(("c_mal_1".into(), "servants/svt_100200.json".into()), audio_bad_bytes);
+    st.raw_files
+        .insert(("c_mal_1".into(), "servants/svt_100300.json".into()), oversized_bytes);
+    st.raw_files
+        .insert(("c_mal_1".into(), "servants/svt_406200.json".into()), bad_key_bytes);
+
+    let (_base, endpoints) = start_mock_github(Arc::new(Mutex::new(st))).await;
+    let repo_ref = parse_github_repo_url("https://github.com/MalOrg/loc-repo").unwrap();
+    let sync_res = subscribe_repo_service(
+        tmp.path(),
+        &repo_ref,
+        None,
+        None,
+        None,
+        endpoints,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(sync_res.error.is_none());
+    assert_eq!(sync_res.added_servant_ids, vec![100100]);
+    assert!(
+        sync_res.warnings.len() >= 4,
+        "Expected warnings for symlink/submodule/traversal/oversized/audio/badkey, got: {:?}",
+        sync_res.warnings
+    );
+
+    let resolved = resolve_servant_from_root(tmp.path(), 100100).unwrap();
+    assert_eq!(resolved.text_fields["svt:name"].text, "阿尔托莉雅(合法)");
+    assert!(resolve_servant_from_root(tmp.path(), 100200)
+        .unwrap()
+        .text_fields
+        .is_empty());
+    assert!(resolve_servant_from_root(tmp.path(), 100300)
+        .unwrap()
+        .text_fields
+        .is_empty());
+}
+
+#[tokio::test]
+async fn wiki_loc_layered_merge_priority_stale_and_official_cn_backoff() {
+    use crate::ugc::localization::*;
+    let tmp = TempDir::new().unwrap();
+    let svt_id = 406200;
+
+    // 1. Seed local AI translation + local ASR transcript
+    let mut ai_fields = HashMap::new();
+    ai_fields.insert("skill:1001:detail".into(), "本机AI技能译文".into());
+    ai_fields.insert("lore:1:comment".into(), "本机AI羁绊译文".into());
+    ai_fields.insert("voice:v_battle_1:subtitle".into(), "本机AI语音译文".into());
+    crate::chaldea_data::save_ai_translation_to_root(
+        tmp.path(),
+        crate::chaldea_data::WikiAiTranslationRecord {
+            kind: "servant".into(),
+            id: svt_id,
+            enabled: true,
+            model: "local-gpt".into(),
+            updated_at: "2026-12-20T00:00:00Z".into(),
+            target_lang: None,
+            fields: ai_fields,
+            manual_fields: None,
+        },
+    )
+    .unwrap();
+    crate::voice_asr::store::upsert_model_transcript(
+        tmp.path(),
+        svt_id,
+        "v_battle_1",
+        &["0_B010".into()],
+        crate::voice_asr::VoiceModelTranscript {
+            model_id: crate::voice_asr::VoiceModelId::Small,
+            model_version: "small-v1".into(),
+            audio_content_sha256: "abcdef0123456789".into(),
+            text: "本機Whisper転記".into(),
+            unreliable: false,
+            unreliable_reasons: vec![],
+            used_initial_prompt: true,
+            audio_duration_ms: 2000,
+            transcribe_time_ms: 500,
+            created_at: "2026-12-20T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+
+    // 2. Import single pack with rich sourceTextSha256 + community human_proofread voice JP
+    let mut single_pack = make_sample_loc_pack(
+        svt_id,
+        "单包译名",
+        "单包技能译文",
+        "单包羁绊",
+        Some("コミュニティ校正セリフ"),
+        Some("单包语音译文"),
+        LocalizationQuality::HumanProofread,
+    );
+    single_pack.text_fields.as_mut().unwrap().insert(
+        "skill:1001:detail".into(),
+        LocalizedTextValue::Rich(LocalizedTextRichEntry {
+            text: "单包技能译文".into(),
+            source_text_sha256: Some("1122334455667788".into()),
+            quality: Some(LocalizationQuality::HumanProofread),
+            model: None,
+            updated_at: Some("2026-12-21T00:00:00Z".into()),
+        }),
+    );
+    let sp = import_single_pack_to_root(
+        tmp.path(),
+        &single_pack,
+        &SinglePackSourceMetaInput {
+            source_kind: "discussion".into(),
+            origin_url: Some("https://github.com/Heptagon196/FGAA/discussions/99".into()),
+            author: Some("Proofreader".into()),
+            title: Some("单包校对".into()),
+        },
+        &LocalizationModule::ALL,
+    )
+    .unwrap();
+
+    // Default (community_first + community_proofread_first): single pack wins over local AI & local ASR
+    let mut ctx = ResolveServantContext::default();
+    ctx.upstream_source_hashes
+        .insert("skill:1001:detail".into(), "deadbeefcafebabe".into()); // mismatch -> stale=true!
+    let r1 = resolve_servant_from_root_with_context(tmp.path(), svt_id, &ctx).unwrap();
+    assert_eq!(r1.text_fields["skill:1001:detail"].text, "单包技能译文");
+    assert_eq!(r1.text_fields["skill:1001:detail"].provenance.source_kind, "single_pack");
+    assert_eq!(r1.text_fields["skill:1001:detail"].stale, Some(true));
+    assert_eq!(r1.voice_transcripts["v_battle_1"].text_jp, "コミュニティ校正セリフ");
+    assert_eq!(r1.voice_transcripts["v_battle_1"].provenance.source_kind, "single_pack");
+    assert_eq!(r1.voice_transcripts["v_battle_1"].alternatives.len(), 1);
+    assert_eq!(
+        r1.voice_transcripts["v_battle_1"].alternatives[0].text_jp,
+        "本機Whisper転記"
+    );
+
+    // Save local manual field -> local_manual beats single_pack AND local_ai!
+    let r_manual = save_manual_field_in_root(
+        tmp.path(),
+        "servant",
+        svt_id,
+        "skill:1001:detail",
+        Some("本机人工终校技能"),
+    )
+    .unwrap();
+    assert_eq!(r_manual.text_fields["skill:1001:detail"].text, "本机人工终校技能");
+    assert_eq!(
+        r_manual.text_fields["skill:1001:detail"].provenance.source_kind,
+        "local_manual"
+    );
+
+    // Set preferLocalAi=true -> local_ai beats community on lore:1:comment, while local_manual STILL wins on skill:1001:detail!
+    set_servant_override_in_root(
+        tmp.path(),
+        svt_id,
+        Some(ServantLocalizationOverride {
+            enabled: Some(true),
+            pinned_pack_id: Some(sp.pack_id.clone()),
+            prefer_local_ai: Some(true),
+        }),
+    )
+    .unwrap();
+    let r_ai_pref = resolve_servant_from_root(tmp.path(), svt_id).unwrap();
+    assert_eq!(r_ai_pref.text_fields["skill:1001:detail"].text, "本机人工终校技能");
+    assert_eq!(r_ai_pref.text_fields["lore:1:comment"].text, "本机AI羁绊译文");
+    assert_eq!(r_ai_pref.text_fields["lore:1:comment"].provenance.source_kind, "local_ai");
+
+    // Official-CN arrival backoff: skills & lore get official CN, voice translation & voice transcript stay preserved!
+    let mut ctx_official = ResolveServantContext::default();
+    ctx_official.official_cn_fields.insert("skill:1001:detail".into());
+    ctx_official.official_cn_fields.insert("lore:1:comment".into());
+    let r_backoff =
+        resolve_servant_from_root_with_context(tmp.path(), svt_id, &ctx_official).unwrap();
+    assert!(!r_backoff.text_fields.contains_key("skill:1001:detail"));
+    assert!(!r_backoff.text_fields.contains_key("lore:1:comment"));
+    assert!(r_backoff.text_fields.contains_key("voice:v_battle_1:subtitle"));
+    assert!(r_backoff.voice_transcripts.contains_key("v_battle_1"));
+
+    // Switch defaultVoiceJpPriority to local_asr_first -> local Whisper wins over community proofread, with community in alternatives
+    let mut cfg = load_config_from_root(tmp.path()).unwrap();
+    cfg.display_preference.default_voice_jp_priority = DefaultVoiceJpPriority::LocalAsrFirst;
+    save_config_to_root(tmp.path(), cfg).unwrap();
+    let r_asr_pref = resolve_servant_from_root(tmp.path(), svt_id).unwrap();
+    assert_eq!(r_asr_pref.voice_transcripts["v_battle_1"].text_jp, "本機Whisper転記");
+    assert_eq!(r_asr_pref.voice_transcripts["v_battle_1"].provenance.source_kind, "local_asr");
+    assert_eq!(
+        r_asr_pref.voice_transcripts["v_battle_1"].alternatives[0].text_jp,
+        "コミュニティ校正セリフ"
+    );
+
+    // Disable overlay via override enabled=false -> returns empty overlays
+    set_servant_override_in_root(
+        tmp.path(),
+        svt_id,
+        Some(ServantLocalizationOverride {
+            enabled: Some(false),
+            pinned_pack_id: None,
+            prefer_local_ai: None,
+        }),
+    )
+    .unwrap();
+    let r_disabled = resolve_servant_from_root(tmp.path(), svt_id).unwrap();
+    assert!(r_disabled.text_fields.is_empty());
+    assert!(r_disabled.voice_transcripts.is_empty());
+}
+
+#[tokio::test]
+async fn wiki_loc_zero_pollution_and_instant_rollback() {
+    use crate::ugc::localization::*;
+    let tmp = TempDir::new().unwrap();
+    let svt_id = 406200;
+
+    // Seed local ai-translations/ and voice-asr/ and a local manual edit BEFORE repo subscriptions
+    let mut ai_fields = HashMap::new();
+    ai_fields.insert("svt:name".into(), "本地AI名".into());
+    crate::chaldea_data::save_ai_translation_to_root(
+        tmp.path(),
+        crate::chaldea_data::WikiAiTranslationRecord {
+            kind: "servant".into(),
+            id: svt_id,
+            enabled: true,
+            model: "local-ai".into(),
+            updated_at: "2026-12-20T00:00:00Z".into(),
+            target_lang: None,
+            fields: ai_fields,
+            manual_fields: Some(HashMap::from([("lore:1:comment".into(), "本机手改羁绊".into())])),
+        },
+    )
+    .unwrap();
+    crate::voice_asr::store::save_manual_revision(
+        tmp.path(),
+        svt_id,
+        "v_battle_1",
+        "本機手改音声",
+        None,
+    )
+    .unwrap();
+
+    let ai_file = tmp.path().join("chaldea-data/ai-translations/servant_406200.json");
+    let voice_file = tmp.path().join("data/fgaa/voice-asr/transcripts/svt_406200.json");
+    let ai_bytes_before = std::fs::read(&ai_file).unwrap();
+    let voice_bytes_before = std::fs::read(&voice_file).unwrap();
+
+    // Prepare Mock GitHub with Repo A (branch "repo-a") and Repo B (branch "repo-b")
+    let mut pack_a = make_sample_loc_pack(
+        svt_id,
+        "仓库A名",
+        "仓库A技能",
+        "仓库A羁绊",
+        Some("Aセリフ"),
+        Some("仓库A语音"),
+        LocalizationQuality::HumanProofread,
+    );
+    pack_a
+        .text_fields
+        .as_mut()
+        .unwrap()
+        .insert("np:1001:name".into(), LocalizedTextValue::Plain("仅仓库A独有宝具".into()));
+    let pack_b = make_sample_loc_pack(
+        svt_id,
+        "仓库B名",
+        "仓库B技能",
+        "仓库B羁绊",
+        Some("Bセリフ"),
+        Some("仓库B语音"),
+        LocalizationQuality::AiWithProofread,
+    );
+    let bytes_a = serde_json::to_vec(&pack_a).unwrap();
+    let bytes_b = serde_json::to_vec(&pack_b).unwrap();
+
+    let mut st = MockGitHubState::default();
+    st.commits
+        .insert("repo-a".into(), ("ca1".into(), "ta1".into(), "\"ea1\"".into()));
+    st.commits
+        .insert("repo-b".into(), ("cb1".into(), "tb1".into(), "\"eb1\"".into()));
+    st.trees.insert(
+        "ta1".into(),
+        vec![json!({ "path": "servants/svt_406200.json", "mode": "100644", "type": "blob", "sha": "ba1", "size": bytes_a.len() })],
+    );
+    st.trees.insert(
+        "tb1".into(),
+        vec![json!({ "path": "servants/svt_406200.json", "mode": "100644", "type": "blob", "sha": "bb1", "size": bytes_b.len() })],
+    );
+    st.raw_files
+        .insert(("ca1".into(), "servants/svt_406200.json".into()), bytes_a);
+    st.raw_files
+        .insert(("cb1".into(), "servants/svt_406200.json".into()), bytes_b);
+    let (_base, endpoints) = start_mock_github(Arc::new(Mutex::new(st))).await;
+
+    let ref_a = parse_github_repo_url("https://github.com/OrgA/loc/tree/repo-a").unwrap();
+    let ref_b = parse_github_repo_url("https://github.com/OrgB/loc/tree/repo-b").unwrap();
+
+    let res_a = subscribe_repo_service(
+        tmp.path(),
+        &ref_a,
+        None,
+        Some(SubscribeLocalizationRepoOptions {
+            name: Some("仓库A".into()),
+            ..Default::default()
+        }),
+        None,
+        endpoints.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let res_b = subscribe_repo_service(
+        tmp.path(),
+        &ref_b,
+        None,
+        Some(SubscribeLocalizationRepoOptions {
+            name: Some("仓库B".into()),
+            ..Default::default()
+        }),
+        None,
+        endpoints,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Before rollback: Repo A (priority 0) wins over Repo B, manual edit wins over both
+    let before_res = resolve_servant_from_root(tmp.path(), svt_id).unwrap();
+    assert_eq!(before_res.text_fields["skill:1001:detail"].text, "仓库A技能");
+    assert_eq!(before_res.text_fields["np:1001:name"].text, "仅仓库A独有宝具");
+    assert_eq!(before_res.text_fields["lore:1:comment"].text, "本机手改羁绊");
+
+    // Unsubscribe Repo A -> instant clean rollback!
+    let unsub = unsubscribe_repo_from_root(tmp.path(), &res_a.subscription.id).unwrap();
+    assert!(unsub.removed);
+    assert!(!subscription_dir(tmp.path(), &res_a.subscription.id).exists());
+    assert!(subscription_dir(tmp.path(), &res_b.subscription.id).exists());
+
+    let after_res = resolve_servant_from_root(tmp.path(), svt_id).unwrap();
+    assert!(!after_res.text_fields.contains_key("np:1001:name")); // Repo A exclusive field gone!
+    assert_eq!(after_res.text_fields["skill:1001:detail"].text, "仓库B技能"); // Repo B takes over!
+    assert_eq!(after_res.text_fields["lore:1:comment"].text, "本机手改羁绊"); // Manual edit preserved!
+    assert_eq!(after_res.voice_transcripts["v_battle_1"].text_jp, "本機手改音声");
+
+    // Byte-for-byte zero pollution verification on ai-translations/ and voice-asr/
+    assert_eq!(std::fs::read(&ai_file).unwrap(), ai_bytes_before);
+    assert_eq!(std::fs::read(&voice_file).unwrap(), voice_bytes_before);
+}
+
+#[tokio::test]
+async fn wiki_loc_multi_source_conflict_protection_on_auto_sync() {
+    use crate::ugc::localization::*;
+    let tmp = TempDir::new().unwrap();
+    let svt_id = 406200;
+
+    let pack_v1 = make_sample_loc_pack(
+        svt_id,
+        "新从者",
+        "技能v1",
+        "羁绊v1",
+        Some("音声v1"),
+        Some("语音译文v1"),
+        LocalizationQuality::HumanProofread,
+    );
+    let pack_v2 = make_sample_loc_pack(
+        svt_id,
+        "新从者",
+        "技能v2(强化后)",
+        "羁绊v1",
+        Some("音声v2(遠端更新)"),
+        Some("语音译文v1"),
+        LocalizationQuality::HumanProofread,
+    );
+    let b_v1 = serde_json::to_vec(&pack_v1).unwrap();
+    let b_v2 = serde_json::to_vec(&pack_v2).unwrap();
+
+    let state = Arc::new(Mutex::new(MockGitHubState::default()));
+    {
+        let mut st = state.lock().unwrap();
+        st.commits
+            .insert("main".into(), ("c1".into(), "t1".into(), "\"e1\"".into()));
+        st.trees.insert(
+            "t1".into(),
+            vec![json!({ "path": "servants/svt_406200.json", "mode": "100644", "type": "blob", "sha": "blob_v1", "size": b_v1.len() })],
+        );
+        st.raw_files
+            .insert(("c1".into(), "servants/svt_406200.json".into()), b_v1);
+    }
+    let (_base, endpoints) = start_mock_github(state.clone()).await;
+    let repo_ref = parse_github_repo_url("https://github.com/ConflictOrg/loc").unwrap();
+
+    let sub_res = subscribe_repo_service(
+        tmp.path(),
+        &repo_ref,
+        None,
+        None,
+        None,
+        endpoints.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let sub_id = sub_res.subscription.id;
+
+    // User manually edits ONLY the voice JP line (leaves skill untouched)
+    crate::voice_asr::store::save_manual_revision(
+        tmp.path(),
+        svt_id,
+        "v_battle_1",
+        "プレイヤー手動校訂セリフ",
+        None,
+    )
+    .unwrap();
+
+    // Push remote v2 updating BOTH skill and voice line
+    {
+        let mut st = state.lock().unwrap();
+        st.commits
+            .insert("main".into(), ("c2".into(), "t2".into(), "\"e2\"".into()));
+        st.trees.insert(
+            "t2".into(),
+            vec![json!({ "path": "servants/svt_406200.json", "mode": "100644", "type": "blob", "sha": "blob_v2", "size": b_v2.len() })],
+        );
+        st.raw_files
+            .insert(("c2".into(), "servants/svt_406200.json".into()), b_v2);
+    }
+
+    let sync2 = sync_repo_service(tmp.path(), &sub_id, false, None, None, endpoints, None)
+        .await
+        .unwrap();
+    assert_eq!(sync2.updated_servant_ids, vec![svt_id]);
+    assert_eq!(sync2.conflicts.len(), 1);
+    assert_eq!(sync2.conflicts[0].kind, "voice_jp");
+    assert_eq!(sync2.conflicts[0].field_key, "v_battle_1");
+    assert_eq!(
+        sync2.conflicts[0].local_text.as_deref(),
+        Some("プレイヤー手動校訂セリフ")
+    );
+    assert_eq!(
+        sync2.conflicts[0].remote_text.as_deref(),
+        Some("音声v2(遠端更新)")
+    );
+
+    // Verify skill silently updated to v2 while manual voice revision remained protected!
+    let resolved = resolve_servant_from_root(tmp.path(), svt_id).unwrap();
+    assert_eq!(resolved.text_fields["skill:1001:detail"].text, "技能v2(强化后)");
+    assert_eq!(
+        resolved.voice_transcripts["v_battle_1"].text_jp,
+        "プレイヤー手動校訂セリフ"
+    );
+    assert_eq!(
+        resolved.voice_transcripts["v_battle_1"].provenance.source_kind,
+        "local_manual"
+    );
+}
+
+#[tokio::test]
+async fn wiki_loc_500_servant_repo_delta_sync_etag304_missing_official_and_scheduler() {
+    use crate::ugc::localization::*;
+    let tmp = TempDir::new().unwrap();
+    let state = Arc::new(Mutex::new(MockGitHubState::default()));
+
+    // Build 500-servant mock repository with explicit manifest
+    let mut manifest_servants = Vec::with_capacity(500);
+    let mut tree_v1 = Vec::with_capacity(501);
+    {
+        let mut st = state.lock().unwrap();
+        for i in 1..=500i64 {
+            let svt_id = 100_000 + i;
+            let rel_path = format!("servants/svt_{svt_id}.json");
+            let pack = make_sample_loc_pack(
+                svt_id,
+                &format!("从者{i}"),
+                &format!("技能v1-{i}"),
+                &format!("羁绊v1-{i}"),
+                None,
+                None,
+                LocalizationQuality::AiWithProofread,
+            );
+            let bytes = serde_json::to_vec(&pack).unwrap();
+            let blob_sha = format!("blob_v1_{i}");
+            tree_v1.push(json!({
+                "path": rel_path,
+                "mode": "100644",
+                "type": "blob",
+                "sha": blob_sha,
+                "size": bytes.len()
+            }));
+            st.raw_files.insert(("c_500_v1".into(), rel_path.clone()), bytes);
+            manifest_servants.push(LocalizationRepoServantIndexItem {
+                svt_id,
+                collection_no: Some(i),
+                name_jp: Some(format!("Svt{i}")),
+                name_cn: Some(format!("从者{i}")),
+                path: rel_path,
+                modules: vec![LocalizationModule::BasicAndSkills, LocalizationModule::BondLore],
+                quality: LocalizationQuality::AiWithProofread,
+                updated_at: "2026-12-21T00:00:00Z".into(),
+                counts: None,
+                sha256: None,
+            });
+        }
+        let manifest = LocalizationRepoManifest {
+            schema_version: 1,
+            kind: "fgaa.localizationRepo".into(),
+            id: "big-500".into(),
+            name: "500骑全量汉化仓".into(),
+            description: "500 servants".into(),
+            target_locale: "zh-CN".into(),
+            default_region: Some("jp".into()),
+            maintainers: Some(vec!["BigMaintainer".into()]),
+            license: Some("MIT".into()),
+            tags: Some(vec!["full".into()]),
+            auto_sync_recommended: Some(true),
+            updated_at: "2026-12-21T00:00:00Z".into(),
+            servants: manifest_servants,
+            entities: None,
+        };
+        let m_bytes = serde_json::to_vec(&manifest).unwrap();
+        tree_v1.push(json!({
+            "path": "fgaa-localization-repo.json",
+            "mode": "100644",
+            "type": "blob",
+            "sha": "manifest_sha_v1",
+            "size": m_bytes.len()
+        }));
+        st.raw_files
+            .insert(("c_500_v1".into(), "fgaa-localization-repo.json".into()), m_bytes);
+        st.commits.insert(
+            "main".into(),
+            ("c_500_v1".into(), "t_500_v1".into(), "\"etag-500-v1\"".into()),
+        );
+        st.trees.insert("t_500_v1".into(), tree_v1.clone());
+    }
+
+    let (_base, endpoints) = start_mock_github(state.clone()).await;
+
+    // 1. Inspect repo with expectedKind = "wiki_localization_repo"
+    let inspect = inspect_github_repo_service(
+        tmp.path(),
+        "https://github.com/BigOrg/loc-500",
+        "wiki_localization_repo",
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(inspect.detected_kind, "wiki_localization_repo");
+    let loc_summary = inspect.localization_repo_summary.unwrap();
+    assert_eq!(loc_summary.servant_count, 500);
+    assert_eq!(loc_summary.preview_servants.len(), 20);
+
+    // 2. First full sync of 500 servants
+    let repo_ref = parse_github_repo_url("https://github.com/BigOrg/loc-500").unwrap();
+    let sync1 = subscribe_repo_service(
+        tmp.path(),
+        &repo_ref,
+        None,
+        None,
+        None,
+        endpoints.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(sync1.added_servant_ids.len(), 500);
+    assert_eq!(sync1.fetched_files, 500);
+    let sub_id = sync1.subscription.id;
+
+    // 3. ETag 304 check triggers 0 raw fetches!
+    state.lock().unwrap().raw_fetch_count = 0;
+    let sync_304 = sync_repo_service(
+        tmp.path(),
+        &sub_id,
+        false,
+        None,
+        None,
+        endpoints.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(sync_304.not_modified);
+    assert_eq!(sync_304.fetched_files, 0);
+    assert_eq!(state.lock().unwrap().raw_fetch_count, 0);
+
+    // 4. Delta sync changing ONLY 2 of 500 servants (svt_100005 & svt_100499) -> triggers ONLY 2 raw fetches!
+    {
+        let mut st = state.lock().unwrap();
+        let mut tree_v2 = tree_v1.clone();
+        // Copy manifest & svt_100010 under c_500_v2 so fresh subscribers (step 5) can also read c_500_v2
+        if let Some(m_bytes) = st
+            .raw_files
+            .get(&("c_500_v1".into(), "fgaa-localization-repo.json".into()))
+            .cloned()
+        {
+            st.raw_files
+                .insert(("c_500_v2".into(), "fgaa-localization-repo.json".into()), m_bytes);
+        }
+        if let Some(s10_bytes) = st
+            .raw_files
+            .get(&("c_500_v1".into(), "servants/svt_100010.json".into()))
+            .cloned()
+        {
+            st.raw_files
+                .insert(("c_500_v2".into(), "servants/svt_100010.json".into()), s10_bytes);
+        }
+        for target_i in [5i64, 499i64] {
+            let svt_id = 100_000 + target_i;
+            let rel_path = format!("servants/svt_{svt_id}.json");
+            let pack_v2 = make_sample_loc_pack(
+                svt_id,
+                &format!("从者{target_i}"),
+                &format!("技能v2-{target_i}"),
+                &format!("羁绊v2-{target_i}"),
+                None,
+                None,
+                LocalizationQuality::HumanProofread,
+            );
+            let bytes = serde_json::to_vec(&pack_v2).unwrap();
+            for entry in &mut tree_v2 {
+                if entry.get("path").and_then(|v| v.as_str()) == Some(rel_path.as_str()) {
+                    entry["sha"] = json!(format!("blob_v2_{target_i}"));
+                    entry["size"] = json!(bytes.len());
+                }
+            }
+            st.raw_files.insert(("c_500_v2".into(), rel_path), bytes);
+        }
+        st.commits.insert(
+            "main".into(),
+            ("c_500_v2".into(), "t_500_v2".into(), "\"etag-500-v2\"".into()),
+        );
+        st.trees.insert("t_500_v2".into(), tree_v2);
+        st.raw_fetch_count = 0;
+    }
+
+    let sync_delta = sync_repo_service(
+        tmp.path(),
+        &sub_id,
+        false,
+        None,
+        None,
+        endpoints.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(sync_delta.updated_servant_ids, vec![100_005, 100_499]);
+    assert_eq!(sync_delta.fetched_files, 2);
+    assert_eq!(state.lock().unwrap().raw_fetch_count, 2);
+
+    // 5. Test `missing_official_only` scope on a second temp root (only 3 servants missing official CN)
+    let tmp_missing = TempDir::new().unwrap();
+    let missing_set: std::collections::HashSet<i64> = [100_005, 100_010, 100_499].into_iter().collect();
+    state.lock().unwrap().raw_fetch_count = 0;
+    let sync_missing = subscribe_repo_service(
+        tmp_missing.path(),
+        &repo_ref,
+        None,
+        Some(SubscribeLocalizationRepoOptions {
+            sync_scope: Some(LocalizationSyncScope::MissingOfficialOnly),
+            ..Default::default()
+        }),
+        None,
+        endpoints.clone(),
+        Some(&missing_set),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sync_missing.added_servant_ids, vec![100_005, 100_010, 100_499]);
+    assert_eq!(sync_missing.fetched_files, 3);
+
+    // 6. Scheduler tests: Android Wi-Fi only skips on metered network; 403 error sets >=30min backoff
+    let batch_metered = sync_all_repos_service(
+        tmp.path(),
+        "startup",
+        Some(true),
+        None,
+        endpoints.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        batch_metered.skipped_reason.as_deref(),
+        Some("android_wifi_only_metered")
+    );
+    assert_eq!(batch_metered.checked_count, 0);
+
+    // Trigger 403 rate limit -> exponential backoff recorded (>= 30 min), cached servants remain offline readable!
+    state.lock().unwrap().force_commit_403 = true;
+    let err_sync = sync_repo_service(tmp.path(), &sub_id, true, None, None, endpoints.clone(), None)
+        .await
+        .unwrap();
+    assert!(err_sync.error.as_deref().unwrap_or("").contains("403"));
+    assert!(err_sync.subscription.tracking.next_retry_after.is_some());
+    assert_eq!(err_sync.subscription.tracking.consecutive_errors, 1);
+    // Offline readability intact!
+    let offline_resolved = resolve_servant_from_root(tmp.path(), 100_005).unwrap();
+    assert_eq!(offline_resolved.text_fields["skill:1001:detail"].text, "技能v2-5");
+    // Automatic post_chaldea_sync honors backoff and skips!
+    let batch_backoff = sync_all_repos_service(
+        tmp.path(),
+        "post_chaldea_sync",
+        Some(false),
+        None,
+        endpoints,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(batch_backoff.checked_count, 0);
+}
+
+#[tokio::test]
+async fn wiki_loc_release_sanitization_discussions_dual_track_non_repo_and_export_bundle() {
+    use crate::ugc::localization::*;
+    let tmp = TempDir::new().unwrap();
+
+    // 1. Backward compatibility of UgcSourceConfig without `localizationCategory`
+    let old_source_json = json!({
+        "id": "custom1",
+        "displayName": "Legacy Source",
+        "url": "https://github.com/LegacyOrg/Repo",
+        "owner": "LegacyOrg",
+        "repo": "Repo",
+        "partyCategory": "配队",
+        "skillCategory": "AI 技能",
+        "enabled": true,
+        "readonly": false
+    });
+    let parsed_src: UgcSourceConfig = serde_json::from_value(old_source_json).unwrap();
+    assert_eq!(parsed_src.localization_category, "图鉴汉化");
+
+    // 2. Release sanitization strips local Windows/Android paths & API keys
+    let svt_id = 406200;
+    let mut dirty_fields = HashMap::new();
+    dirty_fields.insert(
+        "skill:1001:detail".into(),
+        "来自 C:\\Users\\hepta\\secret\\model.bin 与 /storage/emulated/0/Download/a.json 使用 sk-secretApiKey1234567890 和 github_pat_ABCDEF1234567890 翻译".into(),
+    );
+    crate::chaldea_data::save_ai_translation_to_root(
+        tmp.path(),
+        crate::chaldea_data::WikiAiTranslationRecord {
+            kind: "servant".into(),
+            id: svt_id,
+            enabled: true,
+            model: "gpt-4o".into(),
+            updated_at: "2026-12-21T00:00:00Z".into(),
+            target_lang: None,
+            fields: dirty_fields,
+            manual_fields: None,
+        },
+    )
+    .unwrap();
+    crate::voice_asr::store::upsert_model_transcript(
+        tmp.path(),
+        svt_id,
+        "v_battle_1",
+        &["0_B010".into()],
+        crate::voice_asr::VoiceModelTranscript {
+            model_id: crate::voice_asr::VoiceModelId::Kotoba,
+            model_version: "kotoba-v2".into(),
+            audio_content_sha256: "12345678".into(),
+            text: "こんにちは".into(),
+            unreliable: false,
+            unreliable_reasons: vec![],
+            used_initial_prompt: true,
+            audio_duration_ms: 1500,
+            transcribe_time_ms: 400,
+            created_at: "2026-12-21T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+
+    let built = build_servant_pack_from_root(
+        tmp.path(),
+        svt_id,
+        &LocalizationModule::ALL,
+        false,
+        LocalizationQuality::AiWithProofread,
+        Some(&BuildServantPackMetaOverrides {
+            title: Some("测试发布包".into()),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let built_str = serde_json::to_string(&built.pack).unwrap();
+    assert!(!built_str.contains("C:\\Users\\hepta"));
+    assert!(!built_str.contains("/storage/emulated/"));
+    assert!(!built_str.contains("sk-secretApiKey1234567890"));
+    assert!(!built_str.contains("github_pat_ABCDEF1234567890"));
+    assert!(!built.sanitized_warnings.is_empty());
+
+    // 3. Discussions dual-track (GraphQL + Guest HTML + Manual Submission) for `kind: "localization"`
+    let pat = "github_pat_LOC_DISC_TEST_9999";
+    let state = Arc::new(Mutex::new(MockGitHubState {
+        valid_token: pat.into(),
+        viewer_login: "LocAuthor".into(),
+        ..Default::default()
+    }));
+    let (_base, endpoints) = start_mock_github(state).await;
+    save_and_verify_token(tmp.path(), pat, None, endpoints.clone())
+        .await
+        .unwrap();
+
+    let single_payload = UgcPublishPayload {
+        marker: "servant_localization".into(),
+        meta: json!({
+            "schemaVersion": 1,
+            "kind": "fgaa.onlineServantLocalization",
+            "svtId": svt_id,
+            "collectionNo": 428,
+            "nameJp": "サーヴァント",
+            "nameCn": "测试从者",
+            "targetLocale": "zh-CN",
+            "modules": ["basicAndSkills", "voiceTranscriptsJp"],
+            "quality": "ai_with_proofread",
+            "counts": { "skillFields": 1, "loreFields": 0, "voiceJpLines": 1, "voiceZhLines": 0, "hasBondCe": false },
+            "tags": ["新从者"],
+            "createdAt": "2026-12-21T00:00:00Z",
+            "updatedAt": "2026-12-21T00:00:00Z"
+        }),
+        data: Some(serde_json::to_value(&built.pack).unwrap()),
+        repo_ref: None,
+        expected_repo_kind: None,
+    };
+    let pub_single = publish_discussion_service(
+        tmp.path(),
+        "official",
+        "localization",
+        "[汉化][No.428][技/语JP] 测试从者 (サーヴァント)",
+        "单从者汉化分享",
+        &single_payload,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pub_single.storage_mode, "inline");
+
+    // Also publish a repo index discussion (`localization_repo` -> `is_subscribable: true`)
+    let repo_disc_payload = UgcPublishPayload {
+        marker: "localization_repo".into(),
+        meta: json!({
+            "schemaVersion": 1,
+            "kind": "fgaa.onlineLocalizationRepo",
+            "id": "jp-new-repo",
+            "displayName": "日服新从者汉化仓",
+            "isRepoSubscription": true
+        }),
+        data: None,
+        repo_ref: Some(parse_github_repo_url("https://github.com/LocOrg/jp-loc").unwrap()),
+        expected_repo_kind: Some("wiki_localization_repo".into()),
+    };
+    let pub_repo = publish_discussion_service(
+        tmp.path(),
+        "official",
+        "localization",
+        "[汉化仓][简中][50骑] 日服新从者汉化仓",
+        "订阅仓库说明",
+        &repo_disc_payload,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pub_repo.storage_mode, "githubRepo");
+
+    // Load via GraphQL
+    let loaded_gql = load_discussion_service(
+        tmp.path(),
+        "official",
+        "localization",
+        &pub_single.discussion_id,
+        Some(pub_single.number),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(loaded_gql.mode, "graphql");
+    assert_eq!(loaded_gql.marker, "servant_localization");
+    assert!(!loaded_gql.is_subscribable);
+
+    let loaded_repo_gql = load_discussion_service(
+        tmp.path(),
+        "official",
+        "localization",
+        &pub_repo.discussion_id,
+        Some(pub_repo.number),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(loaded_repo_gql.marker, "localization_repo");
+    assert!(loaded_repo_gql.is_subscribable);
+    assert_eq!(
+        loaded_repo_gql.expected_repo_kind.as_deref(),
+        Some("wiki_localization_repo")
+    );
+
+    // Clear token -> Guest Public HTML list & load + Manual submission plan
+    clear_token_from_root(tmp.path()).unwrap();
+    let list_html = list_discussions_service(
+        tmp.path(),
+        "official",
+        "localization",
+        None,
+        Some(1),
+        None,
+        false,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(list_html.mode, "public_html");
+    assert_eq!(list_html.items.len(), 2);
+    assert_eq!(list_html.items[0].item_type, "servant_localization");
+    assert_eq!(list_html.items[1].item_type, "localization_repo");
+    assert!(list_html.items[1].is_repo_reference);
+
+    let loaded_html = load_discussion_service(
+        tmp.path(),
+        "official",
+        "localization",
+        &format!("html:Heptagon196/FGAA#{}", pub_single.number),
+        Some(pub_single.number),
+        None,
+        endpoints,
+    )
+    .await
+    .unwrap();
+    assert_eq!(loaded_html.mode, "public_html");
+    assert_eq!(loaded_html.marker, "servant_localization");
+    assert!(!loaded_html.is_subscribable);
+
+    let manual_sub = build_manual_submission_plan(
+        "[汉化][No.428][技/语JP] 测试从者",
+        "手动投稿简介",
+        &single_payload,
+    )
+    .unwrap();
+    assert!(manual_sub.body.contains("<!-- fgaa-ugc-servant-loc -->"));
+
+    // 4. Non-repo single pack import creates ZERO subscription tracking!
+    let imported_pack: ServantLocalizationPack =
+        serde_json::from_value(loaded_html.payload.unwrap()).unwrap();
+    let sp_rec = import_single_pack_to_root(
+        tmp.path(),
+        &imported_pack,
+        &SinglePackSourceMetaInput {
+            source_kind: "discussion".into(),
+            origin_url: Some(loaded_html.url.clone()),
+            author: loaded_html.author_login.clone(),
+            title: Some(loaded_html.title.clone()),
+        },
+        &LocalizationModule::ALL,
+    )
+    .unwrap();
+    let cfg_after_sp = load_config_from_root(tmp.path()).unwrap();
+    assert!(cfg_after_sp.subscriptions.is_empty());
+    assert_eq!(cfg_after_sp.single_packs.len(), 1);
+    assert_eq!(sp_rec.origin_url.as_deref(), Some(loaded_html.url.as_str()));
+
+    let removed_sp = remove_single_pack_from_root(tmp.path(), &sp_rec.pack_id).unwrap();
+    assert!(removed_sp.removed);
+
+    // 5. Export GitHub localization repo bundle (directory + zip)
+    let export_dir = tmp.path().join("exported_loc_repo");
+    let exp_dir_res = export_repo_bundle_from_root(
+        tmp.path(),
+        &[svt_id],
+        &LocalizationModule::ALL,
+        false,
+        &ExportLocalizationRepoMetaInput {
+            id: Some("my-loc-repo".into()),
+            name: "我的汉化仓".into(),
+            description: Some("Export test".into()),
+            target_locale: Some("zh-CN".into()),
+            default_region: Some("jp".into()),
+            maintainers: Some(vec!["Author".into()]),
+            license: Some("CC-BY-SA-4.0".into()),
+            tags: Some(vec!["jp".into()]),
+            quality: Some(LocalizationQuality::AiWithProofread),
+        },
+        Some(export_dir.to_str().unwrap()),
+    )
+    .unwrap();
+    assert_eq!(exp_dir_res.mode, "directory");
+    assert!(export_dir.join("fgaa-localization-repo.json").exists());
+    assert!(export_dir.join("servants/svt_406200.json").exists());
+    assert!(export_dir.join("README.md").exists());
+
+    let exp_zip_res = export_repo_bundle_from_root(
+        tmp.path(),
+        &[svt_id],
+        &LocalizationModule::ALL,
+        false,
+        &ExportLocalizationRepoMetaInput {
+            id: Some("my-loc-repo-zip".into()),
+            name: "我的汉化仓ZIP".into(),
+            description: None,
+            target_locale: None,
+            default_region: None,
+            maintainers: None,
+            license: None,
+            tags: None,
+            quality: None,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(exp_zip_res.mode, "zip");
+    assert!(exp_zip_res.zip_base64.is_some());
+    assert!(std::path::Path::new(&exp_zip_res.output_path).exists());
+}
+
+#[test]
+fn public_discussions_html_parser_supports_org_redirected_and_repo_links() {
+    let html = r#"
+    <html><body>
+      <ul>
+        <li>
+          <div>
+            <a href="/orgs/tauri-apps/discussions/16867">[配队][CN] Org Redirected Discussion</a>
+            <a data-hovercard-type="user" href="/alice">alice</a>
+            <relative-time datetime="2026-12-21T05:58:13Z">now</relative-time>
+          </div>
+        </li>
+        <li>
+          <div>
+            <a href="/other-org/other-repo/discussions/999">Unrelated Repo</a>
+          </div>
+        </li>
+      </ul>
+      <a class="next_page" rel="next" href="?page=2">Next</a>
+    </body></html>
+    "#;
+    let (items, has_next, next_page) = crate::ugc::discussions::parse_public_discussion_list_html(
+        html,
+        "tauri-apps",
+        "tauri",
+        "https://github.com",
+        "party",
+        "General",
+        1,
+    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].number, 16867);
+    assert_eq!(
+        items[0].url,
+        "https://github.com/orgs/tauri-apps/discussions/16867"
+    );
+    assert_eq!(items[0].author_login.as_deref(), Some("alice"));
+    assert_eq!(items[0].created_at, "2026-12-21T05:58:13Z");
+    assert!(has_next);
+    assert_eq!(next_page, Some(2));
 }

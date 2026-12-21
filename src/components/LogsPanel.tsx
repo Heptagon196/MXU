@@ -254,7 +254,7 @@ export function LogsPanel() {
                       ? t('logs.title')
                       : tab === 'history'
                         ? t('logs.history.title')
-                        : '中断记录'
+                        : t('fgaa:logsExtra.incidentsTitle')
                   }
                   aria-controls="activity-content"
                   tabIndex={view === tab ? 0 : -1}
@@ -281,7 +281,7 @@ export function LogsPanel() {
                   className={clsx(
                     'transition-colors',
                     view === tab
-                      ? 'bg-accent text-white font-medium shadow-xs'
+                      ? 'bg-accent text-on-accent font-medium shadow-xs'
                       : 'text-text-secondary hover:text-text-primary',
                   )}
                 >
@@ -290,14 +290,14 @@ export function LogsPanel() {
                       ? t('logs.title')
                       : tab === 'history'
                         ? t('logs.history.title')
-                        : '中断记录'}
+                        : t('fgaa:logsExtra.incidentsTitle')}
                   </span>
                   <span className="log-tab-compact">
                     {tab === 'logs'
                       ? t('logs.compactTitle')
                       : tab === 'history'
                         ? t('logs.compactHistory')
-                        : '中断'}
+                        : t('fgaa:logsExtra.incidentsCompact')}
                   </span>
                 </button>
               ))}

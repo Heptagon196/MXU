@@ -152,10 +152,17 @@ impl CustomDialog {
                         },
                     );
 
+                    let ok_text = mxu_lib::app_lang::system_app_lang().pick(
+                        "确定",
+                        "確定",
+                        "OK",
+                        "OK",
+                        "확인",
+                    );
                     let btn_hwnd = Button::new(
                         &hwnd,
                         ButtonOpts {
-                            text: "确定",
+                            text: ok_text,
                             position: ((width - BTN_W) / 2, height - 12 - BTN_H),
                             width: BTN_W,
                             height: BTN_H,

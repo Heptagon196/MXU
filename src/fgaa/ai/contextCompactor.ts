@@ -3,6 +3,7 @@ import { getCurrentSystemPrompt, getCurrentTools, type AssistantMessage, type Me
 import type { ArtifactStore } from './artifactStore';
 import { estimateTokensRough, type HostProxyTransport } from './hostProxyStream';
 import type { AiProviderConfig, ProfileScope } from './types';
+import { tai } from './aiLocaleText';
 
 export interface CompactionCheckpoint {
   version: number;
@@ -546,7 +547,11 @@ export class ContextCompactor {
       this.stats.lastEstimatedTokens = requiredTokens;
       if (requiredTokens > budgetTokens) {
         throw new ContextOverflowPausedError(
-          `必需内容 (${requiredTokens} tokens) 超过目标模型可用预算 (${budgetTokens} tokens)，已暂停。请缩小请求范围或切换更大上下文窗口的模型。`,
+          tai(
+            'ai.rt.compactor.requiredExceedsBudget',
+            '必需内容 ({{required}} tokens) 超过目标模型可用预算 ({{budget}} tokens)，已暂停。请缩小请求范围或切换更大上下文窗口的模型。',
+            { required: requiredTokens, budget: budgetTokens },
+          ),
           requiredTokens,
           budgetTokens,
         );

@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import i18n from 'i18next';
 import { isTauri } from '../../utils/paths';
 import {
   DEFAULT_WEBDAV_SYNC_SCOPES,
@@ -11,6 +12,7 @@ import {
   type WebDavFetchManifestResult,
   type WebDavInitOrJoinSpaceInput,
   type WebDavInitOrJoinSpaceResult,
+  type WebDavProfileScope,
   type WebDavPullStagingBundleInput,
   type WebDavPullStagingBundleResult,
   type WebDavPutObjectsAndCommitInput,
@@ -51,6 +53,34 @@ export interface WebDavHostBridge {
   downloadBackupSnapshot(snapshotId: string): Promise<WebDavDownloadBackupSnapshotResult>;
 }
 
+export function normalizeWebDavLinkedScopes(
+  scopes?: readonly WebDavProfileScope[] | null,
+  fallbackProfileId?: string | null,
+  fallbackRegion?: string | null,
+): WebDavProfileScope[] {
+  const seen = new Set<string>();
+  const out: WebDavProfileScope[] = [];
+  const push = (profileId?: string | null, region?: string | null) => {
+    const pid = (profileId ?? '').trim() || 'default';
+    const reg = (region ?? '').trim().toUpperCase() || 'CN';
+    const key = `${pid}:${reg}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ profileId: pid, region: reg });
+  };
+
+  if (Array.isArray(scopes)) {
+    for (const s of scopes) {
+      if (!s) continue;
+      push(s.profileId, String(s.region ?? ''));
+    }
+  }
+  if (out.length === 0) {
+    push(fallbackProfileId, fallbackRegion);
+  }
+  return out;
+}
+
 export function createDefaultWebDavConfigView(deviceId = 'local-device'): WebDavConfigView {
   return {
     version: 1,
@@ -66,6 +96,7 @@ export function createDefaultWebDavConfigView(deviceId = 'local-device'): WebDav
       : 'Windows PC',
     linkedProfileId: 'default',
     linkedRegion: 'CN',
+    linkedScopes: [{ profileId: 'default', region: 'CN' }],
     wifiOnlyAttachments: true,
     scopes: { ...DEFAULT_WEBDAV_SYNC_SCOPES },
     supportsConditionalWrite: null,
@@ -82,12 +113,42 @@ export function createDefaultWebDavConfigView(deviceId = 'local-device'): WebDav
 let browserFallbackConfig: WebDavConfigView = createDefaultWebDavConfigView();
 
 function createBrowserFallbackBridge(): WebDavHostBridge {
-  const hostRequiredError = 'WebDAV 同步需要桌面或 Android 原生宿主环境（凭据不保存在浏览器中）';
+  const getHostRequiredError = () =>
+    i18n.isInitialized
+      ? i18n.t('sync.errors.hostRequired', {
+          ns: 'fgaa',
+          defaultValue: 'WebDAV 同步需要桌面或 Android 原生宿主环境（凭据不保存在浏览器中）',
+        })
+      : 'WebDAV sync requires the desktop or Android native host runtime (credentials are never stored in browser storage).';
   return {
     async getConfig() {
       return structuredClone(browserFallbackConfig);
     },
     async saveConfig(input) {
+      const nextScopes =
+        input.linkedScopes !== undefined
+          ? normalizeWebDavLinkedScopes(
+              input.linkedScopes,
+              input.linkedProfileId ?? browserFallbackConfig.linkedProfileId,
+              input.linkedRegion ?? String(browserFallbackConfig.linkedRegion ?? 'CN'),
+            )
+          : input.linkedProfileId !== undefined || input.linkedRegion !== undefined
+            ? normalizeWebDavLinkedScopes(
+                [
+                  {
+                    profileId: input.linkedProfileId ?? browserFallbackConfig.linkedProfileId ?? 'default',
+                    region: input.linkedRegion ?? String(browserFallbackConfig.linkedRegion ?? 'CN'),
+                  },
+                  ...(browserFallbackConfig.linkedScopes ?? []).slice(1),
+                ],
+                input.linkedProfileId ?? browserFallbackConfig.linkedProfileId,
+                input.linkedRegion ?? String(browserFallbackConfig.linkedRegion ?? 'CN'),
+              )
+            : normalizeWebDavLinkedScopes(
+                browserFallbackConfig.linkedScopes,
+                browserFallbackConfig.linkedProfileId,
+                String(browserFallbackConfig.linkedRegion ?? 'CN'),
+              );
       browserFallbackConfig = {
         ...browserFallbackConfig,
         ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
@@ -97,10 +158,9 @@ function createBrowserFallbackBridge(): WebDavHostBridge {
         ...(input.remoteDir !== undefined ? { remoteDir: input.remoteDir } : {}),
         ...(input.spaceId !== undefined ? { spaceId: input.spaceId } : {}),
         ...(input.deviceName !== undefined ? { deviceName: input.deviceName } : {}),
-        ...(input.linkedProfileId !== undefined
-          ? { linkedProfileId: input.linkedProfileId }
-          : {}),
-        ...(input.linkedRegion !== undefined ? { linkedRegion: input.linkedRegion } : {}),
+        linkedProfileId: nextScopes[0]?.profileId ?? 'default',
+        linkedRegion: nextScopes[0]?.region ?? 'CN',
+        linkedScopes: nextScopes,
         ...(input.wifiOnlyAttachments !== undefined
           ? { wifiOnlyAttachments: input.wifiOnlyAttachments }
           : {}),
@@ -118,6 +178,7 @@ function createBrowserFallbackBridge(): WebDavHostBridge {
       return structuredClone(browserFallbackConfig);
     },
     async testConnection() {
+      const hostRequiredError = getHostRequiredError();
       return {
         ok: false,
         supportsConditionalWrite: false,
@@ -130,7 +191,7 @@ function createBrowserFallbackBridge(): WebDavHostBridge {
       };
     },
     async initOrJoinSpace() {
-      throw new Error(hostRequiredError);
+      throw new Error(getHostRequiredError());
     },
     async fetchRemoteManifest() {
       return {
@@ -141,7 +202,7 @@ function createBrowserFallbackBridge(): WebDavHostBridge {
         etag: null,
         strongEtag: false,
         manifest: null,
-        error: hostRequiredError,
+        error: getHostRequiredError(),
       };
     },
     async putObjectsAndCommit() {
@@ -153,7 +214,7 @@ function createBrowserFallbackBridge(): WebDavHostBridge {
         conflictRemoteEtag: null,
         uploadedObjects: [],
         uploadedBlobs: [],
-        error: hostRequiredError,
+        error: getHostRequiredError(),
       };
     },
     async pullStagingBundle() {
@@ -167,30 +228,30 @@ function createBrowserFallbackBridge(): WebDavHostBridge {
         missingOptionalBlobs: [],
         missingRequiredBlobs: [],
         errorCode: 'WEBDAV_NETWORK_ERROR',
-        error: hostRequiredError,
+        error: getHostRequiredError(),
       };
     },
     async listRecoveryPoints() {
       return [];
     },
     async createRecoveryPoint() {
-      throw new Error(hostRequiredError);
+      throw new Error(getHostRequiredError());
     },
     async restoreRecoveryPoint() {
-      throw new Error(hostRequiredError);
+      throw new Error(getHostRequiredError());
     },
     async unbind() {
       browserFallbackConfig = createDefaultWebDavConfigView(browserFallbackConfig.deviceId);
       return { unbound: true, remoteCleared: false, error: null };
     },
     async uploadBackupSnapshot() {
-      throw new Error(hostRequiredError);
+      throw new Error(getHostRequiredError());
     },
     async listBackupSnapshots() {
       return [];
     },
     async downloadBackupSnapshot() {
-      throw new Error(hostRequiredError);
+      throw new Error(getHostRequiredError());
     },
   };
 }

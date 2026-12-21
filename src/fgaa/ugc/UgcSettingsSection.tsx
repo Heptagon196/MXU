@@ -10,6 +10,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { SwitchButton } from '@/components/FormControls';
 import {
   SettingsControlRow,
@@ -20,8 +21,10 @@ import {
   settingsInputClass,
   settingsPrimaryButtonClass,
   settingsSecondaryButtonClass,
+  settingsSelectClass,
 } from '@/components/settings/SettingsPrimitives';
 import {
+  DEFAULT_OFFICIAL_UGC_SOURCE,
   createDefaultUgcSettings,
   ugcClearToken,
   ugcGetSettings,
@@ -31,21 +34,30 @@ import {
   ugcTokenStatus,
 } from './ugcBridge';
 import type { UgcDiscussionKind, UgcSettings, UgcSourceConfig, UgcTokenStatus } from './types';
+import {
+  createDefaultWikiLocalizationConfig,
+  getWikiLocConfig,
+  saveWikiLocConfig,
+} from '../chaldea/localization/wikiLocBridge';
+import type { WikiLocalizationConfigDocument } from '../chaldea/localization/types';
 
-function formatTokenBackendLabel(backend: string): string {
+function formatTokenBackendLabel(
+  backend: string,
+  t: (key: string) => string,
+): string {
   switch (backend) {
     case 'android_private_host_vault':
-      return 'Android 本地安全保管库';
+      return t('ugc.settings.backend.androidVault');
     case 'windows_credential_manager':
     case 'windows_dpapi':
-      return 'Windows 凭据安全存储';
+      return t('ugc.settings.backend.windowsCred');
     case 'macos_keychain':
-      return 'macOS 钥匙串';
+      return t('ugc.settings.backend.macosKeychain');
     case 'linux_secret_service':
-      return '系统密钥环';
+      return t('ugc.settings.backend.linuxSecret');
     case 'none':
     case '':
-      return '本地安全存储';
+      return t('ugc.settings.backend.localVault');
     default:
       return backend;
   }
@@ -67,6 +79,10 @@ function parseGitHubOwnerRepo(url: string): { owner: string; repo: string; norma
 export function UgcSettingsSection({ embedded = false }: { embedded?: boolean }) {
   const { t } = useTranslation('fgaa');
   const [settings, setSettings] = useState<UgcSettings>(() => createDefaultUgcSettings());
+  const [locConfig, setLocConfig] = useState<WikiLocalizationConfigDocument>(() =>
+    createDefaultWikiLocalizationConfig(),
+  );
+  const [locDirty, setLocDirty] = useState(false);
   const [tokenStatus, setTokenStatus] = useState<UgcTokenStatus>({
     configured: false,
     enabled: false,
@@ -83,22 +99,31 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
     Record<string, { ok: boolean; message: string; mode: string }>
   >({});
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
+  const [confirmClearToken, setConfirmClearToken] = useState(false);
+  const [pendingRemoveSource, setPendingRemoveSource] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
 
   // Add source form state
   const [newName, setNewName] = useState('');
   const [newRepoUrl, setNewRepoUrl] = useState('');
-  const [newPartyCat, setNewPartyCat] = useState('配队');
-  const [newSkillCat, setNewSkillCat] = useState('AI 技能');
+  const [newPartyCat, setNewPartyCat] = useState('');
+  const [newSkillCat, setNewSkillCat] = useState('');
+  const [newLocCat, setNewLocCat] = useState('');
 
   const refresh = async () => {
     try {
-      const [loadedSettings, loadedToken] = await Promise.all([
+      const [loadedSettings, loadedToken, loadedLoc] = await Promise.all([
         ugcGetSettings(),
         ugcTokenStatus(),
+        getWikiLocConfig().catch(() => createDefaultWikiLocalizationConfig()),
       ]);
       setSettings(loadedSettings);
       setTokenStatus(loadedToken);
+      setLocConfig(loadedLoc);
       setDirty(false);
+      setLocDirty(false);
     } catch (error) {
       setNotice({
         text: error instanceof Error ? error.message : String(error),
@@ -116,9 +141,14 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
     setBusy(true);
     setNotice(null);
     try {
-      const saved = await ugcSaveSettings(target);
+      const [saved, savedLoc] = await Promise.all([
+        ugcSaveSettings(target),
+        locDirty ? saveWikiLocConfig(locConfig) : Promise.resolve(locConfig),
+      ]);
       setSettings(saved);
+      setLocConfig(savedLoc);
       setDirty(false);
+      setLocDirty(false);
       setNotice({ text: t('ugc.settings.saved'), isError: false });
       const status = await ugcTokenStatus().catch(() => null);
       if (status) setTokenStatus(status);
@@ -199,7 +229,7 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
     const parsed = parseGitHubOwnerRepo(newRepoUrl);
     if (!parsed) {
       setNotice({
-        text: '请输入有效的 https://github.com/owner/repo 仓库地址',
+        text: t('ugc.settings.invalidRepoUrl'),
         isError: true,
       });
       return;
@@ -211,8 +241,9 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
       url: parsed.normalizedUrl,
       owner: parsed.owner,
       repo: parsed.repo,
-      partyCategory: newPartyCat.trim() || '配队',
-      skillCategory: newSkillCat.trim() || 'AI 技能',
+      partyCategory: newPartyCat.trim() || DEFAULT_OFFICIAL_UGC_SOURCE.partyCategory,
+      skillCategory: newSkillCat.trim() || DEFAULT_OFFICIAL_UGC_SOURCE.skillCategory,
+      localizationCategory: newLocCat.trim() || DEFAULT_OFFICIAL_UGC_SOURCE.localizationCategory,
       enabled: true,
       readonly: false,
     };
@@ -225,6 +256,18 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
     setNewName('');
     setNewRepoUrl('');
     setNotice(null);
+  };
+
+  const handleUpdateSourceCategory = (
+    sourceId: string,
+    field: 'partyCategory' | 'skillCategory' | 'localizationCategory',
+    value: string,
+  ) => {
+    setSettings((prev) => ({
+      ...prev,
+      sources: prev.sources.map((s) => (s.id === sourceId ? { ...s, [field]: value } : s)),
+    }));
+    setDirty(true);
   };
 
   const handleToggleSource = (sourceId: string, enabled: boolean) => {
@@ -247,7 +290,7 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
     <SettingsPaneLayout
       footer={
         <SettingsStickySaveBar
-          dirty={dirty}
+          dirty={dirty || locDirty}
           saving={busy}
           isError={Boolean(notice?.isError)}
           statusText={notice?.text}
@@ -262,28 +305,16 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
           <p className="text-xs text-text-secondary">{t('ugc.settings.subtitle')}</p>
         </div>
       )}
-      {notice && (
-        <div
-          role={notice.isError ? 'alert' : 'status'}
-          className={`rounded-xl border px-3.5 py-2.5 text-xs ${
-            notice.isError
-              ? 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-300'
-              : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-          }`}
-        >
-          {notice.text}
-        </div>
-      )}
 
       {/* 1. GitHub PAT section */}
       <SettingsSectionBlock
         title={t('ugc.settings.tokenSection')}
         description={t('ugc.settings.tokenHint')}
       >
-        <div className="rounded-xl border border-border bg-bg-primary/60 p-3 text-xs space-y-1.5">
+        <div className="space-y-1.5 p-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 font-medium text-text-primary">
-              <KeyRound size={14} className="text-accent" />
+              <KeyRound className="h-4 w-4 shrink-0 text-accent" />
               <span>
                 {tokenStatus.configured
                   ? t('ugc.settings.tokenStatusConfigured')
@@ -303,9 +334,9 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
             </div>
           )}
           <div className="text-[11px] text-text-muted inline-flex items-center gap-1">
-            <ShieldCheck size={12} className="shrink-0" />
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
             <span>
-              {t('ugc.settings.tokenBackend')}：{formatTokenBackendLabel(tokenStatus.backend)}
+              {t('ugc.settings.tokenBackend')}: {formatTokenBackendLabel(tokenStatus.backend, t)}
             </span>
           </div>
         </div>
@@ -330,7 +361,7 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
                 value={tokenDraft}
                 onChange={(e) => setTokenDraft(e.target.value)}
                 placeholder={t('ugc.settings.tokenInputPlaceholder')}
-                className={`${settingsInputClass} min-w-[220px] flex-1`}
+                className={`${settingsInputClass} min-w-[160px] flex-1`}
               />
               <button
                 type="button"
@@ -344,7 +375,7 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
                 <button
                   type="button"
                   disabled={tokenBusy}
-                  onClick={() => void handleClearToken()}
+                  onClick={() => setConfirmClearToken(true)}
                   className={settingsSecondaryButtonClass}
                 >
                   {t('ugc.settings.clearToken')}
@@ -384,152 +415,362 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
         title={t('ugc.settings.sourcesSection')}
         description={t('ugc.settings.sourcesHint')}
       >
-        <div className="space-y-2.5">
-          {settings.sources.map((src) => {
-            const partyKey = `${src.id}:party`;
-            const skillKey = `${src.id}:skill`;
-            const partyTest = testResults[partyKey];
-            const skillTest = testResults[skillKey];
-            return (
-              <div
-                key={src.id}
-                className="rounded-xl border border-border bg-bg-primary/60 p-3 space-y-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <Globe size={14} className="text-accent shrink-0" />
-                      <span className="font-medium text-sm text-text-primary truncate">
-                        {src.displayName}
-                      </span>
-                      {src.readonly && (
-                        <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent">
-                          {t('ugc.settings.sourceReadonly')}
+        <div className="space-y-3 p-4">
+          <div className="space-y-2.5">
+            {settings.sources.map((src) => {
+              const partyKey = `${src.id}:party`;
+              const skillKey = `${src.id}:skill`;
+              const locKey = `${src.id}:localization`;
+              const partyTest = testResults[partyKey];
+              const skillTest = testResults[skillKey];
+              const locTest = testResults[locKey];
+              const effectiveLocCategory =
+                src.localizationCategory || DEFAULT_OFFICIAL_UGC_SOURCE.localizationCategory;
+              const displayName =
+                src.id === 'official' ? t('ugc.settings.officialSourceName') : src.displayName;
+              return (
+                <div
+                  key={src.id}
+                  className="rounded-xl border border-border bg-bg-primary/60 p-3 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <Globe className="h-4 w-4 shrink-0 text-accent" />
+                        <span className="font-medium text-sm text-text-primary truncate">
+                          {displayName}
+                        </span>
+                        {src.readonly && (
+                          <span className="shrink-0 rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent">
+                            {t('ugc.settings.sourceReadonly')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-xs text-text-secondary break-all">
+                        {src.url} · {t('ugc.settings.sourcePartyCategory')}: {src.partyCategory} ·{' '}
+                        {t('ugc.settings.sourceSkillCategory')}: {src.skillCategory} ·{' '}
+                        {t('ugc.settings.sourceLocalizationCategory')}: {effectiveLocCategory}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex items-center gap-2 text-xs text-text-secondary mr-1">
+                        <SwitchButton
+                          aria-label={displayName}
+                          value={src.enabled}
+                          onChange={(checked) => handleToggleSource(src.id, checked)}
+                        />
+                        <span>
+                          {src.enabled ? t('preferences.enabled') : t('preferences.disabled')}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={testingKey === partyKey}
+                        onClick={() => void handleTestSource(src.id, 'party')}
+                        className={settingsSecondaryButtonClass}
+                      >
+                        {testingKey === partyKey && <RefreshCw className="h-4 w-4 animate-spin" />}
+                        <span>{t('ugc.settings.testParty')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={testingKey === skillKey}
+                        onClick={() => void handleTestSource(src.id, 'skill')}
+                        className={settingsSecondaryButtonClass}
+                      >
+                        {testingKey === skillKey && <RefreshCw className="h-4 w-4 animate-spin" />}
+                        <span>{t('ugc.settings.testSkill')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={testingKey === locKey}
+                        onClick={() => void handleTestSource(src.id, 'localization')}
+                        className={settingsSecondaryButtonClass}
+                      >
+                        {testingKey === locKey && <RefreshCw className="h-4 w-4 animate-spin" />}
+                        <span>{t('ugc.settings.testLocalization')}</span>
+                      </button>
+                      {!src.readonly && (
+                        <button
+                          type="button"
+                          aria-label={t('ugc.settings.removeSource')}
+                          onClick={() => setPendingRemoveSource({ id: src.id, name: displayName })}
+                          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-error/30 text-error hover:bg-error/10 transition-colors"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <label className="text-text-secondary shrink-0">
+                      {t('ugc.settings.sourceLocalizationCategory')}:
+                    </label>
+                    <input
+                      type="text"
+                      disabled={src.readonly}
+                      value={effectiveLocCategory}
+                      onChange={(e) =>
+                        handleUpdateSourceCategory(src.id, 'localizationCategory', e.target.value)
+                      }
+                      placeholder={t('ugc.settings.localizationCategoryPlaceholder')}
+                      data-testid={`ugc-source-loc-category-${src.id}`}
+                      className={`${settingsInputClass} max-w-[220px] py-1 text-xs`}
+                    />
+                  </div>
+                  {(partyTest || skillTest || locTest) && (
+                    <div className="flex flex-wrap gap-3 text-[11px]">
+                      {partyTest && (
+                        <span
+                          className={`inline-flex items-center gap-1 ${
+                            partyTest.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-error'
+                          }`}
+                        >
+                          {partyTest.ok ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
+                          <span>
+                            [{t('ugc.settings.sourcePartyCategory')}] {partyTest.message} (
+                            {partyTest.mode})
+                          </span>
+                        </span>
+                      )}
+                      {skillTest && (
+                        <span
+                          className={`inline-flex items-center gap-1 ${
+                            skillTest.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-error'
+                          }`}
+                        >
+                          {skillTest.ok ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
+                          <span>
+                            [{t('ugc.settings.sourceSkillCategory')}] {skillTest.message} (
+                            {skillTest.mode})
+                          </span>
+                        </span>
+                      )}
+                      {locTest && (
+                        <span
+                          className={`inline-flex items-center gap-1 ${
+                            locTest.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-error'
+                          }`}
+                        >
+                          {locTest.ok ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
+                          <span>
+                            [{t('ugc.settings.sourceLocalizationCategory')}] {locTest.message} (
+                            {locTest.mode})
+                          </span>
                         </span>
                       )}
                     </div>
-                    <div className="mt-0.5 text-xs text-text-secondary break-all">
-                      {src.url} · {t('ugc.settings.sourcePartyCategory')}: {src.partyCategory} ·{' '}
-                      {t('ugc.settings.sourceSkillCategory')}: {src.skillCategory}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="inline-flex items-center gap-2 text-xs text-text-secondary mr-1">
-                      <SwitchButton
-                        value={src.enabled}
-                        onChange={(checked) => handleToggleSource(src.id, checked)}
-                      />
-                      <span>{src.enabled ? t('preferences.enabled') : t('preferences.disabled')}</span>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={testingKey === partyKey}
-                      onClick={() => void handleTestSource(src.id, 'party')}
-                      className={settingsSecondaryButtonClass}
-                    >
-                      {testingKey === partyKey && <RefreshCw size={12} className="animate-spin" />}
-                      <span>{t('ugc.settings.testParty')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={testingKey === skillKey}
-                      onClick={() => void handleTestSource(src.id, 'skill')}
-                      className={settingsSecondaryButtonClass}
-                    >
-                      {testingKey === skillKey && <RefreshCw size={12} className="animate-spin" />}
-                      <span>{t('ugc.settings.testSkill')}</span>
-                    </button>
-                    {!src.readonly && (
-                      <button
-                        type="button"
-                        aria-label={t('ugc.settings.removeSource')}
-                        onClick={() => handleRemoveSource(src.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-2 py-1 text-xs text-rose-500 hover:bg-rose-500/10"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                  </div>
+                  )}
                 </div>
-                {(partyTest || skillTest) && (
-                  <div className="flex flex-wrap gap-3 text-[11px]">
-                    {partyTest && (
-                      <span
-                        className={`inline-flex items-center gap-1 ${
-                          partyTest.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'
-                        }`}
-                      >
-                        {partyTest.ok ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
-                        <span>
-                          [{t('ugc.settings.sourcePartyCategory')}] {partyTest.message} (
-                          {partyTest.mode})
-                        </span>
-                      </span>
-                    )}
-                    {skillTest && (
-                      <span
-                        className={`inline-flex items-center gap-1 ${
-                          skillTest.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'
-                        }`}
-                      >
-                        {skillTest.ok ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
-                        <span>
-                          [{t('ugc.settings.sourceSkillCategory')}] {skillTest.message} (
-                          {skillTest.mode})
-                        </span>
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Add new custom GitHub Discussions source */}
-        <div className="mt-3 rounded-xl border border-dashed border-border p-3 space-y-2">
-          <div className="text-xs font-medium text-text-primary">{t('ugc.settings.addSource')}</div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <input
-              type="text"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder={t('ugc.settings.sourceName')}
-              className={settingsInputClass}
-            />
-            <input
-              type="text"
-              value={newRepoUrl}
-              onChange={(e) => setNewRepoUrl(e.target.value)}
-              placeholder="https://github.com/owner/repo"
-              className={settingsInputClass}
-            />
-            <input
-              type="text"
-              value={newPartyCat}
-              onChange={(e) => setNewPartyCat(e.target.value)}
-              placeholder={t('ugc.settings.sourcePartyCategory')}
-              className={settingsInputClass}
-            />
-            <input
-              type="text"
-              value={newSkillCat}
-              onChange={(e) => setNewSkillCat(e.target.value)}
-              placeholder={t('ugc.settings.sourceSkillCategory')}
-              className={settingsInputClass}
-            />
+              );
+            })}
           </div>
-          <button
-            type="button"
-            disabled={!newRepoUrl.trim()}
-            onClick={handleAddSource}
-            className={settingsSecondaryButtonClass}
-          >
-            <Plus size={13} />
-            <span>{t('ugc.settings.addSource')}</span>
-          </button>
+
+          {/* Add new custom GitHub Discussions source */}
+          <div className="rounded-xl border border-dashed border-border p-3 space-y-2">
+            <div className="text-xs font-medium text-text-primary">{t('ugc.settings.addSource')}</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder={t('ugc.settings.sourceName')}
+                className={settingsInputClass}
+              />
+              <input
+                type="text"
+                value={newRepoUrl}
+                onChange={(e) => setNewRepoUrl(e.target.value)}
+                placeholder="https://github.com/owner/repo"
+                className={settingsInputClass}
+              />
+              <input
+                type="text"
+                value={newPartyCat}
+                onChange={(e) => setNewPartyCat(e.target.value)}
+                placeholder={t('ugc.settings.partyCategoryPlaceholder')}
+                className={settingsInputClass}
+              />
+              <input
+                type="text"
+                value={newSkillCat}
+                onChange={(e) => setNewSkillCat(e.target.value)}
+                placeholder={t('ugc.settings.skillCategoryPlaceholder')}
+                className={settingsInputClass}
+              />
+              <input
+                type="text"
+                value={newLocCat}
+                onChange={(e) => setNewLocCat(e.target.value)}
+                placeholder={t('ugc.settings.localizationCategoryPlaceholder')}
+                className={settingsInputClass}
+              />
+            </div>
+            <button
+              type="button"
+              disabled={!newRepoUrl.trim()}
+              onClick={handleAddSource}
+              className={settingsSecondaryButtonClass}
+            >
+              <Plus className="h-4 w-4" />
+              <span>{t('ugc.settings.addSource')}</span>
+            </button>
+          </div>
         </div>
       </SettingsSectionBlock>
+
+      {/* 4. Wiki Localization Auto-Update & Default Priority (§8 #1) */}
+      <SettingsSectionBlock
+        title={t('wikiLoc.settings.sectionTitle')}
+        description={t('wikiLoc.settings.sectionDesc')}
+      >
+        <SettingsSwitchRow
+          title={t('wikiLoc.settings.globalEnabled')}
+          checked={locConfig.globalAutoUpdate.enabled}
+          onChange={(checked) => {
+            setLocConfig((prev) => ({
+              ...prev,
+              globalAutoUpdate: { ...prev.globalAutoUpdate, enabled: checked },
+            }));
+            setLocDirty(true);
+          }}
+        />
+        <SettingsSwitchRow
+          title={t('wikiLoc.settings.checkOnStartup')}
+          checked={locConfig.globalAutoUpdate.checkOnStartup}
+          onChange={(checked) => {
+            setLocConfig((prev) => ({
+              ...prev,
+              globalAutoUpdate: { ...prev.globalAutoUpdate, checkOnStartup: checked },
+            }));
+            setLocDirty(true);
+          }}
+        />
+        <SettingsSwitchRow
+          title={t('wikiLoc.settings.checkAfterChaldeaSync')}
+          checked={locConfig.globalAutoUpdate.checkAfterChaldeaSync}
+          onChange={(checked) => {
+            setLocConfig((prev) => ({
+              ...prev,
+              globalAutoUpdate: { ...prev.globalAutoUpdate, checkAfterChaldeaSync: checked },
+            }));
+            setLocDirty(true);
+          }}
+        />
+        <SettingsControlRow
+          title={t('wikiLoc.settings.minIntervalHours')}
+          control={
+            <input
+              type="number"
+              min={1}
+              max={168}
+              value={locConfig.globalAutoUpdate.minIntervalHours}
+              onChange={(e) => {
+                const parsed = Math.max(1, Math.min(168, Number(e.target.value) || 6));
+                setLocConfig((prev) => ({
+                  ...prev,
+                  globalAutoUpdate: { ...prev.globalAutoUpdate, minIntervalHours: parsed },
+                }));
+                setLocDirty(true);
+              }}
+              className={`${settingsInputClass} !w-24 text-right`}
+            />
+          }
+        />
+        <SettingsSwitchRow
+          title={t('wikiLoc.settings.androidWifiOnly')}
+          checked={locConfig.globalAutoUpdate.androidWifiOnly}
+          onChange={(checked) => {
+            setLocConfig((prev) => ({
+              ...prev,
+              globalAutoUpdate: { ...prev.globalAutoUpdate, androidWifiOnly: checked },
+            }));
+            setLocDirty(true);
+          }}
+        />
+        <SettingsControlRow
+          title={t('wikiLoc.settings.defaultTextPriority')}
+          stacked
+          control={
+            <select
+              value={locConfig.displayPreference.defaultTextPriority}
+              onChange={(e) => {
+                const val = e.target.value as 'community_first' | 'local_ai_first';
+                setLocConfig((prev) => ({
+                  ...prev,
+                  displayPreference: { ...prev.displayPreference, defaultTextPriority: val },
+                }));
+                setLocDirty(true);
+              }}
+              className={`${settingsSelectClass} w-full`}
+            >
+              <option value="community_first">
+                {t('wikiLoc.settings.textPriority.community_first')}
+              </option>
+              <option value="local_ai_first">
+                {t('wikiLoc.settings.textPriority.local_ai_first')}
+              </option>
+            </select>
+          }
+        />
+        <SettingsControlRow
+          title={t('wikiLoc.settings.defaultVoiceJpPriority')}
+          stacked
+          control={
+            <select
+              value={locConfig.displayPreference.defaultVoiceJpPriority}
+              onChange={(e) => {
+                const val = e.target.value as 'community_proofread_first' | 'local_asr_first';
+                setLocConfig((prev) => ({
+                  ...prev,
+                  displayPreference: { ...prev.displayPreference, defaultVoiceJpPriority: val },
+                }));
+                setLocDirty(true);
+              }}
+              className={`${settingsSelectClass} w-full`}
+            >
+              <option value="community_proofread_first">
+                {t('wikiLoc.settings.voicePriority.community_proofread_first')}
+              </option>
+              <option value="local_asr_first">
+                {t('wikiLoc.settings.voicePriority.local_asr_first')}
+              </option>
+            </select>
+          }
+        />
+      </SettingsSectionBlock>
+
+      <ConfirmDialog
+        open={confirmClearToken}
+        title={t('ugc.settings.clearTokenConfirmTitle')}
+        message={t('ugc.settings.clearTokenConfirmDesc')}
+        confirmText={t('ugc.settings.clearToken')}
+        cancelText={t('translation:common.cancel')}
+        destructive
+        onCancel={() => setConfirmClearToken(false)}
+        onConfirm={() => {
+          setConfirmClearToken(false);
+          void handleClearToken();
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingRemoveSource !== null}
+        title={t('ugc.settings.removeSourceConfirmTitle')}
+        message={
+          pendingRemoveSource
+            ? t('ugc.settings.removeSourceConfirmDesc', { name: pendingRemoveSource.name })
+            : undefined
+        }
+        confirmText={t('ugc.settings.removeSource')}
+        cancelText={t('translation:common.cancel')}
+        destructive
+        onCancel={() => setPendingRemoveSource(null)}
+        onConfirm={() => {
+          if (pendingRemoveSource) handleRemoveSource(pendingRemoveSource.id);
+          setPendingRemoveSource(null);
+        }}
+      />
     </SettingsPaneLayout>
   );
 }

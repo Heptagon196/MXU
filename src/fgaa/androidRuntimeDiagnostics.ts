@@ -77,6 +77,9 @@ export interface AndroidDiagnosticsSummary {
     androidSdkInt: number;
     androidRelease: string;
     authorizationMode: string;
+    localShizukuCaptureTier: string;
+    overlayHostType: string;
+    foregroundAppGuardState: string;
     focusBadge: FocusModeBadgeViewModel;
   };
   capture: {
@@ -388,6 +391,9 @@ export function decodeAndroidDiagnosticsBundle(raw: unknown): AndroidDiagnostics
         androidSdkInt: asNumber(raw.runtime.androidSdkInt, 0),
         androidRelease: asString(raw.runtime.androidRelease),
         authorizationMode: asString(raw.runtime.authorizationMode),
+        localShizukuCaptureTier: asString(raw.runtime.localShizukuCaptureTier, 'NONE'),
+        overlayHostType: asString(raw.runtime.overlayHostType, 'NONE'),
+        foregroundAppGuardState: asString(raw.runtime.foregroundAppGuardState, 'DISABLED'),
         focusBadge: buildFocusModeBadge({
           focusMode: raw.runtime.focusMode,
           requestedFocusMode: raw.runtime.requestedFocusMode,

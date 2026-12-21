@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,6 +12,7 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import {
   SettingsCollapsibleCard,
   SettingsSectionBlock,
@@ -29,27 +31,52 @@ import {
   type ProxyProvider,
 } from './automationComponent';
 
-function statusBadgeMeta(state: string): { label: string; className: string } {
+function statusBadgeMeta(
+  state: string,
+  t: (key: string) => string,
+): { label: string; className: string } {
   switch (state) {
     case 'ready':
-      return { label: '已就绪', className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' };
+      return {
+        label: t('automationComponent.status.ready'),
+        className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+      };
     case 'installed':
-      return { label: '已安装 · 按需', className: 'bg-sky-500/15 text-sky-600 dark:text-sky-400' };
+      return {
+        label: t('automationComponent.status.installed'),
+        className: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
+      };
     case 'downloading':
-      return { label: '下载中', className: 'bg-accent/15 text-accent' };
+      return {
+        label: t('automationComponent.status.downloading'),
+        className: 'bg-accent/15 text-accent',
+      };
     case 'verifying':
     case 'loading':
-      return { label: '校验/自检中', className: 'bg-accent/15 text-accent' };
+      return {
+        label: t('automationComponent.status.verifying'),
+        className: 'bg-accent/15 text-accent',
+      };
     case 'needs_repair':
-      return { label: '需要修复', className: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' };
+      return {
+        label: t('automationComponent.status.needsRepair'),
+        className: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+      };
     case 'error':
-      return { label: '异常', className: 'bg-error/15 text-error' };
+      return {
+        label: t('automationComponent.status.error'),
+        className: 'bg-error/15 text-error',
+      };
     default:
-      return { label: '未安装', className: 'bg-bg-tertiary text-text-secondary' };
+      return {
+        label: t('automationComponent.status.missing'),
+        className: 'bg-bg-tertiary text-text-secondary',
+      };
   }
 }
 
 export function AutomationComponentPanel() {
+  const { t } = useTranslation('fgaa');
   const {
     status,
     progress,
@@ -72,6 +99,7 @@ export function AutomationComponentPanel() {
   const [accelSavedHint, setAccelSavedHint] = useState<string | null>(null);
   const [maaZipPath, setMaaZipPath] = useState('');
   const [ocrDirPath, setOcrDirPath] = useState('');
+  const [confirmRollback, setConfirmRollback] = useState(false);
 
   useEffect(() => {
     void refreshStatus();
@@ -83,7 +111,7 @@ export function AutomationComponentPanel() {
     }
   }, [status?.accelerator]);
 
-  const badge = statusBadgeMeta(status?.state ?? 'missing');
+  const badge = statusBadgeMeta(status?.state ?? 'missing', t);
   const pct =
     progress && progress.totalBytes > 0
       ? Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100))
@@ -110,7 +138,7 @@ export function AutomationComponentPanel() {
     try {
       const saved = await saveAccelerator(next);
       setAccelDraft(saved);
-      setAccelSavedHint('已保存 GitHub 下载加速配置');
+      setAccelSavedHint(t('automationComponent.accelSaved'));
     } catch (error) {
       setAccelError(error instanceof Error ? error.message : String(error));
     }
@@ -158,12 +186,14 @@ export function AutomationComponentPanel() {
 
   return (
     <div className="space-y-4" data-testid="automation-component-panel">
-      <SettingsSectionBlock title="自动化组件（MaaFramework + OCR）">
+      <SettingsSectionBlock title={t('automationComponent.sectionTitle')}>
         <div className="space-y-3 p-4">
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-medium text-text-primary">
-                MaaFramework {status?.maaVersion ?? 'v6.1.0-rc.1'} + 中英文 PP-OCR v4
+                {t('automationComponent.componentSummary', {
+                  version: status?.maaVersion ?? 'v6.1.0-rc.1',
+                })}
               </span>
               <span
                 className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ${badge.className}`}
@@ -172,40 +202,47 @@ export function AutomationComponentPanel() {
               </span>
             </div>
             <p className="mt-1.5 text-xs text-text-secondary leading-relaxed">
-              极致精简版不包含内置运行库与 OCR 模型；首次启用自动化前只需一次确认，客户端直接从上游 GitHub 获取并按内置 SHA-256 校验组装。
+              {t('automationComponent.liteDesc')}
             </p>
           </div>
 
           <dl className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
-            <div className="flex items-center justify-between rounded-lg bg-bg-primary px-3 py-2">
-              <dt className="text-text-secondary">平台架构</dt>
-              <dd className="font-mono text-text-primary">
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-bg-primary px-3 py-2">
+              <dt className="shrink-0 text-text-secondary">{t('automationComponent.platformArch')}</dt>
+              <dd className="min-w-0 truncate font-mono text-text-primary">
                 {status ? `${status.platform}/${status.arch}` : '—'}
               </dd>
             </div>
-            <div className="flex items-center justify-between rounded-lg bg-bg-primary px-3 py-2">
-              <dt className="text-text-secondary">首次下载体积</dt>
-              <dd className="font-mono text-text-primary">
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-bg-primary px-3 py-2">
+              <dt className="shrink-0 text-text-secondary">{t('automationComponent.firstDownloadSize')}</dt>
+              <dd className="min-w-0 truncate font-mono text-text-primary">
                 {status ? formatBytesMiB(status.downloadTotalBytes) : '—'}
               </dd>
             </div>
-            <div className="flex items-center justify-between rounded-lg bg-bg-primary px-3 py-2">
-              <dt className="text-text-secondary">本地占用</dt>
-              <dd className="font-mono text-text-primary">
-                {status?.installedDiskBytes ? formatBytesMiB(status.installedDiskBytes) : '未安装'}
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-bg-primary px-3 py-2">
+              <dt className="shrink-0 text-text-secondary">{t('automationComponent.localDiskUsage')}</dt>
+              <dd className="min-w-0 truncate font-mono text-text-primary">
+                {status?.installedDiskBytes
+                  ? formatBytesMiB(status.installedDiskBytes)
+                  : t('automationComponent.status.missing')}
               </dd>
             </div>
-            <div className="flex items-center justify-between rounded-lg bg-bg-primary px-3 py-2">
-              <dt className="text-text-secondary">当前/最近线路</dt>
-              <dd className="truncate font-mono text-text-primary">
-                {progress?.currentRoute ?? status?.activeRouteLabel ?? '按加速设置自动选择'}
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-bg-primary px-3 py-2">
+              <dt className="shrink-0 text-text-secondary">{t('automationComponent.activeRoute')}</dt>
+              <dd className="min-w-0 truncate font-mono text-text-primary">
+                {progress?.currentRoute ??
+                  status?.activeRouteLabel ??
+                  t('automationComponent.routeAutoSelect')}
               </dd>
             </div>
           </dl>
 
           {status?.requiresRestart && (
-            <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
-              组件版本已切换，由于旧版运行库已在当前进程加载，请重启应用以完成生效。
+            <p
+              role="status"
+              className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400"
+            >
+              {t('automationComponent.restartRequired')}
             </p>
           )}
 
@@ -213,7 +250,7 @@ export function AutomationComponentPanel() {
             <div className="space-y-1.5 rounded-xl border border-border bg-bg-primary p-3">
               <div className="flex items-center justify-between text-xs">
                 <span className="truncate font-medium text-text-primary">
-                  {progress.currentFileLabel ?? progress.message ?? '正在处理…'}
+                  {progress.currentFileLabel ?? progress.message ?? t('automationComponent.processing')}
                 </span>
                 <span className="shrink-0 font-mono text-text-secondary">
                   {pct}% {formatSpeed(progress.speedBytesPerSec)}
@@ -227,13 +264,17 @@ export function AutomationComponentPanel() {
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-text-muted">
                 <span>
-                  {formatBytesMiB(progress.downloadedBytes)} / {formatBytesMiB(progress.totalBytes)}（
-                  {progress.completedFiles}/{progress.totalFiles}）
+                  {formatBytesMiB(progress.downloadedBytes)} / {formatBytesMiB(progress.totalBytes)} (
+                  {progress.completedFiles}/{progress.totalFiles})
                 </span>
                 {progress.currentRoute && (
                   <span>
-                    线路：{progress.currentRoute}
-                    {progress.currentRouteThirdParty ? '（第三方服务）' : ''}
+                    {t('automationComponent.routeProgress', {
+                      route: progress.currentRoute,
+                      suffix: progress.currentRouteThirdParty
+                        ? t('automationComponent.thirdPartyService')
+                        : '',
+                    })}
                   </span>
                 )}
               </div>
@@ -247,12 +288,14 @@ export function AutomationComponentPanel() {
                 className={settingsPrimaryButtonClass}
                 onClick={() => void startInstall()}
               >
-                <Download className="mr-1.5 inline h-3.5 w-3.5" />
-                {status?.state === 'ready' || status?.state === 'installed'
-                  ? '重新安装 / 修复组件'
-                  : status?.hasResumableCache
-                    ? '继续下载安装'
-                    : '下载安装自动化组件'}
+                <Download className="h-4 w-4 shrink-0" />
+                <span>
+                  {status?.state === 'ready' || status?.state === 'installed'
+                    ? t('automationComponent.reinstallOrRepair')
+                    : status?.hasResumableCache
+                      ? t('automationComponent.resumeInstall')
+                      : t('automationComponent.downloadInstall')}
+                </span>
               </button>
             ) : (
               <button
@@ -260,8 +303,8 @@ export function AutomationComponentPanel() {
                 className={settingsSecondaryButtonClass}
                 onClick={() => void cancelInstall()}
               >
-                <Loader2 className="mr-1.5 inline h-3.5 w-3.5 animate-spin" />
-                取消下载（保留已校验分块）
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                <span>{t('automationComponent.cancelKeepChunks')}</span>
               </button>
             )}
 
@@ -271,18 +314,18 @@ export function AutomationComponentPanel() {
               disabled={busy}
               onClick={() => void verifyComponent()}
             >
-              <ShieldCheck className="mr-1.5 inline h-3.5 w-3.5" />
-              完整性校验与自检
+              <ShieldCheck className="h-4 w-4 shrink-0" />
+              <span>{t('automationComponent.verifyIntegrity')}</span>
             </button>
 
             <button
               type="button"
               className={settingsSecondaryButtonClass}
               disabled={busy || !status?.canRollback}
-              onClick={() => void rollbackComponent()}
+              onClick={() => setConfirmRollback(true)}
             >
-              <RotateCcw className="mr-1.5 inline h-3.5 w-3.5" />
-              回退上一版本
+              <RotateCcw className="h-4 w-4 shrink-0" />
+              <span>{t('automationComponent.rollbackPrevious')}</span>
             </button>
 
             <button
@@ -291,8 +334,8 @@ export function AutomationComponentPanel() {
               disabled={busy}
               onClick={() => void refreshStatus()}
             >
-              <RefreshCw className="mr-1.5 inline h-3.5 w-3.5" />
-              刷新状态
+              <RefreshCw className="h-4 w-4 shrink-0" />
+              <span>{t('automationComponent.refreshStatus')}</span>
             </button>
           </div>
 
@@ -312,12 +355,12 @@ export function AutomationComponentPanel() {
             >
               <div className="flex items-center gap-1.5 font-medium text-error">
                 <AlertTriangle className="h-4 w-4" />
-                <span>以下文件下载失败，可重试、切换下方 GitHub 加速线路或使用离线导入：</span>
+                <span>{t('automationComponent.downloadFailuresHint')}</span>
               </div>
               <ul className="space-y-1 pl-4 text-text-secondary list-disc">
                 {status.failures.map((item) => (
                   <li key={item.fileId}>
-                    <span className="font-medium text-text-primary">{item.label}</span>：{item.reason}
+                    <span className="font-medium text-text-primary">{item.label}</span>: {item.reason}
                     <div className="truncate font-mono text-[11px] text-text-muted">
                       {item.upstreamUrl}
                     </div>
@@ -328,32 +371,32 @@ export function AutomationComponentPanel() {
           )}
 
           <SettingsCollapsibleCard
-            title="离线导入原始 ZIP 与 OCR 文件夹"
-            subtitle="在无外网环境下，导入官方 MaaFramework ZIP 与 MaaCommonAssets OCR 目录并执行相同的 SHA-256 校验"
+            title={t('automationComponent.offlineImportTitle')}
+            subtitle={t('automationComponent.offlineImportSubtitle')}
             defaultOpen={false}
           >
             <div className="space-y-2.5 p-3">
               <div className="space-y-1">
                 <label className="block text-xs text-text-secondary">
-                  MaaFramework 官方 ZIP 路径
+                  {t('automationComponent.maaZipPathLabel')}
                 </label>
                 <input
                   type="text"
                   value={maaZipPath}
                   onChange={(e) => setMaaZipPath(e.target.value)}
-                  placeholder="例如：MAA-win-x86_64-v6.1.0-rc.1.zip 或 MAA-android-aarch64-v6.1.0-rc.1.zip"
+                  placeholder={t('automationComponent.maaZipPathPlaceholder')}
                   className={settingsInputClass}
                 />
               </div>
               <div className="space-y-1">
                 <label className="block text-xs text-text-secondary">
-                  OCR 模型文件夹路径（含 det.onnx、rec.onnx、keys.txt 与 fgaa_en/）
+                  {t('automationComponent.ocrDirPathLabel')}
                 </label>
                 <input
                   type="text"
                   value={ocrDirPath}
                   onChange={(e) => setOcrDirPath(e.target.value)}
-                  placeholder="例如：.../resource/model/ocr"
+                  placeholder={t('automationComponent.ocrDirPathPlaceholder')}
                   className={settingsInputClass}
                 />
               </div>
@@ -363,26 +406,42 @@ export function AutomationComponentPanel() {
                 disabled={busy || !maaZipPath.trim() || !ocrDirPath.trim()}
                 onClick={() => void handleOfflineImport()}
               >
-                <FolderInput className="mr-1.5 inline h-3.5 w-3.5" />
-                校验并导入离线组件
+                <FolderInput className="h-4 w-4 shrink-0" />
+                <span>{t('automationComponent.verifyAndImportOffline')}</span>
               </button>
             </div>
           </SettingsCollapsibleCard>
         </div>
       </SettingsSectionBlock>
 
-      <SettingsSectionBlock title="下载与更新 · GitHub 下载加速">
+      <SettingsSectionBlock title={t('automationComponent.githubAccelSectionTitle')}>
         <div className="space-y-3 p-4">
           <p className="text-xs text-text-secondary leading-relaxed">
-            仅作用于公开的自动化组件下载（MaaFramework Release 与 OCR Raw 文件），不会转发 GitHub 令牌或 Cookie；Chaldea 数据源保持独立配置。
+            {t('automationComponent.githubAccelDesc')}
           </p>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="GitHub 下载加速模式">
+          <div
+            className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+            role="radiogroup"
+            aria-label={t('automationComponent.githubAccelAria')}
+          >
             {(
               [
-                { id: 'auto', title: '自动（默认）', desc: 'GitHub 直连失败后切换 gh-proxy.com' },
-                { id: 'direct', title: '仅直连', desc: '不使用任何加速站，失败不回退' },
-                { id: 'proxy', title: '指定代理', desc: '固定使用 gh-proxy.com 或自定义网址' },
+                {
+                  id: 'auto',
+                  title: t('automationComponent.modeAutoTitle'),
+                  desc: t('automationComponent.modeAutoDesc'),
+                },
+                {
+                  id: 'direct',
+                  title: t('automationComponent.modeDirectTitle'),
+                  desc: t('automationComponent.modeDirectDesc'),
+                },
+                {
+                  id: 'proxy',
+                  title: t('automationComponent.modeProxyTitle'),
+                  desc: t('automationComponent.modeProxyDesc'),
+                },
               ] as const
             ).map((opt) => {
               const selected = accelDraft.mode === opt.id;
@@ -411,6 +470,7 @@ export function AutomationComponentPanel() {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
+                  aria-pressed={accelDraft.proxyProvider === 'gh_proxy'}
                   onClick={() => handleProviderChange('gh_proxy')}
                   className={
                     accelDraft.proxyProvider === 'gh_proxy'
@@ -418,10 +478,11 @@ export function AutomationComponentPanel() {
                       : settingsSecondaryButtonClass
                   }
                 >
-                  gh-proxy.com（第三方加速）
+                  {t('automationComponent.providerGhProxy')}
                 </button>
                 <button
                   type="button"
+                  aria-pressed={accelDraft.proxyProvider === 'custom'}
                   onClick={() => handleProviderChange('custom')}
                   className={
                     accelDraft.proxyProvider === 'custom'
@@ -429,14 +490,17 @@ export function AutomationComponentPanel() {
                       : settingsSecondaryButtonClass
                   }
                 >
-                  自定义网址
+                  {t('automationComponent.providerCustom')}
                 </button>
               </div>
 
               {accelDraft.proxyProvider === 'custom' && (
                 <div className="space-y-2">
-                  <label className="block text-xs text-text-secondary" htmlFor="github-custom-proxy-input">
-                    自定义 HTTPS 加速前缀（拼接完整上游地址，保存时自动补齐末尾斜杠）
+                  <label
+                    className="block text-xs text-text-secondary"
+                    htmlFor="github-custom-proxy-input"
+                  >
+                    {t('automationComponent.customProxyLabel')}
                   </label>
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <input
@@ -449,14 +513,14 @@ export function AutomationComponentPanel() {
                         setAccelSavedHint(null);
                       }}
                       placeholder="https://gh-proxy.com/"
-                      className={`${settingsInputClass} flex-1`}
+                      className={`${settingsInputClass} min-w-0 flex-1`}
                     />
                     <button
                       type="button"
-                      className={settingsPrimaryButtonClass}
+                      className={`${settingsPrimaryButtonClass} shrink-0`}
                       onClick={() => void handleSaveAccelerator(accelDraft)}
                     >
-                      保存
+                      {t('save')}
                     </button>
                   </div>
                 </div>
@@ -472,14 +536,16 @@ export function AutomationComponentPanel() {
               onClick={() => void handleTestAccelerator()}
             >
               {testingAccelerator ? (
-                <Loader2 className="mr-1.5 inline h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
               ) : (
-                <Globe className="mr-1.5 inline h-3.5 w-3.5" />
+                <Globe className="h-4 w-4 shrink-0" />
               )}
-              测试连接（Release 与 Raw）
+              <span>{t('automationComponent.testConnection')}</span>
             </button>
             {accelSavedHint && (
-              <span className="text-xs text-emerald-600 dark:text-emerald-400">{accelSavedHint}</span>
+              <span role="status" className="text-xs text-emerald-600 dark:text-emerald-400">
+                {accelSavedHint}
+              </span>
             )}
           </div>
 
@@ -492,19 +558,19 @@ export function AutomationComponentPanel() {
           {testReport && (
             <div className="space-y-2 rounded-xl border border-border bg-bg-primary p-3 text-xs">
               <div className="font-medium text-text-primary">
-                测试线路：{testReport.routeLabel}
+                {t('automationComponent.testedRoute', { route: testReport.routeLabel })}
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {[
-                  { title: 'Release（MaaFramework ZIP）', res: testReport.release },
-                  { title: 'Raw（OCR 模型资产）', res: testReport.raw },
+                  { title: t('automationComponent.endpointRelease'), res: testReport.release },
+                  { title: t('automationComponent.endpointRaw'), res: testReport.raw },
                 ].map(({ title, res }) => (
                   <div
                     key={title}
                     className="flex items-start gap-2 rounded-lg border border-border/60 bg-bg-secondary p-2.5"
                   >
                     {res.ok ? (
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                     ) : (
                       <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-error" />
                     )}
@@ -512,8 +578,14 @@ export function AutomationComponentPanel() {
                       <div className="font-medium text-text-primary">{title}</div>
                       <div className="text-[11px] text-text-secondary">
                         {res.ok
-                          ? `可用 · HTTP ${res.statusCode ?? 200} · ${res.latencyMs} ms`
-                          : `不可用 · ${res.error ?? '请求失败'} (${res.latencyMs} ms)`}
+                          ? t('automationComponent.probeOk', {
+                              status: res.statusCode ?? 200,
+                              latency: res.latencyMs,
+                            })
+                          : t('automationComponent.probeFailed', {
+                              error: res.error ?? t('automationComponent.requestFailed'),
+                              latency: res.latencyMs,
+                            })}
                       </div>
                     </div>
                   </div>
@@ -523,6 +595,20 @@ export function AutomationComponentPanel() {
           )}
         </div>
       </SettingsSectionBlock>
+
+      <ConfirmDialog
+        open={confirmRollback}
+        title={t('automationComponent.rollbackConfirmTitle')}
+        message={t('automationComponent.rollbackConfirmDesc')}
+        confirmText={t('automationComponent.rollbackPrevious')}
+        cancelText={t('translation:common.cancel')}
+        destructive
+        onCancel={() => setConfirmRollback(false)}
+        onConfirm={() => {
+          setConfirmRollback(false);
+          void rollbackComponent();
+        }}
+      />
     </div>
   );
 }

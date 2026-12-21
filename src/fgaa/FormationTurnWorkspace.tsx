@@ -55,6 +55,16 @@ import {
   buildMedusaSaberFormation,
   buildMedusaSaberPartyEditorConfig,
 } from './medusaFixture';
+import {
+  runConditionalPlanOnKernel,
+  runMedusaConditionalBranchesOnKernel,
+  type ConditionalKernelRunResult,
+  type MedusaBranchKernelReport,
+} from './laplace/battleIrDriver';
+import { chaldeaBuildBattleBundle } from './laplace/laplaceWorkerClient';
+import { useBattleSessionStore } from './laplace/useBattleSessionStore';
+import type { BattleQuestRef } from './laplace/types';
+import type { ChaldeaRegion } from './chaldeaConfig';
 import type { WorkspaceCheckReport } from './partyWorkspace';
 
 interface MemberOption {
@@ -250,40 +260,40 @@ function AtomicConditionEditor({
 
       {spec.usesFrontSlot && (
         <select
-          aria-label="Front slot"
+          aria-label={t('formationTurnAria.frontSlot')}
           value={atomic.frontSlot ?? 1}
           onChange={(e) => patchAtomic({ frontSlot: Number(e.target.value) as 1 | 2 | 3 })}
         >
-          <option value={1}>Front #1</option>
-          <option value={2}>Front #2</option>
-          <option value={3}>Front #3</option>
+          <option value={1}>{t('formationTurnAria.frontSlotOption', { slot: 1 })}</option>
+          <option value={2}>{t('formationTurnAria.frontSlotOption', { slot: 2 })}</option>
+          <option value={3}>{t('formationTurnAria.frontSlotOption', { slot: 3 })}</option>
         </select>
       )}
 
       {spec.usesGroupId && (
         <input
           type="text"
-          aria-label="groupId"
+          aria-label={t('formationTurnAria.groupId')}
           value={atomic.groupId ?? ''}
-          placeholder="groupId"
+          placeholder={t('formationTurnAria.groupIdPlaceholder')}
           onChange={(e) => patchAtomic({ groupId: e.target.value })}
         />
       )}
       {spec.usesBranchId && (
         <input
           type="text"
-          aria-label="branchId"
+          aria-label={t('formationTurnAria.branchId')}
           value={atomic.branchId ?? ''}
-          placeholder="branchId"
+          placeholder={t('formationTurnAria.branchIdPlaceholder')}
           onChange={(e) => patchAtomic({ branchId: e.target.value })}
         />
       )}
       {spec.usesActionId && (
         <input
           type="text"
-          aria-label="actionId"
+          aria-label={t('formationTurnAria.actionId')}
           value={atomic.actionId ?? ''}
-          placeholder="actionId"
+          placeholder={t('formationTurnAria.actionIdPlaceholder')}
           onChange={(e) => patchAtomic({ actionId: e.target.value })}
         />
       )}
@@ -374,6 +384,8 @@ export function FormationTurnWorkspace({
   skillCommand,
   entries,
   report,
+  region = 'cn',
+  questRef,
   onCommit,
 }: {
   formation: Formation;
@@ -381,9 +393,16 @@ export function FormationTurnWorkspace({
   skillCommand: string;
   entries: Record<string, CatalogEntry>;
   report: WorkspaceCheckReport;
+  region?: ChaldeaRegion;
+  questRef?: BattleQuestRef | null;
   onCommit(change: (value: { formation: Formation; partyEditor: PartyEditorConfig }) => void): void;
 }) {
   const { t } = useTranslation('fgaa');
+  const sessionStore = useBattleSessionStore();
+  const [kernelSimBusy, setKernelSimBusy] = useState(false);
+  const [kernelSimError, setKernelSimError] = useState<string | null>(null);
+  const [kernelSimResult, setKernelSimResult] = useState<ConditionalKernelRunResult | null>(null);
+  const [medusaKernelReports, setMedusaKernelReports] = useState<MedusaBranchKernelReport[] | null>(null);
   const conditionalState = readConditionalBattlePlan(partyEditor.conditionalBattle);
   const readyPlan = conditionalState.kind === 'ready' ? conditionalState.value : null;
 
@@ -431,6 +450,65 @@ export function FormationTurnWorkspace({
     [readyPlan, formation, partyEditor, handConfig],
   );
 
+  const runCurrentHandOnKernel = async () => {
+    if (!readyPlan) return;
+    setKernelSimBusy(true);
+    setKernelSimError(null);
+    try {
+      const effectiveQuest = questRef ?? sessionStore.questRef ?? { questId: 93000001, phase: 3 };
+      const bundle =
+        sessionStore.bundle ??
+        (await chaldeaBuildBattleBundle({
+          region,
+          formation,
+          questRef: effectiveQuest,
+        }));
+      const res = await runConditionalPlanOnKernel({
+        bundle,
+        formation,
+        partyEditor,
+        plan: readyPlan,
+        turnIndex: handConfig.turnIndex,
+        initialHandOverride: handConfig.cards,
+        postSwapDeckMode: handConfig.postSwapDeckMode,
+      });
+      setKernelSimResult(res);
+      sessionStore.hydrateExternalSnapshot({
+        sessionId: res.sessionId,
+        snapshot: res.finalSnapshot,
+        formation,
+        questRef: effectiveQuest,
+        region,
+      });
+    } catch (reason) {
+      setKernelSimError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setKernelSimBusy(false);
+    }
+  };
+
+  const runMedusaSuiteOnKernel = async () => {
+    setKernelSimBusy(true);
+    setKernelSimError(null);
+    try {
+      const effectiveQuest = questRef ?? sessionStore.questRef ?? { questId: 93000001, phase: 3 };
+      const medusaFormation = buildMedusaSaberFormation();
+      const bundle =
+        sessionStore.bundle ??
+        (await chaldeaBuildBattleBundle({
+          region,
+          formation: medusaFormation,
+          questRef: effectiveQuest,
+        }));
+      const reports = await runMedusaConditionalBranchesOnKernel({ bundle });
+      setMedusaKernelReports(reports);
+    } catch (reason) {
+      setKernelSimError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setKernelSimBusy(false);
+    }
+  };
+
   const commitPlan = (updater: (plan: ConditionalBattlePlan) => ConditionalBattlePlan) => {
     if (!readyPlan) return;
     const next = updater(readyPlan);
@@ -473,6 +551,7 @@ export function FormationTurnWorkspace({
                   ))}
                   <button
                     type="button"
+                    aria-label={t('formation.workspace.turns.moveUp')}
                     disabled={idx === 0}
                     onClick={() => commitPlan((p) => moveInstructionAtPath(p, path, idx, idx - 1))}
                   >
@@ -480,6 +559,7 @@ export function FormationTurnWorkspace({
                   </button>
                   <button
                     type="button"
+                    aria-label={t('formation.workspace.turns.moveDown')}
                     disabled={idx === list.length - 1}
                     onClick={() => commitPlan((p) => moveInstructionAtPath(p, path, idx, idx + 1))}
                   >
@@ -548,9 +628,9 @@ export function FormationTurnWorkspace({
                         );
                       }}
                     />
-                    <span>skill:</span>
+                    <span>{t('formationTurnAria.skillLabel')}</span>
                     <select
-                      aria-label="skillSlot"
+                      aria-label={t('formationTurnAria.skillSlot')}
                       value={inst.skillSlot}
                       onChange={(e) =>
                         commitPlan((p) =>
@@ -585,9 +665,9 @@ export function FormationTurnWorkspace({
 
                 {inst.type === 'masterSkill' && (
                   <div className="formation-cond-row">
-                    <span>skill:</span>
+                    <span>{t('formationTurnAria.skillLabel')}</span>
                     <select
-                      aria-label="masterSkillSlot"
+                      aria-label={t('formationTurnAria.masterSkillSlot')}
                       value={inst.skillSlot}
                       onChange={(e) =>
                         commitPlan((p) =>
@@ -655,10 +735,10 @@ export function FormationTurnWorkspace({
 
                 {inst.type === 'selectBind' && (
                   <div className="formation-cond-row">
-                    <span>bindKey:</span>
+                    <span>{t('formationTurnAria.bindKeyLabel')}</span>
                     <input
                       type="text"
-                      aria-label="bindKey"
+                      aria-label={t('formationTurnAria.bindKey')}
                       value={inst.bindKey}
                       onChange={(e) =>
                         commitPlan((p) =>
@@ -785,7 +865,7 @@ export function FormationTurnWorkspace({
                   <div className="formation-cond-row">
                     <input
                       type="text"
-                      aria-label="assertReason"
+                      aria-label={t('formationTurnAria.assertReason')}
                       value={inst.reason}
                       onChange={(e) =>
                         commitPlan((p) =>
@@ -796,7 +876,7 @@ export function FormationTurnWorkspace({
                       }
                     />
                     <select
-                      aria-label="assertAction"
+                      aria-label={t('formationTurnAria.assertAction')}
                       value={inst.action}
                       onChange={(e) =>
                         commitPlan((p) =>
@@ -808,8 +888,8 @@ export function FormationTurnWorkspace({
                         )
                       }
                     >
-                      <option value="pause">pause</option>
-                      <option value="stop_task">stop_task</option>
+                      <option value="pause">{t('formationTurnAria.assertActionPause')}</option>
+                      <option value="stop_task">{t('formationTurnAria.assertActionStop')}</option>
                     </select>
                   </div>
                 )}
@@ -817,7 +897,7 @@ export function FormationTurnWorkspace({
                 {inst.type === 'shuffle' && (
                   <div className="formation-cond-row">
                     <select
-                      aria-label="shuffleSource"
+                      aria-label={t('formationTurnAria.shuffleSource')}
                       value={inst.skillSource}
                       onChange={(e) =>
                         commitPlan((p) =>
@@ -829,11 +909,11 @@ export function FormationTurnWorkspace({
                         )
                       }
                     >
-                      <option value="master">master</option>
-                      <option value="servant">servant</option>
+                      <option value="master">{t('formationTurnAria.shuffleSourceMaster')}</option>
+                      <option value="servant">{t('formationTurnAria.shuffleSourceServant')}</option>
                     </select>
                     <select
-                      aria-label="shuffleSkillSlot"
+                      aria-label={t('formationTurnAria.shuffleSkillSlot')}
                       value={inst.skillSlot}
                       onChange={(e) =>
                         commitPlan((p) =>
@@ -856,7 +936,7 @@ export function FormationTurnWorkspace({
                   <div className="formation-cond-row">
                     <input
                       type="text"
-                      aria-label="callGroupId"
+                      aria-label={t('formationTurnAria.callGroupId')}
                       value={inst.groupId}
                       onChange={(e) =>
                         commitPlan((p) =>
@@ -867,7 +947,7 @@ export function FormationTurnWorkspace({
                       }
                     />
                     <select
-                      aria-label="callGroupFrequency"
+                      aria-label={t('formationTurnAria.callGroupFrequency')}
                       value={inst.frequency ?? 'always'}
                       onChange={(e) =>
                         commitPlan((p) =>
@@ -879,9 +959,9 @@ export function FormationTurnWorkspace({
                         )
                       }
                     >
-                      <option value="always">always</option>
-                      <option value="once_per_battle">once_per_battle</option>
-                      <option value="once_per_wave">once_per_wave</option>
+                      <option value="always">{t('formationTurnAria.freqAlways')}</option>
+                      <option value="once_per_battle">{t('formationTurnAria.freqOncePerBattle')}</option>
+                      <option value="once_per_wave">{t('formationTurnAria.freqOncePerWave')}</option>
                     </select>
                   </div>
                 )}
@@ -971,6 +1051,7 @@ export function FormationTurnWorkspace({
                           />
                           <button
                             type="button"
+                            aria-label={t('formation.workspace.turns.moveUp')}
                             disabled={caseIdx === 0}
                             onClick={() =>
                               commitPlan((p) =>
@@ -982,6 +1063,7 @@ export function FormationTurnWorkspace({
                           </button>
                           <button
                             type="button"
+                            aria-label={t('formation.workspace.turns.moveDown')}
                             disabled={caseIdx === inst.cases.length - 1}
                             onClick={() =>
                               commitPlan((p) =>
@@ -1536,6 +1618,63 @@ export function FormationTurnWorkspace({
               </details>
             </div>
           )}
+
+          {/* Phase 3 M3: Real Headless Laplace Kernel Conditional Execution */}
+          <div className="formation-hand-result" data-testid="conditional-kernel-sim-panel">
+            <div className="formation-cond-row">
+              <strong>{t('laplace.cond.kernelSimTitle')}</strong>
+              <button
+                type="button"
+                data-testid="run-conditional-kernel-btn"
+                disabled={kernelSimBusy}
+                onClick={() => void runCurrentHandOnKernel()}
+              >
+                {kernelSimBusy ? t('laplace.cond.running') : t('laplace.cond.runBranchSim')}
+              </button>
+              <button
+                type="button"
+                data-testid="run-medusa-kernel-suite-btn"
+                disabled={kernelSimBusy}
+                onClick={() => void runMedusaSuiteOnKernel()}
+              >
+                {t('laplace.cond.runMedusaAll')}
+              </button>
+            </div>
+            {kernelSimError && (
+              <p role="alert" className="formation-warning">
+                {kernelSimError}
+              </p>
+            )}
+            {kernelSimResult && (
+              <div className="formation-cond-node" role="status" data-testid="conditional-kernel-result">
+                <div>
+                  {t('laplace.cond.branchResult', {
+                    branch: Object.values(kernelSimResult.branchHits).join(' → ') || 'default',
+                    damage: `${kernelSimResult.lowDamage.toLocaleString()} / ${kernelSimResult.avgDamage.toLocaleString()} / ${kernelSimResult.highDamage.toLocaleString()}`,
+                    np: kernelSimResult.npGain.toFixed(2),
+                    cards: kernelSimResult.pickedCards
+                      .map((p) => (p.kind === 'np' ? `NP#${p.frontSlot + 1}` : p.kind === 'face' ? p.card.color : 'auto'))
+                      .join(' + '),
+                  })}
+                </div>
+                <div className="formation-muted">
+                  Overkill Hits: {kernelSimResult.overkillHits} · Stars +{kernelSimResult.starsGain} ·{' '}
+                  {kernelSimResult.allyNpAfter.map((a) => `${a.name}: ${a.npPercent.toFixed(2)}%`).join(' | ')}
+                </div>
+              </div>
+            )}
+            {medusaKernelReports && medusaKernelReports.length > 0 && (
+              <ul className="formation-diff-list" data-testid="medusa-kernel-suite-results">
+                {medusaKernelReports.map((rep) => (
+                  <li key={rep.scenarioId}>
+                    <strong>{rep.label}</strong>:{' '}
+                    {Object.values(rep.result.branchHits).join(' → ')} · DMG{' '}
+                    {rep.result.lowDamage.toLocaleString()} (0.9x) · NP +{rep.result.npGain.toFixed(2)}%
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </section>
       )}
     </div>

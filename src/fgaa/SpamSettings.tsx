@@ -1,4 +1,4 @@
-import { SwitchInput } from '@/components/FormControls';
+import { formInputClass, SwitchInput } from '@/components/FormControls';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -86,6 +86,7 @@ function ActionSettings({
             <div>
               <input
                 type="number"
+                className={formInputClass}
                 min={1}
                 max={2147483647}
                 step={1}
@@ -94,6 +95,7 @@ function ActionSettings({
                 onChange={(event) => setNewWave(event.target.value)}
               />
               <button
+                type="button"
                 disabled={
                   !Number.isInteger(number) ||
                   number < 1 ||
@@ -165,7 +167,7 @@ export function SpamSettings({
       {!current ? (
         <>
           <p role="alert">{t('spam.unsupported')}</p>
-          <button onClick={() => onChanged(JSON.stringify(decodeSpam()))}>{t('spam.reset')}</button>
+          <button type="button" onClick={() => onChanged(JSON.stringify(decodeSpam()))}>{t('spam.reset')}</button>
         </>
       ) : (
         <>
@@ -173,6 +175,7 @@ export function SpamSettings({
             <span>{t('spam.servant')}</span>
             {current.map((_, i) => (
               <button
+                type="button"
                 key={i}
                 aria-label={t('cards.slot', { number: i + 1 })}
                 aria-pressed={slot === i}
@@ -206,7 +209,7 @@ export function SpamSettings({
             <h2>{t('spam.presets')}</h2>
             <div>
               {spamModes.map((mode) => (
-                <button key={mode} onClick={() => applyPreset(mode)}>
+                <button type="button" key={mode} onClick={() => applyPreset(mode)}>
                   {t(`spam.preset.${mode}`)}
                 </button>
               ))}

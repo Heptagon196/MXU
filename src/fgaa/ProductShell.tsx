@@ -13,8 +13,10 @@ import {
   History,
   ListChecks,
   ListTodo,
+  Loader2,
   Menu,
   MessageSquare,
+  Monitor,
   Package,
   Plus,
   ScrollText,
@@ -34,6 +36,7 @@ import { resolveActiveProfileScope } from './ai/profileScopeResolver';
 import { FGAA_REMINDER_POPUP_EVENT, type ReminderPopupPayload } from './ai/reminderNotifier';
 import { useBattleStore } from './battleStore';
 import { useAppStore } from '@/stores/appStore';
+import { useAndroidServerStore } from '@/stores/androidServerStore';
 import { useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
 import { maaService } from '@/services';
 import { RuntimeStatus } from './RuntimeStatus';
@@ -41,6 +44,8 @@ import { ChaldeaPage } from './ChaldeaPage';
 import { AppBootScreen } from './AppBootScreen';
 import { useChaldeaDataStore } from './chaldea/chaldeaDataStore';
 import { TitleBar } from '@/components/TitleBar';
+import { ModalDialog } from '@/components/ui/Modal';
+import { resolveThemeMode } from '@/themes';
 import { NavigationDrawer } from './NavigationDrawer';
 import { withBattleChoices, taskOptionKey, refillResources } from './taskInterface';
 import {
@@ -93,19 +98,20 @@ function HostCapabilityBanner({
   onRetryMaa: () => void;
   onInstallComponent?: () => void;
 }) {
+  const { t } = useTranslation('fgaa');
   if (hostError) {
     return (
       <div
         role="alert"
         className="flex flex-wrap items-center justify-between gap-2 border-b border-error/30 bg-error/10 px-3 py-1.5 text-xs text-error"
       >
-        <span>本地服务暂不可用：{hostError}（只读浏览与本地草稿仍可用）</span>
+        <span>{t('shell.hostUnavailable', { error: hostError })}</span>
         <button
           type="button"
           onClick={onRetryHost}
-          className="rounded border border-error/40 bg-bg-primary px-2.5 py-0.5 font-medium text-error hover:bg-bg-hover"
+          className="inline-flex min-h-[40px] sm:min-h-0 items-center rounded border border-error/40 bg-bg-primary px-2.5 py-1 sm:py-0.5 font-medium text-error hover:bg-bg-hover"
         >
-          重试连接
+          {t('shell.retryConnection')}
         </button>
       </div>
     );
@@ -117,7 +123,7 @@ function HostCapabilityBanner({
         className="flex items-center gap-2 border-b border-border bg-bg-secondary/95 px-3 py-1.5 text-xs text-text-secondary"
       >
         <RefreshCw size={12} className="animate-spin text-accent" />
-        <span>正在连接本地服务，本地内容与草稿可先行查看…</span>
+        <span>{t('shell.connectingHost')}</span>
       </div>
     );
   }
@@ -129,25 +135,25 @@ function HostCapabilityBanner({
       >
         <span>
           {maaState === 'missing'
-            ? '自动化组件（MaaFramework + OCR）未安装，连接与执行入口已保护；编队、图鉴与设置仍可离线使用。'
-            : `自动化组件加载失败：${maaError || '未知错误'}`}
+            ? t('shell.maaMissingBanner')
+            : t('shell.maaErrorBanner', { error: maaError || t('shell.unknownError') })}
         </span>
         <div className="flex items-center gap-1.5">
           {onInstallComponent && (
             <button
               type="button"
               onClick={onInstallComponent}
-              className="rounded bg-accent px-2.5 py-0.5 font-medium text-white hover:opacity-95"
+              className="inline-flex min-h-[40px] sm:min-h-0 items-center rounded accent-action px-2.5 py-1 sm:py-0.5 font-medium"
             >
-              {maaState === 'missing' ? '下载安装组件' : '修复 / 重装组件'}
+              {maaState === 'missing' ? t('shell.installComponent') : t('shell.repairComponent')}
             </button>
           )}
           <button
             type="button"
             onClick={onRetryMaa}
-            className="rounded border border-amber-500/40 bg-bg-primary px-2.5 py-0.5 font-medium hover:bg-bg-hover"
+            className="inline-flex min-h-[40px] sm:min-h-0 items-center rounded border border-amber-500/40 bg-bg-primary px-2.5 py-1 sm:py-0.5 font-medium hover:bg-bg-hover"
           >
-            重试加载
+            {t('shell.retryLoad')}
           </button>
         </div>
       </div>
@@ -299,15 +305,30 @@ export function ProductShell({
     return () => clearTimeout(timer);
   }, [android]);
 
-  // Unified AI recovery trigger across app startup (only once pathsReady), network reconnect, and foreground return.
+  const instances = useAppStore((state) => state.instances);
+  const activeInstanceId = useAppStore((state) => state.activeInstanceId);
+  const instanceConnectionStatus = useAppStore((state) => state.instanceConnectionStatus);
+  const theme = useAppStore((state) => state.theme);
+  const androidRegion = useAndroidServerStore((state) => state.region);
+  const activeConnectionStatus = activeInstanceId
+    ? instanceConnectionStatus[activeInstanceId]
+    : undefined;
+  const automationConnected = activeConnectionStatus === 'Connected';
+  const automationConnecting = activeConnectionStatus === 'Connecting';
+  const { scope: activeAiScope } = resolveActiveProfileScope({
+    instances,
+    activeInstanceId,
+    overrideRegion: android ? androidRegion : null,
+  });
+  const activeAiProfileId = activeAiScope.profileId;
+  const activeAiRegion = activeAiScope.region;
+
+  // Unified AI recovery trigger across app startup (only once pathsReady and whenever active profile/region resolves or switches),
+  // network reconnect, and foreground return.
   useEffect(() => {
     if (!pathsReady) return;
+    const scope = { profileId: activeAiProfileId, region: activeAiRegion };
     const runRecovery = (trigger: 'startup' | 'network_online' | 'foreground') => {
-      const st = useAppStore.getState();
-      const { scope } = resolveActiveProfileScope({
-        instances: st.instances,
-        activeInstanceId: st.activeInstanceId,
-      });
       void triggerHostAiRecovery(scope, trigger).catch(() => {});
     };
     runRecovery('startup');
@@ -323,7 +344,7 @@ export function ProductShell({
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [pathsReady]);
+  }, [pathsReady, activeAiProfileId, activeAiRegion]);
 
   // Start WebDAV sync coordinator once host paths are ready (handles startup/foreground pull,
   // debounced local-change upload, offline queue reconnect flush, and deviceId alignment).
@@ -359,6 +380,9 @@ export function ProductShell({
   const setBattleDrawerSlot = useShellNavigationStore((state) => state.setBattleDrawerSlot);
   const setSettingsDrawerSlot = useShellNavigationStore((state) => state.setSettingsDrawerSlot);
   const mobileSubHeaderStack = useShellNavigationStore((state) => state.mobileSubHeaderStack);
+  const automationScreenshotHandler = useShellNavigationStore(
+    (state) => state.automationScreenshotHandler,
+  );
   const activeSubHeader =
     mobileSubHeaderStack.length > 0
       ? mobileSubHeaderStack[mobileSubHeaderStack.length - 1]
@@ -478,7 +502,7 @@ export function ProductShell({
   const mobileTopTitle = (() => {
     switch (page) {
       case 'chaldea':
-        return `Chaldea · ${t(`chaldeaRoutes.${chaldeaRoute}`)}`;
+        return t('shell.chaldeaRouteTitle', { route: t(`chaldeaRoutes.${chaldeaRoute}`) });
       case 'automation':
         return t('mobileTabs.automation');
       case 'battle':
@@ -586,7 +610,7 @@ export function ProductShell({
               type="button"
               disabled={activeSubHeader.rightAction.disabled}
               onClick={activeSubHeader.rightAction.onClick}
-              className="shrink-0 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover disabled:opacity-50"
+              className="min-h-[40px] shrink-0 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover disabled:opacity-50"
             >
               {activeSubHeader.rightAction.label}
             </button>
@@ -603,13 +627,36 @@ export function ProductShell({
               <Menu size={19} />
             </button>
           )}
+          {!activeSubHeader && page === 'automation' && (
+            <button
+              type="button"
+              id="fgaa-mobile-screenshot-button"
+              disabled={!automationScreenshotHandler}
+              onClick={() => automationScreenshotHandler?.()}
+              title={t('connectionBar.liveScreenshot')}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-bg-tertiary/80 px-2.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover active:bg-bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+            >
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  automationConnected
+                    ? 'bg-success'
+                    : automationConnecting
+                      ? 'bg-amber-500'
+                      : 'bg-text-muted/40'
+                }`}
+                aria-hidden="true"
+              />
+              <Monitor size={14} aria-hidden="true" />
+              <span className="whitespace-nowrap">{t('connectionBar.liveScreenshot')}</span>
+            </button>
+          )}
           {!activeSubHeader && chaldeaBackgroundUpdating && (
             <span
-              title="后台检查图鉴数据更新"
+              title={t('shell.backgroundChaldeaSyncTitle')}
               className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent"
             >
               <RefreshCw size={11} className="animate-spin" />
-              <span>同步</span>
+              <span>{t('shell.syncingShort')}</span>
             </span>
           )}
         </header>
@@ -631,7 +678,7 @@ export function ProductShell({
                   id="fgaa-drawer-section-chaldea"
                   aria-expanded={expandedSections.chaldea}
                   onClick={() => toggleSidebarSection('chaldea')}
-                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold tracking-wide text-text-secondary hover:bg-bg-hover"
+                  className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold tracking-wide text-text-secondary hover:bg-bg-hover"
                 >
                   <span className="inline-flex items-center gap-2">
                     <BookOpen size={15} className="text-accent" />
@@ -650,7 +697,7 @@ export function ProductShell({
                         id={`fgaa-drawer-chaldea-${route}`}
                         aria-current={active ? 'page' : undefined}
                         onClick={() => handleSelectChaldeaRoute(route)}
-                        className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                        className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
                           active
                             ? 'bg-accent/15 font-medium text-accent'
                             : 'text-text-primary hover:bg-bg-hover'
@@ -671,11 +718,11 @@ export function ProductShell({
                   id="fgaa-drawer-section-workspace"
                   aria-expanded={expandedSections.workspace}
                   onClick={() => toggleSidebarSection('workspace')}
-                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold tracking-wide text-text-secondary hover:bg-bg-hover"
+                  className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold tracking-wide text-text-secondary hover:bg-bg-hover"
                 >
                   <span className="inline-flex items-center gap-2">
-                    <Sparkles size={15} className="text-emerald-500" />
-                    <span>任务与 AI 助手</span>
+                    <Sparkles size={15} className="text-emerald-600 dark:text-emerald-400" />
+                    <span>{t('shell.tasksAndAi')}</span>
                   </span>
                   {expandedSections.workspace ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                 </button>
@@ -685,7 +732,7 @@ export function ProductShell({
                     id="fgaa-drawer-automation"
                     aria-current={page === 'automation' ? 'page' : undefined}
                     onClick={() => handleNavigate('automation')}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
                       page === 'automation'
                         ? 'bg-accent/15 font-medium text-accent'
                         : 'text-text-primary hover:bg-bg-hover'
@@ -698,10 +745,10 @@ export function ProductShell({
                     type="button"
                     id="fgaa-drawer-ai-new-chat"
                     onClick={startNewChat}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-accent hover:bg-accent/10 transition-colors"
+                    className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-accent hover:bg-accent/10 transition-colors"
                   >
                     <Plus size={16} className="shrink-0" />
-                    <span>新建对话</span>
+                    <span>{t('ai.chat.newChat')}</span>
                   </button>
                   <button
                     type="button"
@@ -711,7 +758,7 @@ export function ProductShell({
                       setAssistantSubTab('chat');
                       handleNavigate('assistant');
                     }}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
                       page === 'assistant' && assistantSubTab === 'chat'
                         ? 'bg-accent/15 font-medium text-accent'
                         : 'text-text-primary hover:bg-bg-hover'
@@ -728,28 +775,28 @@ export function ProductShell({
                       setAssistantSubTab('history');
                       handleNavigate('assistant');
                     }}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
                       page === 'assistant' && assistantSubTab === 'history'
                         ? 'bg-accent/15 font-medium text-accent'
                         : 'text-text-primary hover:bg-bg-hover'
                     }`}
                   >
                     <History size={16} className="shrink-0" />
-                    <span>{t('ai.tabs.history', '历史')}</span>
+                    <span>{t('ai.tabs.history')}</span>
                   </button>
                   <button
                     type="button"
                     id="fgaa-drawer-schedule"
                     aria-current={page === 'assistant' && assistantSubTab === 'plans' ? 'page' : undefined}
                     onClick={openScheduleTab}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
                       page === 'assistant' && assistantSubTab === 'plans'
                         ? 'bg-accent/15 font-medium text-accent'
                         : 'text-text-primary hover:bg-bg-hover'
                     }`}
                   >
                     <CalendarClock size={16} className="shrink-0" />
-                    <span>{t('ai.tabs.plans', '长期计划')}</span>
+                    <span>{t('ai.tabs.plans')}</span>
                   </button>
                   <button
                     type="button"
@@ -759,7 +806,7 @@ export function ProductShell({
                       setAssistantSubTab('tasks');
                       handleNavigate('assistant');
                     }}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
                       page === 'assistant' && assistantSubTab === 'tasks'
                         ? 'bg-accent/15 font-medium text-accent'
                         : 'text-text-primary hover:bg-bg-hover'
@@ -776,14 +823,14 @@ export function ProductShell({
                       setAssistantSubTab('skills');
                       handleNavigate('assistant');
                     }}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
                       page === 'assistant' && assistantSubTab === 'skills'
                         ? 'bg-accent/15 font-medium text-accent'
                         : 'text-text-primary hover:bg-bg-hover'
                     }`}
                   >
                     <Blocks size={16} className="shrink-0" />
-                    <span>{t('ugc.skills.tabLabel', '技能库')}</span>
+                    <span>{t('ugc.skills.tabLabel')}</span>
                   </button>
                 </div>
               </div>
@@ -795,10 +842,10 @@ export function ProductShell({
                   id="fgaa-drawer-section-battle"
                   aria-expanded={expandedSections.battle}
                   onClick={() => toggleSidebarSection('battle')}
-                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold tracking-wide text-text-secondary hover:bg-bg-hover"
+                  className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold tracking-wide text-text-secondary hover:bg-bg-hover"
                 >
                   <span className="inline-flex items-center gap-2">
-                    <Swords size={15} className="text-amber-500" />
+                    <Swords size={15} className="text-amber-600 dark:text-amber-400" />
                     <span>{t('mobileShell.contextBattleList')}</span>
                     <span className="rounded-full bg-bg-tertiary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary">
                       {library.entries.length}
@@ -820,7 +867,7 @@ export function ProductShell({
                   id="fgaa-drawer-section-settings"
                   aria-expanded={expandedSections.settings}
                   onClick={() => toggleSidebarSection('settings')}
-                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold tracking-wide text-text-secondary hover:bg-bg-hover"
+                  className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold tracking-wide text-text-secondary hover:bg-bg-hover"
                 >
                   <span className="inline-flex items-center gap-2">
                     <Settings size={15} className="text-text-secondary" />
@@ -843,7 +890,7 @@ export function ProductShell({
                 id="fgaa-drawer-logs"
                 aria-current={page === 'logs' ? 'page' : undefined}
                 onClick={() => handleNavigate('logs')}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm transition-colors ${
+                className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm transition-colors ${
                   page === 'logs'
                     ? 'bg-accent/15 font-medium text-accent'
                     : 'text-text-primary hover:bg-bg-hover'
@@ -861,7 +908,7 @@ export function ProductShell({
       <nav
         role="tablist"
         aria-label={t('navigation')}
-        className={`fgaa-product-navigation flex shrink-0 overflow-x-auto gap-1 border-b border-border bg-bg-secondary px-3 py-2 ${android ? 'fgaa-product-navigation-bottom' : ''}`}
+        className={`fgaa-product-navigation fgaa-no-scrollbar flex shrink-0 overflow-x-auto gap-1 border-b border-border bg-bg-secondary px-3 py-2 ${android ? 'fgaa-product-navigation-bottom' : ''}`}
       >
         {navPages.map(({ id, icon: Icon }, index) => {
           const ariaLabel =
@@ -875,6 +922,7 @@ export function ProductShell({
           return (
             <button
               key={id}
+              type="button"
               id={`fgaa-tab-${id}`}
               role="tab"
               aria-label={ariaLabel}
@@ -917,8 +965,9 @@ export function ProductShell({
       {/* Settings page: categories, search, and static info open immediately; host-backed writes unlock when pathsReady */}
       <div
         id="fgaa-page-settings"
-        role="tabpanel"
-        aria-labelledby={android ? 'fgaa-drawer-settings' : 'fgaa-tab-settings'}
+        role={android ? 'region' : 'tabpanel'}
+        aria-labelledby={android ? undefined : 'fgaa-tab-settings'}
+        aria-label={android ? t('mobileShell.settingsEntry') : undefined}
         hidden={page !== 'settings'}
         className="flex-1 min-h-0 flex flex-col overflow-hidden"
       >
@@ -938,8 +987,12 @@ export function ProductShell({
           {mountedPages.settings && (
             <Suspense
               fallback={
-                <div className="flex h-full items-center justify-center p-6 text-sm text-text-secondary">
-                  正在载入设置…
+                <div
+                  role="status"
+                  className="flex h-full items-center justify-center gap-2 p-6 text-sm text-text-secondary"
+                >
+                  <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+                  <span>{t('shell.loadingSettings')}</span>
                 </div>
               }
             >
@@ -956,8 +1009,8 @@ export function ProductShell({
       {android && (
         <div
           id="fgaa-page-logs"
-          role="tabpanel"
-          aria-labelledby="fgaa-drawer-logs"
+          role="region"
+          aria-label={t('mobileShell.logsEntry')}
           hidden={page !== 'logs'}
           className="flex-1 min-h-0 flex flex-col overflow-hidden"
         >
@@ -973,8 +1026,12 @@ export function ProductShell({
             {mountedPages.logs && (
               <Suspense
                 fallback={
-                  <div className="flex h-full items-center justify-center p-6 text-sm text-text-secondary">
-                    正在载入日志…
+                  <div
+                    role="status"
+                    className="flex h-full items-center justify-center gap-2 p-6 text-sm text-text-secondary"
+                  >
+                    <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+                    <span>{t('shell.loadingLogs')}</span>
                   </div>
                 }
               >
@@ -991,7 +1048,7 @@ export function ProductShell({
         role="tabpanel"
         aria-labelledby="fgaa-tab-automation"
         hidden={page !== 'automation'}
-        className="flex-1 min-h-0 flex flex-col"
+        className="flex-1 min-h-0 flex flex-col overflow-hidden"
       >
         <HostCapabilityBanner
           slowConnecting={slowConnecting}
@@ -1017,18 +1074,18 @@ export function ProductShell({
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-text-secondary">
             <span>
               {hostError
-                ? `自动化服务启动失败：${hostError}`
+                ? t('shell.automationHostFailed', { error: hostError })
                 : slowConnecting
-                  ? '正在连接自动化本地服务…（其他页面可正常切换使用）'
-                  : '正在准备自动化工作区…'}
+                  ? t('shell.automationHostConnecting')
+                  : t('shell.automationPreparing')}
             </span>
             {hostError && (
               <button
                 type="button"
-                className="rounded-lg bg-accent px-4 py-2 text-xs font-medium text-white"
+                className="inline-flex min-h-[40px] sm:min-h-0 items-center rounded-lg accent-action px-4 py-2 text-xs font-medium"
                 onClick={handleRetryHost}
               >
-                重试连接
+                {t('shell.retryConnection')}
               </button>
             )}
           </div>
@@ -1040,7 +1097,7 @@ export function ProductShell({
         role="tabpanel"
         aria-labelledby="fgaa-tab-battle"
         hidden={page !== 'battle'}
-        className="flex-1 min-h-0 flex flex-col"
+        className="flex-1 min-h-0 flex flex-col overflow-hidden"
       >
         <HostCapabilityBanner
           slowConnecting={slowConnecting}
@@ -1058,8 +1115,12 @@ export function ProductShell({
           {mountedPages.battle && (
             <Suspense
               fallback={
-                <div className="flex h-full items-center justify-center p-6 text-sm text-text-secondary">
-                  正在载入战斗配置…
+                <div
+                  role="status"
+                  className="flex h-full items-center justify-center gap-2 p-6 text-sm text-text-secondary"
+                >
+                  <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+                  <span>{t('shell.loadingBattle')}</span>
                 </div>
               }
             >
@@ -1074,7 +1135,7 @@ export function ProductShell({
         role="tabpanel"
         aria-labelledby="fgaa-tab-chaldea"
         hidden={page !== 'chaldea'}
-        className="flex-1 min-h-0"
+        className="flex-1 min-h-0 overflow-hidden"
       >
         <ChaldeaPage active={page === 'chaldea'} />
       </div>
@@ -1084,7 +1145,7 @@ export function ProductShell({
         role="tabpanel"
         aria-labelledby="fgaa-tab-assistant"
         hidden={page !== 'assistant'}
-        className="flex-1 min-h-0 flex flex-col"
+        className="flex-1 min-h-0 flex flex-col overflow-hidden"
       >
         <HostCapabilityBanner
           slowConnecting={slowConnecting}
@@ -1102,8 +1163,12 @@ export function ProductShell({
           {mountedPages.assistant && (
             <Suspense
               fallback={
-                <div className="flex h-full items-center justify-center p-6 text-sm text-text-secondary">
-                  正在载入 AI 助手…
+                <div
+                  role="status"
+                  className="flex h-full items-center justify-center gap-2 p-6 text-sm text-text-secondary"
+                >
+                  <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+                  <span>{t('shell.loadingAssistant')}</span>
                 </div>
               }
             >
@@ -1118,25 +1183,25 @@ export function ProductShell({
           setPage('settings');
         }}
       />
-      {page !== 'automation' && (
-        <Toaster
-          position="top-center"
-          offset={android ? 56 : 48}
-          richColors
-          closeButton
-          toastOptions={{ style: { fontSize: '13px' } }}
-        />
-      )}
-      {activeReminderPopup && (
-        <div
-          role="alertdialog"
-          aria-modal="true"
-          aria-label={activeReminderPopup.title}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-        >
-          <div className="w-full max-w-sm rounded-2xl border border-amber-500/40 bg-bg-primary p-5 shadow-xl space-y-3">
+      <Toaster
+        theme={resolveThemeMode(theme)}
+        position="top-center"
+        offset={android ? 56 : 48}
+        richColors
+        closeButton
+        toastOptions={{ style: { fontSize: '13px' } }}
+      />
+      <ModalDialog
+        open={Boolean(activeReminderPopup)}
+        onClose={() => setActiveReminderPopup(null)}
+        role="alertdialog"
+        ariaLabel={activeReminderPopup?.title}
+        panelClassName="max-w-sm border-amber-500/40"
+      >
+        {activeReminderPopup && (
+          <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-3">
             <div className="flex items-center gap-2 text-amber-600 dark:text-amber-300">
-              <CalendarClock size={18} />
+              <CalendarClock size={18} className="shrink-0" />
               <h3 className="text-sm font-semibold">{activeReminderPopup.title}</h3>
             </div>
             <p className="text-xs leading-relaxed text-text-primary whitespace-pre-wrap">
@@ -1149,21 +1214,21 @@ export function ProductShell({
                   setActiveReminderPopup(null);
                   openScheduleTab();
                 }}
-                className="rounded-lg border border-border bg-bg-secondary px-3 py-1.5 text-xs text-text-primary hover:bg-bg-hover"
+                className="min-h-[40px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs text-text-primary hover:bg-bg-hover"
               >
-                查看计划与提醒
+                {t('shell.viewPlansAndReminders')}
               </button>
               <button
                 type="button"
                 onClick={() => setActiveReminderPopup(null)}
-                className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                className="min-h-[40px] sm:min-h-0 rounded-lg accent-action px-3 py-1.5 text-xs font-medium"
               >
-                知道了
+                {t('shell.dismissReminder')}
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ModalDialog>
     </div>
   );
 }

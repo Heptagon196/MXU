@@ -100,7 +100,7 @@ export function AndroidCaptureSettings() {
             role="status"
             className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
               state === 'active'
-                ? 'bg-emerald-500/15 text-emerald-500'
+                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                 : state === 'error' || state === 'ended'
                   ? 'bg-error/15 text-error'
                   : 'bg-bg-tertiary text-text-secondary'

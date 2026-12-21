@@ -679,11 +679,21 @@ where
         body["max_tokens"] = json!(max_tokens);
     }
 
+    let lang = crate::app_lang::current_app_lang();
     on_event(AiProxyStreamEvent {
         request_id: request.request_id.clone(),
         kind: "stage".into(),
         text: None,
-        stage_label: Some("正在连接模型服务…".into()),
+        stage_label: Some(
+            lang.pick(
+                "正在连接模型服务…",
+                "正在連線模型服務…",
+                "Connecting to model service…",
+                "モデルサービスに接続中…",
+                "모델 서비스에 연결 중…",
+            )
+            .into(),
+        ),
         finish_reason: None,
         error_message: None,
     });
@@ -747,7 +757,16 @@ where
             request_id: request.request_id.clone(),
             kind: "stage".into(),
             text: None,
-            stage_label: Some("模型已返回完整回复".into()),
+            stage_label: Some(
+                lang.pick(
+                    "模型已返回完整回复",
+                    "模型已傳回完整回覆",
+                    "Model returned complete response",
+                    "モデルから完全な応答を受信しました",
+                    "모델이 전체 응답을 반환했습니다",
+                )
+                .into(),
+            ),
             finish_reason: None,
             error_message: None,
         });
@@ -1358,15 +1377,147 @@ pub async fn fgaa_ai_proxy_chat_stream(
     .await
 }
 
+pub(crate) fn cancel_in_flight_request(request_id: &str) -> bool {
+    let map = in_flight_map().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(flag) = map.get(request_id) {
+        flag.store(true, Ordering::SeqCst);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) async fn execute_headless_proxy_chat(
+    request: AiProxyChatRequest,
+) -> Result<AiProxyChatResponse, String> {
+    let root = tokio::task::spawn_blocking(storage_root)
+        .await
+        .map_err(|e| e.to_string())??;
+    execute_proxy_chat(&root, request).await
+}
+
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+pub(crate) fn manage_loopback_verification_provider_at(
+    root: &Path,
+    action: &str,
+    provider_id: &str,
+    base_url: Option<&str>,
+    model: Option<&str>,
+    api_key: Option<&str>,
+) -> Result<Value, String> {
+    validate_provider_id(provider_id)?;
+    if !provider_id.starts_with("local-verify-") {
+        return Err("Verification provider id must start with 'local-verify-'".into());
+    }
+    let _guard = config_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = load_config_from(root)?;
+    match action {
+        "remove" => {
+            cfg.providers.retain(|p| p.id != provider_id);
+            let _ = secret_store::delete_secret(root, provider_id);
+            save_config_to(root, cfg)?;
+            Ok(json!({ "ok": true, "action": "remove", "providerId": provider_id }))
+        }
+        "register" => {
+            let raw_url = base_url.unwrap_or_default().trim();
+            let parsed = reqwest::Url::parse(raw_url)
+                .map_err(|_| "Loopback verification baseUrl is invalid".to_string())?;
+            let host = parsed.host_str().unwrap_or_default();
+            let is_loopback = host == "127.0.0.1" || host == "localhost" || host == "::1";
+            if parsed.scheme() != "http" || !is_loopback {
+                return Err("Verification provider only permits http://127.0.0.1 or http://localhost".into());
+            }
+            let validated_url = validate_base_url(raw_url)?;
+            let resolved_model = model
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("mock-pi-recovery")
+                .to_string();
+            let entry = AiProviderConfig {
+                id: provider_id.to_string(),
+                name: format!("Local Verify ({provider_id})"),
+                base_url: validated_url,
+                model: resolved_model.clone(),
+                models: vec![resolved_model.clone()],
+                allow_account_summary: false,
+                supports_tools: Some(true),
+                supports_vision: Some(false),
+                context_window_tokens: Some(16384),
+                has_api_key: false,
+                api_key_hint: None,
+            };
+            if let Some(existing) = cfg.providers.iter_mut().find(|p| p.id == provider_id) {
+                *existing = entry;
+            } else {
+                cfg.providers.push(entry);
+            }
+            save_config_to(root, cfg)?;
+            if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+                secret_store::write_secret(root, provider_id, key)?;
+            }
+            Ok(json!({
+                "ok": true,
+                "action": "register",
+                "providerId": provider_id,
+                "model": resolved_model,
+            }))
+        }
+        other => Err(format!("Unsupported verification provider action: {other}")),
+    }
+}
+
+#[cfg(all(target_os = "android", debug_assertions))]
+pub(crate) fn manage_loopback_verification_provider(
+    action: &str,
+    provider_id: &str,
+    base_url: Option<&str>,
+    model: Option<&str>,
+    api_key: Option<&str>,
+) -> Result<Value, String> {
+    let root = storage_root()?;
+    manage_loopback_verification_provider_at(&root, action, provider_id, base_url, model, api_key)
+}
+
+#[cfg(any(target_os = "android", test))]
+fn parse_android_headless_pi_capabilities_json(raw: &str) -> (bool, String, String) {
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return (
+            false,
+            "android_javascriptengine_invalid_probe_payload".to_string(),
+            "1.10.0".to_string(),
+        );
+    };
+    let ready = val
+        .get("ready")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let reason = val
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if ready {
+                "android_javascriptengine_v8_ready".to_string()
+            } else {
+                "android_javascriptengine_unavailable".to_string()
+            }
+        });
+    let pi_core_version = val
+        .get("piCoreVersion")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "1.10.0".to_string());
+    (ready, reason, pi_core_version)
+}
+
 #[tauri::command]
 pub async fn fgaa_ai_proxy_cancel(request_id: String) -> Result<bool, String> {
-    let map = in_flight_map().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(flag) = map.get(&request_id) {
-        flag.store(true, Ordering::SeqCst);
-        Ok(true)
-    } else {
-        Ok(false)
-    }
+    Ok(cancel_in_flight_request(&request_id))
 }
 
 #[tauri::command]
@@ -1378,27 +1529,41 @@ pub async fn fgaa_ai_usage_stats() -> Result<AiUsageAccumulator, String> {
 #[tauri::command]
 pub async fn fgaa_ai_runtime_capabilities() -> Result<AiRuntimeCapabilities, String> {
     #[cfg(target_os = "android")]
-    let (platform, bg_ready, bg_reason) = (
-        "android".to_string(),
-        false,
-        "foreground_webview_verified_headless_js_runtime_not_enabled".to_string(),
-    );
+    let (platform, bg_ready, bg_reason, pi_core_version) = {
+        let probe = tokio::task::spawn_blocking(crate::fgaa_android_host::probe_headless_pi_capabilities)
+            .await
+            .map_err(|e| e.to_string())?;
+        match probe {
+            Ok(raw) => {
+                let (ready, reason, version) = parse_android_headless_pi_capabilities_json(&raw);
+                ("android".to_string(), ready, reason, version)
+            }
+            Err(err) => (
+                "android".to_string(),
+                false,
+                format!("android_javascriptengine_bridge_unavailable:{err}"),
+                "1.10.0".to_string(),
+            ),
+        }
+    };
     #[cfg(target_os = "windows")]
-    let (platform, bg_ready, bg_reason) = (
+    let (platform, bg_ready, bg_reason, pi_core_version) = (
         "windows".to_string(),
         true,
         "desktop_host_proxy_ready".to_string(),
+        "1.10.0".to_string(),
     );
     #[cfg(not(any(target_os = "android", target_os = "windows")))]
-    let (platform, bg_ready, bg_reason) = (
+    let (platform, bg_ready, bg_reason, pi_core_version) = (
         std::env::consts::OS.to_string(),
         true,
         "desktop_host_proxy_ready".to_string(),
+        "1.10.0".to_string(),
     );
 
     Ok(AiRuntimeCapabilities {
         platform,
-        pi_core_version: "1.10.0".to_string(),
+        pi_core_version,
         credential_backend: secret_store::backend_name().to_string(),
         foreground_pi_ready: true,
         background_headless_pi_ready: bg_ready,
@@ -1662,5 +1827,91 @@ mod tests {
         assert!(cancelled);
         let cancel_err = handle.await.unwrap().unwrap_err();
         assert!(cancel_err.starts_with("AI_CANCELLED"));
+    }
+
+    #[test]
+    fn android_headless_pi_capability_probe_parsing_and_loopback_provider_guard() {
+        let (ready, reason, ver) = parse_android_headless_pi_capabilities_json(
+            r#"{"ready":true,"reason":"android_javascriptengine_v8_ready","piCoreVersion":"1.10.0"}"#,
+        );
+        assert!(ready);
+        assert_eq!(reason, "android_javascriptengine_v8_ready");
+        assert_eq!(ver, "1.10.0");
+
+        let (not_ready, missing_reason, _) = parse_android_headless_pi_capabilities_json(
+            r#"{"ready":false,"reason":"android_headless_pi_bundle_missing"}"#,
+        );
+        assert!(!not_ready);
+        assert_eq!(missing_reason, "android_headless_pi_bundle_missing");
+
+        let (bad_ready, bad_reason, _) = parse_android_headless_pi_capabilities_json("not-json");
+        assert!(!bad_ready);
+        assert_eq!(bad_reason, "android_javascriptengine_invalid_probe_payload");
+
+        let dir = tempdir().unwrap();
+        // Non-verification provider IDs MUST be rejected to prevent overwriting real user providers.
+        assert!(manage_loopback_verification_provider_at(
+            dir.path(),
+            "register",
+            "openai-prod",
+            Some("http://127.0.0.1:18991/v1"),
+            Some("mock-model"),
+            Some("sk-secret-1234"),
+        )
+        .is_err());
+        assert!(manage_loopback_verification_provider_at(
+            dir.path(),
+            "remove",
+            "openai-prod",
+            None,
+            None,
+            None,
+        )
+        .is_err());
+
+        // External HTTPS/HTTP hosts MUST be rejected by verification provider helper.
+        assert!(manage_loopback_verification_provider_at(
+            dir.path(),
+            "register",
+            "local-verify-ext",
+            Some("https://api.example.com/v1"),
+            Some("mock-model"),
+            Some("sk-secret-1234"),
+        )
+        .is_err());
+
+        // Loopback registration stores key ONLY in secret_store, never in ai-config.json.
+        let reg = manage_loopback_verification_provider_at(
+            dir.path(),
+            "register",
+            "local-verify-mock",
+            Some("http://127.0.0.1:18991/v1"),
+            Some("mock-model"),
+            Some("sk-loopback-secret-9999"),
+        )
+        .unwrap();
+        assert_eq!(reg["ok"], true);
+        let on_disk = fs::read_to_string(config_path(dir.path())).unwrap();
+        assert!(!on_disk.contains("sk-loopback-secret-9999"));
+        assert_eq!(
+            secret_store::read_secret(dir.path(), "local-verify-mock")
+                .unwrap()
+                .as_deref(),
+            Some("sk-loopback-secret-9999")
+        );
+
+        let rem = manage_loopback_verification_provider_at(
+            dir.path(),
+            "remove",
+            "local-verify-mock",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(rem["ok"], true);
+        assert!(secret_store::read_secret(dir.path(), "local-verify-mock")
+            .unwrap()
+            .is_none());
     }
 }

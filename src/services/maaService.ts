@@ -4,6 +4,7 @@ import { useHostReadinessStore } from '@/fgaa/hostReadinessStore';
 // 封装 Tauri 命令调用，提供前端友好的 API
 
 import { invoke } from '@tauri-apps/api/core';
+import i18next from 'i18next';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AdbDevice,
@@ -275,12 +276,18 @@ export const maaService = {
    * 确保自动化组件已按需加载；缺失或未就绪时明确报错，防止执行入口误触发。
    */
   async ensureInitialized(): Promise<string> {
+    const tf = (key: string, defaultValue: string) =>
+      i18next.isInitialized ? i18next.t(key, { ns: 'fgaa', defaultValue }) : defaultValue;
     const readiness = useHostReadinessStore.getState();
     if (!readiness.pathsReady) {
-      throw new Error('本地服务尚未就绪，请稍候重试');
+      throw new Error(
+        tf('shell.hostNotReadyRetry', 'Local host is not ready yet. Please try again shortly.'),
+      );
     }
     if (readiness.maaState === 'missing') {
-      throw new Error(readiness.maaError || '未找到 MaaFramework 组件');
+      throw new Error(
+        readiness.maaError || tf('shell.maaComponentNotFound', 'MaaFramework component not found'),
+      );
     }
     return this.init();
   },
@@ -1248,7 +1255,14 @@ export const maaService = {
     useCmd: boolean = false,
   ): Promise<number> {
     if (!isTauri()) {
-      throw new Error('此功能仅在 Tauri 环境中可用');
+      throw new Error(
+        i18next.isInitialized
+          ? i18next.t('shell.tauriOnlyFeature', {
+              ns: 'fgaa',
+              defaultValue: 'This feature is only available in the Tauri app environment',
+            })
+          : 'This feature is only available in the Tauri app environment',
+      );
     }
     log.info('执行动作:', program, args, '等待:', waitForExit, '使用cmd:', useCmd);
     try {

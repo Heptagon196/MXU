@@ -1,4 +1,13 @@
+import i18n from 'i18next';
 import { validateFga, type BattleEntry, type BattleLibrary, type FgaConfig } from '../battleLibrary';
+
+function tsync(key: string, defaultValue: string, options?: Record<string, unknown>): string {
+  if (!i18n.isInitialized) {
+    if (!options) return defaultValue;
+    return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, k) => String(options[k] ?? ''));
+  }
+  return i18n.t(key, { ns: 'fgaa', defaultValue, ...options });
+}
 import { validateChaldeaSettings, type ChaldeaSettings } from '../chaldeaSettings';
 import { defaultEditorPreferences, type EditorPreferences } from '../editorPreferences';
 import { validateGlobals, type GlobalSettings } from '../globalSettings';
@@ -426,8 +435,14 @@ export function threeWayMergeBattle(params: {
     kind: hasDualVersionConflict ? 'battle_dual_version' : 'field_conflict',
     title: battleName,
     description: hasDualVersionConflict
-      ? `双端离线同时修改了技能顺序/编队（${conflictingFields.join(', ')}），默认保留两版供比较。`
-      : `双端同时修改了字段：${conflictingFields.join(', ')}`,
+      ? tsync(
+          'sync.conflicts.battleDualVersionDesc',
+          '双端离线同时修改了技能顺序/编队（{{fields}}），默认保留两版供比较。',
+          { fields: conflictingFields.join(', ') },
+        )
+      : tsync('sync.conflicts.fieldsChangedDesc', '双端同时修改了字段：{{fields}}', {
+          fields: conflictingFields.join(', '),
+        }),
     localSummary: String(local.data.autoskill_cmd ?? local.data.autoskill_notes ?? battleName),
     remoteSummary: String(remote.data.autoskill_cmd ?? remote.data.autoskill_notes ?? battleName),
     localPayload: structuredClone(local),
@@ -441,7 +456,7 @@ export function threeWayMergeBattle(params: {
 
 export function createBattleConflictCopy(
   remote: SyncedBattlePayload,
-  suffix = '冲突副本',
+  suffix = tsync('sync.conflicts.copySuffix', '冲突副本'),
 ): BattleEntry {
   const cloned = validateFga(remote.data);
   const origName = typeof cloned.autoskill_name === 'string' ? cloned.autoskill_name : 'Battle';
@@ -1812,9 +1827,16 @@ export function planThreeWaySync(params: {
         category,
         kind: 'delete_vs_edit',
         title: extractHumanTitle(category, localObj.payload, id),
-        description: '云端已删除此项，但本机仍有修改或本地版本，请选择保留本地或接受删除。',
-        localSummary: `本地保留版本 (${localObj.updatedAt})`,
-        remoteSummary: `云端已于 ${remoteMeta.updatedAt} 删除`,
+        description: tsync(
+          'sync.conflicts.remoteDeletedDesc',
+          '云端已删除此项，但本机仍有修改或本地版本，请选择保留本地或接受删除。',
+        ),
+        localSummary: tsync('sync.conflicts.localRetainedSummary', '本地保留版本 ({{time}})', {
+          time: localObj.updatedAt,
+        }),
+        remoteSummary: tsync('sync.conflicts.remoteDeletedSummary', '云端已于 {{time}} 删除', {
+          time: remoteMeta.updatedAt,
+        }),
         localPayload: structuredClone(localObj.payload),
         remotePayload: null,
         basePayload: baseEntry?.payload ? structuredClone(baseEntry.payload) : undefined,
@@ -1916,9 +1938,14 @@ export function planThreeWaySync(params: {
           category,
           kind: 'delete_vs_edit',
           title: extractHumanTitle(category, validatedRemote, id),
-          description: '本机已删除此项，但云端有更新版本，请决定是否恢复云端版本或确认删除。',
-          localSummary: '本机已删除',
-          remoteSummary: `云端已更新 (${remoteMeta.updatedAt})`,
+          description: tsync(
+            'sync.conflicts.localDeletedDesc',
+            '本机已删除此项，但云端有更新版本，请决定是否恢复云端版本或确认删除。',
+          ),
+          localSummary: tsync('sync.conflicts.localDeletedSummary', '本机已删除'),
+          remoteSummary: tsync('sync.conflicts.remoteUpdatedSummary', '云端已更新 ({{time}})', {
+            time: remoteMeta.updatedAt,
+          }),
           localPayload: null,
           remotePayload: structuredClone(validatedRemote),
           basePayload: baseEntry.payload ? structuredClone(baseEntry.payload) : undefined,
@@ -2360,11 +2387,20 @@ export function planThreeWaySync(params: {
     : 0;
   const warnings: string[] = [];
   if (isFirstSync && isEmptyLocalDevice) {
-    warnings.push('空白新设备加入已有空间：将合并云端数据，不会清空云端内容。');
+    warnings.push(
+      tsync(
+        'sync.preview.emptyDeviceJoinWarning',
+        '空白新设备加入已有空间：将合并云端数据，不会清空云端内容。',
+      ),
+    );
   }
   if (pendingBaseUrlChanges.length > 0) {
     warnings.push(
-      `检测到 ${pendingBaseUrlChanges.length} 个 AI 服务商地址变更，需本机确认后才允许复用已有密钥。`,
+      tsync(
+        'sync.preview.baseUrlChangesWarning',
+        '检测到 {{count}} 个 AI 服务商地址变更，需本机确认后才允许复用已有密钥。',
+        { count: pendingBaseUrlChanges.length },
+      ),
     );
   }
 

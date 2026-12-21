@@ -60,10 +60,23 @@ pub enum VoiceDownloadProvider {
 
 impl VoiceDownloadProvider {
     pub fn display_label(self) -> &'static str {
+        let lang = crate::app_lang::current_app_lang();
         match self {
-            VoiceDownloadProvider::Huggingface => "Hugging Face 官方",
+            VoiceDownloadProvider::Huggingface => lang.pick(
+                "Hugging Face 官方",
+                "Hugging Face 官方",
+                "Hugging Face Official",
+                "Hugging Face 公式",
+                "Hugging Face 공식",
+            ),
             VoiceDownloadProvider::HfMirror => "HF-Mirror",
-            VoiceDownloadProvider::Custom => "自定义 HTTPS 源",
+            VoiceDownloadProvider::Custom => lang.pick(
+                "自定义 HTTPS 源",
+                "自訂 HTTPS 來源",
+                "Custom HTTPS Source",
+                "カスタム HTTPS ソース",
+                "사용자 지정 HTTPS 소스",
+            ),
         }
     }
 }

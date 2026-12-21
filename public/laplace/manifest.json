@@ -1,0 +1,11 @@
+{
+  "kernelVersion": "2.0.0-headless",
+  "protocolVersion": 2,
+  "workerFile": "laplace-worker.js",
+  "sizeBytes": 1312626,
+  "sizeMiB": 1.252,
+  "sha256": "cd64ea04de3496a11f525ca6d1a22c37e8c1a2ab225330447bf3f15408f630a0",
+  "optimization": "-O2",
+  "compileMs": 7038.9,
+  "builtAt": "2026-12-21T12:06:02Z"
+}

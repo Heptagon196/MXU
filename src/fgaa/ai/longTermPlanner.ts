@@ -1,5 +1,6 @@
 import type { AiPersistenceAdapter } from './aiPersistence';
 import type { ProfileScope } from './types';
+import { tai } from './aiLocaleText';
 
 export type ScheduleConfidence =
   | 'confirmed_region'
@@ -253,18 +254,21 @@ export function compareFarmingRoutes(params: {
       }
     }
     nowSteps.push({
-      action: `常驻周回：${bestQuest.name}`,
+      action: tai('ai.tools.ltp.permFarmAction', '常驻周回：{{name}}', { name: bestQuest.name }),
       questId: bestQuest.questId,
       confidence: 'confirmed_region',
       runs,
       ap,
-      note: `样本 ${bestQuest.sampleCount}，期望 ${rate.toFixed(2)}/场`,
+      note: tai('ai.tools.ltp.permFarmNote', '样本 {{samples}}，期望 {{rate}}/场', {
+        samples: bestQuest.sampleCount,
+        rate: rate.toFixed(2),
+      }),
     });
   }
 
   const farmNowOption: RouteComparisonOption = {
     strategy: 'farm_now',
-    label: '现在刷常驻',
+    label: tai('ai.tools.ltp.strategyFarmNow', '现在刷常驻'),
     estimatedAp: nowAp,
     estimatedRuns: nowRuns,
     savedApVsNow: 0,
@@ -331,12 +335,20 @@ export function compareFarmingRoutes(params: {
         const apEst = Math.round(take * 12);
         waitAp += apEst;
         waitSteps.push({
-          action: `${ev.name} 商店兑换 ${shop.name} ×${take}`,
+          action: tai('ai.tools.ltp.eventShopAction', '{{eventName}} 商店兑换 {{itemName}} ×{{count}}', {
+            eventName: ev.name,
+            itemName: shop.name,
+            count: take,
+          }),
           eventId: ev.eventId,
           confidence: ev.confidence,
           runs: Math.ceil(apEst / 40),
           ap: apEst,
-          note: ev.inferenceNote ?? `档期可信度：${ev.confidence}`,
+          note:
+            ev.inferenceNote ??
+            tai('ai.tools.ltp.confidenceNote', '档期可信度：{{confidence}}', {
+              confidence: ev.confidence,
+            }),
         });
       }
     }
@@ -356,7 +368,10 @@ export function compareFarmingRoutes(params: {
       remainingWait.set(demand.itemId, 0);
       eventUsed = true;
       waitSteps.push({
-        action: `${ev.name} 周回：${bestEventQuest.name}`,
+        action: tai('ai.tools.ltp.eventFarmAction', '{{eventName}} 周回：{{questName}}', {
+          eventName: ev.name,
+          questName: bestEventQuest.name,
+        }),
         eventId: ev.eventId,
         questId: bestEventQuest.questId,
         confidence: ev.confidence,
@@ -383,7 +398,7 @@ export function compareFarmingRoutes(params: {
       waitRuns += runs;
       waitAp += ap;
       waitSteps.push({
-        action: `常驻补缺：${perm.name}`,
+        action: tai('ai.tools.ltp.permSupplementAction', '常驻补缺：{{name}}', { name: perm.name }),
         questId: perm.questId,
         confidence: 'confirmed_region',
         runs,
@@ -394,7 +409,7 @@ export function compareFarmingRoutes(params: {
 
   const waitOption: RouteComparisonOption = {
     strategy: 'wait_event',
-    label: '等活动优先',
+    label: tai('ai.tools.ltp.strategyWaitEvent', '等活动优先'),
     estimatedAp: waitAp,
     estimatedRuns: waitRuns,
     savedApVsNow: Math.max(0, nowAp - waitAp),
@@ -409,7 +424,7 @@ export function compareFarmingRoutes(params: {
 
   const hybridOption: RouteComparisonOption = {
     strategy: 'hybrid',
-    label: '混合路线（先刷无活动覆盖项 + 等活动）',
+    label: tai('ai.tools.ltp.strategyHybrid', '混合路线（先刷无活动覆盖项 + 等活动）'),
     estimatedAp: Math.round((nowAp + waitAp) / 2),
     estimatedRuns: Math.round((nowRuns + waitRuns) / 2),
     savedApVsNow: Math.max(0, nowAp - Math.round((nowAp + waitAp) / 2)),
@@ -448,7 +463,9 @@ export function generateLocalChatRecommendations(params: {
   );
   const staleWarning =
     params.dataUpdatedAt && nowMs - Date.parse(params.dataUpdatedAt) > 14 * 86_400_000
-      ? `本地活动资料上次更新于 ${params.dataUpdatedAt.slice(0, 10)}`
+      ? tai('ai.tools.ltp.staleEventData', '本地活动资料上次更新于 {{date}}', {
+          date: params.dataUpdatedAt.slice(0, 10),
+        })
       : undefined;
 
   const pool: ChatRecommendation[] = [];
@@ -466,8 +483,14 @@ export function generateLocalChatRecommendations(params: {
         id: `rec_exchange_${ev.eventId}`,
         category: 'exchange_only',
         eventId: ev.eventId,
-        question: `${ev.name} 已进入兑换期，按我的长期计划应该先换哪些素材？`,
-        reason: `活动关卡已结束，兑换截止 ${ev.exchangeEndAt?.slice(0, 10)}`,
+        question: tai(
+          'ai.tools.ltp.recExchangeQ',
+          '{{eventName}} 已进入兑换期，按我的长期计划应该先换哪些素材？',
+          { eventName: ev.name },
+        ),
+        reason: tai('ai.tools.ltp.recExchangeReason', '活动关卡已结束，兑换截止 {{date}}', {
+          date: ev.exchangeEndAt?.slice(0, 10) ?? '',
+        }),
         dataUpdatedAt: params.dataUpdatedAt,
         staleWarning,
       });
@@ -489,8 +512,16 @@ export function generateLocalChatRecommendations(params: {
             category: 'active_event_gap',
             eventId: ev.eventId,
             planId: plan.planId,
-            question: `这次「${ev.name}」能解决「${plan.title}」的哪些材料缺口？`,
-            reason: `商店包含 ${hits.map((h) => h.name).join('、')}（未确认已兑换项将标注待核实）`,
+            question: tai(
+              'ai.tools.ltp.recGapQ',
+              '这次「{{eventName}}」能解决「{{planTitle}}」的哪些材料缺口？',
+              { eventName: ev.name, planTitle: plan.title },
+            ),
+            reason: tai(
+              'ai.tools.ltp.recGapReason',
+              '商店包含 {{items}}（未确认已兑换项将标注待核实）',
+              { items: hits.map((h) => h.name).join('、') },
+            ),
             dataUpdatedAt: params.dataUpdatedAt,
             staleWarning,
           });
@@ -505,8 +536,15 @@ export function generateLocalChatRecommendations(params: {
         id: `rec_diff_${ev.eventId}`,
         category: 'difficulty_compare',
         eventId: ev.eventId,
-        question: `按我的队伍和加成，「${ev.name}」的 90+ 和 90++ 刷哪个更划算？`,
-        reason: '90+ 与 90++ 均已开放，可结合加成礼装与练度评估（未确认解锁时将标注）',
+        question: tai(
+          'ai.tools.ltp.recDiffQ',
+          '按我的队伍和加成，「{{eventName}}」的 90+ 和 90++ 刷哪个更划算？',
+          { eventName: ev.name },
+        ),
+        reason: tai(
+          'ai.tools.ltp.recDiffReason',
+          '90+ 与 90++ 均已开放，可结合加成礼装与练度评估（未确认解锁时将标注）',
+        ),
         dataUpdatedAt: params.dataUpdatedAt,
         staleWarning,
       });
@@ -519,8 +557,12 @@ export function generateLocalChatRecommendations(params: {
       id: `rec_plan_next_${plan.planId}`,
       category: 'plan_next_step',
       planId: plan.planId,
-      question: `「${plan.title}」还差哪些材料？现在刷还是等下次活动？`,
-      reason: '来自已确认的长期计划下一步',
+      question: tai(
+        'ai.tools.ltp.recPlanNextQ',
+        '「{{planTitle}}」还差哪些材料？现在刷还是等下次活动？',
+        { planTitle: plan.title },
+      ),
+      reason: tai('ai.tools.ltp.recPlanNextReason', '来自已确认的长期计划下一步'),
       dataUpdatedAt: params.dataUpdatedAt,
       staleWarning,
     });
@@ -530,8 +572,8 @@ export function generateLocalChatRecommendations(params: {
   pool.push({
     id: 'rec_future_events',
     category: 'future_schedule',
-    question: '看看未来几个月有什么值得提前留体力的活动',
-    reason: staleWarning ?? '依据当前区服排期资料检索未来活动',
+    question: tai('ai.tools.ltp.recFutureQ', '看看未来几个月有什么值得提前留体力的活动'),
+    reason: staleWarning ?? tai('ai.tools.ltp.recFutureReason', '依据当前区服排期资料检索未来活动'),
     dataUpdatedAt: params.dataUpdatedAt,
     staleWarning,
   });
@@ -541,14 +583,14 @@ export function generateLocalChatRecommendations(params: {
       {
         id: 'rec_onboard_growth',
         category: 'general_onboarding',
-        question: '我想养一个从者，帮我算算先刷什么',
-        reason: '通用入口（不会预设持有从者或自动扫描）',
+        question: tai('ai.tools.ltp.recOnboardGrowthQ', '我想养一个从者，帮我算算先刷什么'),
+        reason: tai('ai.tools.ltp.recOnboardGrowthReason', '通用入口（不会预设持有从者或自动扫描）'),
       },
       {
         id: 'rec_onboard_guide',
         category: 'general_onboarding',
-        question: '用这张攻略图帮我配队',
-        reason: '支持导入编队截图并按实际账号复算',
+        question: tai('ai.tools.ltp.recOnboardGuideQ', '用这张攻略图帮我配队'),
+        reason: tai('ai.tools.ltp.recOnboardGuideReason', '支持导入编队截图并按实际账号复算'),
       },
     );
   }
@@ -869,18 +911,44 @@ export class LongTermPlanStore {
     const lines = [
       `# ${plan.title}`,
       '',
-      `- 档案 / 区服：${plan.profileId} / ${plan.region}`,
-      `- 状态：${plan.status} (v${plan.revision})`,
-      `- 截止时间：${plan.deadline ?? '未设期限'}`,
-      `- 每日 AP 预算：${plan.dailyApBudget}（${plan.allowApples ? '允许吃苹果' : '不吃苹果'}）`,
+      tai('ai.tools.ltp.exportScope', '- 档案 / 区服：{{profileId}} / {{region}}', {
+        profileId: plan.profileId,
+        region: plan.region,
+      }),
+      tai('ai.tools.ltp.exportStatus', '- 状态：{{status}} (v{{revision}})', {
+        status: plan.status,
+        revision: plan.revision,
+      }),
+      tai('ai.tools.ltp.exportDeadline', '- 截止时间：{{deadline}}', {
+        deadline: plan.deadline ?? tai('ai.tools.ltp.noDeadline', '未设期限'),
+      }),
+      tai('ai.tools.ltp.exportDailyAp', '- 每日 AP 预算：{{ap}}（{{apples}}）', {
+        ap: plan.dailyApBudget,
+        apples: plan.allowApples
+          ? tai('ai.tools.ltp.allowApples', '允许吃苹果')
+          : tai('ai.tools.ltp.noApples', '不吃苹果'),
+      }),
       '',
-      '## 说明',
+      tai('ai.tools.ltp.exportNotesHeading', '## 说明'),
       plan.markdownBody,
       '',
-      '## 步骤',
-      ...plan.steps.map(
-        (s) =>
-          `- [${s.group}] ${s.title}（建议 ${s.suggestedRuns} 场，可信度：${s.confidence}${s.windowStart ? `，窗口：${s.windowStart}` : ''}）`,
+      tai('ai.tools.ltp.exportStepsHeading', '## 步骤'),
+      ...plan.steps.map((s) =>
+        tai(
+          'ai.tools.ltp.exportStepLine',
+          '- [{{group}}] {{title}}（建议 {{runs}} 场，可信度：{{confidence}}{{windowSuffix}}）',
+          {
+            group: s.group,
+            title: s.title,
+            runs: s.suggestedRuns,
+            confidence: s.confidence,
+            windowSuffix: s.windowStart
+              ? tai('ai.tools.ltp.exportWindowSuffix', '，窗口：{{window}}', {
+                  window: s.windowStart,
+                })
+              : '',
+          },
+        ),
       ),
     ];
     return lines.join('\n');
@@ -941,8 +1009,14 @@ export class LongTermPlanStore {
         sourceVersion: params.sourceVersion,
         confidence: step.confidence,
         message: isPredicted
-          ? `复核排期：${step.title}（推测窗口 ${step.windowStart.slice(0, 10)}，以本服公告为准）`
-          : `目标窗口开放：${step.title}（本服已确认）`,
+          ? tai(
+              'ai.tools.ltp.reminderPredicted',
+              '复核排期：{{title}}（推测窗口 {{date}}，以本服公告为准）',
+              { title: step.title, date: step.windowStart.slice(0, 10) },
+            )
+          : tai('ai.tools.ltp.reminderConfirmed', '目标窗口开放：{{title}}（本服已确认）', {
+              title: step.title,
+            }),
         status: 'scheduled',
       });
     }

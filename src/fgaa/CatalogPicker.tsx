@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Command } from 'cmdk';
 import { Check, Filter, ImageOff, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { CheckboxInput, formInputClass } from '@/components/FormControls';
 import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
 import { queryChaldeaCatalog, type CatalogEntry, type CatalogKind, type CatalogResult } from './chaldeaCatalog';
 import type { ChaldeaRegion } from './chaldeaConfig';
@@ -291,14 +292,20 @@ export function CatalogPicker({
 
   return (
     <ModalPortal>
-      <div className="fgaa-catalog-backdrop">
+      <div
+        className="fgaa-catalog-backdrop"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) onClose();
+        }}
+      >
         <div
           ref={root}
           tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-label={t(`catalog.kinds.${kind}`)}
-          className="fgaa-catalog-dialog"
+          className="mxu-overlay-surface fgaa-catalog-dialog"
+          onMouseDown={(event) => event.stopPropagation()}
           onContextMenu={(event) => {
             event.preventDefault();
             onClose();
@@ -335,7 +342,7 @@ export function CatalogPicker({
               </div>
 
               {/* Direct one-tap quick filters right in the top bar */}
-              <div className="fgaa-catalog-quickbar" aria-label="快捷筛选">
+              <div className="fgaa-catalog-quickbar" aria-label={t('catalog.quickFilters')}>
                 {isServant && (
                   <>
                     {quickRarities.map((rarity) => (
@@ -377,24 +384,9 @@ export function CatalogPicker({
                       <>
                         <span className="fgaa-catalog-qdiv" aria-hidden="true" />
                         {primaryFacetEntry[1].slice(0, 12).map((val) => {
-                          const classLabels: Record<string, string> = {
-                            '1': '剑',
-                            '2': '弓',
-                            '3': '枪',
-                            '4': '骑',
-                            '5': '术',
-                            '6': '杀',
-                            '7': '狂',
-                            '8': '盾',
-                            '9': '裁',
-                            '10': '丑',
-                            '11': '仇',
-                            '23': '月',
-                            '25': '降',
-                            '28': '伪',
-                            '33': '兽',
-                          };
-                          const label = classLabels[String(val)] ?? String(val);
+                          const label = t(`catalog.classShort.${String(val)}`, {
+                            defaultValue: String(val),
+                          });
                           return (
                             <button
                               key={`f-${String(val)}`}
@@ -599,7 +591,7 @@ export function CatalogPicker({
                                       forms: match.matchedFormLabels.join(', '),
                                     })}
                                   >
-                                    变身
+                                    {t('catalog.formTag')}
                                   </span>
                                 )}
                               </div>
@@ -673,7 +665,12 @@ export function CatalogPicker({
 
               {/* Floating Popup Modal for Advanced Filters — NEVER crushes the item grid! */}
               {showFilters && (
-                <div className="fgaa-catalog-filter-popover" aria-label={t('catalog.advanced.title')}>
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  className="mxu-overlay-surface fgaa-catalog-filter-popover"
+                  aria-label={t('catalog.advanced.title')}
+                >
                   <div className="fgaa-catalog-filter-head">
                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text-primary">
                       <SlidersHorizontal size={14} className="text-accent" aria-hidden="true" />
@@ -694,7 +691,7 @@ export function CatalogPicker({
                         className="fgaa-catalog-filter-done"
                         onClick={() => setShowFilters(false)}
                       >
-                        完成
+                        {t('catalog.done')}
                       </button>
                     </div>
                   </div>
@@ -706,6 +703,7 @@ export function CatalogPicker({
                           <label key={key}>
                             {t(`catalog.facets.${key}`, { defaultValue: key })}
                             <select
+                              className={formInputClass}
                               aria-label={t(`catalog.facets.${key}`, { defaultValue: key })}
                               value={filters[key] === undefined ? '' : String(filters[key])}
                               onChange={(event) => {
@@ -737,6 +735,7 @@ export function CatalogPicker({
                           <label>
                             {t('catalog.advanced.sortBy')}
                             <select
+                              className={formInputClass}
                               aria-label={t('catalog.advanced.sortBy')}
                               value={currentSort.key}
                               onChange={(e) => setSortKey(e.target.value as CatalogSortKey)}
@@ -751,6 +750,7 @@ export function CatalogPicker({
                           <label>
                             {t('catalog.advanced.sortDirection')}
                             <select
+                              className={formInputClass}
                               aria-label={t('catalog.advanced.sortDirection')}
                               value={currentSort.direction}
                               onChange={(e) => setSortDirection(e.target.value as SortDirection)}
@@ -833,6 +833,7 @@ export function CatalogPicker({
                               <label>
                                 {t('catalog.advanced.npColor')}
                                 <select
+                                  className={formInputClass}
                                   aria-label={t('catalog.advanced.npColor')}
                                   value={servantPrefs.filter.npMatch.color ?? ''}
                                   onChange={(e) =>
@@ -859,6 +860,7 @@ export function CatalogPicker({
                               <label>
                                 {t('catalog.advanced.npTarget')}
                                 <select
+                                  className={formInputClass}
                                   aria-label={t('catalog.advanced.npTarget')}
                                   value={servantPrefs.filter.npMatch.target ?? ''}
                                   onChange={(e) =>
@@ -886,8 +888,9 @@ export function CatalogPicker({
                                 {t('catalog.advanced.traits')}
                                 <input
                                   type="text"
+                                  className={formInputClass}
                                   value={traitText}
-                                  placeholder="e.g. 2000, 2001"
+                                  placeholder={t('catalog.traitIdsPlaceholder')}
                                   onChange={(e) => {
                                     setTraitText(e.target.value);
                                     const ids = parseTraitIdsInput(e.target.value);
@@ -901,6 +904,7 @@ export function CatalogPicker({
                               <label>
                                 {t('catalog.advanced.traitsMode')}
                                 <select
+                                  className={formInputClass}
                                   aria-label={t('catalog.advanced.traitsMode')}
                                   value={servantPrefs.filter.traits.mode}
                                   onChange={(e) =>
@@ -921,8 +925,7 @@ export function CatalogPicker({
 
                             <div className="fgaa-catalog-adv-row">
                               <label className="fgaa-catalog-inline-check">
-                                <input
-                                  type="checkbox"
+                                <CheckboxInput
                                   disabled={!hasInventory}
                                   checked={servantPrefs.filter.ownedOnly}
                                   onChange={(e) =>
@@ -938,6 +941,7 @@ export function CatalogPicker({
                                 {t('catalog.advanced.bondMin')}
                                 <input
                                   type="number"
+                                  className={formInputClass}
                                   min={0}
                                   max={15}
                                   disabled={!hasInventory}
@@ -954,6 +958,7 @@ export function CatalogPicker({
                                 {t('catalog.advanced.bondMax')}
                                 <input
                                   type="number"
+                                  className={formInputClass}
                                   min={0}
                                   max={15}
                                   disabled={!hasInventory}
@@ -1024,8 +1029,9 @@ export function CatalogPicker({
                                 {t('catalog.advanced.ceSource')}
                                 <input
                                   type="text"
+                                  className={formInputClass}
                                   value={ceSourceText}
-                                  placeholder="gacha, event..."
+                                  placeholder={t('catalog.ceSourcePlaceholder')}
                                   onChange={(e) => {
                                     setCeSourceText(e.target.value);
                                     const sources = e.target.value
@@ -1042,6 +1048,7 @@ export function CatalogPicker({
                               <label>
                                 {t('catalog.advanced.statLeaning')}
                                 <select
+                                  className={formInputClass}
                                   aria-label={t('catalog.advanced.statLeaning')}
                                   value={cePrefs.filter.statLeaning ?? ''}
                                   onChange={(e) =>
@@ -1069,6 +1076,7 @@ export function CatalogPicker({
                                 {t('catalog.advanced.costMin')}
                                 <input
                                   type="number"
+                                  className={formInputClass}
                                   min={0}
                                   max={20}
                                   value={cePrefs.filter.costMin ?? ''}
@@ -1084,6 +1092,7 @@ export function CatalogPicker({
                                 {t('catalog.advanced.costMax')}
                                 <input
                                   type="number"
+                                  className={formInputClass}
                                   min={0}
                                   max={20}
                                   value={cePrefs.filter.costMax ?? ''}
@@ -1099,6 +1108,7 @@ export function CatalogPicker({
                                 {t('catalog.advanced.startingNpMin')}
                                 <input
                                   type="number"
+                                  className={formInputClass}
                                   min={0}
                                   max={100}
                                   value={cePrefs.filter.startingNpMin ?? ''}
@@ -1117,6 +1127,7 @@ export function CatalogPicker({
                                 {t('catalog.advanced.startingNpMax')}
                                 <input
                                   type="number"
+                                  className={formInputClass}
                                   min={0}
                                   max={100}
                                   value={cePrefs.filter.startingNpMax ?? ''}
@@ -1135,8 +1146,7 @@ export function CatalogPicker({
 
                             <div className="fgaa-catalog-adv-row">
                               <label className="fgaa-catalog-inline-check">
-                                <input
-                                  type="checkbox"
+                                <CheckboxInput
                                   checked={cePrefs.filter.includeConditionalNp}
                                   onChange={(e) =>
                                     setCePrefs((p) => ({
@@ -1148,8 +1158,7 @@ export function CatalogPicker({
                                 {t('catalog.advanced.includeConditionalNp')}
                               </label>
                               <label className="fgaa-catalog-inline-check">
-                                <input
-                                  type="checkbox"
+                                <CheckboxInput
                                   checked={cePrefs.filter.requireMlbFilter}
                                   onChange={(e) =>
                                     setCePrefs((p) => ({
@@ -1161,8 +1170,7 @@ export function CatalogPicker({
                                 {t('catalog.advanced.requireMlbFilter')}
                               </label>
                               <label className="fgaa-catalog-inline-check">
-                                <input
-                                  type="checkbox"
+                                <CheckboxInput
                                   checked={cePrefs.filter.eventBonusOnly}
                                   onChange={(e) =>
                                     setCePrefs((p) => ({
@@ -1174,8 +1182,7 @@ export function CatalogPicker({
                                 {t('catalog.advanced.eventBonusOnly')}
                               </label>
                               <label className="fgaa-catalog-inline-check">
-                                <input
-                                  type="checkbox"
+                                <CheckboxInput
                                   checked={cePrefs.filter.bondBonusOnly}
                                   onChange={(e) =>
                                     setCePrefs((p) => ({
@@ -1187,8 +1194,7 @@ export function CatalogPicker({
                                 {t('catalog.advanced.bondBonusOnly')}
                               </label>
                               <label className="fgaa-catalog-inline-check">
-                                <input
-                                  type="checkbox"
+                                <CheckboxInput
                                   disabled={!hasInventory}
                                   checked={cePrefs.filter.ownedOnly}
                                   onChange={(e) =>
@@ -1201,8 +1207,7 @@ export function CatalogPicker({
                                 {t('catalog.advanced.ownedOnly')}
                               </label>
                               <label className="fgaa-catalog-inline-check">
-                                <input
-                                  type="checkbox"
+                                <CheckboxInput
                                   disabled={!hasInventory}
                                   checked={cePrefs.filter.confirmedMlbOnly}
                                   onChange={(e) =>

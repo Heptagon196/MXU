@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
+  Blocks,
   GitBranch,
   Globe,
   Loader2,
@@ -12,7 +13,14 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { formButtonClass, primaryButtonClass } from '@/components/FormControls';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import {
+  CheckboxInput,
+  SwitchButton,
+  formButtonClass,
+  formInputClass,
+  primaryButtonClass,
+} from '@/components/FormControls';
 import { ConfigSubpage } from '../ConfigSubpage';
 import { getSharedAiRuntime, refreshSharedExternalSkills } from '../ai/aiHostBridge';
 import {
@@ -57,6 +65,12 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
   const [loading, setLoading] = useState(false);
   const [checkingAll, setCheckingAll] = useState(false);
   const [checkingId, setCheckingId] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [uninstallingId, setUninstallingId] = useState<string | null>(null);
+  const [pendingUninstall, setPendingUninstall] = useState<{
+    qualifiedId: string;
+    title: string;
+  } | null>(null);
   const [updateMap, setUpdateMap] = useState<Record<string, SkillUpdateCheckResult>>({});
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
 
@@ -136,16 +150,22 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
   };
 
   const handleToggleEnabled = async (qualifiedId: string, enabled: boolean) => {
+    if (togglingId) return;
+    setTogglingId(qualifiedId);
     setNotice(null);
     try {
       await ugcSetExternalSkillEnabled({ qualifiedId, enabled });
       await reloadExternal();
     } catch (err) {
       setNotice({ text: err instanceof Error ? err.message : String(err), isError: true });
+    } finally {
+      setTogglingId(null);
     }
   };
 
   const handleUninstall = async (qualifiedId: string) => {
+    if (uninstallingId) return;
+    setUninstallingId(qualifiedId);
     setNotice(null);
     try {
       await ugcUninstallExternalSkill({ qualifiedId });
@@ -155,9 +175,12 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
         return next;
       });
       await reloadExternal();
-      setNotice({ text: `已卸载外部技能 ${qualifiedId}`, isError: false });
+      setNotice({ text: t('ugc.skills.uninstalledNotice', { id: qualifiedId }), isError: false });
+      setPendingUninstall(null);
     } catch (err) {
       setNotice({ text: err instanceof Error ? err.message : String(err), isError: true });
+    } finally {
+      setUninstallingId(null);
     }
   };
 
@@ -178,7 +201,7 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
             updateCheck: res,
           });
         } else if (res.status === 'up_to_date') {
-          setNotice({ text: `${qualifiedId} 已是最新版本`, isError: false });
+          setNotice({ text: t('ugc.skills.upToDateNotice', { id: qualifiedId }), isError: false });
         } else if (res.errorMessage) {
           setNotice({ text: res.errorMessage, isError: true });
         }
@@ -195,7 +218,7 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
       .filter((s) => s.record.sourceKind === 'github_repo')
       .map((s) => s.record.qualifiedId);
     if (repoSkillIds.length === 0) {
-      setNotice({ text: '当前没有来自 GitHub 仓库的可跟踪外部技能', isError: false });
+      setNotice({ text: t('ugc.skills.noRepoTrackedNotice'), isError: false });
       return;
     }
     setCheckingAll(true);
@@ -212,8 +235,8 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
       setNotice({
         text:
           availableCount > 0
-            ? `检测到 ${availableCount} 项 GitHub 外部技能有更新`
-            : '所有 GitHub 仓库来源的外部技能均为最新',
+            ? t('ugc.skills.updatesFoundNotice', { count: availableCount })
+            : t('ugc.skills.allUpToDateNotice'),
         isError: false,
       });
     } catch (err) {
@@ -252,13 +275,16 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
       const validSkills = fetched.filter((f) => f.validation.valid);
       const invalidSkills = fetched.filter((f) => !f.validation.valid);
       if (validSkills.length === 0) {
-        const errors = fetched.flatMap((f) => f.validation.errors).join('；');
-        setNotice({ text: errors || '未通过外部技能安全校验', isError: true });
+        const errors = fetched.flatMap((f) => f.validation.errors).join('; ');
+        setNotice({ text: errors || t('ugc.skills.validationFailed'), isError: true });
         return;
       }
       if (invalidSkills.length > 0) {
         setNotice({
-          text: `已跳过 ${invalidSkills.length} 项未通过安全校验的技能，将依次审阅其余 ${validSkills.length} 项合法技能`,
+          text: t('ugc.skills.skippedInvalidNotice', {
+            invalidCount: invalidSkills.length,
+            validCount: validSkills.length,
+          }),
           isError: false,
         });
       }
@@ -296,10 +322,10 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
   const handleLocalFileImport = async (file: File) => {
     setNotice(null);
     try {
-      if (file.size > 512 * 1024) throw new Error('单技能文件超过 512 KiB 限制');
+      if (file.size > 512 * 1024) throw new Error(t('ugc.skills.fileTooLarge'));
       const raw = JSON.parse(await file.text()) as ExternalSkillPackageInput;
       if (!raw || !raw.manifest || typeof raw.instructions !== 'string') {
-        throw new Error('无效的外部技能 JSON：缺少 manifest 或 instructions');
+        throw new Error(t('ugc.skills.invalidSkillJson'));
       }
       const qualifiedId = `ext.local.${raw.manifest.id}`;
       openAuditModal({
@@ -341,7 +367,7 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
           approvedEffects,
           enableAfterInstall,
         });
-        setNotice({ text: `已安装外部技能 ${audit.qualifiedId}`, isError: false });
+        setNotice({ text: t('ugc.skills.installedNotice', { id: audit.qualifiedId }), isError: false });
       } else {
         await ugcApplyExternalSkillUpdate({
           qualifiedId: audit.qualifiedId,
@@ -354,7 +380,7 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
           delete next[audit.qualifiedId];
           return next;
         });
-        setNotice({ text: `已更新外部技能 ${audit.qualifiedId}`, isError: false });
+        setNotice({ text: t('ugc.skills.updatedNotice', { id: audit.qualifiedId }), isError: false });
       }
       await reloadExternal();
       advanceAuditQueue();
@@ -370,7 +396,7 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
   ).length;
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+    <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6">
       <div className="mx-auto max-w-4xl space-y-5">
         {/* Header & actions */}
         <div className="space-y-3">
@@ -378,13 +404,16 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
             <div>
               <h2 className="text-base font-semibold text-text-primary">{t('ugc.skills.title')}</h2>
               <p className="text-xs text-text-secondary">
-                内置技能 {builtinSkills.length} 项 · 外部技能 {externalSkills.length} 项（已启用{' '}
-                {externalSkills.filter((s) => s.record.enabled).length} 项）
+                {t('ugc.skills.summaryLine', {
+                  builtin: builtinSkills.length,
+                  external: externalSkills.length,
+                  enabled: externalSkills.filter((s) => s.record.enabled).length,
+                })}
               </p>
             </div>
             {onClose && (
               <button type="button" onClick={onClose} className={formButtonClass}>
-                返回对话
+                {t('ugc.skills.backToChat')}
               </button>
             )}
           </div>
@@ -458,7 +487,7 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
             role={notice.isError ? 'alert' : 'status'}
             className={`rounded-xl border px-3.5 py-2.5 text-xs ${
               notice.isError
-                ? 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-300'
+                ? 'border-error/30 bg-error/10 text-error'
                 : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
             }`}
           >
@@ -475,13 +504,39 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
             </span>
           </h3>
           {loading ? (
-            <div className="py-6 text-center text-xs text-text-muted">
-              <Loader2 size={16} className="mx-auto mb-1 animate-spin" />
-              正在读取外部技能…
+            <div role="status" className="py-6 text-center text-xs text-text-muted">
+              <Loader2 size={16} className="mx-auto mb-1 animate-spin text-accent" />
+              {t('ugc.skills.loadingExternal')}
             </div>
           ) : externalSkills.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border bg-bg-secondary/50 p-5 text-center text-xs text-text-muted">
-              {t('ugc.skills.externalEmpty')}
+            <div className="rounded-xl border border-dashed border-border bg-bg-secondary/50 p-6 text-center text-xs text-text-muted space-y-3">
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-bg-secondary text-accent">
+                <Blocks size={18} />
+              </div>
+              <p className="mx-auto max-w-md text-text-secondary">{t('ugc.skills.externalEmpty')}</p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPlazaTab('browse')}
+                  className={formButtonClass}
+                >
+                  <Globe size={14} />
+                  <span>{t('ugc.skills.openPlaza')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRepoUrl('');
+                    setRepoDiscussionUrl(null);
+                    setRepoInspect(null);
+                    setShowRepoModal(true);
+                  }}
+                  className={formButtonClass}
+                >
+                  <GitBranch size={14} />
+                  <span>{t('ugc.skills.installFromRepo')}</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="space-y-2">
@@ -499,13 +554,13 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                           <span className="font-semibold text-sm text-text-primary">
                             {record.title}
                           </span>
-                          <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
                             {t('ugc.skills.externalBadge')}
                           </span>
                           <span className="font-mono text-[11px] text-text-muted">
                             {record.qualifiedId} v{record.version}
                           </span>
-                          <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] text-text-secondary">
+                          <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[11px] text-text-secondary">
                             {isGitHubRepo
                               ? t('ugc.skills.repoTracked')
                               : t('ugc.skills.nonRepoNoUpdate')}
@@ -514,14 +569,14 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                         <p className="text-text-secondary">{pkg.manifest.when}</p>
                         {record.originUrl && (
                           <div className="text-[11px] text-text-muted break-all">
-                            来源：{record.originUrl}
+                            {t('ugc.skills.sourcePrefix', { url: record.originUrl })}
                           </div>
                         )}
                         <div className="flex flex-wrap gap-1 pt-0.5">
                           {record.approvedTools.map((tool) => (
                             <span
                               key={tool}
-                              className="rounded border border-border bg-bg-primary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary"
+                              className="rounded border border-border bg-bg-primary px-1.5 py-0.5 font-mono text-[11px] text-text-secondary"
                             >
                               {tool}
                             </span>
@@ -536,16 +591,18 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleToggleEnabled(record.qualifiedId, !record.enabled)
-                          }
-                          className={record.enabled ? primaryButtonClass : formButtonClass}
-                        >
-                          {record.enabled ? t('ugc.skills.disable') : t('ugc.skills.enable')}
-                        </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1.5">
+                          <span className="text-xs text-text-secondary">
+                            {record.enabled ? t('ugc.skills.enable') : t('ugc.skills.disable')}
+                          </span>
+                          <SwitchButton
+                            value={record.enabled}
+                            disabled={togglingId === record.qualifiedId}
+                            aria-label={`${record.enabled ? t('ugc.skills.disable') : t('ugc.skills.enable')} ${record.title}`}
+                            onChange={(next) => void handleToggleEnabled(record.qualifiedId, next)}
+                          />
+                        </div>
                         {/* Strictly show Check Update ONLY for github_repo sourceKind */}
                         {isGitHubRepo && (
                           <button
@@ -565,10 +622,20 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                         )}
                         <button
                           type="button"
-                          onClick={() => void handleUninstall(record.qualifiedId)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-2 py-1.5 text-xs text-rose-500 hover:bg-rose-500/10"
+                          disabled={uninstallingId === record.qualifiedId}
+                          onClick={() =>
+                            setPendingUninstall({
+                              qualifiedId: record.qualifiedId,
+                              title: record.title,
+                            })
+                          }
+                          className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-error/30 px-2.5 py-1.5 text-xs text-error hover:bg-error/10 disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          <Trash2 size={13} />
+                          {uninstallingId === record.qualifiedId ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <Trash2 size={13} />
+                          )}
                           <span>{t('ugc.skills.uninstall')}</span>
                         </button>
                       </div>
@@ -577,10 +644,13 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                     {updateState?.hasUpdate && updateState.preview && (
                       <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
                         <span className="text-amber-700 dark:text-amber-300">
-                          发现新版本 v{updateState.preview.newVersion}
                           {updateState.requiresPermissionReapproval
-                            ? '（包含权限扩大，需重新审阅）'
-                            : ''}
+                            ? t('ugc.skills.newVersionWithExpansion', {
+                                version: updateState.preview.newVersion,
+                              })
+                            : t('ugc.skills.newVersionFound', {
+                                version: updateState.preview.newVersion,
+                              })}
                         </span>
                         <button
                           type="button"
@@ -595,7 +665,7 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                           }
                           className={primaryButtonClass}
                         >
-                          审阅并更新
+                          {t('ugc.skills.reviewAndUpdate')}
                         </button>
                       </div>
                     )}
@@ -622,7 +692,7 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-text-primary">{skill.title}</span>
-                  <span className="font-mono text-[10px] text-text-muted">
+                  <span className="font-mono text-[11px] text-text-muted">
                     {skill.id} v{skill.version}
                   </span>
                 </div>
@@ -631,13 +701,13 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                   {skill.tools.slice(0, 5).map((tool) => (
                     <span
                       key={tool}
-                      className="rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary"
+                      className="rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[11px] text-text-secondary"
                     >
                       {tool}
                     </span>
                   ))}
                   {skill.tools.length > 5 && (
-                    <span className="text-[10px] text-text-muted">+{skill.tools.length - 5}</span>
+                    <span className="text-[11px] text-text-muted">+{skill.tools.length - 5}</span>
                   )}
                 </div>
               </div>
@@ -667,19 +737,20 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                 className={primaryButtonClass}
               >
                 {repoFetching && <Loader2 size={14} className="animate-spin" />}
-                <span>下一步：权限审计</span>
+                <span>{t('ugc.skills.nextAudit')}</span>
               </button>
             </>
           }
         >
           <div className="p-4 max-w-2xl mx-auto space-y-3 text-xs">
-            <div className="flex gap-2">
+            <div className="flex min-w-0 flex-wrap gap-2">
               <input
                 type="url"
+                aria-label={t('ugc.skills.installFromRepo')}
                 value={repoUrl}
                 onChange={(e) => setRepoUrl(e.target.value)}
-                placeholder="https://github.com/owner/repo/tree/main/skills/my_skill"
-                className="flex-1 rounded-lg border border-border bg-bg-primary px-3 py-2 text-xs"
+                placeholder={t('ugc.skills.repoUrlPlaceholder')}
+                className={`${formInputClass} min-w-0 flex-1 rounded-lg bg-bg-primary py-2 text-xs`}
               />
               <button
                 type="button"
@@ -687,14 +758,17 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                 onClick={() => void handleInspectRepo()}
                 className={formButtonClass}
               >
-                {repoInspecting && <Loader2 size={13} className="animate-spin" />}
-                <span>预检仓库</span>
+                {repoInspecting && <Loader2 size={13} className="animate-spin text-accent" />}
+                <span>{t('ugc.collections.inspectRepo')}</span>
               </button>
             </div>
             {repoInspect && (
               <div className="space-y-2">
                 <div className="text-text-secondary">
-                  识别类型：{repoInspect.detectedKind} · 共 {repoInspect.skillItems.length} 项
+                  {t('ugc.skills.detectedRepoSummary', {
+                    kind: repoInspect.detectedKind,
+                    count: repoInspect.skillItems.length,
+                  })}
                 </div>
                 {repoInspect.skillItems.map((item) => (
                   <label
@@ -702,11 +776,10 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                     className={`flex items-start gap-2 rounded-lg border p-2.5 ${
                       item.valid
                         ? 'border-border bg-bg-secondary'
-                        : 'border-rose-500/40 bg-rose-500/5 opacity-75'
+                        : 'border-error/30 bg-error/5 opacity-75'
                     }`}
                   >
-                    <input
-                      type="checkbox"
+                    <CheckboxInput
                       disabled={!item.valid}
                       checked={selectedSubpaths.includes(item.subpath)}
                       onChange={(e) =>
@@ -720,14 +793,16 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="font-medium text-text-primary">
                         {item.title}{' '}
-                        <span className="font-mono text-[10px] text-text-muted">
+                        <span className="font-mono text-[11px] text-text-muted">
                           {item.qualifiedId} v{item.version}
                         </span>
                       </div>
                       <div className="text-text-secondary">{item.when}</div>
                       {!item.valid && (
-                        <div className="text-rose-500">
-                          校验失败：{item.validationErrors.join('；')}
+                        <div className="text-error">
+                          {t('ugc.skills.validationFailedPrefix', {
+                            errors: item.validationErrors.join('; '),
+                          })}
                         </div>
                       )}
                     </div>
@@ -744,14 +819,14 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
         <ConfigSubpage
           title={
             auditBatchTotal > 1
-              ? `${t('ugc.skills.auditTitle')}（${auditBatchTotal - auditQueue.length}/${auditBatchTotal}）`
+              ? `${t('ugc.skills.auditTitle')} (${auditBatchTotal - auditQueue.length}/${auditBatchTotal})`
               : t('ugc.skills.auditTitle')
           }
           onClose={advanceAuditQueue}
           footer={
             <>
               <button type="button" className={formButtonClass} onClick={advanceAuditQueue}>
-                {auditQueue.length > 0 ? '跳过此项并审阅下一项' : t('skill.cancel')}
+                {auditQueue.length > 0 ? t('ugc.skills.skipToNext') : t('skill.cancel')}
               </button>
               <button
                 type="button"
@@ -785,7 +860,10 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                 {audit.pkg.manifest.title}
               </div>
               <div className="font-mono text-[11px] text-text-muted">
-                ID: {audit.qualifiedId} · v{audit.pkg.manifest.version}
+                {t('ugc.skills.idVersionLabel', {
+                  id: audit.qualifiedId,
+                  version: audit.pkg.manifest.version,
+                })}
               </div>
               <p className="text-text-secondary">{audit.pkg.manifest.when}</p>
             </div>
@@ -793,24 +871,36 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
             {audit.mode === 'update' && audit.updateCheck?.preview && (
               <div className="rounded-xl border border-border bg-bg-secondary p-3 space-y-2">
                 <div className="font-medium text-text-primary">
-                  版本变更：v{audit.updateCheck.preview.oldVersion} → v
-                  {audit.updateCheck.preview.newVersion}
+                  {t('ugc.skills.versionChange', {
+                    oldVersion: audit.updateCheck.preview.oldVersion,
+                    newVersion: audit.updateCheck.preview.newVersion,
+                  })}
                 </div>
                 {audit.updateCheck.requiresPermissionReapproval && (
-                  <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-600 dark:text-rose-300 space-y-1.5">
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-error/30 bg-error/10 p-2.5 text-error space-y-1.5"
+                  >
                     <div className="font-semibold inline-flex items-center gap-1">
                       <AlertTriangle size={13} />
                       <span>{t('ugc.skills.auditPrivilegeExpansionTitle')}</span>
                     </div>
                     {audit.updateCheck.preview.addedTools.length > 0 && (
-                      <div>新增工具：{audit.updateCheck.preview.addedTools.join(', ')}</div>
+                      <div>
+                        {t('ugc.skills.addedTools', {
+                          tools: audit.updateCheck.preview.addedTools.join(', '),
+                        })}
+                      </div>
                     )}
                     {audit.updateCheck.preview.addedEffects.length > 0 && (
-                      <div>新增副作用：{audit.updateCheck.preview.addedEffects.join(', ')}</div>
+                      <div>
+                        {t('ugc.skills.addedEffects', {
+                          effects: audit.updateCheck.preview.addedEffects.join(', '),
+                        })}
+                      </div>
                     )}
                     <label className="flex items-center gap-2 pt-1 font-medium">
-                      <input
-                        type="checkbox"
+                      <CheckboxInput
                         checked={confirmExpansion}
                         onChange={(e) => setConfirmExpansion(e.target.checked)}
                       />
@@ -827,7 +917,9 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
             )}
 
             <div className="space-y-1.5">
-              <div className="font-medium text-text-primary">批准授予的安全工具（勾选生效）</div>
+              <div className="font-medium text-text-primary">
+                {t('ugc.skills.approvedToolsLabel')}
+              </div>
               <div className="flex flex-wrap gap-2">
                 {audit.pkg.manifest.tools.map((tool) => {
                   const blocked =
@@ -837,12 +929,11 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                       key={tool}
                       className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono ${
                         blocked
-                          ? 'border-rose-500/30 bg-rose-500/5 text-rose-500 line-through'
+                          ? 'border-error/30 bg-error/5 text-error line-through'
                           : 'border-border bg-bg-secondary text-text-primary'
                       }`}
                     >
-                      <input
-                        type="checkbox"
+                      <CheckboxInput
                         disabled={blocked}
                         checked={!blocked && approvedTools.includes(tool)}
                         onChange={(e) =>
@@ -868,7 +959,7 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
             <div className="space-y-1">
               <div className="font-medium text-text-primary inline-flex items-center gap-1">
                 <ShieldCheck size={13} className="text-emerald-500" />
-                <span>SKILL.md 说明正文预览</span>
+                <span>{t('ugc.skills.instructionsPreview')}</span>
               </div>
               <pre className="max-h-48 overflow-auto rounded-lg border border-border bg-bg-primary p-2.5 font-mono text-[11px] whitespace-pre-wrap">
                 {audit.pkg.instructions}
@@ -877,12 +968,11 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
 
             {audit.mode === 'install' && (
               <label className="inline-flex items-center gap-2">
-                <input
-                  type="checkbox"
+                <CheckboxInput
                   checked={enableAfterInstall}
                   onChange={(e) => setEnableAfterInstall(e.target.checked)}
                 />
-                <span>安装后立即启用此外部技能</span>
+                <span>{t('ugc.skills.enableAfterInstall')}</span>
               </label>
             )}
           </div>
@@ -918,6 +1008,26 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
           }}
         />
       )}
+      {/* Uninstall External Skill Confirmation */}
+      <ConfirmDialog
+        open={Boolean(pendingUninstall)}
+        destructive
+        title={t('ugc.skills.uninstallConfirmTitle')}
+        message={t('ugc.skills.uninstallConfirmDesc', {
+          name: pendingUninstall?.title ?? '',
+        })}
+        confirmText={t('ugc.skills.uninstall')}
+        cancelText={t('skill.cancel')}
+        confirmDisabled={Boolean(uninstallingId)}
+        onConfirm={() => {
+          if (pendingUninstall) {
+            void handleUninstall(pendingUninstall.qualifiedId);
+          }
+        }}
+        onCancel={() => {
+          if (!uninstallingId) setPendingUninstall(null);
+        }}
+      />
     </div>
   );
 }

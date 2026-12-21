@@ -1,6 +1,7 @@
 import type { IncidentRecorder } from './incidentRecorder';
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
 import type { ProfileScope } from './types';
+import { tai } from './aiLocaleText';
 
 export type AllowedRecoverySemantic =
   | 'network_retry'
@@ -353,35 +354,66 @@ export class SmartRecoveryController {
   }): StructuredToolOutput {
     const nowMs = params.nowMs ?? Date.now();
     if (params.sessionScope === 'mcp') {
-      return { status: 'denied', summary: '外部 MCP 客户端禁止调用 game.capture', failureReason: 'MCP_FORBIDDEN' };
+      return {
+        status: 'denied',
+        summary: tai('ai.tools.rec.mcpCaptureDenied', '外部 MCP 客户端禁止调用 game.capture'),
+        failureReason: 'MCP_FORBIDDEN',
+      };
     }
     const grant = this.grants.get(params.grantId);
     if (!grant || grant.revoked || grant.consumed) {
-      return { status: 'denied', summary: '截图授权无效、已撤销或已消费', failureReason: 'GRANT_INVALID' };
+      return {
+        status: 'denied',
+        summary: tai('ai.tools.rec.captureGrantInvalid', '截图授权无效、已撤销或已消费'),
+        failureReason: 'GRANT_INVALID',
+      };
     }
     if (grant.profileId !== params.scope.profileId || grant.region !== params.scope.region) {
-      return { status: 'denied', summary: '授权档案与当前会话不匹配', failureReason: 'GRANT_PROFILE_MISMATCH' };
+      return {
+        status: 'denied',
+        summary: tai('ai.tools.rec.grantProfileMismatch', '授权档案与当前会话不匹配'),
+        failureReason: 'GRANT_PROFILE_MISMATCH',
+      };
     }
     if (Date.parse(grant.expiresAt) < nowMs) {
-      return { status: 'denied', summary: '截图授权已过期', failureReason: 'GRANT_EXPIRED' };
+      return {
+        status: 'denied',
+        summary: tai('ai.tools.rec.captureGrantExpired', '截图授权已过期'),
+        failureReason: 'GRANT_EXPIRED',
+      };
     }
     // Chat cannot borrow an active recovery_run grant!
     if (params.sessionScope === 'chat' && grant.kind !== 'chat_single_capture') {
       return {
         status: 'denied',
-        summary: '普通对话不可借用修复会话授权或点击授权读取游戏截图',
+        summary: tai(
+          'ai.tools.rec.chatNoBorrowCapture',
+          '普通对话不可借用修复会话授权或点击授权读取游戏截图',
+        ),
         failureReason: 'SCOPE_ISOLATION_VIOLATION',
       };
     }
     if (grant.kind === 'chat_single_click') {
-      return { status: 'denied', summary: '单次点击授权不附送截图权限', failureReason: 'CLICK_GRANT_NO_CAPTURE' };
+      return {
+        status: 'denied',
+        summary: tai('ai.tools.rec.clickNoCapture', '单次点击授权不附送截图权限'),
+        failureReason: 'CLICK_GRANT_NO_CAPTURE',
+      };
     }
     if (grant.kind === 'recovery_run') {
       if (nowMs - grant.currentFaultStartedAtMs > grant.maxFaultDurationMs) {
-        return { status: 'denied', summary: '单故障 60 秒恢复超时', failureReason: 'FAULT_TIMEOUT' };
+        return {
+          status: 'denied',
+          summary: tai('ai.tools.rec.faultTimeout', '单故障 60 秒恢复超时'),
+          failureReason: 'FAULT_TIMEOUT',
+        };
       }
       if (grant.currentFaultUploads >= grant.maxUploadsPerFault) {
-        return { status: 'denied', summary: '单故障截图上传次数已达上限 (3)', failureReason: 'UPLOAD_BUDGET_EXHAUSTED' };
+        return {
+          status: 'denied',
+          summary: tai('ai.tools.rec.uploadBudgetExhausted', '单故障截图上传次数已达上限 (3)'),
+          failureReason: 'UPLOAD_BUDGET_EXHAUSTED',
+        };
       }
     }
 
@@ -389,7 +421,10 @@ export class SmartRecoveryController {
     if (frame.screenLocked || !frame.frameFresh || !frame.gameWindowOnlyConfirmed) {
       return {
         status: 'denied',
-        summary: '当前画面锁屏、过期或无法确认仅含目标游戏窗口，拒绝向模型发送截图',
+        summary: tai(
+          'ai.tools.rec.frameUnsafe',
+          '当前画面锁屏、过期或无法确认仅含目标游戏窗口，拒绝向模型发送截图',
+        ),
         failureReason: 'FRAME_UNSAFE_OR_STALE',
       };
     }
@@ -400,7 +435,10 @@ export class SmartRecoveryController {
     ) {
       return {
         status: 'denied',
-        summary: '设备连接代次、显示器或前景游戏包已变化（禁止跨屏回落），拒绝取帧',
+        summary: tai(
+          'ai.tools.rec.displayDrift',
+          '设备连接代次、显示器或前景游戏包已变化（禁止跨屏回落），拒绝取帧',
+        ),
         failureReason: 'DISPLAY_OR_PACKAGE_DRIFT',
       };
     }
@@ -435,8 +473,11 @@ export class SmartRecoveryController {
         phase: 'recovery',
         actor: 'ai_recovery',
         actionId: `game.capture:${params.purpose}`,
-        expected: '获取脱敏游戏画面与候选目标',
-        observed: `签发 ${frameId}，可选安全目标 ${allowedTargets.length} 个`,
+        expected: tai('ai.tools.rec.captureExpected', '获取脱敏游戏画面与候选目标'),
+        observed: tai('ai.tools.rec.captureObserved', '签发 {{frameId}}，可选安全目标 {{count}} 个', {
+          frameId,
+          count: allowedTargets.length,
+        }),
         outcome: 'ok',
         attemptState: 'ai_suggested',
       });
@@ -444,7 +485,11 @@ export class SmartRecoveryController {
 
     return {
       status: 'ok',
-      summary: `已截取脱敏画面 ${frameId}（${frame.currentPage}，合法目标 ${allowedTargets.length} 个）`,
+      summary: tai(
+        'ai.tools.rec.captureSummary',
+        '已截取脱敏画面 {{frameId}}（{{page}}，合法目标 {{count}} 个）',
+        { frameId, page: frame.currentPage, count: allowedTargets.length },
+      ),
       data: {
         frameId,
         currentPage: frame.currentPage,
@@ -469,10 +514,18 @@ export class SmartRecoveryController {
   }): StructuredToolOutput {
     const nowMs = params.nowMs ?? Date.now();
     if (params.sessionScope === 'mcp') {
-      return { status: 'denied', summary: '外部 MCP 客户端禁止调用 game.click', failureReason: 'MCP_FORBIDDEN' };
+      return {
+        status: 'denied',
+        summary: tai('ai.tools.rec.mcpClickDenied', '外部 MCP 客户端禁止调用 game.click'),
+        failureReason: 'MCP_FORBIDDEN',
+      };
     }
     if (!params.operationId.trim()) {
-      return { status: 'failed', summary: '缺少一次性 operationId', failureReason: 'MISSING_OPERATION_ID' };
+      return {
+        status: 'failed',
+        summary: tai('ai.tools.rec.missingOpId', '缺少一次性 operationId'),
+        failureReason: 'MISSING_OPERATION_ID',
+      };
     }
     if (this.executedOperationIds.has(params.operationId)) {
       return structuredClone(this.executedOperationIds.get(params.operationId)!);
@@ -480,37 +533,65 @@ export class SmartRecoveryController {
 
     const grant = this.grants.get(params.grantId);
     if (!grant || grant.revoked || grant.consumed) {
-      return { status: 'denied', summary: '点击授权无效、已撤销或已消费', failureReason: 'GRANT_INVALID' };
+      return {
+        status: 'denied',
+        summary: tai('ai.tools.rec.clickGrantInvalid', '点击授权无效、已撤销或已消费'),
+        failureReason: 'GRANT_INVALID',
+      };
     }
     if (grant.profileId !== params.scope.profileId || grant.region !== params.scope.region) {
-      return { status: 'denied', summary: '授权档案不匹配', failureReason: 'GRANT_PROFILE_MISMATCH' };
+      return {
+        status: 'denied',
+        summary: tai('ai.tools.rec.grantMismatchShort', '授权档案不匹配'),
+        failureReason: 'GRANT_PROFILE_MISMATCH',
+      };
     }
     if (Date.parse(grant.expiresAt) < nowMs) {
-      return { status: 'denied', summary: '点击授权已过期', failureReason: 'GRANT_EXPIRED' };
+      return {
+        status: 'denied',
+        summary: tai('ai.tools.rec.clickGrantExpired', '点击授权已过期'),
+        failureReason: 'GRANT_EXPIRED',
+      };
     }
     if (grant.kind === 'chat_single_capture') {
-      return { status: 'denied', summary: '单次截图授权不可用于点击游戏', failureReason: 'CAPTURE_GRANT_NO_CLICK' };
+      return {
+        status: 'denied',
+        summary: tai('ai.tools.rec.captureNoClick', '单次截图授权不可用于点击游戏'),
+        failureReason: 'CAPTURE_GRANT_NO_CLICK',
+      };
     }
     if (params.sessionScope === 'chat' && grant.kind !== 'chat_single_click') {
       return {
         status: 'denied',
-        summary: '普通对话不可借用修复会话授权点击游戏',
+        summary: tai('ai.tools.rec.chatNoBorrowClick', '普通对话不可借用修复会话授权点击游戏'),
         failureReason: 'SCOPE_ISOLATION_VIOLATION',
       };
     }
     if (grant.kind === 'chat_single_click' && grant.lockedTargetId !== params.targetId) {
       return {
         status: 'denied',
-        summary: `单次点击授权仅允许目标 ${grant.lockedTargetId}，拒绝 ${params.targetId}`,
+        summary: tai(
+          'ai.tools.rec.lockedTargetMismatch',
+          '单次点击授权仅允许目标 {{locked}}，拒绝 {{actual}}',
+          { locked: grant.lockedTargetId, actual: params.targetId },
+        ),
         failureReason: 'LOCKED_TARGET_MISMATCH',
       };
     }
     if (grant.kind === 'recovery_run') {
       if (nowMs - grant.currentFaultStartedAtMs > grant.maxFaultDurationMs) {
-        return { status: 'denied', summary: '单故障恢复超时，禁止新点击', failureReason: 'FAULT_TIMEOUT' };
+        return {
+          status: 'denied',
+          summary: tai('ai.tools.rec.faultTimeoutClick', '单故障恢复超时，禁止新点击'),
+          failureReason: 'FAULT_TIMEOUT',
+        };
       }
       if (grant.currentFaultClicks >= grant.maxClicksPerFault) {
-        return { status: 'denied', summary: '单故障点击次数已达上限 (2)', failureReason: 'CLICK_BUDGET_EXHAUSTED' };
+        return {
+          status: 'denied',
+          summary: tai('ai.tools.rec.clickBudgetExhausted', '单故障点击次数已达上限 (2)'),
+          failureReason: 'CLICK_BUDGET_EXHAUSTED',
+        };
       }
     }
 
@@ -518,7 +599,11 @@ export class SmartRecoveryController {
     const lease = this.frameLeases.get(params.frameId);
     if (grant.kind === 'recovery_run') {
       if (!lease || lease.grantId !== grant.grantId || lease.expiresAtMs < nowMs) {
-        return { status: 'denied', summary: 'frameId 无效或已过期，禁止用旧画面点击', failureReason: 'STALE_FRAME_ID' };
+        return {
+          status: 'denied',
+          summary: tai('ai.tools.rec.staleFrameId', 'frameId 无效或已过期，禁止用旧画面点击'),
+          failureReason: 'STALE_FRAME_ID',
+        };
       }
     }
 
@@ -532,33 +617,51 @@ export class SmartRecoveryController {
     ) {
       return {
         status: 'denied',
-        summary: '最新帧检测到锁屏、切屏、连接代次或显示器漂移，已阻断点击',
+        summary: tai(
+          'ai.tools.rec.liveDriftClick',
+          '最新帧检测到锁屏、切屏、连接代次或显示器漂移，已阻断点击',
+        ),
         failureReason: 'LIVE_REVERIFY_DRIFT',
       };
     }
     if (lease && (latest.orientation !== lease.orientation || latest.frameSignature !== lease.frameSignature)) {
       return {
         status: 'denied',
-        summary: '屏幕已旋转或界面已变化（玩家可能已接管），旧目标失效，拒绝点击',
+        summary: tai(
+          'ai.tools.rec.screenChangedClick',
+          '屏幕已旋转或界面已变化（玩家可能已接管），旧目标失效，拒绝点击',
+        ),
         failureReason: 'SCREEN_CHANGED_BEFORE_CLICK',
       };
     }
 
     const liveTarget = latest.targets.find((t) => t.targetId === params.targetId);
     if (!liveTarget || !liveTarget.visible || !liveTarget.unique) {
-      return { status: 'denied', summary: '目标在最新帧中不存在或不唯一', failureReason: 'TARGET_NOT_UNIQUE' };
+      return {
+        status: 'denied',
+        summary: tai('ai.tools.rec.targetNotUnique', '目标在最新帧中不存在或不唯一'),
+        failureReason: 'TARGET_NOT_UNIQUE',
+      };
     }
     if (FORBIDDEN_RECOVERY_SEMANTICS.has(liveTarget.semantic) || liveTarget.semantic === 'unknown') {
       return {
         status: 'denied',
-        summary: `目标语义 "${liveTarget.semantic}" 属于禁止自动执行的敏感/消费操作`,
+        summary: tai(
+          'ai.tools.rec.forbiddenSemantic',
+          '目标语义 "{{semantic}}" 属于禁止自动执行的敏感/消费操作',
+          { semantic: liveTarget.semantic },
+        ),
         failureReason: `FORBIDDEN_SEMANTIC:${liveTarget.semantic}`,
       };
     }
 
     // Re-check revocation right before dispatch (handles concurrent stop+click race)
     if (grant.revoked) {
-      return { status: 'denied', summary: '派发前授权已被撤销', failureReason: 'REVOKED_BEFORE_DISPATCH' };
+      return {
+        status: 'denied',
+        summary: tai('ai.tools.rec.revokedBeforeDispatch', '派发前授权已被撤销'),
+        failureReason: 'REVOKED_BEFORE_DISPATCH',
+      };
     }
 
     const clickRes = this.controller.clickTarget(liveTarget.targetId, params.operationId, grant.displayId);
@@ -575,7 +678,10 @@ export class SmartRecoveryController {
         actor: 'ai_recovery',
         actionId: `game.click:${liveTarget.targetId}`,
         expected: params.purpose,
-        observed: `点击结果=${clickRes.status}，点击后页面=${clickRes.observedPageAfter}`,
+        observed: tai('ai.tools.rec.clickObserved', '点击结果={{status}}，点击后页面={{page}}', {
+          status: clickRes.status,
+          page: clickRes.observedPageAfter,
+        }),
         outcome: clickRes.status === 'confirmed' ? 'recovered' : 'unknown',
         attemptState: clickRes.status === 'confirmed' ? 'confirmed' : 'unknown_outcome',
       });
@@ -583,7 +689,15 @@ export class SmartRecoveryController {
 
     const out: StructuredToolOutput = {
       status: clickRes.status === 'confirmed' ? 'ok' : 'failed',
-      summary: `已执行单次点击 ${liveTarget.label}：${clickRes.status}（新页面：${clickRes.observedPageAfter}）`,
+      summary: tai(
+        'ai.tools.rec.clickSummary',
+        '已执行单次点击 {{label}}：{{status}}（新页面：{{page}}）',
+        {
+          label: liveTarget.label,
+          status: clickRes.status,
+          page: clickRes.observedPageAfter,
+        },
+      ),
       data: {
         operationId: params.operationId,
         targetId: liveTarget.targetId,
@@ -620,7 +734,9 @@ export function diffBattleTraces(
         firstDivergenceIndex: i,
         simulatedStep: sim,
         actualStep: act,
-        likelyCause: !act ? '实战提前中断或缺少后续步骤' : '实战出现计划外额外步骤',
+        likelyCause: !act
+          ? tai('ai.tools.rec.traceMissingSteps', '实战提前中断或缺少后续步骤')
+          : tai('ai.tools.rec.traceExtraSteps', '实战出现计划外额外步骤'),
       };
     }
     if (sim.wave !== act.wave || sim.turn !== act.turn || sim.action !== act.action) {
@@ -629,7 +745,18 @@ export function diffBattleTraces(
         firstDivergenceIndex: i,
         simulatedStep: sim,
         actualStep: act,
-        likelyCause: `动作或回合分歧：预期 W${sim.wave}T${sim.turn} ${sim.action}，实际 W${act.wave}T${act.turn} ${act.action}`,
+        likelyCause: tai(
+          'ai.tools.rec.traceActionDiff',
+          '动作或回合分歧：预期 W{{simWave}}T{{simTurn}} {{simAction}}，实际 W{{actWave}}T{{actTurn}} {{actAction}}',
+          {
+            simWave: sim.wave,
+            simTurn: sim.turn,
+            simAction: sim.action,
+            actWave: act.wave,
+            actTurn: act.turn,
+            actAction: act.action,
+          },
+        ),
       };
     }
     if (sim.npAfter !== undefined && act.npAfter !== undefined && Math.abs(sim.npAfter - act.npAfter) >= 5) {
@@ -638,7 +765,11 @@ export function diffBattleTraces(
         firstDivergenceIndex: i,
         simulatedStep: sim,
         actualStep: act,
-        likelyCause: `充能分歧（预期 ${sim.npAfter}% vs 实际 ${act.npAfter}%）：请核对技能强化版本、被动或助战礼装`,
+        likelyCause: tai(
+          'ai.tools.rec.traceNpDiff',
+          '充能分歧（预期 {{simNp}}% vs 实际 {{actNp}}%）：请核对技能强化版本、被动或助战礼装',
+          { simNp: sim.npAfter, actNp: act.npAfter },
+        ),
       };
     }
     if (sim.damage !== undefined && act.damage !== undefined && act.damage < sim.damage * 0.95) {
@@ -647,7 +778,11 @@ export function diffBattleTraces(
         firstDivergenceIndex: i,
         simulatedStep: sim,
         actualStep: act,
-        likelyCause: `伤害低于模拟下界（预期 >=${sim.damage} vs 实际 ${act.damage}）：请核对星图节点、礼装等级或克制`,
+        likelyCause: tai(
+          'ai.tools.rec.traceDamageDiff',
+          '伤害低于模拟下界（预期 >={{simDmg}} vs 实际 {{actDmg}}）：请核对星图节点、礼装等级或克制',
+          { simDmg: sim.damage, actDmg: act.damage },
+        ),
       };
     }
   }
@@ -660,7 +795,7 @@ export function registerRecoveryAndTraceTools(
 ): void {
   registry.register({
     name: 'battle.traceDiff',
-    label: '对照实战日志与模拟轨迹',
+    label: tai('ai.tools.rec.traceDiffLabel', '对照实战日志与模拟轨迹'),
     description: 'Align live battle logs against simulated trace and pinpoint the first divergence.',
     effect: 'local_compute',
     allowedScopes: ['chat', 'recovery', 'mcp'],
@@ -681,8 +816,11 @@ export function registerRecoveryAndTraceTools(
       return {
         status: 'ok',
         summary: diff.matched
-          ? '实战轨迹与模拟完全一致'
-          : `在第 ${(diff.firstDivergenceIndex ?? 0) + 1} 步发现首次分歧：${diff.likelyCause}`,
+          ? tai('ai.tools.rec.traceMatched', '实战轨迹与模拟完全一致')
+          : tai('ai.tools.rec.traceDiverged', '在第 {{step}} 步发现首次分歧：{{cause}}', {
+              step: (diff.firstDivergenceIndex ?? 0) + 1,
+              cause: diff.likelyCause,
+            }),
         data: diff,
       };
     },
@@ -691,7 +829,7 @@ export function registerRecoveryAndTraceTools(
   // Privileged game tools: NEVER allowed in MCP, strictly gated by grant + scope inside SmartRecoveryController
   registry.register({
     name: 'game.capture',
-    label: '受控截取脱敏游戏画面',
+    label: tai('ai.tools.rec.captureToolLabel', '受控截取脱敏游戏画面'),
     description: 'Capture one redacted frame from the bound MaaFramework controller under an explicit recovery or single-capture grant.',
     effect: 'privileged_game_read',
     allowedScopes: ['recovery', 'chat'],
@@ -718,7 +856,7 @@ export function registerRecoveryAndTraceTools(
 
   registry.register({
     name: 'game.click',
-    label: '受控执行宿主复核的单次点击',
+    label: tai('ai.tools.rec.clickToolLabel', '受控执行宿主复核的单次点击'),
     description: 'Dispatch one host-verified click by issued frameId, targetId, and one-time operationId.',
     effect: 'privileged_game_input',
     allowedScopes: ['recovery', 'chat'],

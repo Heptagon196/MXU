@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
   ArrowRight,
@@ -30,6 +31,7 @@ import {
  * (1 click skips 1 item). Offline or download failures always allow skipping into the app.
  */
 export function AppBootScreen() {
+  const { t } = useTranslation('fgaa');
   const chaldeaStatus = useChaldeaDataStore((s) => s.status);
   const chaldeaGateActive = useChaldeaDataStore((s) => s.bootGateActive);
   const chaldeaSkipped = useChaldeaDataStore((s) => s.bootSkipped);
@@ -114,21 +116,21 @@ export function AppBootScreen() {
   const autoErrorMessage =
     autoBootError ||
     autoStatus?.lastError ||
-    '网络连接异常，请重试、切换加速线路或跳过先进入应用。';
+    t('boot.autoNetworkErrorFallback');
 
   const autoPhaseLabel = (() => {
     if (autoProgress?.currentFileLabel) return autoProgress.currentFileLabel;
     if (autoProgress?.message) return autoProgress.message;
     if (autoProgress?.phase === 'extracting' || autoStatus?.state === 'verifying') {
-      return '正在校验 SHA-256 并组装组件…';
+      return t('boot.autoPhaseVerifying');
     }
     if (autoProgress?.phase === 'self_check' || autoStatus?.state === 'loading') {
-      return '正在加载运行库并自检 OCR 模型…';
+      return t('boot.autoPhaseLoading');
     }
     if (autoBootPhase === 'downloading') {
-      return '正在下载 MaaFramework 与中英文 OCR 模型…';
+      return t('boot.autoPhaseDownloading');
     }
-    return '正在检查自动化组件…';
+    return t('boot.autoPhaseChecking');
   })();
 
   return (
@@ -149,40 +151,39 @@ export function AppBootScreen() {
           className="h-[68px] w-[68px] rounded-[18px] border border-border bg-bg-secondary p-2.5 shadow-md"
         />
         <h1 className="mt-3 text-2xl font-bold tracking-wider text-text-primary">FGAA</h1>
-        <p className="mt-0.5 text-xs text-text-secondary">FGO Automation &amp; Assistant</p>
+        <p className="mt-0.5 text-xs text-text-secondary">{t('boot.brandSubtitle')}</p>
 
         {/* Fast local-cache check state (typically ~15ms, zero clutter) */}
         {!showDetailedCards && (
           <div className="mt-6 w-full max-w-[280px] space-y-2.5">
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
-              <div
-                className="fgaa-boot-bar h-full w-[45%] rounded-full"
-                style={{ backgroundColor: 'var(--color-accent, #2563eb)' }}
-              />
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-tertiary">
+              <div className="fgaa-boot-bar h-full w-[45%] rounded-full bg-accent" />
             </div>
-            <p className="text-[11px] text-text-secondary">正在检查本地图鉴与自动化组件…</p>
+            <p className="text-[11px] text-text-secondary">{t('boot.checkingLocal')}</p>
             {slowCheckElapsed && (
               <div className="space-y-2 pt-2">
                 <p className="text-[10px] text-text-muted">
-                  图鉴:{chaldeaGateActive ? chaldeaStatus.phase : '已就绪'} · 组件:
-                  {autoGateActive ? autoBootPhase : '已就绪'} · 桥接:{pathsReady ? '就绪' : '连接中'}
+                  {t('boot.slowCheckStatus', {
+                    chaldea: chaldeaGateActive ? chaldeaStatus.phase : t('boot.ready'),
+                    component: autoGateActive ? autoBootPhase : t('boot.ready'),
+                    bridge: pathsReady ? t('boot.bridgeReady') : t('boot.bridgeConnecting'),
+                  })}
                 </p>
                 <div className="flex items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={() => location.reload()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-secondary px-3 py-1.5 text-[11px] font-medium text-text-primary hover:bg-bg-hover"
+                    className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-border bg-bg-secondary px-3 py-1.5 text-[11px] font-medium text-text-primary hover:bg-bg-hover"
                   >
                     <RefreshCw size={12} />
-                    <span>重试</span>
+                    <span>{t('retry')}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleForceEnterApp}
-                    style={{ backgroundColor: 'var(--color-accent, #2563eb)' }}
-                    className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-95"
+                    className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg accent-action px-3 py-1.5 text-[11px] font-semibold"
                   >
-                    <span>直接进入应用</span>
+                    <span>{t('boot.enterAppDirectly')}</span>
                     <ArrowRight size={12} />
                   </button>
                 </div>
@@ -201,43 +202,39 @@ export function AppBootScreen() {
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
-                  <BookOpen
-                    size={15}
-                    className="shrink-0"
-                    style={{ color: 'var(--color-accent, #2563eb)' }}
-                  />
+                  <BookOpen size={15} className="shrink-0 text-accent" />
                   <span className="truncate text-xs font-semibold text-text-primary">
-                    Chaldea 图鉴数据
+                    {t('boot.chaldeaCardTitle')}
                   </span>
-                  <span className="shrink-0 text-[10px] text-text-muted">约 5 MB</span>
+                  <span className="shrink-0 text-[10px] text-text-muted">
+                    {t('boot.chaldeaApproxSize')}
+                  </span>
                 </div>
                 {chaldeaStatus.ready || (!chaldeaGateActive && !chaldeaSkipped) ? (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                     <CheckCircle2 size={12} />
-                    <span>已就绪</span>
+                    <span>{t('boot.ready')}</span>
                   </span>
                 ) : chaldeaSkipped &&
                   (chaldeaStatus.phase === 'downloading' || chaldeaStatus.phase === 'compiling') ? (
-                  <span
-                    className="shrink-0 rounded-full bg-bg-tertiary px-2 py-0.5 font-mono text-[11px] font-medium"
-                    style={{ color: 'var(--color-accent, #2563eb)' }}
-                  >
-                    后台下载中 {chaldeaStatus.progress > 0 ? `${chaldeaPct}%` : ''}
+                  <span className="shrink-0 rounded-full bg-bg-tertiary px-2 py-0.5 font-mono text-[11px] font-medium text-accent">
+                    {t('boot.backgroundDownloading', {
+                      pct: chaldeaStatus.progress > 0 ? `${chaldeaPct}%` : '',
+                    })}
                   </span>
                 ) : chaldeaSkipped ? (
                   <span className="shrink-0 rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-medium text-text-muted">
-                    已跳过
+                    {t('boot.skipped')}
                   </span>
                 ) : chaldeaIsError ? (
-                  <span className="shrink-0 rounded-full bg-red-500/15 px-2 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-400">
-                    下载失败
+                  <span className="shrink-0 rounded-full bg-error/10 px-2 py-0.5 text-[11px] font-medium text-error">
+                    {t('boot.downloadFailed')}
                   </span>
                 ) : (
-                  <span
-                    className="shrink-0 font-mono text-[11px] font-semibold"
-                    style={{ color: 'var(--color-accent, #2563eb)' }}
-                  >
-                    {chaldeaIsDownloading && chaldeaStatus.progress > 0 ? `${chaldeaPct}%` : '准备中…'}
+                  <span className="shrink-0 font-mono text-[11px] font-semibold text-accent">
+                    {chaldeaIsDownloading && chaldeaStatus.progress > 0
+                      ? `${chaldeaPct}%`
+                      : t('boot.preparing')}
                   </span>
                 )}
               </div>
@@ -246,30 +243,24 @@ export function AppBootScreen() {
                 <div className="mt-2.5 space-y-2">
                   {!chaldeaIsError && (
                     <>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-tertiary">
                         {chaldeaIsDownloading && chaldeaStatus.progress > 0 ? (
                           <div
-                            className="h-full rounded-full transition-all duration-200 ease-out"
-                            style={{
-                              width: `${chaldeaPct}%`,
-                              backgroundColor: 'var(--color-accent, #2563eb)',
-                            }}
+                            className="h-full rounded-full bg-accent transition-all duration-200 ease-out"
+                            style={{ width: `${chaldeaPct}%` }}
                           />
                         ) : (
-                          <div
-                            className="fgaa-boot-bar h-full w-[45%] rounded-full"
-                            style={{ backgroundColor: 'var(--color-accent, #2563eb)' }}
-                          />
+                          <div className="fgaa-boot-bar h-full w-[45%] rounded-full bg-accent" />
                         )}
                       </div>
                       <div className="flex items-center justify-between gap-2 text-[11px] text-text-secondary">
                         <span className="truncate">
                           {chaldeaStatus.detail ||
                             (chaldeaStatus.phase === 'compiling'
-                              ? '正在构建本地高速图鉴索引…'
+                              ? t('boot.chaldeaPhaseCompiling')
                               : chaldeaStatus.phase === 'downloading'
-                                ? '正在下载图鉴数据…'
-                                : '正在检查本地图鉴缓存…')}
+                                ? t('boot.chaldeaPhaseDownloading')
+                                : t('boot.chaldeaPhaseChecking'))}
                         </span>
                       </div>
                       {chaldeaIsDownloading && chaldeaStatus.currentFile && (
@@ -283,14 +274,14 @@ export function AppBootScreen() {
                   {chaldeaIsError && (
                     <div
                       role="alert"
-                      className="rounded-xl border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-600 dark:text-red-400"
+                      className="rounded-xl border border-error/30 bg-error/10 px-3 py-2 text-[11px] text-error"
                     >
                       <div className="flex items-start gap-1.5">
                         <AlertCircle size={13} className="mt-0.5 shrink-0" />
                         <p className="min-w-0 flex-1 break-words">
                           {chaldeaStatus.error ||
                             chaldeaStatus.detail ||
-                            '网络连接异常，请重试、切换数据源或跳过先进入应用。'}
+                            t('boot.chaldeaNetworkErrorFallback')}
                         </p>
                       </div>
                     </div>
@@ -302,37 +293,46 @@ export function AppBootScreen() {
                         type="button"
                         id="fgaa-boot-retry-chaldea"
                         onClick={handleRetryChaldea}
-                        style={{ backgroundColor: 'var(--color-accent, #2563eb)' }}
-                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-95"
+                        className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg accent-action px-2.5 py-1.5 text-[11px] font-semibold"
                       >
                         <RefreshCw size={12} />
-                        <span>重试</span>
+                        <span>{t('retry')}</span>
                       </button>
                     )}
                     <button
                       type="button"
                       id="fgaa-boot-toggle-chaldea-mirror"
                       onClick={handleToggleChaldeaMirror}
-                      className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-[11px] font-medium text-text-primary hover:bg-bg-hover"
+                      className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-[11px] font-medium text-text-primary hover:bg-bg-hover"
                     >
-                      <Globe size={12} style={{ color: 'var(--color-accent, #2563eb)' }} />
-                      <span>{chaldeaStatus.mirrorCn ? '国内镜像' : '国际源'}</span>
+                      <Globe size={12} className="text-accent" />
+                      <span>
+                        {chaldeaStatus.mirrorCn ? t('boot.mirrorCn') : t('boot.mirrorGlobal')}
+                      </span>
                     </button>
                     <button
                       type="button"
                       id="fgaa-boot-skip-chaldea"
                       onClick={() => skipChaldeaBoot()}
-                      className="ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                      className="ml-auto inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary"
                     >
                       {remainingBlockingCount === 1 ? (
                         <>
-                          <span>{chaldeaIsDownloading ? '后台下载并进入' : '跳过并进入应用'}</span>
+                          <span>
+                            {chaldeaIsDownloading
+                              ? t('boot.continueInBackgroundAndEnter')
+                              : t('boot.skipAndEnter')}
+                          </span>
                           <ArrowRight size={12} />
                         </>
                       ) : (
                         <>
                           <SkipForward size={12} />
-                          <span>{chaldeaIsDownloading ? '后台继续' : '跳过此项'}</span>
+                          <span>
+                            {chaldeaIsDownloading
+                              ? t('boot.continueInBackground')
+                              : t('boot.skipItem')}
+                          </span>
                         </>
                       )}
                     </button>
@@ -348,37 +348,32 @@ export function AppBootScreen() {
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
-                  <Cpu
-                    size={15}
-                    className="shrink-0"
-                    style={{ color: 'var(--color-accent, #2563eb)' }}
-                  />
+                  <Cpu size={15} className="shrink-0 text-accent" />
                   <span className="truncate text-xs font-semibold text-text-primary">
-                    自动化组件（MaaFramework + OCR）
+                    {t('automationComponent.sectionTitle')}
                   </span>
                   <span className="shrink-0 font-mono text-[10px] text-text-muted">
-                    {autoStatus ? formatBytesMiB(autoStatus.downloadTotalBytes) : '约 80–117 MiB'}
+                    {autoStatus
+                      ? formatBytesMiB(autoStatus.downloadTotalBytes)
+                      : t('boot.autoApproxSize')}
                   </span>
                 </div>
                 {!autoGateActive && !autoSkipped ? (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                     <CheckCircle2 size={12} />
-                    <span>已就绪</span>
+                    <span>{t('boot.ready')}</span>
                   </span>
                 ) : autoSkipped ? (
                   <span className="shrink-0 rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-medium text-text-muted">
-                    已跳过
+                    {t('boot.skipped')}
                   </span>
                 ) : autoIsError ? (
-                  <span className="shrink-0 rounded-full bg-red-500/15 px-2 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-400">
-                    安装失败
+                  <span className="shrink-0 rounded-full bg-error/10 px-2 py-0.5 text-[11px] font-medium text-error">
+                    {t('boot.installFailed')}
                   </span>
                 ) : (
-                  <span
-                    className="shrink-0 font-mono text-[11px] font-semibold"
-                    style={{ color: 'var(--color-accent, #2563eb)' }}
-                  >
-                    {autoIsDownloading && autoPct > 0 ? `${autoPct}%` : '准备中…'}
+                  <span className="shrink-0 font-mono text-[11px] font-semibold text-accent">
+                    {autoIsDownloading && autoPct > 0 ? `${autoPct}%` : t('boot.preparing')}
                   </span>
                 )}
               </div>
@@ -387,20 +382,14 @@ export function AppBootScreen() {
                 <div className="mt-2.5 space-y-2">
                   {!autoIsError && (
                     <>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-tertiary">
                         {autoIsDownloading && autoPct > 0 ? (
                           <div
-                            className="h-full rounded-full transition-all duration-200 ease-out"
-                            style={{
-                              width: `${autoPct}%`,
-                              backgroundColor: 'var(--color-accent, #2563eb)',
-                            }}
+                            className="h-full rounded-full bg-accent transition-all duration-200 ease-out"
+                            style={{ width: `${autoPct}%` }}
                           />
                         ) : (
-                          <div
-                            className="fgaa-boot-bar h-full w-[45%] rounded-full"
-                            style={{ backgroundColor: 'var(--color-accent, #2563eb)' }}
-                          />
+                          <div className="fgaa-boot-bar h-full w-[45%] rounded-full bg-accent" />
                         )}
                       </div>
                       <div className="flex items-center justify-between gap-2 text-[11px] text-text-secondary">
@@ -413,8 +402,12 @@ export function AppBootScreen() {
                       </div>
                       {autoProgress?.currentRoute && (
                         <p className="truncate text-[10px] text-text-muted">
-                          当前线路：{autoProgress.currentRoute}
-                          {autoProgress.currentRouteThirdParty ? '（第三方加速）' : ''}
+                          {t('boot.currentRoute', {
+                            route: autoProgress.currentRoute,
+                            suffix: autoProgress.currentRouteThirdParty
+                              ? t('automationComponent.thirdPartyTag')
+                              : '',
+                          })}
                         </p>
                       )}
                     </>
@@ -423,7 +416,7 @@ export function AppBootScreen() {
                   {autoIsError && (
                     <div
                       role="alert"
-                      className="rounded-xl border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-600 dark:text-red-400"
+                      className="rounded-xl border border-error/30 bg-error/10 px-3 py-2 text-[11px] text-error"
                     >
                       <div className="flex items-start gap-1.5">
                         <AlertCircle size={13} className="mt-0.5 shrink-0" />
@@ -438,37 +431,36 @@ export function AppBootScreen() {
                         type="button"
                         id="fgaa-boot-retry-automation"
                         onClick={() => void retryAutoBoot()}
-                        style={{ backgroundColor: 'var(--color-accent, #2563eb)' }}
-                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-95"
+                        className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg accent-action px-2.5 py-1.5 text-[11px] font-semibold"
                       >
                         <RefreshCw size={12} />
-                        <span>重试</span>
+                        <span>{t('retry')}</span>
                       </button>
                     )}
                     <button
                       type="button"
                       id="fgaa-boot-toggle-automation-accel"
                       onClick={handleCycleAutoAccelerator}
-                      className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-[11px] font-medium text-text-primary hover:bg-bg-hover"
+                      className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-[11px] font-medium text-text-primary hover:bg-bg-hover"
                     >
-                      <Globe size={12} style={{ color: 'var(--color-accent, #2563eb)' }} />
+                      <Globe size={12} className="text-accent" />
                       <span>{formatAcceleratorModeLabel(autoStatus?.accelerator)}</span>
                     </button>
                     <button
                       type="button"
                       id="fgaa-boot-skip-automation"
                       onClick={skipAutoBoot}
-                      className="ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                      className="ml-auto inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary"
                     >
                       {remainingBlockingCount === 1 ? (
                         <>
-                          <span>跳过并进入应用</span>
+                          <span>{t('boot.skipAndEnter')}</span>
                           <ArrowRight size={12} />
                         </>
                       ) : (
                         <>
                           <SkipForward size={12} />
-                          <span>跳过此项</span>
+                          <span>{t('boot.skipItem')}</span>
                         </>
                       )}
                     </button>
@@ -477,9 +469,7 @@ export function AppBootScreen() {
               )}
             </section>
 
-            <p className="pt-1 text-center text-[10px] text-text-muted">
-              首次启动会自动准备图鉴与自动化组件，可逐项跳过（保留断点）；无网络或失败时也可跳过先进入应用，后续启动将从本地秒开。
-            </p>
+            <p className="pt-1 text-center text-[10px] text-text-muted">{t('boot.footerHint')}</p>
           </div>
         )}
       </div>

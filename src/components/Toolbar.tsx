@@ -1354,14 +1354,21 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     });
 
     scheduleService.setNotifyCallback(async (inst, policy, slotLabel) => {
-      const title = policy.notificationTitle?.trim() || policy.name || 'FGAA 定时提醒';
+      const title =
+        policy.notificationTitle?.trim() ||
+        policy.name ||
+        t('fgaa:scheduleExtra.defaultNotifyTitle');
       const body =
         policy.notificationBody?.trim() ||
-        `定时提醒「${policy.name}」已到点（${slotLabel}，实例：${inst.name}）`;
+        t('fgaa:scheduleExtra.defaultNotifyDueBody', {
+          name: policy.name,
+          slot: slotLabel,
+          instance: inst.name,
+        });
 
       addLogRef.current(inst.id, {
         type: 'info',
-        message: `[定时弹窗提醒] ${title}：${body}`,
+        message: t('fgaa:scheduleExtra.notifyLogLine', { title, body }),
       });
 
       await deliverReminderNotification({
@@ -1387,7 +1394,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         const evalRes = sharedPlanStore.evaluateReminders(scope, now.toISOString(), true);
         for (const rem of [...evalRes.dispatched, ...evalRes.missedInApp]) {
           await deliverReminderNotification({
-            title: `长期计划提醒 · ${rem.eventType}`,
+            title: t('fgaa:scheduleExtra.planReminderTitle', { eventType: rem.eventType }),
             body: rem.message,
             source: 'long_term_plan',
             planId: rem.planId,

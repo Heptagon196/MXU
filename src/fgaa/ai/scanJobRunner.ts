@@ -7,6 +7,7 @@ import type { HostInteractionManager } from './interactionTools';
 import type { LongTaskCenter } from './longTaskCenter';
 import type { JobExecutionContext, ResumableJobScheduler } from './taskScheduler';
 import type { LongTaskRecord, ProfileScope } from './types';
+import { tai } from './aiLocaleText';
 
 export interface ScanPageFrameResult {
   pageId: string;
@@ -128,17 +129,27 @@ export class ControlledScanCoordinator {
     const totalUnits = params.pages.length + (params.followUpLocalUnits?.length ?? 0);
     const job = await this.center.submitJob({
       jobType: 'account_scan',
-      title: params.title ?? `补扫账号资料（${params.pages.join(' / ')}）`,
+      title:
+        params.title ??
+        tai('ai.rt.scan.defaultTitle', '补扫账号资料（{{pages}}）', {
+          pages: params.pages.join(' / '),
+        }),
       scope: params.scope,
       sessionScope: 'chat',
-      modelLabel: 'MaaFramework 受控扫描',
-      dataScopeSummary: `${params.scope.region} · ${params.deviceLabel} · ${params.dataDestination === 'allow_summary_to_model' ? '允许摘要给模型' : '仅本地计算'}`,
+      modelLabel: tai('ai.rt.scan.modelLabel', 'MaaFramework 受控扫描'),
+      dataScopeSummary: `${params.scope.region} · ${params.deviceLabel} · ${
+        params.dataDestination === 'allow_summary_to_model'
+          ? tai('ai.rt.scan.destAllowModel', '允许摘要给模型')
+          : tai('ai.rt.scan.destLocalOnly', '仅本地计算')
+      }`,
       sourceSessionId: params.sourceSessionId,
       requiresGame: true,
       targetDeviceLabel: params.deviceLabel,
-      pendingGameAction: `受控只读扫描：${params.pages.join('、')}`,
+      pendingGameAction: tai('ai.rt.scan.pendingAction', '受控只读扫描：{{pages}}', {
+        pages: params.pages.join('、'),
+      }),
       total: totalUnits,
-      unit: '步',
+      unit: tai('ai.rt.scan.unitStep', '步'),
       inputSnapshot: {
         deviceId: params.deviceId,
         deviceLabel: params.deviceLabel,
@@ -200,10 +211,13 @@ export class ControlledScanCoordinator {
       });
       if (!conn.connected) {
         ctx.markAwaitingConfirmation({
-          waitingReason: conn.reason ?? '游戏实例未连接，请连接后确认继续扫描',
-          nextStepHint: '连接游戏后点继续，或改为导入/手填',
+          waitingReason:
+            conn.reason ?? tai('ai.rt.scan.notConnected', '游戏实例未连接，请连接后确认继续扫描'),
+          nextStepHint: tai('ai.rt.scan.connectHint', '连接游戏后点继续，或改为导入/手填'),
           targetDeviceLabel: ctx.job.targetDeviceLabel,
-          pendingGameAction: `继续扫描 ${remainingPages[0]}`,
+          pendingGameAction: tai('ai.rt.scan.continueScanPage', '继续扫描 {{page}}', {
+            page: remainingPages[0],
+          }),
         });
         return;
       }
@@ -240,16 +254,28 @@ export class ControlledScanCoordinator {
 
             if (frame.hazard) {
               const hazardText: Record<string, string> = {
-                login_screen: '检测到登录界面，已立即暂停只读扫描',
-                verification_prompt: '检测到验证弹窗，已立即暂停只读扫描',
-                account_mismatch: '检测到账号与绑定档案不符，已阻止继续扫描并保留原结果',
-                spending_dialog: '检测到消费/消耗确认界面，已立即中止只读操作',
+                login_screen: tai('ai.rt.scan.hazardLogin', '检测到登录界面，已立即暂停只读扫描'),
+                verification_prompt: tai('ai.rt.scan.hazardVerify', '检测到验证弹窗，已立即暂停只读扫描'),
+                account_mismatch: tai(
+                  'ai.rt.scan.hazardMismatch',
+                  '检测到账号与绑定档案不符，已阻止继续扫描并保留原结果',
+                ),
+                spending_dialog: tai(
+                  'ai.rt.scan.hazardSpending',
+                  '检测到消费/消耗确认界面，已立即中止只读操作',
+                ),
               };
               ctx.markAwaitingConfirmation({
-                waitingReason: hazardText[frame.hazard] ?? `检测到异常界面(${frame.hazard})，已暂停`,
-                nextStepHint: '请手动处理游戏界面后再决定继续或取消',
+                waitingReason:
+                  hazardText[frame.hazard] ??
+                  tai('ai.rt.scan.hazardGeneric', '检测到异常界面({{hazard}})，已暂停', {
+                    hazard: frame.hazard,
+                  }),
+                nextStepHint: tai('ai.rt.scan.hazardHint', '请手动处理游戏界面后再决定继续或取消'),
                 targetDeviceLabel: ctx.job.targetDeviceLabel,
-                pendingGameAction: `复核并继续扫描 ${frame.pageLabel}`,
+                pendingGameAction: tai('ai.rt.scan.reviewAndContinue', '复核并继续扫描 {{page}}', {
+                  page: frame.pageLabel,
+                }),
               });
               return;
             }
@@ -297,18 +323,28 @@ export class ControlledScanCoordinator {
 
             const commit = await ctx.commitUnit({
               stepId: `scan_${pageId}`,
-              stageLabel: `扫描 ${frame.pageLabel}`,
+              stageLabel: tai('ai.rt.scan.stageScanPage', '扫描 {{page}}', { page: frame.pageLabel }),
               unitId: pageDone ? `scan:${pageId}` : undefined,
               dedupeKey: `scan:${pageId}:${cursor ?? 'end'}`,
               nextCursor: pageDone ? null : cursor,
               completed: completedSet.size,
               total: totalUnits,
-              unit: '步',
+              unit: tai('ai.rt.scan.unitStep', '步'),
               summary: pageDone
-                ? `已完成 ${frame.pageLabel}（累计从者 ${collectedServants.length}，素材 ${collectedItems.length}）`
-                : `正在扫描 ${frame.pageLabel}`,
+                ? tai(
+                    'ai.rt.scan.pageDoneSummary',
+                    '已完成 {{page}}（累计从者 {{servants}}，素材 {{items}}）',
+                    {
+                      page: frame.pageLabel,
+                      servants: collectedServants.length,
+                      items: collectedItems.length,
+                    },
+                  )
+                : tai('ai.rt.scan.pageScanningSummary', '正在扫描 {{page}}', { page: frame.pageLabel }),
               requiresGameNext: moreScanPagesRemain,
-              pendingGameAction: moreScanPagesRemain ? `继续扫描 ${pageId}` : undefined,
+              pendingGameAction: moreScanPagesRemain
+                ? tai('ai.rt.scan.continueScanPage', '继续扫描 {{page}}', { page: pageId })
+                : undefined,
               status: isLastPageAndNoFollowUps ? 'completed' : 'running',
               statePatch: {
                 coveredPages: [...coveredPages],
@@ -361,17 +397,23 @@ export class ControlledScanCoordinator {
       const isFinal = i === remainingLocal.length - 1;
       const commit = await ctx.commitUnit({
         stepId: 'local_compute',
-        stageLabel: '基于已保存快照继续本地计算',
+        stageLabel: tai('ai.rt.scan.stageLocalCompute', '基于已保存快照继续本地计算'),
         unitId: `local:${unitId}`,
         dedupeKey: `local:${unitId}`,
         completed: completedSet.size,
         total: totalUnits,
-        unit: '步',
+        unit: tai('ai.rt.scan.unitStep', '步'),
         requiresGameNext: false,
         status: isFinal ? 'completed' : 'running',
         summary: isFinal
-          ? `扫描与本地计算全部完成（${completedSet.size}/${totalUnits}）`
-          : `已完成本地计算 ${completedSet.size}/${totalUnits}`,
+          ? tai('ai.rt.scan.allDoneSummary', '扫描与本地计算全部完成（{{completed}}/{{total}}）', {
+              completed: completedSet.size,
+              total: totalUnits,
+            })
+          : tai('ai.rt.scan.localDoneSummary', '已完成本地计算 {{completed}}/{{total}}', {
+              completed: completedSet.size,
+              total: totalUnits,
+            }),
         statePatch: {
           scanPhaseComplete: true,
         },

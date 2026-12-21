@@ -1,3 +1,4 @@
+use crate::app_lang::{current_app_lang, AppLang};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex, OnceLock,
@@ -25,15 +26,47 @@ pub fn get_minimize_to_tray() -> bool {
     MINIMIZE_TO_TRAY.load(Ordering::SeqCst)
 }
 
+pub(crate) fn tray_menu_labels(lang: AppLang) -> (&'static str, &'static str, &'static str, &'static str) {
+    match lang {
+        AppLang::ZhCn => ("显示主窗口", "开始任务", "停止任务", "退出"),
+        AppLang::ZhTw => ("顯示主視窗", "開始任務", "停止任務", "結束"),
+        AppLang::EnUs => ("Show Main Window", "Start Tasks", "Stop Tasks", "Quit"),
+        AppLang::JaJp => ("メインウィンドウを表示", "タスクを開始", "タスクを停止", "終了"),
+        AppLang::KoKr => ("메인 창 표시", "작업 시작", "작업 중지", "종료"),
+    }
+}
+
+fn build_tray_menu(app: &AppHandle, lang: AppLang) -> Result<Menu<Wry>, Box<dyn std::error::Error>> {
+    let (show_label, start_label, stop_label, quit_label) = tray_menu_labels(lang);
+    let show_i = MenuItem::with_id(app, "show", show_label, true, None::<&str>)?;
+    let start_i = MenuItem::with_id(app, "start", start_label, true, None::<&str>)?;
+    let stop_i = MenuItem::with_id(app, "stop", stop_label, true, None::<&str>)?;
+    let quit_i = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
+    Ok(Menu::with_items(app, &[&show_i, &start_i, &stop_i, &quit_i])?)
+}
+
+/// 动态更新托盘菜单语言
+pub fn update_tray_language(app: &AppHandle, lang: AppLang) -> Result<(), String> {
+    let tray_mutex = TRAY_ICON.get_or_init(|| Mutex::new(None));
+    let guard = tray_mutex
+        .lock()
+        .map_err(|e| format!("Failed to lock tray mutex: {}", e))?;
+
+    if let Some(tray) = guard.as_ref() {
+        let menu = build_tray_menu(app, lang)
+            .map_err(|e| format!("Failed to build tray menu: {}", e))?;
+        tray.set_menu(Some(menu))
+            .map_err(|e| format!("Failed to update tray menu: {}", e))?;
+        log::info!("Tray menu language updated: {}", lang.code());
+        Ok(())
+    } else {
+        Ok(())
+    }
+}
+
 /// 初始化系统托盘
 pub fn init_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    // 创建托盘菜单项
-    let show_i = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
-    let start_i = MenuItem::with_id(app, "start", "开始任务", true, None::<&str>)?;
-    let stop_i = MenuItem::with_id(app, "stop", "停止任务", true, None::<&str>)?;
-    let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-
-    let menu = Menu::with_items(app, &[&show_i, &start_i, &stop_i, &quit_i])?;
+    let menu = build_tray_menu(app, current_app_lang())?;
 
     // 获取图标
     let icon = app
@@ -196,5 +229,19 @@ pub fn update_tray_tooltip(tooltip: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err("Tray icon not initialized".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_labels_cover_all_five_languages() {
+        assert_eq!(tray_menu_labels(AppLang::ZhCn).0, "显示主窗口");
+        assert_eq!(tray_menu_labels(AppLang::ZhTw).0, "顯示主視窗");
+        assert_eq!(tray_menu_labels(AppLang::EnUs).0, "Show Main Window");
+        assert_eq!(tray_menu_labels(AppLang::JaJp).0, "メインウィンドウを表示");
+        assert_eq!(tray_menu_labels(AppLang::KoKr).0, "메인 창 표시");
     }
 }

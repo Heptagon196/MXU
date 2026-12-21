@@ -1,6 +1,18 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CloudDownload, Globe, Filter, Hand, RefreshCw, Trash2, Volume2 } from 'lucide-react';
+import {
+  CloudDownload,
+  Globe,
+  Filter,
+  Hand,
+  Loader2,
+  RefreshCw,
+  Trash2,
+  UserCheck,
+  Volume2,
+} from 'lucide-react';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { useSettingsNestedSubpage } from '@/components/SettingsPage';
 import {
   SettingsNavRow,
   SettingsPaneLayout,
@@ -20,8 +32,11 @@ import {
 import { useChaldeaDataStore } from './chaldea/chaldeaDataStore';
 import { formatBytes } from './chaldea/wikiHelpers';
 import { VoiceModelPanel } from './chaldea/voice/VoiceModelPanel';
-import { VOICE_MODEL_SPECS, type VoiceAsrStatus } from './chaldea/voice/types';
+import type { VoiceAsrStatus } from './chaldea/voice/types';
 import { getVoiceBridge } from './chaldea/voice/voiceBridge';
+import { ChaldeaAccountSyncModal } from './laplace/ChaldeaAccountSyncModal';
+import { chaldeaAccountStatus } from './laplace/laplaceWorkerClient';
+import type { ChaldeaAccountStatus } from './laplace/types';
 
 type ChaldeaGroupKey = keyof typeof chaldeaGroups;
 type ChaldeaSubGroupKey = ChaldeaGroupKey | 'voice';
@@ -35,18 +50,24 @@ const groupIcons: Record<ChaldeaGroupKey, typeof CloudDownload> = {
 
 export function ChaldeaSettingsPage({
   active,
-  embedded = false,
+  embedded: _embedded = false,
 }: {
   active: boolean;
   embedded?: boolean;
 }) {
+  void _embedded;
   const { t } = useTranslation('fgaa');
   const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
   const [values, setValues] = useState<ChaldeaSettings>();
   const [status, setStatus] = useState('loading');
   const [attempt, setAttempt] = useState(0);
   const [subGroup, setSubGroup] = useState<ChaldeaSubGroupKey | null>(null);
+  useSettingsNestedSubpage(subGroup !== null);
   const [voiceStatus, setVoiceStatus] = useState<VoiceAsrStatus | null>(null);
+  const [accountStatus, setAccountStatus] = useState<ChaldeaAccountStatus>({ loggedIn: false });
+  const [statusLoadError, setStatusLoadError] = useState<string | null>(null);
+  const [accountSyncOpen, setAccountSyncOpen] = useState(false);
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
   const dataStatus = useChaldeaDataStore((s) => s.status);
   const clearCache = useChaldeaDataStore((s) => s.clearCache);
   const isSyncing = dataStatus.phase === 'downloading' || dataStatus.phase === 'compiling';
@@ -81,16 +102,38 @@ export function ChaldeaSettingsPage({
   useEffect(() => {
     if (!active) return;
     let alive = true;
+    setStatusLoadError(null);
     void getVoiceBridge()
       .getStatus()
       .then((next) => {
         if (alive) setVoiceStatus(next);
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (alive) {
+          setStatusLoadError(
+            t('chaldeaSettings.loadStatusFailed', {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+        }
+      });
+    void chaldeaAccountStatus()
+      .then((next) => {
+        if (alive) setAccountStatus(next);
+      })
+      .catch((error) => {
+        if (alive) {
+          setStatusLoadError(
+            t('chaldeaSettings.loadStatusFailed', {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+        }
+      });
     return () => {
       alive = false;
     };
-  }, [active]);
+  }, [active, t]);
 
   useEffect(() => {
     const preventLoss = (event: BeforeUnloadEvent) => {
@@ -139,20 +182,18 @@ export function ChaldeaSettingsPage({
   if (subGroup === 'voice') {
     return (
       <SettingsPaneLayout>
-        <div className={embedded ? 'space-y-4' : 'space-y-4 max-w-4xl'}>
-          <SettingsSubpageHeader
-            headerId="settings:chaldea-voice"
-            depth={2}
-            title={t('chaldeaSettings.voice')}
-            backLabel={t('globals.chaldea')}
-            onBack={() => setSubGroup(null)}
-          />
-          <VoiceModelPanel
-            embedded
-            initialStatus={voiceStatus}
-            onStatusChange={(next) => setVoiceStatus(next)}
-          />
-        </div>
+        <SettingsSubpageHeader
+          headerId="settings:chaldea-voice"
+          depth={2}
+          title={t('chaldeaSettings.voice')}
+          backLabel={t('globals.chaldea')}
+          onBack={() => setSubGroup(null)}
+        />
+        <VoiceModelPanel
+          embedded
+          initialStatus={voiceStatus}
+          onStatusChange={(next) => setVoiceStatus(next)}
+        />
       </SettingsPaneLayout>
     );
   }
@@ -191,23 +232,37 @@ export function ChaldeaSettingsPage({
 
   return (
     <SettingsPaneLayout footer={saveBar}>
-      <div className={embedded ? 'space-y-4' : 'space-y-4 max-w-3xl'}>
+      {statusLoadError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-error/30 bg-error/10 px-3.5 py-2.5 text-xs text-error"
+        >
+          {statusLoadError}
+        </div>
+      )}
       {/* Quick Data Update Trigger + Native Rust Cache Summary */}
       <SettingsSectionBlock title={t('chaldeaSettings.updates')} description={t('chaldeaSettings.detail')}>
         <div className="space-y-3 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-sm font-medium text-text-primary">原生图鉴数据缓存</div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium text-text-primary">
+                {t('chaldeaSettings.nativeCacheTitle')}
+              </div>
               <p className="mt-0.5 text-xs text-text-secondary">
                 {dataStatus.ready
-                  ? `已就绪 · 从者 ${dataStatus.servantCount} / 礼装 ${dataStatus.ceCount} / 素材 ${dataStatus.itemCount} · 占用 ${formatBytes(dataStatus.cacheSizeBytes)}`
+                  ? t('chaldeaSettings.nativeCacheReady', {
+                      servants: dataStatus.servantCount,
+                      ces: dataStatus.ceCount,
+                      items: dataStatus.itemCount,
+                      size: formatBytes(dataStatus.cacheSizeBytes),
+                    })
                   : isSyncing
                     ? `${dataStatus.detail} (${Math.round((dataStatus.progress || 0) * 100)}%)`
-                    : '尚未下载本地图鉴数据'}
+                    : t('chaldeaSettings.nativeCacheEmpty')}
               </p>
               {dataStatus.updatedUtc && (
                 <p className="mt-0.5 font-mono text-[11px] text-text-muted">
-                  数据版本：{dataStatus.updatedUtc}
+                  {t('chaldeaSettings.dataVersion', { version: dataStatus.updatedUtc })}
                 </p>
               )}
             </div>
@@ -218,18 +273,22 @@ export function ChaldeaSettingsPage({
                 className={settingsPrimaryButtonClass}
                 onClick={() => sendChaldeaDataAction('refresh')}
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                <span>{isSyncing ? '更新中…' : '检查更新'}</span>
+                <RefreshCw className={`h-4 w-4 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span>
+                  {isSyncing
+                    ? t('chaldeaSettings.updating')
+                    : t('chaldeaSettings.checkUpdate')}
+                </span>
               </button>
               {dataStatus.hasCache && (
                 <button
                   type="button"
                   disabled={isSyncing}
                   className={settingsSecondaryButtonClass}
-                  onClick={() => void clearCache()}
+                  onClick={() => setConfirmClearCache(true)}
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>清除缓存</span>
+                  <Trash2 className="h-4 w-4" />
+                  <span>{t('chaldeaSettings.clearCache')}</span>
                 </button>
               )}
             </div>
@@ -246,7 +305,20 @@ export function ChaldeaSettingsPage({
       </SettingsSectionBlock>
 
       {values ? (
-        <SettingsSectionBlock title="分类设置">
+        <SettingsSectionBlock title={t('chaldeaSettings.categoriesTitle')}>
+          <SettingsNavRow
+            id="chaldea-nav-account"
+            icon={UserCheck}
+            iconTone={accountStatus.loggedIn ? 'emerald' : 'accent'}
+            title={t('laplace.teams.connectAccount')}
+            subtitle={t('laplace.account.subtitle')}
+            badge={
+              accountStatus.loggedIn
+                ? accountStatus.username || t('chaldeaSettings.accountConnected')
+                : t('laplace.account.tab.login')
+            }
+            onClick={() => setAccountSyncOpen(true)}
+          />
           <SettingsNavRow
             id="chaldea-nav-voice"
             icon={Volume2}
@@ -255,7 +327,7 @@ export function ChaldeaSettingsPage({
             subtitle={t('chaldeaSettings.voiceDetail')}
             badge={
               voiceStatus?.activeModelId
-                ? VOICE_MODEL_SPECS[voiceStatus.activeModelId].titleZh
+                ? t(`voiceAsr.models.${voiceStatus.activeModelId}.title`)
                 : t('voiceAsr.status.notInstalled')
             }
             onClick={() => setSubGroup('voice')}
@@ -279,7 +351,18 @@ export function ChaldeaSettingsPage({
         </SettingsSectionBlock>
       ) : (
         <div className="rounded-2xl border border-border bg-bg-secondary p-4 text-sm text-text-secondary space-y-2">
-          <p role="status">{status && t(`chaldeaSettings.${status}`)}</p>
+          {status === 'error' ? (
+            <p role="alert" className="text-error">
+              {t('chaldeaSettings.error')}
+            </p>
+          ) : (
+            <div role="status" className="flex items-center gap-2">
+              {status === 'loading' && (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" />
+              )}
+              <span>{status && t(`chaldeaSettings.${status}`)}</span>
+            </div>
+          )}
           {status === 'error' && (
             <button
               type="button"
@@ -291,7 +374,25 @@ export function ChaldeaSettingsPage({
           )}
         </div>
       )}
-      </div>
+      {accountSyncOpen && (
+        <ChaldeaAccountSyncModal
+          onStatusChanged={setAccountStatus}
+          onClose={() => setAccountSyncOpen(false)}
+        />
+      )}
+      <ConfirmDialog
+        open={confirmClearCache}
+        title={t('chaldeaSettings.clearCacheConfirmTitle')}
+        message={t('chaldeaSettings.clearCacheConfirmDesc')}
+        confirmText={t('chaldeaSettings.clearCache')}
+        cancelText={t('translation:common.cancel')}
+        destructive
+        onCancel={() => setConfirmClearCache(false)}
+        onConfirm={() => {
+          setConfirmClearCache(false);
+          void clearCache();
+        }}
+      />
     </SettingsPaneLayout>
   );
 }

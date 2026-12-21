@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import {
+  settingsInputClass,
+  settingsSecondaryButtonClass,
+} from '@/components/settings/SettingsPrimitives';
 import { ConfigSubpage } from './ConfigSubpage';
 import { bounds, globalDefaults, type GlobalKey } from './globalSettings';
 import { fineTuneSpecs } from './fineTune';
@@ -36,26 +40,33 @@ export function FineTuneField({
   }, [resetVersion, defaultValue]);
   const numeric = Number(value);
   const custom = value !== '' && (numeric < min || numeric > max || numeric % step !== 0);
+
   return (
-    <div className="fga-tune-card">
-      <div className="fga-tune-heading">
-        <div>
-          <label htmlFor={`tune-${name}`}>{label}</label>
-          <p>{t('globals.defaultValue', { value: `${defaultValue}${unit}` })}</p>
+    <div className="min-w-0 space-y-2.5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <label htmlFor={`tune-${name}`} className="block text-sm font-medium text-text-primary">
+            {label}
+          </label>
+          <p className="mt-0.5 text-xs text-text-secondary">
+            {t('globals.defaultValue', { value: `${defaultValue}${unit}` })}
+          </p>
         </div>
         <button
           type="button"
           aria-label={t('globals.fieldInfo', { name: label })}
           onClick={() => setInfo(true)}
+          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border bg-bg-primary text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
-          <Info size={22} />
+          <Info className="h-4 w-4" />
         </button>
       </div>
-      <div className="fga-tune-slider">
+
+      <div className="flex min-w-0 items-center gap-3">
         <input
           type="range"
           aria-label={t('globals.fieldSlider', { name: label })}
-          className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full accent-accent"
+          className="h-1.5 min-w-0 flex-1 cursor-pointer appearance-none rounded-full accent-accent"
           style={{
             background: `linear-gradient(to right, var(--color-accent) ${Math.min(100, Math.max(0, ((numeric - min) / (max - min)) * 100))}%, var(--color-border) 0)`,
           }}
@@ -75,18 +86,30 @@ export function FineTuneField({
           max={bounds(name)[1]}
           value={value}
           onChange={(event) => change(event.target.value)}
+          className={`${settingsInputClass} !w-24 shrink-0 text-right font-mono`}
         />
-        <span>{unit}</span>
+        {unit && <span className="shrink-0 text-xs text-text-secondary">{unit}</span>}
       </div>
-      {custom && <p className="fga-tune-custom">{t('globals.customTuneValue')}</p>}
+
+      {custom && (
+        <p className="text-xs text-amber-600 dark:text-amber-400">
+          {t('globals.customTuneValue')}
+        </p>
+      )}
+
       {info && (
         <ConfigSubpage compact title={label} onClose={() => setInfo(false)}>
-          <div className="fga-tune-info">
-            <p>{t('globals.defaultValue', { value: `${defaultValue}${unit}` })}</p>
-            <p>{t(`globals.tuneHints.${name}`)}</p>
-            <p>{t('globals.sliderRange', { min, max, step, unit })}</p>
+          <div className="space-y-3 p-1 text-sm text-text-primary">
+            <p className="text-xs text-text-secondary">
+              {t('globals.defaultValue', { value: `${defaultValue}${unit}` })}
+            </p>
+            <p className="leading-relaxed">{t(`globals.tuneHints.${name}`)}</p>
+            <p className="text-xs text-text-secondary">
+              {t('globals.sliderRange', { min, max, step, unit })}
+            </p>
             <button
               type="button"
+              className={settingsSecondaryButtonClass}
               onClick={() => {
                 change(String(defaultValue));
                 setInfo(false);

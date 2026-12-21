@@ -1,5 +1,6 @@
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
 import type { ProfileScope } from './types';
+import { tai } from './aiLocaleText';
 
 export interface RouteCapabilityInfo {
   questKey: string; // e.g. "CN/93000001/3"
@@ -186,7 +187,7 @@ export class DailyAutomationManager {
       return {
         allowed: false,
         action: 'pause_needs_new_auth',
-        reason: '未找到有效的日常托管授权',
+        reason: tai('ai.tools.daily.noAuth', '未找到有效的日常托管授权'),
         remainingRuns: 0,
         remainingAp: 0,
         remainingApples: 0,
@@ -196,7 +197,7 @@ export class DailyAutomationManager {
       return {
         allowed: false,
         action: 'pause_needs_new_auth',
-        reason: '账号或区服与批次授权不匹配',
+        reason: tai('ai.tools.daily.scopeMismatch', '账号或区服与批次授权不匹配'),
         remainingRuns: 0,
         remainingAp: 0,
         remainingApples: 0,
@@ -213,7 +214,7 @@ export class DailyAutomationManager {
       return {
         allowed: false,
         action: 'pause_needs_new_auth',
-        reason: '当前时间不在已批准的托管时间窗内',
+        reason: tai('ai.tools.daily.outsideWindow', '当前时间不在已批准的托管时间窗内'),
         remainingRuns: remRuns,
         remainingAp: remAp,
         remainingApples: remApples,
@@ -227,7 +228,11 @@ export class DailyAutomationManager {
         return {
           allowed: false,
           action: 'stop_target_reached',
-          reason: `目标素材 ${auth.targetItemId} 已达成（${gained}/${auth.targetItemCount}），立即停止`,
+          reason: tai(
+            'ai.tools.daily.targetReached',
+            '目标素材 {{itemId}} 已达成（{{gained}}/{{target}}），立即停止',
+            { itemId: auth.targetItemId, gained, target: auth.targetItemCount },
+          ),
           remainingRuns: remRuns,
           remainingAp: remAp,
           remainingApples: remApples,
@@ -240,7 +245,10 @@ export class DailyAutomationManager {
       return {
         allowed: false,
         action: 'stop_target_reached',
-        reason: `已达批准场次上限（${used.runs}/${auth.maxRuns}）`,
+        reason: tai('ai.tools.daily.maxRunsReached', '已达批准场次上限（{{used}}/{{max}}）', {
+          used: used.runs,
+          max: auth.maxRuns,
+        }),
         remainingRuns: 0,
         remainingAp: remAp,
         remainingApples: remApples,
@@ -250,7 +258,7 @@ export class DailyAutomationManager {
       return {
         allowed: false,
         action: 'stop_budget_exhausted',
-        reason: '默认禁止消耗圣晶石，请先重新授权或停止',
+        reason: tai('ai.tools.daily.sqForbidden', '默认禁止消耗圣晶石，请先重新授权或停止'),
         remainingRuns: remRuns,
         remainingAp: remAp,
         remainingApples: remApples,
@@ -260,7 +268,11 @@ export class DailyAutomationManager {
       return {
         allowed: false,
         action: 'stop_budget_exhausted',
-        reason: `苹果预算已耗尽（${used.applesUsed}/${auth.maxApples}），不会自动追加`,
+        reason: tai(
+          'ai.tools.daily.applesExhausted',
+          '苹果预算已耗尽（{{used}}/{{max}}），不会自动追加',
+          { used: used.applesUsed, max: auth.maxApples },
+        ),
         remainingRuns: remRuns,
         remainingAp: remAp,
         remainingApples: 0,
@@ -272,7 +284,11 @@ export class DailyAutomationManager {
       return {
         allowed: false,
         action: 'pause_needs_new_auth',
-        reason: `关卡 ${params.questKey} 不在已批准范围内，换本需要新授权`,
+        reason: tai(
+          'ai.tools.daily.questNotAllowed',
+          '关卡 {{questKey}} 不在已批准范围内，换本需要新授权',
+          { questKey: params.questKey },
+        ),
         remainingRuns: remRuns,
         remainingAp: remAp,
         remainingApples: remApples,
@@ -282,7 +298,11 @@ export class DailyAutomationManager {
       return {
         allowed: false,
         action: 'pause_needs_new_auth',
-        reason: `编队 ${params.draftId} 不在已批准范围内，换队需要新授权`,
+        reason: tai(
+          'ai.tools.daily.draftNotAllowed',
+          '编队 {{draftId}} 不在已批准范围内，换队需要新授权',
+          { draftId: params.draftId },
+        ),
         remainingRuns: remRuns,
         remainingAp: remAp,
         remainingApples: remApples,
@@ -295,7 +315,11 @@ export class DailyAutomationManager {
       return {
         allowed: false,
         action: 'pause_route_unavailable',
-        reason: `关卡 ${params.questKey} 已过期或导航路线不可用，暂停等待处理`,
+        reason: tai(
+          'ai.tools.daily.routeUnavailable',
+          '关卡 {{questKey}} 已过期或导航路线不可用，暂停等待处理',
+          { questKey: params.questKey },
+        ),
         remainingRuns: remRuns,
         remainingAp: remAp,
         remainingApples: remApples,
@@ -305,7 +329,11 @@ export class DailyAutomationManager {
       return {
         allowed: false,
         action: 'stop_budget_exhausted',
-        reason: `剩余 AP 预算不足（剩余 ${remAp} < 本场 ${route.apCost}）`,
+        reason: tai(
+          'ai.tools.daily.apInsufficient',
+          '剩余 AP 预算不足（剩余 {{remAp}} < 本场 {{apCost}}）',
+          { remAp, apCost: route.apCost },
+        ),
         remainingRuns: remRuns,
         remainingAp: remAp,
         remainingApples: remApples,
@@ -315,7 +343,7 @@ export class DailyAutomationManager {
     return {
       allowed: true,
       action: 'dispatch',
-      reason: '在已批准范围内，允许派发下一场',
+      reason: tai('ai.tools.daily.dispatchAllowed', '在已批准范围内，允许派发下一场'),
       remainingRuns: remRuns,
       remainingAp: remAp,
       remainingApples: remApples,
@@ -405,7 +433,7 @@ export function registerDailyAutomationTools(
 ): void {
   registry.register({
     name: 'route.capabilities',
-    label: '检查关卡自动导航覆盖能力',
+    label: tai('ai.tools.daily.routeCapLabel', '检查关卡自动导航覆盖能力'),
     description: 'Check whether target quests have verified auto-navigation routes and are currently open.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -424,13 +452,20 @@ export function registerDailyAutomationTools(
             questKey: k,
             autoNavSupported: false,
             expired: false,
-            note: '需手动进入（尚未配置自动导航路线）',
+            note: tai('ai.tools.daily.routeManualNote', '需手动进入（尚未配置自动导航路线）'),
           }
         );
       });
       return {
         status: 'ok',
-        summary: `已核对 ${results.length} 条导航路线（可自动定位 ${results.filter((r) => r.autoNavSupported && !r.expired).length} 条）`,
+        summary: tai(
+          'ai.tools.daily.routeCapSummary',
+          '已核对 {{total}} 条导航路线（可自动定位 {{supported}} 条）',
+          {
+            total: results.length,
+            supported: results.filter((r) => r.autoNavSupported && !r.expired).length,
+          },
+        ),
         data: { routes: results },
       };
     },
@@ -438,7 +473,7 @@ export function registerDailyAutomationTools(
 
   registry.register({
     name: 'task.preview',
-    label: '预览刷本任务队列差异',
+    label: tai('ai.tools.daily.taskPreviewLabel', '预览刷本任务队列差异'),
     description:
       'Generate a TaskDraft preview listing execution constraints, conversion loss, and AP/apple budget without starting any task.',
     effect: 'draft_write',
@@ -475,13 +510,21 @@ export function registerDailyAutomationTools(
       const ref = ctx.artifacts.put({
         type: 'TaskDraft',
         scope: ctx.scope,
-        summary: `任务预览：${taskDraft.questKey} ×${runs}（预计 ${apBudget} AP，未启动）`,
+        summary: tai(
+          'ai.tools.daily.taskPreviewArtifact',
+          '任务预览：{{questKey}} ×{{runs}}（预计 {{apBudget}} AP，未启动）',
+          { questKey: taskDraft.questKey, runs, apBudget },
+        ),
         source: 'task.preview',
         data: taskDraft,
       });
       return {
         status: taskDraft.autoNavSupported ? 'ok' : 'incomplete',
-        summary: `已生成任务预览 ${ref.refId}（不会自动启动；默认禁圣晶石；不含 AI 修复权限）`,
+        summary: tai(
+          'ai.tools.daily.taskPreviewSummary',
+          '已生成任务预览 {{refId}}（不会自动启动；默认禁圣晶石；不含 AI 修复权限）',
+          { refId: ref.refId },
+        ),
         data: taskDraft,
         artifactRef: ref.refId,
       };
@@ -490,7 +533,7 @@ export function registerDailyAutomationTools(
 
   registry.register({
     name: 'runs.review',
-    label: '汇总周回统计与掉落对账',
+    label: tai('ai.tools.daily.runsReviewLabel', '汇总周回统计与掉落对账'),
     description: 'Reconcile settled runs with snapshot timestamps and calibrate remaining runs/days from actual drop rate and duration.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -516,7 +559,15 @@ export function registerDailyAutomationTools(
       });
       return {
         status: 'ok',
-        summary: `共统计 ${review.totalRuns} 场周回（快照后新增 ${review.reconciledAfterSnapshotRuns} 场，均耗时 ${Math.round(review.avgDurationMs / 1000)}s）`,
+        summary: tai(
+          'ai.tools.daily.runsReviewSummary',
+          '共统计 {{total}} 场周回（快照后新增 {{afterSnap}} 场，均耗时 {{avgSec}}s）',
+          {
+            total: review.totalRuns,
+            afterSnap: review.reconciledAfterSnapshotRuns,
+            avgSec: Math.round(review.avgDurationMs / 1000),
+          },
+        ),
         data: review,
       };
     },

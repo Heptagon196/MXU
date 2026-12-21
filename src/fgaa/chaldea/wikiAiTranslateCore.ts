@@ -1,4 +1,6 @@
+import i18n from 'i18next';
 import type {
+  WikiAiTranslationRecord,
   WikiCeDetail,
   WikiCommandCodeDetail,
   WikiExtraPassiveEntry,
@@ -8,6 +10,19 @@ import type {
   WikiServantLore,
   WikiSkillDetail,
 } from './chaldeaDataStore';
+
+declare module './chaldeaDataStore' {
+  interface WikiAiTranslationRecord {
+    /**
+     * Backward-compatible optional per-field local manual overrides.
+     * Highest non-official priority; never overwritten by AI re-translation or repo sync,
+     * and never pruned when official CN arrives for other fields.
+     */
+    manualFields?: Record<string, string>;
+  }
+}
+
+export type { WikiAiTranslationRecord };
 
 export const MAX_TRANSLATE_FORMAT_ATTEMPTS = 5;
 export const MAX_TRANSLATE_BATCH_ITEMS = 10;
@@ -256,9 +271,20 @@ function collectSkillFields(
   }
 }
 
+export interface CollectServantTranslationOptions {
+  /**
+   * Reliable Japanese voice transcripts keyed by stable `voiceKey`
+   * (from local ASR, local manual revision, or community transcript).
+   * When an upstream voice line lacks a subtitle and has no official CN subtitle,
+   * `voice:<key>:subtitle` is automatically queued for 1-click batch AI translation.
+   */
+  resolvedVoiceJpByKey?: Record<string, string> | null;
+}
+
 export function collectServantTranslationEntries(
   detail: WikiServantDetail,
   lore?: WikiServantLore | null,
+  options?: CollectServantTranslationOptions,
 ): Array<[string, string]> {
   const { entries, pushIfNeeded } = createEntryCollector(detail.untranslatedFields);
 
@@ -348,7 +374,16 @@ export function collectServantTranslationEntries(
     for (const g of lore.voiceGroups) {
       for (const l of g.lines) {
         pushIfNeeded(`voice:${l.key}:name`, l.name);
-        pushIfNeeded(`voice:${l.key}:subtitle`, l.subtitle);
+        const upstreamSub = (l.subtitle ?? '').trim();
+        const upstreamCn = (l.subtitleCn ?? '').trim();
+        if (upstreamSub) {
+          pushIfNeeded(`voice:${l.key}:subtitle`, l.subtitle);
+        } else if (!upstreamCn) {
+          const resolvedJp = (options?.resolvedVoiceJpByKey?.[l.key] ?? '').trim();
+          if (resolvedJp) {
+            pushIfNeeded(`voice:${l.key}:subtitle`, resolvedJp, true);
+          }
+        }
       }
     }
   }
@@ -410,8 +445,431 @@ export function collectItemTranslationEntries(detail: WikiItemDetail): Array<[st
 export function hasUntranslatedJapaneseInServant(
   detail: WikiServantDetail,
   lore?: WikiServantLore | null,
+  options?: CollectServantTranslationOptions,
 ): boolean {
-  return collectServantTranslationEntries(detail, lore).length > 0;
+  return collectServantTranslationEntries(detail, lore, options).length > 0;
+}
+
+interface UpstreamFieldEntry {
+  text: string;
+  explicitUntranslated?: boolean;
+  isSubtitleLessVoice?: boolean;
+  hasUpstreamCnSubtitle?: boolean;
+}
+
+function registerSkillUpstreamFields(
+  map: Map<string, UpstreamFieldEntry>,
+  prefix: 'skill' | 'passive' | 'extra' | 'append' | 'ce:skill',
+  sk: WikiSkillDetail,
+): void {
+  const put = (key: string, text?: string | null, explicitUntranslated?: boolean) => {
+    if (!map.has(key)) {
+      map.set(key, { text: text ?? '', explicitUntranslated });
+    }
+  };
+  put(`${prefix}:${sk.id}:name`, sk.name, sk.nameUntranslated);
+  put(`${prefix}:${sk.id}:detail`, sk.detail, sk.detailUntranslated);
+  put(
+    `${prefix}:${sk.id}:unlock`,
+    sk.unlockCondition?.summary,
+    sk.unlockCondition?.summaryUntranslated,
+  );
+  (sk.castConditions ?? []).forEach((cc, idx) => {
+    put(`${prefix}:${sk.id}:cast:${idx}`, cc);
+  });
+  (sk.nameVariants ?? []).forEach((nv, idx) => {
+    put(`${prefix}:${sk.id}:variant:${idx}`, nv.name, nv.nameUntranslated);
+    put(
+      `${prefix}:${sk.id}:variant:${idx}:quest`,
+      nv.condQuestName,
+      nv.condQuestNameUntranslated,
+    );
+    put(`${prefix}:${sk.id}:variant:${idx}:cond`, nv.condSummary);
+  });
+  if (sk.selectOptions) {
+    put(
+      `${prefix}:${sk.id}:select:title`,
+      sk.selectOptions.title,
+      sk.selectOptions.titleUntranslated,
+    );
+    for (const btn of sk.selectOptions.buttons) {
+      put(`${prefix}:${sk.id}:select:btn:${btn.index}`, btn.name, btn.nameUntranslated);
+    }
+  }
+}
+
+function buildServantUpstreamFieldMap(
+  detail: WikiServantDetail,
+  lore?: WikiServantLore | null,
+): Map<string, UpstreamFieldEntry> {
+  const map = new Map<string, UpstreamFieldEntry>();
+  const untranslatedSet = buildUntranslatedFieldSet(detail.untranslatedFields);
+  const put = (key: string, text?: string | null, explicitUntranslated?: boolean) => {
+    if (!map.has(key)) {
+      map.set(key, { text: text ?? '', explicitUntranslated });
+    }
+  };
+
+  put('svt:name', detail.name);
+  put('svt:bondCeName', detail.bondCeName);
+
+  for (const form of detail.combatForms ?? []) {
+    put(`form:${form.id}:label`, form.label);
+    put(`form:${form.id}:displayName`, form.displayName);
+  }
+
+  for (const np of detail.noblePhantasms) {
+    put(`np:${np.id}:name`, np.name, np.nameUntranslated);
+    put(`np:${np.id}:ruby`, np.ruby, np.rubyUntranslated);
+    put(`np:${np.id}:detail`, np.detail, np.detailUntranslated);
+    put(
+      `np:${np.id}:unlock`,
+      np.unlockCondition?.summary,
+      np.unlockCondition?.summaryUntranslated,
+    );
+    (np.castConditions ?? []).forEach((cc, idx) => {
+      put(`np:${np.id}:cast:${idx}`, cc);
+    });
+    (np.overwriteVariants ?? []).forEach((ov, idx) => {
+      put(`np:${np.id}:overwrite:${idx}:label`, ov.label);
+      put(`np:${np.id}:overwrite:${idx}:name`, ov.name, ov.nameUntranslated);
+      put(`np:${np.id}:overwrite:${idx}:ruby`, ov.ruby, ov.rubyUntranslated);
+    });
+  }
+
+  for (const sk of detail.activeSkills) registerSkillUpstreamFields(map, 'skill', sk);
+  for (const sk of detail.classPassives) registerSkillUpstreamFields(map, 'passive', sk);
+  for (const grp of detail.overwriteClassPassives ?? []) {
+    put(`overwriteGroup:${grp.key}:label`, grp.label, grp.labelUntranslated);
+    for (const sk of grp.skills) registerSkillUpstreamFields(map, 'passive', sk);
+  }
+  const allExtraPassives: WikiExtraPassiveEntry[] = [
+    ...(detail.extraPassivesFixed ?? []),
+    ...(detail.extraPassivesMain ?? []),
+    ...(detail.extraPassivesEvent ?? []),
+  ];
+  for (const entry of allExtraPassives) {
+    registerSkillUpstreamFields(map, 'extra', entry.skill);
+    if (entry.eventName) {
+      put(`extraEvent:${entry.eventId ?? entry.skill.id}:name`, entry.eventName);
+    }
+  }
+  for (const sk of detail.appendSkills) registerSkillUpstreamFields(map, 'append', sk);
+  detail.traits.forEach((tr, idx) => put(`trait:${idx}`, tr));
+
+  if (lore) {
+    for (const c of lore.comments) {
+      put(`lore:${c.id}:cond`, c.condMessage);
+      put(`lore:${c.id}:comment`, c.comment);
+    }
+    for (const g of lore.voiceGroups) {
+      for (const l of g.lines) {
+        put(`voice:${l.key}:name`, l.name);
+        const subKey = `voice:${l.key}:subtitle`;
+        const rawSub = (l.subtitle ?? '').trim();
+        const explicitCn = (l.subtitleCn ?? '').trim();
+        const isSubtitleLessVoice = !rawSub && !explicitCn;
+        const hasUpstreamCnSubtitle =
+          Boolean(explicitCn) ||
+          (Boolean(rawSub) &&
+            !isTextNeedingTranslation(rawSub, {
+              fieldKey: subKey,
+              untranslatedFields: untranslatedSet,
+            }));
+        map.set(subKey, {
+          text: explicitCn || rawSub,
+          isSubtitleLessVoice,
+          hasUpstreamCnSubtitle,
+        });
+      }
+    }
+  }
+
+  return map;
+}
+
+/**
+ * Determine whether a local servant AI translation cache record can be safely pruned
+ * after official CN localization arrives (§2.2 C, §9.2 #3).
+ *
+ * Returns `true` ONLY when:
+ * 1. `record` has NO non-empty `manualFields`, AND
+ * 2. `record` has NO `voice:<key>:subtitle` entries for upstream-subtitle-less lines
+ *    (which rely on local ASR or community JP transcripts), AND
+ * 3. EVERY key in `record.fields` corresponds to a known upstream field in `detail`/`lore`
+ *    that now has non-empty official CN text (no longer needing translation).
+ */
+export function canSafelyPruneLocalAiTranslation(
+  detail: WikiServantDetail,
+  lore: WikiServantLore | null | undefined,
+  record: WikiAiTranslationRecord | null | undefined,
+): boolean {
+  if (!record) return false;
+  if (
+    record.manualFields &&
+    Object.values(record.manualFields).some((v) => typeof v === 'string' && v.trim().length > 0)
+  ) {
+    return false;
+  }
+
+  const fieldKeys = Object.keys(record.fields ?? {});
+  const hasLoreOrVoiceKey = fieldKeys.some(
+    (k) => k.startsWith('lore:') || k.startsWith('voice:'),
+  );
+  if (hasLoreOrVoiceKey && !lore) {
+    return false;
+  }
+
+  const upstreamMap = buildServantUpstreamFieldMap(detail, lore);
+  const untranslatedSet = buildUntranslatedFieldSet(detail.untranslatedFields);
+
+  for (const key of fieldKeys) {
+    const meta = upstreamMap.get(key);
+    if (!meta) return false;
+    if (meta.isSubtitleLessVoice) return false;
+    if (meta.hasUpstreamCnSubtitle !== undefined) {
+      if (!meta.hasUpstreamCnSubtitle) return false;
+      continue;
+    }
+    if (!meta.text || !meta.text.trim()) return false;
+    if (
+      isTextNeedingTranslation(meta.text, {
+        needsTranslation: meta.explicitUntranslated,
+        fieldKey: key,
+        untranslatedFields: untranslatedSet,
+      })
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+export type ResolvedFieldSourceKind =
+  | 'upstream'
+  | 'local_manual'
+  | 'local_ai'
+  | 'local_asr'
+  | 'single_pack'
+  | 'subscription';
+
+export interface FieldProvenanceLike {
+  sourceKind: ResolvedFieldSourceKind;
+  sourceId?: string;
+  sourceLabel: string;
+  quality?: string;
+  origin?: string;
+  author?: string | null;
+  model?: string | null;
+  originUrl?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface ResolvedTextFieldLike {
+  text: string;
+  provenance?: FieldProvenanceLike;
+  stale?: boolean;
+  sourceTextSha256?: string;
+}
+
+export interface ResolveFieldWithOfficialBackoffInput {
+  fieldKey: string;
+  officialText: string;
+  explicitUntranslated?: boolean;
+  untranslatedFields?: ReadonlySet<string> | readonly string[] | null;
+  /** Resolved field from Rust WikiLocalizationResolver (merges manual / community / AI by priority). */
+  resolvedField?: ResolvedTextFieldLike | null;
+  /** Local manual override text (highest non-official priority). */
+  manualText?: string | null;
+  /** Local AI translation fallback when resolver entry is absent. */
+  aiText?: string | null;
+  /** When false, disables non-official overlay and returns official text. Defaults to true. */
+  overlayEnabled?: boolean;
+  /**
+   * Strict §1.3 #2 & §9.2 #5 red line: structured numeric battle/skill effect tables
+   * must NEVER read translated or community text.
+   */
+  isStructuredBattleData?: boolean;
+}
+
+export interface ResolvedFieldDisplayResult {
+  text: string;
+  sourceKind: ResolvedFieldSourceKind;
+  sourceLabel: string;
+  stale: boolean;
+  isOfficial: boolean;
+  provenance: FieldProvenanceLike | null;
+}
+
+const ALLOWED_TEXT_FIELD_KEY_RE =
+  /^(svt|form|np|skill|passive|extra|append|overwriteGroup|extraEvent|trait|lore|voice|ce|mc|cc|item):[A-Za-z0-9_.:-]{1,120}$/;
+
+const STRUCTURED_BATTLE_KEY_RE =
+  /(?:^|:)(?:effect|effects|metric|metrics|rawValue|rawValues|values|multiplier|rate|useRate|coolDown|cooldown|atk|hp|npGain|starGen|starAbsorb|hit|hits|damage|numeric|stat|stats)(?:$|:)/i;
+
+function twc(key: string, fallback: string, options?: Record<string, unknown>): string {
+  if (!i18n.isInitialized) {
+    if (!options) return fallback;
+    return fallback.replace(/\{\{(\w+)\}\}/g, (_, k) => String(options[k] ?? ''));
+  }
+  return i18n.t(key, { ns: 'fgaa', defaultValue: fallback, ...options });
+}
+
+/**
+ * Resolve a single Wiki display field with strict official-CN backoff and
+ * structured combat numeric data isolation (§1.3 #2, §2.2 A, §9.2 #5).
+ */
+export function resolveFieldWithOfficialBackoff(
+  input: ResolveFieldWithOfficialBackoffInput,
+): ResolvedFieldDisplayResult {
+  const { fieldKey, officialText } = input;
+
+  // Hard red line: structured battle / numeric skill effect data NEVER uses translated text.
+  if (
+    input.isStructuredBattleData ||
+    !ALLOWED_TEXT_FIELD_KEY_RE.test(fieldKey) ||
+    STRUCTURED_BATTLE_KEY_RE.test(fieldKey)
+  ) {
+    return {
+      text: officialText,
+      sourceKind: 'upstream',
+      sourceLabel: twc('wiki.aiTranslate.provenance.officialData', 'Official Data'),
+      stale: false,
+      isOfficial: true,
+      provenance: null,
+    };
+  }
+
+  // Official upstream CN ALWAYS wins per-field over community / manual / AI overlays.
+  if (
+    officialText.trim().length > 0 &&
+    !isTextNeedingTranslation(officialText, {
+      needsTranslation: input.explicitUntranslated,
+      fieldKey,
+      untranslatedFields: input.untranslatedFields,
+    })
+  ) {
+    return {
+      text: officialText,
+      sourceKind: 'upstream',
+      sourceLabel: twc('wiki.aiTranslate.provenance.officialText', 'Official'),
+      stale: false,
+      isOfficial: true,
+      provenance: null,
+    };
+  }
+
+  if (input.overlayEnabled === false) {
+    return {
+      text: officialText,
+      sourceKind: 'upstream',
+      sourceLabel: twc('wiki.aiTranslate.provenance.original', 'Original'),
+      stale: false,
+      isOfficial: true,
+      provenance: null,
+    };
+  }
+
+  const manualTrimmed = input.manualText?.trim();
+  if (manualTrimmed) {
+    const manualLabel = twc('wiki.aiTranslate.provenance.localManual', 'Local Manual');
+    return {
+      text: manualTrimmed,
+      sourceKind: 'local_manual',
+      sourceLabel: manualLabel,
+      stale: false,
+      isOfficial: false,
+      provenance: {
+        sourceKind: 'local_manual',
+        sourceLabel: manualLabel,
+      },
+    };
+  }
+
+  const resolvedTrimmed = input.resolvedField?.text?.trim();
+  if (resolvedTrimmed) {
+    const prov = input.resolvedField?.provenance ?? null;
+    const sk: ResolvedFieldSourceKind = prov?.sourceKind ?? 'subscription';
+    return {
+      text: resolvedTrimmed,
+      sourceKind: sk,
+      sourceLabel:
+        prov?.sourceLabel || twc('wiki.aiTranslate.provenance.community', 'Community Localization'),
+      stale: Boolean(input.resolvedField?.stale) && sk !== 'local_manual',
+      isOfficial: false,
+      provenance: prov,
+    };
+  }
+
+  const aiTrimmed = input.aiText?.trim();
+  if (aiTrimmed) {
+    const aiLabel = twc('wiki.aiTranslate.provenance.localAi', 'Local AI');
+    return {
+      text: aiTrimmed,
+      sourceKind: 'local_ai',
+      sourceLabel: aiLabel,
+      stale: false,
+      isOfficial: false,
+      provenance: {
+        sourceKind: 'local_ai',
+        sourceLabel: aiLabel,
+      },
+    };
+  }
+
+  return {
+    text: officialText,
+    sourceKind: 'upstream',
+    sourceLabel: twc('wiki.aiTranslate.provenance.original', 'Original'),
+    stale: false,
+    isOfficial: true,
+    provenance: null,
+  };
+}
+
+export interface LocalizationFieldPickerBundle {
+  pick: AiFieldPicker;
+  resolve: (
+    fieldKey: string,
+    officialText: string,
+    explicitUntranslated?: boolean,
+  ) => ResolvedFieldDisplayResult;
+}
+
+export function createLocalizationFieldPicker(params: {
+  resolvedFields?: Record<string, ResolvedTextFieldLike> | null;
+  manualFields?: Record<string, string> | null;
+  aiFields?: Record<string, string> | null;
+  untranslatedFields?: ReadonlySet<string> | readonly string[] | null;
+  overlayEnabled?: boolean;
+}): LocalizationFieldPickerBundle {
+  const untranslatedSet = buildUntranslatedFieldSet(params.untranslatedFields);
+  const lookupMap = <T,>(map: Record<string, T> | null | undefined, key: string): T | undefined => {
+    if (!map) return undefined;
+    return map[key] ?? (key.startsWith('ce:skill:') ? map[key.slice(3)] : undefined);
+  };
+
+  const resolve = (
+    fieldKey: string,
+    officialText: string,
+    explicitUntranslated?: boolean,
+  ): ResolvedFieldDisplayResult =>
+    resolveFieldWithOfficialBackoff({
+      fieldKey,
+      officialText,
+      explicitUntranslated,
+      untranslatedFields: untranslatedSet,
+      resolvedField: lookupMap(params.resolvedFields, fieldKey) ?? null,
+      manualText: lookupMap(params.manualFields, fieldKey) ?? null,
+      aiText: lookupMap(params.aiFields, fieldKey) ?? null,
+      overlayEnabled: params.overlayEnabled,
+    });
+
+  const pick: AiFieldPicker = (fieldKey, officialText, explicitUntranslated) =>
+    resolve(fieldKey, officialText, explicitUntranslated).text;
+
+  return { pick, resolve };
 }
 
 export function hasUntranslatedJapaneseInCe(detail: WikiCeDetail): boolean {
@@ -452,7 +910,7 @@ export function parseAndValidateBatchReply(
       missingKeys: [...expectedKeys],
       invalidValueKeys: [],
       unexpectedKeys: [],
-      reason: 'AI 返回内容为空',
+      reason: twc('wiki.aiTranslate.errors.emptyReply', 'AI returned empty content'),
     };
   }
 
@@ -470,13 +928,18 @@ export function parseAndValidateBatchReply(
   try {
     parsedUnknown = JSON.parse(text);
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
     return {
       validJsonObject: false,
       matched: {},
       missingKeys: [...expectedKeys],
       invalidValueKeys: [],
       unexpectedKeys: [],
-      reason: `返回内容不是合法 JSON 对象（${err instanceof Error ? err.message : String(err)}）`,
+      reason: twc(
+        'wiki.aiTranslate.errors.invalidJson',
+        `Reply is not a valid JSON object (${errMsg})`,
+        { error: errMsg },
+      ),
     };
   }
 
@@ -487,7 +950,10 @@ export function parseAndValidateBatchReply(
       missingKeys: [...expectedKeys],
       invalidValueKeys: [],
       unexpectedKeys: [],
-      reason: '返回内容不是 JSON 对象（必须为键值对对象）',
+      reason: twc(
+        'wiki.aiTranslate.errors.notJsonObject',
+        'Reply is not a JSON object (key-value map required)',
+      ),
     };
   }
 
@@ -542,22 +1008,44 @@ export function parseAndValidateBatchReply(
   );
 
   const reasons: string[] = [];
+  const moreSuffix = twc('wiki.aiTranslate.errors.moreSuffix', ' ...');
   if (missingKeys.length > 0) {
     const sample = missingKeys.slice(0, 5).join(', ');
     reasons.push(
-      `缺失键名(${missingKeys.length}项: ${sample}${missingKeys.length > 5 ? ' 等' : ''})`,
+      twc(
+        'wiki.aiTranslate.errors.missingKeys',
+        `Missing keys (${missingKeys.length}: ${sample}${missingKeys.length > 5 ? moreSuffix : ''})`,
+        {
+          count: missingKeys.length,
+          sample: `${sample}${missingKeys.length > 5 ? moreSuffix : ''}`,
+        },
+      ),
     );
   }
   if (invalidValueKeys.length > 0) {
     const sample = invalidValueKeys.slice(0, 5).join(', ');
     reasons.push(
-      `译文为空或类型错误(${invalidValueKeys.length}项: ${sample}${invalidValueKeys.length > 5 ? ' 等' : ''})`,
+      twc(
+        'wiki.aiTranslate.errors.invalidValues',
+        `Empty or invalid values (${invalidValueKeys.length}: ${sample}${invalidValueKeys.length > 5 ? moreSuffix : ''})`,
+        {
+          count: invalidValueKeys.length,
+          sample: `${sample}${invalidValueKeys.length > 5 ? moreSuffix : ''}`,
+        },
+      ),
     );
   }
   if (reasons.length > 0 && unexpectedKeys.length > 0) {
     const sample = unexpectedKeys.slice(0, 5).join(', ');
     reasons.push(
-      `包含未预期键名(${unexpectedKeys.length}项: ${sample}${unexpectedKeys.length > 5 ? ' 等' : ''})`,
+      twc(
+        'wiki.aiTranslate.errors.unexpectedKeys',
+        `Unexpected keys (${unexpectedKeys.length}: ${sample}${unexpectedKeys.length > 5 ? moreSuffix : ''})`,
+        {
+          count: unexpectedKeys.length,
+          sample: `${sample}${unexpectedKeys.length > 5 ? moreSuffix : ''}`,
+        },
+      ),
     );
   }
 
@@ -567,7 +1055,7 @@ export function parseAndValidateBatchReply(
     missingKeys,
     invalidValueKeys,
     unexpectedKeys,
-    reason: reasons.length > 0 ? reasons.join('；') : null,
+    reason: reasons.length > 0 ? reasons.join('; ') : null,
   };
 }
 
@@ -645,7 +1133,9 @@ export async function translateBatchWithRetry(params: {
       lastError = null;
       break;
     }
-    lastError = validation.reason || 'AI 返回的编号或格式与输入不一致';
+    lastError =
+      validation.reason ||
+      twc('wiki.aiTranslate.errors.keyFormatMismatch', 'AI returned mismatched keys or format');
 
     // If format was invalid or zero items succeeded on a multi-item batch, split in half
     // to shrink payload size and improve JSON adherence.

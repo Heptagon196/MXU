@@ -164,6 +164,9 @@ class MockWebDavCloudServer {
           ...(input.deviceName !== undefined ? { deviceName: input.deviceName } : {}),
           ...(input.linkedProfileId !== undefined ? { linkedProfileId: input.linkedProfileId } : {}),
           ...(input.linkedRegion !== undefined ? { linkedRegion: input.linkedRegion } : {}),
+          ...(input.linkedScopes !== undefined
+            ? { linkedScopes: structuredClone(input.linkedScopes) }
+            : {}),
           ...(input.wifiOnlyAttachments !== undefined ? { wifiOnlyAttachments: input.wifiOnlyAttachments } : {}),
           ...(input.scopes ? { scopes: { ...config.scopes, ...input.scopes } } : {}),
           ...(input.supportsConditionalWrite !== undefined
@@ -209,6 +212,9 @@ class MockWebDavCloudServer {
         config.deviceName = input.deviceName;
         if (input.linkedProfileId !== undefined) config.linkedProfileId = input.linkedProfileId;
         if (input.linkedRegion !== undefined) config.linkedRegion = input.linkedRegion;
+        if (input.linkedScopes !== undefined) {
+          config.linkedScopes = structuredClone(input.linkedScopes);
+        }
         config.supportsConditionalWrite = this.supportsConditionalWrite;
         return {
           spaceId,
@@ -1725,4 +1731,273 @@ test('Acceptance 6: DeviceId alignment, sanitized manual backup upload/import gu
   } finally {
     phone.coordinator.stop();
   }
+});
+
+// ============================================================================
+// Multi-Scope Dual CN + JP Simultaneous WebDAV Sync Test
+// ============================================================================
+
+test('Multi-Scope: CN + JP simultaneous sync exports, merges, restores backups & recovery points without clobbering either region', async () => {
+  const server = new MockWebDavCloudServer();
+  const dualScopes = [
+    { profileId: 'profile-main', region: 'CN' as const },
+    { profileId: 'profile-main', region: 'JP' as const },
+  ];
+  const cnScope: ProfileScope = { profileId: 'profile-main', region: 'CN' };
+  const jpScope: ProfileScope = { profileId: 'profile-main', region: 'JP' };
+
+  const pc = createDeviceHarness(server, {
+    deviceId: 'dev-pc-dual',
+    deviceName: 'Windows Dual CN+JP',
+    platform: 'windows',
+    scopes: {
+      accountProfile: true,
+      aiChats: true,
+      attachments: true,
+      personalReports: true,
+      longTermPlans: true,
+    },
+  });
+  const phone = createDeviceHarness(server, {
+    deviceId: 'dev-phone-dual',
+    deviceName: 'Android Dual CN+JP',
+    platform: 'android',
+    scopes: {
+      accountProfile: true,
+      aiChats: true,
+      attachments: true,
+      personalReports: true,
+      longTermPlans: true,
+    },
+    empty: true,
+  });
+
+  await pc.coordinator.initialize();
+  await pc.coordinator.saveConfig({
+    linkedProfileId: 'profile-main',
+    linkedRegion: 'CN',
+    linkedScopes: dualScopes,
+  });
+
+  // Seed distinct CN and JP data on PC
+  const nowMeta = {
+    source: 'user_manual' as const,
+    observedAt: '2026-12-21T00:00:00Z',
+    confidence: 1,
+    manuallyCorrected: false,
+  };
+  pc.snapshotStore.mergePartialScan(cnScope, {
+    inventory: [{ itemId: 'item_bone', name: '凶骨', quantity: 120, coverage: 'confirmed', meta: nowMeta }],
+  });
+  pc.snapshotStore.mergePartialScan(jpScope, {
+    inventory: [{ itemId: 'item_bone', name: '凶骨', quantity: 450, coverage: 'confirmed', meta: nowMeta }],
+  });
+
+  pc.memoryStore.setUserMemory({
+    scope: cnScope,
+    category: 'preference',
+    key: 'cn_pref',
+    value: '国服不吃彩苹果',
+  });
+  pc.memoryStore.setUserMemory({
+    scope: jpScope,
+    category: 'preference',
+    key: 'jp_pref',
+    value: '日服仅刷90++',
+  });
+
+  const cnSession = pc.chatStore.createSession({
+    scope: cnScope,
+    firstPromptTitle: '国服配队讨论',
+    sessionId: 'sess_dual_cn_1',
+  });
+  pc.chatStore.appendMessage(cnSession.sessionId, {
+    parentId: null,
+    role: 'user',
+    content: '国服无限池怎么刷',
+    status: 'completed',
+  });
+  const jpSession = pc.chatStore.createSession({
+    scope: jpScope,
+    firstPromptTitle: '日服活动讨论',
+    sessionId: 'sess_dual_jp_1',
+  });
+  pc.chatStore.appendMessage(jpSession.sessionId, {
+    parentId: null,
+    role: 'user',
+    content: '日服最新90++配置',
+    status: 'completed',
+  });
+
+  pc.artifactStore.put({
+    scope: cnScope,
+    type: 'BattleDraft',
+    data: { name: 'CN Draft' },
+    summary: 'CN draft',
+    source: 'test',
+  });
+  pc.artifactStore.put({
+    scope: jpScope,
+    type: 'BattleDraft',
+    data: { name: 'JP Draft' },
+    summary: 'JP draft',
+    source: 'test',
+  });
+
+  pc.planStore.createDraft({
+    scope: cnScope,
+    title: '国服养成计划',
+    goals: ['奥伯龙满技'],
+    dailyApBudget: 288,
+    allowApples: false,
+    snapshotVersion: 1,
+    dataVersion: 'cn-1',
+    markdownBody: 'CN plan',
+    steps: [],
+  });
+  pc.planStore.createDraft({
+    scope: jpScope,
+    title: '日服养成计划',
+    goals: ['汇呆满技'],
+    dailyApBudget: 288,
+    allowApples: true,
+    snapshotVersion: 1,
+    dataVersion: 'jp-1',
+    markdownBody: 'JP plan',
+    steps: [],
+  });
+
+  const { spaceId } = await pc.coordinator.initOrJoinSpace({
+    mode: 'create',
+    deviceName: 'Windows Dual CN+JP',
+    linkedProfileId: 'profile-main',
+    linkedRegion: 'CN',
+    linkedScopes: dualScopes,
+  });
+  assert.equal((await pc.coordinator.syncNow('manual')).ok, true);
+
+  // Verify manifest device metadata carries linkedScopes
+  const manifest = server.spaces.get(spaceId)?.manifest;
+  assert.equal(manifest?.devices['dev-pc-dual']?.linkedScopes?.length, 2);
+
+  // Phone joins with BOTH scopes enabled and syncs
+  await phone.coordinator.initialize();
+  await phone.coordinator.saveConfig({
+    linkedProfileId: 'profile-main',
+    linkedRegion: 'CN',
+    linkedScopes: dualScopes,
+  });
+  await phone.coordinator.initOrJoinSpace({
+    mode: 'join',
+    spaceId,
+    deviceName: 'Android Dual CN+JP',
+    linkedProfileId: 'profile-main',
+    linkedRegion: 'CN',
+    linkedScopes: dualScopes,
+  });
+  assert.equal((await phone.coordinator.confirmFirstSync()).ok, true);
+
+  // Assert BOTH CN and JP data arrived cleanly on Phone without clobbering each other!
+  assert.equal(phone.snapshotStore.getOrCreate(cnScope).inventory['item_bone']?.quantity, 120);
+  assert.equal(phone.snapshotStore.getOrCreate(jpScope).inventory['item_bone']?.quantity, 450);
+  assert.equal(phone.memoryStore.exportForSync(cnScope).length, 1);
+  assert.equal(phone.memoryStore.exportForSync(cnScope)[0].value, '国服不吃彩苹果');
+  assert.equal(phone.memoryStore.exportForSync(jpScope).length, 1);
+  assert.equal(phone.memoryStore.exportForSync(jpScope)[0].value, '日服仅刷90++');
+  assert.equal(phone.chatStore.listSessions(cnScope).length, 1);
+  assert.equal(phone.chatStore.listSessions(cnScope)[0].title, '国服配队讨论');
+  assert.equal(phone.chatStore.listSessions(jpScope).length, 1);
+  assert.equal(phone.chatStore.listSessions(jpScope)[0].title, '日服活动讨论');
+  assert.equal(phone.artifactStore.exportForSync(cnScope).length, 1);
+  assert.equal(phone.artifactStore.exportForSync(jpScope).length, 1);
+  assert.equal(phone.planStore.list(cnScope).length, 1);
+  assert.equal(phone.planStore.list(cnScope)[0].title, '国服养成计划');
+  assert.equal(phone.planStore.list(jpScope).length, 1);
+  assert.equal(phone.planStore.list(jpScope)[0].title, '日服养成计划');
+
+  // Phone edits JP inventory & adds a JP session while CN remains untouched -> sync back to PC
+  phone.snapshotStore.mergePartialScan(jpScope, {
+    inventory: [{ itemId: 'item_bone', name: '凶骨', quantity: 500, coverage: 'confirmed', meta: nowMeta }],
+  });
+  const jpSession2 = phone.chatStore.createSession({
+    scope: jpScope,
+    firstPromptTitle: '日服二期补充',
+    sessionId: 'sess_dual_jp_2',
+  });
+  phone.chatStore.appendMessage(jpSession2.sessionId, {
+    parentId: null,
+    role: 'user',
+    content: '日服补充问题',
+    status: 'completed',
+  });
+  assert.equal((await phone.coordinator.syncNow('manual')).ok, true);
+  assert.equal((await pc.coordinator.syncNow('manual')).ok, true);
+
+  assert.equal(pc.snapshotStore.getOrCreate(cnScope).inventory['item_bone']?.quantity, 120);
+  assert.equal(pc.snapshotStore.getOrCreate(jpScope).inventory['item_bone']?.quantity, 500);
+  assert.equal(pc.chatStore.listSessions(cnScope).length, 1);
+  assert.equal(pc.chatStore.listSessions(jpScope).length, 2);
+
+  // One-way manual backup upload + import into a third fresh device restores BOTH CN and JP scopes!
+  const backupRes = await pc.coordinator.uploadManualBackup('dual-cn-jp-backup');
+  const tablet = createDeviceHarness(server, {
+    deviceId: 'dev-tablet-dual',
+    deviceName: 'Tablet Restore',
+    platform: 'android',
+    empty: true,
+  });
+  await tablet.coordinator.initialize();
+  await tablet.coordinator.saveConfig({
+    spaceId,
+    linkedProfileId: 'profile-main',
+    linkedRegion: 'CN',
+    linkedScopes: dualScopes,
+  });
+  await tablet.coordinator.importManualBackup(backupRes.snapshotId);
+  assert.equal(tablet.snapshotStore.getOrCreate(cnScope).inventory['item_bone']?.quantity, 120);
+  assert.equal(tablet.snapshotStore.getOrCreate(jpScope).inventory['item_bone']?.quantity, 500);
+  assert.equal(tablet.chatStore.listSessions(cnScope).length, 1);
+  assert.equal(tablet.chatStore.listSessions(jpScope).length, 2);
+  assert.equal(tablet.planStore.list(cnScope).length, 1);
+  assert.equal(tablet.planStore.list(jpScope).length, 1);
+});
+
+test('Regression: WebDavSyncCoordinator.initialize() tolerates null bridge config without throwing', async () => {
+  const nullBridge = {
+    getConfig: async () => null as unknown as WebDavConfigView,
+    listRecoveryPoints: async () => null as unknown as WebDavRecoveryPointMeta[],
+  } as unknown as WebDavHostBridge;
+  const noopProvider = {
+    getProfileScope: () => ({ profileId: 'default', region: 'CN' as const }),
+    readBattleLibrary: async () => ({ version: 1 as const, entries: [] }),
+    writeBattleLibrary: async () => {},
+    listCustomSupportImages: async () => [],
+    importCustomSupportImage: async () => {},
+    readGlobalSettings: async () => ({}),
+    applyGlobalSettings: async () => {},
+    readSchedules: async () => [],
+    writeSchedules: async () => {},
+    readAccountSnapshot: async () => null,
+    writeAccountSnapshot: async () => {},
+    readAccountMemories: async () => [],
+    writeAccountMemories: async () => {},
+    readChatSessions: async () => [],
+    writeChatSessions: async () => {},
+    readArtifacts: async () => [],
+    writeArtifacts: async () => {},
+    readLongTermPlans: async () => [],
+    writeLongTermPlans: async () => {},
+    loadBaseline: async () => null,
+    saveBaseline: async () => {},
+    clearBaseline: async () => {},
+  };
+  const coord = new WebDavSyncCoordinator({
+    bridge: nullBridge,
+    stateProvider: noopProvider,
+    platform: 'windows',
+    syncLocalScheduleDeviceId: true,
+  });
+  const cfg = await coord.initialize();
+  assert.equal(typeof cfg.deviceId, 'string');
+  assert.equal(coord.getSnapshot().recoveryPoints.length, 0);
 });

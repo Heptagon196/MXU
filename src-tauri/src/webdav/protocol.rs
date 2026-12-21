@@ -12,17 +12,19 @@ use crate::webdav::secrets::{
     SecretKind, ZeroizingSecret, DEFAULT_SECRET_SLOT,
 };
 use crate::webdav::{
-    default_device_platform, generate_device_id, generate_space_id, normalize_remote_dir,
-    validate_stable_id, WebDavBackupSnapshotMeta, WebDavBackupSnapshotResult, WebDavCommitResult,
-    WebDavConfigView, WebDavConnectionTestResult, WebDavCreateRecoveryPointInput,
-    WebDavDeviceRegistration, WebDavDownloadedBackupSnapshot, WebDavInitOrJoinSpaceInput,
-    WebDavInitOrJoinSpaceResult, WebDavManifest, WebDavManifestBlobEntry,
-    WebDavManifestObjectEntry, WebDavPersistedConfig, WebDavPullStagingInput,
-    WebDavPullStagingResult, WebDavPutAndCommitInput, WebDavRecoveryPointMeta,
-    WebDavRemoteManifestResult, WebDavRestoreRecoveryPointResult, WebDavSaveConfigInput,
-    WebDavStagedBlob, WebDavStagedObject, WebDavTestConnectionInput, WebDavUnbindInput,
-    WebDavUnbindResult, WebDavUploadBackupSnapshotInput, MAX_BLOB_BYTES, MAX_MANIFEST_BYTES,
-    MAX_OBJECT_BYTES, MAX_RECOVERY_POINTS, WEBDAV_CONFIG_VERSION, WEBDAV_SCHEMA_VERSION,
+    default_device_platform, generate_device_id, generate_space_id, normalize_linked_scopes,
+    normalize_remote_dir, validate_stable_id, WebDavBackupSnapshotMeta, WebDavBackupSnapshotResult,
+    WebDavCommitResult, WebDavConfigView, WebDavConnectionTestResult,
+    WebDavCreateRecoveryPointInput, WebDavDeviceRegistration, WebDavDownloadedBackupSnapshot,
+    WebDavInitOrJoinSpaceInput, WebDavInitOrJoinSpaceResult, WebDavManifest,
+    WebDavManifestBlobEntry, WebDavManifestObjectEntry, WebDavPersistedConfig, WebDavProfileScope,
+    WebDavPullStagingInput, WebDavPullStagingResult, WebDavPutAndCommitInput,
+    WebDavRecoveryPointMeta, WebDavRemoteManifestResult, WebDavRestoreRecoveryPointResult,
+    WebDavSaveConfigInput, WebDavStagedBlob, WebDavStagedObject, WebDavTestConnectionInput,
+    WebDavUnbindInput, WebDavUnbindResult, WebDavUploadBackupSnapshotInput,
+    WikiLocalizationWebDavImportSummary, WikiLocalizationWebDavSyncPayload, MAX_BLOB_BYTES,
+    MAX_MANIFEST_BYTES, MAX_OBJECT_BYTES, MAX_RECOVERY_POINTS, WEBDAV_CONFIG_VERSION,
+    WEBDAV_SCHEMA_VERSION,
 };
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -136,7 +138,33 @@ pub fn load_persisted_config(root: &Path) -> Result<WebDavPersistedConfig, Strin
     if cfg.device_id.trim().is_empty() {
         cfg.device_id = generate_device_id();
     }
+    hydrate_linked_scopes(&mut cfg);
     Ok(cfg)
+}
+
+fn hydrate_linked_scopes(cfg: &mut WebDavPersistedConfig) {
+    cfg.linked_scopes = normalize_linked_scopes(std::mem::take(&mut cfg.linked_scopes));
+    if cfg.linked_scopes.is_empty() {
+        if let (Some(profile_id), Some(region)) = (
+            cfg.linked_profile_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            cfg.linked_region
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) {
+            cfg.linked_scopes = normalize_linked_scopes(vec![WebDavProfileScope {
+                profile_id: profile_id.to_string(),
+                region: region.to_string(),
+            }]);
+        }
+    }
+    if let Some(primary) = cfg.linked_scopes.first() {
+        cfg.linked_profile_id = Some(primary.profile_id.clone());
+        cfg.linked_region = Some(primary.region.clone());
+    }
 }
 
 fn save_persisted_config(root: &Path, cfg: &WebDavPersistedConfig) -> Result<(), String> {
@@ -164,6 +192,7 @@ pub fn build_config_view(root: &Path, cfg: &WebDavPersistedConfig) -> Result<Web
         device_name: cfg.device_name.clone(),
         linked_profile_id: cfg.linked_profile_id.clone(),
         linked_region: cfg.linked_region.clone(),
+        linked_scopes: cfg.linked_scopes.clone(),
         wifi_only_attachments: cfg.wifi_only_attachments,
         scopes: cfg.scopes.clone(),
         supports_conditional_write: cfg.supports_conditional_write,
@@ -219,11 +248,46 @@ pub fn save_config_from_input(
     if let Some(device_name) = input.device_name {
         cfg.device_name = device_name.trim().to_string();
     }
-    if let Some(profile_opt) = input.linked_profile_id {
-        cfg.linked_profile_id = profile_opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    }
-    if let Some(region_opt) = input.linked_region {
-        cfg.linked_region = region_opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(scopes_vec) = input.linked_scopes {
+        cfg.linked_scopes = normalize_linked_scopes(scopes_vec);
+        if let Some(primary) = cfg.linked_scopes.first() {
+            cfg.linked_profile_id = Some(primary.profile_id.clone());
+            cfg.linked_region = Some(primary.region.clone());
+        } else {
+            cfg.linked_profile_id = None;
+            cfg.linked_region = None;
+        }
+    } else {
+        let legacy_updated = input.linked_profile_id.is_some() || input.linked_region.is_some();
+        if let Some(profile_opt) = input.linked_profile_id {
+            cfg.linked_profile_id = profile_opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        }
+        if let Some(region_opt) = input.linked_region {
+            cfg.linked_region = region_opt
+                .map(|s| s.trim().to_ascii_uppercase())
+                .filter(|s| !s.is_empty());
+        }
+        if legacy_updated {
+            match (cfg.linked_profile_id.clone(), cfg.linked_region.clone()) {
+                (Some(profile_id), Some(region)) => {
+                    let primary = WebDavProfileScope { profile_id, region };
+                    if cfg.linked_scopes.len() <= 1 {
+                        cfg.linked_scopes = vec![primary];
+                    } else if let Some(pos) = cfg.linked_scopes.iter().position(|s| {
+                        s.profile_id == primary.profile_id && s.region == primary.region
+                    }) {
+                        let item = cfg.linked_scopes.remove(pos);
+                        cfg.linked_scopes.insert(0, item);
+                    } else {
+                        cfg.linked_scopes.insert(0, primary);
+                    }
+                }
+                (None, None) => {
+                    cfg.linked_scopes.clear();
+                }
+                _ => {}
+            }
+        }
     }
     if let Some(wifi_only) = input.wifi_only_attachments {
         cfg.wifi_only_attachments = wifi_only;
@@ -452,14 +516,29 @@ pub async fn execute_init_or_join_space(
         cfg = load_persisted_config(root)?;
         cfg.space_id = Some(space_id.clone());
         cfg.device_name = device_name.clone();
-        cfg.linked_profile_id = input
-            .linked_profile_id
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        cfg.linked_region = input
-            .linked_region
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        if let Some(scopes_vec) = input.linked_scopes {
+            cfg.linked_scopes = normalize_linked_scopes(scopes_vec);
+            if let Some(primary) = cfg.linked_scopes.first() {
+                cfg.linked_profile_id = Some(primary.profile_id.clone());
+                cfg.linked_region = Some(primary.region.clone());
+            } else {
+                cfg.linked_profile_id = None;
+                cfg.linked_region = None;
+            }
+        } else {
+            cfg.linked_profile_id = input
+                .linked_profile_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            cfg.linked_region = input
+                .linked_region
+                .map(|s| s.trim().to_ascii_uppercase())
+                .filter(|s| !s.is_empty());
+            cfg.linked_scopes = match (cfg.linked_profile_id.clone(), cfg.linked_region.clone()) {
+                (Some(profile_id), Some(region)) => vec![WebDavProfileScope { profile_id, region }],
+                _ => Vec::new(),
+            };
+        }
         cfg.supports_conditional_write = Some(supports_cw);
         cfg.last_remote_etag = manifest_res.etag.clone();
         save_persisted_config(root, &cfg)?;
@@ -711,6 +790,12 @@ pub async fn execute_put_objects_and_commit(
 
     // 2. Upload immutable object revisions and verify digest via readback
     for obj in &input.objects {
+        if obj.category == "wiki_localization_cache" {
+            return Err(
+                "WEBDAV_FORBIDDEN_SYNC_OBJECT: Wiki localization subscription servant caches must not be uploaded to WebDAV"
+                    .into(),
+            );
+        }
         let object_id = validate_stable_id("objectId", &obj.object_id)?;
         let revision = validate_stable_id("revision", &obj.revision)?;
 
@@ -825,6 +910,7 @@ pub async fn execute_put_objects_and_commit(
             platform: default_device_platform().to_string(),
             linked_profile_id: cfg.linked_profile_id.clone(),
             linked_region: cfg.linked_region.clone(),
+            linked_scopes: cfg.linked_scopes.clone(),
             last_seen_at: now_iso.clone(),
         }
     });
@@ -1635,5 +1721,191 @@ pub async fn execute_download_backup_snapshot(
         encrypted: doc.encrypted,
         sha256: wire_sha,
         payload,
+    })
+}
+
+// ---------- Wiki Localization Config & Personal Manual Revision Sync (§6.3) ----------
+
+/// Determines whether a relative path under `<storage_root>` is eligible for WebDAV sync.
+/// Syncs `wiki-localization/config.json` and personal manual revisions, while STRICTLY EXCLUDING
+/// bulk subscription caches (`wiki-localization/subscriptions/*/servants/*`, `entities/*`,
+/// `manifest-cache.json`) and generated `merged-index.json`.
+pub fn is_webdav_syncable_wiki_localization_path(rel_path: &str) -> bool {
+    let norm = rel_path
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .to_string();
+    let stripped = norm.strip_prefix("data/fgaa/").unwrap_or(&norm);
+
+    if stripped.starts_with("wiki-localization/subscriptions/") {
+        return false;
+    }
+    if stripped == "wiki-localization/merged-index.json" {
+        return false;
+    }
+    if stripped == "wiki-localization/config.json" {
+        return true;
+    }
+    if stripped.starts_with("chaldea-data/ai-translations/") && stripped.ends_with(".json") {
+        return true;
+    }
+    if stripped.starts_with("voice-asr/transcripts/") && stripped.ends_with(".json") {
+        return true;
+    }
+    false
+}
+
+/// Exports `wiki-localization/config.json` (subscription definitions, display preferences, single-pack metadata)
+/// and personal manual revisions (`manualFields` + voice manual revisions) for WebDAV sync.
+/// Strictly excludes `wiki-localization/subscriptions/*/servants/*` bulk cached files.
+pub fn export_wiki_localization_sync_payload(
+    root: &Path,
+) -> Result<WikiLocalizationWebDavSyncPayload, String> {
+    let mut cfg = crate::ugc::localization::load_config_from_root(root)?;
+    // Strip machine-local cache tracking & transient sync errors so peer devices cleanly sync from GitHub
+    for sub in &mut cfg.subscriptions {
+        sub.tracking = crate::ugc::localization::LocalizationRepoTrackingState::default();
+        sub.stats = crate::ugc::localization::LocalizationRepoStats::default();
+    }
+
+    let manual_text_revisions =
+        crate::chaldea_data::list_all_manual_translation_fields_from_root(root)?;
+
+    let voice_payload = crate::voice_asr::store::export_sync_payload(root)?;
+    let voice_manual_revisions: Vec<crate::voice_asr::VoiceTranscriptRecord> = voice_payload
+        .records
+        .into_iter()
+        .filter(|rec| rec.manual_revision.is_some())
+        .map(|mut rec| {
+            // Keep only the manual revision for lightweight personal revision sync
+            rec.results_by_model.clear();
+            rec
+        })
+        .collect();
+
+    let mut included_paths = vec!["wiki-localization/config.json".to_string()];
+    for entity_key in manual_text_revisions.keys() {
+        included_paths.push(format!("chaldea-data/ai-translations/{entity_key}.json"));
+    }
+    let mut voice_svts = BTreeSet::new();
+    for rec in &voice_manual_revisions {
+        if voice_svts.insert(rec.svt_id) {
+            included_paths.push(format!("voice-asr/transcripts/svt_{}.json", rec.svt_id));
+        }
+    }
+
+    Ok(WikiLocalizationWebDavSyncPayload {
+        schema_version: WEBDAV_SCHEMA_VERSION,
+        exported_at: chrono::Utc::now().to_rfc3339(),
+        config: cfg,
+        manual_text_revisions,
+        voice_manual_revisions,
+        included_paths,
+    })
+}
+
+/// Merges a WebDAV-synced `WikiLocalizationWebDavSyncPayload` into local state without touching
+/// existing local subscription caches (`subscriptions/*/servants/*`) or local AI/ASR caches.
+pub fn import_wiki_localization_sync_payload(
+    root: &Path,
+    payload: WikiLocalizationWebDavSyncPayload,
+) -> Result<WikiLocalizationWebDavImportSummary, String> {
+    if payload.schema_version != WEBDAV_SCHEMA_VERSION {
+        return Err(format!(
+            "WEBDAV_UNSUPPORTED_SCHEMA_VERSION: Unsupported wiki localization sync schemaVersion {}",
+            payload.schema_version
+        ));
+    }
+
+    let mut local_cfg = crate::ugc::localization::load_config_from_root(root)?;
+    local_cfg.global_auto_update = payload.config.global_auto_update;
+    local_cfg.display_preference.default_text_priority =
+        payload.config.display_preference.default_text_priority;
+    local_cfg.display_preference.default_voice_jp_priority =
+        payload.config.display_preference.default_voice_jp_priority;
+    for (svt_key, ov) in payload.config.display_preference.servant_overrides {
+        local_cfg
+            .display_preference
+            .servant_overrides
+            .insert(svt_key, ov);
+    }
+
+    let mut subscriptions_merged = 0usize;
+    for remote_sub in payload.config.subscriptions {
+        if let Some(existing) = local_cfg.subscriptions.iter_mut().find(|s| {
+            s.repo_ref
+                .canonical_url
+                .eq_ignore_ascii_case(&remote_sub.repo_ref.canonical_url)
+        }) {
+            existing.name = remote_sub.name;
+            existing.description = remote_sub.description;
+            existing.enabled = remote_sub.enabled;
+            existing.priority = remote_sub.priority;
+            existing.enabled_modules = remote_sub.enabled_modules;
+            existing.sync_scope = remote_sub.sync_scope;
+            existing.selected_servant_ids = remote_sub.selected_servant_ids;
+            existing.auto_update_policy = remote_sub.auto_update_policy;
+            subscriptions_merged += 1;
+        } else {
+            let mut clean_sub = remote_sub;
+            clean_sub.tracking = crate::ugc::localization::LocalizationRepoTrackingState::default();
+            clean_sub.stats = crate::ugc::localization::LocalizationRepoStats::default();
+            local_cfg.subscriptions.push(clean_sub);
+            subscriptions_merged += 1;
+        }
+    }
+    crate::ugc::localization::save_config_to_root(root, local_cfg)?;
+
+    let mut manual_text_entities_merged = 0usize;
+    let mut manual_text_fields_merged = 0usize;
+    for (entity_key, fields) in payload.manual_text_revisions {
+        let Some((kind, id_str)) = entity_key.split_once('_') else {
+            continue;
+        };
+        let Ok(id) = id_str.parse::<i64>() else {
+            continue;
+        };
+        let mut touched = false;
+        for (field_key, text) in fields {
+            if crate::ugc::localization::is_valid_canonical_key(&field_key)
+                && !text.trim().is_empty()
+            {
+                crate::chaldea_data::save_manual_translation_field_in_root(
+                    root,
+                    kind,
+                    id,
+                    &field_key,
+                    Some(&text),
+                )?;
+                manual_text_fields_merged += 1;
+                touched = true;
+            }
+        }
+        if touched {
+            manual_text_entities_merged += 1;
+        }
+    }
+
+    let voice_revisions_imported = if payload.voice_manual_revisions.is_empty() {
+        0
+    } else {
+        let voice_summary = crate::voice_asr::store::import_sync_payload(
+            root,
+            crate::voice_asr::VoiceSyncPayload {
+                schema_version: crate::voice_asr::store::VOICE_SYNC_SCHEMA_VERSION,
+                exported_at: payload.exported_at,
+                records: payload.voice_manual_revisions,
+            },
+            true,
+        )?;
+        voice_summary.imported_records + voice_summary.merged_records
+    };
+
+    Ok(WikiLocalizationWebDavImportSummary {
+        subscriptions_merged,
+        manual_text_entities_merged,
+        manual_text_fields_merged,
+        voice_revisions_imported,
     })
 }

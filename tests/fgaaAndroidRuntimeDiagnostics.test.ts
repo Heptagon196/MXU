@@ -115,6 +115,9 @@ test('decodes M2 screensaver status and sanitized Android diagnostics export bun
       androidSdkInt: 34,
       androidRelease: '14',
       authorizationMode: 'shizuku',
+      localShizukuCaptureTier: 'MIRROR_SURFACE',
+      overlayHostType: 'APPLICATION_OVERLAY',
+      foregroundAppGuardState: 'MATCHED',
       focusMode: 'CONFIRMED',
       requestedFocusMode: 'REQUESTED',
       focusModeReason: '',
@@ -143,6 +146,9 @@ test('decodes M2 screensaver status and sanitized Android diagnostics export bun
   assert.equal(decoded.kind, 'ready');
   if (decoded.kind !== 'ready') throw new Error('unreachable');
   assert.equal(decoded.value.sanitizationVerified, true);
+  assert.equal(decoded.value.runtime.localShizukuCaptureTier, 'MIRROR_SURFACE');
+  assert.equal(decoded.value.runtime.overlayHostType, 'APPLICATION_OVERLAY');
+  assert.equal(decoded.value.runtime.foregroundAppGuardState, 'MATCHED');
   assert.equal(decoded.value.runtime.focusBadge.mode, 'CONFIRMED');
   assert.equal(decoded.value.capture.displayId, 5);
 

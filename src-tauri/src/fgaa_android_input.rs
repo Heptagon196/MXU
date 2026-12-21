@@ -58,6 +58,34 @@ fn touch_payload(param: MethodParam, dimensions: Option<(u32, u32, i32)>) -> Opt
     }))
 }
 
+/// All FGO packages recognized by upstream FGA `GameServers.packageNames`.
+pub(crate) const SUPPORTED_FGO_PACKAGES: &[&str] = &[
+    // EN
+    "com.aniplex.fategrandorder.en",
+    "io.rayshift.betterfgo.en",
+    // JP
+    "com.aniplex.fategrandorder",
+    "io.rayshift.betterfgo",
+    // CN (Bilibili + channels)
+    "com.bilibili.fatego",
+    "com.bilibili.fatego.sharejoy",
+    "com.bilibili.fgo.mi",
+    "com.bilibili.fgo.uc",
+    "com.bilibili.fgo.vivo",
+    "com.bilibili.fgo.m4399",
+    "com.tencent.tmgp.fgo",
+    "com.bilibili.uo.fatego",
+    // TW
+    "com.komoe.fgomycard",
+    "com.xiaomeng.fategrandorder",
+    // KR
+    "com.netmarble.fgok",
+];
+
+pub(crate) fn is_supported_fgo_package(package: &str) -> bool {
+    SUPPORTED_FGO_PACKAGES.contains(&package)
+}
+
 fn start_payload(param: MethodParam, dimensions: Option<(u32, u32, i32)>) -> Option<serde_json::Value> {
     if param.method != 1 { return None; }
     let (_, _, display_id) = dimensions?;
@@ -66,7 +94,7 @@ fn start_payload(param: MethodParam, dimensions: Option<(u32, u32, i32)>) -> Opt
     let args = unsafe { param.args.start_game };
     if args.package_name.is_null() || args.force_stop != 0 { return None; }
     let package = unsafe { std::ffi::CStr::from_ptr(args.package_name) }.to_str().ok()?;
-    if package != "com.bilibili.fatego" { return None; }
+    if !is_supported_fgo_package(package) { return None; }
     Some(serde_json::json!({"displayId": display_id, "method": 1, "packageName": package}))
 }
 
@@ -141,11 +169,17 @@ mod tests {
 
     #[test]
     fn starts_only_supported_game_on_current_display_without_force_stop() {
-        let package = std::ffi::CString::new("com.bilibili.fatego").unwrap();
+        for &pkg in SUPPORTED_FGO_PACKAGES {
+            let package = std::ffi::CString::new(pkg).unwrap();
+            let param = MethodParam { display_id: 7, method: 1, args: Args {
+                start_game: StartGameArgs { package_name: package.as_ptr(), force_stop: 0 }
+            }};
+            assert_eq!(start_payload(param, Some((1280, 720, 7))).unwrap()["packageName"], pkg);
+        }
+        let package = std::ffi::CString::new("com.aniplex.fategrandorder").unwrap();
         let mut param = MethodParam { display_id: 7, method: 1, args: Args {
             start_game: StartGameArgs { package_name: package.as_ptr(), force_stop: 0 }
         }};
-        assert_eq!(start_payload(param, Some((1280, 720, 7))).unwrap()["packageName"], "com.bilibili.fatego");
         assert!(start_payload(param, None).is_none());
         assert!(start_payload(param, Some((1280, 720, 0))).is_none());
         param.args.start_game.force_stop = 1;

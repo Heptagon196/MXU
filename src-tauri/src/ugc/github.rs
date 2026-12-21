@@ -1,6 +1,7 @@
 //! GitHub transport, source configuration, isolated PAT credential storage,
 //! and GitHub repository/subfolder URL parsing for FGAA Phase 3 Community UGC.
 
+use crate::app_lang::{current_app_lang, tr, AppLang};
 use crate::commands::app_config::AppConfigState;
 use crate::fgaa_storage::{atomic_write, storage_root};
 use reqwest::header::{ACCEPT, AUTHORIZATION, ETAG, IF_NONE_MATCH, USER_AGENT};
@@ -17,9 +18,37 @@ pub const DEFAULT_OFFICIAL_SOURCE_ID: &str = "official";
 pub const MAX_REPO_FILES: usize = 200;
 pub const MAX_SINGLE_FILE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_TOTAL_FETCH_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_LOCALIZATION_REPO_FILES: usize = 2_000;
+pub const MAX_LOCALIZATION_SINGLE_FILE_BYTES: usize = 512 * 1024;
+pub const MAX_LOCALIZATION_TOTAL_FETCH_BYTES: usize = 25 * 1024 * 1024;
 const TOKEN_SLOT: &str = "github_token";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepoFetchLimits {
+    pub max_repo_files: usize,
+    pub max_single_file_bytes: usize,
+    pub max_total_fetch_bytes: usize,
+}
+
+impl RepoFetchLimits {
+    pub const STANDARD: Self = Self {
+        max_repo_files: MAX_REPO_FILES,
+        max_single_file_bytes: MAX_SINGLE_FILE_BYTES,
+        max_total_fetch_bytes: MAX_TOTAL_FETCH_BYTES,
+    };
+
+    pub const WIKI_LOCALIZATION: Self = Self {
+        max_repo_files: MAX_LOCALIZATION_REPO_FILES,
+        max_single_file_bytes: MAX_LOCALIZATION_SINGLE_FILE_BYTES,
+        max_total_fetch_bytes: MAX_LOCALIZATION_TOTAL_FETCH_BYTES,
+    };
+}
+
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn default_localization_category() -> String {
+    "图鉴汉化".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +60,8 @@ pub struct UgcSourceConfig {
     pub repo: String,
     pub party_category: String,
     pub skill_category: String,
+    #[serde(default = "default_localization_category")]
+    pub localization_category: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -146,12 +177,20 @@ pub struct GitTreeBlob {
 pub fn default_official_source() -> UgcSourceConfig {
     UgcSourceConfig {
         id: DEFAULT_OFFICIAL_SOURCE_ID.into(),
-        display_name: "FGAA 官方社区源".into(),
+        display_name: tr(
+            "FGAA 官方社区源",
+            "FGAA 官方社群來源",
+            "FGAA Official Community Source",
+            "FGAA 公式コミュニティソース",
+            "FGAA 공식 커뮤니티 소스",
+        )
+        .into(),
         url: "https://github.com/Heptagon196/FGAA".into(),
         owner: "Heptagon196".into(),
         repo: "FGAA".into(),
         party_category: "配队".into(),
         skill_category: "AI 技能".into(),
+        localization_category: default_localization_category(),
         enabled: true,
         readonly: true,
     }
@@ -267,20 +306,36 @@ pub fn parse_github_repo_url(raw_url: &str) -> Result<GitHubRepoRef, String> {
         return Err("UGC_INVALID_PATH: URL contains forbidden path traversal segment".into());
     }
     let parsed = Url::parse(trimmed).map_err(|_| {
-        "NOT_A_GITHUB_REPO: 请输入合法的 https://github.com/owner/repo 或子目录链接".to_string()
+        tr(
+            "NOT_A_GITHUB_REPO: 请输入合法的 https://github.com/owner/repo 或子目录链接",
+            "NOT_A_GITHUB_REPO: 請輸入合法的 https://github.com/owner/repo 或子目錄連結",
+            "NOT_A_GITHUB_REPO: Please enter a valid https://github.com/owner/repo or subdirectory URL",
+            "NOT_A_GITHUB_REPO: 有効な https://github.com/owner/repo またはサブディレクトリ URL を入力してください",
+            "NOT_A_GITHUB_REPO: 유효한 https://github.com/owner/repo 또는 하위 디렉터리 URL을 입력하세요",
+        )
+        .to_string()
     })?;
 
     if parsed.scheme() != "https" {
-        return Err(
-            "NOT_A_GITHUB_REPO: 仅支持 HTTPS GitHub 仓库地址（普通链接请使用一次性导入）".into(),
-        );
+        return Err(tr(
+            "NOT_A_GITHUB_REPO: 仅支持 HTTPS GitHub 仓库地址（普通链接请使用一次性导入）",
+            "NOT_A_GITHUB_REPO: 僅支援 HTTPS GitHub 儲存庫網址（一般連結請使用一次性匯入）",
+            "NOT_A_GITHUB_REPO: Only HTTPS GitHub repository URLs are supported (use one-time import for regular links)",
+            "NOT_A_GITHUB_REPO: HTTPS の GitHub リポジトリ URL のみ対応しています（通常のリンクは一回限りのインポートを使用してください）",
+            "NOT_A_GITHUB_REPO: HTTPS GitHub 저장소 주소만 지원됩니다 (일반 링크는 일회성 가져오기를 사용하세요)",
+        )
+        .into());
     }
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     if host != "github.com" {
-        return Err(
-            "NOT_A_GITHUB_REPO: 仅支持 github.com 仓库或子文件夹订阅，非 GitHub 链接请使用一次性导入"
-                .into(),
-        );
+        return Err(tr(
+            "NOT_A_GITHUB_REPO: 仅支持 github.com 仓库或子文件夹订阅，非 GitHub 链接请使用一次性导入",
+            "NOT_A_GITHUB_REPO: 僅支援 github.com 儲存庫或子資料夾訂閱，非 GitHub 連結請使用一次性匯入",
+            "NOT_A_GITHUB_REPO: Only github.com repository or subfolder subscriptions are supported; use one-time import for non-GitHub links",
+            "NOT_A_GITHUB_REPO: github.com のリポジトリまたはサブフォルダの購読のみ対応しています。GitHub 以外のリンクは一回限りのインポートを使用してください",
+            "NOT_A_GITHUB_REPO: github.com 저장소 또는 하위 폴더 구독만 지원됩니다. 비-GitHub 링크는 일회성 가져오기를 사용하세요",
+        )
+        .into());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("NOT_A_GITHUB_REPO: URL must not contain embedded credentials".into());
@@ -296,19 +351,40 @@ pub fn parse_github_repo_url(raw_url: &str) -> Result<GitHubRepoRef, String> {
         .unwrap_or_default();
 
     if segments.len() < 2 {
-        return Err("NOT_A_GITHUB_REPO: 缺少仓库所有者或仓库名".into());
+        return Err(tr(
+            "NOT_A_GITHUB_REPO: 缺少仓库所有者或仓库名",
+            "NOT_A_GITHUB_REPO: 缺少儲存庫擁有者或儲存庫名稱",
+            "NOT_A_GITHUB_REPO: Missing repository owner or repository name",
+            "NOT_A_GITHUB_REPO: リポジトリ所有者またはリポジトリ名が不足しています",
+            "NOT_A_GITHUB_REPO: 저장소 소유자 또는 저장소 이름이 누락되었습니다",
+        )
+        .into());
     }
     let owner = segments[0].clone();
     let repo = segments[1].trim_end_matches(".git").to_string();
     if !is_valid_github_owner(&owner) || !is_valid_github_repo(&repo) {
-        return Err("NOT_A_GITHUB_REPO: 非法的 GitHub 仓库地址".into());
+        return Err(tr(
+            "NOT_A_GITHUB_REPO: 非法的 GitHub 仓库地址",
+            "NOT_A_GITHUB_REPO: 無效的 GitHub 儲存庫網址",
+            "NOT_A_GITHUB_REPO: Invalid GitHub repository URL",
+            "NOT_A_GITHUB_REPO: 無効な GitHub リポジトリ URL です",
+            "NOT_A_GITHUB_REPO: 잘못된 GitHub 저장소 주소입니다",
+        )
+        .into());
     }
 
     let (git_ref, subpath) = if segments.len() == 2 {
         (None, String::new())
     } else if segments[2] == "tree" {
         if segments.len() < 4 {
-            return Err("NOT_A_GITHUB_REPO: /tree/ 后缺少分支名".into());
+            return Err(tr(
+                "NOT_A_GITHUB_REPO: /tree/ 后缺少分支名",
+                "NOT_A_GITHUB_REPO: /tree/ 後缺少分支名稱",
+                "NOT_A_GITHUB_REPO: Missing branch name after /tree/",
+                "NOT_A_GITHUB_REPO: /tree/ の後にブランチ名がありません",
+                "NOT_A_GITHUB_REPO: /tree/ 뒤에 브랜치 이름이 없습니다",
+            )
+            .into());
         }
         let r = segments[3].clone();
         let sub = if segments.len() > 4 {
@@ -318,9 +394,14 @@ pub fn parse_github_repo_url(raw_url: &str) -> Result<GitHubRepoRef, String> {
         };
         (Some(r), sub)
     } else {
-        return Err(
-            "NOT_A_GITHUB_REPO: 仅支持仓库根地址或 /tree/<branch>/<subpath> 子目录地址".into(),
-        );
+        return Err(tr(
+            "NOT_A_GITHUB_REPO: 仅支持仓库根地址或 /tree/<branch>/<subpath> 子目录地址",
+            "NOT_A_GITHUB_REPO: 僅支援儲存庫根網址或 /tree/<branch>/<subpath> 子目錄網址",
+            "NOT_A_GITHUB_REPO: Only repository root URLs or /tree/<branch>/<subpath> subdirectory URLs are supported",
+            "NOT_A_GITHUB_REPO: リポジトリルート URL または /tree/<branch>/<subpath> サブディレクトリ URL のみ対応しています",
+            "NOT_A_GITHUB_REPO: 저장소 루트 주소 또는 /tree/<branch>/<subpath> 하위 디렉터리 주소만 지원됩니다",
+        )
+        .into());
     };
 
     validate_repo_ref(&GitHubRepoRef {
@@ -657,11 +738,22 @@ fn normalize_proxy(proxy: Option<&str>) -> Result<Option<String>, String> {
     let Some(raw) = proxy.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    let parsed = Url::parse(raw)
-        .map_err(|e| format!("UGC_INVALID_PROXY: 代理地址格式无效（支持 http:// / https:// / socks5://）: {e}"))?;
+    let parsed = Url::parse(raw).map_err(|e| match current_app_lang() {
+        AppLang::ZhCn => format!("UGC_INVALID_PROXY: 代理地址格式无效（支持 http:// / https:// / socks5://）: {e}"),
+        AppLang::ZhTw => format!("UGC_INVALID_PROXY: 代理網址格式無效（支援 http:// / https:// / socks5://）: {e}"),
+        AppLang::EnUs => format!("UGC_INVALID_PROXY: Invalid proxy URL format (supports http:// / https:// / socks5://): {e}"),
+        AppLang::JaJp => format!("UGC_INVALID_PROXY: プロキシ URL 形式が無効です（http:// / https:// / socks5:// に対応）: {e}"),
+        AppLang::KoKr => format!("UGC_INVALID_PROXY: 프록시 주소 형식이 잘못되었습니다 (http:// / https:// / socks5:// 지원): {e}"),
+    })?;
     match parsed.scheme() {
         "http" | "https" | "socks5" | "socks5h" => Ok(Some(raw.to_string())),
-        other => Err(format!("UGC_INVALID_PROXY: 不支持的代理协议 '{other}'")),
+        other => Err(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_INVALID_PROXY: 不支持的代理协议 '{other}'"),
+            AppLang::ZhTw => format!("UGC_INVALID_PROXY: 不支援的代理通訊協定 '{other}'"),
+            AppLang::EnUs => format!("UGC_INVALID_PROXY: Unsupported proxy protocol '{other}'"),
+            AppLang::JaJp => format!("UGC_INVALID_PROXY: 非対応のプロキシプロトコルです '{other}'"),
+            AppLang::KoKr => format!("UGC_INVALID_PROXY: 지원하지 않는 프록시 프로토콜 '{other}'"),
+        }),
     }
 }
 
@@ -700,6 +792,11 @@ fn normalize_source(src: &UgcSourceConfig) -> Result<UgcSourceConfig, String> {
     } else {
         src.skill_category.trim().to_string()
     };
+    let localization_category = if src.localization_category.trim().is_empty() {
+        default_localization_category()
+    } else {
+        src.localization_category.trim().to_string()
+    };
     Ok(UgcSourceConfig {
         id,
         display_name,
@@ -708,6 +805,7 @@ fn normalize_source(src: &UgcSourceConfig) -> Result<UgcSourceConfig, String> {
         repo,
         party_category,
         skill_category,
+        localization_category,
         enabled: src.enabled,
         readonly: false,
     })
@@ -913,8 +1011,12 @@ impl GitHubClient {
             .timeout(Duration::from_secs(30));
 
         if let Some(proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
-            let p = reqwest::Proxy::all(proxy).map_err(|e| {
-                format!("UGC_PROXY_ERROR: 代理配置失败（请检查 http:// 或 socks5:// 格式）: {e}")
+            let p = reqwest::Proxy::all(proxy).map_err(|e| match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_PROXY_ERROR: 代理配置失败（请检查 http:// 或 socks5:// 格式）: {e}"),
+                AppLang::ZhTw => format!("UGC_PROXY_ERROR: 代理設定失敗（請檢查 http:// 或 socks5:// 格式）: {e}"),
+                AppLang::EnUs => format!("UGC_PROXY_ERROR: Failed to configure proxy (check http:// or socks5:// format): {e}"),
+                AppLang::JaJp => format!("UGC_PROXY_ERROR: プロキシ設定に失敗しました（http:// または socks5:// 形式を確認してください）: {e}"),
+                AppLang::KoKr => format!("UGC_PROXY_ERROR: 프록시 설정에 실패했습니다 (http:// 또는 socks5:// 형식을 확인하세요): {e}"),
             })?;
             builder = builder.proxy(p);
         }
@@ -942,15 +1044,39 @@ impl GitHubClient {
         let trimmed_hint = body_hint.trim();
         let brief: String = trimmed_hint.chars().take(240).collect();
         match status.as_u16() {
-            401 => format!("UGC_GITHUB_AUTH_FAILED (401): GitHub Token 无效或已过期（{context}）"),
+            401 => match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_GITHUB_AUTH_FAILED (401): GitHub Token 无效或已过期（{context}）"),
+                AppLang::ZhTw => format!("UGC_GITHUB_AUTH_FAILED (401): GitHub Token 無效或已過期（{context}）"),
+                AppLang::EnUs => format!("UGC_GITHUB_AUTH_FAILED (401): GitHub Token is invalid or expired ({context})"),
+                AppLang::JaJp => format!("UGC_GITHUB_AUTH_FAILED (401): GitHub Token が無効または期限切れです（{context}）"),
+                AppLang::KoKr => format!("UGC_GITHUB_AUTH_FAILED (401): GitHub Token이 유효하지 않거나 만료되었습니다 ({context})"),
+            },
             403 => {
                 if brief.to_ascii_lowercase().contains("rate limit") {
-                    format!("UGC_GITHUB_RATE_LIMITED (403): GitHub API 触发速率限制，请配置 PAT 或稍后重试（{context}）")
+                    match current_app_lang() {
+                        AppLang::ZhCn => format!("UGC_GITHUB_RATE_LIMITED (403): GitHub API 触发速率限制，请配置 PAT 或稍后重试（{context}）"),
+                        AppLang::ZhTw => format!("UGC_GITHUB_RATE_LIMITED (403): GitHub API 觸發速率限制，請設定 PAT 或稍後重試（{context}）"),
+                        AppLang::EnUs => format!("UGC_GITHUB_RATE_LIMITED (403): GitHub API rate limit exceeded; configure a PAT or retry later ({context})"),
+                        AppLang::JaJp => format!("UGC_GITHUB_RATE_LIMITED (403): GitHub API のレート制限に達しました。PAT を設定するか後ほど再試行してください（{context}）"),
+                        AppLang::KoKr => format!("UGC_GITHUB_RATE_LIMITED (403): GitHub API 요청 한도를 초과했습니다. PAT를 설정하거나 잠시 후 다시 시도하세요 ({context})"),
+                    }
                 } else {
-                    format!("UGC_GITHUB_FORBIDDEN (403): 权限不足或请求被拒绝（{context}）")
+                    match current_app_lang() {
+                        AppLang::ZhCn => format!("UGC_GITHUB_FORBIDDEN (403): 权限不足或请求被拒绝（{context}）"),
+                        AppLang::ZhTw => format!("UGC_GITHUB_FORBIDDEN (403): 權限不足或請求遭拒（{context}）"),
+                        AppLang::EnUs => format!("UGC_GITHUB_FORBIDDEN (403): Insufficient permissions or request denied ({context})"),
+                        AppLang::JaJp => format!("UGC_GITHUB_FORBIDDEN (403): 権限が不足しているかリクエストが拒否されました（{context}）"),
+                        AppLang::KoKr => format!("UGC_GITHUB_FORBIDDEN (403): 권한이 부족하거나 요청이 거부되었습니다 ({context})"),
+                    }
                 }
             }
-            404 => format!("UGC_GITHUB_NOT_FOUND (404): 仓库、分支、目录或帖子不存在（{context}）"),
+            404 => match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_GITHUB_NOT_FOUND (404): 仓库、分支、目录或帖子不存在（{context}）"),
+                AppLang::ZhTw => format!("UGC_GITHUB_NOT_FOUND (404): 儲存庫、分支、目錄或貼文不存在（{context}）"),
+                AppLang::EnUs => format!("UGC_GITHUB_NOT_FOUND (404): Repository, branch, directory, or discussion not found ({context})"),
+                AppLang::JaJp => format!("UGC_GITHUB_NOT_FOUND (404): リポジトリ、ブランチ、ディレクトリ、または投稿が見つかりません（{context}）"),
+                AppLang::KoKr => format!("UGC_GITHUB_NOT_FOUND (404): 저장소, 브랜치, 디렉터리 또는 게시글을 찾을 수 없습니다 ({context})"),
+            },
             _ => format!("UGC_GITHUB_HTTP_{}: {context} ({brief})", status.as_u16()),
         }
     }
@@ -980,7 +1106,13 @@ impl GitHubClient {
             }))
             .send()
             .await
-            .map_err(|e| format!("UGC_NETWORK_ERROR: 无法连接 GitHub GraphQL（请检查网络或代理设置）: {e}"))?;
+            .map_err(|e| match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_NETWORK_ERROR: 无法连接 GitHub GraphQL（请检查网络或代理设置）: {e}"),
+                AppLang::ZhTw => format!("UGC_NETWORK_ERROR: 無法連線至 GitHub GraphQL（請檢查網路或代理設定）: {e}"),
+                AppLang::EnUs => format!("UGC_NETWORK_ERROR: Unable to connect to GitHub GraphQL (check network or proxy settings): {e}"),
+                AppLang::JaJp => format!("UGC_NETWORK_ERROR: GitHub GraphQL に接続できません（ネットワークまたはプロキシ設定を確認してください）: {e}"),
+                AppLang::KoKr => format!("UGC_NETWORK_ERROR: GitHub GraphQL에 연결할 수 없습니다 (네트워크 또는 프록시 설정을 확인하세요): {e}"),
+            })?;
 
         let status = resp.status();
         let text = resp
@@ -1046,7 +1178,13 @@ impl GitHubClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| format!("UGC_NETWORK_ERROR: 无法访问 GitHub 仓库元数据: {e}"))?;
+            .map_err(|e| match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_NETWORK_ERROR: 无法访问 GitHub 仓库元数据: {e}"),
+                AppLang::ZhTw => format!("UGC_NETWORK_ERROR: 無法存取 GitHub 儲存庫中繼資料: {e}"),
+                AppLang::EnUs => format!("UGC_NETWORK_ERROR: Failed to access GitHub repository metadata: {e}"),
+                AppLang::JaJp => format!("UGC_NETWORK_ERROR: GitHub リポジトリのメタデータにアクセスできません: {e}"),
+                AppLang::KoKr => format!("UGC_NETWORK_ERROR: GitHub 저장소 메타데이터에 접근할 수 없습니다: {e}"),
+            })?;
         let status = resp.status();
         let text = resp.text().await.map_err(|e| format!("UGC_NETWORK_READ_ERROR: {e}"))?;
         if !status.is_success() {
@@ -1146,7 +1284,13 @@ impl GitHubClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| format!("UGC_NETWORK_ERROR: 无法获取仓库提交信息: {e}"))?;
+            .map_err(|e| match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_NETWORK_ERROR: 无法获取仓库提交信息: {e}"),
+                AppLang::ZhTw => format!("UGC_NETWORK_ERROR: 無法取得儲存庫提交資訊: {e}"),
+                AppLang::EnUs => format!("UGC_NETWORK_ERROR: Failed to fetch repository commit info: {e}"),
+                AppLang::JaJp => format!("UGC_NETWORK_ERROR: リポジトリのコミット情報を取得できません: {e}"),
+                AppLang::KoKr => format!("UGC_NETWORK_ERROR: 저장소 커밋 정보를 가져올 수 없습니다: {e}"),
+            })?;
         let status = resp.status();
         let etag = resp
             .headers()
@@ -1186,7 +1330,7 @@ impl GitHubClient {
     }
 
     /// Fetches recursive git tree and filters strictly to safe blob files under `subpath`.
-    /// Skips symlinks (`120000`), submodules (`160000`), and non-blobs. Enforces MAX_REPO_FILES.
+    /// Skips symlinks (`120000`), submodules (`160000`), and non-blobs. Enforces `RepoFetchLimits::STANDARD`.
     pub async fn fetch_subtree_blobs(
         &self,
         owner: &str,
@@ -1194,6 +1338,28 @@ impl GitHubClient {
         tree_sha: &str,
         subpath: &str,
         token: Option<&str>,
+    ) -> Result<(Vec<GitTreeBlob>, Vec<String>), String> {
+        self.fetch_subtree_blobs_with_limits(
+            owner,
+            repo,
+            tree_sha,
+            subpath,
+            token,
+            RepoFetchLimits::STANDARD,
+        )
+        .await
+    }
+
+    /// Parameterized version of `fetch_subtree_blobs` enforcing custom `RepoFetchLimits`
+    /// (e.g. `RepoFetchLimits::WIKI_LOCALIZATION` with 2,000 files).
+    pub async fn fetch_subtree_blobs_with_limits(
+        &self,
+        owner: &str,
+        repo: &str,
+        tree_sha: &str,
+        subpath: &str,
+        token: Option<&str>,
+        limits: RepoFetchLimits,
     ) -> Result<(Vec<GitTreeBlob>, Vec<String>), String> {
         let clean_subpath = normalize_relative_subpath(subpath)?;
         let url = format!(
@@ -1220,7 +1386,13 @@ impl GitHubClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| format!("UGC_NETWORK_ERROR: 无法读取仓库目录树: {e}"))?;
+            .map_err(|e| match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_NETWORK_ERROR: 无法读取仓库目录树: {e}"),
+                AppLang::ZhTw => format!("UGC_NETWORK_ERROR: 無法讀取儲存庫目錄樹: {e}"),
+                AppLang::EnUs => format!("UGC_NETWORK_ERROR: Failed to read repository directory tree: {e}"),
+                AppLang::JaJp => format!("UGC_NETWORK_ERROR: リポジトリのディレクトリツリーを読み取れません: {e}"),
+                AppLang::KoKr => format!("UGC_NETWORK_ERROR: 저장소 디렉터리 트리를 읽을 수 없습니다: {e}"),
+            })?;
         let status = resp.status();
         let text = resp.text().await.map_err(|e| format!("UGC_NETWORK_READ_ERROR: {e}"))?;
         if !status.is_success() {
@@ -1256,11 +1428,23 @@ impl GitHubClient {
             let item_type = entry.get("type").and_then(|v| v.as_str()).unwrap_or("");
             let mode = entry.get("mode").and_then(|v| v.as_str()).unwrap_or("");
             if mode == "120000" {
-                warnings.push(format!("已跳过符号链接: {rel_path}"));
+                warnings.push(match current_app_lang() {
+                    AppLang::ZhCn => format!("已跳过符号链接: {rel_path}"),
+                    AppLang::ZhTw => format!("已略過符號連結: {rel_path}"),
+                    AppLang::EnUs => format!("Skipped symlink: {rel_path}"),
+                    AppLang::JaJp => format!("シンボリックリンクをスキップしました: {rel_path}"),
+                    AppLang::KoKr => format!("심볼릭 링크를 건너뛰었습니다: {rel_path}"),
+                });
                 continue;
             }
             if mode == "160000" || item_type == "commit" {
-                warnings.push(format!("已跳过子模块: {rel_path}"));
+                warnings.push(match current_app_lang() {
+                    AppLang::ZhCn => format!("已跳过子模块: {rel_path}"),
+                    AppLang::ZhTw => format!("已略過子模組: {rel_path}"),
+                    AppLang::EnUs => format!("Skipped submodule: {rel_path}"),
+                    AppLang::JaJp => format!("サブモジュールをスキップしました: {rel_path}"),
+                    AppLang::KoKr => format!("서브모듈을 건너뛰었습니다: {rel_path}"),
+                });
                 continue;
             }
             if item_type != "blob" {
@@ -1269,7 +1453,13 @@ impl GitHubClient {
             let normalized = match normalize_relative_subpath(rel_path) {
                 Ok(p) if !p.is_empty() => p,
                 _ => {
-                    warnings.push(format!("已跳过不安全路径: {rel_path}"));
+                    warnings.push(match current_app_lang() {
+                        AppLang::ZhCn => format!("已跳过不安全路径: {rel_path}"),
+                        AppLang::ZhTw => format!("已略過不安全路徑: {rel_path}"),
+                        AppLang::EnUs => format!("Skipped unsafe path: {rel_path}"),
+                        AppLang::JaJp => format!("安全でないパスをスキップしました: {rel_path}"),
+                        AppLang::KoKr => format!("안전하지 않은 경로를 건너뛰었습니다: {rel_path}"),
+                    });
                     continue;
                 }
             };
@@ -1284,10 +1474,15 @@ impl GitHubClient {
                 sha,
                 size,
             });
-            if blobs.len() > MAX_REPO_FILES {
-                return Err(format!(
-                    "UGC_REPO_TOO_MANY_FILES: 目标目录文件数超过上限（{MAX_REPO_FILES}）"
-                ));
+            if blobs.len() > limits.max_repo_files {
+                let max_files = limits.max_repo_files;
+                return Err(match current_app_lang() {
+                    AppLang::ZhCn => format!("UGC_REPO_TOO_MANY_FILES: 目标目录文件数超过上限（{max_files}）"),
+                    AppLang::ZhTw => format!("UGC_REPO_TOO_MANY_FILES: 目標目錄檔案數超過上限（{max_files}）"),
+                    AppLang::EnUs => format!("UGC_REPO_TOO_MANY_FILES: Target directory file count exceeds limit ({max_files})"),
+                    AppLang::JaJp => format!("UGC_REPO_TOO_MANY_FILES: 対象ディレクトリのファイル数が上限（{max_files}）を超えています"),
+                    AppLang::KoKr => format!("UGC_REPO_TOO_MANY_FILES: 대상 디렉터리의 파일 수가 한도({max_files})를 초과했습니다"),
+                });
             }
         }
         blobs.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1302,6 +1497,67 @@ impl GitHubClient {
         repo_relative_path: &str,
         token: Option<&str>,
         total_fetched_bytes: &mut usize,
+    ) -> Result<Vec<u8>, String> {
+        self.fetch_raw_file_with_limits(
+            owner,
+            repo,
+            commit_sha,
+            repo_relative_path,
+            token,
+            total_fetched_bytes,
+            RepoFetchLimits::STANDARD,
+        )
+        .await
+    }
+
+    pub async fn fetch_raw_file_with_limits(
+        &self,
+        owner: &str,
+        repo: &str,
+        commit_sha: &str,
+        repo_relative_path: &str,
+        token: Option<&str>,
+        total_fetched_bytes: &mut usize,
+        limits: RepoFetchLimits,
+    ) -> Result<Vec<u8>, String> {
+        let bytes = self
+            .fetch_raw_file_bytes_limited(
+                owner,
+                repo,
+                commit_sha,
+                repo_relative_path,
+                token,
+                limits.max_single_file_bytes,
+                Some((
+                    *total_fetched_bytes,
+                    limits.max_total_fetch_bytes,
+                )),
+            )
+            .await?;
+        *total_fetched_bytes += bytes.len();
+        if *total_fetched_bytes > limits.max_total_fetch_bytes {
+            let max_total = limits.max_total_fetch_bytes;
+            return Err(match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_FETCH_SIZE_LIMIT: 单次拉取总大小超过 {max_total} bytes 上限"),
+                AppLang::ZhTw => format!("UGC_FETCH_SIZE_LIMIT: 單次拉取總大小超過 {max_total} bytes 上限"),
+                AppLang::EnUs => format!("UGC_FETCH_SIZE_LIMIT: Total single fetch size exceeds {max_total} bytes limit"),
+                AppLang::JaJp => format!("UGC_FETCH_SIZE_LIMIT: 1 回の取得合計サイズが上限（{max_total} bytes）を超えています"),
+                AppLang::KoKr => format!("UGC_FETCH_SIZE_LIMIT: 단일 가져오기 총 크기가 {max_total} bytes 한도를 초과했습니다"),
+            });
+        }
+        Ok(bytes)
+    }
+
+    /// Concurrency-safe raw file fetcher enforcing a single-file size limit (and optional cumulative pre-check).
+    pub async fn fetch_raw_file_bytes_limited(
+        &self,
+        owner: &str,
+        repo: &str,
+        commit_sha: &str,
+        repo_relative_path: &str,
+        token: Option<&str>,
+        max_single_file_bytes: usize,
+        cumulative_limit: Option<(usize, usize)>,
     ) -> Result<Vec<u8>, String> {
         let safe_path = normalize_relative_subpath(repo_relative_path)?;
         if safe_path.is_empty() {
@@ -1333,34 +1589,52 @@ impl GitHubClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| format!("UGC_NETWORK_ERROR: 无法下载文件 {safe_path}: {e}"))?;
+            .map_err(|e| match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_NETWORK_ERROR: 无法下载文件 {safe_path}: {e}"),
+                AppLang::ZhTw => format!("UGC_NETWORK_ERROR: 無法下載檔案 {safe_path}: {e}"),
+                AppLang::EnUs => format!("UGC_NETWORK_ERROR: Failed to download file {safe_path}: {e}"),
+                AppLang::JaJp => format!("UGC_NETWORK_ERROR: ファイル {safe_path} のダウンロードに失敗しました: {e}"),
+                AppLang::KoKr => format!("UGC_NETWORK_ERROR: 파일 {safe_path} 다운로드에 실패했습니다: {e}"),
+            })?;
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
             return Err(Self::map_http_status_error(status, &safe_path, &text));
         }
         if let Some(cl) = resp.content_length() {
-            if cl as usize > MAX_SINGLE_FILE_BYTES {
-                return Err(format!(
-                    "UGC_FILE_TOO_LARGE: 文件 '{safe_path}' 超过单文件 2 MiB 上限"
-                ));
+            if cl as usize > max_single_file_bytes {
+                return Err(match current_app_lang() {
+                    AppLang::ZhCn => format!("UGC_FILE_TOO_LARGE: 文件 '{safe_path}' 超过单文件 {max_single_file_bytes} bytes 上限"),
+                    AppLang::ZhTw => format!("UGC_FILE_TOO_LARGE: 檔案 '{safe_path}' 超過單檔案 {max_single_file_bytes} bytes 上限"),
+                    AppLang::EnUs => format!("UGC_FILE_TOO_LARGE: File '{safe_path}' exceeds per-file {max_single_file_bytes} bytes limit"),
+                    AppLang::JaJp => format!("UGC_FILE_TOO_LARGE: ファイル '{safe_path}' が単一ファイルの上限（{max_single_file_bytes} bytes）を超えています"),
+                    AppLang::KoKr => format!("UGC_FILE_TOO_LARGE: 파일 '{safe_path}'이(가) 단일 파일 한도({max_single_file_bytes} bytes)를 초과했습니다"),
+                });
             }
-            if *total_fetched_bytes + (cl as usize) > MAX_TOTAL_FETCH_BYTES {
-                return Err("UGC_FETCH_SIZE_LIMIT: 单次拉取总大小超过 10 MiB 上限".into());
+            if let Some((current_total, max_total)) = cumulative_limit {
+                if current_total + (cl as usize) > max_total {
+                    return Err(match current_app_lang() {
+                        AppLang::ZhCn => format!("UGC_FETCH_SIZE_LIMIT: 单次拉取总大小超过 {max_total} bytes 上限"),
+                        AppLang::ZhTw => format!("UGC_FETCH_SIZE_LIMIT: 單次拉取總大小超過 {max_total} bytes 上限"),
+                        AppLang::EnUs => format!("UGC_FETCH_SIZE_LIMIT: Total single fetch size exceeds {max_total} bytes limit"),
+                        AppLang::JaJp => format!("UGC_FETCH_SIZE_LIMIT: 1 回の取得合計サイズが上限（{max_total} bytes）を超えています"),
+                        AppLang::KoKr => format!("UGC_FETCH_SIZE_LIMIT: 단일 가져오기 총 크기가 {max_total} bytes 한도를 초과했습니다"),
+                    });
+                }
             }
         }
         let bytes = resp
             .bytes()
             .await
             .map_err(|e| format!("UGC_NETWORK_READ_ERROR: {e}"))?;
-        if bytes.len() > MAX_SINGLE_FILE_BYTES {
-            return Err(format!(
-                "UGC_FILE_TOO_LARGE: 文件 '{safe_path}' 超过单文件 2 MiB 上限"
-            ));
-        }
-        *total_fetched_bytes += bytes.len();
-        if *total_fetched_bytes > MAX_TOTAL_FETCH_BYTES {
-            return Err("UGC_FETCH_SIZE_LIMIT: 单次拉取总大小超过 10 MiB 上限".into());
+        if bytes.len() > max_single_file_bytes {
+            return Err(match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_FILE_TOO_LARGE: 文件 '{safe_path}' 超过单文件 {max_single_file_bytes} bytes 上限"),
+                AppLang::ZhTw => format!("UGC_FILE_TOO_LARGE: 檔案 '{safe_path}' 超過單檔案 {max_single_file_bytes} bytes 上限"),
+                AppLang::EnUs => format!("UGC_FILE_TOO_LARGE: File '{safe_path}' exceeds per-file {max_single_file_bytes} bytes limit"),
+                AppLang::JaJp => format!("UGC_FILE_TOO_LARGE: ファイル '{safe_path}' が単一ファイルの上限（{max_single_file_bytes} bytes）を超えています"),
+                AppLang::KoKr => format!("UGC_FILE_TOO_LARGE: 파일 '{safe_path}'이(가) 단일 파일 한도({max_single_file_bytes} bytes)를 초과했습니다"),
+            });
         }
         Ok(bytes.to_vec())
     }
@@ -1378,7 +1652,13 @@ impl GitHubClient {
             .header(USER_AGENT, "Mozilla/5.0 FGAA-UGC/1.0")
             .send()
             .await
-            .map_err(|e| format!("UGC_NETWORK_ERROR: 无法访问 GitHub 公开页面: {e}"))?;
+            .map_err(|e| match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_NETWORK_ERROR: 无法访问 GitHub 公开页面: {e}"),
+                AppLang::ZhTw => format!("UGC_NETWORK_ERROR: 無法存取 GitHub 公開頁面: {e}"),
+                AppLang::EnUs => format!("UGC_NETWORK_ERROR: Failed to access GitHub public page: {e}"),
+                AppLang::JaJp => format!("UGC_NETWORK_ERROR: GitHub 公開ページにアクセスできません: {e}"),
+                AppLang::KoKr => format!("UGC_NETWORK_ERROR: GitHub 공개 페이지에 접근할 수 없습니다: {e}"),
+            })?;
         let status = resp.status().as_u16();
         let body = resp
             .text()
@@ -1395,7 +1675,13 @@ impl GitHubClient {
             .header(USER_AGENT, "FGAA-UGC/1.0")
             .send()
             .await
-            .map_err(|e| format!("UGC_NETWORK_ERROR: 无法下载附件: {e}"))?;
+            .map_err(|e| match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_NETWORK_ERROR: 无法下载附件: {e}"),
+                AppLang::ZhTw => format!("UGC_NETWORK_ERROR: 無法下載附件: {e}"),
+                AppLang::EnUs => format!("UGC_NETWORK_ERROR: Failed to download attachment: {e}"),
+                AppLang::JaJp => format!("UGC_NETWORK_ERROR: 添付ファイルのダウンロードに失敗しました: {e}"),
+                AppLang::KoKr => format!("UGC_NETWORK_ERROR: 첨부 파일 다운로드에 실패했습니다: {e}"),
+            })?;
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
@@ -1403,7 +1689,14 @@ impl GitHubClient {
         }
         if let Some(cl) = resp.content_length() {
             if cl as usize > MAX_TOTAL_FETCH_BYTES {
-                return Err("UGC_ATTACHMENT_TOO_LARGE: 附件大小超过 10 MiB 上限".into());
+                return Err(tr(
+                    "UGC_ATTACHMENT_TOO_LARGE: 附件大小超过 10 MiB 上限",
+                    "UGC_ATTACHMENT_TOO_LARGE: 附件大小超過 10 MiB 上限",
+                    "UGC_ATTACHMENT_TOO_LARGE: Attachment size exceeds 10 MiB limit",
+                    "UGC_ATTACHMENT_TOO_LARGE: 添付ファイルのサイズが 10 MiB 上限を超えています",
+                    "UGC_ATTACHMENT_TOO_LARGE: 첨부 파일 크기가 10 MiB 한도를 초과했습니다",
+                )
+                .into());
             }
         }
         let bytes = resp
@@ -1411,7 +1704,14 @@ impl GitHubClient {
             .await
             .map_err(|e| format!("UGC_NETWORK_READ_ERROR: {e}"))?;
         if bytes.len() > MAX_TOTAL_FETCH_BYTES {
-            return Err("UGC_ATTACHMENT_TOO_LARGE: 附件大小超过 10 MiB 上限".into());
+            return Err(tr(
+                "UGC_ATTACHMENT_TOO_LARGE: 附件大小超过 10 MiB 上限",
+                "UGC_ATTACHMENT_TOO_LARGE: 附件大小超過 10 MiB 上限",
+                "UGC_ATTACHMENT_TOO_LARGE: Attachment size exceeds 10 MiB limit",
+                "UGC_ATTACHMENT_TOO_LARGE: 添付ファイルのサイズが 10 MiB 上限を超えています",
+                "UGC_ATTACHMENT_TOO_LARGE: 첨부 파일 크기가 10 MiB 한도를 초과했습니다",
+            )
+            .into());
         }
         Ok(bytes.to_vec())
     }
@@ -1425,7 +1725,14 @@ pub async fn save_and_verify_token(
 ) -> Result<UgcTokenStatus, String> {
     let trimmed = token.trim();
     if trimmed.is_empty() {
-        return Err("UGC_TOKEN_EMPTY: GitHub Token 不能为空".into());
+        return Err(tr(
+            "UGC_TOKEN_EMPTY: GitHub Token 不能为空",
+            "UGC_TOKEN_EMPTY: GitHub Token 不能為空",
+            "UGC_TOKEN_EMPTY: GitHub Token cannot be empty",
+            "UGC_TOKEN_EMPTY: GitHub Token を空にすることはできません",
+            "UGC_TOKEN_EMPTY: GitHub Token은 비워 둘 수 없습니다",
+        )
+        .into());
     }
     register_token_for_log_redaction(trimmed);
     let client = GitHubClient::from_root(root, inherited_proxy, endpoints)?;
@@ -1452,6 +1759,7 @@ pub async fn test_source_connection(
     let category_name = match category_kind {
         "party" => source.party_category.as_str(),
         "skill" => source.skill_category.as_str(),
+        "localization" => source.localization_category.as_str(),
         other => return Err(format!("UGC_INVALID_KIND: Unknown category kind '{other}'")),
     };
     let client = GitHubClient::from_root(root, inherited_proxy, endpoints)?;
@@ -1477,10 +1785,18 @@ pub async fn test_source_connection(
             .await?;
         let repo_obj = data.get("repository").filter(|v| !v.is_null());
         if repo_obj.is_none() {
+            let owner = &source.owner;
+            let repo = &source.repo;
             return Ok(UgcTestSourceResult {
                 ok: false,
                 mode: "graphql".into(),
-                message: format!("未找到仓库 {}/{}", source.owner, source.repo),
+                message: match current_app_lang() {
+                    AppLang::ZhCn => format!("未找到仓库 {owner}/{repo}"),
+                    AppLang::ZhTw => format!("找不到儲存庫 {owner}/{repo}"),
+                    AppLang::EnUs => format!("Repository {owner}/{repo} not found"),
+                    AppLang::JaJp => format!("リポジトリ {owner}/{repo} が見つかりません"),
+                    AppLang::KoKr => format!("저장소 {owner}/{repo}을(를) 찾을 수 없습니다"),
+                },
                 category_found: false,
             });
         }
@@ -1498,9 +1814,21 @@ pub async fn test_source_connection(
             ok: true,
             mode: "graphql".into(),
             message: if found {
-                format!("连接成功（GraphQL），已匹配分类「{category_name}」")
+                match current_app_lang() {
+                    AppLang::ZhCn => format!("连接成功（GraphQL），已匹配分类「{category_name}」"),
+                    AppLang::ZhTw => format!("連線成功（GraphQL），已符合分類「{category_name}」"),
+                    AppLang::EnUs => format!("Connected (GraphQL), matched category \"{category_name}\""),
+                    AppLang::JaJp => format!("接続成功（GraphQL）、カテゴリ「{category_name}」に一致しました"),
+                    AppLang::KoKr => format!("연결 성공 (GraphQL), 카테고리 \"{category_name}\" 일치"),
+                }
             } else {
-                format!("仓库连接成功（GraphQL），但未找到分类「{category_name}」")
+                match current_app_lang() {
+                    AppLang::ZhCn => format!("仓库连接成功（GraphQL），但未找到分类「{category_name}」"),
+                    AppLang::ZhTw => format!("儲存庫連線成功（GraphQL），但找不到分類「{category_name}」"),
+                    AppLang::EnUs => format!("Repository connected (GraphQL), but category \"{category_name}\" was not found"),
+                    AppLang::JaJp => format!("リポジトリへの接続に成功しました（GraphQL）が、カテゴリ「{category_name}」が見つかりません"),
+                    AppLang::KoKr => format!("저장소에 연결되었지만 (GraphQL), 카테고리 \"{category_name}\"을(를) 찾을 수 없습니다"),
+                }
             },
             category_found: found,
         })
@@ -1518,7 +1846,13 @@ pub async fn test_source_connection(
             return Ok(UgcTestSourceResult {
                 ok: true,
                 mode: "public_html".into(),
-                message: format!("公开页面连接成功（游客模式），分类「{category_name}」可访问"),
+                message: match current_app_lang() {
+                    AppLang::ZhCn => format!("公开页面连接成功（游客模式），分类「{category_name}」可访问"),
+                    AppLang::ZhTw => format!("公開頁面連線成功（訪客模式），分類「{category_name}」可存取"),
+                    AppLang::EnUs => format!("Public page connected (guest mode), category \"{category_name}\" is accessible"),
+                    AppLang::JaJp => format!("公開ページへの接続に成功しました（ゲストモード）、カテゴリ「{category_name}」にアクセス可能です"),
+                    AppLang::KoKr => format!("공개 페이지 연결 성공 (게스트 모드), 카테고리 \"{category_name}\"에 접근 가능합니다"),
+                },
                 category_found: true,
             });
         }
@@ -1530,13 +1864,27 @@ pub async fn test_source_connection(
             source.repo
         );
         let (root_status, _html) = client.fetch_public_html(&root_url).await?;
+        let owner = &source.owner;
+        let repo = &source.repo;
         Ok(UgcTestSourceResult {
             ok: root_status == 200,
             mode: "public_html".into(),
             message: if root_status == 200 {
-                format!("Discussions 公开页可访问，但分类「{category_name}」返回 HTTP {status}")
+                match current_app_lang() {
+                    AppLang::ZhCn => format!("Discussions 公开页可访问，但分类「{category_name}」返回 HTTP {status}"),
+                    AppLang::ZhTw => format!("Discussions 公開頁可存取，但分類「{category_name}」回傳 HTTP {status}"),
+                    AppLang::EnUs => format!("Discussions public page is accessible, but category \"{category_name}\" returned HTTP {status}"),
+                    AppLang::JaJp => format!("Discussions 公開ページにはアクセスできますが、カテゴリ「{category_name}」が HTTP {status} を返しました"),
+                    AppLang::KoKr => format!("Discussions 공개 페이지에 접근 가능하지만 카테고리 \"{category_name}\"이(가) HTTP {status}을(를) 반환했습니다"),
+                }
             } else {
-                format!("无法访问 {}/{} Discussions（HTTP {root_status}）", source.owner, source.repo)
+                match current_app_lang() {
+                    AppLang::ZhCn => format!("无法访问 {owner}/{repo} Discussions（HTTP {root_status}）"),
+                    AppLang::ZhTw => format!("無法存取 {owner}/{repo} Discussions（HTTP {root_status}）"),
+                    AppLang::EnUs => format!("Unable to access {owner}/{repo} Discussions (HTTP {root_status})"),
+                    AppLang::JaJp => format!("{owner}/{repo} の Discussions にアクセスできません（HTTP {root_status}）"),
+                    AppLang::KoKr => format!("{owner}/{repo} Discussions에 접근할 수 없습니다 (HTTP {root_status})"),
+                }
             },
             category_found: false,
         })

@@ -1,4 +1,14 @@
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
+import { tai } from './aiLocaleText';
+import type { Formation } from '../formation';
+import { runLinearPlanOnKernel } from '../laplace/battleIrDriver';
+import {
+  chaldeaBuildBattleBundle,
+  getLaplaceWorkerClient,
+  type LaplaceWorkerClient,
+} from '../laplace/laplaceWorkerClient';
+import { useBattleSessionStore } from '../laplace/useBattleSessionStore';
+import type { BattleInputBundle } from '../laplace/types';
 
 export interface ClassBoardNodeState {
   nodeId: string;
@@ -86,6 +96,10 @@ export interface BattleDraftData {
     boardKind: 'class' | 'grand';
     nodeId: string;
   }>;
+  /** Optional real formation + command + pre-sliced bundle to execute on the headless Laplace kernel. */
+  formation?: Formation;
+  autoskillCmd?: string;
+  battleBundle?: BattleInputBundle;
 }
 
 export interface ValidationReportData {
@@ -95,6 +109,9 @@ export interface ValidationReportData {
   snapshotRef: string;
   missingFields: string[];
   hardErrors: string[];
+  hardErrorCodes?: Array<
+    'multi_support' | 'support_disabled' | 'missing_servant' | 'skill_too_low' | 'np_too_low' | 'missing_ce'
+  >;
   capabilityMatrix: {
     simulationSupported: boolean;
     fgaExpressible: boolean;
@@ -135,17 +152,25 @@ function getAllNodes(
   return map[boardKey] ?? [];
 }
 
+export interface VerifyBattleKernelOptions {
+  client?: LaplaceWorkerClient;
+}
+
 /**
  * Registers the AI-1 `verify_battle` tool cluster:
  * - boards.compare
  * - battle.validate
- * - battle.simulate
+ * - battle.simulate (uses headless Pure Dart Laplace kernel via `laplaceWorkerClient` + `battleIrDriver`
+ *   and syncs to the unified `useBattleSessionStore` when formation/bundle is available)
  * - battle.explain
  */
-export function registerVerifyBattleTools(registry: HostToolRegistry): void {
+export function registerVerifyBattleTools(
+  registry: HostToolRegistry,
+  kernelOptions?: VerifyBattleKernelOptions,
+): void {
   registry.register({
     name: 'boards.compare',
-    label: '核对职阶与冠位星图节点',
+    label: tai('ai.tools.battle.boardsCompareLabel', '核对职阶与冠位星图节点'),
     description:
       'Compare required classBoardSquares and grandClassBoardSquares against the bound AccountSnapshot. Never infers nodes from total score.',
     effect: 'local_compute',
@@ -192,7 +217,16 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
 
       return {
         status: unknownNodes.length > 0 ? 'incomplete' : 'ok',
-        summary: `星图核对完成：已强化 ${matchedNodes.length}，缺失 ${missingNodes.length}，未知 ${unknownNodes.length}，有效伤害加成 +${effectiveDamageBonusPercent}%`,
+        summary: tai(
+          'ai.tools.battle.boardsCompareSummary',
+          '星图核对完成：已强化 {{matched}}，缺失 {{missing}}，未知 {{unknown}}，有效伤害加成 +{{bonus}}%',
+          {
+            matched: matchedNodes.length,
+            missing: missingNodes.length,
+            unknown: unknownNodes.length,
+            bonus: effectiveDamageBonusPercent,
+          },
+        ),
         data: {
           matchedNodes,
           missingNodes,
@@ -207,7 +241,7 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
 
   registry.register({
     name: 'battle.validate',
-    label: '校验编队与执行能力',
+    label: tai('ai.tools.battle.validateLabel', '校验编队与执行能力'),
     description:
       'Validate BattleDraft structure, servant/CE ownership against AccountSnapshot, and separate simulation vs FGA vs live vs navigation capabilities.',
     effect: 'local_compute',
@@ -229,14 +263,19 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
 
       const missingFields: string[] = [...(snapshotRec.data.missingFields ?? [])];
       const errors: string[] = [];
+      const errorCodes: NonNullable<ValidationReportData['hardErrorCodes']> = [];
       const unsupportedReasons: string[] = [];
 
       const supportSlots = draftRec.data.slots.filter((s) => s.role === 'support');
       if (supportSlots.length > 1) {
-        errors.push('编队包含多个玩家助战位，违反唯一助战约束');
+        errorCodes.push('multi_support');
+        errors.push(
+          tai('ai.tools.battle.errMultiSupport', '编队包含多个玩家助战位，违反唯一助战约束'),
+        );
       }
       if (questRec.data.supportDisabled && supportSlots.length > 0) {
-        errors.push('目标关卡禁用玩家助战');
+        errorCodes.push('support_disabled');
+        errors.push(tai('ai.tools.battle.errSupportDisabled', '目标关卡禁用玩家助战'));
       }
 
       for (const slot of draftRec.data.slots) {
@@ -247,19 +286,46 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
               s.servantId === slot.servantId,
           );
           if (!owned) {
-            errors.push(`槽位 ${slot.position} 缺少自有从者 ${slot.name ?? slot.servantId}`);
+            errorCodes.push('missing_servant');
+            errors.push(
+              tai('ai.tools.battle.errMissingServant', '槽位 {{position}} 缺少自有从者 {{servant}}', {
+                position: slot.position,
+                servant: slot.name ?? slot.servantId,
+              }),
+            );
           } else {
             owned.skills.forEach((lvl, idx) => {
               if (lvl === null) {
                 missingFields.push(`servant:${owned.servantId}:skill${idx + 1}`);
               } else if (slot.requireSkills?.[idx] && lvl < slot.requireSkills[idx]!) {
+                errorCodes.push('skill_too_low');
                 errors.push(
-                  `${owned.name} 技能 ${idx + 1} 为 ${lvl}，低于方案要求 ${slot.requireSkills[idx]}`,
+                  tai(
+                    'ai.tools.battle.errSkillTooLow',
+                    '{{name}} 技能 {{skillIndex}} 为 {{level}}，低于方案要求 {{required}}',
+                    {
+                      name: owned.name,
+                      skillIndex: idx + 1,
+                      level: lvl,
+                      required: slot.requireSkills[idx],
+                    },
+                  ),
                 );
               }
             });
             if (slot.requireNpLevel && owned.npLevel < slot.requireNpLevel) {
-              errors.push(`${owned.name} 宝具等级 ${owned.npLevel} 低于要求 ${slot.requireNpLevel}`);
+              errorCodes.push('np_too_low');
+              errors.push(
+                tai(
+                  'ai.tools.battle.errNpTooLow',
+                  '{{name}} 宝具等级 {{level}} 低于要求 {{required}}',
+                  {
+                    name: owned.name,
+                    level: owned.npLevel,
+                    required: slot.requireNpLevel,
+                  },
+                ),
+              );
             }
           }
         }
@@ -268,8 +334,13 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
             (c) => c.ceId === slot.ceId && (!slot.ceMlb || c.mlb),
           );
           if (!ce || ce.count < 1) {
+            errorCodes.push('missing_ce');
             errors.push(
-              `槽位 ${slot.position} 缺少礼装 ${slot.ceId}${slot.ceMlb ? '（满破）' : ''}`,
+              tai('ai.tools.battle.errMissingCe', '槽位 {{position}} 缺少礼装 {{ceId}}{{mlb}}', {
+                position: slot.position,
+                ceId: slot.ceId,
+                mlb: slot.ceMlb ? tai('ai.tools.battle.mlbTag', '（满破）') : '',
+              }),
             );
           }
         }
@@ -280,7 +351,13 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
 
       for (const wp of draftRec.data.wavesPlan) {
         if (wp.usesUnsupportedMechanic) {
-          unsupportedReasons.push(`第 ${wp.wave} 波机制暂不支持模拟: ${wp.usesUnsupportedMechanic}`);
+          unsupportedReasons.push(
+            tai(
+              'ai.tools.battle.errUnsupportedMechanic',
+              '第 {{wave}} 波机制暂不支持模拟: {{mechanic}}',
+              { wave: wp.wave, mechanic: wp.usesUnsupportedMechanic },
+            ),
+          );
         }
       }
 
@@ -304,14 +381,19 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
         status,
         summary:
           status === 'ok'
-            ? '结构与账号硬条件校验通过'
+            ? tai('ai.tools.battle.validatePassed', '结构与账号硬条件校验通过')
             : status === 'incomplete'
-              ? `存在 ${missingFields.length} 项待补全资料，暂不能宣称稳定通过`
+              ? tai(
+                  'ai.tools.battle.validateIncomplete',
+                  '存在 {{count}} 项待补全资料，暂不能宣称稳定通过',
+                  { count: missingFields.length },
+                )
               : status === 'unsupported'
                 ? unsupportedReasons.join('；')
                 : errors.join('；'),
         data: {
           errors,
+          errorCodes,
           unsupportedReasons,
           capabilityMatrix,
         },
@@ -328,7 +410,7 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
 
   registry.register({
     name: 'battle.simulate',
-    label: '本地复算战斗伤害与 NP',
+    label: tai('ai.tools.battle.simulateLabel', '本地复算战斗伤害与 NP'),
     description:
       'Run deterministic wave-by-wave NP and minimum damage verification using actual AccountSnapshot growth and class/grand board nodes, and store ValidationReport artifact.',
     effect: 'local_compute',
@@ -368,6 +450,7 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
       }) as ValidationReportData['boardComparison'];
       const validateData = (validateRes.data ?? {
         errors: [],
+        errorCodes: [],
         unsupportedReasons: [],
         capabilityMatrix: {
           simulationSupported: true,
@@ -377,6 +460,7 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
         },
       }) as {
         errors: string[];
+        errorCodes?: ValidationReportData['hardErrorCodes'];
         unsupportedReasons: string[];
         capabilityMatrix: ValidationReportData['capabilityMatrix'];
       };
@@ -386,14 +470,73 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
       ];
       const unverifiedAssumptions: string[] = [];
       if (boardData.unknownNodes.length > 0) {
-        unverifiedAssumptions.push('部分星图节点未知，未计入确认伤害加成');
+        unverifiedAssumptions.push(
+          tai('ai.tools.battle.assumeUnknownBoard', '部分星图节点未知，未计入确认伤害加成'),
+        );
       }
       if (!validateData.capabilityMatrix.fgaExpressible) {
-        unverifiedAssumptions.push('包含条件分支，无法等价转为纯原版 FGA 字符串，需使用 FGAA 扩展执行器');
+        unverifiedAssumptions.push(
+          tai(
+            'ai.tools.battle.assumeConditional',
+            '包含条件分支，无法等价转为纯原版 FGA 字符串，需使用 FGAA 扩展执行器',
+          ),
+        );
       }
 
       const waveResults: ValidationReportData['waveResults'] = [];
       let firstFailure: ValidationReportData['firstFailure'];
+
+      // Prefer real headless Laplace kernel execution when formation + command (or prebuilt bundle) are provided.
+      let kernelSummaries:
+        | Array<{ wave: number; lowDamage: number; npGain: number }>
+        | null = null;
+      if (draftRec.data.formation && draftRec.data.autoskillCmd) {
+        try {
+          const bundle =
+            draftRec.data.battleBundle ??
+            (await chaldeaBuildBattleBundle({
+              region: questRec.data.region.toLowerCase(),
+              formation: draftRec.data.formation,
+              questRef: {
+                questId: questRec.data.questId,
+                phase: questRec.data.phase,
+                enemyHash: questRec.data.enemyHash ?? null,
+                questName: questRec.data.name,
+              },
+            }));
+          const kernelRes = await runLinearPlanOnKernel({
+            bundle,
+            formation: draftRec.data.formation,
+            command: draftRec.data.autoskillCmd,
+            environment: { random: 900 },
+            client: kernelOptions?.client ?? getLaplaceWorkerClient(),
+          });
+          kernelSummaries = kernelRes.waveSummaries.map((w) => ({
+            wave: w.wave,
+            lowDamage: w.lowDamage,
+            npGain: w.npGain,
+          }));
+          useBattleSessionStore.getState().hydrateExternalSnapshot({
+            sessionId: kernelRes.sessionId,
+            snapshot: kernelRes.finalSnapshot,
+            formation: draftRec.data.formation,
+            questRef: {
+              questId: questRec.data.questId,
+              phase: questRec.data.phase,
+              enemyHash: questRec.data.enemyHash ?? null,
+              questName: questRec.data.name,
+            },
+          });
+        } catch (err) {
+          unverifiedAssumptions.push(
+            tai(
+              'ai.tools.battle.assumeLaplaceFallback',
+              '无头 Laplace 核暂不可用，已回退静态估算 ({{error}})',
+              { error: err instanceof Error ? err.message : String(err) },
+            ),
+          );
+        }
+      }
 
       for (const wp of draftRec.data.wavesPlan) {
         const questWave = questRec.data.waves.find((w) => w.wave === wp.wave);
@@ -401,35 +544,42 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
           ? Math.max(...questWave.enemies.map((e) => e.hp), 0)
           : 0;
 
-        const attackerSlot = draftRec.data.slots.find((s) => s.position === wp.attackerPosition);
-        const ownedAttacker =
-          attackerSlot?.role === 'own' && attackerSlot.servantId
-            ? snapshotRec.data.servants.find(
-                (s) =>
-                  (attackerSlot.instanceId && s.instanceId === attackerSlot.instanceId) ||
-                  s.servantId === attackerSlot.servantId,
-              )
-            : undefined;
+        const kernelWave = kernelSummaries?.find((k) => k.wave === wp.wave);
+        let minDamage: number;
+        let npAfterBuffs: number;
+        if (kernelWave) {
+          minDamage = kernelWave.lowDamage;
+          npAfterBuffs = kernelWave.npGain > 0 ? kernelWave.npGain : wp.npGainPercent;
+        } else {
+          const attackerSlot = draftRec.data.slots.find((s) => s.position === wp.attackerPosition);
+          const ownedAttacker =
+            attackerSlot?.role === 'own' && attackerSlot.servantId
+              ? snapshotRec.data.servants.find(
+                  (s) =>
+                    (attackerSlot.instanceId && s.instanceId === attackerSlot.instanceId) ||
+                    s.servantId === attackerSlot.servantId,
+                )
+              : undefined;
 
-        const npLevel = ownedAttacker?.npLevel ?? attackerSlot?.requireNpLevel ?? 1;
-        // Standard FGO NP scaling approximation: NP1=1.0, NP2=1.33, NP3=1.5, NP4=1.58, NP5=1.67
-        const npScaleTable = [1.0, 1.0, 1.333, 1.5, 1.583, 1.667];
-        const npScale = npScaleTable[Math.min(5, Math.max(1, npLevel))] ?? 1.0;
+          const npLevel = ownedAttacker?.npLevel ?? attackerSlot?.requireNpLevel ?? 1;
+          const npScaleTable = [1.0, 1.0, 1.333, 1.5, 1.583, 1.667];
+          const npScale = npScaleTable[Math.min(5, Math.max(1, npLevel))] ?? 1.0;
 
-        const skillValues = ownedAttacker?.skills.filter((v): v is number => v !== null) ?? [10, 10, 10];
-        const avgSkill =
-          skillValues.length > 0
-            ? skillValues.reduce((a, b) => a + b, 0) / skillValues.length
-            : 1;
-        const skillFactor = 0.75 + 0.025 * avgSkill; // Lv1=0.775, Lv10=1.0
-        const boardFactor = 1 + boardData.effectiveDamageBonusPercent / 100;
-        const minRollFactor = 0.9; // FGO minimum damage roll (0.9x)
+          const skillValues = ownedAttacker?.skills.filter((v): v is number => v !== null) ?? [10, 10, 10];
+          const avgSkill =
+            skillValues.length > 0
+              ? skillValues.reduce((a, b) => a + b, 0) / skillValues.length
+              : 1;
+          const skillFactor = 0.75 + 0.025 * avgSkill;
+          const boardFactor = 1 + boardData.effectiveDamageBonusPercent / 100;
+          const minRollFactor = 0.9;
 
-        const minDamage = Math.round(
-          wp.baseNpDamageAtNp1 * npScale * skillFactor * boardFactor * minRollFactor,
-        );
+          minDamage = Math.round(
+            wp.baseNpDamageAtNp1 * npScale * skillFactor * boardFactor * minRollFactor,
+          );
+          npAfterBuffs = wp.npGainPercent;
+        }
         const damageDeficit = Math.max(0, targetHp - minDamage);
-        const npAfterBuffs = wp.npGainPercent;
         const npDeficit = Math.max(0, 100 - npAfterBuffs);
         const passed = damageDeficit === 0 && npDeficit === 0 && !wp.usesUnsupportedMechanic;
 
@@ -437,10 +587,22 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
           firstFailure = {
             wave: wp.wave,
             reason: wp.usesUnsupportedMechanic
-              ? `机制不支持模拟: ${wp.usesUnsupportedMechanic}`
+              ? tai('ai.tools.battle.failMechanic', '机制不支持模拟: {{mechanic}}', {
+                  mechanic: wp.usesUnsupportedMechanic,
+                })
               : npDeficit > 0
-                ? `第 ${wp.wave} 波充能不足（差 ${npDeficit}% NP）`
-                : `第 ${wp.wave} 波最低伤害不足（差 ${damageDeficit.toLocaleString()} HP）`,
+                ? tai('ai.tools.battle.failNpDeficit', '第 {{wave}} 波充能不足（差 {{deficit}}% NP）', {
+                    wave: wp.wave,
+                    deficit: npDeficit,
+                  })
+                : tai(
+                    'ai.tools.battle.failDamageDeficit',
+                    '第 {{wave}} 波最低伤害不足（差 {{deficit}} HP）',
+                    {
+                      wave: wp.wave,
+                      deficit: damageDeficit.toLocaleString(),
+                    },
+                  ),
             damageDeficit,
             npDeficit,
           };
@@ -476,6 +638,7 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
         snapshotRef: snapshotRec.refId,
         missingFields,
         hardErrors: validateData.errors,
+        hardErrorCodes: validateData.errorCodes ?? [],
         capabilityMatrix: validateData.capabilityMatrix,
         boardComparison: boardData,
         waveResults,
@@ -507,10 +670,20 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
                 : 'failed',
         summary:
           outcome === 'verified_for_scenarios'
-            ? `已验证通过：全部 ${waveResults.length} 波最低伤害与 NP 达标（报告 ${reportRef.refId}）`
+            ? tai(
+                'ai.tools.battle.simPassed',
+                '已验证通过：全部 {{waves}} 波最低伤害与 NP 达标（报告 {{refId}}）',
+                { waves: waveResults.length, refId: reportRef.refId },
+              )
             : firstFailure
-              ? `${firstFailure.reason}（报告 ${reportRef.refId}）`
-              : `验证结果为 ${outcome}（报告 ${reportRef.refId}）`,
+              ? tai('ai.tools.battle.simFailedRef', '{{reason}}（报告 {{refId}}）', {
+                  reason: firstFailure.reason,
+                  refId: reportRef.refId,
+                })
+              : tai('ai.tools.battle.simOutcomeRef', '验证结果为 {{outcome}}（报告 {{refId}}）', {
+                  outcome,
+                  refId: reportRef.refId,
+                }),
         data: report,
         artifactRef: reportRef.refId,
         missingFields,
@@ -527,7 +700,7 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
 
   registry.register({
     name: 'battle.explain',
-    label: '解释验证报告与首次失败原因',
+    label: tai('ai.tools.battle.explainLabel', '解释验证报告与首次失败原因'),
     description:
       'Summarize a ValidationReport artifact, highlighting first failure step, NP/damage gap, capability boundaries, and actionable next steps.',
     effect: 'local_read',
@@ -544,18 +717,52 @@ export function registerVerifyBattleTools(registry: HostToolRegistry): void {
       const reportRec = ctx.artifacts.get<ValidationReportData>(String(params.reportRef), ctx.scope);
       const r = reportRec.data;
       const lines: string[] = [
-        `报告引用: ${reportRec.refId} (v${reportRec.version}${reportRec.stale ? ', 已过期' : ''})`,
-        `结论: ${r.outcome}`,
-        `能力边界: 模拟=${r.capabilityMatrix.simulationSupported ? '支持' : '不支持'} / FGA=${r.capabilityMatrix.fgaExpressible ? '可表达' : '需扩展'} / 实战识别=${r.capabilityMatrix.liveRecognizable ? '支持' : '受限'} / 自动导航=${r.capabilityMatrix.navigationReachable ? '已覆盖' : '需手动进入'}`,
+        tai('ai.tools.battle.explainRef', '报告引用: {{refId}} (v{{version}}{{stale}})', {
+          refId: reportRec.refId,
+          version: reportRec.version,
+          stale: reportRec.stale ? tai('ai.tools.battle.staleSuffix', ', 已过期') : '',
+        }),
+        tai('ai.tools.battle.explainOutcome', '结论: {{outcome}}', { outcome: r.outcome }),
+        tai(
+          'ai.tools.battle.explainCaps',
+          '能力边界: 模拟={{sim}} / FGA={{fga}} / 实战识别={{live}} / 自动导航={{nav}}',
+          {
+            sim: r.capabilityMatrix.simulationSupported
+              ? tai('ai.tools.battle.capSupported', '支持')
+              : tai('ai.tools.battle.capUnsupported', '不支持'),
+            fga: r.capabilityMatrix.fgaExpressible
+              ? tai('ai.tools.battle.capExpressible', '可表达')
+              : tai('ai.tools.battle.capNeedsExt', '需扩展'),
+            live: r.capabilityMatrix.liveRecognizable
+              ? tai('ai.tools.battle.capSupported', '支持')
+              : tai('ai.tools.battle.capLimited', '受限'),
+            nav: r.capabilityMatrix.navigationReachable
+              ? tai('ai.tools.battle.capCovered', '已覆盖')
+              : tai('ai.tools.battle.capManual', '需手动进入'),
+          },
+        ),
       ];
       if (r.firstFailure) {
-        lines.push(`首次失败: 第 ${r.firstFailure.wave} 波 — ${r.firstFailure.reason}`);
+        lines.push(
+          tai('ai.tools.battle.explainFirstFail', '首次失败: 第 {{wave}} 波 — {{reason}}', {
+            wave: r.firstFailure.wave,
+            reason: r.firstFailure.reason,
+          }),
+        );
       }
       if (r.missingFields.length > 0) {
-        lines.push(`缺项: ${r.missingFields.join(', ')}`);
+        lines.push(
+          tai('ai.tools.battle.explainMissing', '缺项: {{fields}}', {
+            fields: r.missingFields.join(', '),
+          }),
+        );
       }
       if (r.unverifiedAssumptions.length > 0) {
-        lines.push(`未验证假设: ${r.unverifiedAssumptions.join('；')}`);
+        lines.push(
+          tai('ai.tools.battle.explainAssumptions', '未验证假设: {{assumptions}}', {
+            assumptions: r.unverifiedAssumptions.join('；'),
+          }),
+        );
       }
       return {
         status: reportRec.stale ? 'incomplete' : 'ok',

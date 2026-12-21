@@ -1,3 +1,4 @@
+import i18n from 'i18next';
 import { create } from 'zustand';
 import type { BattleEntry, FgaConfig } from '../battleLibrary';
 import { registerBattleDeleteListener, useBattleStore } from '../battleStore';
@@ -16,6 +17,12 @@ import type {
   SubscribedPartyItemState,
   UgcRegion,
 } from './types';
+
+function tcol(key: string, fallback: string): string {
+  if (!i18n.isInitialized) return fallback;
+  const res = i18n.t(key, { ns: 'fgaa', defaultValue: fallback });
+  return typeof res === 'string' && res.length > 0 ? res : fallback;
+}
 
 export interface BattleCollectionsState {
   loaded: boolean;
@@ -181,7 +188,7 @@ export const useBattleCollectionsStore = create<BattleCollectionsState>((set, ge
     const record: BattleCollectionRecord = {
       id: crypto.randomUUID(),
       kind: 'local',
-      name: input.name.trim() || '新建合集',
+      name: input.name.trim() || tcol('ugc.collections.newCollection', 'New Collection'),
       description: input.description?.trim() ?? '',
       region: input.region ?? null,
       tags: dedupeStrings((input.tags ?? []).map((t) => t.trim()).filter(Boolean)),
@@ -281,7 +288,7 @@ export const useBattleCollectionsStore = create<BattleCollectionsState>((set, ge
     const merged = useBattleStore.getState().applyBatchMerge({ add: toAdd });
     await useBattleStore.getState().save();
     return get().createLocalCollection({
-      name: newName?.trim() || `${source.name} (副本)`,
+      name: newName?.trim() || `${source.name} (${tcol('ugc.collections.copySuffix', 'Copy')})`,
       description: source.description,
       region: source.region ?? null,
       tags: [...source.tags],
@@ -387,7 +394,7 @@ export const useBattleCollectionsStore = create<BattleCollectionsState>((set, ge
     const col = get().collections.find((c) => c.id === collectionId);
     if (!col || col.kind !== 'github_repo_subscription' || !col.subscription) {
       throw new Error(
-        'UGC_NOT_A_REPO_SUBSCRIPTION: 仅 GitHub 仓库/子文件夹订阅合集支持远程更新检测',
+        `UGC_NOT_A_REPO_SUBSCRIPTION: ${tcol('ugc.collections.notRepoSubscription', '仅 GitHub 仓库/子文件夹订阅合集支持远程更新检测')}`,
       );
     }
     set((s) => ({ checkingIds: { ...s.checkingIds, [collectionId]: true } }));
@@ -521,7 +528,7 @@ export const useBattleCollectionsStore = create<BattleCollectionsState>((set, ge
         addQueue.push({
           data: {
             ...item.data,
-            autoskill_name: `${String(item.data.autoskill_name || item.title)} (远端新版)`,
+            autoskill_name: `${String(item.data.autoskill_name || item.title)} (${tcol('ugc.collections.remoteNewCopySuffix', 'Remote New')})`,
           },
           remotePath: item.remotePath,
           remoteBlobSha: item.remoteBlobSha,

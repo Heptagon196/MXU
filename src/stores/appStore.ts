@@ -334,7 +334,15 @@ export const useAppStore = create<AppState>()(
     setLanguage: (lang) => {
       set({ language: lang });
       setI18nLanguage(lang);
-      if (!isTauri()) patchWebUIAppearance({ language: lang });
+      if (isTauri()) {
+        void import('@tauri-apps/api/core')
+          .then(({ invoke }) => invoke('set_app_language', { language: lang }))
+          .catch((err) => {
+            loggers.app.warn('Failed to sync app language with backend:', err);
+          });
+      } else {
+        patchWebUIAppearance({ language: lang });
+      }
     },
     setBackgroundImage: (path) => {
       set({ backgroundImage: path });
@@ -1610,6 +1618,26 @@ export const useAppStore = create<AppState>()(
         if (inst.resourceName) {
           if (validResourceNames.has(inst.resourceName)) {
             selectedResource[inst.id] = inst.resourceName;
+          } else if (pi?.name === 'FGAA' && inst.resourceName === 'FGA' && validResourceNames.has('Cn')) {
+            // Migrate legacy single-resource 'FGA' to the outer server resource.
+            const rawInst = config.instances.find((item) => item.id === inst.id);
+            let migrated = 'Cn';
+            for (const savedTask of rawInst?.tasks ?? []) {
+              const opts = savedTask.optionValues ?? {};
+              for (const [optKey, optVal] of Object.entries(opts)) {
+                if (
+                  optKey.endsWith('.server') &&
+                  optVal?.type === 'select' &&
+                  validResourceNames.has(optVal.caseName)
+                ) {
+                  migrated = optVal.caseName;
+                  break;
+                }
+              }
+              if (migrated !== 'Cn') break;
+            }
+            inst.resourceName = migrated;
+            selectedResource[inst.id] = migrated;
           } else {
             loggers.config.warn(
               `实例 "${inst.name}" 的资源 "${inst.resourceName}" 在当前 interface 中不存在，已重置`,
@@ -1784,6 +1812,13 @@ export const useAppStore = create<AppState>()(
       const mode = resolveThemeMode(effectiveTheme);
       applyTheme(mode, effectiveAccentColor);
       setI18nLanguage(effectiveLanguage);
+      if (isTauri()) {
+        void import('@tauri-apps/api/core')
+          .then(({ invoke }) => invoke('set_app_language', { language: effectiveLanguage }))
+          .catch((err) => {
+            loggers.app.warn('Failed to sync initial app language with backend:', err);
+          });
+      }
 
       // 同步托盘设置到后端（仅 Tauri 环境）
       const minimizeToTray = config.settings.minimizeToTray ?? false;

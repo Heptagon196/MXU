@@ -1,3 +1,4 @@
+import i18n from 'i18next';
 import { validateFga, type BattleEntry, type FgaConfig, type JsonValue } from '../battleLibrary';
 import { chaldeaRegionForFga, readChaldeaConfig } from '../chaldeaConfig';
 import type {
@@ -6,8 +7,15 @@ import type {
   OnlinePartyCollectionMeta,
   OnlinePartyMeta,
   PartyCollectionArchive,
+  UgcDiscussionSummary,
   UgcRegion,
 } from './types';
+
+function tugc(key: string, fallback: string, options?: Record<string, unknown>): string {
+  if (!i18n.isInitialized) return fallback;
+  const res = i18n.t(key, { ns: 'fgaa', defaultValue: fallback, ...options });
+  return typeof res === 'string' && res.length > 0 ? res : fallback;
+}
 
 export interface SanitizationWarning {
   field: string;
@@ -87,10 +95,11 @@ function detectSecrets(text: string): string[] {
 }
 
 function redactLocalPaths(text: string): string {
+  const placeholder = tugc('ugc.sanitizer.redactedPath', '[REDACTED_PATH]');
   let out = text;
   for (const rx of LOCAL_PATH_PATTERNS) {
     rx.lastIndex = 0;
-    out = out.replace(rx, '[已脱敏路径]');
+    out = out.replace(rx, placeholder);
   }
   return out;
 }
@@ -118,7 +127,11 @@ function scanAndSanitizeValue(
       warnings.push({
         field: path,
         kind: 'secret_token',
-        message: `字段 ${path} 疑似包含凭据/令牌，已自动脱敏`,
+        message: tugc(
+          'ugc.sanitizer.warnSecretToken',
+          `Field ${path} appears to contain a token/credential and was redacted automatically`,
+          { field: path },
+        ),
         sample: `${secrets[0].slice(0, 8)}…`,
       });
       next = redactSecrets(next);
@@ -128,7 +141,11 @@ function scanAndSanitizeValue(
       warnings.push({
         field: path,
         kind: 'local_path',
-        message: `字段 ${path} 包含疑似本机绝对路径`,
+        message: tugc(
+          'ugc.sanitizer.warnLocalPath',
+          `Field ${path} appears to contain a local absolute path`,
+          { field: path },
+        ),
         sample: paths[0].slice(0, 64),
       });
       if (options.stripLocalPaths) {
@@ -150,7 +167,11 @@ function scanAndSanitizeValue(
         warnings.push({
           field: path ? `${path}.${k}` : k,
           kind: 'secret_token',
-          message: `已移除禁止分享的敏感字段 ${k}`,
+          message: tugc(
+            'ugc.sanitizer.warnForbiddenKey',
+            `Removed forbidden sensitive field ${k}`,
+            { field: k },
+          ),
           sample: k,
         });
         continue;
@@ -196,7 +217,11 @@ export function sanitizePartyForSharing(
       warnings.push({
         field: 'support_friend_names_list',
         kind: 'friend_names',
-        message: `已自动清空 ${existing.length} 个好友助战名称以保护隐私`,
+        message: tugc(
+          'ugc.sanitizer.warnFriendNames',
+          `Cleared ${existing.length} friend support name(s) for privacy`,
+          { count: existing.length },
+        ),
         sample: existing.slice(0, 3).join(', '),
       });
     }
@@ -207,7 +232,7 @@ export function sanitizePartyForSharing(
     warnings.push({
       field: 'autoskill_notes',
       kind: 'privacy_note',
-      message: '已按选择清空个人备注',
+      message: tugc('ugc.sanitizer.warnClearedNotes', 'Cleared personal notes as requested'),
       sample: validated.autoskill_notes.slice(0, 40),
     });
     validated.autoskill_notes = '';
@@ -269,7 +294,7 @@ export function extractOnlinePartyMeta(
     displayName:
       overrides?.displayName?.trim() ||
       String(data.autoskill_name ?? '').trim() ||
-      '未命名配队',
+      tugc('ugc.sanitizer.unnamedParty', 'Untitled Party'),
     description:
       overrides?.description ?? String(data.autoskill_notes ?? '').trim(),
     region: overrides?.region !== undefined ? overrides.region : inferredRegion,
@@ -285,19 +310,97 @@ export function extractOnlinePartyMeta(
 }
 
 export function buildPartyDiscussionTitle(meta: OnlinePartyMeta): string {
+  const tag = tugc('ugc.sanitizer.partyTitleTag', '配队');
   const regionPart = (meta.region ?? 'ALL').toUpperCase();
   const tagsPart = meta.tags.length > 0 ? `[${meta.tags.slice(0, 3).join('/')}]` : '';
-  return `[配队][${regionPart}]${tagsPart} ${meta.displayName}`.trim();
+  return `[${tag}][${regionPart}]${tagsPart} ${meta.displayName}`.trim();
 }
 
 export function buildCollectionDiscussionTitle(meta: OnlinePartyCollectionMeta): string {
+  const tag = tugc('ugc.sanitizer.collectionTitleTag', '合集');
   const regionPart = (meta.region ?? 'ALL').toUpperCase();
-  return `[合集][${regionPart}][${meta.itemCount}队] ${meta.displayName}`.trim();
+  const countPart = tugc('ugc.sanitizer.collectionCountTag', `${meta.itemCount}队`, {
+    count: meta.itemCount,
+  });
+  return `[${tag}][${regionPart}][${countPart}] ${meta.displayName}`.trim();
 }
 
 export function buildSkillDiscussionTitle(meta: OnlineAiSkillMeta): string {
-  const tagsPart = meta.tags.length > 0 ? `[${meta.tags.slice(0, 3).join('/')}]` : '[通用]';
+  const fallbackTag = tugc('ugc.sanitizer.generalTag', 'General');
+  const tagsPart = meta.tags.length > 0 ? `[${meta.tags.slice(0, 3).join('/')}]` : `[${fallbackTag}]`;
   return `[Skill]${tagsPart} ${meta.title}`.trim();
+}
+
+const VALID_UGC_REGIONS = new Set<UgcRegion>(['cn', 'jp', 'tw', 'na', 'kr']);
+
+export function normalizeUgcRegion(raw: string | null | undefined): UgcRegion | null {
+  if (!raw) return null;
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'en' || lower === 'us') return 'na';
+  return VALID_UGC_REGIONS.has(lower as UgcRegion) ? (lower as UgcRegion) : null;
+}
+
+/**
+ * Parses leading `[Tag][Region]` prefixes from discussion titles across both legacy CN tags
+ * (`[配队]`, `[合集]`) and localized/neutral tags (`[Party]`, `[Collection]`, `[編成]`, `[파티]`, `[Skill]`).
+ */
+export function parseDiscussionTitleMeta(title: string): {
+  kind: 'party' | 'collection' | 'skill' | null;
+  region: UgcRegion | null;
+} {
+  let kind: 'party' | 'collection' | 'skill' | null = null;
+  let region: UgcRegion | null = null;
+  const brackets = title.match(/\[[^\]]+\]/g) ?? [];
+  for (const token of brackets.slice(0, 4)) {
+    const inner = token.slice(1, -1).trim();
+    const lower = inner.toLowerCase();
+    if (!kind) {
+      if (
+        inner === '配队' ||
+        inner === '配隊' ||
+        lower === 'party' ||
+        inner === '編成' ||
+        inner === '파티'
+      ) {
+        kind = 'party';
+        continue;
+      }
+      if (
+        inner === '合集' ||
+        lower === 'collection' ||
+        inner === 'コレクション' ||
+        inner === '컬렉션'
+      ) {
+        kind = 'collection';
+        continue;
+      }
+      if (lower === 'skill') {
+        kind = 'skill';
+        continue;
+      }
+    }
+    if (!region) {
+      const parsedRegion = normalizeUgcRegion(inner);
+      if (parsedRegion) {
+        region = parsedRegion;
+      }
+    }
+  }
+  return { kind, region };
+}
+
+export function resolveDiscussionRegion(
+  item: Pick<UgcDiscussionSummary, 'region' | 'title'>,
+): UgcRegion | null {
+  return normalizeUgcRegion(item.region) ?? parseDiscussionTitleMeta(item.title).region;
+}
+
+export function matchesUgcRegionFilter(
+  item: Pick<UgcDiscussionSummary, 'region' | 'title'>,
+  regionFilter: 'ALL' | UgcRegion,
+): boolean {
+  if (regionFilter === 'ALL') return true;
+  return resolveDiscussionRegion(item) === regionFilter;
 }
 
 export function buildPartyCollectionArchive(
@@ -358,7 +461,10 @@ export function parsePartyCollectionArchive(source: string): PartyCollectionArch
     throw new Error('INVALID_COLLECTION_ARCHIVE');
   }
   const metaObj = obj.meta as Record<string, unknown>;
-  const name = typeof metaObj.name === 'string' && metaObj.name.trim() ? metaObj.name.trim() : '导入合集';
+  const name =
+    typeof metaObj.name === 'string' && metaObj.name.trim()
+      ? metaObj.name.trim()
+      : tugc('ugc.sanitizer.importedCollection', 'Imported Collection');
   const validEntries: PartyCollectionArchive['entries'] = [];
   for (const item of obj.entries) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;

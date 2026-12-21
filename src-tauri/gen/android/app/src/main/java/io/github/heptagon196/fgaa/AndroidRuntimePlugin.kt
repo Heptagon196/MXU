@@ -77,6 +77,28 @@ class TaskSupervisorCancelArgs {
     var reason = "user_requested"
 }
 
+@InvokeArg
+class OverlayServerArgs {
+    var server = ""
+}
+
+@InvokeArg
+class LocalShizukuStartArgs {
+    var preferredTier: Int? = null
+    var foregroundAppGuardEnabled: Boolean? = null
+    var targetPackage: String? = null
+}
+
+@InvokeArg
+class PiRecoveryTriggerArgs {
+    var requestJson = "{}"
+}
+
+@InvokeArg
+class PiRecoveryCancelArgs {
+    var reason = "user_requested"
+}
+
 /** Native libraries are installed by Android, independently of app data/resources. */
 @TauriPlugin
 class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
@@ -246,7 +268,11 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
     fun capturePreview(invoke: Invoke) {
         Thread {
             try {
-                val frame = LocalCaptureService.latestFrame()
+                val frame = if (LocalShizukuCapture.active()) {
+                    LocalShizukuCapture.latestFrame()
+                } else {
+                    LocalCaptureService.latestFrame()
+                }
                 val colors = IntArray(frame.width * frame.height) { i ->
                     val offset = i * 3
                     (0xff shl 24) or ((frame.bgr[offset + 2].toInt() and 255) shl 16) or
@@ -280,34 +306,166 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun localShizukuStatus(invoke: Invoke) {
+        try {
+            val granted = LocalShizukuCapture.isOverlayPermissionGranted(activity.applicationContext)
+            if (LocalShizukuCapture.active()) {
+                RunControlsCoordinator.updateLocalShizukuOverlayState(active = true, overlayGranted = granted)
+            }
+            invoke.resolve(LocalShizukuCapture.status(activity.applicationContext))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to read local Shizuku status")
+        }
+    }
+
+    @Command
+    fun startLocalShizuku(invoke: Invoke) {
+        val args = runCatching { invoke.parseArgs(LocalShizukuStartArgs::class.java) }
+            .getOrElse { LocalShizukuStartArgs() }
+        activity.runOnUiThread {
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                activity.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 31)
+            }
+        }
+        Thread {
+            try {
+                val status = LocalShizukuCapture.start(
+                    context = activity.applicationContext,
+                    preferredTier = args.preferredTier ?: 0,
+                    foregroundAppGuardEnabled = args.foregroundAppGuardEnabled ?: true,
+                    targetPackage = args.targetPackage.orEmpty(),
+                )
+                invoke.resolve(status)
+            } catch (error: Exception) {
+                invoke.reject(error.message ?: "Unable to start local Shizuku capture")
+            }
+        }.start()
+    }
+
+    @Command
+    fun stopLocalShizuku(invoke: Invoke) {
+        Thread {
+            try {
+                invoke.resolve(LocalShizukuCapture.stop())
+            } catch (error: Exception) {
+                invoke.reject(error.message ?: "Unable to stop local Shizuku capture")
+            }
+        }.start()
+    }
+
+    @Command
+    fun overlayPermissionStatus(invoke: Invoke) {
+        try {
+            val granted = LocalShizukuCapture.isOverlayPermissionGranted(activity.applicationContext)
+            if (LocalShizukuCapture.active()) {
+                RunControlsCoordinator.updateLocalShizukuOverlayState(active = true, overlayGranted = granted)
+            }
+            invoke.resolve(
+                JSObject()
+                    .put("granted", granted)
+                    .put("hostType", RunControlsCoordinator.activeHostType().name)
+                    .put("showing", RunControlsCoordinator.isShowing()),
+            )
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to query overlay permission status")
+        }
+    }
+
+    @Command
+    fun openOverlaySettings(invoke: Invoke) {
+        activity.runOnUiThread {
+            try {
+                val granted = LocalShizukuCapture.isOverlayPermissionGranted(activity.applicationContext)
+                val opened = if (android.os.Build.VERSION.SDK_INT >= 23) {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:${activity.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    activity.startActivity(intent)
+                    true
+                } else {
+                    false
+                }
+                invoke.resolve(JSObject().put("opened", opened).put("granted", granted))
+            } catch (error: Exception) {
+                invoke.reject(error.message ?: "Unable to open overlay permission settings")
+            }
+        }
+    }
+
+    @Command
+    fun grantOverlayViaShizuku(invoke: Invoke) {
+        Thread {
+            try {
+                val ctx = activity.applicationContext
+                if (LocalShizukuCapture.isOverlayPermissionGranted(ctx)) {
+                    if (LocalShizukuCapture.active()) {
+                        RunControlsCoordinator.updateLocalShizukuOverlayState(active = true, overlayGranted = true)
+                    }
+                    invoke.resolve(
+                        JSObject()
+                            .put("granted", true)
+                            .put("fallbackRequired", false)
+                            .put("error", ""),
+                    )
+                    return@Thread
+                }
+                val wasConnected = LocalShizukuSession.isConnected()
+                var grantError = ""
+                try {
+                    if (!wasConnected) {
+                        LocalShizukuSession.connectAndWait(ctx)
+                    }
+                    val reply = LocalShizukuSession.grantOwnOverlayPermission()
+                    grantError = reply.optString("error", "")
+                } finally {
+                    if (!wasConnected && !LocalShizukuCapture.active() && !LocalShizukuCapture.isStarting()) {
+                        runCatching { LocalShizukuSession.disconnect() }
+                    }
+                }
+                var granted = LocalShizukuCapture.isOverlayPermissionGranted(ctx)
+                if (!granted) {
+                    runCatching { Thread.sleep(100L) }
+                    granted = LocalShizukuCapture.isOverlayPermissionGranted(ctx)
+                }
+                if (granted && LocalShizukuCapture.active()) {
+                    RunControlsCoordinator.updateLocalShizukuOverlayState(active = true, overlayGranted = true)
+                }
+                val resolvedError = if (granted) {
+                    ""
+                } else {
+                    grantError.ifEmpty { "Overlay permission was not granted by Shizuku; open Android settings to grant manually" }
+                }
+                invoke.resolve(
+                    JSObject()
+                        .put("granted", granted)
+                        .put("fallbackRequired", !granted)
+                        .put("error", resolvedError),
+                )
+            } catch (error: Exception) {
+                val granted = LocalShizukuCapture.isOverlayPermissionGranted(activity.applicationContext)
+                invoke.resolve(
+                    JSObject()
+                        .put("granted", granted)
+                        .put("fallbackRequired", !granted)
+                        .put("error", error.message ?: "Unable to grant overlay permission via Shizuku"),
+                )
+            }
+        }.start()
+    }
+
+    @Command
     fun nativeControllerConfig(invoke: Invoke) {
         activity.runOnUiThread {
             try {
-                if (VirtualNativeCapture.active()) {
-                    val virtualStatus = VirtualNativeCapture.status()
-                    check(!virtualStatus.optBoolean("awaitingFreshFrame", false)) {
-                        "Waiting for a fresh virtual display frame before connecting"
-                    }
-                    invoke.resolve(virtualStatus.put("library_path", activity.applicationInfo.nativeLibraryDir + "/libmxu_lib.so"))
-                    return@runOnUiThread
-                }
-                val service = LocalInputService.instance ?: error("Enable FGAA local input first")
-                val health = service.health()
-                check(!health.getBoolean("pending") && health.getInt("heldContacts") == 0 && health.getString("fault").isEmpty()) {
-                    "Release pending or uncertain input before connecting"
-                }
-                val captureStatus = LocalCaptureService.status()
-                val session = captureStatus.getInt("session")
-                val frame = LocalCaptureService.latestFrame()
-                val size = service.dimensions()
-                val orientation = service.rotation()
-                check(frame.width == size.widthPixels && frame.height == size.heightPixels) { "Display dimensions changed" }
-                val validation = LocalCaptureService.validateInput(session, 0, frame.width, frame.height, orientation)
-                if (validation is GeometryValidation.Rejected) error(validation.reason)
-                invoke.resolve(JSObject().put("library_path", activity.applicationInfo.nativeLibraryDir + "/libmxu_lib.so")
-                    .put("session", session)
-                    .put("width", frame.width).put("height", frame.height).put("display_id", 0)
-                    .put("orientation", orientation))
+                val resolved = NativeFgaBridge.resolveNativeControllerConfig(
+                    context = activity.applicationContext,
+                    nativeLibDir = activity.applicationInfo.nativeLibraryDir,
+                )
+                invoke.resolve(JSObject(resolved.toString()))
             } catch (error: Exception) { invoke.reject(error.message) }
         }
     }
@@ -342,6 +500,16 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
                 catch (error: Exception) { invoke.reject(error.message) } }.start()
             return
         }
+        val owner = CaptureOwnerTracker.activeOwnerRecord()
+        if (owner.backend == CaptureBackendKind.LOCAL_SHIZUKU) {
+            Thread { try { LocalShizukuCapture.touch(args); invoke.resolve() }
+                catch (error: Exception) { invoke.reject(error.message) } }.start()
+            return
+        }
+        if (owner.backend == CaptureBackendKind.VIRTUAL_SHIZUKU) {
+            invoke.reject("Refusing default-display touch while virtual display owns capture")
+            return
+        }
         val service = LocalInputService.instance
         if (service == null) { invoke.reject("Enable FGAA local input in Android accessibility settings"); return }
         if (args.captureSession < 0 || args.inputGeneration <= 0) { invoke.reject("Native controller input permission is missing"); return }
@@ -350,7 +518,7 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun nativeStartGame(invoke: Invoke) {
         val args = invoke.parseArgs(NativeStartGameArgs::class.java)
-        if (args.packageName != "com.bilibili.fatego") { invoke.reject("Unsupported game package"); return }
+        if (!io.github.fate_grand_automata.scripts.enums.GameServers.packageNames.containsKey(args.packageName)) { invoke.reject("Unsupported game package"); return }
         if (args.displayId > 0) {
             Thread { try { VirtualNativeCapture.startGame(args); invoke.resolve() }
                 catch (error: Exception) { invoke.reject(error.message) } }.start()
@@ -361,7 +529,11 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
                 check(args.displayId == 0 && NativeFrameBridge.authorized(args.captureSession, args.inputGeneration)) {
                     "Native input permission was revoked"
                 }
-                check(LocalCaptureService.status().getInt("session") == args.captureSession) { "Capture session changed" }
+                val expectedSession = when (CaptureOwnerTracker.currentBackend()) {
+                    CaptureBackendKind.LOCAL_SHIZUKU -> LocalShizukuCapture.currentSession()
+                    else -> LocalCaptureService.status().getInt("session")
+                }
+                check(expectedSession == args.captureSession) { "Capture session changed" }
                 val intent = checkNotNull(activity.packageManager.getLaunchIntentForPackage(args.packageName)) { "FGO is not installed" }
                 activity.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 invoke.resolve()
@@ -371,10 +543,15 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun releaseNativeTouches(invoke: Invoke) {
         val args = invoke.parseArgs(NativeReleaseArgs::class.java)
-        // Never fall through to LocalInputService on display 0 if virtual capture owns or
-        // just stopped/drained this native input generation.
+        // Never fall through to LocalInputService on display 0 if virtual or local Shizuku
+        // owns or just stopped/drained this native input generation.
         if (VirtualNativeCapture.active() || VirtualNativeCapture.isDraining() || CaptureOwnerTracker.isVirtualOwner()) {
             Thread { try { VirtualNativeCapture.releaseTouches(args.generation); invoke.resolve() }
+                catch (error: Exception) { invoke.reject(error.message) } }.start()
+            return
+        }
+        if (LocalShizukuCapture.active() || LocalShizukuCapture.isDraining() || CaptureOwnerTracker.isLocalShizukuOwner()) {
+            Thread { try { LocalShizukuCapture.releaseTouches(args.generation); invoke.resolve() }
                 catch (error: Exception) { invoke.reject(error.message) } }.start()
             return
         }
@@ -482,16 +659,19 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
         Thread {
             try {
                 val virtualCapture = VirtualNativeCapture.status()
+                val localShizuku = LocalShizukuCapture.status(activity.applicationContext)
                 val localCapture = LocalCaptureService.status()
                 val virtualService = runCatching { VirtualDisplaySession.status() }.getOrNull()
                 val virtualDisplay = virtualService?.optJSONObject("display")
                 val virtualCaptureActive = virtualCapture.optBoolean("active", false)
                 val usingVirtual = virtualCaptureActive ||
                     (virtualDisplay != null && virtualDisplay.optInt("displayId", -1) > 0)
-                val usingLocal = !usingVirtual && localCapture.optBoolean("active", false)
+                val usingLocalShizuku = !usingVirtual && localShizuku.optBoolean("active", false)
+                val usingLocal = !usingVirtual && !usingLocalShizuku && localCapture.optBoolean("active", false)
 
                 val authorizationMode = when {
                     usingVirtual -> "shizuku_virtual_display"
+                    usingLocalShizuku -> "shizuku_local_display"
                     usingLocal -> "media_projection_accessibility"
                     LocalInputService.instance != null -> "accessibility_only"
                     else -> "none"
@@ -504,31 +684,46 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
                 val focusMode = runCatching { VirtualDisplayFocusMode.valueOf(focusModeName) }.getOrNull()
                 val requestedFocusMode = runCatching { VirtualDisplayFocusMode.valueOf(requestedFocusModeName) }.getOrNull()
 
+                val localShizukuReport = if (usingLocalShizuku) LocalShizukuCapture.currentHealthReport() else null
+                val (localShizukuLastMono, localShizukuLastWall, localShizukuFrameAge) =
+                    if (usingLocalShizuku) LocalShizukuCapture.diagnosticsSnapshot() else Triple(0L, 0L, -1L)
+
                 val healthSource = when {
                     virtualCaptureActive -> virtualCapture
                     usingVirtual && virtualDisplay != null -> virtualDisplay
+                    usingLocalShizuku -> localShizuku
                     else -> localCapture
                 }
-                val healthState = runCatching {
-                    CaptureHealthState.valueOf(healthSource.optString("healthState"))
-                }.getOrDefault(CaptureHealthState.DISCONNECTED)
-                val recoveryAction = runCatching {
-                    CaptureRecoveryAction.valueOf(healthSource.optString("recoveryAction"))
-                }.getOrDefault(CaptureRecoveryAction.NONE)
+                val healthState = if (usingLocalShizuku && localShizukuReport != null) {
+                    localShizukuReport.state
+                } else {
+                    runCatching {
+                        CaptureHealthState.valueOf(healthSource.optString("healthState"))
+                    }.getOrDefault(CaptureHealthState.DISCONNECTED)
+                }
+                val recoveryAction = if (usingLocalShizuku && localShizukuReport != null) {
+                    localShizukuReport.recoveryAction
+                } else {
+                    runCatching {
+                        CaptureRecoveryAction.valueOf(healthSource.optString("recoveryAction"))
+                    }.getOrDefault(CaptureRecoveryAction.NONE)
+                }
 
                 val screenshot = if (args.includeScreenshot) {
-                    buildOptionalDiagnosticsScreenshot(usingVirtual, virtualDisplay?.optLong("generation", 0L) ?: 0L)
+                    buildOptionalDiagnosticsScreenshot(
+                        usingVirtual = usingVirtual,
+                        usingLocalShizuku = usingLocalShizuku,
+                        virtualGeneration = virtualDisplay?.optLong("generation", 0L) ?: 0L,
+                    )
                 } else {
                     null
                 }
 
-                val resolvedDisplayId = if (usingVirtual) {
-                    virtualCapture.optInt("display_id", -1).takeIf { it > 0 }
+                val resolvedDisplayId = when {
+                    usingVirtual -> virtualCapture.optInt("display_id", -1).takeIf { it > 0 }
                         ?: virtualDisplay?.optInt("displayId", -1) ?: -1
-                } else if (usingLocal) {
-                    0
-                } else {
-                    -1
+                    usingLocalShizuku || usingLocal -> 0
+                    else -> -1
                 }
                 val resolvedGameTaskState = virtualCapture.optString("gameTaskState")
                     .ifEmpty { virtualDisplay?.optString("gameTaskState").orEmpty() }
@@ -548,10 +743,10 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
                     displayId = resolvedDisplayId,
                     captureWidth = healthSource.optInt("width", 0),
                     captureHeight = healthSource.optInt("height", 0),
-                    captureOrientation = healthSource.optInt("orientation", 0),
-                    lastFrameAtMs = healthSource.optLong("lastFrameAtMs", 0L),
-                    lastFrameWallMs = healthSource.optLong("lastFrameWallMs", 0L),
-                    frameAgeMs = healthSource.optLong("frameAgeMs", -1L),
+                    captureOrientation = if (usingLocalShizuku) healthSource.optInt("rotation", 0) else healthSource.optInt("orientation", 0),
+                    lastFrameAtMs = if (usingLocalShizuku) localShizukuLastMono else healthSource.optLong("lastFrameAtMs", 0L),
+                    lastFrameWallMs = if (usingLocalShizuku) localShizukuLastWall else healthSource.optLong("lastFrameWallMs", 0L),
+                    frameAgeMs = if (usingLocalShizuku) localShizukuFrameAge else healthSource.optLong("frameAgeMs", -1L),
                     healthState = healthState,
                     recoveryAction = recoveryAction,
                     gameTaskState = resolvedGameTaskState,
@@ -561,6 +756,9 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
                     tapTelemetry = TapRuntimeTelemetry.collector.summary(),
                     includeScreenshot = args.includeScreenshot,
                     screenshot = screenshot,
+                    localShizukuCaptureTier = localShizuku.optString("captureTier", "NONE"),
+                    overlayHostType = RunControlsCoordinator.activeHostType().name,
+                    foregroundAppGuardState = localShizuku.optString("foregroundAppGuardState", "DISABLED"),
                 )
                 val payload = AndroidDiagnosticsExporter.buildJson(input)
                 invoke.resolve(JSObject(payload.toString()))
@@ -709,16 +907,88 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    @Command
+    fun getOverlayServer(invoke: Invoke) {
+        try {
+            val server = CurrentPageLauncher.getServer(activity.applicationContext)
+            invoke.resolve(JSObject().put("server", server))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to read overlay server")
+        }
+    }
+
+    @Command
+    fun setOverlayServer(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(OverlayServerArgs::class.java)
+            val server = CurrentPageLauncher.setServer(activity.applicationContext, args.server.trim())
+            invoke.resolve(JSObject().put("server", server))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to update overlay server")
+        }
+    }
+
+    @Command
+    fun piCapabilities(invoke: Invoke) {
+        try {
+            val caps = HeadlessPiSandbox.probeCapabilities(activity.applicationContext)
+            invoke.resolve(JSObject(caps.toJson().toString()))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to probe Android headless Pi capabilities")
+        }
+    }
+
+    @Command
+    fun piRecoveryStatus(invoke: Invoke) {
+        try {
+            val status = BackgroundPiRecoveryManager.statusJson(activity.applicationContext)
+            invoke.resolve(JSObject(status.toString()))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to read Android headless Pi recovery status")
+        }
+    }
+
+    @Command
+    fun piTriggerRecovery(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(PiRecoveryTriggerArgs::class.java)
+            val req = BackgroundPiRecoveryManager.parseTriggerRequest(args.requestJson)
+            val res = BackgroundPiRecoveryManager.triggerRecovery(activity.applicationContext, req)
+            invoke.resolve(JSObject(res.toString()))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to trigger Android headless Pi recovery")
+        }
+    }
+
+    @Command
+    fun piCancelRecovery(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(PiRecoveryCancelArgs::class.java)
+            val res = BackgroundPiRecoveryManager.cancelActiveRecovery(args.reason.ifBlank { "user_requested" })
+            invoke.resolve(JSObject(res.toString()))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to cancel Android headless Pi recovery")
+        }
+    }
+
     private fun buildOptionalDiagnosticsScreenshot(
         usingVirtual: Boolean,
+        usingLocalShizuku: Boolean,
         virtualGeneration: Long,
     ): DiagnosticsScreenshotAttachment? = runCatching {
-        val (w, h, bgr) = if (usingVirtual && virtualGeneration > 0L) {
-            val frame = VirtualDisplaySession.frame(virtualGeneration)
-            Triple(frame.width, frame.height, frame.bgr)
-        } else {
-            val frame = LocalCaptureService.latestFrame()
-            Triple(frame.width, frame.height, frame.bgr)
+        val (w, h, bgr) = when {
+            usingVirtual && virtualGeneration > 0L -> {
+                val frame = VirtualDisplaySession.frame(virtualGeneration)
+                Triple(frame.width, frame.height, frame.bgr)
+            }
+            usingLocalShizuku -> {
+                val frame = LocalShizukuCapture.latestFrame()
+                Triple(frame.width, frame.height, frame.bgr)
+            }
+            else -> {
+                val frame = LocalCaptureService.latestFrame()
+                Triple(frame.width, frame.height, frame.bgr)
+            }
         }
         val colors = IntArray(w * h) { i ->
             val offset = i * 3

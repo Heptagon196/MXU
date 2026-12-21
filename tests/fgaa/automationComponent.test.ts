@@ -140,13 +140,13 @@ test('boot readiness helpers and accelerator cycling behave deterministically', 
 
   const step1 = nextBootAcceleratorConfig(DEFAULT_ACCELERATOR_CONFIG);
   assert.equal(step1.mode, 'proxy');
-  assert.equal(formatAcceleratorModeLabel(step1), 'gh-proxy.com 加速');
+  assert.equal(formatAcceleratorModeLabel(step1), 'gh-proxy.com');
   const step2 = nextBootAcceleratorConfig(step1);
   assert.equal(step2.mode, 'direct');
-  assert.equal(formatAcceleratorModeLabel(step2), '仅直连 GitHub');
+  assert.equal(formatAcceleratorModeLabel(step2), 'Direct GitHub only');
   const step3 = nextBootAcceleratorConfig(step2);
   assert.equal(step3.mode, 'auto');
-  assert.equal(formatAcceleratorModeLabel(step3), '自动（直连→加速）');
+  assert.equal(formatAcceleratorModeLabel(step3), 'Auto (Direct -> Proxy)');
 });
 
 test('initAtAppBoot skips download immediately when component is already installed', async () => {

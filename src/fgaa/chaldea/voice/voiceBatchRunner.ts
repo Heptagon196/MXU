@@ -1,3 +1,4 @@
+import i18n from 'i18next';
 import { LongTaskCenter } from '../../ai/longTaskCenter';
 import type { LongTaskRecord, ProfileScope } from '../../ai/types';
 import type { WikiServantDetail, WikiServantLore, WikiVoiceLine } from '../chaldeaDataStore';
@@ -24,6 +25,7 @@ export interface PlannedVoiceLineItem {
   hasAudio: boolean;
   hasAnyCachedTranscript: boolean;
   hasActiveModelTranscript: boolean;
+  hasCommunityTranscript: boolean;
 }
 
 export interface VoiceBatchPlan {
@@ -33,7 +35,11 @@ export interface VoiceBatchPlan {
   runnableMissingJpItems: PlannedVoiceLineItem[];
   missingAudioItems: PlannedVoiceLineItem[];
   cachedSkippedItems: PlannedVoiceLineItem[];
-  /** Default selection: missing upstream JP + has audio + not already cached (switching models does not trigger bulk recompute). */
+  communitySkippedItems: PlannedVoiceLineItem[];
+  /**
+   * Default selection: missing upstream JP + has audio + not already cached
+   * + not already covered by community JP transcript (unless `includeCommunityCovered` is true).
+   */
   defaultSelectedKeys: string[];
 }
 
@@ -41,8 +47,18 @@ export function planVoiceBatch(params: {
   lore: WikiServantLore;
   existingTranscripts?: Record<string, VoiceTranscriptRecord>;
   activeModelId?: VoiceModelId | null;
+  /** Stable `voiceKey` set already covered by available community JP transcripts. */
+  communityVoiceKeys?: ReadonlySet<string> | readonly string[] | null;
+  /** When true, includes community-covered lines in `defaultSelectedKeys` for local review/comparison. */
+  includeCommunityCovered?: boolean;
 }): VoiceBatchPlan {
   const existing = params.existingTranscripts ?? {};
+  const communitySet: ReadonlySet<string> = !params.communityVoiceKeys
+    ? new Set()
+    : Array.isArray(params.communityVoiceKeys)
+      ? new Set(params.communityVoiceKeys)
+      : (params.communityVoiceKeys as ReadonlySet<string>);
+  const includeCommunityCovered = Boolean(params.includeCommunityCovered);
   const allItems: PlannedVoiceLineItem[] = [];
 
   for (const group of params.lore.voiceGroups) {
@@ -64,6 +80,7 @@ export function planVoiceBatch(params: {
           rec?.resultsByModel?.[params.activeModelId] &&
           !rec.resultsByModel[params.activeModelId].unreliable,
       );
+      const hasCommunityTranscript = communitySet.has(line.key);
 
       allItems.push({
         line,
@@ -73,6 +90,7 @@ export function planVoiceBatch(params: {
         hasAudio: !plan.isEmptyTrack,
         hasAnyCachedTranscript,
         hasActiveModelTranscript,
+        hasCommunityTranscript,
       });
     }
   }
@@ -81,9 +99,17 @@ export function planVoiceBatch(params: {
   const runnableMissingJpItems = missingJpItems.filter((item) => item.hasAudio);
   const missingAudioItems = missingJpItems.filter((item) => !item.hasAudio);
   const cachedSkippedItems = runnableMissingJpItems.filter((item) => item.hasAnyCachedTranscript);
+  const communitySkippedItems = runnableMissingJpItems.filter(
+    (item) => !item.hasAnyCachedTranscript && item.hasCommunityTranscript,
+  );
   // Switching models does NOT trigger bulk recomputation of already cached lines.
+  // Lines with available community JP transcript are skipped by default unless explicitly opted in.
   const defaultSelectedKeys = runnableMissingJpItems
-    .filter((item) => !item.hasAnyCachedTranscript)
+    .filter(
+      (item) =>
+        !item.hasAnyCachedTranscript &&
+        (includeCommunityCovered || !item.hasCommunityTranscript),
+    )
     .map((item) => item.line.key);
 
   return {
@@ -93,6 +119,7 @@ export function planVoiceBatch(params: {
     runnableMissingJpItems,
     missingAudioItems,
     cachedSkippedItems,
+    communitySkippedItems,
     defaultSelectedKeys,
   };
 }
@@ -193,6 +220,18 @@ export function bindServantVoiceBatchTask(params: {
   };
 }
 
+function tvb(key: string, fallback: string, options?: Record<string, unknown>): string {
+  if (!i18n.isInitialized) {
+    if (!options) return fallback;
+    return fallback.replace(/\{\{(\w+)\}\}/g, (_, k) => String(options[k] ?? ''));
+  }
+  return i18n.t(key, { ns: 'fgaa', defaultValue: fallback, ...options });
+}
+
+function localizedVoiceModelTitle(modelId: VoiceModelId): string {
+  return tvb(`voiceAsr.models.${modelId}.title`, VOICE_MODEL_SPECS[modelId].titleEn);
+}
+
 function isLowMemoryError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
   return msg.includes('low_memory') || msg.includes('low memory') || msg.includes('out of memory');
@@ -227,7 +266,10 @@ export class VoiceBatchRunner {
     return this.taskCenter.requestPause(taskId);
   }
 
-  cancelTask(taskId: string, reason = '用户已取消语音批量补全'): boolean {
+  cancelTask(
+    taskId: string,
+    reason = tvb('voiceAsr.batch.cancelledByUser', 'Voice batch completion cancelled by user'),
+  ): boolean {
     const ctrl = this.activeControl.get(taskId);
     if (ctrl) ctrl.cancelRequested = true;
     return this.taskCenter.cancelTask(taskId, reason);
@@ -255,7 +297,7 @@ export class VoiceBatchRunner {
       throw new Error('VOICE_BATCH_EMPTY_SELECTION');
     }
 
-    const modelSpec = VOICE_MODEL_SPECS[params.modelId];
+    const modelLabel = localizedVoiceModelTitle(params.modelId);
     const snapshot: VoiceBatchSnapshot = {
       kind: 'servant_voice_batch',
       svtId: params.servant.id,
@@ -276,17 +318,24 @@ export class VoiceBatchRunner {
         this.taskCenter.resumeTask(task.taskId);
       }
     } else {
+      const lineUnit = tvb('voiceAsr.batch.unit', 'lines');
       task = await this.taskCenter.submitJob({
         jobType: 'generic_job',
-        title: `语音补全 · ${params.servant.name}`,
+        title: tvb('voiceAsr.batch.jobTitle', `Voice Completion · ${params.servant.name}`, {
+          servant: params.servant.name,
+        }),
         scope,
         sessionScope: 'recovery',
-        modelLabel: modelSpec.titleZh,
-        dataScopeSummary: `${params.servant.name}（${dedupedKeys.length} 条语音）`,
+        modelLabel,
+        dataScopeSummary: tvb(
+          'voiceAsr.batch.scopeSummary',
+          `${params.servant.name} (${dedupedKeys.length} lines)`,
+          { servant: params.servant.name, count: dedupedKeys.length },
+        ),
         requiresGame: false,
         inputSnapshot: snapshot as unknown as Record<string, unknown>,
         total: dedupedKeys.length,
-        unit: '条',
+        unit: lineUnit,
       });
     }
 
@@ -369,14 +418,20 @@ export class VoiceBatchRunner {
             taskId,
             generation,
             stepId: VOICE_BATCH_STEP_ID,
-            stageLabel: `跳过已缓存：${entry.line.name || key}`,
+            stageLabel: tvb('voiceAsr.batch.skippedCached', `Skipped cached: ${entry.line.name || key}`, {
+              name: entry.line.name || key,
+            }),
             unitId: key,
             dedupeKey: `${taskId}:${key}`,
             nextCursor: targetKeys[idx + 1] ?? null,
             completed: completedSet.size,
             total: targetKeys.length,
-            unit: '条',
-            summary: `已完成 ${completedSet.size}/${targetKeys.length} 条（跳过已缓存）`,
+            unit: tvb('voiceAsr.batch.unit', 'lines'),
+            summary: tvb(
+              'voiceAsr.batch.summarySkippedCached',
+              `Completed ${completedSet.size}/${targetKeys.length} (skipped cached)`,
+              { done: completedSet.size, total: targetKeys.length },
+            ),
           });
           continue;
         }
@@ -430,15 +485,28 @@ export class VoiceBatchRunner {
             generation,
             stepId: VOICE_BATCH_STEP_ID,
             stageLabel: isLast
-              ? `批量补全完成（${completedSet.size}/${targetKeys.length}）`
-              : `已保存：${entry.line.name || key}`,
+              ? tvb('voiceAsr.batch.completedStage', `Batch completed (${completedSet.size}/${targetKeys.length})`, {
+                  done: completedSet.size,
+                  total: targetKeys.length,
+                })
+              : tvb('voiceAsr.batch.savedStage', `Saved: ${entry.line.name || key}`, {
+                  name: entry.line.name || key,
+                }),
             unitId: key,
             dedupeKey: `${taskId}:${key}`,
             nextCursor: targetKeys[idx + 1] ?? null,
             completed: completedSet.size,
             total: targetKeys.length,
-            unit: '条',
-            summary: `已完成 ${completedSet.size}/${targetKeys.length} 条（模型：${VOICE_MODEL_SPECS[lockedModelId].titleZh}）`,
+            unit: tvb('voiceAsr.batch.unit', 'lines'),
+            summary: tvb(
+              'voiceAsr.batch.summaryModel',
+              `Completed ${completedSet.size}/${targetKeys.length} (Model: ${localizedVoiceModelTitle(lockedModelId)})`,
+              {
+                done: completedSet.size,
+                total: targetKeys.length,
+                model: localizedVoiceModelTitle(lockedModelId),
+              },
+            ),
             status: commitStatus,
             statePatch: {
               lastCompletedKey: key,
@@ -470,14 +538,20 @@ export class VoiceBatchRunner {
             taskId,
             generation,
             stepId: VOICE_BATCH_STEP_ID,
-            stageLabel: `条目失败已跳过：${entry.line.name || key}`,
+            stageLabel: tvb('voiceAsr.batch.failedSkippedStage', `Failed & skipped: ${entry.line.name || key}`, {
+              name: entry.line.name || key,
+            }),
             unitId: key,
             dedupeKey: `${taskId}:${key}`,
             nextCursor: targetKeys[idx + 1] ?? null,
             completed: completedSet.size,
             total: targetKeys.length,
-            unit: '条',
-            summary: `已完成 ${completedSet.size}/${targetKeys.length}（失败 ${failedKeys.length} 条）`,
+            unit: tvb('voiceAsr.batch.unit', 'lines'),
+            summary: tvb(
+              'voiceAsr.batch.summaryWithFailed',
+              `Completed ${completedSet.size}/${targetKeys.length} (${failedKeys.length} failed)`,
+              { done: completedSet.size, total: targetKeys.length, failed: failedKeys.length },
+            ),
             status: completedSet.size >= targetKeys.length ? 'completed' : 'running',
             statePatch: {
               lastErrorKey: key,
@@ -500,11 +574,18 @@ export class VoiceBatchRunner {
           taskId,
           generation,
           stepId: VOICE_BATCH_STEP_ID,
-          stageLabel: `批量补全完成（${completedSet.size}/${targetKeys.length}）`,
+          stageLabel: tvb('voiceAsr.batch.completedStage', `Batch completed (${completedSet.size}/${targetKeys.length})`, {
+            done: completedSet.size,
+            total: targetKeys.length,
+          }),
           completed: completedSet.size,
           total: targetKeys.length,
-          unit: '条',
-          summary: `已完成 ${completedSet.size}/${targetKeys.length} 条（失败 ${failedKeys.length} 条）`,
+          unit: tvb('voiceAsr.batch.unit', 'lines'),
+          summary: tvb(
+            'voiceAsr.batch.summaryWithFailed',
+            `Completed ${completedSet.size}/${targetKeys.length} (${failedKeys.length} failed)`,
+            { done: completedSet.size, total: targetKeys.length, failed: failedKeys.length },
+          ),
           status: 'completed',
         });
       }

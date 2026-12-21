@@ -1,5 +1,10 @@
+pub mod app_lang;
+pub mod atlas_cache;
 pub mod automation_component;
+pub mod battle_bundle;
+pub mod chaldea_account;
 pub mod chaldea_data;
+pub mod chaldea_teams;
 pub mod commands;
 pub mod early_log;
 pub mod host_readiness;
@@ -467,7 +472,15 @@ pub fn run() {
                             }
                         }
                         None => {
-                            let msg = "AUTOMATION_COMPONENT_REQUIRED: 尚未安装自动化组件（MaaFramework + OCR）".to_string();
+                            let msg = app_lang::current_app_lang()
+                                .pick(
+                                    "AUTOMATION_COMPONENT_REQUIRED: 尚未安装自动化组件（MaaFramework + OCR）",
+                                    "AUTOMATION_COMPONENT_REQUIRED: 尚未安裝自動化元件（MaaFramework + OCR）",
+                                    "AUTOMATION_COMPONENT_REQUIRED: Automation component (MaaFramework + OCR) is not installed",
+                                    "AUTOMATION_COMPONENT_REQUIRED: 自動化コンポーネント（MaaFramework + OCR）が未インストールです",
+                                    "AUTOMATION_COMPONENT_REQUIRED: 자동화 구성 요소(MaaFramework + OCR)가 설치되지 않았습니다",
+                                )
+                                .to_string();
                             host_readiness::set_maa_state(Some(app.handle()), "missing", Some(msg));
                             startup_metrics::record_span(
                                 "setup_maa_autoload",
@@ -483,10 +496,19 @@ pub fn run() {
                     if has_component {
                         host_readiness::set_maa_state(Some(app.handle()), "not_loaded", None);
                     } else {
+                        let msg = app_lang::current_app_lang()
+                            .pick(
+                                "AUTOMATION_COMPONENT_REQUIRED: 尚未安装自动化组件（MaaFramework + OCR）",
+                                "AUTOMATION_COMPONENT_REQUIRED: 尚未安裝自動化元件（MaaFramework + OCR）",
+                                "AUTOMATION_COMPONENT_REQUIRED: Automation component (MaaFramework + OCR) is not installed",
+                                "AUTOMATION_COMPONENT_REQUIRED: 自動化コンポーネント（MaaFramework + OCR）が未インストールです",
+                                "AUTOMATION_COMPONENT_REQUIRED: 자동화 구성 요소(MaaFramework + OCR)가 설치되지 않았습니다",
+                            )
+                            .to_string();
                         host_readiness::set_maa_state(
                             Some(app.handle()),
                             "missing",
-                            Some("AUTOMATION_COMPONENT_REQUIRED: 尚未安装自动化组件（MaaFramework + OCR）".into()),
+                            Some(msg),
                         );
                     }
                     startup_metrics::record_span(
@@ -575,6 +597,12 @@ pub fn run() {
             fgaa_android_runtime::fgaa_android_input_status,
             fgaa_android_runtime::fgaa_android_shizuku_status,
             fgaa_android_runtime::fgaa_android_shizuku_request,
+            fgaa_android_runtime::fgaa_android_local_shizuku_status,
+            fgaa_android_runtime::fgaa_android_local_shizuku_start,
+            fgaa_android_runtime::fgaa_android_local_shizuku_stop,
+            fgaa_android_runtime::fgaa_android_overlay_permission_status,
+            fgaa_android_runtime::fgaa_android_open_overlay_settings,
+            fgaa_android_runtime::fgaa_android_grant_overlay_via_shizuku,
             fgaa_android_runtime::fgaa_android_virtual_status,
             fgaa_android_runtime::fgaa_android_virtual_connect,
             fgaa_android_runtime::fgaa_android_virtual_disconnect,
@@ -610,6 +638,12 @@ pub fn run() {
             fgaa_android_runtime::fgaa_android_check_automation_resource_update,
             fgaa_android_runtime::fgaa_android_task_supervisor_status,
             fgaa_android_runtime::fgaa_android_task_supervisor_cancel,
+            fgaa_android_runtime::fgaa_android_get_overlay_server,
+            fgaa_android_runtime::fgaa_android_set_overlay_server,
+            fgaa_android_runtime::fgaa_android_pi_capabilities,
+            fgaa_android_runtime::fgaa_android_pi_recovery_status,
+            fgaa_android_runtime::fgaa_android_pi_trigger_recovery,
+            fgaa_android_runtime::fgaa_android_pi_cancel_recovery,
             commands::maa_core::maa_init,
             commands::maa_core::maa_set_resource_dir,
             commands::maa_core::maa_get_version,
@@ -716,6 +750,7 @@ pub fn run() {
             commands::tray::get_minimize_to_tray,
             commands::tray::update_tray_icon,
             commands::tray::update_tray_tooltip,
+            commands::tray::set_app_language,
             // 配置同步命令（WebUI 实时同步）
             commands::app_config::get_config_snapshot,
             commands::app_config::save_config_snapshot,
@@ -728,6 +763,7 @@ pub fn run() {
             // 自动化组件（MaaFramework + OCR）与 GitHub 加速命令
             automation_component::automation_component_status,
             automation_component::automation_component_install,
+            automation_component::automation_component_install_regional_ocr,
             automation_component::automation_component_cancel,
             automation_component::automation_component_import_offline,
             automation_component::automation_component_verify,
@@ -755,6 +791,23 @@ pub fn run() {
             chaldea_data::chaldea_save_ai_translation,
             chaldea_data::chaldea_set_ai_translation_enabled,
             chaldea_data::chaldea_delete_ai_translation,
+            // Phase 3 Laplace Data Slicing, Online Team Search & Chaldea Account Sync commands
+            atlas_cache::chaldea_fetch_quest_phase,
+            atlas_cache::chaldea_fetch_atlas_resource,
+            battle_bundle::chaldea_build_battle_bundle,
+            chaldea_teams::chaldea_search_teams,
+            chaldea_teams::chaldea_decode_team_share,
+            chaldea_teams::chaldea_upload_team,
+            chaldea_teams::chaldea_delete_own_team,
+            chaldea_account::chaldea_account_status,
+            chaldea_account::chaldea_account_login,
+            chaldea_account::chaldea_account_logout,
+            chaldea_account::chaldea_account_list_backups,
+            chaldea_account::chaldea_account_pull_backup,
+            chaldea_account::chaldea_account_import_local_userdata,
+            chaldea_account::chaldea_account_preview_patch,
+            chaldea_account::chaldea_account_push_backup,
+            chaldea_account::chaldea_account_export_local_userdata,
             // WebDAV Sync commands
             webdav::commands::webdav_get_config,
             webdav::commands::webdav_save_config,
@@ -796,6 +849,23 @@ pub fn run() {
             ugc::skills::fgaa_ugc_apply_external_skill_update,
             ugc::skills::fgaa_ugc_set_external_skill_enabled,
             ugc::skills::fgaa_ugc_uninstall_external_skill,
+            // Phase 3 Wiki Localization & Voice Transcript UGC commands
+            ugc::localization::fgaa_wiki_loc_get_config,
+            ugc::localization::fgaa_wiki_loc_save_config,
+            ugc::localization::fgaa_wiki_loc_get_merged_index,
+            ugc::localization::fgaa_wiki_loc_resolve_servant,
+            ugc::localization::fgaa_wiki_loc_resolve_entity,
+            ugc::localization::fgaa_wiki_loc_set_servant_override,
+            ugc::localization::fgaa_wiki_loc_save_manual_field,
+            ugc::localization::fgaa_wiki_loc_import_single_pack,
+            ugc::localization::fgaa_wiki_loc_remove_single_pack,
+            ugc::localization::fgaa_wiki_loc_subscribe_repo,
+            ugc::localization::fgaa_wiki_loc_update_subscription,
+            ugc::localization::fgaa_wiki_loc_unsubscribe_repo,
+            ugc::localization::fgaa_wiki_loc_sync_repo,
+            ugc::localization::fgaa_wiki_loc_sync_all_repos,
+            ugc::localization::fgaa_wiki_loc_build_servant_pack,
+            ugc::localization::fgaa_wiki_loc_export_repo_bundle,
             // Phase 4 Servant Voice Transcription (whisper.cpp) commands
             voice_asr::commands::fgaa_voice_get_status,
             voice_asr::commands::fgaa_voice_get_download_source,

@@ -132,12 +132,12 @@ function PolicyCard({
               {policy.actionType === 'notify' ? (
                 <>
                   <Bell className="h-2.5 w-2.5" />
-                  弹窗提醒
+                  {t('fgaa:scheduleExtra.badgeNotify')}
                 </>
               ) : (
                 <>
                   <Play className="h-2.5 w-2.5" />
-                  执行任务
+                  {t('fgaa:scheduleExtra.badgeRunTask')}
                 </>
               )}
             </span>
@@ -148,18 +148,23 @@ function PolicyCard({
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] text-text-secondary">
               {isExecutorDevice
-                ? '执行设备：本机'
-                : `执行设备：${policy.executorDeviceName ?? policy.executorDeviceId}`}
+                ? t('fgaa:scheduleExtra.executorThisDevice')
+                : t('fgaa:scheduleExtra.executorNamedDevice', {
+                    device: policy.executorDeviceName ?? policy.executorDeviceId,
+                  })}
             </span>
             {policy.pendingExecutorAck && (
               <span className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-300">
-                等待执行设备同步
+                {t('fgaa:scheduleExtra.pendingExecutorSync')}
               </span>
             )}
           </div>
           {policy.oneShotDate && (
             <span className="text-[11px] text-text-muted block mt-0.5">
-              单次日期：{policy.oneShotDate} · {formatTimes()}
+              {t('fgaa:scheduleExtra.oneShotSummary', {
+                date: policy.oneShotDate,
+                times: formatTimes(),
+              })}
             </span>
           )}
         </div>
@@ -229,7 +234,9 @@ function PolicyCard({
 
           {/* 触发动作类型：执行任务 vs 弹窗通知提醒 */}
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-text-secondary">触发动作</label>
+            <label className="text-xs font-medium text-text-secondary">
+              {t('fgaa:scheduleExtra.triggerActionLabel')}
+            </label>
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
@@ -242,7 +249,7 @@ function PolicyCard({
                 )}
               >
                 <Play className="h-3.5 w-3.5" />
-                执行新任务
+                {t('fgaa:scheduleExtra.actionRunTask')}
               </button>
               <button
                 type="button"
@@ -260,7 +267,7 @@ function PolicyCard({
                 )}
               >
                 <Bell className="h-3.5 w-3.5" />
-                定时弹窗通知
+                {t('fgaa:scheduleExtra.actionNotify')}
               </button>
             </div>
           </div>
@@ -268,28 +275,32 @@ function PolicyCard({
           {policy.actionType === 'notify' && (
             <div className="space-y-2 rounded border border-border bg-bg-primary/60 p-2.5">
               <div className="space-y-1">
-                <label className="text-xs font-medium text-text-secondary">通知标题</label>
+                <label className="text-xs font-medium text-text-secondary">
+                  {t('fgaa:scheduleExtra.notificationTitleLabel')}
+                </label>
                 <input
                   type="text"
                   value={policy.notificationTitle ?? ''}
-                  placeholder={policy.name || '定时提醒'}
+                  placeholder={policy.name || t('fgaa:scheduleExtra.defaultReminderName')}
                   onChange={(e) => onUpdate({ notificationTitle: e.target.value })}
                   className="w-full rounded border border-border bg-bg-primary px-2 py-1 text-xs text-text-primary focus:border-accent focus:outline-none"
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium text-text-secondary">提醒内容</label>
+                <label className="text-xs font-medium text-text-secondary">
+                  {t('fgaa:scheduleExtra.notificationBodyLabel')}
+                </label>
                 <textarea
                   rows={2}
                   value={policy.notificationBody ?? ''}
-                  placeholder="到点弹出系统与应用内提醒，不会自动启动游戏任务"
+                  placeholder={t('fgaa:scheduleExtra.notificationBodyPlaceholder')}
                   onChange={(e) => onUpdate({ notificationBody: e.target.value })}
                   className="w-full rounded border border-border bg-bg-primary px-2 py-1 text-xs text-text-primary focus:border-accent focus:outline-none"
                 />
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium text-text-secondary">
-                  单次日期（可选，留空按下方星期重复）
+                  {t('fgaa:scheduleExtra.oneShotDateLabel')}
                 </label>
                 <div className="flex items-center gap-1.5">
                   <input
@@ -306,7 +317,7 @@ function PolicyCard({
                       onClick={() => onUpdate({ oneShotDate: undefined })}
                       className="rounded border border-border px-2 py-1 text-xs text-text-secondary hover:bg-bg-hover"
                     >
-                      改为周期
+                      {t('fgaa:scheduleExtra.switchToRecurring')}
                     </button>
                   )}
                 </div>
@@ -426,21 +437,26 @@ function PolicyCard({
           {/* 跨端执行设备与停用确认 */}
           <div className="space-y-1.5 rounded border border-border bg-bg-primary/60 p-2.5 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-text-secondary">唯一执行设备</span>
+              <span className="font-medium text-text-secondary">
+                {t('fgaa:scheduleExtra.soleExecutorLabel')}
+              </span>
               <span className="text-text-primary">
                 {isExecutorDevice
-                  ? '本机'
+                  ? t('fgaa:scheduleExtra.thisDevice')
                   : (policy.executorDeviceName ?? policy.executorDeviceId)}
               </span>
             </div>
             {policy.pendingExecutorAck && (
               <p className="text-[11px] text-amber-600 dark:text-amber-300">
-                等待执行设备同步：若原执行设备当前离线，可能仍按旧规则执行。
+                {t('fgaa:scheduleExtra.pendingExecutorAckHint')}
               </p>
             )}
             {policy.lastTriggerResult && (
               <p className="text-[11px] text-text-muted">
-                最近触发：{policy.lastTriggerResult.triggeredAt}（{policy.lastTriggerResult.status}）
+                {t('fgaa:scheduleExtra.lastTriggerSummary', {
+                  time: policy.lastTriggerResult.triggeredAt,
+                  status: policy.lastTriggerResult.status,
+                })}
               </p>
             )}
             {isExecutorDevice ? (
@@ -453,23 +469,27 @@ function PolicyCard({
                 className="rounded border border-border bg-bg-secondary px-2 py-1 text-[11px] text-text-secondary hover:bg-bg-hover"
               >
                 {policy.deactivationConfirmedBy === localDeviceId
-                  ? '已确认停用本机执行权（等待其他设备接管）'
-                  : '确认停用本机执行权以允许转移'}
+                  ? t('fgaa:scheduleExtra.deactivationConfirmed')
+                  : t('fgaa:scheduleExtra.confirmDeactivation')}
               </button>
             ) : transferCheck.allowed ? (
               <button
                 type="button"
                 onClick={() => {
-                  const res = transferScheduleExecutor(policy, localDeviceId, '本机');
+                  const res = transferScheduleExecutor(
+                    policy,
+                    localDeviceId,
+                    t('fgaa:scheduleExtra.thisDevice'),
+                  );
                   if (res.ok) onUpdate(res.policy);
                 }}
                 className="rounded border border-accent bg-accent/15 px-2 py-1 text-[11px] font-medium text-accent hover:bg-accent/25"
               >
-                原端已确认停用 · 接管为本机执行
+                {t('fgaa:scheduleExtra.takeOverExecutor')}
               </button>
             ) : (
               <p className="text-[11px] text-text-muted">
-                更换执行设备须先由原设备确认停用；原设备丢失或离线时不会自动转移。
+                {t('fgaa:scheduleExtra.transferRequirementHint')}
               </p>
             )}
           </div>
@@ -528,21 +548,21 @@ export function SchedulePolicyEditor({ instanceId }: { instanceId: string }) {
       const newPolicy: SchedulePolicy = {
         id: generateId(),
         name: isNotify
-          ? `定时提醒 ${policies.length + 1}`
+          ? `${t('fgaa:scheduleExtra.defaultReminderName')} ${policies.length + 1}`
           : `${t('schedule.defaultPolicyName')} ${policies.length + 1}`,
         enabled: true,
         weekdays: isNotify ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5],
         times: ['08:00'],
         timezone: getLocalTimezone(),
         executorDeviceId: localDeviceId,
-        executorDeviceName: '本机',
+        executorDeviceName: t('fgaa:scheduleExtra.thisDevice'),
         pendingExecutorAck: false,
         updatedAt: new Date().toISOString(),
         actionType,
         ...(isNotify
           ? {
-              notificationTitle: `定时提醒 ${policies.length + 1}`,
-              notificationBody: '到点提醒：请检查 FGO 体力、活动兑换或养成计划。',
+              notificationTitle: `${t('fgaa:scheduleExtra.defaultReminderName')} ${policies.length + 1}`,
+              notificationBody: t('fgaa:scheduleExtra.defaultReminderBody'),
             }
           : {}),
       };
@@ -629,7 +649,7 @@ export function SchedulePolicyEditor({ instanceId }: { instanceId: string }) {
             className="inline-flex items-center justify-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-600 dark:text-amber-300 hover:bg-amber-500/20 transition-colors whitespace-nowrap"
           >
             <Bell className="h-3.5 w-3.5 shrink-0" />
-            <span>新增弹窗提醒</span>
+            <span>{t('fgaa:scheduleExtra.addReminder')}</span>
           </button>
           <button
             type="button"
@@ -701,7 +721,7 @@ export function SchedulePanel({ instanceId, onClose }: SchedulePanelProps) {
       times: ['08:00'], // 默认早上 8 点
       timezone: getLocalTimezone(),
       executorDeviceId: localDeviceId,
-      executorDeviceName: '本机',
+      executorDeviceName: t('fgaa:scheduleExtra.thisDevice'),
       pendingExecutorAck: false,
       updatedAt: new Date().toISOString(),
     };

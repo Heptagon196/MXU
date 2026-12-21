@@ -1,21 +1,39 @@
 package io.github.heptagon196.fgaa
 
 import android.app.AlertDialog
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.view.ContextThemeWrapper
-import android.view.WindowManager
 import android.widget.*
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /** Native workflow; no background WebView timers or persisted temporary options. */
-internal class CurrentPageLauncher(private val service: LocalInputService, private val changed: () -> Unit) {
+internal class CurrentPageLauncher(private val host: OverlayHost, private val changed: () -> Unit) {
+    private val context = host.context
+    companion object {
+        private const val PREFS_NAME = "overlay-launcher"
+        private const val PREF_SERVER = "server"
+        internal val SUPPORTED_SERVERS = arrayOf("Cn", "Tw", "Jp", "Jp BFGO", "En", "En BFGO", "Kr")
+
+        fun getServer(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFS_NAME, 0)
+            val stored = prefs.getString(PREF_SERVER, "Cn")
+            return if (stored != null && stored in SUPPORTED_SERVERS) stored else "Cn"
+        }
+
+        fun setServer(context: Context, server: String): String {
+            require(server in SUPPORTED_SERVERS) { "Unsupported overlay server: $server" }
+            context.getSharedPreferences(PREFS_NAME, 0).edit().putString(PREF_SERVER, server).apply()
+            return server
+        }
+    }
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
-    private val theme = ContextThemeWrapper(service, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-    private fun dp(value: Int) = (value * service.resources.displayMetrics.density).toInt()
+    private val theme = ContextThemeWrapper(context, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+    private fun dp(value: Int) = (value * context.resources.displayMetrics.density).toInt()
     private var dialog: AlertDialog? = null
     @Volatile private var destroyed = false
     @Volatile private var cancelled = false
@@ -26,10 +44,10 @@ internal class CurrentPageLauncher(private val service: LocalInputService, priva
     val active get() = dialog != null || detecting || submitted
     private fun dismiss() { dialog?.dismiss(); dialog = null }
     private fun present(view: AlertDialog) {
-        if (destroyed) return
+        if (destroyed || !host.isAlive()) return
         dismiss()
         dialog = view
-        view.window?.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+        view.window?.setType(host.windowType)
         view.setOnDismissListener { if (dialog === view) dialog = null }
         runCatching { view.show() }.onFailure { dialog = null; android.util.Log.w("FGAA", "Current-page dialog failed", it) }
     }
@@ -38,17 +56,16 @@ internal class CurrentPageLauncher(private val service: LocalInputService, priva
             .setPositiveButton(android.R.string.ok, null).create())
     }
     fun show(data: JSONObject) {
-        if (active || destroyed) return
+        if (active || destroyed || !host.isAlive()) return
         if (!data.optBoolean("canDetect")) { failure(R.string.overlay_no_presets); return }
-        val servers = arrayOf("Cn", "Tw", "Jp", "Jp BFGO", "En", "En BFGO", "Kr")
-        val prefs = service.getSharedPreferences("overlay-launcher", 0)
-        var selected = servers.indexOf(prefs.getString("server", "Cn")).coerceAtLeast(0)
+        val servers = SUPPORTED_SERVERS
+        var selected = servers.indexOf(getServer(context)).coerceAtLeast(0)
         present(AlertDialog.Builder(theme).setTitle(R.string.overlay_server)
-            .setSingleChoiceItems(service.resources.getStringArray(R.array.overlay_servers), selected) { _, index -> selected = index }
+            .setSingleChoiceItems(context.resources.getStringArray(R.array.overlay_servers), selected) { _, index -> selected = index }
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.overlay_detect) { _, _ ->
                 val server = servers[selected]
-                prefs.edit().putString("server", server).apply()
+                setServer(context, server)
                 dismiss()
                 detecting = true; cancelled = false; taskId = null; changed()
                 // Let WindowManager remove the chooser before the live frame is sampled.
@@ -59,6 +76,9 @@ internal class CurrentPageLauncher(private val service: LocalInputService, priva
                         return@postDelayed
                     }
                     worker.execute {
+                        if (LocalShizukuCapture.active()) {
+                            LocalShizukuCapture.prepareForOverlayLaunch()
+                        }
                         val reply = runCatching { JSONObject(NativeFgaBridge.detectPage(data.getLong("revision"), server) ?: "{}") }
                         main.post {
                             val result = reply.getOrNull()
@@ -151,7 +171,7 @@ internal class CurrentPageLauncher(private val service: LocalInputService, priva
                     numberViews[key] = input
                     fun step(delta: Int) = Button(theme).apply {
                         text = if (delta < 0) "−" else "+"
-                        contentDescription = service.getString(if (delta < 0) R.string.overlay_decrease else R.string.overlay_increase, field.getString("label"))
+                        contentDescription = context.getString(if (delta < 0) R.string.overlay_decrease else R.string.overlay_increase, field.getString("label"))
                         setOnClickListener {
                             val current = input.text.toString().toLongOrNull() ?: field.getLong("value")
                             input.setText((current.coerceIn(field.getLong("min"), field.getLong("max")) + delta)
@@ -168,7 +188,7 @@ internal class CurrentPageLauncher(private val service: LocalInputService, priva
                             val number = input.text.toString().toLongOrNull()
                             val valid = number != null && number >= field.getLong("min") && number <= field.getLong("max")
                             if (valid) { values.put(key, number); input.error = null }
-                            else input.error = service.getString(R.string.overlay_invalid_number, field.getLong("min"), field.getLong("max"))
+                            else input.error = context.getString(R.string.overlay_invalid_number, field.getLong("min"), field.getLong("max"))
                             valid
                         }
                     }
@@ -191,7 +211,7 @@ internal class CurrentPageLauncher(private val service: LocalInputService, priva
             }
         }
         dependencies()
-        column.addView(TextView(theme).apply { text = service.getString(R.string.overlay_detection_confirm); setPadding(0, dp(8), 0, dp(4)) })
+        column.addView(TextView(theme).apply { text = context.getString(R.string.overlay_detection_confirm); setPadding(0, dp(8), 0, dp(4)) })
         val view = AlertDialog.Builder(theme).setTitle(template.getString("label"))
             .setView(ScrollView(theme).apply { addView(column) })
             .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.overlay_start, null).create()
@@ -204,6 +224,9 @@ internal class CurrentPageLauncher(private val service: LocalInputService, priva
             view.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
             view.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = false
             worker.execute {
+                if (LocalShizukuCapture.active()) {
+                    LocalShizukuCapture.prepareForOverlayLaunch()
+                }
                 val reply = runCatching { JSONObject(NativeFgaBridge.launchCurrentPage(revision, template.getString("id"), values.toString()) ?: "{}") }.getOrNull()
                 main.post {
                     submitted = false; dismiss()

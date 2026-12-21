@@ -1,10 +1,50 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import i18n from 'i18next';
 import { markStartup } from '../startupMetrics';
 import { useHostReadinessStore } from '../hostReadinessStore';
 
 export const CHALDEA_DATA_STATUS_EVENT = 'fgaa-chaldea-data-status';
+
+export type WikiDataRegion = 'cn' | 'jp' | 'na' | 'tw' | 'kr';
+export const ALL_WIKI_DATA_REGIONS: readonly WikiDataRegion[] = [
+  'cn',
+  'jp',
+  'na',
+  'tw',
+  'kr',
+] as const;
+
+const WIKI_REGION_STORAGE_KEY = 'fgaa-wiki-region';
+
+function readStoredWikiRegion(): WikiDataRegion {
+  try {
+    if (typeof localStorage === 'undefined') return 'cn';
+    const raw = (localStorage.getItem(WIKI_REGION_STORAGE_KEY) ?? '').trim().toLowerCase();
+    if (ALL_WIKI_DATA_REGIONS.includes(raw as WikiDataRegion)) {
+      return raw as WikiDataRegion;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'cn';
+}
+
+function writeStoredWikiRegion(region: WikiDataRegion): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(WIKI_REGION_STORAGE_KEY, region);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function resolveActiveWikiLang(overrideLang?: string): string {
+  const raw = (overrideLang ?? i18n.language ?? 'zh-CN').trim();
+  return raw || 'zh-CN';
+}
 
 export type ChaldeaEnginePhase =
   | 'checking'
@@ -40,8 +80,10 @@ export interface WikiServantSummary {
   id: number;
   collectionNo: number;
   nameCn: string;
+  nameTw?: string;
   nameJp: string;
   nameEn: string;
+  nameKr?: string;
   aliases: string[];
   classId: number;
   className: string;
@@ -68,8 +110,10 @@ export interface WikiCeSummary {
   id: number;
   collectionNo: number;
   nameCn: string;
+  nameTw?: string;
   nameJp: string;
   nameEn: string;
+  nameKr?: string;
   aliases: string[];
   rarity: number;
   cost: number;
@@ -86,8 +130,10 @@ export interface WikiCeSummary {
 export interface WikiItemSummary {
   id: number;
   nameCn: string;
+  nameTw?: string;
   nameJp: string;
   nameEn: string;
+  nameKr?: string;
   aliases: string[];
   rarity: number;
   itemType: string;
@@ -100,8 +146,10 @@ export interface WikiItemSummary {
 export interface WikiMysticCodeSummary {
   id: number;
   nameCn: string;
+  nameTw?: string;
   nameJp: string;
   nameEn: string;
+  nameKr?: string;
   aliases: string[];
   icon: string | null;
   masterFaceMale: string | null;
@@ -113,8 +161,10 @@ export interface WikiCommandCodeSummary {
   id: number;
   collectionNo: number;
   nameCn: string;
+  nameTw?: string;
   nameJp: string;
   nameEn: string;
+  nameKr?: string;
   aliases: string[];
   rarity: number;
   icon: string | null;
@@ -124,8 +174,10 @@ export interface WikiCommandCodeSummary {
 export interface WikiEnemySummary {
   id: number;
   nameCn: string;
+  nameTw?: string;
   nameJp: string;
   nameEn: string;
+  nameKr?: string;
   classId: number;
   className: string;
   rarity: number;
@@ -414,8 +466,11 @@ export interface WikiServantDetail {
   id: number;
   collectionNo: number;
   name: string;
+  nameCn?: string;
+  nameTw?: string;
   nameJp: string;
   nameEn: string;
+  nameKr?: string;
   aliases: string[];
   classId: number;
   className: string;
@@ -474,8 +529,11 @@ export interface WikiCeDetail {
   id: number;
   collectionNo: number;
   name: string;
+  nameCn?: string;
+  nameTw?: string;
   nameJp: string;
   nameEn: string;
+  nameKr?: string;
   rarity: number;
   cost: number;
   lvMax: number;
@@ -500,6 +558,10 @@ export interface ItemUsageEntry {
   svtId: number;
   collectionNo: number;
   nameCn: string;
+  nameTw?: string;
+  nameJp?: string;
+  nameEn?: string;
+  nameKr?: string;
   icon: string | null;
   rarity: number;
   ascension: number;
@@ -511,8 +573,11 @@ export interface ItemUsageEntry {
 export interface WikiItemDetail {
   id: number;
   name: string;
+  nameCn?: string;
+  nameTw?: string;
   nameJp: string;
   nameEn: string;
+  nameKr?: string;
   rarity: number;
   itemType: string;
   category: string;
@@ -525,8 +590,11 @@ export interface WikiItemDetail {
 export interface WikiMysticCodeDetail {
   id: number;
   name: string;
+  nameCn?: string;
+  nameTw?: string;
   nameJp: string;
   nameEn: string;
+  nameKr?: string;
   detail: string;
   maxLv: number;
   totalExp: number;
@@ -543,8 +611,11 @@ export interface WikiCommandCodeDetail {
   id: number;
   collectionNo: number;
   name: string;
+  nameCn?: string;
+  nameTw?: string;
   nameJp: string;
   nameEn: string;
+  nameKr?: string;
   rarity: number;
   illustrator: string;
   comment: string;
@@ -596,13 +667,45 @@ export interface WikiServantLore {
 
 export type WikiTranslationKind = 'servant' | 'craftEssence' | 'commandCode' | 'mysticCode' | 'item';
 
+export type WikiAiTargetLang = 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'ko-KR';
+
+export function normalizeWikiAiTargetLang(lang?: string | null): WikiAiTargetLang {
+  const raw = (lang ?? (i18n.isInitialized ? i18n.language : '') ?? 'zh-CN')
+    .trim()
+    .toLowerCase();
+  if (raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-hant')) {
+    return 'zh-TW';
+  }
+  if (raw.startsWith('en')) return 'en-US';
+  if (raw.startsWith('ja')) return 'ja-JP';
+  if (raw.startsWith('ko')) return 'ko-KR';
+  return 'zh-CN';
+}
+
+export function isWikiAiTranslationSkippedForLang(lang?: string | null): boolean {
+  return normalizeWikiAiTargetLang(lang) === 'ja-JP';
+}
+
+function wikiAiTranslationStorageKey(
+  kind: WikiTranslationKind,
+  id: number,
+  targetLang: WikiAiTargetLang,
+): string {
+  // Preserve legacy key path for zh-CN for 100% backward compatibility with existing cached Chinese translations.
+  return targetLang === 'zh-CN'
+    ? `fgaa_wiki_tr_${kind}_${id}`
+    : `fgaa_wiki_tr_${kind}_${id}_${targetLang}`;
+}
+
 export interface WikiAiTranslationRecord {
   kind: WikiTranslationKind;
   id: number;
   enabled: boolean;
   model: string;
   updatedAt: string;
+  targetLang?: string;
   fields: Record<string, string>;
+  manualFields?: Record<string, string>;
 }
 
 const DEFAULT_STATUS: ChaldeaDataStatus = {
@@ -615,7 +718,7 @@ const DEFAULT_STATUS: ChaldeaDataStatus = {
   completedFiles: 0,
   totalFiles: 0,
   currentFile: '',
-  detail: '正在检查本地图鉴数据…',
+  detail: '',
   error: null,
   mirrorCn: true,
   atlasMirrorCn: true,
@@ -677,13 +780,32 @@ async function fetchIndexBackend(): Promise<WikiIndexPayload> {
   return (await resp.json()) as WikiIndexPayload;
 }
 
-const servantDetailCache = new Map<number, WikiServantDetail>();
+const servantDetailCache = new Map<string, WikiServantDetail>();
 const skillDetailCache = new Map<string, WikiSkillDetail>();
-const ceDetailCache = new Map<number, WikiCeDetail>();
-const itemDetailCache = new Map<number, WikiItemDetail>();
-const mcDetailCache = new Map<number, WikiMysticCodeDetail>();
-const ccDetailCache = new Map<number, WikiCommandCodeDetail>();
-const loreCache = new Map<number, WikiServantLore>();
+const ceDetailCache = new Map<string, WikiCeDetail>();
+const itemDetailCache = new Map<string, WikiItemDetail>();
+const mcDetailCache = new Map<string, WikiMysticCodeDetail>();
+const ccDetailCache = new Map<string, WikiCommandCodeDetail>();
+const loreCache = new Map<string, WikiServantLore>();
+
+export interface WikiDetailFetchOptions {
+  region?: WikiDataRegion | string;
+  lang?: string;
+}
+
+function resolveFetchParams(opts?: WikiDetailFetchOptions): {
+  region: WikiDataRegion;
+  lang: string;
+} {
+  const rawRegion = (opts?.region ?? useChaldeaDataStore.getState().wikiRegion ?? 'cn')
+    .trim()
+    .toLowerCase();
+  const region: WikiDataRegion = ALL_WIKI_DATA_REGIONS.includes(rawRegion as WikiDataRegion)
+    ? (rawRegion as WikiDataRegion)
+    : 'cn';
+  const lang = resolveActiveWikiLang(opts?.lang);
+  return { region, lang };
+}
 
 export function clearChaldeaDetailCaches(): void {
   servantDetailCache.clear();
@@ -695,143 +817,250 @@ export function clearChaldeaDetailCaches(): void {
   loreCache.clear();
 }
 
-export async function fetchServantLore(id: number, forceRefresh = false): Promise<WikiServantLore> {
+export async function fetchServantLore(
+  id: number,
+  forceRefresh = false,
+  opts?: WikiDetailFetchOptions,
+): Promise<WikiServantLore> {
+  const { region, lang } = resolveFetchParams(opts);
+  const cacheKey = `${region}:${lang}:${id}`;
   if (!forceRefresh) {
-    const hit = loreCache.get(id);
+    const hit = loreCache.get(cacheKey);
     if (hit) return hit;
   }
   const data = isTauriRuntime()
-    ? await invoke<WikiServantLore>('chaldea_get_servant_lore', { id, forceRefresh })
-    : ((await (await fetch(`/api/chaldea/servant/${id}/lore`)).json()) as WikiServantLore);
-  loreCache.set(id, data);
+    ? await invoke<WikiServantLore>('chaldea_get_servant_lore', {
+        id,
+        forceRefresh,
+        region,
+        lang,
+      })
+    : ((await (
+        await fetch(
+          `/api/chaldea/servant/${id}/lore?region=${encodeURIComponent(region)}&lang=${encodeURIComponent(lang)}`,
+        )
+      ).json()) as WikiServantLore);
+  loreCache.set(cacheKey, data);
   return data;
 }
 
 export async function fetchAiTranslation(
   kind: WikiTranslationKind,
   id: number,
+  lang?: string | null,
 ): Promise<WikiAiTranslationRecord | null> {
+  const targetLang = normalizeWikiAiTargetLang(lang);
+  if (targetLang === 'ja-JP') {
+    return null;
+  }
   if (!isTauriRuntime()) {
     try {
-      const raw = localStorage.getItem(`fgaa_wiki_tr_${kind}_${id}`);
-      return raw ? (JSON.parse(raw) as WikiAiTranslationRecord) : null;
+      const raw = localStorage.getItem(wikiAiTranslationStorageKey(kind, id, targetLang));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as WikiAiTranslationRecord;
+      const recLang = parsed.targetLang ? normalizeWikiAiTargetLang(parsed.targetLang) : 'zh-CN';
+      if (recLang !== targetLang) return null;
+      return parsed;
     } catch {
       return null;
     }
   }
-  return invoke<WikiAiTranslationRecord | null>('chaldea_get_ai_translation', { kind, id });
+  const rec = await invoke<WikiAiTranslationRecord | null>('chaldea_get_ai_translation', {
+    kind,
+    id,
+    lang: targetLang,
+  });
+  if (!rec) return null;
+  const recLang = rec.targetLang ? normalizeWikiAiTargetLang(rec.targetLang) : 'zh-CN';
+  if (recLang !== targetLang) return null;
+  return rec;
 }
 
 export async function saveAiTranslation(
   record: WikiAiTranslationRecord,
+  lang?: string | null,
 ): Promise<WikiAiTranslationRecord> {
+  const targetLang = normalizeWikiAiTargetLang(lang ?? record.targetLang);
+  const nextRecord: WikiAiTranslationRecord = { ...record, targetLang };
   if (!isTauriRuntime()) {
     try {
-      localStorage.setItem(`fgaa_wiki_tr_${record.kind}_${record.id}`, JSON.stringify(record));
+      localStorage.setItem(
+        wikiAiTranslationStorageKey(nextRecord.kind, nextRecord.id, targetLang),
+        JSON.stringify(nextRecord),
+      );
     } catch {
       // ignore storage quota errors
     }
-    return record;
+    return nextRecord;
   }
-  return invoke<WikiAiTranslationRecord>('chaldea_save_ai_translation', { record });
+  return invoke<WikiAiTranslationRecord>('chaldea_save_ai_translation', {
+    record: nextRecord,
+    lang: targetLang,
+  });
 }
 
 export async function setAiTranslationEnabled(
   kind: WikiTranslationKind,
   id: number,
   enabled: boolean,
+  lang?: string | null,
 ): Promise<WikiAiTranslationRecord | null> {
+  const targetLang = normalizeWikiAiTargetLang(lang);
+  if (targetLang === 'ja-JP') {
+    return null;
+  }
   if (!isTauriRuntime()) {
-    const existing = await fetchAiTranslation(kind, id);
+    const existing = await fetchAiTranslation(kind, id, targetLang);
     if (!existing) return null;
-    return saveAiTranslation({ ...existing, enabled });
+    return saveAiTranslation({ ...existing, enabled }, targetLang);
   }
   return invoke<WikiAiTranslationRecord | null>('chaldea_set_ai_translation_enabled', {
     kind,
     id,
     enabled,
+    lang: targetLang,
   });
 }
 
 export async function deleteAiTranslation(
   kind: WikiTranslationKind,
   id: number,
+  lang?: string | null,
 ): Promise<boolean> {
+  const targetLang = normalizeWikiAiTargetLang(lang);
   if (!isTauriRuntime()) {
     try {
-      localStorage.removeItem(`fgaa_wiki_tr_${kind}_${id}`);
+      localStorage.removeItem(wikiAiTranslationStorageKey(kind, id, targetLang));
       return true;
     } catch {
       return false;
     }
   }
-  return invoke<boolean>('chaldea_delete_ai_translation', { kind, id });
+  return invoke<boolean>('chaldea_delete_ai_translation', { kind, id, lang: targetLang });
 }
 
-export async function fetchServantDetail(id: number): Promise<WikiServantDetail> {
-  const hit = servantDetailCache.get(id);
+export async function fetchServantDetail(
+  id: number,
+  opts?: WikiDetailFetchOptions,
+): Promise<WikiServantDetail> {
+  const { region, lang } = resolveFetchParams(opts);
+  const key = `${region}:${lang}:${id}`;
+  const hit = servantDetailCache.get(key);
   if (hit) return hit;
   const data = isTauriRuntime()
-    ? await invoke<WikiServantDetail>('chaldea_get_servant_detail', { id, region: 'cn' })
-    : ((await (await fetch(`/api/chaldea/servant/${id}`)).json()) as WikiServantDetail);
-  servantDetailCache.set(id, data);
+    ? await invoke<WikiServantDetail>('chaldea_get_servant_detail', { id, region, lang })
+    : ((await (
+        await fetch(
+          `/api/chaldea/servant/${id}?region=${encodeURIComponent(region)}&lang=${encodeURIComponent(lang)}`,
+        )
+      ).json()) as WikiServantDetail);
+  servantDetailCache.set(key, data);
   return data;
 }
 
-export async function fetchSkillDetail(id: number, region = 'cn'): Promise<WikiSkillDetail> {
-  const key = `${region}:${id}`;
+export async function fetchSkillDetail(
+  id: number,
+  regionOrOpts?: WikiDataRegion | string | WikiDetailFetchOptions,
+): Promise<WikiSkillDetail> {
+  const opts: WikiDetailFetchOptions =
+    typeof regionOrOpts === 'string' ? { region: regionOrOpts } : (regionOrOpts ?? {});
+  const { region, lang } = resolveFetchParams(opts);
+  const key = `${region}:${lang}:${id}`;
   const hit = skillDetailCache.get(key);
   if (hit) return hit;
   const data = isTauriRuntime()
-    ? await invoke<WikiSkillDetail>('chaldea_get_skill_detail', { id, region })
-    : ((await (await fetch(`/api/chaldea/skill/${id}?region=${encodeURIComponent(region)}`)).json()) as WikiSkillDetail);
+    ? await invoke<WikiSkillDetail>('chaldea_get_skill_detail', { id, region, lang })
+    : ((await (
+        await fetch(
+          `/api/chaldea/skill/${id}?region=${encodeURIComponent(region)}&lang=${encodeURIComponent(lang)}`,
+        )
+      ).json()) as WikiSkillDetail);
   skillDetailCache.set(key, data);
   return data;
 }
 
-export async function fetchCeDetail(id: number): Promise<WikiCeDetail> {
-  const hit = ceDetailCache.get(id);
+export async function fetchCeDetail(
+  id: number,
+  opts?: WikiDetailFetchOptions,
+): Promise<WikiCeDetail> {
+  const { region, lang } = resolveFetchParams(opts);
+  const key = `${region}:${lang}:${id}`;
+  const hit = ceDetailCache.get(key);
   if (hit) return hit;
   const data = isTauriRuntime()
-    ? await invoke<WikiCeDetail>('chaldea_get_ce_detail', { id, region: 'cn' })
-    : ((await (await fetch(`/api/chaldea/ce/${id}`)).json()) as WikiCeDetail);
-  ceDetailCache.set(id, data);
+    ? await invoke<WikiCeDetail>('chaldea_get_ce_detail', { id, region, lang })
+    : ((await (
+        await fetch(
+          `/api/chaldea/ce/${id}?region=${encodeURIComponent(region)}&lang=${encodeURIComponent(lang)}`,
+        )
+      ).json()) as WikiCeDetail);
+  ceDetailCache.set(key, data);
   return data;
 }
 
-export async function fetchItemDetail(id: number): Promise<WikiItemDetail> {
-  const hit = itemDetailCache.get(id);
+export async function fetchItemDetail(
+  id: number,
+  opts?: WikiDetailFetchOptions,
+): Promise<WikiItemDetail> {
+  const { region, lang } = resolveFetchParams(opts);
+  const key = `${region}:${lang}:${id}`;
+  const hit = itemDetailCache.get(key);
   if (hit) return hit;
   const data = isTauriRuntime()
-    ? await invoke<WikiItemDetail>('chaldea_get_item_detail', { id, region: 'cn' })
-    : ((await (await fetch(`/api/chaldea/item/${id}`)).json()) as WikiItemDetail);
-  itemDetailCache.set(id, data);
+    ? await invoke<WikiItemDetail>('chaldea_get_item_detail', { id, region, lang })
+    : ((await (
+        await fetch(
+          `/api/chaldea/item/${id}?region=${encodeURIComponent(region)}&lang=${encodeURIComponent(lang)}`,
+        )
+      ).json()) as WikiItemDetail);
+  itemDetailCache.set(key, data);
   return data;
 }
 
-export async function fetchMysticCodeDetail(id: number): Promise<WikiMysticCodeDetail> {
-  const hit = mcDetailCache.get(id);
+export async function fetchMysticCodeDetail(
+  id: number,
+  opts?: WikiDetailFetchOptions,
+): Promise<WikiMysticCodeDetail> {
+  const { region, lang } = resolveFetchParams(opts);
+  const key = `${region}:${lang}:${id}`;
+  const hit = mcDetailCache.get(key);
   if (hit) return hit;
   const data = isTauriRuntime()
-    ? await invoke<WikiMysticCodeDetail>('chaldea_get_mystic_code_detail', { id, region: 'cn' })
-    : ((await (await fetch(`/api/chaldea/mc/${id}`)).json()) as WikiMysticCodeDetail);
-  mcDetailCache.set(id, data);
+    ? await invoke<WikiMysticCodeDetail>('chaldea_get_mystic_code_detail', { id, region, lang })
+    : ((await (
+        await fetch(
+          `/api/chaldea/mc/${id}?region=${encodeURIComponent(region)}&lang=${encodeURIComponent(lang)}`,
+        )
+      ).json()) as WikiMysticCodeDetail);
+  mcDetailCache.set(key, data);
   return data;
 }
 
-export async function fetchCommandCodeDetail(id: number): Promise<WikiCommandCodeDetail> {
-  const hit = ccDetailCache.get(id);
+export async function fetchCommandCodeDetail(
+  id: number,
+  opts?: WikiDetailFetchOptions,
+): Promise<WikiCommandCodeDetail> {
+  const { region, lang } = resolveFetchParams(opts);
+  const key = `${region}:${lang}:${id}`;
+  const hit = ccDetailCache.get(key);
   if (hit) return hit;
   const data = isTauriRuntime()
-    ? await invoke<WikiCommandCodeDetail>('chaldea_get_command_code_detail', { id, region: 'cn' })
-    : ((await (await fetch(`/api/chaldea/cc/${id}`)).json()) as WikiCommandCodeDetail);
-  ccDetailCache.set(id, data);
+    ? await invoke<WikiCommandCodeDetail>('chaldea_get_command_code_detail', { id, region, lang })
+    : ((await (
+        await fetch(
+          `/api/chaldea/cc/${id}?region=${encodeURIComponent(region)}&lang=${encodeURIComponent(lang)}`,
+        )
+      ).json()) as WikiCommandCodeDetail);
+  ccDetailCache.set(key, data);
   return data;
 }
 
 interface ChaldeaDataStore {
   status: ChaldeaDataStatus;
   wikiIndex: WikiIndexPayload | null;
+  /** Active Wiki game server / data region for inspecting CN vs JP/NA/TW/KR release & buff data. */
+  wikiRegion: WikiDataRegion;
+  setWikiRegion: (region: WikiDataRegion) => void;
   /** True while the App Startup Screen is handling initial Chaldea check/download. */
   bootGateActive: boolean;
   /** True if user chose "暂不下载，先进入应用" on startup screen. */
@@ -923,6 +1152,11 @@ async function ensureStatusListener(): Promise<void> {
 export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
   status: DEFAULT_STATUS,
   wikiIndex: null,
+  wikiRegion: readStoredWikiRegion(),
+  setWikiRegion: (region) => {
+    writeStoredWikiRegion(region);
+    set({ wikiRegion: region });
+  },
   bootGateActive: isTauriRuntime(),
   bootSkipped: false,
   bootStarted: false,

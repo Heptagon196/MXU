@@ -13,6 +13,15 @@
 -keep class io.github.heptagon196.fgaa.NativeFgaBridge { *; }
 -keep class io.github.heptagon196.fgaa.NativeFrameBridge { *; }
 
+# --- AndroidX JavaScriptEngine (V8 sandbox) & Headless Pi Runtime ---
+-keep class androidx.javascriptengine.** { *; }
+-keep class org.chromium.android_webview.js_sandbox.** { *; }
+-dontwarn org.chromium.android_webview.js_sandbox.**
+-keep class io.github.heptagon196.fgaa.HeadlessPiSandbox { *; }
+-keep class io.github.heptagon196.fgaa.HeadlessPiSandbox$** { *; }
+-keep class io.github.heptagon196.fgaa.BackgroundPiRecoveryManager { *; }
+-keep class io.github.heptagon196.fgaa.BackgroundPiRecoveryManager$** { *; }
+
 # --- Tauri Android runtime, plugins, commands, and reflected invoke args ---
 -keep class app.tauri.** { *; }
 -keep @app.tauri.annotation.TauriPlugin class * { *; }
@@ -30,6 +39,9 @@
 # --- Shizuku UserService & AIDL binders (instantiated via reflection) ---
 -keep class io.github.heptagon196.fgaa.VirtualDisplayService { *; }
 -keep class io.github.heptagon196.fgaa.IVirtualDisplayService** { *; }
+-keep class io.github.heptagon196.fgaa.LocalShizukuService { *; }
+-keep class io.github.heptagon196.fgaa.ILocalShizukuService** { *; }
+-keep class io.github.heptagon196.fgaa.LocalShizukuSessionService { *; }
 -keep class rikka.shizuku.** { *; }
 -keep class moe.shizuku.** { *; }
 

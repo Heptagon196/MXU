@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
   ChevronDown,
@@ -14,6 +15,8 @@ import {
   UserRound,
   X,
 } from 'lucide-react';
+import { ModalDialog } from '@/components/ui/Modal';
+import { FgoAssetImage } from '../FgoAssetImage';
 import {
   useChaldeaDataStore,
   type TraitExprGroup,
@@ -37,11 +40,14 @@ import {
   wrapNodeInBracket,
 } from './wikiTraitExpr';
 import {
-  attributeLabelCn,
+  attributeLabel,
   cardMeta,
   classNameDisplay,
-  genderLabelCn,
+  genderLabel,
+  matchesLocalizedEntityQuery,
   npTypeLabel,
+  pickLocalizedEntityName,
+  pickSecondaryEntityName,
   rarityFrameClass,
   rarityTextClass,
 } from './wikiHelpers';
@@ -92,6 +98,7 @@ function TraitPickerModal({
   onSelectPresetGroup: (terms: Array<{ id: number; name: string }>, op: 'and' | 'or') => void;
   onClose: () => void;
 }) {
+  const { t } = useTranslation('fgaa');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<PickerCategory>('common');
   const [asNegated, setAsNegated] = useState(false);
@@ -123,21 +130,17 @@ function TraitPickerModal({
   }, [catalog, query, category]);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="添加特性条件"
-      onClick={onClose}
-      className="fixed inset-0 z-[1550] flex items-end justify-center bg-black/55 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
+    <ModalDialog
+      open
+      onClose={onClose}
+      ariaLabel={t('wiki.traitFilter.addTraitAria', '添加特性条件')}
+      backdropClassName="items-end sm:items-center p-0 sm:p-4 bg-black/55"
+      panelClassName="rounded-t-2xl sm:rounded-2xl max-w-2xl max-h-[82vh] bg-bg-primary"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-border bg-bg-primary shadow-2xl sm:rounded-2xl"
-      >
-        {/* Header */}
+      {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-bg-secondary px-4 py-3">
           <div className="flex items-center gap-2">
-            <h3 className="text-sm font-bold text-text-primary">选择特性</h3>
+            <h3 className="text-sm font-bold text-text-primary">{t('wiki.traitFilter.pickTitle', '选择特性')}</h3>
             <button
               type="button"
               onClick={() => setAsNegated((v) => !v)}
@@ -147,12 +150,14 @@ function TraitPickerModal({
                   : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
               }`}
             >
-              {asNegated ? '已启用：非（取反添加）' : '按「非」添加'}
+              {asNegated
+                ? t('wiki.traitFilter.negatedOn', '已启用：非（取反添加）')
+                : t('wiki.traitFilter.addNegated', '按「非」添加')}
             </button>
           </div>
           <button
             type="button"
-            aria-label="关闭"
+            aria-label={t('wiki.actions.close', '关闭')}
             onClick={onClose}
             className="rounded-lg p-1 text-text-secondary hover:bg-bg-hover hover:text-text-primary"
           >
@@ -172,13 +177,13 @@ function TraitPickerModal({
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索特性名称或 ID（如 神性、龙、魔性、2002）…"
-              className="w-full rounded-xl border border-border bg-bg-primary py-1.5 pl-8 pr-8 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none"
+              placeholder={t('wiki.traitFilter.searchPlaceholder', '搜索特性名称或 ID（如 神性、龙、魔性、2002）…')}
+              className="w-full rounded-xl border border-border bg-bg-primary py-1.5 pl-8 pr-8 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             />
             {query && (
               <button
                 type="button"
-                aria-label="清空"
+                aria-label={t('wiki.actions.clear', '清空')}
                 onClick={() => setQuery('')}
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary"
               >
@@ -191,11 +196,11 @@ function TraitPickerModal({
             <div className="flex flex-wrap items-center gap-1">
               {(
                 [
-                  ['common', '常用特攻'],
-                  ['field', '场地'],
-                  ['basic', '性别·属性·阵营'],
-                  ['class', '职阶'],
-                  ['all', `全部 (${catalog.length})`],
+                  ['common', t('wiki.traitFilter.catCommon', '常用特攻')],
+                  ['field', t('wiki.traitFilter.catField', '场地')],
+                  ['basic', t('wiki.traitFilter.catBasic', '性别·属性·阵营')],
+                  ['class', t('wiki.traitFilter.catClass', '职阶')],
+                  ['all', t('wiki.common.allWithCount', { defaultValue: '全部 ({{count}})', count: catalog.length })],
                 ] as const
               ).map(([cat, lbl]) => (
                 <button
@@ -207,7 +212,7 @@ function TraitPickerModal({
                   }}
                   className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
                     !query && category === cat
-                      ? 'border-accent bg-accent text-white'
+                      ? 'border-accent accent-action'
                       : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
                   }`}
                 >
@@ -222,14 +227,14 @@ function TraitPickerModal({
                 onClick={() => onSelectPresetGroup(SEVEN_CLASS_PRESET, 'or')}
                 className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
               >
-                + (七职阶)
+                {t('wiki.traitFilter.presetSevenClasses', '+ (七职阶)')}
               </button>
               <button
                 type="button"
                 onClick={() => onSelectPresetGroup(EXTRA_CLASS_PRESET, 'or')}
                 className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
               >
-                + (Extra职阶)
+                {t('wiki.traitFilter.presetExtraClasses', '+ (Extra职阶)')}
               </button>
             </div>
           </div>
@@ -238,7 +243,9 @@ function TraitPickerModal({
         {/* Trait grid */}
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
           {filtered.length === 0 ? (
-            <div className="py-10 text-center text-xs text-text-muted">未找到匹配特性</div>
+            <div className="py-10 text-center text-xs text-text-muted">
+              {t('wiki.traitFilter.noTraitMatched', '未找到匹配特性')}
+            </div>
           ) : (
             <div className="flex flex-wrap gap-1.5">
               {filtered.map((entry) => (
@@ -250,13 +257,13 @@ function TraitPickerModal({
                 >
                   {asNegated && (
                     <span className="rounded bg-rose-500/15 px-1 text-[10px] font-bold text-rose-600 dark:text-rose-300">
-                      非
+                      {t('wiki.traitExpr.notOp', '非')}
                     </span>
                   )}
                   <span className="font-medium text-text-primary">{entry.name}</span>
                   <span className="font-mono text-[10px] text-text-muted">
                     {entry.category === 'field'
-                      ? `${entry.servantCount}骑`
+                      ? t('wiki.traitFilter.servantCountShort', { defaultValue: '{{count}}骑', count: entry.servantCount })
                       : `${entry.servantCount}/${entry.enemyCount}`}
                   </span>
                 </button>
@@ -264,8 +271,7 @@ function TraitPickerModal({
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }
 
@@ -290,6 +296,7 @@ function ExprGroupBlock({
   onAddBracket: (path: number[]) => void;
   onWrapInBracket: (path: number[]) => void;
 }) {
+  const { t } = useTranslation('fgaa');
   const isRoot = path.length === 0;
   const isOr = group.op === 'or';
   const opBadgeCls = isOr
@@ -312,15 +319,19 @@ function ExprGroupBlock({
         )}
         <button
           type="button"
-          title="点击切换该括号内的逻辑关系（且 / 或）"
+          title={t('wiki.traitExpr.toggleOpTooltip', '点击切换该括号内的逻辑关系（且 / 或）')}
           onClick={() => onToggleOp(path)}
           className={`rounded-md border px-2 py-0.5 text-[11px] font-bold transition ${opBadgeCls}`}
         >
-          {isOr ? '或 (OR)' : '且 (AND)'}
+          {isOr ? t('wiki.traitExpr.orFull', '或 (OR)') : t('wiki.traitExpr.andFull', '且 (AND)')}
         </button>
         <button
           type="button"
-          title={group.negated ? '点击取消对该括号整体的取反' : '点击对该括号整体取反（非）'}
+          title={
+            group.negated
+              ? t('wiki.traitExpr.unnegateGroupTooltip', '点击取消对该括号整体的取反')
+              : t('wiki.traitExpr.negateGroupTooltip', '点击对该括号整体取反（非）')
+          }
           onClick={() => onToggleNegate(path)}
           className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition ${
             group.negated
@@ -328,7 +339,7 @@ function ExprGroupBlock({
               : 'border-border bg-bg-secondary text-text-muted hover:text-text-primary'
           }`}
         >
-          {group.negated ? '非 (已取反)' : '非'}
+          {group.negated ? t('wiki.traitExpr.notActive', '非 (已取反)') : t('wiki.traitExpr.notOp', '非')}
         </button>
 
         <div className="ml-auto flex items-center gap-1">
@@ -338,7 +349,7 @@ function ExprGroupBlock({
             className="inline-flex items-center gap-0.5 rounded-md border border-accent/45 bg-accent/10 px-2 py-0.5 text-[10px] font-semibold text-accent hover:bg-accent/20"
           >
             <Plus size={11} />
-            特性
+            {t('wiki.traitExpr.addTrait', '特性')}
           </button>
           {depth < 3 && (
             <button
@@ -346,13 +357,13 @@ function ExprGroupBlock({
               onClick={() => onAddBracket(path)}
               className="inline-flex items-center gap-0.5 rounded-md border border-border bg-bg-secondary px-2 py-0.5 text-[10px] font-semibold text-text-secondary hover:bg-bg-hover hover:text-text-primary"
             >
-              + (括号)
+              {t('wiki.traitExpr.addBracket', '+ (括号)')}
             </button>
           )}
           {!isRoot && (
             <button
               type="button"
-              aria-label="删除括号组"
+              aria-label={t('wiki.traitExpr.removeGroup', '删除括号组')}
               onClick={() => onRemove(path)}
               className="rounded-md p-0.5 text-text-muted hover:bg-error/10 hover:text-error"
             >
@@ -366,7 +377,7 @@ function ExprGroupBlock({
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         {group.children.length === 0 ? (
           <span className="text-[11px] text-text-muted">
-            点击「+ 特性」添加筛选特性，或点击「+ (括号)」嵌套组合条件
+            {t('wiki.traitExpr.emptyHint', '点击「+ 特性」添加筛选特性，或点击「+ (括号)」嵌套组合条件')}
           </span>
         ) : (
           group.children.map((child, idx) => {
@@ -376,11 +387,11 @@ function ExprGroupBlock({
                 {idx > 0 && (
                   <button
                     type="button"
-                    title="点击切换 且 / 或"
+                    title={t('wiki.traitExpr.toggleShortTooltip', '点击切换 且 / 或')}
                     onClick={() => onToggleOp(path)}
                     className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold transition ${opBadgeCls}`}
                   >
-                    {isOr ? '或' : '且'}
+                    {isOr ? t('wiki.traitExpr.orOp', '或') : t('wiki.traitExpr.andOp', '且')}
                   </button>
                 )}
                 {child.kind === 'term' ? (
@@ -393,7 +404,11 @@ function ExprGroupBlock({
                   >
                     <button
                       type="button"
-                      title={child.negated ? '点击取消取反' : '点击取反（非）'}
+                      title={
+                        child.negated
+                          ? t('wiki.traitExpr.unnegateTermTooltip', '点击取消取反')
+                          : t('wiki.traitExpr.negateTermTooltip', '点击取反（非）')
+                      }
                       onClick={() => onToggleNegate(childPath)}
                       className={`rounded px-1 py-0.2 text-[10px] font-bold transition ${
                         child.negated
@@ -401,13 +416,13 @@ function ExprGroupBlock({
                           : 'bg-bg-primary text-text-muted hover:bg-rose-500/15 hover:text-rose-600'
                       }`}
                     >
-                      非
+                      {t('wiki.traitExpr.notOp', '非')}
                     </button>
                     <span className="font-semibold">{child.name}</span>
                     {depth < 3 && (
                       <button
                         type="button"
-                        title="为该特性加上括号以便组合其他条件"
+                        title={t('wiki.traitExpr.wrapBracketTooltip', '为该特性加上括号以便组合其他条件')}
                         onClick={() => onWrapInBracket(childPath)}
                         className="rounded px-1 font-mono text-[10px] text-text-muted hover:bg-bg-hover hover:text-text-primary"
                       >
@@ -416,7 +431,7 @@ function ExprGroupBlock({
                     )}
                     <button
                       type="button"
-                      aria-label={`移除 ${child.name}`}
+                      aria-label={t('wiki.traitExpr.removeTerm', { defaultValue: '移除 {{name}}', name: child.name })}
                       onClick={() => onRemove(childPath)}
                       className="rounded p-0.5 text-text-muted hover:bg-error/10 hover:text-error"
                     >
@@ -461,6 +476,10 @@ function EnemyTraitModal({
   onSelectTrait: (traitId: number, name: string) => void;
   onClose: () => void;
 }) {
+  const { t, i18n } = useTranslation('fgaa');
+  const displayLang = i18n.language;
+  const enemyDisplayName = pickLocalizedEntityName(enemy, displayLang);
+  const enemySecondaryName = pickSecondaryEntityName(enemy, enemyDisplayName, displayLang);
   const resolvedTraits = useMemo(() => {
     const list: Array<{ id: number; name: string }> = [];
     for (const tid of enemy.traitIds) {
@@ -473,55 +492,53 @@ function EnemyTraitModal({
   }, [enemy, traitNameMap]);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`${enemy.nameCn} 敌人特性`}
-      onClick={onClose}
-      className="fixed inset-0 z-[1550] flex items-end justify-center bg-black/55 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
+    <ModalDialog
+      open
+      onClose={onClose}
+      ariaLabel={t('wiki.traitFilter.enemyTraitsAria', { defaultValue: '{{name}} 敌人特性', name: enemyDisplayName })}
+      backdropClassName="items-end sm:items-center p-0 sm:p-4 bg-black/55"
+      panelClassName="rounded-t-2xl sm:rounded-2xl max-w-lg bg-bg-primary"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg overflow-hidden rounded-t-2xl border border-border bg-bg-primary shadow-2xl sm:rounded-2xl"
-      >
-        <div className="flex items-center gap-3 border-b border-border bg-bg-secondary px-4 py-3">
-          <div className="relative h-12 w-12 shrink-0">
-            {enemy.icon ? (
-              <img
-                src={enemy.icon}
-                alt={enemy.nameCn}
-                className="h-12 w-12 rounded-xl border border-border object-cover"
-              />
-            ) : (
+      <div className="flex items-center gap-3 border-b border-border bg-bg-secondary px-4 py-3">
+        <div className="relative h-12 w-12 shrink-0">
+          <FgoAssetImage
+            src={enemy.icon}
+            alt={enemyDisplayName}
+            className="h-12 w-12 rounded-xl border border-border object-cover"
+            fallback={
               <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-bg-primary text-[10px] font-bold text-text-muted">
-                敌
+                {t('wiki.traitFilter.enemyBadgeShort', '敌')}
               </div>
-            )}
-            {enemy.classIcon && (
-              <img
-                src={enemy.classIcon}
-                alt={enemy.className}
-                className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-bg-primary/90 p-0.5 shadow-xs"
-              />
-            )}
-          </div>
+            }
+          />
+          {enemy.classIcon && (
+            <FgoAssetImage
+              src={enemy.classIcon}
+              alt={enemy.className}
+              className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-bg-primary/90 p-0.5 shadow-xs"
+            />
+          )}
+        </div>
           <div className="min-w-0 flex-1">
-            <h3 className="truncate text-sm font-bold text-text-primary">{enemy.nameCn}</h3>
-            {enemy.nameJp && enemy.nameJp !== enemy.nameCn && (
-              <p className="truncate text-[11px] text-text-muted">{enemy.nameJp}</p>
+            <h3 className="truncate text-sm font-bold text-text-primary">{enemyDisplayName}</h3>
+            {enemySecondaryName && (
+              <p className="truncate text-[11px] text-text-muted">{enemySecondaryName}</p>
             )}
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-text-secondary">
               <span className="rounded bg-bg-primary px-1.5 py-0.5 font-medium">
-                {classNameDisplay(enemy.className) || '未知职阶'}
+                {classNameDisplay(enemy.className) || t('wiki.traitFilter.unknownClass', '未知职阶')}
               </span>
               {enemy.attribute && (
                 <span className="rounded bg-bg-primary px-1.5 py-0.5 font-medium">
-                  {attributeLabelCn(enemy.attribute)}属性
+                  {t('wiki.traitFilter.attributeSuffix', {
+                    defaultValue: '{{attr}}属性',
+                    attr: attributeLabel(enemy.attribute),
+                  })}
                 </span>
               )}
               {enemy.gender && (
                 <span className="rounded bg-bg-primary px-1.5 py-0.5 font-medium">
-                  {genderLabelCn(enemy.gender)}
+                  {genderLabel(enemy.gender)}
                 </span>
               )}
               <span className="font-mono text-text-muted">ID {enemy.id}</span>
@@ -529,7 +546,7 @@ function EnemyTraitModal({
           </div>
           <button
             type="button"
-            aria-label="关闭"
+            aria-label={t('wiki.actions.close', '关闭')}
             onClick={onClose}
             className="rounded-lg p-1 text-text-secondary hover:bg-bg-hover hover:text-text-primary"
           >
@@ -539,10 +556,10 @@ function EnemyTraitModal({
 
         <div className="max-h-[55vh] overflow-y-auto p-4">
           <div className="mb-2 text-xs font-bold text-text-secondary">
-            持有特性（点击可按该特性反查从者与敌人）
+            {t('wiki.traitFilter.heldTraitsHint', '持有特性（点击可按该特性反查从者与敌人）')}
           </div>
           {resolvedTraits.length === 0 ? (
-            <p className="text-xs text-text-muted">暂无可识别特性</p>
+            <p className="text-xs text-text-muted">{t('wiki.traitFilter.noRecognizedTraits', '暂无可识别特性')}</p>
           ) : (
             <div className="flex flex-wrap gap-1.5">
               {resolvedTraits.map((tr) => (
@@ -561,8 +578,7 @@ function EnemyTraitModal({
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }
 
@@ -581,6 +597,8 @@ export function WikiTraitFilterView({
   showDesktopBack?: boolean;
   onHeaderTitleChange?: (title: string | undefined) => void;
 }) {
+  const { t, i18n } = useTranslation('fgaa');
+  const displayLang = i18n.language;
   const wikiIndex = useChaldeaDataStore((s) => s.wikiIndex);
   const syncData = useChaldeaDataStore((s) => s.syncData);
   const status = useChaldeaDataStore((s) => s.status);
@@ -621,12 +639,17 @@ export function WikiTraitFilterView({
         initialTitle && exprRoot === normalizeToRootGroup(initialExpr)
           ? initialTitle
           : formulaText;
-      onHeaderTitleChange(`特性筛选 · ${compact.length > 18 ? `${compact.slice(0, 18)}…` : compact}`);
+      onHeaderTitleChange(
+        t('wiki.traitFilter.mobileHeaderWithFormula', {
+          defaultValue: '特性筛选 · {{formula}}',
+          formula: compact.length > 18 ? `${compact.slice(0, 18)}…` : compact,
+        }),
+      );
     } else {
-      onHeaderTitleChange('特性反查（从者 / 敌人）');
+      onHeaderTitleChange(t('wiki.traitFilter.mobileHeaderEmpty', '特性反查（从者 / 敌人）'));
     }
     return () => onHeaderTitleChange(undefined);
-  }, [formulaText, initialTitle, initialExpr, exprRoot, onHeaderTitleChange]);
+  }, [formulaText, initialTitle, initialExpr, exprRoot, onHeaderTitleChange, t]);
 
   const traitCatalog = useMemo<WikiTraitCatalogEntry[]>(
     () => wikiIndex?.traitCatalog ?? [],
@@ -690,11 +713,8 @@ export function WikiTraitFilterView({
       if (
         q &&
         !(
-          s.nameCn.toLowerCase().includes(q) ||
-          s.nameJp.toLowerCase().includes(q) ||
-          s.nameEn.toLowerCase().includes(q) ||
-          String(s.collectionNo).includes(q) ||
-          s.aliases.some((a) => a.toLowerCase().includes(q))
+          matchesLocalizedEntityQuery(s, q) ||
+          String(s.collectionNo).includes(q)
         )
       ) {
         continue;
@@ -713,11 +733,8 @@ export function WikiTraitFilterView({
       if (!evalServantWithRole(s, role)) return false;
       if (!q) return true;
       return (
-        s.nameCn.toLowerCase().includes(q) ||
-        s.nameJp.toLowerCase().includes(q) ||
-        s.nameEn.toLowerCase().includes(q) ||
-        String(s.collectionNo).includes(q) ||
-        s.aliases.some((a) => a.toLowerCase().includes(q))
+        matchesLocalizedEntityQuery(s, q) ||
+        String(s.collectionNo).includes(q)
       );
     });
   }, [playableServants, hasFieldFilter, fieldRole, evalServantWithRole, search]);
@@ -731,9 +748,7 @@ export function WikiTraitFilterView({
       }
       if (!q) return true;
       return (
-        e.nameCn.toLowerCase().includes(q) ||
-        e.nameJp.toLowerCase().includes(q) ||
-        e.nameEn.toLowerCase().includes(q) ||
+        matchesLocalizedEntityQuery(e, q) ||
         String(e.id).includes(q) ||
         classNameDisplay(e.className).toLowerCase().includes(q)
       );
@@ -809,12 +824,12 @@ export function WikiTraitFilterView({
                 className="inline-flex items-center gap-1 rounded-xl border border-border bg-bg-primary px-2.5 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover"
               >
                 <ArrowLeft size={14} />
-                返回
+                {t('wiki.actions.back', '返回')}
               </button>
             )}
             <div className="min-w-0">
               <h2 className="truncate text-sm font-bold text-text-primary">
-                特性筛选（从者 / 敌人）
+                {t('wiki.traitFilter.desktopHeader', '特性筛选（从者 / 敌人）')}
               </h2>
               {formulaText && (
                 <p className="truncate text-[11px] text-accent">{formulaText}</p>
@@ -829,7 +844,7 @@ export function WikiTraitFilterView({
                 className="inline-flex items-center gap-1 rounded-xl border border-border bg-bg-primary px-2.5 py-1.5 text-xs font-medium text-error hover:bg-error/10"
               >
                 <RotateCcw size={13} />
-                清空
+                {t('wiki.actions.clear', '清空')}
               </button>
             )}
           </div>
@@ -841,15 +856,18 @@ export function WikiTraitFilterView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
+            aria-expanded={editorExpanded}
             onClick={() => setEditorExpanded((v) => !v)}
             className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
           >
             <Filter size={14} className="shrink-0 text-accent" />
             <span className="min-w-0 flex-1 truncate text-xs font-semibold text-text-primary">
-              {formulaText ? formulaText : '未设置特性条件（显示全部）'}
+              {formulaText ? formulaText : t('wiki.traitFilter.noConditionShowAll', '未设置特性条件（显示全部）')}
             </span>
             <span className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-semibold text-accent">
-              {editorExpanded ? '收起条件' : '编辑条件'}
+              {editorExpanded
+                ? t('wiki.traitFilter.collapseEditor', '收起条件')
+                : t('wiki.traitFilter.editCondition', '编辑条件')}
               {editorExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
             </span>
           </button>
@@ -860,7 +878,7 @@ export function WikiTraitFilterView({
               onClick={handleResetExpr}
               className="shrink-0 rounded-lg border border-border bg-bg-primary px-2 py-0.5 text-[11px] font-medium text-error hover:bg-error/10"
             >
-              清空
+              {t('wiki.actions.clear', '清空')}
             </button>
           )}
         </div>
@@ -883,36 +901,43 @@ export function WikiTraitFilterView({
 
         {/* Result Tabs + Search + View Toggle */}
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-xl border border-border bg-bg-primary p-0.5 text-xs">
+          <div
+            role="tablist"
+            className="inline-flex rounded-xl border border-border bg-bg-primary p-0.5 text-xs"
+          >
             <button
               type="button"
+              role="tab"
+              aria-selected={resultTab === 'servants'}
               onClick={() => {
                 setResultTab('servants');
                 setUserPickedTab(true);
               }}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold transition ${
                 resultTab === 'servants'
-                  ? 'bg-accent text-white shadow-xs'
+                  ? 'accent-action shadow-xs'
                   : 'text-text-secondary hover:text-text-primary'
               }`}
             >
               <UserRound size={13} />
-              从者 ({matchedServants.length})
+              {t('wiki.traitFilter.servantsTab', { defaultValue: '从者 ({{count}})', count: matchedServants.length })}
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={resultTab === 'enemies'}
               onClick={() => {
                 setResultTab('enemies');
                 setUserPickedTab(true);
               }}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold transition ${
                 resultTab === 'enemies'
-                  ? 'bg-accent text-white shadow-xs'
+                  ? 'accent-action shadow-xs'
                   : 'text-text-secondary hover:text-text-primary'
               }`}
             >
               <Swords size={13} />
-              敌人 ({matchedEnemies.length})
+              {t('wiki.traitFilter.enemiesTab', { defaultValue: '敌人 ({{count}})', count: matchedEnemies.length })}
             </button>
           </div>
 
@@ -925,13 +950,17 @@ export function WikiTraitFilterView({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={resultTab === 'servants' ? '在结果中搜索从者…' : '在结果中搜索敌人…'}
-              className="w-full rounded-xl border border-border bg-bg-primary py-1.5 pl-8 pr-7 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none"
+              placeholder={
+                resultTab === 'servants'
+                  ? t('wiki.traitFilter.searchServantsPlaceholder', '在结果中搜索从者…')
+                  : t('wiki.traitFilter.searchEnemiesPlaceholder', '在结果中搜索敌人…')
+              }
+              className="w-full rounded-xl border border-border bg-bg-primary py-1.5 pl-8 pr-7 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             />
             {search && (
               <button
                 type="button"
-                aria-label="清空"
+                aria-label={t('wiki.actions.clear', '清空')}
                 onClick={() => setSearch('')}
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary"
               >
@@ -942,7 +971,16 @@ export function WikiTraitFilterView({
 
           <button
             type="button"
-            title={viewMode === 'list' ? '切换网格视图' : '切换列表视图'}
+            aria-label={
+              viewMode === 'list'
+                ? t('wiki.view.switchToGrid', '切换网格视图')
+                : t('wiki.view.switchToList', '切换列表视图')
+            }
+            title={
+              viewMode === 'list'
+                ? t('wiki.view.switchToGrid', '切换网格视图')
+                : t('wiki.view.switchToList', '切换列表视图')
+            }
             onClick={() => setViewMode((m) => (m === 'list' ? 'grid' : 'list'))}
             className="inline-flex h-8 items-center justify-center rounded-xl border border-border bg-bg-primary px-2.5 text-text-primary hover:bg-bg-hover"
           >
@@ -953,12 +991,12 @@ export function WikiTraitFilterView({
         {/* Field Role Sub-Filter when expression includes battle field trait(s) */}
         {hasFieldFilter && resultTab === 'servants' && (
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="text-text-muted">场地角色：</span>
+            <span className="text-text-muted">{t('wiki.traitFilter.fieldRoleLabel', '场地角色：')}</span>
             {(
               [
-                ['all', `全部 (${fieldRoleCounts.all})`],
-                ['create', `可制造场地 (${fieldRoleCounts.create})`],
-                ['effect', `场地特效 (${fieldRoleCounts.effect})`],
+                ['all', t('wiki.common.allWithCount', { defaultValue: '全部 ({{count}})', count: fieldRoleCounts.all })],
+                ['create', t('wiki.traitFilter.fieldCreateWithCount', { defaultValue: '可制造场地 ({{count}})', count: fieldRoleCounts.create })],
+                ['effect', t('wiki.traitFilter.fieldEffectWithCount', { defaultValue: '场地特效 ({{count}})', count: fieldRoleCounts.effect })],
               ] as const
             ).map(([rk, lbl]) => (
               <button
@@ -967,7 +1005,7 @@ export function WikiTraitFilterView({
                 onClick={() => setFieldRole(rk)}
                 className={`rounded-full border px-2.5 py-0.5 font-semibold transition ${
                   fieldRole === rk
-                    ? 'border-accent bg-accent text-white shadow-xs'
+                    ? 'border-accent accent-action shadow-xs'
                     : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
                 }`}
               >
@@ -980,14 +1018,19 @@ export function WikiTraitFilterView({
         {/* Prompt to fetch full enemy dataset if local cache pre-dates `entities.json` */}
         {resultTab === 'enemies' && needsEnemySync && (
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/8 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
-            <span>当前本地缓存仅含部分剧情 Boss，同步完整敌人数据库（约 154 KB）即可查询全部小怪与敌方单位。</span>
+            <span>
+              {t(
+                'wiki.traitFilter.enemySyncHint',
+                '当前本地缓存仅含部分剧情 Boss，同步完整敌人数据库（约 154 KB）即可查询全部小怪与敌方单位。',
+              )}
+            </span>
             <button
               type="button"
               onClick={() => void syncData({ force: false })}
               className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-95"
             >
               <CloudDownload size={12} />
-              立即同步
+              {t('wiki.traitFilter.syncNow', '立即同步')}
             </button>
           </div>
         )}
@@ -998,12 +1041,13 @@ export function WikiTraitFilterView({
         {resultTab === 'servants' ? (
           matchedServants.length === 0 ? (
             <div className="py-14 text-center text-xs text-text-muted">
-              没有符合当前特性条件的从者
+              {t('wiki.traitFilter.noMatchedServants', '没有符合当前特性条件的从者')}
             </div>
           ) : viewMode === 'list' ? (
             <div className="space-y-1.5">
               {matchedServants.slice(0, visibleCount).map((s) => {
                 const npCm = cardMeta(s.npCard);
+                const svtName = pickLocalizedEntityName(s, displayLang);
                 const canCreateField =
                   hasFieldFilter &&
                   referencedFieldIds.some((fid) => (s.fieldCreateIds ?? []).includes(fid));
@@ -1018,23 +1062,20 @@ export function WikiTraitFilterView({
                     className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover active:scale-[0.995]"
                   >
                     <div className="relative h-12 w-12 shrink-0">
-                      {s.icon ? (
-                        <img
-                          src={s.icon}
-                          alt={s.nameCn}
-                          loading="lazy"
-                          className={`h-12 w-12 rounded-xl border-2 object-cover ${rarityFrameClass(s.rarity)}`}
-                        />
-                      ) : (
-                        <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-bg-primary text-xs font-bold">
-                          {s.collectionNo}
-                        </div>
-                      )}
+                      <FgoAssetImage
+                        src={s.icon}
+                        alt={svtName}
+                        className={`h-12 w-12 rounded-xl border-2 object-cover ${rarityFrameClass(s.rarity)}`}
+                        fallback={
+                          <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-bg-primary text-xs font-bold">
+                            {s.collectionNo}
+                          </div>
+                        }
+                      />
                       {s.classIcon && (
-                        <img
+                        <FgoAssetImage
                           src={s.classIcon}
                           alt={s.className}
-                          loading="lazy"
                           className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-bg-primary/90 p-0.5 shadow-xs"
                         />
                       )}
@@ -1042,7 +1083,7 @@ export function WikiTraitFilterView({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate text-sm font-bold text-text-primary">
-                          {s.nameCn}
+                          {svtName}
                         </span>
                         <span className={`shrink-0 text-[11px] font-bold ${rarityTextClass(s.rarity)}`}>
                           {s.rarity}★
@@ -1055,16 +1096,16 @@ export function WikiTraitFilterView({
                           {npCm.code}·{npTypeLabel(s.npType)}
                         </span>
                         <span className="truncate text-[10px] text-text-muted">
-                          {classNameDisplay(s.className)} · {attributeLabelCn(s.attribute)}
+                          {classNameDisplay(s.className)} · {attributeLabel(s.attribute)}
                         </span>
                         {canCreateField && (
                           <span className="rounded-md border border-emerald-500/45 bg-emerald-500/12 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                            可制造场地
+                            {t('wiki.traitFilter.fieldCreateTag', '可制造场地')}
                           </span>
                         )}
                         {hasFieldEffect && (
                           <span className="rounded-md border border-sky-500/45 bg-sky-500/12 px-1.5 py-0.2 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
-                            场地特效
+                            {t('wiki.traitFilter.fieldEffectTag', '场地特效')}
                           </span>
                         )}
                       </div>
@@ -1086,7 +1127,9 @@ export function WikiTraitFilterView({
             </div>
           ) : (
             <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
-              {matchedServants.slice(0, visibleCount).map((s) => (
+              {matchedServants.slice(0, visibleCount).map((s) => {
+                const svtName = pickLocalizedEntityName(s, displayLang);
+                return (
                 <button
                   key={s.id}
                   type="button"
@@ -1095,10 +1138,9 @@ export function WikiTraitFilterView({
                 >
                   <div className="relative aspect-square w-full">
                     {s.icon && (
-                      <img
+                      <FgoAssetImage
                         src={s.icon}
-                        alt={s.nameCn}
-                        loading="lazy"
+                        alt={svtName}
                         className={`h-full w-full rounded-lg border-2 object-cover ${rarityFrameClass(s.rarity)}`}
                       />
                     )}
@@ -1106,28 +1148,29 @@ export function WikiTraitFilterView({
                       {s.rarity}★
                     </span>
                     {s.classIcon && (
-                      <img
+                      <FgoAssetImage
                         src={s.classIcon}
                         alt=""
-                        loading="lazy"
                         className="absolute bottom-0.5 right-0.5 h-4 w-4 rounded-full bg-black/55 p-0.5"
                       />
                     )}
                   </div>
                   <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
-                    {s.nameCn}
+                    {svtName}
                   </span>
                 </button>
-              ))}
+                );
+              })}
             </div>
           )
         ) : matchedEnemies.length === 0 ? (
           <div className="py-14 text-center text-xs text-text-muted">
-            没有符合当前特性条件的敌人
+            {t('wiki.traitFilter.noMatchedEnemies', '没有符合当前特性条件的敌人')}
           </div>
         ) : viewMode === 'list' ? (
           <div className="space-y-1.5">
             {matchedEnemies.slice(0, visibleCount).map((e) => {
+              const enemyName = pickLocalizedEntityName(e, displayLang);
               const previewTraits = e.traitIds
                 .filter((tid) => tid >= 1000 && tid < 100_000)
                 .map((tid) => traitNameMap.get(tid))
@@ -1147,23 +1190,20 @@ export function WikiTraitFilterView({
                   className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover active:scale-[0.995]"
                 >
                   <div className="relative h-12 w-12 shrink-0">
-                    {e.icon ? (
-                      <img
-                        src={e.icon}
-                        alt={e.nameCn}
-                        loading="lazy"
-                        className="h-12 w-12 rounded-xl border border-border object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-bg-primary text-[10px] font-bold text-text-muted">
-                        敌
-                      </div>
-                    )}
+                    <FgoAssetImage
+                      src={e.icon}
+                      alt={enemyName}
+                      className="h-12 w-12 rounded-xl border border-border object-cover"
+                      fallback={
+                        <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-bg-primary text-[10px] font-bold text-text-muted">
+                          {t('wiki.traitFilter.enemyBadgeShort', '敌')}
+                        </div>
+                      }
+                    />
                     {e.classIcon && (
-                      <img
+                      <FgoAssetImage
                         src={e.classIcon}
                         alt={e.className}
-                        loading="lazy"
                         className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-bg-primary/90 p-0.5 shadow-xs"
                       />
                     )}
@@ -1171,7 +1211,7 @@ export function WikiTraitFilterView({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-sm font-bold text-text-primary">
-                        {e.nameCn}
+                        {enemyName}
                       </span>
                       {e.svtType === 'enemyCollectionDetail' && (
                         <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.2 text-[10px] font-bold text-rose-600 dark:text-rose-300">
@@ -1180,14 +1220,14 @@ export function WikiTraitFilterView({
                       )}
                       {e.svtType === 'enemyCollection' && (
                         <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                          剧情敌
+                          {t('wiki.traitFilter.storyEnemyTag', '剧情敌')}
                         </span>
                       )}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-text-muted">
-                      <span>{classNameDisplay(e.className) || '未知职阶'}</span>
-                      {e.attribute && <span>· {attributeLabelCn(e.attribute)}</span>}
-                      {e.gender && <span>· {genderLabelCn(e.gender)}</span>}
+                      <span>{classNameDisplay(e.className) || t('wiki.traitFilter.unknownClass', '未知职阶')}</span>
+                      {e.attribute && <span>· {attributeLabel(e.attribute)}</span>}
+                      {e.gender && <span>· {genderLabel(e.gender)}</span>}
                     </div>
                     {previewTraits.length > 0 && (
                       <div className="mt-1 flex flex-wrap gap-1">
@@ -1211,7 +1251,9 @@ export function WikiTraitFilterView({
           </div>
         ) : (
           <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
-            {matchedEnemies.slice(0, visibleCount).map((e) => (
+            {matchedEnemies.slice(0, visibleCount).map((e) => {
+              const enemyName = pickLocalizedEntityName(e, displayLang);
+              return (
               <button
                 key={e.id}
                 type="button"
@@ -1225,32 +1267,30 @@ export function WikiTraitFilterView({
                 className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-1.5 text-center transition hover:border-accent/60 active:scale-95"
               >
                 <div className="relative aspect-square w-full">
-                  {e.icon ? (
-                    <img
-                      src={e.icon}
-                      alt={e.nameCn}
-                      loading="lazy"
-                      className="h-full w-full rounded-lg border border-border object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center rounded-lg border border-border bg-bg-primary text-xs text-text-muted">
-                      敌
-                    </div>
-                  )}
+                  <FgoAssetImage
+                    src={e.icon}
+                    alt={enemyName}
+                    className="h-full w-full rounded-lg border border-border object-cover"
+                    fallback={
+                      <div className="flex h-full w-full items-center justify-center rounded-lg border border-border bg-bg-primary text-xs text-text-muted">
+                        {t('wiki.traitFilter.enemyBadgeShort', '敌')}
+                      </div>
+                    }
+                  />
                   {e.classIcon && (
-                    <img
+                    <FgoAssetImage
                       src={e.classIcon}
                       alt=""
-                      loading="lazy"
                       className="absolute bottom-0.5 right-0.5 h-4 w-4 rounded-full bg-black/55 p-0.5"
                     />
                   )}
                 </div>
                 <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
-                  {e.nameCn}
+                  {enemyName}
                 </span>
               </button>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -1261,7 +1301,11 @@ export function WikiTraitFilterView({
               onClick={() => setVisibleCount((n) => n + PAGE_STEP)}
               className="rounded-xl border border-border bg-bg-secondary px-4 py-1.5 text-xs font-semibold text-accent hover:bg-bg-hover"
             >
-              加载更多（已显示 {visibleCount} / {activeListLen}）
+              {t('wiki.traitFilter.loadMoreButton', {
+                defaultValue: '加载更多（已显示 {{shown}} / {{total}}）',
+                shown: visibleCount,
+                total: activeListLen,
+              })}
             </button>
           </div>
         )}

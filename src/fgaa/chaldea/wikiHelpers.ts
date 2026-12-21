@@ -1,3 +1,144 @@
+import i18n from 'i18next';
+
+function tw(key: string, defaultValue: string, options?: Record<string, unknown>): string {
+  if (!i18n.isInitialized) {
+    if (!options) return defaultValue;
+    return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, k) => String(options[k] ?? ''));
+  }
+  return i18n.t(key, { ns: 'fgaa', defaultValue, ...options });
+}
+
+export interface LocalizedEntityNameFields {
+  nameCn?: string | null;
+  nameTw?: string | null;
+  nameJp?: string | null;
+  nameEn?: string | null;
+  nameKr?: string | null;
+  name?: string | null;
+  originalName?: string | null;
+}
+
+/**
+ * Pick the display name of a Chaldea Wiki entity according to the unified
+ * global UI language (`i18n.language`), with clean fallbacks when a locale
+ * translation is absent (e.g. JP-only recent servants).
+ */
+export function pickLocalizedEntityName(
+  entity: LocalizedEntityNameFields | null | undefined,
+  language?: string | null,
+): string {
+  if (!entity) return '';
+  const lang = (language || (i18n.isInitialized ? i18n.language : '') || 'zh-CN')
+    .trim()
+    .toLowerCase();
+
+  let order: Array<string | null | undefined>;
+  if (lang.startsWith('zh-tw') || lang.startsWith('zh-hk') || lang.startsWith('zh-hant')) {
+    order = [
+      entity.nameTw,
+      entity.nameCn,
+      entity.nameJp,
+      entity.originalName,
+      entity.nameEn,
+      entity.nameKr,
+      entity.name,
+    ];
+  } else if (lang.startsWith('ja')) {
+    order = [
+      entity.nameJp,
+      entity.originalName,
+      entity.nameEn,
+      entity.nameCn,
+      entity.nameTw,
+      entity.nameKr,
+      entity.name,
+    ];
+  } else if (lang.startsWith('en')) {
+    order = [
+      entity.nameEn,
+      entity.nameJp,
+      entity.originalName,
+      entity.nameCn,
+      entity.nameTw,
+      entity.nameKr,
+      entity.name,
+    ];
+  } else if (lang.startsWith('ko')) {
+    order = [
+      entity.nameKr,
+      entity.nameEn,
+      entity.nameJp,
+      entity.originalName,
+      entity.nameCn,
+      entity.nameTw,
+      entity.name,
+    ];
+  } else {
+    order = [
+      entity.nameCn,
+      entity.nameTw,
+      entity.nameJp,
+      entity.originalName,
+      entity.nameEn,
+      entity.nameKr,
+      entity.name,
+    ];
+  }
+
+  for (const candidate of order) {
+    const trimmed = candidate?.trim();
+    if (trimmed) return trimmed;
+  }
+  return '';
+}
+
+/**
+ * Pick an informative secondary subtitle name (distinct from `primaryName`)
+ * for detail headers.
+ */
+export function pickSecondaryEntityName(
+  entity: LocalizedEntityNameFields | null | undefined,
+  primaryName: string,
+  language?: string | null,
+): string | null {
+  if (!entity) return null;
+  const lang = (language || (i18n.isInitialized ? i18n.language : '') || 'zh-CN')
+    .trim()
+    .toLowerCase();
+  const primaryNorm = normalizeCompareName(primaryName);
+  const candidates = lang.startsWith('ja')
+    ? [entity.nameEn, entity.nameCn, entity.nameTw]
+    : lang.startsWith('en')
+      ? [entity.nameJp, entity.originalName, entity.nameCn]
+      : [entity.nameJp, entity.originalName, entity.nameEn];
+
+  for (const cand of candidates) {
+    const trimmed = cand?.trim();
+    if (trimmed && normalizeCompareName(trimmed) !== primaryNorm) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+/** Match search query across all localized entity names and optional aliases. */
+export function matchesLocalizedEntityQuery(
+  entity: LocalizedEntityNameFields & { aliases?: string[] },
+  lowerQuery: string,
+): boolean {
+  if (!lowerQuery) return true;
+  return Boolean(
+    entity.nameCn?.toLowerCase().includes(lowerQuery) ||
+      entity.nameTw?.toLowerCase().includes(lowerQuery) ||
+      entity.nameJp?.toLowerCase().includes(lowerQuery) ||
+      entity.nameEn?.toLowerCase().includes(lowerQuery) ||
+      entity.nameKr?.toLowerCase().includes(lowerQuery) ||
+      entity.name?.toLowerCase().includes(lowerQuery) ||
+      entity.originalName?.toLowerCase().includes(lowerQuery) ||
+      entity.aliases?.some((a) => a.toLowerCase().includes(lowerQuery)),
+  );
+}
+
 export function cardMeta(card: number): {
   code: 'A' | 'B' | 'Q';
   label: string;
@@ -40,11 +181,11 @@ export function cardMeta(card: number): {
 export function npTypeLabel(npType: string): string {
   switch (npType) {
     case 'aoe':
-      return '群体';
+      return tw('wiki.npType.aoe', '群体');
     case 'st':
-      return '单体';
+      return tw('wiki.npType.st', '单体');
     default:
-      return '辅助';
+      return tw('wiki.npType.support', '辅助');
   }
 }
 
@@ -65,40 +206,44 @@ export function rarityTextClass(rarity: number): string {
 export function attributeLabelCn(attr: string): string {
   switch (attr) {
     case 'human':
-      return '人';
+      return tw('wiki.attribute.human', '人');
     case 'sky':
-      return '天';
+      return tw('wiki.attribute.sky', '天');
     case 'earth':
-      return '地';
+      return tw('wiki.attribute.earth', '地');
     case 'star':
-      return '星';
+      return tw('wiki.attribute.star', '星');
     case 'beast':
-      return '兽';
+      return tw('wiki.attribute.beast', '兽');
     default:
       return attr || '—';
   }
 }
 
+export const attributeLabel = attributeLabelCn;
+
 export function genderLabelCn(gender: string): string {
   switch (gender) {
     case 'male':
-      return '男性';
+      return tw('wiki.gender.male', '男性');
     case 'female':
-      return '女性';
+      return tw('wiki.gender.female', '女性');
     case 'unknown':
-      return '无 / 未知';
+      return tw('wiki.gender.unknown', '无 / 未知');
     default:
       return gender || '—';
   }
 }
 
+export const genderLabel = genderLabelCn;
+
 export function alignmentLabelCn(policy: string, personality: string): string {
-  const pMap: Record<string, string> = {
+  const pDefaults: Record<string, string> = {
     lawful: '秩序',
     neutral: '中立',
     chaotic: '混沌',
   };
-  const sMap: Record<string, string> = {
+  const sDefaults: Record<string, string> = {
     good: '善',
     balanced: '中庸',
     evil: '恶',
@@ -107,12 +252,22 @@ export function alignmentLabelCn(policy: string, personality: string): string {
     bride: '花嫁',
     insane: '狂',
   };
-  const a = pMap[policy] ?? policy;
-  const b = sMap[personality] ?? personality;
+  const a = policy
+    ? pDefaults[policy]
+      ? tw(`wiki.alignment.policy.${policy}`, pDefaults[policy])
+      : policy
+    : '';
+  const b = personality
+    ? sDefaults[personality]
+      ? tw(`wiki.alignment.personality.${personality}`, sDefaults[personality])
+      : personality
+    : '';
   if (!a && !b) return '—';
   if (a && b) return `${a}·${b}`;
   return a || b;
 }
+
+export const alignmentLabel = alignmentLabelCn;
 
 export function classNameDisplay(className: string): string {
   const trimmed = className.trim();
@@ -148,7 +303,7 @@ export function normalizeCompareName(name?: string | null): string {
 
 export function obtainLabelCn(obtain: string): string {
   if (!obtain) return '';
-  const map: Record<string, string> = {
+  const defaults: Record<string, string> = {
     permanent: '常驻',
     limited: '限定',
     storyLocked: '剧情限定',
@@ -172,49 +327,74 @@ export function obtainLabelCn(obtain: string): string {
   };
   const labels = obtain
     .split(',')
-    .map((x) => map[x.trim()] ?? x.trim())
+    .map((x) => {
+      const k = x.trim();
+      if (!k) return '';
+      return defaults[k] ? tw(`wiki.obtain.${k}`, defaults[k]) : k;
+    })
     .filter(Boolean);
   return Array.from(new Set(labels)).join(' / ');
 }
 
+export const obtainLabel = obtainLabelCn;
+
 export function itemCategoryLabelCn(cat: string): string {
   switch (cat) {
     case 'material':
-      return '再临/技能素材';
+      return tw('wiki.itemCategory.material', '再临/技能素材');
     case 'gem':
-      return '辉石/魔石/秘石';
+      return tw('wiki.itemCategory.gem', '辉石/魔石/秘石');
     case 'piece':
-      return '职阶棋子';
+      return tw('wiki.itemCategory.piece', '职阶棋子');
     case 'currency':
-      return '货币/回复';
+      return tw('wiki.itemCategory.currency', '货币/回复');
     case 'special':
-      return '圣杯/结晶/特殊';
+      return tw('wiki.itemCategory.special', '圣杯/结晶/特殊');
     case 'event':
-      return '活动道具';
+      return tw('wiki.itemCategory.event', '活动道具');
     case 'coin':
-      return '从者硬币';
+      return tw('wiki.itemCategory.coin', '从者硬币');
     default:
-      return '其他';
+      return tw('wiki.itemCategory.other', '其他');
   }
 }
+
+export const itemCategoryLabel = itemCategoryLabelCn;
 
 export function ceCategoryLabelCn(cat: string): string {
   switch (cat) {
     case 'bond':
-      return '羁绊礼装';
+      return tw('wiki.ceCategory.bond', '羁绊礼装');
     case 'valentine':
-      return '情人节';
+      return tw('wiki.ceCategory.valentine', '情人节');
     case 'exp':
-      return '经验礼装';
+      return tw('wiki.ceCategory.exp', '经验礼装');
     default:
-      return '常规礼装';
+      return tw('wiki.ceCategory.normal', '常规礼装');
   }
 }
 
+export const ceCategoryLabel = ceCategoryLabelCn;
+
 export function formatQp(qp: number): string {
   if (!qp) return '0';
-  if (qp >= 100_000_000) return `${(qp / 100_000_000).toFixed(2)} 亿`;
-  if (qp >= 10_000) return `${Math.round(qp / 10_000)} 万`;
+  const lang = (i18n.isInitialized ? i18n.language : 'zh-CN').toLowerCase();
+  if (lang.startsWith('en')) {
+    if (qp >= 1_000_000_000) return `${(qp / 1_000_000_000).toFixed(2)}B`;
+    if (qp >= 1_000_000) return `${(qp / 1_000_000).toFixed(2)}M`;
+    if (qp >= 1_000) return `${Math.round(qp / 1_000)}K`;
+    return qp.toLocaleString();
+  }
+  if (qp >= 100_000_000) {
+    return tw('wiki.qp.hundredMillion', '{{value}} 亿', {
+      value: (qp / 100_000_000).toFixed(2),
+    });
+  }
+  if (qp >= 10_000) {
+    return tw('wiki.qp.tenThousand', '{{value}} 万', {
+      value: Math.round(qp / 10_000),
+    });
+  }
   return qp.toLocaleString();
 }
 
@@ -311,11 +491,19 @@ export const MAIN_CLASS_FILTER_ORDER: {
   },
 ];
 
+export function classFilterShortLabel(cls: { id: number; short: string; name: string }): string {
+  return tw(`wiki.classShort.${cls.id}`, cls.short);
+}
+
 export interface BattleTraitOption {
   key: string;
   label: string;
   /** Positive = must contain this FGO trait ID; Negative = special matcher */
   traitId: number;
+}
+
+export function battleTraitOptionLabel(opt: BattleTraitOption): string {
+  return tw(`wiki.traits.${opt.key}`, opt.label);
 }
 
 export const MOONCELL_GENDER_OPTIONS: BattleTraitOption[] = [

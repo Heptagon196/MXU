@@ -140,21 +140,45 @@ unsafe impl Sync for LoadedWhisperLibrary {}
 
 impl LoadedWhisperLibrary {
     fn open(path: &Path) -> Result<Self, String> {
+        use crate::app_lang::tr;
         unsafe {
-            let lib = libloading::Library::new(path)
-                .map_err(|e| format!("加载 whisper.cpp 原生库失败 ({}): {e}", path.display()))?;
+            let lib = libloading::Library::new(path).map_err(|e| {
+                format!(
+                    "{} ({}): {e}",
+                    tr(
+                        "加载 whisper.cpp 原生库失败",
+                        "載入 whisper.cpp 原生函式庫失敗",
+                        "Failed to load native whisper.cpp library",
+                        "whisper.cpp ネイティブライブラリの読み込みに失敗",
+                        "whisper.cpp 네이티브 라이브러리 로드 실패",
+                    ),
+                    path.display()
+                )
+            })?;
 
+            let missing_sym = || {
+                tr("缺少符号", "缺少符號", "Missing symbol", "シンボルが見つかりません", "심볼 누락")
+            };
             let abi_level: libloading::Symbol<FnAbiLevel> = lib
                 .get(b"fgaa_whisper_abi_level\0")
-                .map_err(|e| format!("缺少符号 fgaa_whisper_abi_level: {e}"))?;
+                .map_err(|e| format!("{} fgaa_whisper_abi_level: {e}", missing_sym()))?;
             let level = abi_level();
             if level != 1 {
-                return Err(format!("不支持的 fgaa_whisper ABI 版本: {level}"));
+                return Err(format!(
+                    "{}: {level}",
+                    tr(
+                        "不支持的 fgaa_whisper ABI 版本",
+                        "不支援的 fgaa_whisper ABI 版本",
+                        "Unsupported fgaa_whisper ABI level",
+                        "非対応の fgaa_whisper ABI バージョン",
+                        "지원하지 않는 fgaa_whisper ABI 버전",
+                    )
+                ));
             }
 
             let abi_version: libloading::Symbol<FnAbiVersion> = lib
                 .get(b"fgaa_whisper_abi_version\0")
-                .map_err(|e| format!("缺少符号 fgaa_whisper_abi_version: {e}"))?;
+                .map_err(|e| format!("{} fgaa_whisper_abi_version: {e}", missing_sym()))?;
             let ver_ptr = abi_version();
             let version = if ver_ptr.is_null() {
                 "unknown".to_string()
@@ -164,16 +188,16 @@ impl LoadedWhisperLibrary {
 
             let fn_init_from_file: FnInitFromFile = *lib
                 .get::<FnInitFromFile>(b"fgaa_whisper_init_from_file\0")
-                .map_err(|e| format!("缺少符号 fgaa_whisper_init_from_file: {e}"))?;
+                .map_err(|e| format!("{} fgaa_whisper_init_from_file: {e}", missing_sym()))?;
             let fn_free: FnFree = *lib
                 .get::<FnFree>(b"fgaa_whisper_free\0")
-                .map_err(|e| format!("缺少符号 fgaa_whisper_free: {e}"))?;
+                .map_err(|e| format!("{} fgaa_whisper_free: {e}", missing_sym()))?;
             let fn_transcribe_ja_alloc: FnTranscribeJaAlloc = *lib
                 .get::<FnTranscribeJaAlloc>(b"fgaa_whisper_transcribe_ja_alloc\0")
-                .map_err(|e| format!("缺少符号 fgaa_whisper_transcribe_ja_alloc: {e}"))?;
+                .map_err(|e| format!("{} fgaa_whisper_transcribe_ja_alloc: {e}", missing_sym()))?;
             let fn_free_string: FnFreeString = *lib
                 .get::<FnFreeString>(b"fgaa_whisper_free_string\0")
-                .map_err(|e| format!("缺少符号 fgaa_whisper_free_string: {e}"))?;
+                .map_err(|e| format!("{} fgaa_whisper_free_string: {e}", missing_sym()))?;
 
             Ok(Self {
                 _lib: lib,
@@ -214,7 +238,14 @@ impl DynamicWhisperBackend {
             return Ok(lib.clone());
         }
         let path = self.resolve_path().ok_or_else(|| {
-            "未找到本地 whisper.cpp 原生运行库（fgaa_whisper.dll / libfgaa_whisper.so），请运行 tools/build-whisper-native.ps1 构建".to_string()
+            crate::app_lang::tr(
+                "未找到本地 whisper.cpp 原生运行库（fgaa_whisper.dll / libfgaa_whisper.so），请运行 tools/build-whisper-native.ps1 构建",
+                "未找到本機 whisper.cpp 原生執行函式庫（fgaa_whisper.dll / libfgaa_whisper.so），請執行 tools/build-whisper-native.ps1 建置",
+                "Local whisper.cpp native library (fgaa_whisper.dll / libfgaa_whisper.so) not found. Please build it with tools/build-whisper-native.ps1.",
+                "ローカルの whisper.cpp ネイティブライブラリ（fgaa_whisper.dll / libfgaa_whisper.so）が見つかりません。tools/build-whisper-native.ps1 でビルドしてください。",
+                "로컬 whisper.cpp 네이티브 라이브러리(fgaa_whisper.dll / libfgaa_whisper.so)를 찾을 수 없습니다. tools/build-whisper-native.ps1로 빌드하세요.",
+            )
+            .to_string()
         })?;
         let loaded = Arc::new(LoadedWhisperLibrary::open(&path)?);
         *guard = Some(loaded.clone());
@@ -264,10 +295,12 @@ impl LoadedWhisperModel for DynamicWhisperModel {
             return Err("CANCELLED".to_string());
         }
         let prompt_cstr = match initial_prompt.filter(|s| !s.trim().is_empty()) {
-            Some(p) => Some(
-                CString::new(p.replace('\0', " "))
-                    .map_err(|e| format!("提示词编码失败: {e}"))?,
-            ),
+            Some(p) => Some(CString::new(p.replace('\0', " ")).map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    crate::app_lang::tr("提示词编码失败", "提示詞編碼失敗", "Failed to encode prompt", "プロンプトのエンコードに失敗", "프롬프트 인코딩 실패")
+                )
+            })?),
             None => None,
         };
         let mut err_buf = vec![0u8; 512];
@@ -297,7 +330,14 @@ impl LoadedWhisperModel for DynamicWhisperModel {
                 return Err("CANCELLED".to_string());
             }
             return Err(if err_str.is_empty() {
-                "whisper.cpp 转写失败".to_string()
+                crate::app_lang::tr(
+                    "whisper.cpp 转写失败",
+                    "whisper.cpp 轉寫失敗",
+                    "whisper.cpp transcription failed",
+                    "whisper.cpp 文字起こしに失敗しました",
+                    "whisper.cpp 전사 실패",
+                )
+                .to_string()
             } else {
                 err_str
             });
@@ -309,8 +349,18 @@ impl LoadedWhisperModel for DynamicWhisperModel {
             s
         };
 
-        serde_json::from_str::<RawWhisperOutput>(&json_str)
-            .map_err(|e| format!("解析 whisper.cpp 输出失败: {e}"))
+        serde_json::from_str::<RawWhisperOutput>(&json_str).map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr(
+                    "解析 whisper.cpp 输出失败",
+                    "解析 whisper.cpp 輸出失敗",
+                    "Failed to parse whisper.cpp output",
+                    "whisper.cpp 出力の解析に失敗",
+                    "whisper.cpp 출력 파싱 실패",
+                )
+            )
+        })
     }
 }
 
@@ -337,8 +387,18 @@ impl WhisperBackend for DynamicWhisperBackend {
     fn load_model(&self, model_path: &Path) -> Result<Box<dyn LoadedWhisperModel>, String> {
         let lib = self.ensure_library()?;
         let path_str = model_path.to_string_lossy();
-        let cpath = CString::new(path_str.as_bytes())
-            .map_err(|_| format!("模型路径包含非法字符: {path_str}"))?;
+        let cpath = CString::new(path_str.as_bytes()).map_err(|_| {
+            format!(
+                "{}: {path_str}",
+                crate::app_lang::tr(
+                    "模型路径包含非法字符",
+                    "模型路徑包含無效字元",
+                    "Model path contains invalid characters",
+                    "モデルパスに無効な文字が含まれています",
+                    "모델 경로에 잘못된 문자가 포함되어 있습니다",
+                )
+            )
+        })?;
         let mut err_buf = vec![0u8; 512];
         let ctx = unsafe {
             (lib.fn_init_from_file)(
@@ -351,7 +411,7 @@ impl WhisperBackend for DynamicWhisperBackend {
             let err_cstr = unsafe { CStr::from_ptr(err_buf.as_ptr() as *const c_char) };
             let msg = err_cstr.to_string_lossy().into_owned();
             return Err(if msg.is_empty() {
-                "模型加载失败".to_string()
+                crate::app_lang::tr("模型加载失败", "模型載入失敗", "Failed to load model", "モデルの読み込みに失敗しました", "모델 로드 실패").to_string()
             } else {
                 msg
             });
@@ -696,10 +756,26 @@ impl VoiceEngineWorker {
                 keep_loaded,
                 reply: reply_tx,
             })
-            .map_err(|_| "语音转写工作线程不可用".to_string())?;
-        reply_rx
-            .recv()
-            .map_err(|_| "语音转写工作线程提前退出".to_string())?
+            .map_err(|_| {
+                crate::app_lang::tr(
+                    "语音转写工作线程不可用",
+                    "語音轉寫背景執行緒不可用",
+                    "Voice transcription worker thread is unavailable",
+                    "音声文字起こしワーカースレッドが利用できません",
+                    "음성 전사 작업 스레드를 사용할 수 없습니다",
+                )
+                .to_string()
+            })?;
+        reply_rx.recv().map_err(|_| {
+            crate::app_lang::tr(
+                "语音转写工作线程提前退出",
+                "語音轉寫背景執行緒提前結束",
+                "Voice transcription worker thread exited unexpectedly",
+                "音声文字起こしワーカースレッドが予期せず終了しました",
+                "음성 전사 작업 스레드가 예기치 않게 종료되었습니다",
+            )
+            .to_string()
+        })?
     }
 
     fn start_transcribe(
@@ -736,7 +812,14 @@ impl VoiceEngineWorker {
         });
         if send_res.is_err() {
             self.clear_active_abort(&abort_flag);
-            return Err("语音转写工作线程不可用".to_string());
+            return Err(crate::app_lang::tr(
+                "语音转写工作线程不可用",
+                "語音轉寫背景執行緒不可用",
+                "Voice transcription worker thread is unavailable",
+                "音声文字起こしワーカースレッドが利用できません",
+                "음성 전사 작업 스레드를 사용할 수 없습니다",
+            )
+            .to_string());
         }
         Ok((abort_flag, reply_rx))
     }
@@ -771,9 +854,16 @@ impl VoiceEngineWorker {
             task_id,
             is_batch_item,
         )?;
-        let result = reply_rx
-            .blocking_recv()
-            .map_err(|_| "语音转写工作线程提前退出".to_string())?;
+        let result = reply_rx.blocking_recv().map_err(|_| {
+            crate::app_lang::tr(
+                "语音转写工作线程提前退出",
+                "語音轉寫背景執行緒提前結束",
+                "Voice transcription worker thread exited unexpectedly",
+                "音声文字起こしワーカースレッドが予期せず終了しました",
+                "음성 전사 작업 스레드가 예기치 않게 종료되었습니다",
+            )
+            .to_string()
+        })?;
         self.clear_active_abort(&abort_flag);
         result
     }
@@ -798,9 +888,16 @@ impl VoiceEngineWorker {
             task_id,
             is_batch_item,
         )?;
-        let result = reply_rx
-            .await
-            .map_err(|_| "语音转写工作线程提前退出".to_string())?;
+        let result = reply_rx.await.map_err(|_| {
+            crate::app_lang::tr(
+                "语音转写工作线程提前退出",
+                "語音轉寫背景執行緒提前結束",
+                "Voice transcription worker thread exited unexpectedly",
+                "音声文字起こしワーカースレッドが予期せず終了しました",
+                "음성 전사 작업 스레드가 예기치 않게 종료되었습니다",
+            )
+            .to_string()
+        })?;
         self.clear_active_abort(&abort_flag);
         result
     }
@@ -987,10 +1084,14 @@ fn worker_loop(
                     if is_batch_item
                         && avail_mem.is_some_and(|a| a < critical_batch_free_ram_bytes(model_id))
                     {
-                        return Err(format!(
-                            "LOW_MEMORY_STOP: 当前可用内存不足（约 {} MiB），已停止继续派发批量转写并保留已完成进度",
-                            avail_mem.unwrap_or(0) / (1024 * 1024)
-                        ));
+                        let mib = avail_mem.unwrap_or(0) / (1024 * 1024);
+                        return Err(match crate::app_lang::current_app_lang() {
+                            crate::app_lang::AppLang::ZhCn => format!("LOW_MEMORY_STOP: 当前可用内存不足（约 {mib} MiB），已停止继续派发批量转写并保留已完成进度"),
+                            crate::app_lang::AppLang::ZhTw => format!("LOW_MEMORY_STOP: 目前可用記憶體不足（約 {mib} MiB），已停止繼續派發批次轉寫並保留已完成進度"),
+                            crate::app_lang::AppLang::EnUs => format!("LOW_MEMORY_STOP: Available memory is too low (~{mib} MiB). Stopped dispatching batch transcriptions while keeping completed progress."),
+                            crate::app_lang::AppLang::JaJp => format!("LOW_MEMORY_STOP: 利用可能メモリが不足しています（約 {mib} MiB）。完了済みの進捗を保持したまま一括文字起こしを停止しました。"),
+                            crate::app_lang::AppLang::KoKr => format!("LOW_MEMORY_STOP: 사용 가능한 메모리가 부족합니다(약 {mib} MiB). 완료된 진행 상황을 유지한 채 일괄 전사를 중지했습니다."),
+                        });
                     }
 
                     // Reuse already-loaded model if matching; otherwise unload old model first!

@@ -1,6 +1,7 @@
 //! External declarative AI Skill persistence, strict static security validation,
 //! GitHub repository single/multi-skill discovery, and privilege-audited updates.
 
+use crate::app_lang::{current_app_lang, tr, AppLang};
 use crate::commands::app_config::AppConfigState;
 use crate::fgaa_storage::{atomic_write, storage_root};
 use crate::ugc::github::{
@@ -403,11 +404,14 @@ fn check_forbidden_keys_in_json(
                     .iter()
                     .any(|f| f.eq_ignore_ascii_case(k))
                 {
-                    errors.push(format!(
-                        "UGC_SKILL_FORBIDDEN_FIELD: manifest 包含禁用字段 '{}{}'",
-                        if path.is_empty() { "" } else { path },
-                        k
-                    ));
+                    let prefix = if path.is_empty() { "" } else { path };
+                    errors.push(match current_app_lang() {
+                        AppLang::ZhCn => format!("UGC_SKILL_FORBIDDEN_FIELD: manifest 包含禁用字段 '{prefix}{k}'"),
+                        AppLang::ZhTw => format!("UGC_SKILL_FORBIDDEN_FIELD: manifest 包含禁用欄位 '{prefix}{k}'"),
+                        AppLang::EnUs => format!("UGC_SKILL_FORBIDDEN_FIELD: manifest contains forbidden field '{prefix}{k}'"),
+                        AppLang::JaJp => format!("UGC_SKILL_FORBIDDEN_FIELD: manifest に禁止フィールド '{prefix}{k}' が含まれています"),
+                        AppLang::KoKr => format!("UGC_SKILL_FORBIDDEN_FIELD: manifest에 금지된 필드 '{prefix}{k}'이(가) 포함되어 있습니다"),
+                    });
                 }
                 let next = if path.is_empty() {
                     format!("{k}.")
@@ -442,7 +446,13 @@ pub fn is_forbidden_tool_name(tool: &str) -> bool {
 
 pub fn is_allowed_reference_path(rel_path: &str) -> Result<String, String> {
     if rel_path.contains('\\') || rel_path.contains('\0') || rel_path.contains("..") {
-        return Err(format!("UGC_SKILL_UNSAFE_PATH: 非法参考文件路径 '{rel_path}'"));
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_UNSAFE_PATH: 非法参考文件路径 '{rel_path}'"),
+            AppLang::ZhTw => format!("UGC_SKILL_UNSAFE_PATH: 無效參考檔案路徑 '{rel_path}'"),
+            AppLang::EnUs => format!("UGC_SKILL_UNSAFE_PATH: Invalid reference file path '{rel_path}'"),
+            AppLang::JaJp => format!("UGC_SKILL_UNSAFE_PATH: 無効な参照ファイルパスです '{rel_path}'"),
+            AppLang::KoKr => format!("UGC_SKILL_UNSAFE_PATH: 잘못된 참조 파일 경로 '{rel_path}'"),
+        });
     }
     let normalized = normalize_relative_subpath(rel_path)?;
     // Accept either "references/<name>.<ext>" or bare "<name>.<ext>" (normalized to "references/<name>.<ext>")
@@ -451,18 +461,32 @@ pub fn is_allowed_reference_path(rel_path: &str) -> Result<String, String> {
     } else if !normalized.contains('/') {
         normalized.as_str()
     } else {
-        return Err(format!(
-            "UGC_SKILL_UNSAFE_PATH: 参考文件仅允许位于 references/ 一级目录下: '{rel_path}'"
-        ));
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_UNSAFE_PATH: 参考文件仅允许位于 references/ 一级目录下: '{rel_path}'"),
+            AppLang::ZhTw => format!("UGC_SKILL_UNSAFE_PATH: 參考檔案僅允許位於 references/ 第一層目錄下: '{rel_path}'"),
+            AppLang::EnUs => format!("UGC_SKILL_UNSAFE_PATH: Reference files are only allowed directly under references/: '{rel_path}'"),
+            AppLang::JaJp => format!("UGC_SKILL_UNSAFE_PATH: 参照ファイルは references/ 直下にのみ配置できます: '{rel_path}'"),
+            AppLang::KoKr => format!("UGC_SKILL_UNSAFE_PATH: 참조 파일은 references/ 바로 아래에만 허용됩니다: '{rel_path}'"),
+        });
     };
     if file_part.is_empty() || file_part.contains('/') || file_part.starts_with('.') {
-        return Err(format!("UGC_SKILL_UNSAFE_PATH: 非法参考文件名 '{rel_path}'"));
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_UNSAFE_PATH: 非法参考文件名 '{rel_path}'"),
+            AppLang::ZhTw => format!("UGC_SKILL_UNSAFE_PATH: 無效參考檔案名稱 '{rel_path}'"),
+            AppLang::EnUs => format!("UGC_SKILL_UNSAFE_PATH: Invalid reference file name '{rel_path}'"),
+            AppLang::JaJp => format!("UGC_SKILL_UNSAFE_PATH: 無効な参照ファイル名です '{rel_path}'"),
+            AppLang::KoKr => format!("UGC_SKILL_UNSAFE_PATH: 잘못된 참조 파일 이름 '{rel_path}'"),
+        });
     }
     let lower = file_part.to_ascii_lowercase();
     if !(lower.ends_with(".md") || lower.ends_with(".json") || lower.ends_with(".txt")) {
-        return Err(format!(
-            "UGC_SKILL_FORBIDDEN_FILE: 仅允许 .md/.json/.txt 静态文本参考文件，拒绝 '{rel_path}'"
-        ));
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_FORBIDDEN_FILE: 仅允许 .md/.json/.txt 静态文本参考文件，拒绝 '{rel_path}'"),
+            AppLang::ZhTw => format!("UGC_SKILL_FORBIDDEN_FILE: 僅允許 .md/.json/.txt 靜態文字參考檔案，拒絕 '{rel_path}'"),
+            AppLang::EnUs => format!("UGC_SKILL_FORBIDDEN_FILE: Only static text reference files (.md/.json/.txt) are allowed; rejected '{rel_path}'"),
+            AppLang::JaJp => format!("UGC_SKILL_FORBIDDEN_FILE: .md/.json/.txt の静的テキスト参照ファイルのみ許可されています。拒否しました: '{rel_path}'"),
+            AppLang::KoKr => format!("UGC_SKILL_FORBIDDEN_FILE: .md/.json/.txt 정적 텍스트 참조 파일만 허용됩니다. 거부됨: '{rel_path}'"),
+        });
     }
     Ok(format!("references/{file_part}"))
 }
@@ -482,15 +506,23 @@ pub fn validate_skill_repo_file_list(rel_files: &[String]) -> Result<(), Vec<Str
                 Err(err) => errors.push(err),
             }
         } else {
-            errors.push(format!(
-                "UGC_SKILL_FORBIDDEN_FILE: 外部 Skill 目录仅允许 manifest.json、SKILL.md 与 references/*.{{md,json,txt}}，检测到禁止文件 '{path}'"
-            ));
+            errors.push(match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_SKILL_FORBIDDEN_FILE: 外部 Skill 目录仅允许 manifest.json、SKILL.md 与 references/*.{{md,json,txt}}，检测到禁止文件 '{path}'"),
+                AppLang::ZhTw => format!("UGC_SKILL_FORBIDDEN_FILE: 外部 Skill 目錄僅允許 manifest.json、SKILL.md 與 references/*.{{md,json,txt}}，偵測到禁止檔案 '{path}'"),
+                AppLang::EnUs => format!("UGC_SKILL_FORBIDDEN_FILE: External Skill directory only allows manifest.json, SKILL.md, and references/*.{{md,json,txt}}; forbidden file detected: '{path}'"),
+                AppLang::JaJp => format!("UGC_SKILL_FORBIDDEN_FILE: 外部 Skill ディレクトリでは manifest.json、SKILL.md、references/*.{{md,json,txt}} のみ許可されています。禁止ファイルを検出しました: '{path}'"),
+                AppLang::KoKr => format!("UGC_SKILL_FORBIDDEN_FILE: 외부 Skill 디렉터리에는 manifest.json, SKILL.md, references/*.{{md,json,txt}}만 허용됩니다. 금지된 파일 감지: '{path}'"),
+            });
         }
     }
     if ref_count > MAX_REFERENCE_FILES {
-        errors.push(format!(
-            "UGC_SKILL_TOO_MANY_REFS: references/ 文件数量超过上限（最多 {MAX_REFERENCE_FILES} 个）"
-        ));
+        errors.push(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_TOO_MANY_REFS: references/ 文件数量超过上限（最多 {MAX_REFERENCE_FILES} 个）"),
+            AppLang::ZhTw => format!("UGC_SKILL_TOO_MANY_REFS: references/ 檔案數量超過上限（最多 {MAX_REFERENCE_FILES} 個）"),
+            AppLang::EnUs => format!("UGC_SKILL_TOO_MANY_REFS: references/ file count exceeds limit (max {MAX_REFERENCE_FILES})"),
+            AppLang::JaJp => format!("UGC_SKILL_TOO_MANY_REFS: references/ のファイル数が上限（最大 {MAX_REFERENCE_FILES} 件）を超えています"),
+            AppLang::KoKr => format!("UGC_SKILL_TOO_MANY_REFS: references/ 파일 수가 한도(최대 {MAX_REFERENCE_FILES}개)를 초과했습니다"),
+        });
     }
     if errors.is_empty() {
         Ok(())
@@ -535,29 +567,82 @@ pub fn validate_external_skill_package(
     let id_re = Regex::new(r"^[a-z][a-z0-9_]{1,47}$").unwrap();
     let raw_id = pkg.manifest.id.trim();
     if !id_re.is_match(raw_id) {
-        errors.push(format!(
-            "UGC_SKILL_INVALID_ID: manifest.id '{raw_id}' 必须匹配 ^[a-z][a-z0-9_]{{1,47}}$"
-        ));
+        errors.push(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_INVALID_ID: manifest.id '{raw_id}' 必须匹配 ^[a-z][a-z0-9_]{{1,47}}$"),
+            AppLang::ZhTw => format!("UGC_SKILL_INVALID_ID: manifest.id '{raw_id}' 必須符合 ^[a-z][a-z0-9_]{{1,47}}$"),
+            AppLang::EnUs => format!("UGC_SKILL_INVALID_ID: manifest.id '{raw_id}' must match ^[a-z][a-z0-9_]{{1,47}}$"),
+            AppLang::JaJp => format!("UGC_SKILL_INVALID_ID: manifest.id '{raw_id}' は ^[a-z][a-z0-9_]{{1,47}}$ に一致する必要があります"),
+            AppLang::KoKr => format!("UGC_SKILL_INVALID_ID: manifest.id '{raw_id}'은(는) ^[a-z][a-z0-9_]{{1,47}}$ 패턴과 일치해야 합니다"),
+        });
     }
     if BUILTIN_SKILL_IDS.contains(&raw_id) {
-        errors.push(format!(
-            "UGC_SKILL_RESERVED_BUILTIN_ID: '{raw_id}' 为 FGAA 内置保留技能 ID，禁止覆盖或同名冲突"
-        ));
+        errors.push(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_RESERVED_BUILTIN_ID: '{raw_id}' 为 FGAA 内置保留技能 ID，禁止覆盖或同名冲突"),
+            AppLang::ZhTw => format!("UGC_SKILL_RESERVED_BUILTIN_ID: '{raw_id}' 為 FGAA 內建保留技能 ID，禁止覆寫或同名衝突"),
+            AppLang::EnUs => format!("UGC_SKILL_RESERVED_BUILTIN_ID: '{raw_id}' is a reserved built-in FGAA skill ID and cannot be overridden or duplicated"),
+            AppLang::JaJp => format!("UGC_SKILL_RESERVED_BUILTIN_ID: '{raw_id}' は FGAA の組み込み予約スキル ID のため、上書きや重複はできません"),
+            AppLang::KoKr => format!("UGC_SKILL_RESERVED_BUILTIN_ID: '{raw_id}'은(는) FGAA 기본 예약 스킬 ID이므로 덮어쓰거나 중복 사용할 수 없습니다"),
+        });
     }
     if pkg.manifest.version < 1 {
-        errors.push("UGC_SKILL_INVALID_VERSION: manifest.version 必须为正整数".into());
+        errors.push(
+            tr(
+                "UGC_SKILL_INVALID_VERSION: manifest.version 必须为正整数",
+                "UGC_SKILL_INVALID_VERSION: manifest.version 必須為正整數",
+                "UGC_SKILL_INVALID_VERSION: manifest.version must be a positive integer",
+                "UGC_SKILL_INVALID_VERSION: manifest.version は正の整数である必要があります",
+                "UGC_SKILL_INVALID_VERSION: manifest.version은 양의 정수여야 합니다",
+            )
+            .into(),
+        );
     }
     if pkg.manifest.title.trim().is_empty() {
-        errors.push("UGC_SKILL_MISSING_TITLE: manifest.title 不能为空".into());
+        errors.push(
+            tr(
+                "UGC_SKILL_MISSING_TITLE: manifest.title 不能为空",
+                "UGC_SKILL_MISSING_TITLE: manifest.title 不能為空",
+                "UGC_SKILL_MISSING_TITLE: manifest.title cannot be empty",
+                "UGC_SKILL_MISSING_TITLE: manifest.title を空にすることはできません",
+                "UGC_SKILL_MISSING_TITLE: manifest.title은 비워 둘 수 없습니다",
+            )
+            .into(),
+        );
     }
     if pkg.manifest.when.trim().is_empty() {
-        errors.push("UGC_SKILL_MISSING_WHEN: manifest.when 不能为空".into());
+        errors.push(
+            tr(
+                "UGC_SKILL_MISSING_WHEN: manifest.when 不能为空",
+                "UGC_SKILL_MISSING_WHEN: manifest.when 不能為空",
+                "UGC_SKILL_MISSING_WHEN: manifest.when cannot be empty",
+                "UGC_SKILL_MISSING_WHEN: manifest.when を空にすることはできません",
+                "UGC_SKILL_MISSING_WHEN: manifest.when은 비워 둘 수 없습니다",
+            )
+            .into(),
+        );
     }
     if pkg.manifest.produces.is_empty() {
-        warnings.push("manifest.produces 为空".into());
+        warnings.push(
+            tr(
+                "manifest.produces 为空",
+                "manifest.produces 為空",
+                "manifest.produces is empty",
+                "manifest.produces が空です",
+                "manifest.produces가 비어 있습니다",
+            )
+            .into(),
+        );
     }
     if pkg.manifest.outcomes.is_empty() {
-        warnings.push("manifest.outcomes 为空".into());
+        warnings.push(
+            tr(
+                "manifest.outcomes 为空",
+                "manifest.outcomes 為空",
+                "manifest.outcomes is empty",
+                "manifest.outcomes が空です",
+                "manifest.outcomes가 비어 있습니다",
+            )
+            .into(),
+        );
     }
 
     // Forbidden fields check on extra map & raw manifest JSON
@@ -566,9 +651,13 @@ pub fn validate_external_skill_package(
             .iter()
             .any(|f| f.eq_ignore_ascii_case(key))
         {
-            errors.push(format!(
-                "UGC_SKILL_FORBIDDEN_FIELD: manifest 包含禁用字段 '{key}'"
-            ));
+            errors.push(match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_SKILL_FORBIDDEN_FIELD: manifest 包含禁用字段 '{key}'"),
+                AppLang::ZhTw => format!("UGC_SKILL_FORBIDDEN_FIELD: manifest 包含禁用欄位 '{key}'"),
+                AppLang::EnUs => format!("UGC_SKILL_FORBIDDEN_FIELD: manifest contains forbidden field '{key}'"),
+                AppLang::JaJp => format!("UGC_SKILL_FORBIDDEN_FIELD: manifest に禁止フィールド '{key}' が含まれています"),
+                AppLang::KoKr => format!("UGC_SKILL_FORBIDDEN_FIELD: manifest에 금지된 필드 '{key}'이(가) 포함되어 있습니다"),
+            });
         }
     }
     if let Some(raw_val) = raw_manifest_json {
@@ -580,59 +669,124 @@ pub fn validate_external_skill_package(
     // Manifest size check
     let manifest_size = serde_json::to_vec(&pkg.manifest).map(|b| b.len()).unwrap_or(0);
     if manifest_size > MAX_MANIFEST_BYTES {
-        errors.push(format!(
-            "UGC_SKILL_MANIFEST_TOO_LARGE: manifest.json 超过 16 KiB 上限 ({manifest_size} bytes)"
-        ));
+        errors.push(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_MANIFEST_TOO_LARGE: manifest.json 超过 16 KiB 上限 ({manifest_size} bytes)"),
+            AppLang::ZhTw => format!("UGC_SKILL_MANIFEST_TOO_LARGE: manifest.json 超過 16 KiB 上限 ({manifest_size} bytes)"),
+            AppLang::EnUs => format!("UGC_SKILL_MANIFEST_TOO_LARGE: manifest.json exceeds 16 KiB limit ({manifest_size} bytes)"),
+            AppLang::JaJp => format!("UGC_SKILL_MANIFEST_TOO_LARGE: manifest.json が 16 KiB 上限を超えています ({manifest_size} bytes)"),
+            AppLang::KoKr => format!("UGC_SKILL_MANIFEST_TOO_LARGE: manifest.json이 16 KiB 한도를 초과했습니다 ({manifest_size} bytes)"),
+        });
     }
 
     // SKILL.md check
     if pkg.instructions.trim().is_empty() {
-        errors.push("UGC_SKILL_EMPTY_INSTRUCTIONS: SKILL.md 不能为空".into());
+        errors.push(
+            tr(
+                "UGC_SKILL_EMPTY_INSTRUCTIONS: SKILL.md 不能为空",
+                "UGC_SKILL_EMPTY_INSTRUCTIONS: SKILL.md 不能為空",
+                "UGC_SKILL_EMPTY_INSTRUCTIONS: SKILL.md cannot be empty",
+                "UGC_SKILL_EMPTY_INSTRUCTIONS: SKILL.md を空にすることはできません",
+                "UGC_SKILL_EMPTY_INSTRUCTIONS: SKILL.md는 비워 둘 수 없습니다",
+            )
+            .into(),
+        );
     }
     if pkg.instructions.len() > MAX_SKILL_MD_BYTES {
-        errors.push(format!(
-            "UGC_SKILL_INSTRUCTIONS_TOO_LARGE: SKILL.md 超过 64 KiB 上限 ({} bytes)",
-            pkg.instructions.len()
-        ));
+        let len = pkg.instructions.len();
+        errors.push(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_INSTRUCTIONS_TOO_LARGE: SKILL.md 超过 64 KiB 上限 ({len} bytes)"),
+            AppLang::ZhTw => format!("UGC_SKILL_INSTRUCTIONS_TOO_LARGE: SKILL.md 超過 64 KiB 上限 ({len} bytes)"),
+            AppLang::EnUs => format!("UGC_SKILL_INSTRUCTIONS_TOO_LARGE: SKILL.md exceeds 64 KiB limit ({len} bytes)"),
+            AppLang::JaJp => format!("UGC_SKILL_INSTRUCTIONS_TOO_LARGE: SKILL.md が 64 KiB 上限を超えています ({len} bytes)"),
+            AppLang::KoKr => format!("UGC_SKILL_INSTRUCTIONS_TOO_LARGE: SKILL.md가 64 KiB 한도를 초과했습니다 ({len} bytes)"),
+        });
     }
     if pkg.instructions.contains('\0') {
-        errors.push("UGC_SKILL_BINARY_CONTENT: SKILL.md 包含空字节/二进制内容".into());
+        errors.push(
+            tr(
+                "UGC_SKILL_BINARY_CONTENT: SKILL.md 包含空字节/二进制内容",
+                "UGC_SKILL_BINARY_CONTENT: SKILL.md 包含空位元組/二進位內容",
+                "UGC_SKILL_BINARY_CONTENT: SKILL.md contains null bytes or binary content",
+                "UGC_SKILL_BINARY_CONTENT: SKILL.md にヌルバイトまたはバイナリデータが含まれています",
+                "UGC_SKILL_BINARY_CONTENT: SKILL.md에 널 바이트 또는 바이너리 내용이 포함되어 있습니다",
+            )
+            .into(),
+        );
     }
 
     // Effects allowlist
     if pkg.manifest.effects.is_empty() {
-        errors.push("UGC_SKILL_MISSING_EFFECTS: manifest.effects 不能为空".into());
+        errors.push(
+            tr(
+                "UGC_SKILL_MISSING_EFFECTS: manifest.effects 不能为空",
+                "UGC_SKILL_MISSING_EFFECTS: manifest.effects 不能為空",
+                "UGC_SKILL_MISSING_EFFECTS: manifest.effects cannot be empty",
+                "UGC_SKILL_MISSING_EFFECTS: manifest.effects を空にすることはできません",
+                "UGC_SKILL_MISSING_EFFECTS: manifest.effects는 비워 둘 수 없습니다",
+            )
+            .into(),
+        );
     }
     for eff in &pkg.manifest.effects {
         if !ALLOWED_SKILL_EFFECTS.contains(&eff.as_str()) {
-            errors.push(format!(
-                "UGC_SKILL_FORBIDDEN_EFFECT: 禁止申请效应 '{eff}'（仅允许 local_read / local_compute / draft_write / network_public_read）"
-            ));
+            errors.push(match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_SKILL_FORBIDDEN_EFFECT: 禁止申请效应 '{eff}'（仅允许 local_read / local_compute / draft_write / network_public_read）"),
+                AppLang::ZhTw => format!("UGC_SKILL_FORBIDDEN_EFFECT: 禁止申請效應 '{eff}'（僅允許 local_read / local_compute / draft_write / network_public_read）"),
+                AppLang::EnUs => format!("UGC_SKILL_FORBIDDEN_EFFECT: Forbidden effect '{eff}' (only local_read / local_compute / draft_write / network_public_read are allowed)"),
+                AppLang::JaJp => format!("UGC_SKILL_FORBIDDEN_EFFECT: エフェクト '{eff}' の要求は禁止されています（local_read / local_compute / draft_write / network_public_read のみ許可）"),
+                AppLang::KoKr => format!("UGC_SKILL_FORBIDDEN_EFFECT: 효과 '{eff}' 요청은 금지되어 있습니다 (local_read / local_compute / draft_write / network_public_read만 허용)"),
+            });
         }
     }
 
     // Tools blocklist & known tool check
     if pkg.manifest.tools.is_empty() {
-        errors.push("UGC_SKILL_MISSING_TOOLS: manifest.tools 不能为空".into());
+        errors.push(
+            tr(
+                "UGC_SKILL_MISSING_TOOLS: manifest.tools 不能为空",
+                "UGC_SKILL_MISSING_TOOLS: manifest.tools 不能為空",
+                "UGC_SKILL_MISSING_TOOLS: manifest.tools cannot be empty",
+                "UGC_SKILL_MISSING_TOOLS: manifest.tools を空にすることはできません",
+                "UGC_SKILL_MISSING_TOOLS: manifest.tools는 비워 둘 수 없습니다",
+            )
+            .into(),
+        );
     }
     let mut seen_tools = HashSet::new();
     for tool in &pkg.manifest.tools {
         let trimmed = tool.trim();
         if trimmed.is_empty() {
-            errors.push("UGC_SKILL_INVALID_TOOL: manifest.tools 包含空工具名".into());
+            errors.push(
+                tr(
+                    "UGC_SKILL_INVALID_TOOL: manifest.tools 包含空工具名",
+                    "UGC_SKILL_INVALID_TOOL: manifest.tools 包含空工具名稱",
+                    "UGC_SKILL_INVALID_TOOL: manifest.tools contains an empty tool name",
+                    "UGC_SKILL_INVALID_TOOL: manifest.tools に空のツール名が含まれています",
+                    "UGC_SKILL_INVALID_TOOL: manifest.tools에 빈 도구 이름이 포함되어 있습니다",
+                )
+                .into(),
+            );
             continue;
         }
         if is_forbidden_tool_name(trimmed) {
-            errors.push(format!(
-                "UGC_SKILL_FORBIDDEN_TOOL: 禁止申请高危/特权工具 '{trimmed}'"
-            ));
+            errors.push(match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_SKILL_FORBIDDEN_TOOL: 禁止申请高危/特权工具 '{trimmed}'"),
+                AppLang::ZhTw => format!("UGC_SKILL_FORBIDDEN_TOOL: 禁止申請高危/特權工具 '{trimmed}'"),
+                AppLang::EnUs => format!("UGC_SKILL_FORBIDDEN_TOOL: Forbidden high-risk or privileged tool '{trimmed}'"),
+                AppLang::JaJp => format!("UGC_SKILL_FORBIDDEN_TOOL: 高リスク・特権ツール '{trimmed}' の要求は禁止されています"),
+                AppLang::KoKr => format!("UGC_SKILL_FORBIDDEN_TOOL: 고위험/특권 도구 '{trimmed}' 요청은 금지되어 있습니다"),
+            });
             continue;
         }
         if seen_tools.insert(trimmed.to_string()) && !KNOWN_ALLOWED_HOST_TOOLS.contains(&trimmed) {
             unsupported_tools.push(trimmed.to_string());
-            warnings.push(format!(
-                "当前版本 FGAA 不支持工具 '{trimmed}'，安装后将不会被授予"
-            ));
+            warnings.push(match current_app_lang() {
+                AppLang::ZhCn => format!("当前版本 FGAA 不支持工具 '{trimmed}'，安装后将不会被授予"),
+                AppLang::ZhTw => format!("目前版本 FGAA 不支援工具 '{trimmed}'，安裝後將不會被授予"),
+                AppLang::EnUs => format!("Current FGAA version does not support tool '{trimmed}'; it will not be granted after installation"),
+                AppLang::JaJp => format!("現在のバージョンの FGAA はツール '{trimmed}' に対応していないため、インストール後も付与されません"),
+                AppLang::KoKr => format!("현재 버전의 FGAA는 도구 '{trimmed}'을(를) 지원하지 않으므로 설치 후 권한이 부여되지 않습니다"),
+            });
         }
     }
 
@@ -640,17 +794,25 @@ pub fn validate_external_skill_package(
     let mut normalized_refs = BTreeMap::new();
     let mut total_ref_bytes = 0usize;
     if pkg.references.len() > MAX_REFERENCE_FILES {
-        errors.push(format!(
-            "UGC_SKILL_TOO_MANY_REFS: references 文件数超过上限（最多 {MAX_REFERENCE_FILES} 个）"
-        ));
+        errors.push(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_TOO_MANY_REFS: references 文件数超过上限（最多 {MAX_REFERENCE_FILES} 个）"),
+            AppLang::ZhTw => format!("UGC_SKILL_TOO_MANY_REFS: references 檔案數超過上限（最多 {MAX_REFERENCE_FILES} 個）"),
+            AppLang::EnUs => format!("UGC_SKILL_TOO_MANY_REFS: references file count exceeds limit (max {MAX_REFERENCE_FILES})"),
+            AppLang::JaJp => format!("UGC_SKILL_TOO_MANY_REFS: references のファイル数が上限（最大 {MAX_REFERENCE_FILES} 件）を超えています"),
+            AppLang::KoKr => format!("UGC_SKILL_TOO_MANY_REFS: references 파일 수가 한도(최대 {MAX_REFERENCE_FILES}개)를 초과했습니다"),
+        });
     }
     for (ref_path, content) in &pkg.references {
         match is_allowed_reference_path(ref_path) {
             Ok(norm_path) => {
                 if content.contains('\0') {
-                    errors.push(format!(
-                        "UGC_SKILL_BINARY_CONTENT: 参考文件 '{ref_path}' 包含二进制空字节"
-                    ));
+                    errors.push(match current_app_lang() {
+                        AppLang::ZhCn => format!("UGC_SKILL_BINARY_CONTENT: 参考文件 '{ref_path}' 包含二进制空字节"),
+                        AppLang::ZhTw => format!("UGC_SKILL_BINARY_CONTENT: 參考檔案 '{ref_path}' 包含二進位空位元組"),
+                        AppLang::EnUs => format!("UGC_SKILL_BINARY_CONTENT: Reference file '{ref_path}' contains binary null bytes"),
+                        AppLang::JaJp => format!("UGC_SKILL_BINARY_CONTENT: 参照ファイル '{ref_path}' にバイナリのヌルバイトが含まれています"),
+                        AppLang::KoKr => format!("UGC_SKILL_BINARY_CONTENT: 참조 파일 '{ref_path}'에 바이너리 널 바이트가 포함되어 있습니다"),
+                    });
                 }
                 total_ref_bytes += content.len();
                 normalized_refs.insert(norm_path, content.clone());
@@ -659,9 +821,13 @@ pub fn validate_external_skill_package(
         }
     }
     if total_ref_bytes > MAX_REFERENCES_TOTAL_BYTES {
-        errors.push(format!(
-            "UGC_SKILL_REFS_TOO_LARGE: references 总体积超过 256 KiB 上限 ({total_ref_bytes} bytes)"
-        ));
+        errors.push(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_REFS_TOO_LARGE: references 总体积超过 256 KiB 上限 ({total_ref_bytes} bytes)"),
+            AppLang::ZhTw => format!("UGC_SKILL_REFS_TOO_LARGE: references 總體積超過 256 KiB 上限 ({total_ref_bytes} bytes)"),
+            AppLang::EnUs => format!("UGC_SKILL_REFS_TOO_LARGE: Total references size exceeds 256 KiB limit ({total_ref_bytes} bytes)"),
+            AppLang::JaJp => format!("UGC_SKILL_REFS_TOO_LARGE: references の合計サイズが 256 KiB 上限を超えています ({total_ref_bytes} bytes)"),
+            AppLang::KoKr => format!("UGC_SKILL_REFS_TOO_LARGE: references 총 크기가 256 KiB 한도를 초과했습니다 ({total_ref_bytes} bytes)"),
+        });
     }
 
     // Sanitized clone with clamped maxToolCalls [1, 12]
@@ -840,9 +1006,13 @@ fn save_pending_update(root: &Path, preview: &ExternalSkillUpdatePreview) -> Res
 fn load_pending_update(root: &Path, qualified_id: &str) -> Result<ExternalSkillUpdatePreview, String> {
     let file = pending_dir(root).join(format!("{}.json", safe_package_dir_name(qualified_id)));
     if !file.exists() {
-        return Err(format!(
-            "UGC_SKILL_NO_PENDING_UPDATE: 请先对 '{qualified_id}' 执行检测更新"
-        ));
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_NO_PENDING_UPDATE: 请先对 '{qualified_id}' 执行检测更新"),
+            AppLang::ZhTw => format!("UGC_SKILL_NO_PENDING_UPDATE: 請先對 '{qualified_id}' 執行檢查更新"),
+            AppLang::EnUs => format!("UGC_SKILL_NO_PENDING_UPDATE: Please check for updates on '{qualified_id}' first"),
+            AppLang::JaJp => format!("UGC_SKILL_NO_PENDING_UPDATE: 先に '{qualified_id}' の更新チェックを実行してください"),
+            AppLang::KoKr => format!("UGC_SKILL_NO_PENDING_UPDATE: 먼저 '{qualified_id}'의 업데이트 확인을 실행하세요"),
+        });
     }
     let raw = fs::read_to_string(&file).map_err(|e| format!("UGC_SKILL_PENDING_READ: {e}"))?;
     serde_json::from_str(&raw).map_err(|e| format!("UGC_SKILL_PENDING_CORRUPT: {e}"))
@@ -863,9 +1033,13 @@ fn filter_approved_tools(
     for t in requested_approved {
         let trimmed = t.trim();
         if is_forbidden_tool_name(trimmed) {
-            return Err(format!(
-                "UGC_SKILL_FORBIDDEN_TOOL: 禁止批准高危/特权工具 '{trimmed}'"
-            ));
+            return Err(match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_SKILL_FORBIDDEN_TOOL: 禁止批准高危/特权工具 '{trimmed}'"),
+                AppLang::ZhTw => format!("UGC_SKILL_FORBIDDEN_TOOL: 禁止核准高危/特權工具 '{trimmed}'"),
+                AppLang::EnUs => format!("UGC_SKILL_FORBIDDEN_TOOL: Approving high-risk or privileged tool '{trimmed}' is forbidden"),
+                AppLang::JaJp => format!("UGC_SKILL_FORBIDDEN_TOOL: 高リスク・特権ツール '{trimmed}' の承認は禁止されています"),
+                AppLang::KoKr => format!("UGC_SKILL_FORBIDDEN_TOOL: 고위험/특권 도구 '{trimmed}' 승인은 금지되어 있습니다"),
+            });
         }
         if !KNOWN_ALLOWED_HOST_TOOLS.contains(&trimmed) {
             continue;
@@ -887,9 +1061,13 @@ fn filter_approved_effects(
     for eff in requested_approved {
         let trimmed = eff.trim();
         if !ALLOWED_SKILL_EFFECTS.contains(&trimmed) {
-            return Err(format!(
-                "UGC_SKILL_FORBIDDEN_EFFECT: 禁止批准效应 '{trimmed}'"
-            ));
+            return Err(match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_SKILL_FORBIDDEN_EFFECT: 禁止批准效应 '{trimmed}'"),
+                AppLang::ZhTw => format!("UGC_SKILL_FORBIDDEN_EFFECT: 禁止核准效應 '{trimmed}'"),
+                AppLang::EnUs => format!("UGC_SKILL_FORBIDDEN_EFFECT: Approving effect '{trimmed}' is forbidden"),
+                AppLang::JaJp => format!("UGC_SKILL_FORBIDDEN_EFFECT: エフェクト '{trimmed}' の承認は禁止されています"),
+                AppLang::KoKr => format!("UGC_SKILL_FORBIDDEN_EFFECT: 효과 '{trimmed}' 승인은 금지되어 있습니다"),
+            });
         }
         if manifest_set.contains(trimmed) && seen.insert(trimmed.to_string()) {
             approved.push(trimmed.to_string());
@@ -946,7 +1124,14 @@ pub fn install_external_skill_to_root(
 
     let repo_tracking = if source_kind == "github_repo" {
         let mut rt = source_meta.repo_tracking.clone().ok_or_else(|| {
-            "UGC_SKILL_MISSING_REPO_TRACKING: github_repo 来源必须提供 repoTracking".to_string()
+            tr(
+                "UGC_SKILL_MISSING_REPO_TRACKING: github_repo 来源必须提供 repoTracking",
+                "UGC_SKILL_MISSING_REPO_TRACKING: github_repo 來源必須提供 repoTracking",
+                "UGC_SKILL_MISSING_REPO_TRACKING: github_repo source must provide repoTracking",
+                "UGC_SKILL_MISSING_REPO_TRACKING: github_repo ソースには repoTracking が必要です",
+                "UGC_SKILL_MISSING_REPO_TRACKING: github_repo 소스에는 repoTracking이 필요합니다",
+            )
+            .to_string()
         })?;
         rt.repo_ref = validate_repo_ref(&rt.repo_ref)?;
         Some(rt)
@@ -962,7 +1147,14 @@ pub fn install_external_skill_to_root(
     let namespace = normalize_namespace(source_meta.namespace.as_deref(), ns_fallback);
     let qualified_id = build_qualified_skill_id(&namespace, &clean_pkg.manifest.id);
     if !qualified_id.starts_with("ext.") {
-        return Err("UGC_SKILL_NAMESPACE_REQUIRED: 外部 Skill 必须位于 ext.* 命名空间下".into());
+        return Err(tr(
+            "UGC_SKILL_NAMESPACE_REQUIRED: 外部 Skill 必须位于 ext.* 命名空间下",
+            "UGC_SKILL_NAMESPACE_REQUIRED: 外部 Skill 必須位於 ext.* 命名空間下",
+            "UGC_SKILL_NAMESPACE_REQUIRED: External Skills must be under the ext.* namespace",
+            "UGC_SKILL_NAMESPACE_REQUIRED: 外部 Skill は ext.* 名前空間に属している必要があります",
+            "UGC_SKILL_NAMESPACE_REQUIRED: 외부 Skill은 ext.* 네임스페이스 아래에 있어야 합니다",
+        )
+        .into());
     }
 
     let clean_approved_tools = filter_approved_tools(&clean_pkg.manifest.tools, approved_tools)?;
@@ -1120,10 +1312,14 @@ fn discover_skill_directories(
     }
 
     if dirs.is_empty() {
-        return Err(
-            "UGC_SKILL_NOT_FOUND_IN_REPO: 目标仓库或子目录中未发现 manifest.json + SKILL.md"
-                .into(),
-        );
+        return Err(tr(
+            "UGC_SKILL_NOT_FOUND_IN_REPO: 目标仓库或子目录中未发现 manifest.json + SKILL.md",
+            "UGC_SKILL_NOT_FOUND_IN_REPO: 目標儲存庫或子目錄中未發現 manifest.json + SKILL.md",
+            "UGC_SKILL_NOT_FOUND_IN_REPO: No manifest.json + SKILL.md found in target repository or subdirectory",
+            "UGC_SKILL_NOT_FOUND_IN_REPO: 対象リポジトリまたはサブディレクトリに manifest.json + SKILL.md が見つかりません",
+            "UGC_SKILL_NOT_FOUND_IN_REPO: 대상 저장소 또는 하위 디렉터리에서 manifest.json + SKILL.md를 찾을 수 없습니다",
+        )
+        .into());
     }
 
     Ok(("ai_skill_directory".into(), dirs))
@@ -1146,10 +1342,14 @@ async fn fetch_and_validate_single_skill_dir(
         .fetch_raw_file(owner, repo, commit_sha, &manifest_path, token, total_bytes)
         .await?;
     if manifest_bytes.len() > MAX_MANIFEST_BYTES {
-        return Err(format!(
-            "UGC_SKILL_MANIFEST_TOO_LARGE: manifest.json 超过 16 KiB 上限 ({} bytes)",
-            manifest_bytes.len()
-        ));
+        let len = manifest_bytes.len();
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_MANIFEST_TOO_LARGE: manifest.json 超过 16 KiB 上限 ({len} bytes)"),
+            AppLang::ZhTw => format!("UGC_SKILL_MANIFEST_TOO_LARGE: manifest.json 超過 16 KiB 上限 ({len} bytes)"),
+            AppLang::EnUs => format!("UGC_SKILL_MANIFEST_TOO_LARGE: manifest.json exceeds 16 KiB limit ({len} bytes)"),
+            AppLang::JaJp => format!("UGC_SKILL_MANIFEST_TOO_LARGE: manifest.json が 16 KiB 上限を超えています ({len} bytes)"),
+            AppLang::KoKr => format!("UGC_SKILL_MANIFEST_TOO_LARGE: manifest.json이 16 KiB 한도를 초과했습니다 ({len} bytes)"),
+        });
     }
     let raw_manifest_val: serde_json::Value = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| format!("UGC_SKILL_MANIFEST_PARSE: {e}"))?;
@@ -1159,8 +1359,16 @@ async fn fetch_and_validate_single_skill_dir(
     let skill_md_bytes = client
         .fetch_raw_file(owner, repo, commit_sha, &skill_md_path, token, total_bytes)
         .await?;
-    let instructions = String::from_utf8(skill_md_bytes)
-        .map_err(|_| "UGC_SKILL_BINARY_CONTENT: SKILL.md 不是合法 UTF-8 文本".to_string())?;
+    let instructions = String::from_utf8(skill_md_bytes).map_err(|_| {
+        tr(
+            "UGC_SKILL_BINARY_CONTENT: SKILL.md 不是合法 UTF-8 文本",
+            "UGC_SKILL_BINARY_CONTENT: SKILL.md 不是合法 UTF-8 文字",
+            "UGC_SKILL_BINARY_CONTENT: SKILL.md is not valid UTF-8 text",
+            "UGC_SKILL_BINARY_CONTENT: SKILL.md は有効な UTF-8 テキストではありません",
+            "UGC_SKILL_BINARY_CONTENT: SKILL.md가 유효한 UTF-8 텍스트가 아닙니다",
+        )
+        .to_string()
+    })?;
 
     let mut references = BTreeMap::new();
     for blob in &dir.blobs {
@@ -1170,10 +1378,14 @@ async fn fetch_and_validate_single_skill_dir(
                 .fetch_raw_file(owner, repo, commit_sha, &full_ref_path, token, total_bytes)
                 .await?;
             let text = String::from_utf8(ref_bytes).map_err(|_| {
-                format!(
-                    "UGC_SKILL_BINARY_CONTENT: 参考文件 '{}' 不是合法 UTF-8 文本",
-                    blob.path
-                )
+                let ref_p = &blob.path;
+                match current_app_lang() {
+                    AppLang::ZhCn => format!("UGC_SKILL_BINARY_CONTENT: 参考文件 '{ref_p}' 不是合法 UTF-8 文本"),
+                    AppLang::ZhTw => format!("UGC_SKILL_BINARY_CONTENT: 參考檔案 '{ref_p}' 不是合法 UTF-8 文字"),
+                    AppLang::EnUs => format!("UGC_SKILL_BINARY_CONTENT: Reference file '{ref_p}' is not valid UTF-8 text"),
+                    AppLang::JaJp => format!("UGC_SKILL_BINARY_CONTENT: 参照ファイル '{ref_p}' は有効な UTF-8 テキストではありません"),
+                    AppLang::KoKr => format!("UGC_SKILL_BINARY_CONTENT: 참조 파일 '{ref_p}'이(가) 유효한 UTF-8 텍스트가 아닙니다"),
+                }
             })?;
             references.insert(blob.path.clone(), text);
         }
@@ -1242,7 +1454,14 @@ pub async fn inspect_skills_in_repo(
                 });
             }
             Err(err) => {
-                warnings.push(format!("解析技能目录 '{}' 失败: {err}", dir.repo_subpath));
+                let sub = &dir.repo_subpath;
+                warnings.push(match current_app_lang() {
+                    AppLang::ZhCn => format!("解析技能目录 '{sub}' 失败: {err}"),
+                    AppLang::ZhTw => format!("解析技能目錄 '{sub}' 失敗: {err}"),
+                    AppLang::EnUs => format!("Failed to parse skill directory '{sub}': {err}"),
+                    AppLang::JaJp => format!("スキルディレクトリ '{sub}' の解析に失敗しました: {err}"),
+                    AppLang::KoKr => format!("스킬 디렉터리 '{sub}' 파싱 실패: {err}"),
+                });
                 items.push(InspectedRepoSkillItem {
                     subpath: dir.repo_subpath.clone(),
                     raw_id: dir.local_dir.clone(),
@@ -1375,7 +1594,16 @@ fn build_simple_line_diff(old_text: &str, new_text: &str) -> String {
         }
     }
     if diff_lines.is_empty() && old_text != new_text {
-        diff_lines.push("~ (行顺序或空白有调整)".into());
+        diff_lines.push(
+            tr(
+                "~ (行顺序或空白有调整)",
+                "~ (行順序或空白有調整)",
+                "~ (line order or whitespace adjusted)",
+                "~ (行の順序または空白が変更されました)",
+                "~ (줄 순서 또는 공백이 조정됨)",
+            )
+            .into(),
+        );
     }
     diff_lines.join("\n")
 }
@@ -1419,7 +1647,14 @@ pub async fn check_github_skill_update_service(
                 has_update: false,
                 requires_permission_reapproval: false,
                 error_message: Some(
-                    "非 GitHub 仓库来源的外部 Skill 不支持自动检测更新".into(),
+                    tr(
+                        "非 GitHub 仓库来源的外部 Skill 不支持自动检测更新",
+                        "非 GitHub 儲存庫來源的外部 Skill 不支援自動檢查更新",
+                        "External Skills not from a GitHub repository do not support automatic update checks",
+                        "GitHub リポジトリ以外から導入された外部 Skill は自動更新チェックに対応していません",
+                        "GitHub 저장소 출처가 아닌 외부 Skill은 자동 업데이트 확인을 지원하지 않습니다",
+                    )
+                    .into(),
                 ),
                 preview: None,
             });
@@ -1431,7 +1666,16 @@ pub async fn check_github_skill_update_service(
                 status: "not_trackable".into(),
                 has_update: false,
                 requires_permission_reapproval: false,
-                error_message: Some("缺少 GitHub 仓库追踪元数据".into()),
+                error_message: Some(
+                    tr(
+                        "缺少 GitHub 仓库追踪元数据",
+                        "缺少 GitHub 儲存庫追蹤中繼資料",
+                        "Missing GitHub repository tracking metadata",
+                        "GitHub リポジトリの追跡メタデータが不足しています",
+                        "GitHub 저장소 추적 메타데이터가 누락되었습니다",
+                    )
+                    .into(),
+                ),
                 preview: None,
             });
             continue;
@@ -1522,10 +1766,14 @@ pub async fn check_github_skill_update_service(
             )
             .await?;
             if !validation.valid {
-                return Err(format!(
-                    "UGC_SKILL_UPDATE_VALIDATION_FAILED: 远端新版本未通过安全校验: {}",
-                    validation.errors.join("; ")
-                ));
+                let joined = validation.errors.join("; ");
+                return Err(match current_app_lang() {
+                    AppLang::ZhCn => format!("UGC_SKILL_UPDATE_VALIDATION_FAILED: 远端新版本未通过安全校验: {joined}"),
+                    AppLang::ZhTw => format!("UGC_SKILL_UPDATE_VALIDATION_FAILED: 遠端新版本未通過安全驗證: {joined}"),
+                    AppLang::EnUs => format!("UGC_SKILL_UPDATE_VALIDATION_FAILED: Remote new version failed security validation: {joined}"),
+                    AppLang::JaJp => format!("UGC_SKILL_UPDATE_VALIDATION_FAILED: リモートの新バージョンがセキュリティ検証に失敗しました: {joined}"),
+                    AppLang::KoKr => format!("UGC_SKILL_UPDATE_VALIDATION_FAILED: 원격 새 버전이 보안 검증을 통과하지 못했습니다: {joined}"),
+                });
             }
 
             let new_content_sha256 = compute_skill_package_sha256(&new_pkg);
@@ -1648,7 +1896,14 @@ pub fn apply_external_skill_update_to_root(
         .ok_or_else(|| format!("UGC_SKILL_NOT_FOUND: External skill '{qualified_id}' not found"))?;
     let existing = reg.skills[idx].clone();
     if existing.source_kind != "github_repo" {
-        return Err("UGC_SKILL_NOT_TRACKABLE: 非 GitHub 仓库来源的 Skill 不支持更新".into());
+        return Err(tr(
+            "UGC_SKILL_NOT_TRACKABLE: 非 GitHub 仓库来源的 Skill 不支持更新",
+            "UGC_SKILL_NOT_TRACKABLE: 非 GitHub 儲存庫來源的 Skill 不支援更新",
+            "UGC_SKILL_NOT_TRACKABLE: Skills not sourced from a GitHub repository do not support updates",
+            "UGC_SKILL_NOT_TRACKABLE: GitHub リポジトリ由来でない Skill は更新に対応していません",
+            "UGC_SKILL_NOT_TRACKABLE: GitHub 저장소 출처가 아닌 Skill은 업데이트를 지원하지 않습니다",
+        )
+        .into());
     }
 
     let preview = load_pending_update(root, qualified_id)?;
@@ -1661,10 +1916,15 @@ pub fn apply_external_skill_update_to_root(
     let has_privilege_expansion =
         !preview.added_tools.is_empty() || !preview.added_effects.is_empty();
     if has_privilege_expansion && !confirm_privilege_expansion {
-        return Err(format!(
-            "UGC_SKILL_REAPPROVAL_REQUIRED: 检测到权限扩大（新增工具: {:?}, 新增效应: {:?}），必须由用户重新审核并确认后才能升级",
-            preview.added_tools, preview.added_effects
-        ));
+        let added_tools = &preview.added_tools;
+        let added_effects = &preview.added_effects;
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_SKILL_REAPPROVAL_REQUIRED: 检测到权限扩大（新增工具: {added_tools:?}, 新增效应: {added_effects:?}），必须由用户重新审核并确认后才能升级"),
+            AppLang::ZhTw => format!("UGC_SKILL_REAPPROVAL_REQUIRED: 偵測到權限擴大（新增工具: {added_tools:?}, 新增效應: {added_effects:?}），必須由使用者重新審核並確認後才能升級"),
+            AppLang::EnUs => format!("UGC_SKILL_REAPPROVAL_REQUIRED: Privilege expansion detected (added tools: {added_tools:?}, added effects: {added_effects:?}); user re-approval is required before upgrading"),
+            AppLang::JaJp => format!("UGC_SKILL_REAPPROVAL_REQUIRED: 権限の拡大を検出しました（追加ツール: {added_tools:?}、追加エフェクト: {added_effects:?}）。アップグレードにはユーザーの再承認が必要です"),
+            AppLang::KoKr => format!("UGC_SKILL_REAPPROVAL_REQUIRED: 권한 확대가 감지되었습니다 (추가 도구: {added_tools:?}, 추가 효과: {added_effects:?}). 업그레이드하려면 사용자의 재승인이 필요합니다"),
+        });
     }
 
     let clean_approved_tools = filter_approved_tools(&clean_pkg.manifest.tools, approved_tools)?;
@@ -1676,9 +1936,13 @@ pub fn apply_external_skill_update_to_root(
         clean_approved_effects.iter().map(String::as_str).collect();
     for eff in &clean_pkg.manifest.effects {
         if !approved_effect_set.contains(eff.as_str()) {
-            return Err(format!(
-                "UGC_SKILL_REAPPROVAL_REQUIRED: 必须明确批准新增效应 '{eff}' 才能完成升级"
-            ));
+            return Err(match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_SKILL_REAPPROVAL_REQUIRED: 必须明确批准新增效应 '{eff}' 才能完成升级"),
+                AppLang::ZhTw => format!("UGC_SKILL_REAPPROVAL_REQUIRED: 必須明確核准新增效應 '{eff}' 才能完成升級"),
+                AppLang::EnUs => format!("UGC_SKILL_REAPPROVAL_REQUIRED: New effect '{eff}' must be explicitly approved to complete upgrade"),
+                AppLang::JaJp => format!("UGC_SKILL_REAPPROVAL_REQUIRED: アップグレードを完了するには追加エフェクト '{eff}' を明示的に承認する必要があります"),
+                AppLang::KoKr => format!("UGC_SKILL_REAPPROVAL_REQUIRED: 업그레이드를 완료하려면 새 효과 '{eff}'을(를) 명시적으로 승인해야 합니다"),
+            });
         }
     }
 

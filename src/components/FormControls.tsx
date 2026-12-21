@@ -32,16 +32,18 @@ const switchTrack = (value: boolean) =>
   );
 const switchThumb = (value: boolean) =>
   clsx(
-    'absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-200',
-    value ? 'translate-x-5' : 'translate-x-0',
+    'absolute top-1 left-1 w-4 h-4 rounded-full shadow-sm transition-transform duration-200',
+    value
+      ? 'translate-x-5 bg-on-accent'
+      : 'translate-x-0 bg-bg-secondary border border-border-strong/40',
   );
 export const formInputClass =
-  'px-3 py-1.5 text-sm rounded-md border border-border bg-bg-secondary text-text-primary focus:outline-none focus:ring-1 focus:border-accent focus:ring-accent/20 disabled:opacity-60 disabled:cursor-not-allowed';
+  'px-3 py-1.5 text-sm rounded-md border border-border bg-bg-secondary text-text-primary focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 disabled:cursor-not-allowed';
 export const formButtonClass =
   'inline-flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium transition-colors bg-bg-secondary text-text-primary enabled:hover:bg-bg-hover aria-pressed:bg-accent/10 aria-pressed:text-accent aria-pressed:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 disabled:cursor-not-allowed';
 
 export const primaryButtonClass =
-  'inline-flex items-center justify-center gap-2 rounded-lg border border-transparent bg-accent px-4 py-2.5 text-sm font-medium text-white transition-colors enabled:hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg-primary disabled:opacity-60 disabled:cursor-not-allowed';
+  'inline-flex items-center justify-center gap-2 rounded-lg border border-transparent accent-action px-4 py-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg-primary disabled:opacity-60 disabled:cursor-not-allowed';
 
 /** Native form semantics, with the same track/thumb as MXU's SwitchButton. */
 export function SwitchInput(props: Omit<InputHTMLAttributes<HTMLInputElement>, 'type'>) {
@@ -83,7 +85,7 @@ export function CheckboxInput(props: Omit<InputHTMLAttributes<HTMLInputElement>,
       />
       <span
         aria-hidden="true"
-        className="flex h-4 w-4 items-center justify-center rounded border border-border-strong bg-bg-primary text-transparent transition-colors peer-checked:border-accent peer-checked:bg-accent peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-disabled:opacity-60"
+        className="flex h-4 w-4 items-center justify-center rounded border border-border-strong bg-bg-primary text-transparent transition-colors peer-checked:border-accent peer-checked:bg-accent peer-checked:text-on-accent peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-disabled:opacity-60"
       >
         <Check className="h-3 w-3" strokeWidth={3} />
       </span>
@@ -212,11 +214,11 @@ export function TextInput({
       className={clsx(
         'px-3 py-1.5 text-sm rounded-md border',
         'bg-bg-secondary text-text-primary',
-        'focus:outline-none focus:ring-1',
+        'focus:outline-none focus-visible:ring-2',
         disabled && 'opacity-60 cursor-not-allowed',
         hasError
-          ? 'border-error focus:border-error focus:ring-error/20'
-          : 'border-border focus:border-accent focus:ring-accent/20',
+          ? 'border-error focus:border-error focus-visible:ring-error'
+          : 'border-border focus:border-accent focus-visible:ring-accent',
         className,
       )}
     />
@@ -285,7 +287,7 @@ export function NumberInput({
       className={clsx(
         'w-24 px-3 py-1.5 text-sm rounded-md border',
         'bg-bg-secondary text-text-primary border-border',
-        'focus:outline-none focus:ring-1 focus:ring-accent/20 focus:border-accent',
+        'focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent',
         disabled && 'opacity-60 cursor-not-allowed',
         className,
       )}
@@ -427,7 +429,7 @@ export function HotkeyInput({
       className={clsx(
         'px-3 py-1.5 text-sm rounded-md border cursor-pointer',
         'bg-bg-secondary text-text-primary',
-        'focus:outline-none focus:ring-1 focus:border-accent focus:ring-accent/20 border-border',
+        'focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent border-border',
         disabled && 'opacity-60 cursor-not-allowed',
         className,
       )}
@@ -445,7 +447,7 @@ export function TimeInput({ value, onChange, disabled, className }: TimeInputPro
       className={clsx(
         'px-3 py-1.5 text-sm rounded-md border',
         'bg-bg-secondary text-text-primary border-border',
-        'focus:outline-none focus:ring-1 focus:ring-accent/20 focus:border-accent',
+        'focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent',
         disabled && 'opacity-60 cursor-not-allowed',
         className,
       )}
@@ -518,6 +520,7 @@ export function FileInput({
       />
       {isTauri() && (
         <button
+          type="button"
           onClick={handleSelectFile}
           disabled={disabled}
           className={clsx(

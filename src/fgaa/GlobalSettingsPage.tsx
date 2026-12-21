@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   FolderCog,
+  Loader2,
   RotateCcw,
   SlidersHorizontal,
   Smartphone,
   Wrench,
 } from 'lucide-react';
+import { useSettingsNestedSubpage } from '@/components/SettingsPage';
 import { useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
 import {
   SettingsControlRow,
@@ -33,16 +35,30 @@ import {
   globalDefaults,
   globalGroups,
   fineTuneGroups,
+  globalSettingServers,
+  resolveGlobalsForServer,
   validateGlobals,
   type GlobalKey,
+  type GlobalServerOverrides,
+  type GlobalSettingServer,
   type GlobalSettings,
+  type GlobalSettingsOverride,
 } from './globalSettings';
 import './battlePreferences.css';
 
 export type FgaSubView = 'root' | 'storage' | 'android' | 'advanced' | 'fineTune';
+type SettingsScope = 'shared' | GlobalSettingServer;
+
+const SCOPE_REGION_KEYS: Record<GlobalSettingServer, string> = {
+  Cn: 'catalog.regions.cn',
+  Jp: 'catalog.regions.jp',
+  En: 'catalog.regions.na',
+  Tw: 'catalog.regions.tw',
+  Kr: 'catalog.regions.kr',
+};
 
 export function GlobalSettingsPage({
-  embedded = false,
+  embedded: _embedded = false,
   requestedSubView,
   onSubViewHandled,
 }: {
@@ -50,27 +66,71 @@ export function GlobalSettingsPage({
   requestedSubView?: FgaSubView | null;
   onSubViewHandled?: () => void;
 }) {
+  void _embedded;
   const { t } = useTranslation('fgaa');
-  const { values, blocked, saving, loading, save, retry } = useFgaaSettingsStore();
+  const { values, serverOverrides, blocked, saving, loading, save, retry } = useFgaaSettingsStore();
   const [editorPrefs, updateEditorPrefs] = useEditorPreferences();
   const android = '__FGAA_ANDROID__' in window;
   const [subView, setSubView] = useState<FgaSubView>('root');
+  useSettingsNestedSubpage(subView !== 'root');
   useEffect(() => {
     if (!requestedSubView) return;
     setSubView(requestedSubView);
     onSubViewHandled?.();
   }, [requestedSubView, onSubViewHandled]);
   const [tuningGroup, setTuningGroup] = useState<string>(fineTuneGroups[0] ?? 'support');
+  const [scope, setScope] = useState<SettingsScope>('shared');
   const [resetVersion, setResetVersion] = useState(0);
-  const [draft, setDraft] = useState<GlobalSettings | null>(null);
-  const [recovery, setRecovery] = useState<GlobalSettings | null>(null);
+  const [draftBase, setDraftBase] = useState<GlobalSettings | null>(null);
+  const [draftOverrides, setDraftOverrides] = useState<GlobalServerOverrides | null>(null);
+  const [recovery, setRecovery] = useState<{
+    base: GlobalSettings;
+    overrides: GlobalServerOverrides;
+  } | null>(null);
   const [dirty, setDirty] = useState(false);
   const [status, setStatus] = useState('');
 
-  const displayed = draft ?? values;
+  const effectiveBase = draftBase ?? values;
+  const effectiveOverrides = draftOverrides ?? serverOverrides;
+  const activeServerOverride: GlobalSettingsOverride =
+    scope === 'shared' ? {} : (effectiveOverrides[scope] ?? {});
+  const displayed: GlobalSettings =
+    scope === 'shared'
+      ? effectiveBase
+      : resolveGlobalsForServer(effectiveBase, scope, effectiveOverrides);
 
   const updateField = (key: GlobalKey, nextValue: boolean | number) => {
-    setDraft((prev) => ({ ...(prev ?? values), [key]: nextValue }));
+    if (scope === 'shared') {
+      setDraftBase((prev) => ({ ...(prev ?? values), [key]: nextValue }));
+    } else {
+      setDraftOverrides((prev) => {
+        const current = structuredClone(prev ?? serverOverrides);
+        const nextServer = { ...(current[scope] ?? {}) } as Record<string, boolean | number>;
+        if (nextValue === effectiveBase[key]) {
+          delete nextServer[key];
+        } else {
+          nextServer[key] = nextValue;
+        }
+        if (Object.keys(nextServer).length === 0) {
+          delete current[scope];
+        } else {
+          current[scope] = nextServer as GlobalSettingsOverride;
+        }
+        return current;
+      });
+    }
+    setDirty(true);
+    setStatus('');
+  };
+
+  const handleResetServerScope = () => {
+    if (scope === 'shared') return;
+    setDraftOverrides((prev) => {
+      const next = structuredClone(prev ?? serverOverrides);
+      delete next[scope];
+      return next;
+    });
+    setResetVersion((v) => v + 1);
     setDirty(true);
     setStatus('');
   };
@@ -94,9 +154,10 @@ export function GlobalSettingsPage({
 
   const handleSave = async () => {
     try {
-      const validated = validateGlobals(displayed);
-      await save(validated);
-      setDraft(null);
+      const validated = validateGlobals(effectiveBase);
+      await save(validated, effectiveOverrides);
+      setDraftBase(null);
+      setDraftOverrides(null);
       setDirty(false);
       setStatus('saved');
     } catch {
@@ -104,10 +165,101 @@ export function GlobalSettingsPage({
     }
   };
 
+  const serverScopeBar = (
+    <div
+      className="rounded-2xl border border-border bg-bg-secondary p-3 space-y-2"
+      data-testid="global-settings-server-scope"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-xs font-medium text-text-primary">
+          {t('globals.serverScopeTitle')}
+        </div>
+        {scope !== 'shared' && Object.keys(activeServerOverride).length > 0 && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleResetServerScope}
+            className="inline-flex min-h-[40px] items-center rounded-lg px-2 text-xs font-medium text-accent hover:bg-bg-hover hover:underline disabled:opacity-50"
+          >
+            {t('globals.resetServerOverride')}
+          </button>
+        )}
+      </div>
+      <div
+        role="tablist"
+        aria-label={t('globals.serverScopeTitle')}
+        className="flex flex-wrap gap-1.5"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={scope === 'shared'}
+          onClick={() => {
+            setScope('shared');
+            setResetVersion((v) => v + 1);
+          }}
+          className={`inline-flex min-h-[40px] items-center rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+            scope === 'shared'
+              ? 'accent-action'
+              : 'border border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+          }`}
+        >
+          {t('globals.scopeShared')}
+        </button>
+        {globalSettingServers.map((srv) => {
+          const overrideCount = Object.keys(effectiveOverrides[srv] ?? {}).length;
+          const active = scope === srv;
+          return (
+            <button
+              key={srv}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => {
+                setScope(srv);
+                setResetVersion((v) => v + 1);
+              }}
+              className={`inline-flex min-h-[40px] items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                active
+                  ? 'accent-action'
+                  : 'border border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+              }`}
+            >
+              <span>{t(SCOPE_REGION_KEYS[srv])}</span>
+              {overrideCount > 0 && (
+                <span
+                  className={`rounded-full px-1.5 text-[10px] ${
+                    active ? 'bg-on-accent/15 text-on-accent' : 'bg-accent/15 text-accent'
+                  }`}
+                >
+                  {overrideCount}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+      <p className="text-[11px] text-text-muted">
+        {scope === 'shared'
+          ? t('globals.scopeSharedHint')
+          : t('globals.scopeServerHint', {
+              server: t(SCOPE_REGION_KEYS[scope]),
+              count: Object.keys(activeServerOverride).length,
+            })}
+      </p>
+    </div>
+  );
+
   const renderFieldRow = (key: GlobalKey) => {
+    const isOverridden =
+      scope !== 'shared' && Object.prototype.hasOwnProperty.call(activeServerOverride, key);
+    const titleLabel = isOverridden
+      ? `${t(`globals.fields.${key}`)} · ${t('globals.overriddenBadge')}`
+      : t(`globals.fields.${key}`);
+
     if (fineTuneSpecs[key]) {
       return (
-        <div key={key} className="px-4 py-3">
+        <div key={`${scope}:${key}`} className="px-4 py-3">
           <FineTuneField
             name={key}
             initialValue={displayed[key] as number}
@@ -128,9 +280,9 @@ export function GlobalSettingsPage({
     if (typeof values[key] === 'boolean') {
       return (
         <SettingsSwitchRow
-          key={key}
+          key={`${scope}:${key}`}
           name={key}
-          title={t(`globals.fields.${key}`)}
+          title={titleLabel}
           checked={Boolean(displayed[key])}
           disabled={saving}
           onChange={(checked) => updateField(key, checked)}
@@ -141,8 +293,8 @@ export function GlobalSettingsPage({
     if (key === 'selected_boost_item') {
       return (
         <SettingsControlRow
-          key={key}
-          title={t(`globals.fields.${key}`)}
+          key={`${scope}:${key}`}
+          title={titleLabel}
           control={
             <select
               className={settingsSelectClass}
@@ -165,8 +317,8 @@ export function GlobalSettingsPage({
     const [min, max] = bounds(key);
     return (
       <SettingsControlRow
-        key={key}
-        title={t(`globals.fields.${key}`)}
+        key={`${scope}:${key}`}
+        title={titleLabel}
         control={
           <input
             className={`${settingsInputClass} !w-28 text-right`}
@@ -190,9 +342,10 @@ export function GlobalSettingsPage({
 
   if (loading) {
     return (
-      <p role="status" className="p-4 text-sm text-text-secondary">
-        {t('globals.loading')}
-      </p>
+      <div role="status" className="flex items-center gap-2 p-4 text-sm text-text-secondary">
+        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" />
+        <span>{t('globals.loading')}</span>
+      </div>
     );
   }
 
@@ -231,8 +384,9 @@ export function GlobalSettingsPage({
             disabled={saving || loading}
             onClick={async () => {
               try {
-                setRecovery(displayed);
-                setDraft(null);
+                setRecovery({ base: effectiveBase, overrides: effectiveOverrides });
+                setDraftBase(null);
+                setDraftOverrides(null);
                 await retry();
                 if (!useFgaaSettingsStore.getState().blocked) {
                   setDirty(false);
@@ -252,15 +406,32 @@ export function GlobalSettingsPage({
 
   const handleResetFineTune = () => {
     setResetVersion((v) => v + 1);
-    const defaultsPatch: Partial<GlobalSettings> = {};
-    for (const group of fineTuneGroups) {
-      for (const k of globalGroups[group] as GlobalKey[]) {
-        if (fineTuneSpecs[k]) {
-          (defaultsPatch as Record<string, number>)[k] = Number(globalDefaults[k]);
+    if (scope === 'shared') {
+      const defaultsPatch: Partial<GlobalSettings> = {};
+      for (const group of fineTuneGroups) {
+        for (const k of globalGroups[group] as GlobalKey[]) {
+          if (fineTuneSpecs[k]) {
+            (defaultsPatch as Record<string, number>)[k] = Number(globalDefaults[k]);
+          }
         }
       }
+      setDraftBase((prev) => ({ ...(prev ?? values), ...defaultsPatch }));
+    } else {
+      setDraftOverrides((prev) => {
+        const next = structuredClone(prev ?? serverOverrides);
+        const srvObj = { ...(next[scope] ?? {}) } as Record<string, boolean | number>;
+        for (const group of fineTuneGroups) {
+          for (const k of globalGroups[group] as GlobalKey[]) {
+            if (fineTuneSpecs[k]) {
+              delete srvObj[k];
+            }
+          }
+        }
+        if (Object.keys(srvObj).length === 0) delete next[scope];
+        else next[scope] = srvObj as GlobalSettingsOverride;
+        return next;
+      });
     }
-    setDraft((prev) => ({ ...(prev ?? values), ...defaultsPatch }));
     setDirty(true);
     setStatus('');
   };
@@ -288,22 +459,24 @@ export function GlobalSettingsPage({
               disabled={saving}
               onClick={handleResetFineTune}
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RotateCcw className="h-4 w-4" />
               <span>{t('globals.resetFineTune')}</span>
             </button>
           }
         />
 
-        <div className="flex gap-1.5 overflow-x-auto pb-1">
+        {serverScopeBar}
+
+        <div className="fgaa-no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
           {fineTuneGroups.map((group) => (
             <button
               key={group}
               type="button"
               aria-pressed={tuningGroup === group}
               onClick={() => setTuningGroup(group)}
-              className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex min-h-[40px] shrink-0 items-center rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
                 tuningGroup === group
-                  ? 'bg-accent text-white'
+                  ? 'accent-action'
                   : 'border border-border bg-bg-secondary text-text-secondary hover:bg-bg-hover'
               }`}
             >
@@ -342,7 +515,7 @@ export function GlobalSettingsPage({
         <SettingsSubpageHeader
           headerId="settings:fga-sub"
           depth={2}
-          title="Android 运行时与权限"
+          title={t('globals.androidRuntimeTitle')}
           backLabel={t('globals.fga')}
           onBack={() => setSubView('root')}
         />
@@ -366,16 +539,19 @@ export function GlobalSettingsPage({
           backLabel={t('globals.fga')}
           onBack={() => setSubView('root')}
         />
-        <SettingsSectionBlock title="细粒度调节">
+        {serverScopeBar}
+        <SettingsSectionBlock title={t('globals.fineTuneSectionTitle')}>
           <SettingsNavRow
             icon={SlidersHorizontal}
             iconTone="amber"
             title={t('globals.fineTune')}
-            subtitle="助战、战斗、指令卡、点击延迟与刷池等 29 项高级微调参数"
+            subtitle={t('globals.fineTuneSubtitle')}
             onClick={() => setSubView('fineTune')}
           />
         </SettingsSectionBlock>
-        <SettingsSectionBlock title={android ? '高级开关' : t('globals.groups.advanced')}>
+        <SettingsSectionBlock
+          title={android ? t('globals.advancedSwitches') : t('globals.groups.advanced')}
+        >
           {advancedKeys.map(renderFieldRow)}
         </SettingsSectionBlock>
       </SettingsPaneLayout>
@@ -387,7 +563,6 @@ export function GlobalSettingsPage({
 
   return (
     <SettingsPaneLayout footer={saveBar}>
-      <div className={embedded ? 'space-y-4' : 'space-y-4 max-w-3xl'}>
       {recovery && (
         <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-text-primary space-y-2">
           <p>{t('settingsRecoveryHint')}</p>
@@ -396,7 +571,8 @@ export function GlobalSettingsPage({
             className={settingsSecondaryButtonClass}
             disabled={blocked || loading || saving}
             onClick={() => {
-              setDraft(recovery);
+              setDraftBase(recovery.base);
+              setDraftOverrides(recovery.overrides);
               setRecovery(null);
               setDirty(true);
               setStatus('');
@@ -406,6 +582,8 @@ export function GlobalSettingsPage({
           </button>
         </div>
       )}
+
+      {serverScopeBar}
 
       {/* Highlighted Core Category: Battle & Stop Conditions */}
       <SettingsSectionBlock
@@ -426,13 +604,13 @@ export function GlobalSettingsPage({
       </SettingsSectionBlock>
 
       {/* Nested Sub-Categories */}
-      <SettingsSectionBlock title="子分类与高级选项">
+      <SettingsSectionBlock title={t('globals.subCategoriesTitle')}>
         {android && (
           <SettingsNavRow
             icon={Smartphone}
             iconTone="emerald"
-            title="Android 运行时与权限"
-            subtitle="Shizuku 独立屏权限、无障碍输入、截屏与应用内屏保"
+            title={t('globals.androidRuntimeTitle')}
+            subtitle={t('globals.androidRuntimeSubtitle')}
             onClick={() => setSubView('android')}
           />
         )}
@@ -440,18 +618,17 @@ export function GlobalSettingsPage({
           icon={FolderCog}
           iconTone="accent"
           title={t('globals.groups.storage')}
-          subtitle="助战图库、录像与本地存储目录"
+          subtitle={t('globals.storageSubtitle')}
           onClick={() => setSubView('storage')}
         />
         <SettingsNavRow
           icon={Wrench}
           iconTone="amber"
           title={t('globals.groups.advanced')}
-          subtitle="高级执行开关与 29 项微调参数"
+          subtitle={t('globals.advancedSubtitle')}
           onClick={() => setSubView('advanced')}
         />
       </SettingsSectionBlock>
-      </div>
     </SettingsPaneLayout>
   );
 }

@@ -92,7 +92,7 @@ class LocalCaptureService : Service() {
             check(requested && intent.getIntExtra("requestId", -1) == requestId) { "Screen capture request cancelled" }
             captureSession = NativeFrameBridge.begin(0)
             check(captureSession >= 0) { "Stop the current capture before starting another" }
-            CaptureOwnerTracker.recordOwner(0)
+            CaptureOwnerTracker.recordOwner(CaptureBackendKind.LOCAL_ACCESSIBILITY, captureSession, 0)
             instance = this
             val metrics = metrics()
             width = metrics.widthPixels
@@ -267,6 +267,7 @@ class LocalCaptureService : Service() {
                     synchronized(frameLock) {
                         frame = null
                         if (captureSession >= 0) {
+                            CaptureOwnerTracker.markDraining(CaptureBackendKind.LOCAL_ACCESSIBILITY, captureSession, 0)
                             NativeFrameBridge.clear(captureSession)
                             captureSession = -1
                         }
@@ -284,7 +285,7 @@ class LocalCaptureService : Service() {
             synchronized(frameLock) {
                 val nextSession = NativeFrameBridge.begin(0)
                 check(nextSession >= 0) { "Unable to allocate capture session after resize" }
-                CaptureOwnerTracker.recordOwner(0)
+                CaptureOwnerTracker.recordOwner(CaptureBackendKind.LOCAL_ACCESSIBILITY, nextSession, 0)
                 captureSession = nextSession
                 val newKey = ControllerSessionKey(nextSession, 0, newWidth, newHeight, newRotation)
                 val directive = geometryGuard.onGeometryChanged(newKey)
@@ -307,7 +308,7 @@ class LocalCaptureService : Service() {
                     throw error
                 }
             }
-            LocalInputService.instance?.refreshRunControls()
+            RunControlsCoordinator.refresh()
         } catch (error: Exception) {
             stopCapture(error.message ?: "Unable to resize screen capture")
         }
@@ -330,6 +331,7 @@ class LocalCaptureService : Service() {
                 synchronized(frameLock) {
                     reader = null
                     if (captureSession >= 0) {
+                        CaptureOwnerTracker.markDraining(CaptureBackendKind.LOCAL_ACCESSIBILITY, captureSession, 0)
                         NativeFrameBridge.clear(captureSession)
                         captureSession = -1
                     }
@@ -378,6 +380,8 @@ class LocalCaptureService : Service() {
                 cause = error,
                 recoveryNote = "Local screen capture interrupted: $error",
             )
+        } else {
+            BackgroundPiRecoveryManager.cancelActiveRecovery("local_capture_disconnected")
         }
         release()
         stopForeground(STOP_FOREGROUND_REMOVE)

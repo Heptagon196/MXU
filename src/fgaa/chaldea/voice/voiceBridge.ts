@@ -1,8 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import i18n from 'i18next';
 import type { AiHostConfig, AiProviderConfig } from '../../ai/types';
 import {
   fetchAiTranslation,
+  normalizeWikiAiTargetLang,
   saveAiTranslation,
   type WikiAiTranslationRecord,
   type WikiServantDetail,
@@ -11,13 +13,22 @@ import {
 
 const JAPANESE_KANA_RE = /[\u3040-\u309f\u30a0-\u30ff]/;
 
+function tvoice(key: string, fallback: string): string {
+  if (!i18n.isInitialized) return fallback;
+  return i18n.t(key, { ns: 'fgaa', defaultValue: fallback });
+}
+
 function containsJapanese(text?: string | null): boolean {
   return Boolean(text && JAPANESE_KANA_RE.test(text));
 }
 
 export class VoiceAiNotConfiguredError extends Error {
   constructor(
-    message = '尚未配置 AI 翻译模型，可在「设置 → AI 助手」配置；离线日语转写不受影响。',
+    message = i18n.t('voiceAsr.line.aiNotConfigured', {
+      ns: 'fgaa',
+      defaultValue:
+        'AI translation model is not configured yet (Settings → AI Assistant). Offline Japanese ASR still works.',
+    }),
   ) {
     super(message);
     this.name = 'AiNotConfiguredError';
@@ -30,6 +41,7 @@ import {
   VOICE_DOWNLOAD_PROGRESS_EVENT,
   VOICE_MODEL_ORDER,
   VOICE_MODEL_SPECS,
+  type CommunityVoiceAlternative,
   type ResolvedVoiceLineDisplay,
   type VoiceAsrStatus,
   type VoiceAudioPlan,
@@ -51,13 +63,16 @@ import {
   type VoiceRestoreOriginalInput,
   type VoiceSaveRevisionInput,
   type VoiceSelectModelResult,
+  type VoiceSourceProvenanceInfo,
   type VoiceSyncImportResult,
   type VoiceSyncPayload,
   type VoiceTranscribeLineInput,
   type VoiceTranscribeResult,
   type VoiceTranscriptRecord,
   type VoiceUpdateSettingsInput,
+  type VoiceZhSourceKind,
 } from './types';
+import type { ResolvedTextField, ResolvedVoiceTranscript } from '../localization/types';
 
 // ============================================================================
 // 1. Voice ASR Host Bridge Interface (exact 1:1 mirror of 22 fgaa_voice_* IPCs)
@@ -675,8 +690,28 @@ export function resolveVoiceLineDisplay(params: {
   transcript?: VoiceTranscriptRecord | null;
   aiTranslatedZh?: string | null;
   activeModelId?: VoiceModelId | null;
+  /** Optional community JP voice transcript resolved by Rust WikiLocalizationResolver. */
+  communityVoice?: ResolvedVoiceTranscript | null;
+  /** Optional resolved ZH subtitle field (`voice:<key>:subtitle`) from WikiLocalizationResolver. */
+  resolvedZhField?: ResolvedTextField | null;
+  /** Optional local manual Chinese override text (highest non-official priority). */
+  manualZhText?: string | null;
+  /** Preference when both local ASR and community JP transcript exist. */
+  voiceJpPriority?: 'community_proofread_first' | 'local_asr_first';
+  /** When false, disables community/AI overlay so player sees upstream/original text. */
+  overlayEnabled?: boolean;
 }): ResolvedVoiceLineDisplay {
-  const { line, transcript, aiTranslatedZh, activeModelId } = params;
+  const {
+    line,
+    transcript,
+    aiTranslatedZh,
+    activeModelId,
+    communityVoice,
+    resolvedZhField,
+    manualZhText,
+    voiceJpPriority = 'community_proofread_first',
+    overlayEnabled = true,
+  } = params;
 
   const rawSub = (line.subtitle ?? '').trim();
   const explicitJp = (line.subtitleJp ?? '').trim();
@@ -709,16 +744,105 @@ export function resolveVoiceLineDisplay(params: {
   const manualRevText = transcript?.manualRevision?.text?.trim() || null;
   const hasManualRevision = Boolean(manualRevText);
 
+  const communityText =
+    overlayEnabled && communityVoice?.textJp?.trim() ? communityVoice.textJp.trim() : null;
+  const isCommunitySource = Boolean(
+    communityText &&
+      communityVoice &&
+      (communityVoice.provenance?.sourceKind === 'single_pack' ||
+        communityVoice.provenance?.sourceKind === 'subscription' ||
+        !communityVoice.provenance),
+  );
+  const communityTranscript: CommunityVoiceAlternative | null =
+    communityText && communityVoice && isCommunitySource
+      ? {
+          textJp: communityText,
+          origin: communityVoice.origin,
+          sourceLabel:
+            communityVoice.provenance?.sourceLabel ||
+            tvoice('voiceAsr.line.sources.communityAsr', 'Community Transcript'),
+          sourceId: communityVoice.provenance?.sourceId,
+          author: communityVoice.provenance?.author ?? null,
+          model: communityVoice.provenance?.model ?? null,
+          updatedAt: communityVoice.provenance?.updatedAt ?? null,
+          audioContentSha256: communityVoice.audioContentSha256,
+          unreliable: communityVoice.unreliable,
+          notes: communityVoice.notes,
+        }
+      : null;
+
+  const communityAlternatives: CommunityVoiceAlternative[] = (
+    communityVoice?.alternatives ?? []
+  )
+    .filter((alt) => Boolean(alt.textJp?.trim()))
+    .map((alt) => ({
+      textJp: alt.textJp.trim(),
+      origin: alt.origin,
+      sourceLabel: alt.sourceLabel,
+      sourceId: alt.sourceId,
+      author: alt.author ?? null,
+      updatedAt: alt.updatedAt ?? null,
+    }));
+
+  const localAudioSha = (
+    transcript?.audioContentSha256 ||
+    selectedAsr?.audioContentSha256 ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const communityAudioSha = (communityTranscript?.audioContentSha256 ?? '').trim().toLowerCase();
+  const audioShaMismatch = Boolean(
+    localAudioSha && communityAudioSha && localAudioSha !== communityAudioSha,
+  );
+
   let displayJp: string | null = null;
   let jpSourceKind: ResolvedVoiceLineDisplay['jpSourceKind'] = null;
   let jpModelId: VoiceModelId | null = null;
+  let jpProvenance: VoiceSourceProvenanceInfo | null = null;
   let unreliable = false;
   let unreliableReasons: string[] = [];
+
+  const useCommunityJp = () => {
+    if (!communityTranscript || !communityVoice) return;
+    displayJp = communityTranscript.textJp;
+    jpSourceKind =
+      communityTranscript.origin === 'human_proofread' ? 'community_proofread' : 'community_asr';
+    jpProvenance = {
+      sourceLabel: communityTranscript.sourceLabel,
+      sourceId: communityTranscript.sourceId,
+      author: communityTranscript.author,
+      model: communityTranscript.model,
+      quality: communityVoice.provenance?.quality,
+      origin: communityTranscript.origin,
+      originUrl: communityVoice.provenance?.originUrl ?? null,
+      updatedAt: communityTranscript.updatedAt,
+    };
+    unreliable = Boolean(communityTranscript.unreliable);
+    unreliableReasons = communityTranscript.notes ? [communityTranscript.notes] : [];
+  };
+
+  const useLocalAsrJp = () => {
+    if (!selectedAsr) return;
+    displayJp = selectedAsr.text;
+    jpModelId = selectedAsr.modelId === 'kotoba' ? 'kotoba' : 'small';
+    jpSourceKind = jpModelId;
+    jpProvenance = {
+      sourceLabel: tvoice(`voiceAsr.models.${jpModelId}.title`, VOICE_MODEL_SPECS[jpModelId].titleEn),
+      model: selectedAsr.modelVersion || VOICE_MODEL_SPECS[jpModelId].actualModelName,
+      updatedAt: selectedAsr.createdAt,
+    };
+    unreliable = Boolean(selectedAsr.unreliable);
+    unreliableReasons = Array.isArray(selectedAsr.unreliableReasons)
+      ? [...selectedAsr.unreliableReasons]
+      : [];
+  };
 
   if (hasUpstreamJp) {
     // Upstream official Japanese subtitle is ALWAYS preserved and displayed directly.
     displayJp = upstreamJp;
     jpSourceKind = 'upstream';
+    jpProvenance = { sourceLabel: tvoice('voiceAsr.provenance.officialSubtitle', 'Official Subtitle') };
   } else if (manualRevText) {
     displayJp = manualRevText;
     jpSourceKind = 'manual';
@@ -728,25 +852,77 @@ export function resolveVoiceLineDisplay(params: {
         : selectedAsr?.modelId === 'small'
           ? 'small'
           : null;
+    jpProvenance = {
+      sourceLabel: tvoice('voiceAsr.provenance.localManual', 'Local Manual Revision'),
+      model: transcript?.manualRevision?.baseModelId
+        ? String(transcript.manualRevision.baseModelId)
+        : null,
+      updatedAt: transcript?.manualRevision?.updatedAt ?? transcript?.updatedAt ?? null,
+    };
+  } else if (selectedAsr && communityTranscript) {
+    // §2.2 B #3: Configurable preference when both local ASR and community transcript exist
+    if (
+      voiceJpPriority !== 'local_asr_first' &&
+      communityTranscript.origin === 'human_proofread'
+    ) {
+      useCommunityJp();
+    } else {
+      useLocalAsrJp();
+    }
+  } else if (communityTranscript) {
+    useCommunityJp();
   } else if (selectedAsr) {
-    displayJp = selectedAsr.text;
-    jpModelId = selectedAsr.modelId === 'kotoba' ? 'kotoba' : 'small';
-    jpSourceKind = jpModelId;
-    unreliable = Boolean(selectedAsr.unreliable);
-    unreliableReasons = Array.isArray(selectedAsr.unreliableReasons)
-      ? [...selectedAsr.unreliableReasons]
-      : [];
+    useLocalAsrJp();
   }
 
   let displayZh: string | null = null;
-  let zhSourceKind: 'upstream' | 'ai' | null = null;
+  let zhSourceKind: VoiceZhSourceKind | null = null;
+  let zhProvenance: VoiceSourceProvenanceInfo | null = null;
+  let zhStale = false;
+
   if (upstreamCn) {
     displayZh = upstreamCn;
     zhSourceKind = 'upstream';
-  } else if (aiTranslatedZh && aiTranslatedZh.trim()) {
+    zhProvenance = { sourceLabel: tvoice('voiceAsr.provenance.officialText', 'Official') };
+  } else if (overlayEnabled && manualZhText?.trim()) {
+    displayZh = manualZhText.trim();
+    zhSourceKind = 'local_manual';
+    zhProvenance = { sourceLabel: tvoice('voiceAsr.provenance.localManual', 'Local Manual Revision') };
+  } else if (overlayEnabled && resolvedZhField?.text?.trim()) {
+    displayZh = resolvedZhField.text.trim();
+    const prov = resolvedZhField.provenance;
+    const sk = prov?.sourceKind;
+    if (sk === 'local_manual') {
+      zhSourceKind = 'local_manual';
+    } else if (sk === 'local_ai') {
+      zhSourceKind = 'ai';
+    } else if (prov?.quality === 'human_proofread' || prov?.quality === 'ai_with_proofread') {
+      zhSourceKind = 'community_proofread';
+    } else {
+      zhSourceKind = 'community_ai';
+    }
+    zhStale = Boolean(resolvedZhField.stale) && zhSourceKind !== 'local_manual';
+    zhProvenance = prov
+      ? {
+          sourceLabel: prov.sourceLabel,
+          sourceId: prov.sourceId,
+          author: prov.author ?? null,
+          model: prov.model ?? null,
+          quality: prov.quality,
+          origin: prov.origin,
+          originUrl: prov.originUrl ?? null,
+          updatedAt: prov.updatedAt ?? null,
+          stale: zhStale,
+        }
+      : null;
+  } else if (overlayEnabled && aiTranslatedZh && aiTranslatedZh.trim()) {
     displayZh = aiTranslatedZh.trim();
     zhSourceKind = 'ai';
+    zhProvenance = { sourceLabel: tvoice('voiceAsr.provenance.localAi', 'Local AI Translation') };
   }
+
+  const comparableCount =
+    (smallResult ? 1 : 0) + (kotobaResult ? 1 : 0) + (communityTranscript ? 1 : 0);
 
   return {
     upstreamJp,
@@ -755,8 +931,16 @@ export function resolveVoiceLineDisplay(params: {
     displayJp,
     jpSourceKind,
     jpModelId,
+    jpProvenance,
     displayZh,
     zhSourceKind,
+    zhProvenance,
+    zhStale,
+    communityTranscript,
+    communityAlternatives,
+    hasCommunityTranscript: Boolean(communityTranscript),
+    audioShaMismatch,
+    hasComparableSources: comparableCount >= 2 || Boolean(communityTranscript),
     unreliable,
     unreliableReasons,
     hasManualRevision,
@@ -818,28 +1002,81 @@ export interface SingleVoiceAiTranslateDeps {
     systemPrompt: string;
     userPrompt: string;
   }) => Promise<string>;
-  fetchRecord?: (id: number) => Promise<WikiAiTranslationRecord | null>;
-  saveRecord?: (record: WikiAiTranslationRecord) => Promise<WikiAiTranslationRecord>;
+  fetchRecord?: (id: number, lang?: string) => Promise<WikiAiTranslationRecord | null>;
+  saveRecord?: (record: WikiAiTranslationRecord, lang?: string) => Promise<WikiAiTranslationRecord>;
+}
+
+export function buildVoiceAiTranslationSystemPrompt(lang?: string | null): string {
+  const code = normalizeWikiAiTargetLang(lang);
+  if (code === 'ja-JP') {
+    return '';
+  }
+  const targetMap: Record<
+    Exclude<ReturnType<typeof normalizeWikiAiTargetLang>, 'ja-JP'>,
+    { label: string; officialFirst: string; closingRule: string }
+  > = {
+    'zh-CN': {
+      label: '简体中文 (zh-CN)',
+      officialFirst: '优先采用 FGO 国服（简中）官方术语，其次参考 Mooncell 常用译名',
+      closingRule: '最终输出语言必须严格为「简体中文 (zh-CN)」，仅输出译文正文，不要混杂日文、繁体中文或附加任何解释。',
+    },
+    'zh-TW': {
+      label: '繁體中文 (zh-TW)',
+      officialFirst: '优先采用 FGO 台服（繁中）官方术语，其次参考 Mooncell 繁中常用译名',
+      closingRule: '最终输出语言必须严格为「繁體中文 (zh-TW)」，仅输出译文正文，不要混杂简体中文、日文或附加任何解释。',
+    },
+    'en-US': {
+      label: 'English (en-US)',
+      officialFirst: '优先采用 FGO 美服（NA）官方术语，其次参考 Atlas Academy / Mooncell 英文常用译名',
+      closingRule: 'Final output language MUST be strictly English (en-US) only. Output ONLY the English translation with no Chinese, Japanese, or extra commentary.',
+    },
+    'ko-KR': {
+      label: '한국어 (ko-KR)',
+      officialFirst: '优先采用 FGO 韩服（KR）官方术语，其次参考 Mooncell / 社区常用译名',
+      closingRule: '최종 출력 언어는 반드시 한국어(ko-KR)로만 작성하고 번역문 본문만 출력하세요（最终输出语言必须严格为韩语 ko-KR，不得混杂中文、日文或附加解释）。',
+    },
+  };
+  const spec = targetMap[code];
+  return [
+    '你是资深 Fate/Grand Order (FGO) 从者语音翻译专家。',
+    `请将玩家提供的单条日文角色台词准确、自然地翻译为 ${spec.label}：`,
+    `1. 术语规范：${spec.officialFirst}；严格遵循用户提示中给出的从者名称与宝具专有名词。`,
+    '2. 忠实还原角色的性格、口吻、敬语与文学美感，完整保留原有换行格式，不增删剧情内容。',
+    `3. 最终输出语言要求：${spec.closingRule}`,
+  ].join('\n');
 }
 
 /**
- * Translates a single approved Japanese voice line into Chinese on explicit player request.
- * Sends ONLY the approved line text and minimal necessary FGO terminology (servant/NP names).
+ * Translates a single approved Japanese voice line into the active global UI language (`i18n.language`)
+ * on explicit player request. Sends ONLY the approved line text and minimal necessary FGO terminology.
+ * When active language is `ja-JP`, returns a no-op without invoking AI or modifying cache.
  */
 export async function translateSingleVoiceLineWithAi(params: {
   servant: Pick<WikiServantDetail, 'id' | 'name' | 'nameJp' | 'noblePhantasms'>;
   voiceKey: string;
   voiceName?: string;
   japaneseText: string;
+  targetLanguage?: string;
   deps?: SingleVoiceAiTranslateDeps;
 }): Promise<{
   translatedText: string;
-  record: WikiAiTranslationRecord;
+  record: WikiAiTranslationRecord | null;
   sentUserPrompt: string;
+  skipped?: boolean;
 }> {
   const cleanJp = params.japaneseText.trim();
   if (!cleanJp) {
     throw new Error('VOICE_TRANSLATE_EMPTY_TEXT');
+  }
+
+  const targetLang = normalizeWikiAiTargetLang(params.targetLanguage);
+  if (targetLang === 'ja-JP') {
+    return {
+      translatedText: cleanJp,
+      record: null,
+      sentUserPrompt: '',
+      skipped: true,
+    };
   }
 
   const config = params.deps?.loadConfig
@@ -852,13 +1089,19 @@ export async function translateSingleVoiceLineWithAi(params: {
     .map((np) => `${np.originalName || np.name}${np.name && np.name !== np.originalName ? `(${np.name})` : ''}`)
     .filter(Boolean);
 
-  const systemPrompt =
-    '你是 FGO 从者语音翻译助手。请将玩家提供的单条日文角色台词准确、自然地翻译为简体中文，仅输出中文译文，不要附加解释。';
+  const targetLabelMap: Record<Exclude<typeof targetLang, 'ja-JP'>, string> = {
+    'zh-CN': '简体中文 (zh-CN)',
+    'zh-TW': '繁體中文 (zh-TW)',
+    'en-US': 'English (en-US)',
+    'ko-KR': '한국어 (ko-KR)',
+  };
+  const systemPrompt = buildVoiceAiTranslationSystemPrompt(targetLang);
   const userPrompt = [
-    `从者：${params.servant.name}${params.servant.nameJp ? ` (${params.servant.nameJp})` : ''}`,
-    npTerms.length > 0 ? `必要术语：${npTerms.join('、')}` : '',
-    params.voiceName ? `语音条目：${params.voiceName}` : '',
-    `待翻译日文：\n${cleanJp}`,
+    `Servant: ${params.servant.name}${params.servant.nameJp ? ` (${params.servant.nameJp})` : ''}`,
+    npTerms.length > 0 ? `Terms: ${npTerms.join(', ')}` : '',
+    params.voiceName ? `Line: ${params.voiceName}` : '',
+    `Japanese:\n${cleanJp}`,
+    `Output strictly in ${targetLabelMap[targetLang]} only.`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -889,21 +1132,25 @@ export async function translateSingleVoiceLineWithAi(params: {
       ).content;
 
   const translatedText = rawReply.trim().replace(/^["「]|["」]$/g, '').trim() || rawReply.trim();
-  const existing = await (params.deps?.fetchRecord ?? ((id) => fetchAiTranslation('servant', id)))(
-    params.servant.id,
-  );
+  const existing = await (
+    params.deps?.fetchRecord ?? ((id, lang) => fetchAiTranslation('servant', id, lang))
+  )(params.servant.id, targetLang);
   const nextRecord: WikiAiTranslationRecord = {
     kind: 'servant',
     id: params.servant.id,
     enabled: existing?.enabled ?? true,
     model,
     updatedAt: new Date().toISOString(),
+    targetLang,
     fields: {
       ...(existing?.fields ?? {}),
       [`voice:${params.voiceKey}:subtitle`]: translatedText,
     },
+    ...(existing?.manualFields ? { manualFields: { ...existing.manualFields } } : {}),
   };
-  const saved = await (params.deps?.saveRecord ?? saveAiTranslation)(nextRecord);
+  const saved = await (
+    params.deps?.saveRecord ?? ((rec, lang) => saveAiTranslation(rec, lang))
+  )(nextRecord, targetLang);
 
   return {
     translatedText,

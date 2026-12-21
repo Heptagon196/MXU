@@ -2,6 +2,7 @@
 //! `compressedComments`, `attachment`, `githubRepo`) with dual-track GraphQL
 //! (token) and public HTML (`scraper`, guest) support.
 
+use crate::app_lang::{current_app_lang, tr, AppLang};
 use crate::commands::app_config::AppConfigState;
 use crate::fgaa_storage::storage_root;
 use crate::ugc::github::{
@@ -29,6 +30,8 @@ const BASE64_WRAP_COLS: usize = 76;
 pub const MARKER_PARTY: &str = "<!-- fgaa-ugc-party -->";
 pub const MARKER_COLLECTION: &str = "<!-- fgaa-ugc-collection -->";
 pub const MARKER_SKILL: &str = "<!-- fgaa-ugc-skill -->";
+pub const MARKER_SERVANT_LOCALIZATION: &str = "<!-- fgaa-ugc-servant-loc -->";
+pub const MARKER_LOCALIZATION_REPO: &str = "<!-- fgaa-ugc-localization-repo -->";
 
 const META_BEGIN: &str = "FGAA-META-BEGIN";
 const META_END: &str = "FGAA-META-END";
@@ -209,12 +212,18 @@ fn marker_comment_for(marker: &str) -> Result<&'static str, String> {
         "party" => Ok(MARKER_PARTY),
         "collection" => Ok(MARKER_COLLECTION),
         "skill" => Ok(MARKER_SKILL),
+        "servant_localization" => Ok(MARKER_SERVANT_LOCALIZATION),
+        "localization_repo" => Ok(MARKER_LOCALIZATION_REPO),
         other => Err(format!("UGC_INVALID_MARKER: Unsupported marker '{other}'")),
     }
 }
 
 fn detect_marker(body: &str) -> Option<&'static str> {
-    if body.contains(MARKER_COLLECTION) {
+    if body.contains(MARKER_LOCALIZATION_REPO) {
+        Some("localization_repo")
+    } else if body.contains(MARKER_SERVANT_LOCALIZATION) {
+        Some("servant_localization")
+    } else if body.contains(MARKER_COLLECTION) {
         Some("collection")
     } else if body.contains(MARKER_SKILL) {
         Some("skill")
@@ -252,11 +261,21 @@ pub fn gunzip_bytes_limited(compressed: &[u8], max_bytes: usize) -> Result<Vec<u
     let mut out = Vec::new();
     limited
         .read_to_end(&mut out)
-        .map_err(|e| format!("UGC_GZIP_DECODE_ERROR: 压缩数据损坏或无法解压: {e}"))?;
+        .map_err(|e| match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_GZIP_DECODE_ERROR: 压缩数据损坏或无法解压: {e}"),
+            AppLang::ZhTw => format!("UGC_GZIP_DECODE_ERROR: 壓縮資料損毀或無法解壓縮: {e}"),
+            AppLang::EnUs => format!("UGC_GZIP_DECODE_ERROR: Compressed data is corrupted or cannot be decompressed: {e}"),
+            AppLang::JaJp => format!("UGC_GZIP_DECODE_ERROR: 圧縮データが破損しているか解凍できません: {e}"),
+            AppLang::KoKr => format!("UGC_GZIP_DECODE_ERROR: 압축 데이터가 손상되었거나 압축 해제할 수 없습니다: {e}"),
+        })?;
     if out.len() > max_bytes {
-        return Err(format!(
-            "UGC_PAYLOAD_TOO_LARGE: 解压后载荷超过上限 ({max_bytes} bytes)"
-        ));
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_PAYLOAD_TOO_LARGE: 解压后载荷超过上限 ({max_bytes} bytes)"),
+            AppLang::ZhTw => format!("UGC_PAYLOAD_TOO_LARGE: 解壓後酬載超過上限 ({max_bytes} bytes)"),
+            AppLang::EnUs => format!("UGC_PAYLOAD_TOO_LARGE: Decompressed payload exceeds limit ({max_bytes} bytes)"),
+            AppLang::JaJp => format!("UGC_PAYLOAD_TOO_LARGE: 解凍後のペイロードが上限 ({max_bytes} bytes) を超えています"),
+            AppLang::KoKr => format!("UGC_PAYLOAD_TOO_LARGE: 압축 해제된 페이로드가 한도({max_bytes} bytes)를 초과했습니다"),
+        });
     }
     Ok(out)
 }
@@ -281,12 +300,26 @@ fn unzip_first_json_limited(zip_bytes: &[u8], max_bytes: usize) -> Result<Vec<u8
                 .read_to_end(&mut out)
                 .map_err(|e| format!("UGC_ZIP_DECODE_ERROR: {e}"))?;
             if out.len() > max_bytes {
-                return Err("UGC_PAYLOAD_TOO_LARGE: ZIP 解压内容超过 10 MiB 上限".into());
+                return Err(tr(
+                    "UGC_PAYLOAD_TOO_LARGE: ZIP 解压内容超过 10 MiB 上限",
+                    "UGC_PAYLOAD_TOO_LARGE: ZIP 解壓內容超過 10 MiB 上限",
+                    "UGC_PAYLOAD_TOO_LARGE: Decompressed ZIP content exceeds 10 MiB limit",
+                    "UGC_PAYLOAD_TOO_LARGE: ZIP の展開内容が 10 MiB 上限を超えています",
+                    "UGC_PAYLOAD_TOO_LARGE: ZIP 압축 해제 내용이 10 MiB 한도를 초과했습니다",
+                )
+                .into());
             }
             return Ok(out);
         }
     }
-    Err("UGC_ZIP_EMPTY: ZIP 附件中未找到有效 JSON 文件".into())
+    Err(tr(
+        "UGC_ZIP_EMPTY: ZIP 附件中未找到有效 JSON 文件",
+        "UGC_ZIP_EMPTY: ZIP 附件中找不到有效 JSON 檔案",
+        "UGC_ZIP_EMPTY: No valid JSON file found in ZIP attachment",
+        "UGC_ZIP_EMPTY: ZIP 添付ファイル内に有効な JSON ファイルが見つかりません",
+        "UGC_ZIP_EMPTY: ZIP 첨부 파일에서 유효한 JSON 파일을 찾을 수 없습니다",
+    )
+    .into())
 }
 
 pub fn extract_block(text: &str, begin: &str, end: &str) -> Option<String> {
@@ -316,7 +349,15 @@ fn format_body_template(
         body.push_str("\n\n");
     }
     body.push_str(marker_comment);
-    body.push_str("\n\n<details>\n<summary>FGAA 社区数据（由客户端自动解析）</summary>\n\n");
+    body.push_str("\n\n<details>\n<summary>");
+    body.push_str(tr(
+        "FGAA 社区数据（由客户端自动解析）",
+        "FGAA 社群資料（由用戶端自動解析）",
+        "FGAA Community Data (auto-parsed by client)",
+        "FGAA コミュニティデータ（クライアントにより自動解析）",
+        "FGAA 커뮤니티 데이터 (클라이언트 자동 파싱)",
+    ));
+    body.push_str("</summary>\n\n");
     body.push_str(META_BEGIN);
     body.push('\n');
     body.push_str(meta_json);
@@ -390,12 +431,16 @@ pub fn encode_submission_plan(
             .as_deref()
             .unwrap_or(match payload.marker.as_str() {
                 "skill" => "ai_skill_single",
+                "localization_repo" => "wiki_localization_repo",
                 _ => "party_collection",
             })
             .to_string();
         if !matches!(
             expected_kind.as_str(),
-            "party_collection" | "ai_skill_single" | "ai_skill_directory"
+            "party_collection"
+                | "ai_skill_single"
+                | "ai_skill_directory"
+                | "wiki_localization_repo"
         ) {
             return Err(format!(
                 "UGC_INVALID_REPO_KIND: Unsupported expectedKind '{expected_kind}'"
@@ -413,11 +458,27 @@ pub fn encode_submission_plan(
     let data = payload
         .data
         .as_ref()
-        .ok_or_else(|| "UGC_MISSING_PAYLOAD: 非仓库索引帖必须提供 data 载荷".to_string())?;
+        .ok_or_else(|| {
+            tr(
+                "UGC_MISSING_PAYLOAD: 非仓库索引帖必须提供 data 载荷",
+                "UGC_MISSING_PAYLOAD: 非儲存庫索引貼文必須提供 data 酬載",
+                "UGC_MISSING_PAYLOAD: Non-repository index posts must provide a data payload",
+                "UGC_MISSING_PAYLOAD: リポジトリインデックス以外の投稿には data ペイロードが必要です",
+                "UGC_MISSING_PAYLOAD: 저장소 인덱스 외의 게시글에는 data 페이로드가 필요합니다",
+            )
+            .to_string()
+        })?;
     let raw_json = serde_json::to_string(data).map_err(|e| format!("UGC_SERIALIZE_ERROR: {e}"))?;
     let raw_bytes = raw_json.as_bytes();
     if raw_bytes.len() > MAX_TOTAL_FETCH_BYTES {
-        return Err("UGC_PAYLOAD_TOO_LARGE: 载荷超过 10 MiB 上限".into());
+        return Err(tr(
+            "UGC_PAYLOAD_TOO_LARGE: 载荷超过 10 MiB 上限",
+            "UGC_PAYLOAD_TOO_LARGE: 酬載超過 10 MiB 上限",
+            "UGC_PAYLOAD_TOO_LARGE: Payload exceeds 10 MiB limit",
+            "UGC_PAYLOAD_TOO_LARGE: ペイロードが 10 MiB 上限を超えています",
+            "UGC_PAYLOAD_TOO_LARGE: 페이로드가 10 MiB 한도를 초과했습니다",
+        )
+        .into());
     }
     let raw_sha256 = sha256_hex(raw_bytes);
 
@@ -545,6 +606,7 @@ pub fn build_manual_submission_plan(
     payload: &UgcPublishPayload,
 ) -> Result<UgcManualSubmission, String> {
     let plan = encode_submission_plan(title, introduction, payload)?;
+    let lang = crate::app_lang::current_app_lang();
     match plan {
         EncodedSubmissionPlan::GithubRepo { body } => Ok(UgcManualSubmission {
             title: title.to_string(),
@@ -554,7 +616,15 @@ pub fn build_manual_submission_plan(
             attachment_file_name: None,
             attachment_base64: None,
             attachment_sha256: None,
-            instructions: "在 GitHub Discussions 新建帖子，粘贴上方标题和正文即可发布仓库订阅索引帖。".into(),
+            instructions: lang
+                .pick(
+                    "在 GitHub Discussions 新建帖子，粘贴上方标题和正文即可发布仓库订阅索引帖。",
+                    "在 GitHub Discussions 建立新貼文，貼上上方標題與內文即可發佈儲存庫訂閱索引貼文。",
+                    "Create a new GitHub Discussion and paste the title and body above to publish the repository index post.",
+                    "GitHub Discussions で新規投稿を作成し、上のタイトルと本文を貼り付けてリポジトリ購読インデックスを公開してください。",
+                    "GitHub Discussions에서 새 게시글을 만들고 위 제목과 본문을 붙여넣어 저장소 구독 인덱스 게시글을 게시하세요.",
+                )
+                .into(),
         }),
         EncodedSubmissionPlan::Inline { body } => Ok(UgcManualSubmission {
             title: title.to_string(),
@@ -564,7 +634,15 @@ pub fn build_manual_submission_plan(
             attachment_file_name: None,
             attachment_base64: None,
             attachment_sha256: None,
-            instructions: "在 GitHub Discussions 新建帖子，直接复制粘贴标题和正文即可发布。".into(),
+            instructions: lang
+                .pick(
+                    "在 GitHub Discussions 新建帖子，直接复制粘贴标题和正文即可发布。",
+                    "在 GitHub Discussions 建立新貼文，直接複製貼上標題與內文即可發佈。",
+                    "Create a new GitHub Discussion and copy-paste the title and body to publish.",
+                    "GitHub Discussions で新規投稿を作成し、タイトルと本文をそのまま貼り付けて公開してください。",
+                    "GitHub Discussions에서 새 게시글을 만들고 제목과 본문을 복사해 붙여넣어 게시하세요.",
+                )
+                .into(),
         }),
         EncodedSubmissionPlan::CompressedInline { body } => Ok(UgcManualSubmission {
             title: title.to_string(),
@@ -574,7 +652,15 @@ pub fn build_manual_submission_plan(
             attachment_file_name: None,
             attachment_base64: None,
             attachment_sha256: None,
-            instructions: "正文已自动 gzip 压缩打包，在 GitHub Discussions 新建帖子并完整粘贴即可。".into(),
+            instructions: lang
+                .pick(
+                    "正文已自动 gzip 压缩打包，在 GitHub Discussions 新建帖子并完整粘贴即可。",
+                    "內文已自動 gzip 壓縮打包，在 GitHub Discussions 建立新貼文並完整貼上即可。",
+                    "The body is automatically gzip-compressed; create a new GitHub Discussion and paste the full text.",
+                    "本文は自動的に gzip 圧縮されています。GitHub Discussions で新規投稿を作成し、全文を貼り付けてください。",
+                    "본문이 자동으로 gzip 압축되었습니다. GitHub Discussions에서 새 게시글을 만들고 전체 내용을 붙여넣으세요.",
+                )
+                .into(),
         }),
         EncodedSubmissionPlan::CompressedComments {
             placeholder_body,
@@ -593,7 +679,15 @@ pub fn build_manual_submission_plan(
                 attachment_file_name: None,
                 attachment_base64: None,
                 attachment_sha256: None,
-                instructions: "内容较大已自动分片：请先用正文创建 Discussion 主帖，然后按顺序逐条回复下方所有分片评论。".into(),
+                instructions: lang
+                    .pick(
+                        "内容较大已自动分片：请先用正文创建 Discussion 主帖，然后按顺序逐条回复下方所有分片评论。",
+                        "內容較大已自動分片：請先用內文建立 Discussion 主貼文，然後依序逐條回覆下方所有分片留言。",
+                        "Payload was automatically split into chunks: create the main Discussion with the body first, then reply with each chunk comment in order.",
+                        "データが大きいため自動分割されました。まず本文でディスカッションを作成し、続けて下の分割コメントを順番に返信してください。",
+                        "데이터가 커서 자동 분할되었습니다. 먼저 본문으로 Discussion 메인 글을 작성한 뒤 아래 분할 댓글을 순서대로 등록하세요.",
+                    )
+                    .into(),
             })
         }
         EncodedSubmissionPlan::Attachment {
@@ -611,7 +705,15 @@ pub fn build_manual_submission_plan(
                 attachment_file_name: Some(file_name),
                 attachment_base64: Some(b64),
                 attachment_sha256: Some(raw_sha256),
-                instructions: "内容超出评论分片上限：请导出 .json.gz 附件并拖拽上传到 GitHub Discussion 编辑器，然后将生成的 https://github.com/user-attachments/... 链接填入正文 FGAA-MANIFEST 的 url 字段中。".into(),
+                instructions: lang
+                    .pick(
+                        "内容超出评论分片上限：请导出 .json.gz 附件并拖拽上传到 GitHub Discussion 编辑器，然后将生成的 https://github.com/user-attachments/... 链接填入正文 FGAA-MANIFEST 的 url 字段中。",
+                        "內容超出留言分片上限：請匯出 .json.gz 附件並拖曳上傳至 GitHub Discussion 編輯器，再將產生的 https://github.com/user-attachments/... 連結填入內文 FGAA-MANIFEST 的 url 欄位。",
+                        "Payload exceeds comment chunk limits: export the .json.gz attachment, drag-upload it into the GitHub Discussion editor, and paste the generated https://github.com/user-attachments/... URL into the FGAA-MANIFEST url field.",
+                        "コメント分割の上限を超えました。.json.gz 添付ファイルを書き出して GitHub Discussion エディタにアップロードし、生成された https://github.com/user-attachments/... URL を本文 FGAA-MANIFEST の url 欄に記入してください。",
+                        "댓글 분할 한도를 초과했습니다. .json.gz 첨부 파일을 내보내 GitHub Discussion 편집기에 업로드한 뒤 생성된 https://github.com/user-attachments/... URL을 본문 FGAA-MANIFEST의 url 필드에 입력하세요.",
+                    )
+                    .into(),
             })
         }
     }
@@ -622,6 +724,8 @@ fn extract_introduction(body: &str) -> String {
         body.find(MARKER_PARTY),
         body.find(MARKER_COLLECTION),
         body.find(MARKER_SKILL),
+        body.find(MARKER_SERVANT_LOCALIZATION),
+        body.find(MARKER_LOCALIZATION_REPO),
         body.find("<details>"),
         body.find(META_BEGIN),
     ]
@@ -635,7 +739,8 @@ fn extract_introduction(body: &str) -> String {
     raw.trim().to_string()
 }
 
-/// Parses `[配队][CN][90++/6加成] 剑美杜莎3T`, `[合集][CN][8队] ...`, `[Skill][无限池] ...`
+/// Parses `[配队][CN][90++/6加成] 剑美杜莎3T`, `[合集][CN][8队] ...`, `[Skill][无限池] ...`,
+/// `[汉化][No.428][技/绊/语JP/语CN] ...`, `[汉化仓][简中][86骑] ...`
 pub fn parse_title_hints(title: &str, fallback_kind: &str) -> (String, Option<String>, Vec<String>) {
     let bracket_re = Regex::new(r"\[([^\[\]]+)\]").unwrap();
     let brackets: Vec<String> = bracket_re
@@ -646,6 +751,7 @@ pub fn parse_title_hints(title: &str, fallback_kind: &str) -> (String, Option<St
 
     let mut item_type = match fallback_kind {
         "skill" => "skill".to_string(),
+        "localization" => "servant_localization".to_string(),
         _ => "party".to_string(),
     };
     let mut region = None;
@@ -659,6 +765,10 @@ pub fn parse_title_hints(title: &str, fallback_kind: &str) -> (String, Option<St
             item_type = "party".into();
         } else if lower == "skill" || token == "技能" || token == "ai技能" {
             item_type = "skill".into();
+        } else if token == "汉化仓" || lower == "localization_repo" {
+            item_type = "localization_repo".into();
+        } else if token == "汉化" || lower == "servant_localization" || lower == "localization" {
+            item_type = "servant_localization".into();
         } else if matches!(lower.as_str(), "cn" | "jp" | "tw" | "na" | "kr") {
             region = Some(lower);
         } else {
@@ -674,18 +784,27 @@ pub fn parse_discussion_url(
     raw_url: &str,
     allow_insecure_loopback: bool,
 ) -> Result<(String, String, u64), String> {
-    let parsed = Url::parse(raw_url.trim())
-        .map_err(|e| format!("UGC_INVALID_DISCUSSION_URL: 无效的链接格式: {e}"))?;
+    let parsed = Url::parse(raw_url.trim()).map_err(|e| match current_app_lang() {
+        AppLang::ZhCn => format!("UGC_INVALID_DISCUSSION_URL: 无效的链接格式: {e}"),
+        AppLang::ZhTw => format!("UGC_INVALID_DISCUSSION_URL: 無效的連結格式: {e}"),
+        AppLang::EnUs => format!("UGC_INVALID_DISCUSSION_URL: Invalid URL format: {e}"),
+        AppLang::JaJp => format!("UGC_INVALID_DISCUSSION_URL: 無効な URL 形式です: {e}"),
+        AppLang::KoKr => format!("UGC_INVALID_DISCUSSION_URL: 잘못된 링크 형식입니다: {e}"),
+    })?;
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     let is_loopback = allow_insecure_loopback
         && parsed.scheme() == "http"
         && (host == "127.0.0.1" || host == "localhost");
     if !is_loopback {
         if parsed.scheme() != "https" || host != "github.com" {
-            return Err(
-                "UGC_INVALID_DISCUSSION_URL: 仅支持 https://github.com/<owner>/<repo>/discussions/<number> 链接"
-                    .into(),
-            );
+            return Err(tr(
+                "UGC_INVALID_DISCUSSION_URL: 仅支持 https://github.com/<owner>/<repo>/discussions/<number> 链接",
+                "UGC_INVALID_DISCUSSION_URL: 僅支援 https://github.com/<owner>/<repo>/discussions/<number> 連結",
+                "UGC_INVALID_DISCUSSION_URL: Only https://github.com/<owner>/<repo>/discussions/<number> URLs are supported",
+                "UGC_INVALID_DISCUSSION_URL: https://github.com/<owner>/<repo>/discussions/<number> 形式のリンクのみ対応しています",
+                "UGC_INVALID_DISCUSSION_URL: https://github.com/<owner>/<repo>/discussions/<number> 링크만 지원됩니다",
+            )
+            .into());
         }
     }
     let segments: Vec<&str> = parsed
@@ -693,19 +812,37 @@ pub fn parse_discussion_url(
         .map(|s| s.filter(|p| !p.is_empty()).collect())
         .unwrap_or_default();
     if segments.len() < 4 || segments[2] != "discussions" {
-        return Err(
-            "UGC_INVALID_DISCUSSION_URL: 链接格式应为 https://github.com/<owner>/<repo>/discussions/<number>"
-                .into(),
-        );
+        return Err(tr(
+            "UGC_INVALID_DISCUSSION_URL: 链接格式应为 https://github.com/<owner>/<repo>/discussions/<number>",
+            "UGC_INVALID_DISCUSSION_URL: 連結格式應為 https://github.com/<owner>/<repo>/discussions/<number>",
+            "UGC_INVALID_DISCUSSION_URL: URL format must be https://github.com/<owner>/<repo>/discussions/<number>",
+            "UGC_INVALID_DISCUSSION_URL: URL は https://github.com/<owner>/<repo>/discussions/<number> 形式である必要があります",
+            "UGC_INVALID_DISCUSSION_URL: 링크 형식은 https://github.com/<owner>/<repo>/discussions/<number> 이어야 합니다",
+        )
+        .into());
     }
     let owner = segments[0];
     let repo = segments[1];
     if !is_valid_github_owner(owner) || !is_valid_github_repo(repo) {
-        return Err("UGC_INVALID_DISCUSSION_URL: 非法的仓库名".into());
+        return Err(tr(
+            "UGC_INVALID_DISCUSSION_URL: 非法的仓库名",
+            "UGC_INVALID_DISCUSSION_URL: 無效的儲存庫名稱",
+            "UGC_INVALID_DISCUSSION_URL: Invalid repository name",
+            "UGC_INVALID_DISCUSSION_URL: 無効なリポジトリ名です",
+            "UGC_INVALID_DISCUSSION_URL: 잘못된 저장소 이름입니다",
+        )
+        .into());
     }
-    let number: u64 = segments[3]
-        .parse()
-        .map_err(|_| "UGC_INVALID_DISCUSSION_URL: 帖子编号无效".to_string())?;
+    let number: u64 = segments[3].parse().map_err(|_| {
+        tr(
+            "UGC_INVALID_DISCUSSION_URL: 帖子编号无效",
+            "UGC_INVALID_DISCUSSION_URL: 貼文編號無效",
+            "UGC_INVALID_DISCUSSION_URL: Invalid discussion number",
+            "UGC_INVALID_DISCUSSION_URL: 投稿番号が無効です",
+            "UGC_INVALID_DISCUSSION_URL: 게시글 번호가 유효하지 않습니다",
+        )
+        .to_string()
+    })?;
     Ok((owner.to_string(), repo.to_string(), number))
 }
 
@@ -725,10 +862,25 @@ pub async fn decode_discussion_payload(
     comments_by_id: &HashMap<String, String>,
     ordered_comments: &[String],
 ) -> Result<UgcLoadedDiscussion, String> {
-    let meta_str = extract_block(body, META_BEGIN, META_END)
-        .ok_or_else(|| "UGC_PROTOCOL_MISSING_META: 该帖子不包含 FGAA-META 协议头".to_string())?;
+    let meta_str = extract_block(body, META_BEGIN, META_END).ok_or_else(|| {
+        tr(
+            "UGC_PROTOCOL_MISSING_META: 该帖子不包含 FGAA-META 协议头",
+            "UGC_PROTOCOL_MISSING_META: 該貼文不包含 FGAA-META 協定標頭",
+            "UGC_PROTOCOL_MISSING_META: Discussion does not contain an FGAA-META header",
+            "UGC_PROTOCOL_MISSING_META: この投稿には FGAA-META ヘッダーが含まれていません",
+            "UGC_PROTOCOL_MISSING_META: 이 게시글에 FGAA-META 프로토콜 헤더가 없습니다",
+        )
+        .to_string()
+    })?;
     let manifest_str = extract_block(body, MANIFEST_BEGIN, MANIFEST_END).ok_or_else(|| {
-        "UGC_PROTOCOL_MISSING_MANIFEST: 该帖子不包含 FGAA-MANIFEST 协议头".to_string()
+        tr(
+            "UGC_PROTOCOL_MISSING_MANIFEST: 该帖子不包含 FGAA-MANIFEST 协议头",
+            "UGC_PROTOCOL_MISSING_MANIFEST: 該貼文不包含 FGAA-MANIFEST 協定標頭",
+            "UGC_PROTOCOL_MISSING_MANIFEST: Discussion does not contain an FGAA-MANIFEST header",
+            "UGC_PROTOCOL_MISSING_MANIFEST: この投稿には FGAA-MANIFEST ヘッダーが含まれていません",
+            "UGC_PROTOCOL_MISSING_MANIFEST: 이 게시글에 FGAA-MANIFEST 프로토콜 헤더가 없습니다",
+        )
+        .to_string()
     })?;
 
     let meta: serde_json::Value = serde_json::from_str(&meta_str)
@@ -745,6 +897,8 @@ pub async fn decode_discussion_payload(
         .unwrap_or_else(|| match meta.get("kind").and_then(|v| v.as_str()) {
             Some("fgaa.onlinePartyCollection") => "collection",
             Some("fgaa.onlineAiSkill") => "skill",
+            Some("fgaa.onlineServantLocalization") => "servant_localization",
+            Some("fgaa.onlineLocalizationRepo") => "localization_repo",
             _ => "party",
         })
         .to_string();
@@ -785,16 +939,34 @@ pub async fn decode_discussion_payload(
         }
         UgcStorageManifest::Inline { sha256, .. } => {
             let json_text = extract_block(body, JSON_BEGIN, JSON_END).ok_or_else(|| {
-                "UGC_PROTOCOL_MISSING_JSON: 缺少 FGAA-JSON 数据块".to_string()
+                tr(
+                    "UGC_PROTOCOL_MISSING_JSON: 缺少 FGAA-JSON 数据块",
+                    "UGC_PROTOCOL_MISSING_JSON: 缺少 FGAA-JSON 資料區塊",
+                    "UGC_PROTOCOL_MISSING_JSON: Missing FGAA-JSON data block",
+                    "UGC_PROTOCOL_MISSING_JSON: FGAA-JSON データブロックがありません",
+                    "UGC_PROTOCOL_MISSING_JSON: FGAA-JSON 데이터 블록이 없습니다",
+                )
+                .to_string()
             })?;
             if json_text.len() > MAX_TOTAL_FETCH_BYTES {
-                return Err("UGC_PAYLOAD_TOO_LARGE: 内联载荷超过大小上限".into());
+                return Err(tr(
+                    "UGC_PAYLOAD_TOO_LARGE: 内联载荷超过大小上限",
+                    "UGC_PAYLOAD_TOO_LARGE: 內嵌酬載超過大小上限",
+                    "UGC_PAYLOAD_TOO_LARGE: Inline payload exceeds size limit",
+                    "UGC_PAYLOAD_TOO_LARGE: インラインペイロードがサイズ上限を超えています",
+                    "UGC_PAYLOAD_TOO_LARGE: 인라인 페이로드가 크기 한도를 초과했습니다",
+                )
+                .into());
             }
             let actual_sha = sha256_hex(json_text.as_bytes());
             if !actual_sha.eq_ignore_ascii_case(sha256) {
-                return Err(format!(
-                    "UGC_CHECKSUM_MISMATCH: 数据 SHA-256 校验失败（expected {sha256}, actual {actual_sha}）"
-                ));
+                return Err(match current_app_lang() {
+                    AppLang::ZhCn => format!("UGC_CHECKSUM_MISMATCH: 数据 SHA-256 校验失败（expected {sha256}, actual {actual_sha}）"),
+                    AppLang::ZhTw => format!("UGC_CHECKSUM_MISMATCH: 資料 SHA-256 校驗失敗（expected {sha256}, actual {actual_sha}）"),
+                    AppLang::EnUs => format!("UGC_CHECKSUM_MISMATCH: Data SHA-256 verification failed (expected {sha256}, actual {actual_sha})"),
+                    AppLang::JaJp => format!("UGC_CHECKSUM_MISMATCH: データの SHA-256 検証に失敗しました（expected {sha256}, actual {actual_sha}）"),
+                    AppLang::KoKr => format!("UGC_CHECKSUM_MISMATCH: 데이터 SHA-256 검증 실패 (expected {sha256}, actual {actual_sha})"),
+                });
             }
             let payload: serde_json::Value = serde_json::from_str(&json_text)
                 .map_err(|e| format!("UGC_INVALID_PAYLOAD_JSON: {e}"))?;
@@ -820,7 +992,14 @@ pub async fn decode_discussion_payload(
         }
         UgcStorageManifest::CompressedInline { sha256, .. } => {
             let b64_block = extract_block(body, GZIP_BEGIN, GZIP_END).ok_or_else(|| {
-                "UGC_PROTOCOL_MISSING_GZIP: 缺少 FGAA-GZIP 数据块".to_string()
+                tr(
+                    "UGC_PROTOCOL_MISSING_GZIP: 缺少 FGAA-GZIP 数据块",
+                    "UGC_PROTOCOL_MISSING_GZIP: 缺少 FGAA-GZIP 資料區塊",
+                    "UGC_PROTOCOL_MISSING_GZIP: Missing FGAA-GZIP data block",
+                    "UGC_PROTOCOL_MISSING_GZIP: FGAA-GZIP データブロックがありません",
+                    "UGC_PROTOCOL_MISSING_GZIP: FGAA-GZIP 데이터 블록이 없습니다",
+                )
+                .to_string()
             })?;
             let compact: String = b64_block.chars().filter(|c| !c.is_whitespace()).collect();
             let compressed = base64::engine::general_purpose::STANDARD
@@ -829,9 +1008,13 @@ pub async fn decode_discussion_payload(
             let raw_bytes = gunzip_bytes_limited(&compressed, MAX_TOTAL_FETCH_BYTES)?;
             let actual_sha = sha256_hex(&raw_bytes);
             if !actual_sha.eq_ignore_ascii_case(sha256) {
-                return Err(format!(
-                    "UGC_CHECKSUM_MISMATCH: 压缩载荷 SHA-256 校验失败（expected {sha256}, actual {actual_sha}）"
-                ));
+                return Err(match current_app_lang() {
+                    AppLang::ZhCn => format!("UGC_CHECKSUM_MISMATCH: 压缩载荷 SHA-256 校验失败（expected {sha256}, actual {actual_sha}）"),
+                    AppLang::ZhTw => format!("UGC_CHECKSUM_MISMATCH: 壓縮酬載 SHA-256 校驗失敗（expected {sha256}, actual {actual_sha}）"),
+                    AppLang::EnUs => format!("UGC_CHECKSUM_MISMATCH: Compressed payload SHA-256 verification failed (expected {sha256}, actual {actual_sha})"),
+                    AppLang::JaJp => format!("UGC_CHECKSUM_MISMATCH: 圧縮ペイロードの SHA-256 検証に失敗しました（expected {sha256}, actual {actual_sha}）"),
+                    AppLang::KoKr => format!("UGC_CHECKSUM_MISMATCH: 압축 페이로드 SHA-256 검증 실패 (expected {sha256}, actual {actual_sha})"),
+                });
             }
             let payload: serde_json::Value = serde_json::from_slice(&raw_bytes)
                 .map_err(|e| format!("UGC_INVALID_PAYLOAD_JSON: {e}"))?;
@@ -857,10 +1040,14 @@ pub async fn decode_discussion_payload(
         }
         UgcStorageManifest::CompressedComments { sha256, parts, .. } => {
             if parts.is_empty() || parts.len() > MAX_COMMENT_PARTS {
-                return Err(format!(
-                    "UGC_INVALID_PARTS: 评论分片数量非法（{}）",
-                    parts.len()
-                ));
+                let len = parts.len();
+                return Err(match current_app_lang() {
+                    AppLang::ZhCn => format!("UGC_INVALID_PARTS: 评论分片数量非法（{len}）"),
+                    AppLang::ZhTw => format!("UGC_INVALID_PARTS: 留言分片數量無效（{len}）"),
+                    AppLang::EnUs => format!("UGC_INVALID_PARTS: Invalid comment chunk count ({len})"),
+                    AppLang::JaJp => format!("UGC_INVALID_PARTS: コメント分割数が無効です（{len}）"),
+                    AppLang::KoKr => format!("UGC_INVALID_PARTS: 댓글 분할 수가 잘못되었습니다 ({len})"),
+                });
             }
             let mut sorted_parts = parts.clone();
             sorted_parts.sort_by_key(|p| p.index);
@@ -880,21 +1067,39 @@ pub async fn decode_discussion_payload(
                             .map(String::as_str)
                     })
                     .ok_or_else(|| {
-                        format!(
-                            "UGC_MISSING_COMMENT_PART: 缺少评论分片 #{} (commentId={})",
-                            part.index, part.comment_id
-                        )
+                        let idx = part.index;
+                        let cid = &part.comment_id;
+                        match current_app_lang() {
+                            AppLang::ZhCn => format!("UGC_MISSING_COMMENT_PART: 缺少评论分片 #{idx} (commentId={cid})"),
+                            AppLang::ZhTw => format!("UGC_MISSING_COMMENT_PART: 缺少留言分片 #{idx} (commentId={cid})"),
+                            AppLang::EnUs => format!("UGC_MISSING_COMMENT_PART: Missing comment chunk #{idx} (commentId={cid})"),
+                            AppLang::JaJp => format!("UGC_MISSING_COMMENT_PART: コメント分割 #{idx} が見つかりません (commentId={cid})"),
+                            AppLang::KoKr => format!("UGC_MISSING_COMMENT_PART: 댓글 분할 #{idx}이(가) 없습니다 (commentId={cid})"),
+                        }
                     })?;
 
-                let part_block = extract_block(comment_body, &begin_tag, &end_tag)
-                    .ok_or_else(|| format!("UGC_CORRUPT_COMMENT_PART: 分片 #{} 缺少边界标记", part.index))?;
+                let part_block = extract_block(comment_body, &begin_tag, &end_tag).ok_or_else(|| {
+                    let idx = part.index;
+                    match current_app_lang() {
+                        AppLang::ZhCn => format!("UGC_CORRUPT_COMMENT_PART: 分片 #{idx} 缺少边界标记"),
+                        AppLang::ZhTw => format!("UGC_CORRUPT_COMMENT_PART: 分片 #{idx} 缺少邊界標記"),
+                        AppLang::EnUs => format!("UGC_CORRUPT_COMMENT_PART: Chunk #{idx} is missing boundary markers"),
+                        AppLang::JaJp => format!("UGC_CORRUPT_COMMENT_PART: 分割 #{idx} に境界マーカーがありません"),
+                        AppLang::KoKr => format!("UGC_CORRUPT_COMMENT_PART: 분할 #{idx}에 경계 마커가 없습니다"),
+                    }
+                })?;
                 let compact: String = part_block.chars().filter(|c| !c.is_whitespace()).collect();
                 let part_sha = sha256_hex(compact.as_bytes());
                 if !part_sha.eq_ignore_ascii_case(&part.sha256) {
-                    return Err(format!(
-                        "UGC_CHECKSUM_MISMATCH: 分片 #{} SHA-256 不匹配（expected {}, actual {}）",
-                        part.index, part.sha256, part_sha
-                    ));
+                    let idx = part.index;
+                    let expected = &part.sha256;
+                    return Err(match current_app_lang() {
+                        AppLang::ZhCn => format!("UGC_CHECKSUM_MISMATCH: 分片 #{idx} SHA-256 不匹配（expected {expected}, actual {part_sha}）"),
+                        AppLang::ZhTw => format!("UGC_CHECKSUM_MISMATCH: 分片 #{idx} SHA-256 不符（expected {expected}, actual {part_sha}）"),
+                        AppLang::EnUs => format!("UGC_CHECKSUM_MISMATCH: Chunk #{idx} SHA-256 mismatch (expected {expected}, actual {part_sha})"),
+                        AppLang::JaJp => format!("UGC_CHECKSUM_MISMATCH: 分割 #{idx} の SHA-256 が一致しません（expected {expected}, actual {part_sha}）"),
+                        AppLang::KoKr => format!("UGC_CHECKSUM_MISMATCH: 분할 #{idx} SHA-256 불일치 (expected {expected}, actual {part_sha})"),
+                    });
                 }
                 combined_b64.push_str(&compact);
             }
@@ -905,9 +1110,13 @@ pub async fn decode_discussion_payload(
             let raw_bytes = gunzip_bytes_limited(&compressed, MAX_TOTAL_FETCH_BYTES)?;
             let actual_sha = sha256_hex(&raw_bytes);
             if !actual_sha.eq_ignore_ascii_case(sha256) {
-                return Err(format!(
-                    "UGC_CHECKSUM_MISMATCH: 合并载荷 SHA-256 校验失败（expected {sha256}, actual {actual_sha}）"
-                ));
+                return Err(match current_app_lang() {
+                    AppLang::ZhCn => format!("UGC_CHECKSUM_MISMATCH: 合并载荷 SHA-256 校验失败（expected {sha256}, actual {actual_sha}）"),
+                    AppLang::ZhTw => format!("UGC_CHECKSUM_MISMATCH: 合併酬載 SHA-256 校驗失敗（expected {sha256}, actual {actual_sha}）"),
+                    AppLang::EnUs => format!("UGC_CHECKSUM_MISMATCH: Merged payload SHA-256 verification failed (expected {sha256}, actual {actual_sha})"),
+                    AppLang::JaJp => format!("UGC_CHECKSUM_MISMATCH: 結合ペイロードの SHA-256 検証に失敗しました（expected {sha256}, actual {actual_sha}）"),
+                    AppLang::KoKr => format!("UGC_CHECKSUM_MISMATCH: 병합된 페이로드 SHA-256 검증 실패 (expected {sha256}, actual {actual_sha})"),
+                });
             }
             let payload: serde_json::Value = serde_json::from_slice(&raw_bytes)
                 .map_err(|e| format!("UGC_INVALID_PAYLOAD_JSON: {e}"))?;
@@ -944,16 +1153,24 @@ pub async fn decode_discussion_payload(
                 "gzip" => gunzip_bytes_limited(&raw_downloaded, MAX_TOTAL_FETCH_BYTES)?,
                 "zip" => unzip_first_json_limited(&raw_downloaded, MAX_TOTAL_FETCH_BYTES)?,
                 other => {
-                    return Err(format!(
-                        "UGC_UNSUPPORTED_COMPRESSION: 不支持的附件压缩格式 '{other}'"
-                    ))
+                    return Err(match current_app_lang() {
+                        AppLang::ZhCn => format!("UGC_UNSUPPORTED_COMPRESSION: 不支持的附件压缩格式 '{other}'"),
+                        AppLang::ZhTw => format!("UGC_UNSUPPORTED_COMPRESSION: 不支援的附件壓縮格式 '{other}'"),
+                        AppLang::EnUs => format!("UGC_UNSUPPORTED_COMPRESSION: Unsupported attachment compression format '{other}'"),
+                        AppLang::JaJp => format!("UGC_UNSUPPORTED_COMPRESSION: 非対応の添付ファイル圧縮形式です '{other}'"),
+                        AppLang::KoKr => format!("UGC_UNSUPPORTED_COMPRESSION: 지원하지 않는 첨부 파일 압축 형식 '{other}'"),
+                    })
                 }
             };
             let actual_sha = sha256_hex(&decoded_bytes);
             if !actual_sha.eq_ignore_ascii_case(sha256) {
-                return Err(format!(
-                    "UGC_CHECKSUM_MISMATCH: 附件 SHA-256 校验失败（expected {sha256}, actual {actual_sha}）"
-                ));
+                return Err(match current_app_lang() {
+                    AppLang::ZhCn => format!("UGC_CHECKSUM_MISMATCH: 附件 SHA-256 校验失败（expected {sha256}, actual {actual_sha}）"),
+                    AppLang::ZhTw => format!("UGC_CHECKSUM_MISMATCH: 附件 SHA-256 校驗失敗（expected {sha256}, actual {actual_sha}）"),
+                    AppLang::EnUs => format!("UGC_CHECKSUM_MISMATCH: Attachment SHA-256 verification failed (expected {sha256}, actual {actual_sha})"),
+                    AppLang::JaJp => format!("UGC_CHECKSUM_MISMATCH: 添付ファイルの SHA-256 検証に失敗しました（expected {sha256}, actual {actual_sha}）"),
+                    AppLang::KoKr => format!("UGC_CHECKSUM_MISMATCH: 첨부 파일 SHA-256 검증 실패 (expected {sha256}, actual {actual_sha})"),
+                });
             }
             let payload: serde_json::Value = serde_json::from_slice(&decoded_bytes)
                 .map_err(|e| format!("UGC_INVALID_PAYLOAD_JSON: {e}"))?;
@@ -994,7 +1211,7 @@ pub fn parse_public_discussion_list_html(
     current_page: u32,
 ) -> (Vec<UgcDiscussionSummary>, bool, Option<u32>) {
     let document = Html::parse_document(html);
-    let link_re = Regex::new(r"/([^/]+)/([^/]+)/discussions/(\d+)(?:[?#].*)?$").unwrap();
+    let link_re = Regex::new(r"/(?:(orgs)/([^/]+)|([^/]+)/([^/]+))/discussions/(\d+)(?:[?#].*)?$").unwrap();
     let link_selector = Selector::parse("a[href*='/discussions/']").unwrap();
     let next_selector = Selector::parse("a.next_page, a[rel='next']").unwrap();
 
@@ -1011,12 +1228,23 @@ pub fn parse_public_discussion_list_html(
         let Some(caps) = link_re.captures(href) else {
             continue;
         };
-        let cap_owner = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        let cap_repo = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-        if !cap_owner.eq_ignore_ascii_case(owner) || !cap_repo.eq_ignore_ascii_case(repo) {
+        let (is_org_discussion, cap_owner, cap_repo) = if caps.get(1).is_some() {
+            (true, caps.get(2).map(|m| m.as_str()).unwrap_or(""), "")
+        } else {
+            (
+                false,
+                caps.get(3).map(|m| m.as_str()).unwrap_or(""),
+                caps.get(4).map(|m| m.as_str()).unwrap_or(""),
+            )
+        };
+        if is_org_discussion {
+            if !cap_owner.eq_ignore_ascii_case(owner) {
+                continue;
+            }
+        } else if !cap_owner.eq_ignore_ascii_case(owner) || !cap_repo.eq_ignore_ascii_case(repo) {
             continue;
         }
-        let Ok(number) = caps[3].parse::<u64>() else {
+        let Ok(number) = caps[5].parse::<u64>() else {
             continue;
         };
         let title: String = anchor
@@ -1054,13 +1282,23 @@ pub fn parse_public_discussion_list_html(
         }
 
         let (item_type, region, tags) = parse_title_hints(&title, kind);
-        let full_url = format!(
-            "{}/{}/{}/discussions/{}",
-            web_base.trim_end_matches('/'),
-            owner,
-            repo,
-            number
-        );
+        let is_repo_reference = item_type == "localization_repo";
+        let full_url = if is_org_discussion {
+            format!(
+                "{}/orgs/{}/discussions/{}",
+                web_base.trim_end_matches('/'),
+                owner,
+                number
+            )
+        } else {
+            format!(
+                "{}/{}/{}/discussions/{}",
+                web_base.trim_end_matches('/'),
+                owner,
+                repo,
+                number
+            )
+        };
         items.push(UgcDiscussionSummary {
             id: format!("html:{owner}/{repo}#{number}"),
             number,
@@ -1075,7 +1313,7 @@ pub fn parse_public_discussion_list_html(
             item_type,
             region,
             tags,
-            is_repo_reference: false,
+            is_repo_reference,
             meta: None,
         });
     }
@@ -1137,7 +1375,13 @@ pub fn parse_public_discussion_detail_html(html: &str) -> Result<ParsedPublicDis
         let raw_html = el.inner_html();
         let plain_text = el.text().collect::<Vec<_>>().join("");
         let mut combined = String::new();
-        if raw_html.contains(MARKER_COLLECTION) {
+        if raw_html.contains(MARKER_LOCALIZATION_REPO) {
+            combined.push_str(MARKER_LOCALIZATION_REPO);
+            combined.push('\n');
+        } else if raw_html.contains(MARKER_SERVANT_LOCALIZATION) {
+            combined.push_str(MARKER_SERVANT_LOCALIZATION);
+            combined.push('\n');
+        } else if raw_html.contains(MARKER_COLLECTION) {
             combined.push_str(MARKER_COLLECTION);
             combined.push('\n');
         } else if raw_html.contains(MARKER_SKILL) {
@@ -1155,7 +1399,14 @@ pub fn parse_public_discussion_detail_html(html: &str) -> Result<ParsedPublicDis
     }
 
     if blocks.is_empty() {
-        return Err("UGC_HTML_PARSE_ERROR: 无法从公开 Discussion 页面解析正文内容".into());
+        return Err(tr(
+            "UGC_HTML_PARSE_ERROR: 无法从公开 Discussion 页面解析正文内容",
+            "UGC_HTML_PARSE_ERROR: 無法從公開 Discussion 頁面解析內文內容",
+            "UGC_HTML_PARSE_ERROR: Unable to parse body content from public Discussion page",
+            "UGC_HTML_PARSE_ERROR: 公開 Discussion ページから本文を解析できません",
+            "UGC_HTML_PARSE_ERROR: 공개 Discussion 페이지에서 본문 내용을 파싱할 수 없습니다",
+        )
+        .into());
     }
     let body = blocks.remove(0);
     Ok(ParsedPublicDiscussionPage {
@@ -1201,6 +1452,7 @@ pub async fn list_discussions_service(
     let category_name = match kind {
         "party" => source.party_category.as_str(),
         "skill" => source.skill_category.as_str(),
+        "localization" => source.localization_category.as_str(),
         other => return Err(format!("UGC_INVALID_KIND: Unknown kind '{other}'")),
     };
     let client = GitHubClient::from_root(root, inherited_proxy, endpoints)?;
@@ -1359,7 +1611,14 @@ pub async fn list_discussions_service(
         })
     } else {
         if mine_only {
-            return Err("UGC_TOKEN_REQUIRED: 「我的投稿」筛选需要配置有效的 GitHub PAT".into());
+            return Err(tr(
+                "UGC_TOKEN_REQUIRED: 「我的投稿」筛选需要配置有效的 GitHub PAT",
+                "UGC_TOKEN_REQUIRED: 「我的投稿」篩選需要設定有效的 GitHub PAT",
+                "UGC_TOKEN_REQUIRED: Filtering by \"My Submissions\" requires a valid GitHub PAT",
+                "UGC_TOKEN_REQUIRED: 「自分の投稿」フィルタには有効な GitHub PAT の設定が必要です",
+                "UGC_TOKEN_REQUIRED: \"내 게시물\" 필터를 사용하려면 유효한 GitHub PAT를 설정해야 합니다",
+            )
+            .into());
         }
         let current_page = page.unwrap_or(1).max(1);
         let mut url = format!(
@@ -1376,9 +1635,13 @@ pub async fn list_discussions_service(
         }
         let (status, html) = client.fetch_public_html(&url).await?;
         if status != 200 {
-            return Err(format!(
-                "UGC_GITHUB_HTTP_{status}: 无法加载公开 Discussions 列表页面"
-            ));
+            return Err(match current_app_lang() {
+                AppLang::ZhCn => format!("UGC_GITHUB_HTTP_{status}: 无法加载公开 Discussions 列表页面"),
+                AppLang::ZhTw => format!("UGC_GITHUB_HTTP_{status}: 無法載入公開 Discussions 清單頁面"),
+                AppLang::EnUs => format!("UGC_GITHUB_HTTP_{status}: Failed to load public Discussions list page"),
+                AppLang::JaJp => format!("UGC_GITHUB_HTTP_{status}: 公開 Discussions 一覧ページを読み込めません"),
+                AppLang::KoKr => format!("UGC_GITHUB_HTTP_{status}: 공개 Discussions 목록 페이지를 불러올 수 없습니다"),
+            });
         }
         let (items, has_next_page, next_page) = parse_public_discussion_list_html(
             &html,
@@ -1562,9 +1825,13 @@ async fn load_discussion_public_html(
     );
     let (status, html) = client.fetch_public_html(&url).await?;
     if status != 200 {
-        return Err(format!(
-            "UGC_GITHUB_HTTP_{status}: 无法访问 Discussion #{number}"
-        ));
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_GITHUB_HTTP_{status}: 无法访问 Discussion #{number}"),
+            AppLang::ZhTw => format!("UGC_GITHUB_HTTP_{status}: 無法存取 Discussion #{number}"),
+            AppLang::EnUs => format!("UGC_GITHUB_HTTP_{status}: Unable to access Discussion #{number}"),
+            AppLang::JaJp => format!("UGC_GITHUB_HTTP_{status}: Discussion #{number} にアクセスできません"),
+            AppLang::KoKr => format!("UGC_GITHUB_HTTP_{status}: Discussion #{number}에 접근할 수 없습니다"),
+        });
     }
     let parsed = parse_public_discussion_detail_html(&html)?;
     decode_discussion_payload(
@@ -1629,7 +1896,14 @@ pub async fn load_discussion_service(
         .await
     } else {
         let num = resolved_number.ok_or_else(|| {
-            "UGC_DISCUSSION_NUMBER_REQUIRED: 游客模式需要帖子编号才能加载详情".to_string()
+            tr(
+                "UGC_DISCUSSION_NUMBER_REQUIRED: 游客模式需要帖子编号才能加载详情",
+                "UGC_DISCUSSION_NUMBER_REQUIRED: 訪客模式需要貼文編號才能載入詳情",
+                "UGC_DISCUSSION_NUMBER_REQUIRED: Guest mode requires a discussion number to load details",
+                "UGC_DISCUSSION_NUMBER_REQUIRED: ゲストモードで詳細を読み込むには投稿番号が必要です",
+                "UGC_DISCUSSION_NUMBER_REQUIRED: 게스트 모드에서 상세 정보를 불러오려면 게시글 번호가 필요합니다",
+            )
+            .to_string()
         })?;
         load_discussion_public_html(&client, &source.owner, &source.repo, kind, num).await
     }
@@ -1664,25 +1938,44 @@ pub async fn publish_discussion_service(
     endpoints: GitHubEndpoints,
 ) -> Result<UgcPublishResult, String> {
     if title.trim().is_empty() {
-        return Err("UGC_EMPTY_TITLE: 投稿标题不能为空".into());
+        return Err(tr(
+            "UGC_EMPTY_TITLE: 投稿标题不能为空",
+            "UGC_EMPTY_TITLE: 投稿標題不能為空",
+            "UGC_EMPTY_TITLE: Submission title cannot be empty",
+            "UGC_EMPTY_TITLE: 投稿タイトルを空にすることはできません",
+            "UGC_EMPTY_TITLE: 게시물 제목은 비워 둘 수 없습니다",
+        )
+        .into());
     }
     let token = get_active_token_for_requests(root)?.ok_or_else(|| {
-        "UGC_TOKEN_REQUIRED: 一键发布需要配置 GitHub PAT（无 Token 请使用手动投稿包）".to_string()
+        tr(
+            "UGC_TOKEN_REQUIRED: 一键发布需要配置 GitHub PAT（无 Token 请使用手动投稿包）",
+            "UGC_TOKEN_REQUIRED: 一鍵發佈需要設定 GitHub PAT（無 Token 請使用手動投稿包）",
+            "UGC_TOKEN_REQUIRED: One-click publish requires a GitHub PAT (use the manual submission package if you have no token)",
+            "UGC_TOKEN_REQUIRED: ワンクリック公開には GitHub PAT の設定が必要です（トークンがない場合は手動投稿パッケージを使用してください）",
+            "UGC_TOKEN_REQUIRED: 원클릭 게시에는 GitHub PAT 설정이 필요합니다 (토큰이 없으면 수동 게시 패키지를 사용하세요)",
+        )
+        .to_string()
     })?;
     let source = find_source(root, source_id)?;
     let category_name = match kind {
         "party" => source.party_category.as_str(),
         "skill" => source.skill_category.as_str(),
+        "localization" => source.localization_category.as_str(),
         other => return Err(format!("UGC_INVALID_KIND: Unknown kind '{other}'")),
     };
     let client = GitHubClient::from_root(root, inherited_proxy, endpoints)?;
 
     let plan = encode_submission_plan(title, introduction, payload)?;
     if matches!(plan, EncodedSubmissionPlan::Attachment { .. }) {
-        return Err(
-            "UGC_REQUIRES_MANUAL_ATTACHMENT: 载荷超出评论分片上限，请改用「手动投稿包」导出 .json.gz 附件上传"
-                .into(),
-        );
+        return Err(tr(
+            "UGC_REQUIRES_MANUAL_ATTACHMENT: 载荷超出评论分片上限，请改用「手动投稿包」导出 .json.gz 附件上传",
+            "UGC_REQUIRES_MANUAL_ATTACHMENT: 酬載超出留言分片上限，請改用「手動投稿包」匯出 .json.gz 附件上傳",
+            "UGC_REQUIRES_MANUAL_ATTACHMENT: Payload exceeds comment chunk limit; please use \"Manual Submission Package\" to export and upload the .json.gz attachment",
+            "UGC_REQUIRES_MANUAL_ATTACHMENT: ペイロードがコメント分割上限を超えています。「手動投稿パッケージ」で .json.gz 添付ファイルを書き出してアップロードしてください",
+            "UGC_REQUIRES_MANUAL_ATTACHMENT: 페이로드가 댓글 분할 한도를 초과했습니다. \"수동 게시 패키지\"로 .json.gz 첨부 파일을 내보내 업로드하세요",
+        )
+        .into());
     }
 
     // Step 1: resolve repositoryId & categoryId
@@ -1706,7 +1999,16 @@ pub async fn publish_discussion_service(
     let repo_id = repo_data
         .pointer("/repository/id")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "UGC_GITHUB_NOT_FOUND: 无法获取目标仓库 ID".to_string())?
+        .ok_or_else(|| {
+            tr(
+                "UGC_GITHUB_NOT_FOUND: 无法获取目标仓库 ID",
+                "UGC_GITHUB_NOT_FOUND: 無法取得目標儲存庫 ID",
+                "UGC_GITHUB_NOT_FOUND: Failed to resolve target repository ID",
+                "UGC_GITHUB_NOT_FOUND: 対象リポジトリ ID を取得できません",
+                "UGC_GITHUB_NOT_FOUND: 대상 저장소 ID를 가져올 수 없습니다",
+            )
+            .to_string()
+        })?
         .to_string();
     let category_id = repo_data
         .pointer("/repository/discussionCategories/nodes")
@@ -1719,8 +2021,12 @@ pub async fn publish_discussion_service(
             })
         })
         .and_then(|n| n.get("id").and_then(|v| v.as_str()))
-        .ok_or_else(|| {
-            format!("UGC_CATEGORY_NOT_FOUND: 仓库中未找到 Discussions 分类「{category_name}」")
+        .ok_or_else(|| match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_CATEGORY_NOT_FOUND: 仓库中未找到 Discussions 分类「{category_name}」"),
+            AppLang::ZhTw => format!("UGC_CATEGORY_NOT_FOUND: 儲存庫中找不到 Discussions 分類「{category_name}」"),
+            AppLang::EnUs => format!("UGC_CATEGORY_NOT_FOUND: Discussions category \"{category_name}\" not found in repository"),
+            AppLang::JaJp => format!("UGC_CATEGORY_NOT_FOUND: リポジトリに Discussions カテゴリ「{category_name}」が見つかりません"),
+            AppLang::KoKr => format!("UGC_CATEGORY_NOT_FOUND: 저장소에서 Discussions 카테고리 \"{category_name}\"을(를) 찾을 수 없습니다"),
         })?
         .to_string();
 
@@ -1757,7 +2063,16 @@ pub async fn publish_discussion_service(
                 .await?;
             let disc = res
                 .pointer("/createDiscussion/discussion")
-                .ok_or_else(|| "UGC_PUBLISH_FAILED: createDiscussion 返回为空".to_string())?;
+                .ok_or_else(|| {
+                    tr(
+                        "UGC_PUBLISH_FAILED: createDiscussion 返回为空",
+                        "UGC_PUBLISH_FAILED: createDiscussion 回傳為空",
+                        "UGC_PUBLISH_FAILED: createDiscussion returned empty response",
+                        "UGC_PUBLISH_FAILED: createDiscussion の応答が空です",
+                        "UGC_PUBLISH_FAILED: createDiscussion 응답이 비어 있습니다",
+                    )
+                    .to_string()
+                })?;
             Ok(UgcPublishResult {
                 discussion_id: disc.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
                 number: disc.get("number").and_then(|v| v.as_u64()).unwrap_or(0),
@@ -1789,7 +2104,16 @@ pub async fn publish_discussion_service(
                 .await?;
             let disc = res
                 .pointer("/createDiscussion/discussion")
-                .ok_or_else(|| "UGC_PUBLISH_FAILED: createDiscussion 返回为空".to_string())?;
+                .ok_or_else(|| {
+                    tr(
+                        "UGC_PUBLISH_FAILED: createDiscussion 返回为空",
+                        "UGC_PUBLISH_FAILED: createDiscussion 回傳為空",
+                        "UGC_PUBLISH_FAILED: createDiscussion returned empty response",
+                        "UGC_PUBLISH_FAILED: createDiscussion の応答が空です",
+                        "UGC_PUBLISH_FAILED: createDiscussion 응답이 비어 있습니다",
+                    )
+                    .to_string()
+                })?;
             let disc_id = disc
                 .get("id")
                 .and_then(|v| v.as_str())
@@ -1818,7 +2142,13 @@ pub async fn publish_discussion_service(
                 let comment_id = cres
                     .pointer("/addDiscussionComment/comment/id")
                     .and_then(|v| v.as_str())
-                    .ok_or_else(|| format!("UGC_PUBLISH_FAILED: 分片评论 #{idx} 创建失败"))?
+                    .ok_or_else(|| match current_app_lang() {
+                        AppLang::ZhCn => format!("UGC_PUBLISH_FAILED: 分片评论 #{idx} 创建失败"),
+                        AppLang::ZhTw => format!("UGC_PUBLISH_FAILED: 分片留言 #{idx} 建立失敗"),
+                        AppLang::EnUs => format!("UGC_PUBLISH_FAILED: Failed to create chunk comment #{idx}"),
+                        AppLang::JaJp => format!("UGC_PUBLISH_FAILED: 分割コメント #{idx} の作成に失敗しました"),
+                        AppLang::KoKr => format!("UGC_PUBLISH_FAILED: 분할 댓글 #{idx} 생성에 실패했습니다"),
+                    })?
                     .to_string();
                 created_parts.push(UgcCommentPartManifest {
                     index: idx,
@@ -1879,8 +2209,16 @@ pub async fn delete_discussion_service(
     inherited_proxy: Option<String>,
     endpoints: GitHubEndpoints,
 ) -> Result<UgcDeleteResult, String> {
-    let token = get_active_token_for_requests(root)?
-        .ok_or_else(|| "UGC_TOKEN_REQUIRED: 删除本人投稿需要有效的 GitHub PAT".to_string())?;
+    let token = get_active_token_for_requests(root)?.ok_or_else(|| {
+        tr(
+            "UGC_TOKEN_REQUIRED: 删除本人投稿需要有效的 GitHub PAT",
+            "UGC_TOKEN_REQUIRED: 刪除本人投稿需要有效的 GitHub PAT",
+            "UGC_TOKEN_REQUIRED: Deleting your own submission requires a valid GitHub PAT",
+            "UGC_TOKEN_REQUIRED: 自分の投稿を削除するには有効な GitHub PAT が必要です",
+            "UGC_TOKEN_REQUIRED: 본인 게시물을 삭제하려면 유효한 GitHub PAT가 필요합니다",
+        )
+        .to_string()
+    })?;
     let client = GitHubClient::from_root(root, inherited_proxy, endpoints)?;
 
     let check_gql = r#"
@@ -1900,16 +2238,38 @@ pub async fn delete_discussion_service(
     let viewer = check_data
         .pointer("/viewer/login")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "UGC_GITHUB_AUTH_FAILED: 无法验证当前登录用户".to_string())?;
+        .ok_or_else(|| {
+            tr(
+                "UGC_GITHUB_AUTH_FAILED: 无法验证当前登录用户",
+                "UGC_GITHUB_AUTH_FAILED: 無法驗證目前登入的使用者",
+                "UGC_GITHUB_AUTH_FAILED: Failed to verify current logged-in user",
+                "UGC_GITHUB_AUTH_FAILED: 現在のログインユーザーを確認できません",
+                "UGC_GITHUB_AUTH_FAILED: 현재 로그인된 사용자를 확인할 수 없습니다",
+            )
+            .to_string()
+        })?;
     let author = check_data
         .pointer("/node/author/login")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "UGC_GITHUB_NOT_FOUND: 目标投稿不存在或无作者信息".to_string())?;
+        .ok_or_else(|| {
+            tr(
+                "UGC_GITHUB_NOT_FOUND: 目标投稿不存在或无作者信息",
+                "UGC_GITHUB_NOT_FOUND: 目標投稿不存在或無作者資訊",
+                "UGC_GITHUB_NOT_FOUND: Target submission does not exist or has no author info",
+                "UGC_GITHUB_NOT_FOUND: 対象の投稿が存在しないか作成者情報がありません",
+                "UGC_GITHUB_NOT_FOUND: 대상 게시물이 존재하지 않거나 작성자 정보가 없습니다",
+            )
+            .to_string()
+        })?;
 
     if !viewer.eq_ignore_ascii_case(author) {
-        return Err(format!(
-            "UGC_FORBIDDEN_NOT_AUTHOR: 仅允许删除本人发布的投稿（当前账号 {viewer}，作者 {author}）"
-        ));
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("UGC_FORBIDDEN_NOT_AUTHOR: 仅允许删除本人发布的投稿（当前账号 {viewer}，作者 {author}）"),
+            AppLang::ZhTw => format!("UGC_FORBIDDEN_NOT_AUTHOR: 僅允許刪除本人發佈的投稿（目前帳號 {viewer}，作者 {author}）"),
+            AppLang::EnUs => format!("UGC_FORBIDDEN_NOT_AUTHOR: Only your own submissions can be deleted (current account: {viewer}, author: {author})"),
+            AppLang::JaJp => format!("UGC_FORBIDDEN_NOT_AUTHOR: 自分が公開した投稿のみ削除できます（現在のアカウント: {viewer}、作成者: {author}）"),
+            AppLang::KoKr => format!("UGC_FORBIDDEN_NOT_AUTHOR: 본인이 게시한 글만 삭제할 수 있습니다 (현재 계정: {viewer}, 작성자: {author})"),
+        });
     }
 
     let delete_gql = r#"
@@ -1925,7 +2285,14 @@ pub async fn delete_discussion_service(
 
     Ok(UgcDeleteResult {
         deleted: true,
-        message: "已删除本人投稿".into(),
+        message: tr(
+            "已删除本人投稿",
+            "已刪除本人投稿",
+            "Deleted your submission",
+            "自分の投稿を削除しました",
+            "본인 게시물을 삭제했습니다",
+        )
+        .into(),
     })
 }
 

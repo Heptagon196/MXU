@@ -10,7 +10,7 @@ import io.github.fate_grand_automata.SupportImageKind
 import java.io.File
 
 @InvokeArg
-class StorageOperationArgs { var operation: String = ""; var kind: String = ""; var name: String = ""; var data: String = "" }
+class StorageOperationArgs { var operation: String = ""; var kind: String = ""; var name: String = ""; var data: String = ""; var server: String = "" }
 
 @TauriPlugin
 class StorageDirectoryPlugin(private val activity: Activity) : Plugin(activity) {
@@ -55,20 +55,21 @@ class StorageDirectoryPlugin(private val activity: Activity) : Plugin(activity) 
                         "friend" -> SupportImageKind.Friend
                         else -> error("Invalid support kind")
                     }
+                    val serverScope = args.server.trim().ifEmpty { null }
                     val value: Any? = when (args.operation) {
-                        "list" -> JSArray.from(storage.list(kind()).toTypedArray())
-                        "files" -> JSArray.from(storage.imageFiles(kind()).toTypedArray())
-                        "preview" -> "data:image/png;base64," + Base64.encodeToString(storage.preview(kind(), args.name), Base64.NO_WRAP)
+                        "list" -> JSArray.from(storage.list(kind(), serverScope).toTypedArray())
+                        "files" -> JSArray.from(storage.imageFiles(kind(), serverScope).toTypedArray())
+                        "preview" -> "data:image/png;base64," + Base64.encodeToString(storage.preview(kind(), args.name, serverScope), Base64.NO_WRAP)
                         "import" -> {
                             require(args.data.length <= 4 * 1024 * 1024 * 4 / 3 + 4) { "Image is too large" }
-                            storage.importImage(kind(), args.name, Base64.decode(args.data, Base64.DEFAULT)); true
+                            storage.importImage(kind(), args.name, Base64.decode(args.data, Base64.DEFAULT), server = serverScope); true
                         }
                         "info" -> JSObject()
                             .put("dataDirectory", FgaStorageLocation.selected(activity).toString())
                             .put("configurationDirectory", File(activity.applicationInfo.dataDir, "data/fgaa").path)
-                            .put("servants", storage.list(SupportImageKind.Servant).size)
-                            .put("ces", storage.list(SupportImageKind.CE).size)
-                            .put("friends", storage.list(SupportImageKind.Friend).size)
+                            .put("servants", storage.list(SupportImageKind.Servant, serverScope).size)
+                            .put("ces", storage.list(SupportImageKind.CE, serverScope).size)
+                            .put("friends", storage.list(SupportImageKind.Friend, serverScope).size)
                         "extract" -> {
                             val loader = io.github.fgaa.host.JvmStorageProvider::class.java
                             val names = checkNotNull(loader.getResourceAsStream("/fga/support-images.txt")).bufferedReader().use { it.readLines().filter(String::isNotBlank) }
@@ -77,7 +78,7 @@ class StorageDirectoryPlugin(private val activity: Activity) : Plugin(activity) 
                                 val prefix = path.substringBefore('/')
                                 val imageKind = when (prefix) { "servant" -> SupportImageKind.Servant; "ce" -> SupportImageKind.CE; "friend" -> SupportImageKind.Friend; else -> error("Invalid bundled image") }
                                 val bytes = checkNotNull(loader.getResourceAsStream("/fga/assets/Support/$path")).use { it.readBytes() }
-                                if (storage.importImage(imageKind, path.substringAfter('/'), bytes, true)) copied++
+                                if (storage.importImage(imageKind, path.substringAfter('/'), bytes, true, server = serverScope)) copied++
                             }
                             storage.createNoMediaFile()
                             copied

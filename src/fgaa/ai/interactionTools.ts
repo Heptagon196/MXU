@@ -1,4 +1,5 @@
 import type { AiPersistenceAdapter } from './aiPersistence';
+import { tai } from './aiLocaleText';
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
 import type {
   InteractionOption,
@@ -301,45 +302,66 @@ export function buildMissingDataScanOptions(caps: DeviceCapabilityContext): Inte
     {
       id: 'connected_game',
       label: caps.isBusyFarming
-        ? `使用已连接游戏（排队等待「${caps.activeFarmingLabel ?? '当前刷本'}」完成）`
-        : '使用已连接游戏扫描',
+        ? tai('ai.rt.ask.useConnectedQueued', '使用已连接游戏（排队等待「{{label}}」完成）', {
+            label: caps.activeFarmingLabel ?? tai('ai.rt.ask.currentFarming', '当前刷本'),
+          })
+        : tai('ai.rt.ask.useConnectedScan', '使用已连接游戏扫描'),
       description: caps.hasConnectedGame
-        ? `设备：${caps.connectedDeviceLabel ?? '当前连接实例'}（仅读取，不消耗体力或点击强化）`
+        ? tai('ai.rt.ask.connectedDeviceDesc', '设备：{{device}}（仅读取，不消耗体力或点击强化）', {
+            device:
+              caps.connectedDeviceLabel ?? tai('ai.rt.ask.currentConnectedInstance', '当前连接实例'),
+          })
         : undefined,
       disabled: !caps.hasConnectedGame,
-      disabledReason: !caps.hasConnectedGame ? '当前没有已连接的游戏实例' : undefined,
+      disabledReason: !caps.hasConnectedGame
+        ? tai('ai.rt.ask.noConnectedGame', '当前没有已连接的游戏实例')
+        : undefined,
       recommended: caps.hasConnectedGame && !caps.isBusyFarming,
     },
     {
       id: 'background_instance',
-      label: '在可用后台实例启动 FGO 并扫描',
+      label: tai('ai.rt.ask.bgInstanceLabel', '在可用后台实例启动 FGO 并扫描'),
       description: caps.supportsBackgroundInstance
-        ? '在后台可用实例读取所需页面，不抢占前台窗口'
+        ? tai('ai.rt.ask.bgInstanceDesc', '在后台可用实例读取所需页面，不抢占前台窗口')
         : undefined,
       disabled: !caps.supportsBackgroundInstance,
       disabledReason: !caps.supportsBackgroundInstance
-        ? (caps.backgroundUnavailableReason ?? '当前平台暂不支持无界面后台启动 FGO，可改用前台连接或手填导入')
+        ? (caps.backgroundUnavailableReason ??
+          tai(
+            'ai.rt.ask.bgUnsupported',
+            '当前平台暂不支持无界面后台启动 FGO，可改用前台连接或手填导入',
+          ))
         : undefined,
     },
     {
       id: 'manual_or_import',
-      label: '导入或手填数据',
-      description: '手动填入当前技能等级/素材库存，或导入兼容 Chaldea 档案',
+      label: tai('ai.rt.ask.manualOrImportLabel', '导入或手填数据'),
+      description: tai(
+        'ai.rt.ask.manualOrImportDesc',
+        '手动填入当前技能等级/素材库存，或导入兼容 Chaldea 档案',
+      ),
       recommended: !caps.hasConnectedGame,
     },
     {
       id: 'use_last_snapshot',
-      label: '使用上次快照',
+      label: tai('ai.rt.ask.lastSnapshotLabel', '使用上次快照'),
       description: caps.hasPreviousSnapshot
-        ? `上次快照时间：${caps.previousSnapshotTime ?? '已保存'}`
+        ? tai('ai.rt.ask.lastSnapshotDesc', '上次快照时间：{{time}}', {
+            time: caps.previousSnapshotTime ?? tai('ai.rt.ask.savedFallback', '已保存'),
+          })
         : undefined,
       disabled: !caps.hasPreviousSnapshot,
-      disabledReason: !caps.hasPreviousSnapshot ? '当前档案尚无可用历史快照' : undefined,
+      disabledReason: !caps.hasPreviousSnapshot
+        ? tai('ai.rt.ask.noSnapshot', '当前档案尚无可用历史快照')
+        : undefined,
     },
     {
       id: 'public_total_only',
-      label: '仅看公开总需求',
-      description: '不读取个人账号，仅根据 Chaldea 资料展示总消耗与建议',
+      label: tai('ai.rt.ask.publicTotalLabel', '仅看公开总需求'),
+      description: tai(
+        'ai.rt.ask.publicTotalDesc',
+        '不读取个人账号，仅根据 Chaldea 资料展示总消耗与建议',
+      ),
     },
   ];
 }
@@ -356,13 +378,13 @@ export function registerInteractionTools(
     (() => ({
       hasConnectedGame: false,
       supportsBackgroundInstance: false,
-      backgroundUnavailableReason: '未检测到可用后台游戏实例',
+      backgroundUnavailableReason: tai('ai.rt.ask.noBgDetected', '未检测到可用后台游戏实例'),
       hasPreviousSnapshot: false,
     }));
 
   registry.register({
     name: 'user.ask',
-    label: '向玩家询问选择或补充信息',
+    label: tai('ai.rt.ask.toolAskLabel', '向玩家询问选择或补充信息'),
     description:
       'Present a host-rendered interactive choice card (single/multi select, optional free-text, skip) when missing data or player preference is needed. Releases the model turn until player responds.',
     effect: 'local_compute',
@@ -423,7 +445,9 @@ export function registerInteractionTools(
       });
       return {
         status: 'incomplete',
-        summary: `已向玩家展示选择卡片「${interaction.title}」，等待答复后继续原步骤`,
+        summary: tai('ai.rt.ask.cardShownSummary', '已向玩家展示选择卡片「{{title}}」，等待答复后继续原步骤', {
+          title: interaction.title,
+        }),
         data: {
           interactionPending: true,
           interaction,
@@ -434,7 +458,7 @@ export function registerInteractionTools(
 
   registry.register({
     name: 'permission.request',
-    label: '请求宿主登记的操作授权',
+    label: tai('ai.rt.ask.toolPermLabel', '请求宿主登记的操作授权'),
     description:
       'Request explicit host-rendered player approval for a registered host action (scan_account, write_plan, save_draft, schedule_reminder, resume_game_job). Model text can never self-approve.',
     effect: 'local_compute',
@@ -462,7 +486,7 @@ export function registerInteractionTools(
       if (!REGISTERED_PERMISSION_ACTIONS.has(action)) {
         return {
           status: 'denied',
-          summary: `拒绝未登记的操作请求：${action}`,
+          summary: tai('ai.rt.ask.unregisteredAction', '拒绝未登记的操作请求：{{action}}', { action }),
           failureReason: `UNREGISTERED_PERMISSION_ACTION:${action}`,
         };
       }
@@ -471,28 +495,31 @@ export function registerInteractionTools(
       const options = isScan
         ? buildMissingDataScanOptions(caps)
         : [
-            { id: 'approve_once', label: '确认本次操作', recommended: true },
-            { id: 'reject', label: '取消' },
+            { id: 'approve_once', label: tai('ai.rt.ask.approveOnce', '确认本次操作'), recommended: true },
+            { id: 'reject', label: tai('ai.rt.ask.cancel', '取消') },
           ];
       const groups = isScan
         ? [
             {
               groupId: 'scan_scope',
-              label: '扫描范围',
+              label: tai('ai.rt.ask.scanScopeGroup', '扫描范围'),
               selectionMode: 'single' as const,
               options: [
-                { id: 'missing_only', label: '仅补缺项', recommended: true },
-                { id: 'all_servants_items', label: '全部从者及技能与道具' },
-                { id: 'custom_ce_boards', label: '自选礼装、职阶星图、冠位星图' },
+                { id: 'missing_only', label: tai('ai.rt.ask.scanMissingOnly', '仅补缺项'), recommended: true },
+                { id: 'all_servants_items', label: tai('ai.rt.ask.scanAllServantsItems', '全部从者及技能与道具') },
+                { id: 'custom_ce_boards', label: tai('ai.rt.ask.scanCustomCeBoards', '自选礼装、职阶星图、冠位星图') },
               ],
             },
             {
               groupId: 'data_destination',
-              label: '数据去向',
+              label: tai('ai.rt.ask.dataDestGroup', '数据去向'),
               selectionMode: 'single' as const,
               options: [
-                { id: 'local_only', label: '仅本地计算', recommended: true },
-                { id: 'allow_summary_to_model', label: '允许将所选摘要发给当前模型' },
+                { id: 'local_only', label: tai('ai.rt.ask.dataDestLocalOnly', '仅本地计算'), recommended: true },
+                {
+                  id: 'allow_summary_to_model',
+                  label: tai('ai.rt.ask.dataDestAllowModel', '允许将所选摘要发给当前模型'),
+                },
               ],
             },
           ]
@@ -508,13 +535,22 @@ export function registerInteractionTools(
         estimatedPages: Array.isArray(params.estimatedPages) ? params.estimatedPages.map(String) : undefined,
         options,
         groups,
-        scopeSummary: `档案：${ctx.scope.profileId} · 区服：${ctx.scope.region}`,
-        targetDeviceLabel: caps.connectedDeviceLabel ?? '未连接游戏设备',
+        scopeSummary: tai('ai.rt.ask.scopeSummary', '档案：{{profileId}} · 区服：{{region}}', {
+          profileId: ctx.scope.profileId,
+          region: ctx.scope.region,
+        }),
+        targetDeviceLabel: caps.connectedDeviceLabel ?? tai('ai.rt.ask.noConnectedDevice', '未连接游戏设备'),
         targetProfileLabel: `${ctx.scope.profileId} (${ctx.scope.region})`,
         dataDestination: 'local_only',
         riskNotice: isScan
-          ? '受控只读扫描（MaaFramework 工作流，不使用固定坐标），遇登录/验证/账号不符/消费界面立即暂停。聊天不因此获得任意点击权限。'
-          : '该操作仅本次单次生效，可在完成后撤销配置（不会影响已发生的游戏行为）。',
+          ? tai(
+              'ai.rt.ask.riskNoticeScan',
+              '受控只读扫描（MaaFramework 工作流，不使用固定坐标），遇登录/验证/账号不符/消费界面立即暂停。聊天不因此获得任意点击权限。',
+            )
+          : tai(
+              'ai.rt.ask.riskNoticeOnce',
+              '该操作仅本次单次生效，可在完成后撤销配置（不会影响已发生的游戏行为）。',
+            ),
         sessionId: ctx.sourceSessionId,
         jobId: ctx.taskId,
         resumeContext: {
@@ -526,7 +562,9 @@ export function registerInteractionTools(
 
       return {
         status: 'incomplete',
-        summary: `已生成宿主授权请求卡「${interaction.title}」（待玩家确认）`,
+        summary: tai('ai.rt.ask.permCardShownSummary', '已生成宿主授权请求卡「{{title}}」（待玩家确认）', {
+          title: interaction.title,
+        }),
         data: {
           interactionPending: true,
           interaction,

@@ -1,5 +1,7 @@
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ShieldAlert, HelpCircle, CheckCircle2, Clock } from 'lucide-react';
+import { formInputClass } from '@/components/FormControls';
 import type { UserInteractionAnswer } from './interactionTools';
 import type { PendingUserInteraction } from './types';
 
@@ -18,6 +20,7 @@ export function HostInteractionCard({
   readOnly = false,
   onResolve,
 }: HostInteractionCardProps) {
+  const { t } = useTranslation('fgaa');
   const defaultSelected = interaction.options.find((o) => !o.disabled && o.recommended)?.id ??
     interaction.options.find((o) => !o.disabled)?.id;
   const [selectedIds, setSelectedIds] = useState<string[]>(defaultSelected ? [defaultSelected] : []);
@@ -90,10 +93,10 @@ export function HostInteractionCard({
           <span className="inline-flex items-center gap-1 rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] text-text-secondary">
             <CheckCircle2 className="h-3 w-3 text-emerald-500" />
             {interaction.status === 'resolved'
-              ? '已处理'
+              ? t('ai.interaction.statusResolved')
               : interaction.status === 'cancelled'
-                ? '已取消'
-                : '历史记录'}
+                ? t('ai.interaction.statusCancelled')
+                : t('ai.interaction.statusHistory')}
           </span>
         )}
       </div>
@@ -102,28 +105,39 @@ export function HostInteractionCard({
 
       {(interaction.targetProfileLabel || interaction.targetDeviceLabel || interaction.estimatedPages?.length) && (
         <div className="rounded-lg border border-border bg-bg-primary/70 px-2.5 py-2 space-y-1 text-[11px] text-text-secondary">
-          {interaction.targetProfileLabel && <div>目标档案：{interaction.targetProfileLabel}</div>}
-          {interaction.targetDeviceLabel && <div>目标设备：{interaction.targetDeviceLabel}</div>}
+          {interaction.targetProfileLabel && (
+            <div>{t('ai.interaction.targetProfile', { label: interaction.targetProfileLabel })}</div>
+          )}
+          {interaction.targetDeviceLabel && (
+            <div>{t('ai.interaction.targetDevice', { label: interaction.targetDeviceLabel })}</div>
+          )}
           {interaction.estimatedPages && interaction.estimatedPages.length > 0 && (
-            <div>预计读取页面：{interaction.estimatedPages.join('、')}</div>
+            <div>
+              {t('ai.interaction.estimatedPages', { pages: interaction.estimatedPages.join(', ') })}
+            </div>
           )}
         </div>
       )}
 
       <div className="space-y-1.5">
-        <div className="font-medium text-text-primary">选择方式</div>
-        <div className="space-y-1.5">
+        <div className="font-medium text-text-primary">{t('ai.interaction.chooseMethod')}</div>
+        <div
+          role="group"
+          aria-label={t('ai.interaction.chooseMethod')}
+          className="space-y-1.5"
+        >
           {interaction.options.map((opt) => {
             const checked = selectedIds.includes(opt.id);
             return (
               <button
                 key={opt.id}
                 type="button"
+                aria-pressed={checked}
                 disabled={isClosed || opt.disabled}
                 onClick={() => toggleOption(opt.id)}
-                className={`w-full rounded-lg border px-3 py-2 text-left transition-colors ${
+                className={`w-full min-h-[40px] sm:min-h-0 rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed ${
                   opt.disabled
-                    ? 'cursor-not-allowed border-border/60 bg-bg-primary/40 opacity-55'
+                    ? 'border-border/60 bg-bg-primary/40 opacity-55'
                     : checked
                       ? 'border-accent bg-accent/10 text-text-primary'
                       : 'border-border bg-bg-primary hover:bg-bg-hover text-text-primary'
@@ -132,8 +146,8 @@ export function HostInteractionCard({
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium">{opt.label}</span>
                   {opt.recommended && !opt.disabled && (
-                    <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] text-accent">
-                      推荐
+                    <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[11px] text-accent">
+                      {t('ai.interaction.recommended')}
                     </span>
                   )}
                 </div>
@@ -142,7 +156,7 @@ export function HostInteractionCard({
                 )}
                 {opt.disabled && opt.disabledReason && (
                   <div className="mt-0.5 text-[11px] text-amber-600 dark:text-amber-300">
-                    不可用：{opt.disabledReason}
+                    {t('ai.interaction.unavailable', { reason: opt.disabledReason })}
                   </div>
                 )}
               </button>
@@ -154,16 +168,17 @@ export function HostInteractionCard({
       {interaction.groups?.map((group) => (
         <div key={group.groupId} className="space-y-1.5">
           <div className="font-medium text-text-primary">{group.label}</div>
-          <div className="flex flex-wrap gap-1.5">
+          <div role="group" aria-label={group.label} className="flex flex-wrap gap-1.5">
             {group.options.map((opt) => {
               const active = (groupSelections[group.groupId] ?? []).includes(opt.id);
               return (
                 <button
                   key={opt.id}
                   type="button"
+                  aria-pressed={active}
                   disabled={isClosed || opt.disabled}
                   onClick={() => toggleGroupOption(group.groupId, group.selectionMode, opt.id)}
-                  className={`rounded-lg border px-2.5 py-1 text-[11px] transition-colors ${
+                  className={`min-h-[40px] sm:min-h-0 rounded-lg border px-2.5 py-1 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 ${
                     active
                       ? 'border-accent bg-accent/15 font-medium text-accent'
                       : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
@@ -180,16 +195,17 @@ export function HostInteractionCard({
       {interaction.allowFreeText && !isClosed && (
         <input
           type="text"
+          aria-label={t('ai.interaction.freeTextAria')}
           value={freeText}
           onChange={(e) => setFreeText(e.target.value)}
-          placeholder="补充说明（可选）…"
-          className="w-full rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none"
+          placeholder={t('ai.interaction.freeTextPlaceholder')}
+          className={`${formInputClass} w-full rounded-lg bg-bg-primary px-2.5 py-1.5 text-xs`}
         />
       )}
 
       {interaction.riskNotice && (
         <div className="text-[11px] text-text-secondary leading-relaxed">
-          安全说明：{interaction.riskNotice}
+          {t('ai.interaction.riskNotice', { notice: interaction.riskNotice })}
         </div>
       )}
 
@@ -198,25 +214,25 @@ export function HostInteractionCard({
           <button
             type="button"
             onClick={() => submit('cancel')}
-            className="rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs text-text-secondary hover:bg-bg-hover"
+            className="min-h-[40px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs text-text-secondary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            取消
+            {t('ai.interaction.cancel')}
           </button>
           <button
             type="button"
             onClick={() => submit('later')}
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs text-text-primary hover:bg-bg-hover"
+            className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             <Clock className="h-3 w-3" />
-            稍后处理
+            {t('ai.interaction.later')}
           </button>
           <button
             type="button"
             disabled={selectedIds.length === 0}
             onClick={() => submit('confirm')}
-            className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+            className="min-h-[40px] sm:min-h-0 rounded-lg accent-action px-3 py-1.5 text-xs font-medium transition-opacity disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            确认本次选择
+            {t('ai.interaction.confirm')}
           </button>
         </div>
       )}

@@ -2,15 +2,17 @@ import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { ConfigSubpage } from './ConfigSubpage';
-import { formButtonClass, formInputClass, primaryButtonClass } from '../components/FormControls';
+import { CheckboxInput, formButtonClass, formInputClass, primaryButtonClass } from '../components/FormControls';
 
 type Candidate = { file: string; image?: string; checked: boolean; name: string; failed: boolean };
 
 export function SupportCaptureNamer({
   session,
+  server = null,
   onClosed,
 }: {
   session: string;
+  server?: string | null;
   onClosed?: () => void;
 }) {
   const { t } = useTranslation('fgaa');
@@ -88,6 +90,7 @@ export function SupportCaptureNamer({
                         session,
                         file: item.file,
                         name: `${item.name}.png`,
+                        ...(server ? { server } : {}),
                       });
                       setItems((current) =>
                         current.filter((candidate) => candidate.file !== item.file),
@@ -131,8 +134,7 @@ export function SupportCaptureNamer({
           {items.map((item) => (
             <div key={item.file} className="flex flex-col gap-3 border-b border-border p-4">
               <label className="flex items-center gap-3">
-                <input
-                  type="checkbox"
+                <CheckboxInput
                   checked={item.checked}
                   disabled={saving || !item.image}
                   onChange={(event) => update(item.file, { checked: event.target.checked })}

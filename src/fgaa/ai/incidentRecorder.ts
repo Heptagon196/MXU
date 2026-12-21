@@ -1,3 +1,5 @@
+import { tai } from './aiLocaleText';
+
 export type IncidentEventPhase =
   | 'navigation'
   | 'support'
@@ -324,7 +326,7 @@ export class IncidentRecorder {
         phase: 'recovery',
         actor: params.recoveryOutcome === 'user_takeover' ? 'user' : 'host_guard',
         actionId: 'finalize',
-        expected: '安全交接或停机',
+        expected: tai('ai.rt.incident.expectedHandoff', '安全交接或停机'),
         observed: params.note,
         outcome:
           params.recoveryOutcome === 'recovered_local' || params.recoveryOutcome === 'recovered_ai'
@@ -354,8 +356,11 @@ export class IncidentRecorder {
             phase: 'connection',
             actor: 'host_guard',
             actionId: 'crash_detected',
-            expected: '正常结束',
-            observed: '异常退出，结果未知（缺失时间段不补造证据，旧授权已失效）',
+            expected: tai('ai.rt.incident.expectedNormalStop', '正常结束'),
+            observed: tai(
+              'ai.rt.incident.observedCrash',
+              '异常退出，结果未知（缺失时间段不补造证据，旧授权已失效）',
+            ),
             outcome: 'unknown',
           });
           count += 1;
@@ -396,60 +401,95 @@ export class IncidentRecorder {
     const scrub = (s: string) => sanitizeIncidentText(s, redaction);
 
     const outcomeLabels: Record<IncidentRecord['recoveryOutcome'], string> = {
-      recovered_local: '本地恢复成功',
-      recovered_ai: 'AI 恢复成功',
-      recovery_pending_confirm: '恢复待确认',
-      user_takeover: '玩家接管',
-      stopped_failed: '停机待处理',
-      abnormal_exit_unknown: '异常退出，结果未知',
-      normal_stop: '正常结束',
+      recovered_local: tai('ai.rt.incident.outcomeRecoveredLocal', '本地恢复成功'),
+      recovered_ai: tai('ai.rt.incident.outcomeRecoveredAi', 'AI 恢复成功'),
+      recovery_pending_confirm: tai('ai.rt.incident.outcomePendingConfirm', '恢复待确认'),
+      user_takeover: tai('ai.rt.incident.outcomeUserTakeover', '玩家接管'),
+      stopped_failed: tai('ai.rt.incident.outcomeStoppedFailed', '停机待处理'),
+      abnormal_exit_unknown: tai('ai.rt.incident.outcomeAbnormalUnknown', '异常退出，结果未知'),
+      normal_stop: tai('ai.rt.incident.outcomeNormalStop', '正常结束'),
     };
 
-    const title = `FGAA 错误反馈｜${rec.platform} · ${rec.module} · ${scrub(rec.firstAnomalyCode)} · ${outcomeLabels[rec.recoveryOutcome]}`;
+    const title = tai(
+      'ai.rt.incident.reportTitle',
+      'FGAA 错误反馈｜{{platform}} · {{module}} · {{code}} · {{outcome}}',
+      {
+        platform: rec.platform,
+        module: rec.module,
+        code: scrub(rec.firstAnomalyCode),
+        outcome: outcomeLabels[rec.recoveryOutcome],
+      },
+    );
 
     const timelineRows = rec.timeline.map(
       (ev) =>
-        `| ${ev.eventId} | ${Math.round(ev.relativeMs / 1000)} 秒 | ${ev.actor} / ${scrub(ev.actionId)} | ${scrub(ev.expected)} | ${scrub(ev.observed)} (${ev.outcome}) |`,
+        `| ${ev.eventId} | ${tai('ai.rt.incident.secondsUnit', '{{sec}} 秒', { sec: Math.round(ev.relativeMs / 1000) })} | ${ev.actor} / ${scrub(ev.actionId)} | ${scrub(ev.expected)} | ${scrub(ev.observed)} (${ev.outcome}) |`,
     );
 
     const includedAttachments = simulateRedactionFailure
       ? []
       : rec.attachments.filter((a) => a.selectedForExport && a.verifiedGameWindowOnly);
 
+    const unknownLabel = tai('ai.rt.incident.unknown', '未知');
     const reportMd = scrub(
       [
         `# ${title}`,
         '',
-        '## 玩家描述',
+        tai('ai.rt.incident.secUserNotes', '## 玩家描述'),
         '',
-        `- 我想完成的任务：${rec.userNotes?.wantedTask ?? rec.targetGoalSummary}`,
-        `- 我预期发生的事情：${rec.userNotes?.expectedBehavior ?? rec.lastConfirmedStep}`,
-        `- 实际发生的事情：${rec.userNotes?.actualBehavior ?? rec.firstAnomalyStep}`,
-        `- 复现步骤与频率：${rec.userNotes?.reproFrequency ?? '未知'}`,
-        `- 当时是否切换应用、旋转屏幕、手动操作或更换连接：${rec.userNotes?.deviceContext ?? '未知'}`,
+        tai('ai.rt.incident.noteWanted', '- 我想完成的任务：{{value}}', {
+          value: rec.userNotes?.wantedTask ?? rec.targetGoalSummary,
+        }),
+        tai('ai.rt.incident.noteExpected', '- 我预期发生的事情：{{value}}', {
+          value: rec.userNotes?.expectedBehavior ?? rec.lastConfirmedStep,
+        }),
+        tai('ai.rt.incident.noteActual', '- 实际发生的事情：{{value}}', {
+          value: rec.userNotes?.actualBehavior ?? rec.firstAnomalyStep,
+        }),
+        tai('ai.rt.incident.noteRepro', '- 复现步骤与频率：{{value}}', {
+          value: rec.userNotes?.reproFrequency ?? unknownLabel,
+        }),
+        tai(
+          'ai.rt.incident.noteContext',
+          '- 当时是否切换应用、旋转屏幕、手动操作或更换连接：{{value}}',
+          {
+            value: rec.userNotes?.deviceContext ?? unknownLabel,
+          },
+        ),
         '',
-        '## 环境与任务',
+        tai('ai.rt.incident.secEnv', '## 环境与任务'),
         '',
-        '| 项目 | 内容 |',
+        tai('ai.rt.incident.tableHeaderEnv', '| 项目 | 内容 |'),
         '| --- | --- |',
-        `| 报告编号、错误码 | ${rec.anonymousReportId} / ${rec.firstAnomalyCode} |`,
-        `| FGAA、MaaFramework、FGA、Chaldea 数据及资源版本 | ${rec.appVersion} / ${rec.maaVersion} / ${rec.dataVersion} / ${rec.resourceVersion} |`,
-        `| 系统版本、连接方式、游戏区服、画面尺寸和方向 | ${rec.platform} / ${rec.connectionMode} / ${rec.region} / ${rec.screenSize ?? '未知'} / ${rec.orientation ?? '未知'} |`,
-        `| 关卡 ID、阶段、敌人版本、波次与回合 | ${rec.questId ?? '未知'} / ${rec.questPhase ?? '未知'} / ${rec.enemyHash ?? '未知'} / W${rec.wave ?? '?'} T${rec.turn ?? '?'} |`,
-        `| 任务目标、中断时进度、最终进度 | ${rec.targetGoalSummary} / ${rec.progressAtInterrupt} / ${rec.finalProgress} |`,
-        `| 智能修复是否开启、是否实际介入 | ${rec.aiRecoveryEnabled ? '已开启' : '未开启'} / ${rec.aiIntervened ? '已介入' : '未介入'} |`,
+        `| ${tai('ai.rt.incident.rowReportId', '报告编号、错误码')} | ${rec.anonymousReportId} / ${rec.firstAnomalyCode} |`,
+        `| ${tai('ai.rt.incident.rowVersions', 'FGAA、MaaFramework、FGA、Chaldea 数据及资源版本')} | ${rec.appVersion} / ${rec.maaVersion} / ${rec.dataVersion} / ${rec.resourceVersion} |`,
+        `| ${tai('ai.rt.incident.rowSystem', '系统版本、连接方式、游戏区服、画面尺寸和方向')} | ${rec.platform} / ${rec.connectionMode} / ${rec.region} / ${rec.screenSize ?? unknownLabel} / ${rec.orientation ?? unknownLabel} |`,
+        `| ${tai('ai.rt.incident.rowQuest', '关卡 ID、阶段、敌人版本、波次与回合')} | ${rec.questId ?? unknownLabel} / ${rec.questPhase ?? unknownLabel} / ${rec.enemyHash ?? unknownLabel} / W${rec.wave ?? '?'} T${rec.turn ?? '?'} |`,
+        `| ${tai('ai.rt.incident.rowProgress', '任务目标、中断时进度、最终进度')} | ${rec.targetGoalSummary} / ${rec.progressAtInterrupt} / ${rec.finalProgress} |`,
+        `| ${tai('ai.rt.incident.rowAiRecovery', '智能修复是否开启、是否实际介入')} | ${rec.aiRecoveryEnabled ? tai('ai.rt.incident.enabled', '已开启') : tai('ai.rt.incident.disabled', '未开启')} / ${rec.aiIntervened ? tai('ai.rt.incident.intervened', '已介入') : tai('ai.rt.incident.notIntervened', '未介入')} |`,
         '',
-        '## 中断与修复时间线',
+        tai('ai.rt.incident.secTimeline', '## 中断与修复时间线'),
         '',
-        '| 事件编号 | 相对时间 | 执行者与动作 | 预期结果 | 实际观察与证据 |',
+        tai('ai.rt.incident.tableHeaderTimeline', '| 事件编号 | 相对时间 | 执行者与动作 | 预期结果 | 实际观察与证据 |'),
         '| --- | --- | --- | --- | --- |',
         ...timelineRows,
         '',
-        '## 影响与分析',
+        tai('ai.rt.incident.secImpact', '## 影响与分析'),
         '',
-        `- 已确认事实及对应事件编号：首次异常 ${rec.firstAnomalyCode}（最后确认步骤：${rec.lastConfirmedStep}）`,
-        `- 恢复结果：${outcomeLabels[rec.recoveryOutcome]}`,
-        `- 选附的脱敏截图：${includedAttachments.length > 0 ? includedAttachments.map((a) => a.evidenceId).join(', ') : '无（纯文字报告）'}`,
+        tai(
+          'ai.rt.incident.impactFacts',
+          '- 已确认事实及对应事件编号：首次异常 {{code}}（最后确认步骤：{{step}}）',
+          { code: rec.firstAnomalyCode, step: rec.lastConfirmedStep },
+        ),
+        tai('ai.rt.incident.impactOutcome', '- 恢复结果：{{outcome}}', {
+          outcome: outcomeLabels[rec.recoveryOutcome],
+        }),
+        tai('ai.rt.incident.impactAttachments', '- 选附的脱敏截图：{{value}}', {
+          value:
+            includedAttachments.length > 0
+              ? includedAttachments.map((a) => a.evidenceId).join(', ')
+              : tai('ai.rt.incident.noAttachments', '无（纯文字报告）'),
+        }),
       ].join('\n'),
     );
 

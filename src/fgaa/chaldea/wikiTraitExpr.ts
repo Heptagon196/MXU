@@ -1,3 +1,4 @@
+import i18n from 'i18next';
 import type {
   SkillEffectRow,
   TraitExprGroup,
@@ -5,6 +6,11 @@ import type {
   TraitExprTerm,
   WikiTraitLink,
 } from './chaldeaDataStore';
+
+function twExpr(key: string, defaultValue: string): string {
+  if (!i18n.isInitialized) return defaultValue;
+  return i18n.t(key, { ns: 'fgaa', defaultValue });
+}
 
 /**
  * Normalize any nullable `TraitExprNode` into a root `TraitExprGroup`
@@ -107,17 +113,20 @@ export function formatTraitExprFormula(
   isRoot = true,
 ): string {
   if (!node) return '';
+  const notOp = twExpr('wiki.traitExpr.notOp', '非');
+  const andOp = twExpr('wiki.traitExpr.andOp', '且');
+  const orOp = twExpr('wiki.traitExpr.orOp', '或');
   if (node.kind === 'term') {
-    return node.negated ? `非 ${node.name}` : node.name;
+    return node.negated ? `${notOp} ${node.name}` : node.name;
   }
   const parts = node.children
     .map((c) => formatTraitExprFormula(c, false))
     .filter((s) => s.length > 0);
   if (parts.length === 0) return '';
-  const sep = node.op === 'or' ? ' 或 ' : ' 且 ';
+  const sep = node.op === 'or' ? ` ${orOp} ` : ` ${andOp} `;
   const inner = parts.join(sep);
   if (node.negated) {
-    return parts.length > 1 ? `非(${inner})` : `非(${inner})`;
+    return `${notOp}(${inner})`;
   }
   if (!isRoot && parts.length > 1) {
     return `(${inner})`;

@@ -59,3 +59,18 @@ pub fn update_tray_tooltip(tooltip: String) -> Result<(), String> {
         Err("System tray is unavailable on mobile".into())
     }
 }
+
+/// 同步全局应用显示语言（同时动态更新桌面端系统托盘菜单）
+#[tauri::command]
+pub fn set_app_language(app: tauri::AppHandle, language: String) -> Result<String, String> {
+    let resolved = crate::app_lang::set_active_app_lang(&language);
+    #[cfg(desktop)]
+    {
+        if let Err(err) = tray::update_tray_language(&app, resolved) {
+            log::warn!("Failed to update tray language: {}", err);
+        }
+    }
+    #[cfg(mobile)]
+    let _ = app;
+    Ok(resolved.code().to_string())
+}

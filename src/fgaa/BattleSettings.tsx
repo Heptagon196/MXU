@@ -12,6 +12,7 @@ import { ChaldeaBattleSettings } from './ChaldeaBattleSettings';
 import { decodeSpam } from './spamPolicy';
 import { priorityRows } from './cardPolicy';
 import catalog from '@/i18n/locales/fgaa-materials.json';
+import { pickLocalizedLookup, type LocalizedLookupEntry } from './supportNames';
 
 type Section = 'materials' | 'spam' | 'server' | 'party' | 'raid' | 'cards';
 export function BattleSettings({
@@ -42,9 +43,8 @@ export function BattleSettings({
   const serverLabel = (value: string) =>
     t(`settings.options.${value || 'Any'}`, { defaultValue: value });
   const materials = (data.battle_config_mat ?? []) as string[];
-  const entries: Record<string, { en: string; zh: string }> = catalog;
-  const materialName = (id: string) =>
-    entries[id]?.[i18n.language.startsWith('zh') ? 'zh' : 'en'] ?? id;
+  const entries = catalog as Record<string, LocalizedLookupEntry>;
+  const materialName = (id: string) => pickLocalizedLookup(entries[id], i18n.language, id);
   let spamState: string;
   try {
     spamState = decodeSpam(data.spam_x as string | undefined).some(
@@ -63,6 +63,7 @@ export function BattleSettings({
   }
   const cell = (key: Section, label: string, value: ReactNode) => (
     <button
+      type="button"
       className={`fga-summary-cell ${key === 'materials' ? 'fga-summary-materials' : ''}`}
       aria-label={titles[key]}
       onClick={() => setSection(key)}
@@ -106,7 +107,7 @@ export function BattleSettings({
           {cell('party', t('preferences.party'), partyLabel(party))}
           {cell(
             'raid',
-            'RAID',
+            t('battleStage.raidSummaryLabel'),
             data.add_raid_delay === true
               ? `${String(data.raid_delay_seconds ?? '3')}s`
               : t('preferences.disabled'),
@@ -114,6 +115,7 @@ export function BattleSettings({
         </div>
         <div>
           <button
+            type="button"
             className="fga-config-preference"
             aria-label={t('cards.title')}
             onClick={() => setSection('cards')}
@@ -127,13 +129,13 @@ export function BattleSettings({
                     {row.map((token, i) => (
                       <span
                         key={i}
-                        style={{
-                          color: token.endsWith('B')
-                            ? '#c62828'
+                        className={
+                          token.endsWith('B')
+                            ? 'text-red-600 dark:text-red-400'
                             : token.endsWith('A')
-                              ? '#1565c0'
-                              : '#008577',
-                        }}
+                              ? 'text-blue-600 dark:text-blue-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                        }
                       >
                         {token}
                         {i < row.length - 1 ? ', ' : ''}
@@ -199,6 +201,7 @@ export function BattleSettings({
               <div className="fga-party-grid">
                 {Array.from({ length: 15 }, (_, i) => (
                   <button
+                    type="button"
                     key={i}
                     aria-label={partyLabel(String(i))}
                     aria-pressed={party === String(i)}
@@ -216,6 +219,7 @@ export function BattleSettings({
               )}
               <div className="fga-dialog-actions">
                 <button
+                  type="button"
                   onClick={() => {
                     onChanged({ autoskill_party: '-1' });
                     setSection(null);
@@ -254,6 +258,7 @@ function RaidSettings({
       <div className="fga-raid-modes">
         {[true, false].map((value) => (
           <button
+            type="button"
             key={String(value)}
             aria-pressed={enabled === value}
             onClick={() => setEnabled(value)}
@@ -269,6 +274,7 @@ function RaidSettings({
           aria-label={t('settings.raid_delay_seconds')}
         >
           <button
+            type="button"
             aria-label={t('preferences.decreaseDelay')}
             disabled={!Number.isFinite(number) || number <= 1}
             onClick={() => setSeconds(String(Math.max(1, number - 1)))}
@@ -277,6 +283,7 @@ function RaidSettings({
           </button>
           <output>{seconds}s</output>
           <button
+            type="button"
             aria-label={t('preferences.increaseDelay')}
             disabled={!Number.isFinite(number) || number >= 10}
             onClick={() => setSeconds(String(Math.min(10, number + 1)))}
@@ -287,6 +294,7 @@ function RaidSettings({
       )}
       <div className="fga-dialog-actions">
         <button
+          type="button"
           onClick={() => {
             setEnabled(false);
             setSeconds('3');
@@ -294,8 +302,9 @@ function RaidSettings({
         >
           {t('skill.reset')}
         </button>
-        <button onClick={onClose}>{t('skill.cancel')}</button>
+        <button type="button" onClick={onClose}>{t('skill.cancel')}</button>
         <button
+          type="button"
           onClick={() => {
             onChanged({ add_raid_delay: enabled, raid_delay_seconds: seconds });
             onClose();

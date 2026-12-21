@@ -130,20 +130,72 @@ pub fn extract_zip(zip_path: String, dest_dir: String) -> Result<(), ExtractErro
 
 /// 解压 ZIP 文件
 fn extract_zip_file(zip_path: &str, dest_dir: &str) -> Result<(), ExtractError> {
-    let file = std::fs::File::open(zip_path)
-        .map_err(|e| ExtractError::other(format!("无法打开 ZIP 文件 [{}]: {}", zip_path, e)))?;
+    let file = std::fs::File::open(zip_path).map_err(|e| {
+        ExtractError::other(format!(
+            "{} [{}]: {}",
+            crate::app_lang::tr(
+                "无法打开 ZIP 文件",
+                "無法開啟 ZIP 檔案",
+                "Failed to open ZIP file",
+                "ZIP ファイルを開けません",
+                "ZIP 파일을 열 수 없습니다",
+            ),
+            zip_path,
+            e
+        ))
+    })?;
 
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| zip_read_error(format!("无法解析 ZIP 文件: {}", e), &e))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| {
+        zip_read_error(
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "无法解析 ZIP 文件",
+                    "無法解析 ZIP 檔案",
+                    "Failed to parse ZIP file",
+                    "ZIP ファイルを解析できません",
+                    "ZIP 파일을 파싱할 수 없습니다",
+                ),
+                e
+            ),
+            &e,
+        )
+    })?;
 
     // 确保目标目录存在
-    std::fs::create_dir_all(dest_dir)
-        .map_err(|e| ExtractError::other(format!("无法创建目录 [{}]: {}", dest_dir, e)))?;
+    std::fs::create_dir_all(dest_dir).map_err(|e| {
+        ExtractError::other(format!(
+            "{} [{}]: {}",
+            crate::app_lang::tr(
+                "无法创建目录",
+                "無法建立目錄",
+                "Failed to create directory",
+                "ディレクトリを作成できません",
+                "디렉터리를 생성할 수 없습니다",
+            ),
+            dest_dir,
+            e
+        ))
+    })?;
 
     for i in 0..archive.len() {
-        let mut file = archive
-            .by_index(i)
-            .map_err(|e| zip_read_error(format!("无法读取 ZIP 条目 {}: {}", i, e), &e))?;
+        let mut file = archive.by_index(i).map_err(|e| {
+            zip_read_error(
+                format!(
+                    "{} {}: {}",
+                    crate::app_lang::tr(
+                        "无法读取 ZIP 条目",
+                        "無法讀取 ZIP 項目",
+                        "Failed to read ZIP entry",
+                        "ZIP エントリを読み込めません",
+                        "ZIP 항목을 읽을 수 없습니다",
+                    ),
+                    i,
+                    e
+                ),
+                &e,
+            )
+        })?;
 
         let outpath = match file.enclosed_name() {
             Some(path) => std::path::Path::new(dest_dir).join(path),
@@ -153,22 +205,66 @@ fn extract_zip_file(zip_path: &str, dest_dir: &str) -> Result<(), ExtractError> 
         if file.name().ends_with('/') {
             // 目录
             std::fs::create_dir_all(&outpath).map_err(|e| {
-                ExtractError::other(format!("无法创建目录 [{}]: {}", outpath.display(), e))
+                ExtractError::other(format!(
+                    "{} [{}]: {}",
+                    crate::app_lang::tr(
+                        "无法创建目录",
+                        "無法建立目錄",
+                        "Failed to create directory",
+                        "ディレクトリを作成できません",
+                        "디렉터리를 생성할 수 없습니다",
+                    ),
+                    outpath.display(),
+                    e
+                ))
             })?;
         } else {
             // 文件
             if let Some(p) = outpath.parent() {
                 if !p.exists() {
                     std::fs::create_dir_all(p).map_err(|e| {
-                        ExtractError::other(format!("无法创建父目录 [{}]: {}", p.display(), e))
+                        ExtractError::other(format!(
+                            "{} [{}]: {}",
+                            crate::app_lang::tr(
+                                "无法创建父目录",
+                                "無法建立父目錄",
+                                "Failed to create parent directory",
+                                "親ディレクトリを作成できません",
+                                "상위 디렉터리를 생성할 수 없습니다",
+                            ),
+                            p.display(),
+                            e
+                        ))
                     })?;
                 }
             }
             let mut outfile = std::fs::File::create(&outpath).map_err(|e| {
-                ExtractError::other(format!("无法创建文件 [{}]: {}", outpath.display(), e))
+                ExtractError::other(format!(
+                    "{} [{}]: {}",
+                    crate::app_lang::tr(
+                        "无法创建文件",
+                        "無法建立檔案",
+                        "Failed to create file",
+                        "ファイルを作成できません",
+                        "파일을 생성할 수 없습니다",
+                    ),
+                    outpath.display(),
+                    e
+                ))
             })?;
             std::io::copy(&mut file, &mut outfile).map_err(|e| {
-                let message = format!("无法写入文件 [{}]: {}", outpath.display(), e);
+                let message = format!(
+                    "{} [{}]: {}",
+                    crate::app_lang::tr(
+                        "无法写入文件",
+                        "無法寫入檔案",
+                        "Failed to write file",
+                        "ファイルに書き込めません",
+                        "파일에 쓸 수 없습니다",
+                    ),
+                    outpath.display(),
+                    e
+                );
                 if is_corrupt_data_error(&e) {
                     ExtractError::corrupt(message)
                 } else {
@@ -187,18 +283,52 @@ fn extract_tar_gz(tar_path: &str, dest_dir: &str) -> Result<(), ExtractError> {
     use flate2::read::GzDecoder;
     use tar::Archive;
 
-    let file = std::fs::File::open(tar_path)
-        .map_err(|e| ExtractError::other(format!("无法打开 tar.gz 文件 [{}]: {}", tar_path, e)))?;
+    let file = std::fs::File::open(tar_path).map_err(|e| {
+        ExtractError::other(format!(
+            "{} [{}]: {}",
+            crate::app_lang::tr(
+                "无法打开 tar.gz 文件",
+                "無法開啟 tar.gz 檔案",
+                "Failed to open tar.gz file",
+                "tar.gz ファイルを開けません",
+                "tar.gz 파일을 열 수 없습니다",
+            ),
+            tar_path,
+            e
+        ))
+    })?;
 
     let gz = GzDecoder::new(file);
     let mut archive = Archive::new(gz);
 
     // 确保目标目录存在
-    std::fs::create_dir_all(dest_dir)
-        .map_err(|e| ExtractError::other(format!("无法创建目录 [{}]: {}", dest_dir, e)))?;
+    std::fs::create_dir_all(dest_dir).map_err(|e| {
+        ExtractError::other(format!(
+            "{} [{}]: {}",
+            crate::app_lang::tr(
+                "无法创建目录",
+                "無法建立目錄",
+                "Failed to create directory",
+                "ディレクトリを作成できません",
+                "디렉터리를 생성할 수 없습니다",
+            ),
+            dest_dir,
+            e
+        ))
+    })?;
 
     archive.unpack(dest_dir).map_err(|e| {
-        let message = format!("解压 tar.gz 失败: {}", e);
+        let message = format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "解压 tar.gz 失败",
+                "解壓縮 tar.gz 失敗",
+                "Failed to extract tar.gz",
+                "tar.gz の展開に失敗しました",
+                "tar.gz 압축 해제 실패",
+            ),
+            e
+        );
         if is_corrupt_data_error(&e) {
             ExtractError::corrupt(message)
         } else {
@@ -229,11 +359,33 @@ pub fn check_changes_json(extract_dir: String) -> Result<Option<ChangesJson>, St
         return Ok(None);
     }
 
-    let content = std::fs::read_to_string(&changes_path)
-        .map_err(|e| format!("无法读取 changes.json: {}", e))?;
+    let content = std::fs::read_to_string(&changes_path).map_err(|e| {
+        format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "无法读取 changes.json",
+                "無法讀取 changes.json",
+                "Failed to read changes.json",
+                "changes.json を読み込めません",
+                "changes.json을 읽을 수 없습니다",
+            ),
+            e
+        )
+    })?;
 
-    let changes: ChangesJson =
-        serde_json::from_str(&content).map_err(|e| format!("无法解析 changes.json: {}", e))?;
+    let changes: ChangesJson = serde_json::from_str(&content).map_err(|e| {
+        format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "无法解析 changes.json",
+                "無法解析 changes.json",
+                "Failed to parse changes.json",
+                "changes.json を解析できません",
+                "changes.json을 파싱할 수 없습니다",
+            ),
+            e
+        )
+    })?;
 
     Ok(Some(changes))
 }
@@ -380,16 +532,56 @@ fn move_to_old_folder_in_dir(source: &Path, old_dir: &Path) -> Result<Option<Pat
     match source.symlink_metadata() {
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("无法读取 [{}] 的文件信息: {}", source.display(), e)),
+        Err(e) => {
+            return Err(match crate::app_lang::current_app_lang() {
+                crate::app_lang::AppLang::ZhCn => {
+                    format!("无法读取 [{}] 的文件信息: {}", source.display(), e)
+                }
+                crate::app_lang::AppLang::ZhTw => {
+                    format!("無法讀取 [{}] 的檔案資訊: {}", source.display(), e)
+                }
+                crate::app_lang::AppLang::EnUs => {
+                    format!("Failed to read file metadata for [{}]: {}", source.display(), e)
+                }
+                crate::app_lang::AppLang::JaJp => {
+                    format!("[{}] のファイル情報を読み込めません: {}", source.display(), e)
+                }
+                crate::app_lang::AppLang::KoKr => {
+                    format!("[{}]의 파일 정보를 읽을 수 없습니다: {}", source.display(), e)
+                }
+            });
+        }
     }
 
     ensure_update_path(old_dir)?;
-    std::fs::create_dir_all(old_dir)
-        .map_err(|e| format!("无法创建 old 目录 [{}]: {}", old_dir.display(), e))?;
+    std::fs::create_dir_all(old_dir).map_err(|e| {
+        format!(
+            "{} [{}]: {}",
+            crate::app_lang::tr(
+                "无法创建 old 目录",
+                "無法建立 old 目錄",
+                "Failed to create old directory",
+                "old ディレクトリを作成できません",
+                "old 디렉터리를 생성할 수 없습니다",
+            ),
+            old_dir.display(),
+            e
+        )
+    })?;
 
-    let file_name = source
-        .file_name()
-        .ok_or_else(|| format!("无法获取文件名: {}", source.display()))?;
+    let file_name = source.file_name().ok_or_else(|| {
+        format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "无法获取文件名",
+                "無法取得檔案名稱",
+                "Failed to get file name",
+                "ファイル名を取得できません",
+                "파일 이름을 가져올 수 없습니다",
+            ),
+            source.display()
+        )
+    })?;
 
     let mut dest = old_dir.join(file_name);
 
@@ -409,7 +601,14 @@ fn move_to_old_folder_in_dir(source: &Path, old_dir: &Path) -> Result<Option<Pat
     // 执行移动（重命名）
     std::fs::rename(source, &dest).map_err(|e| {
         format!(
-            "无法移动 [{}] -> [{}]: {}",
+            "{} [{}] -> [{}]: {}",
+            crate::app_lang::tr(
+                "无法移动",
+                "無法移動",
+                "Failed to move",
+                "移動できません",
+                "이동할 수 없습니다",
+            ),
             source.display(),
             dest.display(),
             e
@@ -487,7 +686,15 @@ pub fn apply_incremental_update(
     info!("extract_dir: {}, target_dir: {}", extract_dir, target_dir);
     info!("deleted_files: {:?}", deleted_files);
 
-    apply_with_rollback("增量更新", |journal| {
+    apply_with_rollback(
+        crate::app_lang::tr(
+            "增量更新",
+            "增量更新",
+            "Incremental update",
+            "差分アップデート",
+            "증분 업데이트",
+        ),
+        |journal| {
         run_incremental_update(
             Path::new(&extract_dir),
             Path::new(&target_dir),
@@ -508,7 +715,17 @@ fn run_incremental_update(
         // 规范化 changes.json 里的相对路径，避免前导分隔符导致 join 偏离 target_dir
         let file_path = target_path.join(normalize_relative_path(file));
         let moved = retry_file_op(
-            &format!("移动待删除文件 [{}]", file_path.display()),
+            &format!(
+                "{} [{}]",
+                crate::app_lang::tr(
+                    "移动待删除文件",
+                    "移動待刪除檔案",
+                    "Move file pending deletion",
+                    "削除対象ファイルの移動",
+                    "삭제 예정 파일 이동",
+                ),
+                file_path.display()
+            ),
             || move_to_old_folder_dest(&file_path),
         )?;
         if let Some(backup) = moved {
@@ -517,8 +734,20 @@ fn run_incremental_update(
     }
 
     // 2. 逐个覆盖复制新文件，interface 文件排在最后
-    std::fs::create_dir_all(target_path)
-        .map_err(|e| format!("无法创建目录 [{}]: {}", target_path.display(), e))?;
+    std::fs::create_dir_all(target_path).map_err(|e| {
+        format!(
+            "{} [{}]: {}",
+            crate::app_lang::tr(
+                "无法创建目录",
+                "無法建立目錄",
+                "Failed to create directory",
+                "ディレクトリを作成できません",
+                "디렉터리를 생성할 수 없습니다",
+            ),
+            target_path.display(),
+            e
+        )
+    })?;
     let names = package_root_entries(extract_path)?;
     for name in &names {
         overlay_entry(&extract_path.join(name), &target_path.join(name), journal)?;
@@ -540,35 +769,99 @@ fn overlay_entry(src: &Path, dst: &Path, journal: &mut UpdateJournal) -> Result<
         let dst_is_real_dir = dst.symlink_metadata().is_ok_and(|m| m.is_dir());
         if !dst_is_real_dir {
             // 目标位置被同名文件或链接占用时，同样先移入 old
-            let moved = retry_file_op(&format!("移动旧文件 [{}]", dst.display()), || {
-                move_to_old_folder_dest(dst)
-            })?;
+            let moved = retry_file_op(
+                &format!(
+                    "{} [{}]",
+                    crate::app_lang::tr(
+                        "移动旧文件",
+                        "移動舊檔案",
+                        "Move old file",
+                        "旧ファイルの移動",
+                        "기존 파일 이동",
+                    ),
+                    dst.display()
+                ),
+                || move_to_old_folder_dest(dst),
+            )?;
             if let Some(backup) = moved {
                 journal.moved.push((dst.to_path_buf(), backup));
             }
             journal.copied.push(dst.to_path_buf());
-            std::fs::create_dir(dst)
-                .map_err(|e| format!("无法创建目录 [{}]: {}", dst.display(), e))?;
+            std::fs::create_dir(dst).map_err(|e| {
+                format!(
+                    "{} [{}]: {}",
+                    crate::app_lang::tr(
+                        "无法创建目录",
+                        "無法建立目錄",
+                        "Failed to create directory",
+                        "ディレクトリを作成できません",
+                        "디렉터리를 생성할 수 없습니다",
+                    ),
+                    dst.display(),
+                    e
+                )
+            })?;
         }
-        for entry in std::fs::read_dir(src)
-            .map_err(|e| format!("无法读取目录 [{}]: {}", src.display(), e))?
-        {
-            let entry = entry.map_err(|e| format!("无法读取目录条目: {}", e))?;
+        for entry in std::fs::read_dir(src).map_err(|e| {
+            format!(
+                "{} [{}]: {}",
+                crate::app_lang::tr(
+                    "无法读取目录",
+                    "無法讀取目錄",
+                    "Failed to read directory",
+                    "ディレクトリを読み込めません",
+                    "디렉터리를 읽을 수 없습니다",
+                ),
+                src.display(),
+                e
+            )
+        })? {
+            let entry = entry.map_err(|e| {
+                format!(
+                    "{}: {}",
+                    crate::app_lang::tr(
+                        "无法读取目录条目",
+                        "無法讀取目錄項目",
+                        "Failed to read directory entry",
+                        "ディレクトリエントリを読み込めません",
+                        "디렉터리 항목을 읽을 수 없습니다",
+                    ),
+                    e
+                )
+            })?;
             overlay_entry(&entry.path(), &dst.join(entry.file_name()), journal)?;
         }
         return Ok(());
     }
 
-    let moved = retry_file_op(&format!("移动旧文件 [{}]", dst.display()), || {
-        move_to_old_folder_dest(dst)
-    })?;
+    let moved = retry_file_op(
+        &format!(
+            "{} [{}]",
+            crate::app_lang::tr(
+                "移动旧文件",
+                "移動舊檔案",
+                "Move old file",
+                "旧ファイルの移動",
+                "기존 파일 이동",
+            ),
+            dst.display()
+        ),
+        || move_to_old_folder_dest(dst),
+    )?;
     if let Some(backup) = moved {
         journal.moved.push((dst.to_path_buf(), backup));
     }
     journal.copied.push(dst.to_path_buf());
     std::fs::copy(src, dst).map_err(|e| {
         format!(
-            "无法复制文件 [{}] -> [{}]: {}",
+            "{} [{}] -> [{}]: {}",
+            crate::app_lang::tr(
+                "无法复制文件",
+                "無法複製檔案",
+                "Failed to copy file",
+                "ファイルをコピーできません",
+                "파일을 복사할 수 없습니다",
+            ),
             src.display(),
             dst.display(),
             e
@@ -590,7 +883,15 @@ pub fn apply_full_update(extract_dir: String, target_dir: String) -> Result<(), 
     info!("apply_full_update called");
     info!("extract_dir: {}, target_dir: {}", extract_dir, target_dir);
 
-    apply_with_rollback("全量更新", |journal| {
+    apply_with_rollback(
+        crate::app_lang::tr(
+            "全量更新",
+            "完整更新",
+            "Full update",
+            "フルアップデート",
+            "전체 업데이트",
+        ),
+        |journal| {
         run_full_update(Path::new(&extract_dir), Path::new(&target_dir), journal)
     })
 }
@@ -653,9 +954,20 @@ impl UpdateJournal {
             if path.symlink_metadata().is_err() {
                 continue;
             }
-            let result = retry_file_op(&format!("删除新文件 [{}]", path.display()), || {
-                remove_path(path).map_err(|e| e.to_string())
-            });
+            let result = retry_file_op(
+                &format!(
+                    "{} [{}]",
+                    crate::app_lang::tr(
+                        "删除新文件",
+                        "刪除新檔案",
+                        "Delete new file",
+                        "新ファイルの削除",
+                        "새 파일 삭제",
+                    ),
+                    path.display()
+                ),
+                || remove_path(path).map_err(|e| e.to_string()),
+            );
             if let Err(e) = result {
                 error!("回滚时无法删除新文件 [{}]: {}", path.display(), e);
                 ok = false;
@@ -672,10 +984,20 @@ impl UpdateJournal {
                 ok = false;
                 continue;
             }
-            let result =
-                retry_file_op(&format!("还原旧文件 [{}]", original.display()), || {
-                    std::fs::rename(backup, original).map_err(|e| e.to_string())
-                });
+            let result = retry_file_op(
+                &format!(
+                    "{} [{}]",
+                    crate::app_lang::tr(
+                        "还原旧文件",
+                        "還原舊檔案",
+                        "Restore old file",
+                        "旧ファイルの復元",
+                        "기존 파일 복원",
+                    ),
+                    original.display()
+                ),
+                || std::fs::rename(backup, original).map_err(|e| e.to_string()),
+            );
             match result {
                 Ok(()) => info!("已还原: {} -> {}", backup.display(), original.display()),
                 Err(e) => {
@@ -706,10 +1028,34 @@ fn is_interface_file(name: &std::ffi::OsStr) -> bool {
 fn package_root_entries(extract_path: &Path) -> Result<Vec<std::ffi::OsString>, String> {
     // 条目读取出错时必须中止：漏掉的条目既不会复制也不会核对，更新会误报成功
     let mut names = std::fs::read_dir(extract_path)
-        .map_err(|e| format!("无法读取解压目录: {}", e))?
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "无法读取解压目录",
+                    "無法讀取解壓縮目錄",
+                    "Failed to read extraction directory",
+                    "展開ディレクトリを読み込めません",
+                    "압축 해제 디렉터리를 읽을 수 없습니다",
+                ),
+                e
+            )
+        })?
         .map(|e| e.map(|e| e.file_name()))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("无法读取解压目录条目: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "无法读取解压目录条目",
+                    "無法讀取解壓縮目錄項目",
+                    "Failed to read extraction directory entry",
+                    "展開ディレクトリのエントリを読み込めません",
+                    "압축 해제 디렉터리 항목을 읽을 수 없습니다",
+                ),
+                e
+            )
+        })?;
     names.retain(|name| name != "changes.json");
     names.sort_by_key(|name| is_interface_file(name));
     Ok(names)
@@ -727,7 +1073,17 @@ fn run_full_update(
     for name in &names {
         let target_item = target_path.join(name);
         let moved = retry_file_op(
-            &format!("移动旧文件 [{}]", target_item.display()),
+            &format!(
+                "{} [{}]",
+                crate::app_lang::tr(
+                    "移动旧文件",
+                    "移動舊檔案",
+                    "Move old file",
+                    "旧ファイルの移動",
+                    "기존 파일 이동",
+                ),
+                target_item.display()
+            ),
             || move_to_old_folder_dest(&target_item),
         )?;
         if let Some(backup) = moved {
@@ -745,7 +1101,14 @@ fn run_full_update(
         } else {
             std::fs::copy(&src_item, &dst_item).map_err(|e| {
                 format!(
-                    "无法复制文件 [{}] -> [{}]: {}",
+                    "{} [{}] -> [{}]: {}",
+                    crate::app_lang::tr(
+                        "无法复制文件",
+                        "無法複製檔案",
+                        "Failed to copy file",
+                        "ファイルをコピーできません",
+                        "파일을 복사할 수 없습니다",
+                    ),
                     src_item.display(),
                     dst_item.display(),
                     e
@@ -766,8 +1129,20 @@ fn run_full_update(
 /// 核对源路径下的每个文件在目标位置都存在
 fn verify_copied(src: &Path, dst: &Path) -> Result<(), String> {
     if src.is_dir() {
-        let entries = std::fs::read_dir(src)
-            .map_err(|e| format!("无法读取目录 [{}]: {}", src.display(), e))?;
+        let entries = std::fs::read_dir(src).map_err(|e| {
+            format!(
+                "{} [{}]: {}",
+                crate::app_lang::tr(
+                    "无法读取目录",
+                    "無法讀取目錄",
+                    "Failed to read directory",
+                    "ディレクトリを読み込めません",
+                    "디렉터리를 읽을 수 없습니다",
+                ),
+                src.display(),
+                e
+            )
+        })?;
         for entry in entries.flatten() {
             verify_copied(&entry.path(), &dst.join(entry.file_name()))?;
         }
@@ -775,10 +1150,28 @@ fn verify_copied(src: &Path, dst: &Path) -> Result<(), String> {
     } else if dst.is_file() {
         Ok(())
     } else {
-        Err(format!(
-            "新文件 [{}] 在复制后丢失，可能被安全软件删除或隔离",
-            dst.display()
-        ))
+        Err(match crate::app_lang::current_app_lang() {
+            crate::app_lang::AppLang::ZhCn => format!(
+                "新文件 [{}] 在复制后丢失，可能被安全软件删除或隔离",
+                dst.display()
+            ),
+            crate::app_lang::AppLang::ZhTw => format!(
+                "新檔案 [{}] 在複製後遺失，可能已被防毒軟體刪除或隔離",
+                dst.display()
+            ),
+            crate::app_lang::AppLang::EnUs => format!(
+                "New file [{}] went missing after copying; it may have been deleted or quarantined by security software",
+                dst.display()
+            ),
+            crate::app_lang::AppLang::JaJp => format!(
+                "新しいファイル [{}] がコピー後に消失しました。セキュリティソフトに削除または隔離された可能性があります",
+                dst.display()
+            ),
+            crate::app_lang::AppLang::KoKr => format!(
+                "복사 후 새 파일 [{}]이(가) 사라졌습니다. 보안 소프트웨어에 의해 삭제되거나 격리되었을 수 있습니다",
+                dst.display()
+            ),
+        })
     }
 }
 
@@ -799,7 +1192,14 @@ fn copy_file_with_move_old(src: &std::path::Path, dst: &std::path::Path) -> Resu
     // 复制新文件
     std::fs::copy(src, dst).map_err(|e| {
         format!(
-            "无法复制文件 [{}] -> [{}]: {}",
+            "{} [{}] -> [{}]: {}",
+            crate::app_lang::tr(
+                "无法复制文件",
+                "無法複製檔案",
+                "Failed to copy file",
+                "ファイルをコピーできません",
+                "파일을 복사할 수 없습니다",
+            ),
             src.display(),
             dst.display(),
             e
@@ -815,12 +1215,48 @@ fn copy_dir_contents(src: &str, dst: &str, skip_files: Option<&[&str]>) -> Resul
     let dst_path = std::path::Path::new(dst);
 
     // 确保目标目录存在
-    std::fs::create_dir_all(dst_path).map_err(|e| format!("无法创建目录 [{}]: {}", dst, e))?;
+    std::fs::create_dir_all(dst_path).map_err(|e| {
+        format!(
+            "{} [{}]: {}",
+            crate::app_lang::tr(
+                "无法创建目录",
+                "無法建立目錄",
+                "Failed to create directory",
+                "ディレクトリを作成できません",
+                "디렉터리를 생성할 수 없습니다",
+            ),
+            dst,
+            e
+        )
+    })?;
 
-    for entry in
-        std::fs::read_dir(src_path).map_err(|e| format!("无法读取目录 [{}]: {}", src, e))?
-    {
-        let entry = entry.map_err(|e| format!("无法读取目录条目: {}", e))?;
+    for entry in std::fs::read_dir(src_path).map_err(|e| {
+        format!(
+            "{} [{}]: {}",
+            crate::app_lang::tr(
+                "无法读取目录",
+                "無法讀取目錄",
+                "Failed to read directory",
+                "ディレクトリを読み込めません",
+                "디렉터리를 읽을 수 없습니다",
+            ),
+            src,
+            e
+        )
+    })? {
+        let entry = entry.map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "无法读取目录条目",
+                    "無法讀取目錄項目",
+                    "Failed to read directory entry",
+                    "ディレクトリエントリを読み込めません",
+                    "디렉터리 항목을 읽을 수 없습니다",
+                ),
+                e
+            )
+        })?;
         let file_name = entry.file_name();
         let file_name_str = file_name.to_string_lossy();
 
@@ -846,12 +1282,48 @@ fn copy_dir_contents(src: &str, dst: &str, skip_files: Option<&[&str]>) -> Resul
 
 /// 递归复制整个目录
 fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
-    std::fs::create_dir_all(dst).map_err(|e| format!("无法创建目录 [{}]: {}", dst.display(), e))?;
+    std::fs::create_dir_all(dst).map_err(|e| {
+        format!(
+            "{} [{}]: {}",
+            crate::app_lang::tr(
+                "无法创建目录",
+                "無法建立目錄",
+                "Failed to create directory",
+                "ディレクトリを作成できません",
+                "디렉터리를 생성할 수 없습니다",
+            ),
+            dst.display(),
+            e
+        )
+    })?;
 
-    for entry in
-        std::fs::read_dir(src).map_err(|e| format!("无法读取目录 [{}]: {}", src.display(), e))?
-    {
-        let entry = entry.map_err(|e| format!("无法读取目录条目: {}", e))?;
+    for entry in std::fs::read_dir(src).map_err(|e| {
+        format!(
+            "{} [{}]: {}",
+            crate::app_lang::tr(
+                "无法读取目录",
+                "無法讀取目錄",
+                "Failed to read directory",
+                "ディレクトリを読み込めません",
+                "디렉터리를 읽을 수 없습니다",
+            ),
+            src.display(),
+            e
+        )
+    })? {
+        let entry = entry.map_err(|e| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "无法读取目录条目",
+                    "無法讀取目錄項目",
+                    "Failed to read directory entry",
+                    "ディレクトリエントリを読み込めません",
+                    "디렉터리 항목을 읽을 수 없습니다",
+                ),
+                e
+            )
+        })?;
         let src_item = entry.path();
         let dst_item = dst.join(entry.file_name());
 
@@ -911,8 +1383,20 @@ pub fn cleanup_extract_dir(extract_dir: String) -> Result<(), String> {
 
     let path = std::path::Path::new(&extract_dir);
     if path.exists() {
-        std::fs::remove_dir_all(path)
-            .map_err(|e| format!("无法清理目录 [{}]: {}", extract_dir, e))?;
+        std::fs::remove_dir_all(path).map_err(|e| {
+            format!(
+                "{} [{}]: {}",
+                crate::app_lang::tr(
+                    "无法清理目录",
+                    "無法清理目錄",
+                    "Failed to clean directory",
+                    "ディレクトリを削除できません",
+                    "디렉터리를 정리할 수 없습니다",
+                ),
+                extract_dir,
+                e
+            )
+        })?;
     }
 
     Ok(())
@@ -940,7 +1424,14 @@ pub fn fallback_update(
         .unwrap_or(false);
     if !has_content {
         return Err(format!(
-            "解压目录不存在或为空，跳过兜底更新: {}",
+            "{}: {}",
+            crate::app_lang::tr(
+                "解压目录不存在或为空，跳过兜底更新",
+                "解壓縮目錄不存在或為空，略過備援更新",
+                "Extraction directory does not exist or is empty; skipping fallback update",
+                "展開ディレクトリが存在しないか空のため、フォールバック更新をスキップします",
+                "압축 해제 디렉터리가 없거나 비어 있어 대체 업데이트를 건너뜁니다",
+            ),
             extract_dir
         ));
     }
@@ -960,7 +1451,19 @@ pub fn fallback_update(
     info!("创建兜底目录: {}", final_fallback_dir.display());
 
     // 创建兜底目录
-    std::fs::create_dir_all(&final_fallback_dir).map_err(|e| format!("无法创建兜底目录: {}", e))?;
+    std::fs::create_dir_all(&final_fallback_dir).map_err(|e| {
+        format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "无法创建兜底目录",
+                "無法建立備援目錄",
+                "Failed to create fallback directory",
+                "フォールバックディレクトリを作成できません",
+                "대체 디렉터리를 생성할 수 없습니다",
+            ),
+            e
+        )
+    })?;
 
     // 复制解压的新文件到兜底目录，失败时删除不完整的兜底目录
     if let Err(e) = copy_dir_contents(

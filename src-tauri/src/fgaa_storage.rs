@@ -35,7 +35,7 @@ fn path(root: &Path, key: &str) -> Result<PathBuf, String> {
     Ok(root.join("data").join("fgaa").join(name))
 }
 
-fn validate(value: &str) -> Result<(), String> {
+fn validate_for_key(key: &str, value: &str) -> Result<(), String> {
     if value.len() > MAX_SIZE {
         return Err("FGA document too large".into());
     }
@@ -43,10 +43,26 @@ fn validate(value: &str) -> Result<(), String> {
     if !json.is_object() || json.get("version").and_then(|v| v.as_u64()) != Some(1) {
         return Err("Unsupported FGA document version".into());
     }
+    if key == "globals" {
+        if let Some(overrides) = json.get("serverOverrides") {
+            if !overrides.is_null() {
+                let map = overrides
+                    .as_object()
+                    .ok_or_else(|| "Invalid serverOverrides map in global settings".to_string())?;
+                for (server_key, entry) in map {
+                    if server_key.trim().is_empty() || !entry.is_object() {
+                        return Err(format!(
+                            "Invalid serverOverrides entry for '{server_key}' in global settings"
+                        ));
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 
-fn read(path: &Path) -> Result<Option<String>, String> {
+fn read(key: &str, path: &Path) -> Result<Option<String>, String> {
     match fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
@@ -54,7 +70,7 @@ fn read(path: &Path) -> Result<Option<String>, String> {
         Ok(_) => {}
     }
     let value = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    validate(&value)?;
+    validate_for_key(key, &value)?;
     Ok(Some(value))
 }
 
@@ -69,9 +85,9 @@ pub(crate) fn atomic_write(path: &Path, value: &str) -> Result<(), String> {
 }
 
 fn save(root: &Path, key: &str, expected: Option<&str>, value: &str) -> Result<(), String> {
-    validate(value)?;
+    validate_for_key(key, value)?;
     let target = path(root, key)?;
-    let previous = read(&target)?;
+    let previous = read(key, &target)?;
     if previous.as_deref() != expected {
         return Err("FGA document changed on disk; reload before saving".into());
     }
@@ -87,7 +103,7 @@ pub async fn fgaa_read_document(key: String) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = storage_root()?;
         let _guard = STORAGE_LOCK.lock().map_err(|e| e.to_string())?;
-        read(&path(&root, &key)?)
+        read(&key, &path(&root, &key)?)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -124,12 +140,12 @@ mod tests {
         let target = path(&root, "library").unwrap();
         let first = r#"{"version":1,"entries":[]}"#;
         let next = r#"{"version":1,"entries":[{"id":"a","data":{}}]}"#;
-        assert_eq!(read(&target).unwrap(), None);
+        assert_eq!(read("library", &target).unwrap(), None);
         save(&root, "library", None, first).unwrap();
         assert!(save(&root, "library", None, next).is_err());
-        assert_eq!(read(&target).unwrap().as_deref(), Some(first));
+        assert_eq!(read("library", &target).unwrap().as_deref(), Some(first));
         save(&root, "library", Some(first), next).unwrap();
-        assert_eq!(read(&target).unwrap().as_deref(), Some(next));
+        assert_eq!(read("library", &target).unwrap().as_deref(), Some(next));
         assert_eq!(
             fs::read_to_string(target.with_extension("json.bak")).unwrap(),
             first
@@ -137,13 +153,29 @@ mod tests {
         // A failed staging write must leave the committed document readable.
         fs::create_dir(target.with_extension("tmp")).unwrap();
         assert!(save(&root, "library", Some(next), first).is_err());
-        assert_eq!(read(&target).unwrap().as_deref(), Some(next));
+        assert_eq!(read("library", &target).unwrap().as_deref(), Some(next));
         fs::remove_dir(target.with_extension("tmp")).unwrap();
         fs::write(&target, "broken").unwrap();
         assert!(save(&root, "library", Some("broken"), first).is_err());
         assert_eq!(fs::read_to_string(&target).unwrap(), "broken");
         assert!(path(&root, "../other").is_err());
         assert!(save(&root, "globals", None, r#"{"version":2}"#).is_err());
+
+        // global-settings.json preserves optional serverOverrides map while enforcing version 1
+        let globals_with_overrides = r#"{"version":1,"settings":{"waitMultiplier":1.0},"serverOverrides":{"JP":{"waitMultiplier":1.2},"CN":{"waitMultiplier":0.9}}}"#;
+        save(&root, "globals", None, globals_with_overrides).unwrap();
+        let globals_path = path(&root, "globals").unwrap();
+        assert_eq!(
+            read("globals", &globals_path).unwrap().as_deref(),
+            Some(globals_with_overrides)
+        );
+        assert!(save(
+            &root,
+            "globals",
+            Some(globals_with_overrides),
+            r#"{"version":1,"serverOverrides":["not-an-object"]}"#
+        )
+        .is_err());
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -5,16 +5,16 @@ import { SwitchButton, SwitchInput } from '@/components/FormControls';
 import { useShellNavigationStore } from '@/fgaa/shellNavigationStore';
 
 export const settingsInputClass =
-  'w-full min-h-[40px] rounded-xl border border-border bg-bg-primary px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:cursor-not-allowed disabled:opacity-60 transition-colors';
+  'w-full min-h-[40px] rounded-xl border border-border bg-bg-primary px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60 transition-colors';
 
 export const settingsSelectClass =
-  'min-h-[40px] rounded-xl border border-border bg-bg-primary px-3 py-2 text-sm text-text-primary focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:cursor-not-allowed disabled:opacity-60 transition-colors';
+  'min-h-[40px] rounded-xl border border-border bg-bg-primary px-3 py-2 text-sm text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60 transition-colors';
 
 export const settingsSecondaryButtonClass =
-  'inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3.5 py-2 text-xs font-medium text-text-primary hover:bg-bg-hover active:bg-bg-active disabled:cursor-not-allowed disabled:opacity-50 transition-colors';
+  'inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3.5 py-2 text-xs font-medium text-text-primary hover:bg-bg-hover active:bg-bg-active disabled:cursor-not-allowed disabled:opacity-50 transition-colors';
 
 export const settingsPrimaryButtonClass =
-  'inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-transparent bg-accent px-4 py-2 text-xs font-medium text-white hover:opacity-95 active:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 transition-opacity';
+  'inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-transparent accent-action px-4 py-2 text-xs font-medium active:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 transition-colors';
 
 /**
  * Registers a nested settings header into ProductShell's SINGLE mobile top bar on Android
@@ -176,10 +176,10 @@ export function SettingsNavRow({
 }) {
   const toneClasses: Record<typeof iconTone, string> = {
     accent: 'bg-accent/12 text-accent',
-    emerald: 'bg-emerald-500/12 text-emerald-500',
-    amber: 'bg-amber-500/12 text-amber-500',
+    emerald: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400',
+    amber: 'bg-amber-500/12 text-amber-600 dark:text-amber-400',
     slate: 'bg-bg-tertiary text-text-secondary',
-    rose: 'bg-rose-500/12 text-rose-500',
+    rose: 'bg-rose-500/12 text-rose-600 dark:text-rose-400',
   };
   return (
     <button
@@ -238,6 +238,7 @@ export function SettingsSwitchRow({
           name={name}
           checked={checked}
           disabled={disabled}
+          aria-label={title}
           onChange={(e) => onChange(e.target.checked)}
         />
       ) : (
@@ -340,7 +341,11 @@ export function SettingsStickySaveBar({
         role="status"
         className={clsx(
           'text-xs font-medium',
-          isError ? 'text-error' : dirty ? 'text-amber-500' : 'text-emerald-500',
+          isError
+            ? 'text-error'
+            : dirty
+              ? 'text-amber-600 dark:text-amber-400'
+              : 'text-emerald-600 dark:text-emerald-400',
         )}
       >
         {statusText}

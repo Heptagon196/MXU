@@ -1,15 +1,27 @@
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Copy, FileText, ShieldCheck } from 'lucide-react';
+import { toast } from 'sonner';
 import { sharedIncidentRecorder } from './aiHostBridge';
 import type { IncidentRecord, SanitizedExportBundle } from './incidentRecorder';
 
 export function IncidentLogView() {
+  const { t } = useTranslation('fgaa');
   const [incidents] = useState<IncidentRecord[]>(() => sharedIncidentRecorder.listIncidents());
   const [selectedId, setSelectedId] = useState<string | null>(incidents[0]?.incidentId ?? null);
   const [bundle, setBundle] = useState<SanitizedExportBundle | null>(null);
   const [copied, setCopied] = useState(false);
 
   const selected = incidents.find((i) => i.incidentId === selectedId) ?? null;
+
+  const formatRecoveryOutcome = (outcome: string) =>
+    t(`ai.incident.recoveryOutcome.${outcome}`, { defaultValue: outcome });
+
+  const formatActor = (actor: string) =>
+    t(`ai.incident.actor.${actor}`, { defaultValue: actor });
+
+  const formatEventOutcome = (outcome: string) =>
+    t(`ai.incident.outcome.${outcome}`, { defaultValue: outcome });
 
   const handleGenerateReport = (incident: IncidentRecord) => {
     const out = sharedIncidentRecorder.exportDiagnosticBundle(incident.incidentId, {});
@@ -22,65 +34,83 @@ export function IncidentLogView() {
     try {
       await navigator.clipboard.writeText(bundle.reportMd);
       setCopied(true);
+      toast.success(t('ai.incident.copied'));
     } catch {
       setCopied(false);
+      toast.error(t('ai.incident.copyFailed'));
     }
   };
 
   if (incidents.length === 0) {
     return (
-      <div className="p-3 text-xs text-text-secondary space-y-1 font-sans">
-        <p className="font-medium text-text-primary">暂无刷本中断记录</p>
-        <p>即使关闭 AI 或未配置模型，刷本异常与本地恢复时间线也会自动记录在此，并支持脱敏导出错误报告。</p>
+      <div className="rounded-xl border border-dashed border-border bg-bg-secondary/50 p-6 text-center text-xs text-text-secondary space-y-2">
+        <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-bg-secondary text-accent">
+          <ShieldCheck className="h-5 w-5" />
+        </div>
+        <p className="font-medium text-text-primary">{t('ai.incident.emptyTitle')}</p>
+        <p className="mx-auto max-w-md leading-relaxed">{t('ai.incident.emptyDesc')}</p>
       </div>
     );
   }
 
   return (
-    <div className="space-y-3 p-1 font-sans text-xs">
-      <div className="flex flex-wrap gap-1.5">
-        {incidents.map((inc) => (
-          <button
-            key={inc.incidentId}
-            type="button"
-            onClick={() => {
-              setSelectedId(inc.incidentId);
-              setBundle(null);
-            }}
-            className={`rounded border px-2 py-1 text-left ${
-              inc.incidentId === selectedId
-                ? 'border-accent bg-accent/10 text-text-primary'
-                : 'border-border bg-bg-primary text-text-secondary'
-            }`}
-          >
-            <div className="font-medium">
-              {inc.firstAnomalyCode} · {inc.recoveryOutcome}
-            </div>
-            <div className="text-[11px] opacity-80">
-              进度 {inc.progressAtInterrupt} → {inc.finalProgress}
-            </div>
-          </button>
-        ))}
+    <div className="space-y-3 p-1 text-xs">
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('ai.incident.emptyTitle')}>
+        {incidents.map((inc) => {
+          const isSelected = inc.incidentId === selectedId;
+          return (
+            <button
+              key={inc.incidentId}
+              type="button"
+              aria-pressed={isSelected}
+              onClick={() => {
+                setSelectedId(inc.incidentId);
+                setBundle(null);
+              }}
+              className={`min-h-[40px] sm:min-h-0 rounded-lg border px-2.5 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                isSelected
+                  ? 'border-accent bg-accent/10 text-text-primary'
+                  : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+              }`}
+            >
+              <div className="font-medium">
+                {inc.firstAnomalyCode} · {formatRecoveryOutcome(inc.recoveryOutcome)}
+              </div>
+              <div className="text-[11px] opacity-80">
+                {t('ai.incident.progress', {
+                  from: inc.progressAtInterrupt,
+                  to: inc.finalProgress,
+                })}
+              </div>
+            </button>
+          );
+        })}
       </div>
 
       {selected && (
-        <div className="rounded border border-border bg-bg-primary p-2.5 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div>
+        <div className="rounded-xl border border-border bg-bg-primary p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
               <div className="font-medium text-text-primary">
-                首次异常：{selected.firstAnomalyCode}（{selected.firstAnomalyStep}）
+                {t('ai.incident.firstAnomaly', {
+                  code: selected.firstAnomalyCode,
+                  step: selected.firstAnomalyStep,
+                })}
               </div>
               <div className="text-text-secondary">
-                目标：{selected.targetGoalSummary} · 恢复结果：{selected.recoveryOutcome}
+                {t('ai.incident.goalAndOutcome', {
+                  goal: selected.targetGoalSummary,
+                  outcome: formatRecoveryOutcome(selected.recoveryOutcome),
+                })}
               </div>
             </div>
             <button
               type="button"
               onClick={() => handleGenerateReport(selected)}
-              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 hover:bg-bg-tertiary"
+              className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-border bg-bg-secondary px-2.5 py-1.5 text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               <FileText className="h-3.5 w-3.5" />
-              <span>生成脱敏错误报告</span>
+              <span>{t('ai.incident.generateReport')}</span>
             </button>
           </div>
 
@@ -88,33 +118,35 @@ export function IncidentLogView() {
             {selected.timeline.map((ev) => (
               <li key={ev.eventId}>
                 <span className="font-medium text-text-primary">
-                  [{ev.eventId}] {ev.actor} / {ev.actionId}
+                  [{ev.eventId}] {formatActor(ev.actor)} / {ev.actionId}
                 </span>
-                ：{ev.observed} ({ev.outcome})
+                : {ev.observed} ({formatEventOutcome(ev.outcome)})
               </li>
             ))}
           </ol>
 
           {bundle && (
             <div className="space-y-2 border-t border-border pt-2">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1 text-emerald-500">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  <span>已完成密钥/路径/账号/ADB 地址脱敏预览</span>
+                  <span>{t('ai.incident.sanitizedReady')}</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => void handleCopy()}
-                  className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 hover:bg-bg-tertiary"
+                  className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-border bg-bg-secondary px-2.5 py-1 text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <Copy className="h-3 w-3" />
-                  <span>{copied ? '已复制' : '复制反馈摘要'}</span>
+                  <span>{copied ? t('ai.incident.copied') : t('ai.incident.copyReport')}</span>
                 </button>
               </div>
               <textarea
                 readOnly
                 rows={8}
-                className="w-full rounded border border-border bg-bg-secondary p-2 font-mono text-[11px]"
+                aria-label={t('ai.incident.reportTextareaAria')}
+                data-allow-text-select="true"
+                className="w-full rounded-lg border border-border bg-bg-secondary p-2 font-mono text-[11px] text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 value={bundle.reportMd}
               />
             </div>

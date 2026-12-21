@@ -8,6 +8,8 @@ import {
   buildPartyCollectionArchive,
   buildPartyDiscussionTitle,
   extractOnlinePartyMeta,
+  matchesUgcRegionFilter,
+  parseDiscussionTitleMeta,
   parsePartyCollectionArchive,
   sanitizePartyForSharing,
 } from '../../src/fgaa/ugc/partySanitizer';
@@ -1047,4 +1049,54 @@ test('Phase 3 (5/5): External AI Skill isolation — anti-override, 3-way tool i
   } finally {
     setUgcBridgeAdapter(null);
   }
+});
+
+test('Phase 3 (6/6): UGC region filter & backward-compatible CN/EN/JP/KR title tag parsing + non-CN fallback region', () => {
+  assert.deepEqual(parseDiscussionTitleMeta('[配队][CN][90++] 摩根队'), {
+    kind: 'party',
+    region: 'cn',
+  });
+  assert.deepEqual(parseDiscussionTitleMeta('[Party][JP][90++] Castoria Loop'), {
+    kind: 'party',
+    region: 'jp',
+  });
+  assert.deepEqual(parseDiscussionTitleMeta('[編成][JP] 90++ 周回'), {
+    kind: 'party',
+    region: 'jp',
+  });
+  assert.deepEqual(parseDiscussionTitleMeta('[파티][KR] 3턴 주회'), {
+    kind: 'party',
+    region: 'kr',
+  });
+  assert.deepEqual(parseDiscussionTitleMeta('[合集][NA][5队] Lotto 2026'), {
+    kind: 'collection',
+    region: 'na',
+  });
+  assert.deepEqual(parseDiscussionTitleMeta('[Collection][TW][3 parties] Event'), {
+    kind: 'collection',
+    region: 'tw',
+  });
+
+  const cnPost = { title: '[配队][CN] 国服队', region: 'cn' as const };
+  const jpPostFromTitle = { title: '[Party][JP] JP 90++ Team', region: null };
+  const naPost = { title: '[Party][NA] NA Team', region: 'na' as const };
+
+  assert.equal(matchesUgcRegionFilter(cnPost, 'ALL'), true);
+  assert.equal(matchesUgcRegionFilter(cnPost, 'cn'), true);
+  assert.equal(matchesUgcRegionFilter(cnPost, 'jp'), false);
+  assert.equal(matchesUgcRegionFilter(jpPostFromTitle, 'jp'), true);
+  assert.equal(matchesUgcRegionFilter(jpPostFromTitle, 'cn'), false);
+  assert.equal(matchesUgcRegionFilter(naPost, 'na'), true);
+
+  // buildPublicTeamRecordFromBattleEntry must NOT blindly force 'cn' when fallbackRegion is JP
+  const sample = makeSampleFgaConfig('JP Auto Team', { battle_config_server: '' });
+  const rawChaldea = sample.fgaa_chaldea as Record<string, unknown>;
+  rawChaldea.region = null;
+  const noRegionEntry: BattleEntry = { id: 'entry_no_region', data: sample };
+  const jpRecord = buildPublicTeamRecordFromBattleEntry(noRegionEntry, {
+    source: 'local_template',
+    fallbackRegion: 'JP',
+  });
+  assert.equal(jpRecord?.region, 'JP');
+  assert.equal(jpRecord?.questId, 9409901);
 });

@@ -1,7 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import catalog from '@/i18n/locales/fgaa-materials.json';
+import { pickLocalizedLookup, type LocalizedLookupEntry } from './supportNames';
 
-const materials: Record<string, { en: string; zh: string }> = catalog;
+const materials = catalog as Record<string, LocalizedLookupEntry>;
 const numeric = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
@@ -54,7 +55,7 @@ export function BattleRunStatistics({ value }: { value: unknown }) {
             {drops.map(([id, amount]) => (
               <div key={id} className="flex min-w-0 justify-between gap-2">
                 <dt className="break-words">
-                  {materials[id]?.[i18n.language.startsWith('zh') ? 'zh' : 'en'] ?? id}
+                  {pickLocalizedLookup(materials[id], i18n.language, id)}
                 </dt>
                 <dd className="shrink-0 tabular-nums">{count(amount)}</dd>
               </div>

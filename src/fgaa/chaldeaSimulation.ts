@@ -1,5 +1,12 @@
-import { ensureChaldeaWarmup, getChaldeaWindow } from './chaldeaSettings';
 import type { FgaConfig } from './battleLibrary';
+import { readChaldeaConfig } from './chaldeaConfig';
+import {
+  chaldeaBuildBattleBundle,
+  chaldeaFetchQuestPhase,
+  getLaplaceWorkerClient,
+} from './laplace/laplaceWorkerClient';
+import { snapshotToLegacySimulationState } from './laplace/useBattleSessionStore';
+import type { BattleInputBundle, BattleStepAction } from './laplace/types';
 
 export interface SimulationEnvironment {
   random: number;
@@ -80,8 +87,10 @@ export interface SimulationPreparation {
   region?: string;
   quest?: { id: number; phase: number; enemyHash: string | null };
 }
+
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
+
 export function validateSimulationState(value: unknown, snapshotId: string): SimulationState {
   const integer=(v:unknown,min=0):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min;
   if(!record(value)||value.snapshotId!==snapshotId||!integer(value.dataVersion,1)||!integer(value.wave,1)||!integer(value.turn,1)||
@@ -113,41 +122,259 @@ export function validateSimulationPreparation(value: unknown): SimulationPrepara
   return structuredClone(value) as unknown as SimulationPreparation;
 }
 
-/** No download deadline or automatic mutating retries. Cancellation is explicit. */
-export function simulationRequest(operation: 'prepare' | 'start' | 'step' | 'cancel' | 'questVariants' | 'questEnvironment' | 'questBattlePreview', parameters: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-  if (operation === 'cancel' && !getChaldeaWindow()) {
-    return Promise.resolve({ cancelled: true });
+// Headless Worker v2 prepared-bundle & session registry (zero Flutter iframe dependency!)
+interface PreparedEntry {
+  snapshotId: string;
+  bundle: BattleInputBundle;
+  formation: unknown;
+  environment: SimulationEnvironment;
+  sessionId?: string;
+}
+
+const preparedSnapshots = new Map<string, PreparedEntry>();
+
+function normalizeLegacyStepToV2(rawAction: Record<string, unknown>): BattleStepAction {
+  const type = String(rawAction.type ?? '');
+  if (type === 'target') {
+    return {
+      kind: 'target',
+      ...(typeof rawAction.enemy === 'number' ? { enemy: rawAction.enemy } : {}),
+      ...(typeof rawAction.ally === 'number' ? { ally: rawAction.ally } : {}),
+    };
   }
-  ensureChaldeaWarmup();
-  return new Promise((resolve, reject) => {
-    const target = getChaldeaWindow();
-    if (!target) { reject(Error('module_unavailable')); return; }
-    if (signal?.aborted) { reject(new DOMException('Cancelled','AbortError')); return; }
-    const id = crypto.randomUUID(), origin = location.origin;
-    const message = JSON.stringify({ ...parameters,type:'fgaa.chaldea.simulation',version:1,id,operation });
-    const cleanup = () => { clearInterval(monitor); window.removeEventListener('message', receive); signal?.removeEventListener('abort', abort); };
-    const abort = () => {
-      cleanup();
-      target.postMessage(JSON.stringify({ type:'fgaa.chaldea.simulation',version:1,id:crypto.randomUUID(),operation:'cancel' }),origin);
-      reject(new DOMException('Cancelled','AbortError'));
+  if (type === 'orderChange') {
+    return {
+      kind: 'orderChange',
+      starting: Number(rawAction.starting ?? 0),
+      backup: Number(rawAction.backup ?? 0),
     };
-    const receive = (event: MessageEvent) => {
-      if (event.source !== target || event.origin !== origin || typeof event.data !== 'string' || event.data.length > 8 * 1024 * 1024) return;
-      let response: unknown; try { response = JSON.parse(event.data); } catch { return; }
-      if (!record(response) || response.type !== 'fgaa.chaldea.simulation.result' || response.version !== 1 || response.id !== id) return;
-      cleanup();
-      if (typeof response.error === 'string') reject(Error(response.error));
-      else if (!record(response.result)) reject(Error('invalid_simulation_result'));
-      else resolve(structuredClone(response.result));
+  }
+  if (type === 'commandSpell') {
+    return {
+      kind: 'commandSpell',
+      effect: (rawAction.effect as 'np' | 'hp' | 'revive') ?? 'np',
+      ally: Number(rawAction.ally ?? 0),
     };
-    const monitor = setInterval(() => {
-      if (getChaldeaWindow() !== target) { cleanup(); reject(Error('module_reloaded')); }
-    },1000);
-    signal?.addEventListener('abort',abort,{once:true});
-    window.addEventListener('message',receive);
-    try { target.postMessage(message,origin); }
-    catch (error) { cleanup(); reject(error); }
-  });
+  }
+  if (type === 'skill') {
+    if (rawAction.actor === null || rawAction.actor === undefined) {
+      return {
+        kind: 'masterSkill',
+        skill: Number(rawAction.skill ?? 0),
+        ...(typeof rawAction.ally === 'number' ? { ally: rawAction.ally } : {}),
+      };
+    }
+    return {
+      kind: 'skill',
+      actor: Number(rawAction.actor),
+      skill: Number(rawAction.skill ?? 0),
+      ...(typeof rawAction.ally === 'number' ? { ally: rawAction.ally } : {}),
+      ...(Array.isArray(rawAction.targets) ? { targets: rawAction.targets as number[] } : {}),
+    };
+  }
+  if (type === 'attack') {
+    return {
+      kind: 'attack',
+      cards: Array.isArray(rawAction.cards)
+        ? (rawAction.cards as Array<{ actor: number; card: number | 'np'; critical: boolean }>)
+        : [],
+    };
+  }
+  return { kind: 'setEnv' };
+}
+
+/**
+ * Re-wired to the headless Pure Dart Laplace Worker v2 + Rust `chaldea_build_battle_bundle`
+ * / `chaldea_fetch_quest_phase`. Eliminates the legacy Flutter iframe `module_unavailable` bug.
+ */
+export async function simulationRequest(
+  operation:
+    | 'prepare'
+    | 'start'
+    | 'step'
+    | 'cancel'
+    | 'questVariants'
+    | 'questEnvironment'
+    | 'questBattlePreview',
+  parameters: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  if (signal?.aborted) {
+    throw new DOMException('Cancelled', 'AbortError');
+  }
+  const client = getLaplaceWorkerClient();
+
+  if (operation === 'cancel') {
+    for (const entry of preparedSnapshots.values()) {
+      if (entry.sessionId) {
+        void client.disposeSession(entry.sessionId).catch(() => {});
+        entry.sessionId = undefined;
+      }
+    }
+    return { cancelled: true };
+  }
+
+  if (operation === 'prepare') {
+    const configuration = parameters.configuration as FgaConfig | undefined;
+    const environment = (parameters.environment ?? {}) as SimulationEnvironment;
+    if (!configuration) {
+      return { ready: false, issues: [{ path: 'fgaa_chaldea', code: 'missing_configuration' }] };
+    }
+    const parsed = readChaldeaConfig(configuration);
+    if (parsed.kind !== 'ready') {
+      return { ready: false, issues: [{ path: 'fgaa_chaldea', code: parsed.kind }] };
+    }
+    const c = parsed.value;
+    const issues: SimulationIssue[] = [];
+    if (!c.region) issues.push({ path: 'region', code: 'missing' });
+    if (!c.quest?.id) issues.push({ path: 'quest.id', code: 'missing' });
+    if (!c.quest?.phase) issues.push({ path: 'quest.phase', code: 'missing' });
+    if (!c.formation || !c.formation.slots.some((s) => s.svtId !== null)) {
+      issues.push({ path: 'formation', code: 'missing' });
+    }
+    if (issues.length > 0) {
+      return { ready: false, issues };
+    }
+
+    const bundle = await chaldeaBuildBattleBundle({
+      region: c.region!,
+      formation: c.formation!,
+      questRef: {
+        questId: c.quest!.id,
+        phase: c.quest!.phase!,
+        enemyHash: c.quest!.enemyHash ?? null,
+      },
+    });
+    const snapshotId = /^[a-f0-9]{64}$/.test(bundle.inputFingerprint)
+      ? bundle.inputFingerprint
+      : bundle.inputFingerprint.padEnd(64, '0').slice(0, 64);
+
+    preparedSnapshots.set(snapshotId, {
+      snapshotId,
+      bundle,
+      formation: c.formation!,
+      environment,
+    });
+
+    const dataVersion =
+      typeof bundle.dataVersion === 'number' && bundle.dataVersion > 0
+        ? bundle.dataVersion
+        : Math.max(1, Number(bundle.dataVersion) || 1);
+
+    return {
+      ready: true,
+      issues: [],
+      snapshotId,
+      dataVersion,
+      assumptions: [{ code: 'headless_laplace_kernel_v2' }],
+      region: c.region!,
+      quest: {
+        id: c.quest!.id,
+        phase: c.quest!.phase!,
+        enemyHash: c.quest!.enemyHash ?? null,
+      },
+    };
+  }
+
+  if (operation === 'start') {
+    const snapshotId = String(parameters.snapshotId ?? '');
+    const entry = preparedSnapshots.get(snapshotId);
+    if (!entry) throw new Error('simulation_snapshot_not_prepared');
+    await client.initKernel(
+      {
+        constData: entry.bundle.constData,
+        mappingData: entry.bundle.mappingData,
+        classBoards: entry.bundle.classBoards,
+        grandGraphs: entry.bundle.grandGraphs,
+      },
+      signal,
+    );
+    const created = await client.createSession(
+      {
+        bundle: entry.bundle,
+        formation: entry.formation,
+        environment: entry.environment,
+      },
+      signal,
+    );
+    entry.sessionId = created.sessionId;
+    const legacy = snapshotToLegacySimulationState(created.snapshot, snapshotId);
+    if (!legacy) throw new Error('invalid_simulation_state');
+    return { ...legacy, snapshotId };
+  }
+
+  if (operation === 'step') {
+    const snapshotId = String(parameters.snapshotId ?? '');
+    const entry = preparedSnapshots.get(snapshotId);
+    if (!entry?.sessionId) throw new Error('simulation_session_not_started');
+    const action = normalizeLegacyStepToV2((parameters.action ?? {}) as Record<string, unknown>);
+    const res = await client.step(entry.sessionId, action, signal);
+    const legacy = snapshotToLegacySimulationState(res.snapshot, snapshotId);
+    if (!legacy) throw new Error('invalid_simulation_state');
+    return { ...legacy, snapshotId };
+  }
+
+  if (operation === 'questBattlePreview' || operation === 'questVariants' || operation === 'questEnvironment') {
+    const region = String(parameters.region ?? 'cn');
+    const questId = Number(parameters.questId ?? 0);
+    const phase = Number(parameters.phase ?? 1);
+    const enemyHash = typeof parameters.enemyHash === 'string' ? parameters.enemyHash : null;
+    const rawPhase = await chaldeaFetchQuestPhase({ region, questId, phase, enemyHash });
+
+    if (operation === 'questVariants') {
+      const hashes = Array.isArray(rawPhase.enemyHashes)
+        ? (rawPhase.enemyHashes as string[])
+        : typeof rawPhase.enemyHash === 'string' && rawPhase.enemyHash
+          ? [rawPhase.enemyHash]
+          : [];
+      return { region, questId, phase, enemyHashes: hashes };
+    }
+
+    if (operation === 'questEnvironment') {
+      return {
+        region,
+        questId,
+        phase,
+        pointBuffs: Array.isArray(rawPhase.pointBuffs) ? rawPhase.pointBuffs : [],
+        enemyCopyTraits: Array.isArray(rawPhase.enemyCopyTraits) ? rawPhase.enemyCopyTraits : [],
+      };
+    }
+
+    // questBattlePreview
+    const rawStages = Array.isArray(rawPhase.stages) ? (rawPhase.stages as Array<Record<string, unknown>>) : [];
+    const stages: QuestStagePreview[] = rawStages.map((st, idx) => {
+      const rawEnemies = Array.isArray(st.enemies) ? (st.enemies as Array<Record<string, unknown>>) : [];
+      return {
+        wave: Number(st.wave ?? idx + 1),
+        enemies: rawEnemies.map((e, eIdx) => ({
+          deckId: Number(e.deckId ?? e.deck ?? eIdx),
+          npcId: Number(e.npcId ?? e.id ?? -1),
+          svtId: Number(e.svtId ?? (record(e.svt) ? e.svt.id : 0) ?? 0),
+          name: String(e.name ?? (record(e.svt) ? e.svt.name : '') ?? `Enemy ${eIdx + 1}`),
+          icon: typeof e.icon === 'string' ? e.icon : null,
+          classId: Number(e.classId ?? (record(e.svt) ? e.svt.classId : 0) ?? 0),
+          classIcon: typeof e.classIcon === 'string' ? e.classIcon : null,
+          lv: Number(e.lv ?? 1),
+          hp: Number(e.hp ?? 0),
+          chargeTurn: Number(e.chargeTurn ?? e.maxCharge ?? 3),
+          hpBars: Math.max(1, Number(e.hpBars ?? (Array.isArray(e.hps) ? e.hps.length : 1))),
+          isRare: Boolean(e.isRare),
+        })),
+      };
+    });
+
+    return {
+      questId,
+      phase,
+      region,
+      questName: String(rawPhase.name ?? rawPhase.questName ?? `Quest ${questId}`),
+      enemyHash: typeof rawPhase.enemyHash === 'string' ? rawPhase.enemyHash : enemyHash,
+      battleBgUrl: typeof rawPhase.battleBgUrl === 'string' ? rawPhase.battleBgUrl : null,
+      stages,
+    } satisfies QuestBattlePreview;
+  }
+
+  throw new Error(`unsupported_simulation_operation:${operation}`);
 }
 
 export async function prepareSimulation(configuration: FgaConfig, environment: SimulationEnvironment, signal?: AbortSignal) {

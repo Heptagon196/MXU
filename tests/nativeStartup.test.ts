@@ -20,6 +20,6 @@ test('startup retries a lost callback and setup-not-ready response before mounti
 test('startup stops waiting when native callbacks never return', async () => {
   await assert.rejects(
     waitForNativeHost(() => new Promise(() => {}), 5, 2),
-    /启动/,
+    /timed out|启动/i,
   );
 });

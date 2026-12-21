@@ -234,6 +234,12 @@ impl AppConfigState {
                         match parse_jsonc(&content) {
                             Ok(config) if is_valid_mxu_config(&config) => {
                                 log::info!("AppConfigState: config loaded from {:?}", config_path);
+                                if let Some(lang) = config
+                                    .pointer("/settings/language")
+                                    .and_then(|v| v.as_str())
+                                {
+                                    crate::app_lang::set_active_app_lang(lang);
+                                }
                                 *self.config.lock().unwrap() = config;
                                 return;
                             }
@@ -256,6 +262,12 @@ impl AppConfigState {
             if let Some(recovered) =
                 self.try_recover_config(data_dir, &config_filename, &config_path)
             {
+                if let Some(lang) = recovered
+                    .pointer("/settings/language")
+                    .and_then(|v| v.as_str())
+                {
+                    crate::app_lang::set_active_app_lang(lang);
+                }
                 *self.config.lock().unwrap() = recovered;
                 return;
             }
@@ -463,14 +475,28 @@ impl AppConfigState {
                 } else {
                     "conflict"
                 },
-                message: "配置已在其它客户端更新，请重新加载后再编辑".to_string(),
+                message: crate::app_lang::tr(
+                    "配置已在其它客户端更新，请重新加载后再编辑",
+                    "設定已在其他用戶端更新，請重新載入後再編輯",
+                    "Configuration was updated by another client; please reload before editing",
+                    "設定は別のクライアントで更新されました。再読み込みしてから編集してください",
+                    "다른 클라이언트에서 설정이 업데이트되었습니다. 다시 불러온 후 편집해 주세요",
+                )
+                .to_string(),
             });
         }
         let mut config = request.config;
         if !is_valid_mxu_config(&config) {
             return Err(ConfigSaveError {
                 code: "invalid_config",
-                message: "配置结构无效".to_string(),
+                message: crate::app_lang::tr(
+                    "配置结构无效",
+                    "設定結構無效",
+                    "Invalid configuration structure",
+                    "設定構造が無効です",
+                    "설정 구조가 올바르지 않습니다",
+                )
+                .to_string(),
             });
         }
         if from_web {
@@ -478,7 +504,13 @@ impl AppConfigState {
         }
         let data_path = self.data_path.lock().unwrap().clone();
         if data_path.is_empty() {
-            return Err(ConfigSaveError::failed("数据路径未初始化"));
+            return Err(ConfigSaveError::failed(crate::app_lang::tr(
+                "数据路径未初始化",
+                "資料路徑未初始化",
+                "Data path is not initialized",
+                "データパスが初期化されていません",
+                "데이터 경로가 초기화되지 않았습니다",
+            )));
         }
 
         let project_name = self.project_name.lock().unwrap().clone();
@@ -492,7 +524,19 @@ impl AppConfigState {
 
         if !config_dir.exists() {
             std::fs::create_dir_all(&config_dir)
-                .map_err(|e| ConfigSaveError::failed(format!("创建配置目录失败: {}", e)))?;
+                .map_err(|e| {
+                    ConfigSaveError::failed(format!(
+                        "{}: {}",
+                        crate::app_lang::tr(
+                            "创建配置目录失败",
+                            "建立設定目錄失敗",
+                            "Failed to create config directory",
+                            "設定ディレクトリの作成に失敗しました",
+                            "설정 디렉터리 생성 실패",
+                        ),
+                        e
+                    ))
+                })?;
         }
 
         let config_path = config_dir.join(&config_filename);
@@ -516,7 +560,13 @@ impl AppConfigState {
                         log::error!(
                             "AppConfigState: refusing to overwrite non-empty config with empty instances"
                         );
-                        return Err(ConfigSaveError::failed("拒绝用空实例列表覆盖已有配置"));
+                        return Err(ConfigSaveError::failed(crate::app_lang::tr(
+                            "拒绝用空实例列表覆盖已有配置",
+                            "拒絕以空白實例清單覆蓋既有設定",
+                            "Refusing to overwrite existing configuration with an empty instance list",
+                            "空のインスタンス一覧で既存の設定を上書きすることはできません",
+                            "빈 인스턴스 목록으로 기존 설정을 덮어쓰는 것이 거부되었습니다",
+                        )));
                     }
                 }
             }
@@ -527,7 +577,19 @@ impl AppConfigState {
         self.rolling_backup(Path::new(&data_path), &config_filename, &config_path);
 
         let content = serde_json::to_string_pretty(&config)
-            .map_err(|e| ConfigSaveError::failed(format!("序列化配置失败: {}", e)))?;
+            .map_err(|e| {
+                ConfigSaveError::failed(format!(
+                    "{}: {}",
+                    crate::app_lang::tr(
+                        "序列化配置失败",
+                        "序列化設定失敗",
+                        "Failed to serialize configuration",
+                        "設定のシリアライズに失敗しました",
+                        "설정 직렬화 실패",
+                    ),
+                    e
+                ))
+            })?;
 
         // 原子写：先写到 .tmp，再 rename 覆盖正式文件。
         // 避免进程在写入中途被杀
@@ -538,12 +600,29 @@ impl AppConfigState {
         std::fs::write(&tmp_path, content).map_err(|e| {
             // 清理半成品 .tmp，避免遗留
             let _ = std::fs::remove_file(&tmp_path);
-            ConfigSaveError::failed(format!("写入临时配置文件失败: {}", e))
+            ConfigSaveError::failed(format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "写入临时配置文件失败",
+                    "寫入暫存設定檔失敗",
+                    "Failed to write temporary config file",
+                    "一時設定ファイルの書き込みに失敗しました",
+                    "임시 설정 파일 쓰기 실패",
+                ),
+                e
+            ))
         })?;
         if let Err(e) = std::fs::rename(&tmp_path, &config_path) {
             let _ = std::fs::remove_file(&tmp_path);
             return Err(ConfigSaveError::failed(format!(
-                "重命名配置文件失败: {}",
+                "{}: {}",
+                crate::app_lang::tr(
+                    "重命名配置文件失败",
+                    "重新命名設定檔失敗",
+                    "Failed to rename config file",
+                    "設定ファイルの名前変更に失敗しました",
+                    "설정 파일 이름 변경 실패",
+                ),
                 e
             )));
         }
@@ -576,6 +655,17 @@ pub fn save_config_snapshot(
 ) -> Result<ConfigSnapshot, ConfigSaveError> {
     let client_id = request.client_id.clone();
     let snapshot = state.save_config(request)?;
+    if let Some(lang) = snapshot
+        .config
+        .pointer("/settings/language")
+        .and_then(|v| v.as_str())
+    {
+        let resolved = crate::app_lang::set_active_app_lang(lang);
+        #[cfg(desktop)]
+        {
+            let _ = crate::tray::update_tray_language(&app, resolved);
+        }
+    }
     super::utils::emit_config_changed(&app, &client_id, &snapshot.revision);
     Ok(snapshot)
 }

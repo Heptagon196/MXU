@@ -1,21 +1,30 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import i18n from 'i18next';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Download,
+  Edit3,
   ExternalLink,
+  Globe,
+  Info,
   Languages,
   Loader2,
+  Package,
   RefreshCw,
+  Share2,
   Sparkles,
   Swords,
-  Package,
   X,
 } from 'lucide-react';
-import { ModalPortal } from '@/components/ui/Modal';
+import { ModalDialog, ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
+import { FgoAssetImage } from '../FgoAssetImage';
 import { sharedLongTaskCenter } from '../ai/aiHostBridge';
 import type { LongTaskRecord } from '../ai/types';
 import {
@@ -27,6 +36,7 @@ import {
   fetchMysticCodeDetail,
   fetchServantDetail,
   fetchServantLore,
+  normalizeWikiAiTargetLang,
   setAiTranslationEnabled,
   useChaldeaDataStore,
   type MaterialAmount,
@@ -86,38 +96,59 @@ import {
 } from './voice/VoiceLineAsrControls';
 import {
   AiNotConfiguredError,
+  canSafelyPruneLocalAiTranslation,
   createAiFieldPicker,
+  createLocalizationFieldPicker,
   hasUntranslatedJapaneseInCe,
   hasUntranslatedJapaneseInCommandCode,
   hasUntranslatedJapaneseInItem,
   hasUntranslatedJapaneseInMysticCode,
   hasUntranslatedJapaneseInServant,
-  pickTranslatedOrOfficial,
   translateCeAllWithAi,
   translateCommandCodeAllWithAi,
   translateItemAllWithAi,
   translateMysticCodeAllWithAi,
   translateServantAllWithAi,
 } from './wikiAiTranslate';
-import type { AiFieldPicker } from './wikiAiTranslateCore';
+import type { AiFieldPicker, LocalizationFieldPickerBundle } from './wikiAiTranslateCore';
+import type {
+  LocalizationModule,
+  LocalizationQuality,
+} from './localization/types';
+import { useWikiLocalizationStore } from './localization/useWikiLocalizationStore';
 import {
-  alignmentLabelCn,
-  attributeLabelCn,
+  ServantLocalizationDownloadModal,
+  ServantLocalizationShareModal,
+} from './localization/ServantLocalizationModals';
+import {
+  alignmentLabel,
+  attributeLabel,
   cardMeta,
-  ceCategoryLabelCn,
+  ceCategoryLabel,
   chunkBattlePointPhases,
   classNameDisplay,
   formatEventDate,
   formatQp,
   formatUnlockReleaseDates,
-  genderLabelCn,
-  itemCategoryLabelCn,
+  genderLabel,
+  itemCategoryLabel,
+  matchesLocalizedEntityQuery,
   normalizeCompareName,
   npTypeLabel,
-  obtainLabelCn,
+  obtainLabel,
+  pickLocalizedEntityName,
+  pickSecondaryEntityName,
   rarityFrameClass,
   rarityTextClass,
 } from './wikiHelpers';
+
+function twd(key: string, defaultValue: string, options?: Record<string, unknown>): string {
+  if (!i18n.isInitialized) {
+    if (!options) return defaultValue;
+    return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, k) => String(options[k] ?? ''));
+  }
+  return i18n.t(key, { ns: 'fgaa', defaultValue, ...options });
+}
 
 export type WikiDetailTarget =
   | { kind: 'servant'; id: number }
@@ -143,6 +174,159 @@ export function WikiTraitJumpProvider({
       {children}
     </WikiTraitJumpContext.Provider>
   );
+}
+
+interface ServantFieldLocalizationContextValue {
+  resolve: LocalizationFieldPickerBundle['resolve'];
+  onSaveManualField: (fieldKey: string, text: string | null) => Promise<void>;
+}
+
+const ServantFieldLocalizationContext =
+  createContext<ServantFieldLocalizationContextValue | null>(null);
+
+function LocalizableTextBlock({
+  fieldKey,
+  officialText,
+  explicitUntranslated,
+  shownText,
+  className,
+}: {
+  fieldKey: string;
+  officialText: string;
+  explicitUntranslated?: boolean;
+  shownText: string;
+  className?: string;
+}) {
+  const locCtx = useContext(ServantFieldLocalizationContext);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const meta = useMemo(
+    () => (locCtx ? locCtx.resolve(fieldKey, officialText, explicitUntranslated) : null),
+    [locCtx, fieldKey, officialText, explicitUntranslated],
+  );
+
+  const effectiveText = meta ? meta.text : shownText;
+  const canInlineEdit = Boolean(locCtx && meta && !meta.isOfficial);
+
+  if (editing && locCtx) {
+    return (
+      <div className="mt-2 space-y-2 rounded-xl border border-accent/40 bg-bg-primary p-2.5">
+        <textarea
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          rows={3}
+          className="w-full rounded-lg border border-border bg-bg-secondary px-2.5 py-2 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        />
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          {meta?.sourceKind === 'local_manual' && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                setSaving(true);
+                void locCtx
+                  .onSaveManualField(fieldKey, null)
+                  .then(() => setEditing(false))
+                  .finally(() => setSaving(false));
+              }}
+              className="mr-auto rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-200"
+            >
+              {twd('wiki.loc.revertManualEdit', '撤销本机手改')}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => setEditing(false)}
+            className="rounded-lg border border-border bg-bg-secondary px-2.5 py-1 text-[11px] text-text-secondary"
+          >
+            {twd('wiki.actions.cancel', '取消')}
+          </button>
+          <button
+            type="button"
+            disabled={saving || !draft.trim()}
+            onClick={() => {
+              const trimmed = draft.trim();
+              if (!trimmed) return;
+              setSaving(true);
+              void locCtx
+                .onSaveManualField(fieldKey, trimmed)
+                .then(() => setEditing(false))
+                .finally(() => setSaving(false));
+            }}
+            className="inline-flex items-center gap-1 rounded-lg accent-action px-2.5 py-1 text-[11px] font-medium disabled:opacity-50"
+          >
+            {saving && <Loader2 size={11} className="animate-spin" />}
+            <span>{twd('wiki.loc.saveManualEdit', '保存修订')}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={className}>
+      <p className="whitespace-pre-line">{effectiveText}</p>
+      {(meta?.stale || meta?.sourceKind === 'local_manual' || canInlineEdit) && (
+        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+          {meta?.stale && (
+            <span className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/40 bg-amber-500/12 px-1.5 py-0.5 font-medium text-amber-800 dark:text-amber-200">
+              <AlertTriangle size={10} />
+              <span>{twd('wiki.loc.staleBadge', '原文已更新，译文可能滞后')}</span>
+            </span>
+          )}
+          {meta?.sourceKind === 'local_manual' && (
+            <span className="inline-flex items-center rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300">
+              {twd('wiki.loc.localManualBadge', '本机手改')}
+            </span>
+          )}
+          {canInlineEdit && (
+            <button
+              type="button"
+              onClick={() => {
+                setDraft(effectiveText);
+                setEditing(true);
+              }}
+              className="ml-auto inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-text-muted hover:bg-bg-hover hover:text-accent transition"
+            >
+              <Edit3 size={10} />
+              <span>{twd('wiki.loc.editField', '编辑译文')}</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function formatLocModuleShortLabel(mod: LocalizationModule): string {
+  switch (mod) {
+    case 'basicAndSkills':
+      return twd('wiki.loc.modSkills', '技能');
+    case 'bondLore':
+      return twd('wiki.loc.modLore', '羁绊');
+    case 'voiceTranscriptsJp':
+      return twd('wiki.loc.modVoiceJp', '语音JP');
+    case 'voiceTranslationsZh':
+      return twd('wiki.loc.modVoiceZh', '语音CN');
+  }
+}
+
+function formatLocQualityShortLabel(quality?: LocalizationQuality): string {
+  switch (quality) {
+    case 'human_proofread':
+      return twd('wiki.loc.qualityHuman', '人工校对');
+    case 'ai_with_proofread':
+      return twd('wiki.loc.qualityAiProofread', 'AI+人工校对');
+    case 'ai_generated':
+      return twd('wiki.loc.qualityAi', 'AI 翻译');
+    case 'asr_raw':
+      return twd('wiki.loc.qualityAsr', '语音转写');
+    default:
+      return '';
+  }
 }
 
 interface DetailNavProps {
@@ -192,7 +376,14 @@ function ImageLightbox({
   const current = items[safeIdx];
   const hasMulti = items.length > 1 && Boolean(onIndexChange);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const lightboxRef = useRef<HTMLDivElement>(null);
   const [dragOffsetX, setDragOffsetX] = useState(0);
+
+  useModalFocusTrap({
+    active: Boolean(current),
+    containerRef: lightboxRef,
+    onEscape: onClose,
+  });
 
   const goPrev = useCallback(() => {
     if (!hasMulti || !onIndexChange) return;
@@ -206,10 +397,7 @@ function ImageLightbox({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      } else if (e.key === 'ArrowLeft') {
+      if (e.key === 'ArrowLeft') {
         e.preventDefault();
         goPrev();
       } else if (e.key === 'ArrowRight') {
@@ -219,46 +407,48 @@ function ImageLightbox({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, goPrev, goNext]);
+  }, [goPrev, goNext]);
 
   if (!current) return null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`${title} ${current.label}`}
-      onClick={onClose}
-      onTouchStart={(e) => {
-        if (!hasMulti || e.touches.length !== 1) return;
-        touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-        setDragOffsetX(0);
-      }}
-      onTouchMove={(e) => {
-        if (!hasMulti || !touchStartRef.current || e.touches.length !== 1) return;
-        const dx = e.touches[0].clientX - touchStartRef.current.x;
-        const dy = e.touches[0].clientY - touchStartRef.current.y;
-        if (Math.abs(dx) > Math.abs(dy)) {
-          setDragOffsetX(Math.max(-140, Math.min(140, dx)));
-        }
-      }}
-      onTouchEnd={(e) => {
-        if (!hasMulti || !touchStartRef.current) return;
-        const touch = e.changedTouches[0];
-        const dx = touch.clientX - touchStartRef.current.x;
-        const dy = touch.clientY - touchStartRef.current.y;
-        touchStartRef.current = null;
-        setDragOffsetX(0);
-        if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy)) {
-          if (dx < 0) goNext();
-          else goPrev();
-        }
-      }}
-      className="fixed inset-0 z-[1600] flex flex-col items-center justify-center bg-black/88 p-4 backdrop-blur-sm select-none"
-    >
+    <ModalPortal>
+      <div
+        ref={lightboxRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${title} ${current.label}`}
+        onClick={onClose}
+        onTouchStart={(e) => {
+          if (!hasMulti || e.touches.length !== 1) return;
+          touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+          setDragOffsetX(0);
+        }}
+        onTouchMove={(e) => {
+          if (!hasMulti || !touchStartRef.current || e.touches.length !== 1) return;
+          const dx = e.touches[0].clientX - touchStartRef.current.x;
+          const dy = e.touches[0].clientY - touchStartRef.current.y;
+          if (Math.abs(dx) > Math.abs(dy)) {
+            setDragOffsetX(Math.max(-140, Math.min(140, dx)));
+          }
+        }}
+        onTouchEnd={(e) => {
+          if (!hasMulti || !touchStartRef.current) return;
+          const touch = e.changedTouches[0];
+          const dx = touch.clientX - touchStartRef.current.x;
+          const dy = touch.clientY - touchStartRef.current.y;
+          touchStartRef.current = null;
+          setDragOffsetX(0);
+          if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy)) {
+            if (dx < 0) goNext();
+            else goPrev();
+          }
+        }}
+        className="fixed inset-0 z-[1500] flex flex-col items-center justify-center bg-black/88 p-4 backdrop-blur-sm select-none"
+      >
       <button
         type="button"
-        aria-label="关闭大图"
+        aria-label={twd('wiki.lightbox.close', '关闭大图')}
         onClick={onClose}
         className="absolute right-4 top-4 z-20 rounded-full bg-white/15 p-2 text-white hover:bg-white/25 transition"
       >
@@ -269,7 +459,7 @@ function ImageLightbox({
         <>
           <button
             type="button"
-            aria-label="上一张立绘"
+            aria-label={twd('wiki.lightbox.prev', '上一张立绘')}
             onClick={(e) => {
               e.stopPropagation();
               goPrev();
@@ -280,7 +470,7 @@ function ImageLightbox({
           </button>
           <button
             type="button"
-            aria-label="下一张立绘"
+            aria-label={twd('wiki.lightbox.next', '下一张立绘')}
             onClick={(e) => {
               e.stopPropagation();
               goNext();
@@ -320,7 +510,7 @@ function ImageLightbox({
               onClick={() => onIndexChange?.(i)}
               className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                 i === safeIdx
-                  ? 'bg-accent text-white shadow-xs'
+                  ? 'accent-action shadow-xs'
                   : 'bg-white/10 text-white/80 hover:bg-white/20'
               }`}
             >
@@ -329,7 +519,8 @@ function ImageLightbox({
           ))}
         </div>
       )}
-    </div>
+      </div>
+    </ModalPortal>
   );
 }
 
@@ -429,11 +620,54 @@ export function TargetBadge({ target }: { target: string }) {
           short: `条件分支${suffix}`,
           kind: 'branch' as const,
         };
-      default:
+      default: {
         if (baseTarget.startsWith('自身后方') || baseTarget.startsWith('自身前方')) {
           return {
             cls: 'border-blue-500/40 bg-blue-500/12 text-blue-700 dark:text-blue-300',
             short: `${baseTarget}${suffix}`,
+            kind: 'single' as const,
+          };
+        }
+        const lower = target.toLowerCase();
+        if (lower === 'self' || lower === '自身' || lower === '자신') {
+          return {
+            cls: 'border-sky-500/40 bg-sky-500/12 text-sky-700 dark:text-sky-300',
+            short: target,
+            kind: 'self' as const,
+          };
+        }
+        if (lower.includes('field') || lower.includes('フィールド') || lower.includes('필드')) {
+          return {
+            cls: 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
+            short: target,
+            kind: 'field' as const,
+          };
+        }
+        if (lower.includes('all enemy') || lower.includes('all enemies') || lower.includes('敵全体') || lower.includes('적 전체')) {
+          return {
+            cls: 'border-red-500/45 bg-red-500/15 text-red-700 dark:text-red-300',
+            short: target,
+            kind: 'enemyAll' as const,
+          };
+        }
+        if (lower.includes('enemy') || lower.includes('敵') || lower.includes('적')) {
+          return {
+            cls: 'border-red-500/40 bg-red-500/12 text-red-700 dark:text-red-300',
+            short: target,
+            kind: 'enemySingle' as const,
+          };
+        }
+        if (lower.includes('all all') || lower.includes('party') || lower.includes('味方全体') || lower.includes('아군 전체')) {
+          return {
+            cls: 'border-blue-500/45 bg-blue-500/15 text-blue-700 dark:text-blue-300',
+            short: target,
+            kind: 'all' as const,
+          };
+        }
+        if (lower.includes('ally') || lower.includes('allies') || lower.includes('味方') || lower.includes('아군')) {
+          return {
+            cls: 'border-blue-500/40 bg-blue-500/12 text-blue-700 dark:text-blue-300',
+            short: target,
             kind: 'single' as const,
           };
         }
@@ -442,6 +676,7 @@ export function TargetBadge({ target }: { target: string }) {
           short: target,
           kind: 'single' as const,
         };
+      }
     }
   })();
 
@@ -566,7 +801,9 @@ function ConditionPill({
       <button
         type="button"
         data-trait-clickable="true"
-        title={`点击按「${link.title}」特性筛选从者与敌人`}
+        title={twd('wiki.detail.traitClickTooltip', '点击按「{{title}}」特性筛选从者与敌人', {
+          title: link.title,
+        })}
         onClick={(e) => {
           e.stopPropagation();
           onTraitClick(link);
@@ -603,7 +840,9 @@ function InlineTraitText({
       <button
         type="button"
         data-trait-clickable="true"
-        title={`点击按「${split.link.title}」特性筛选从者与敌人`}
+        title={twd('wiki.detail.traitClickTooltip', '点击按「{{title}}」特性筛选从者与敌人', {
+          title: split.link.title,
+        })}
         onClick={(e) => {
           e.stopPropagation();
           onTraitClick!(split.link);
@@ -618,21 +857,31 @@ function InlineTraitText({
 }
 
 export function stateModifierPillClass(mod: string): string {
-  if (mod.includes('不可解除') || mod === '强制解除' || mod === '强制赋予') {
+  const lower = mod.toLowerCase();
+  if (
+    mod.includes('不可解除') ||
+    mod === '强制解除' ||
+    mod === '强制赋予' ||
+    mod.includes('解除不可') ||
+    lower.includes('unremovable') ||
+    lower.includes('force')
+  ) {
     return 'max-w-full whitespace-normal break-words rounded-md border border-red-500/45 bg-red-500/12 px-1.5 py-0.5 text-[10px] font-bold leading-snug text-red-700 dark:text-red-300';
   }
   if (
     mod === '自身在场期间' ||
     mod === '自身在场时' ||
     mod === '入队即生效' ||
-    mod.includes('场地')
+    mod.includes('场地') ||
+    lower.includes('field') ||
+    lower.includes('on field')
   ) {
     return 'max-w-full whitespace-normal break-words rounded-md border border-emerald-500/45 bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-semibold leading-snug text-emerald-700 dark:text-emerald-300';
   }
-  if (mod.startsWith('最大叠层')) {
+  if (mod.startsWith('最大叠层') || lower.startsWith('max stack')) {
     return 'max-w-full whitespace-normal break-words rounded-md border border-orange-500/45 bg-orange-500/12 px-1.5 py-0.5 text-[10px] font-semibold leading-snug text-orange-700 dark:text-orange-300';
   }
-  return 'max-w-full whitespace-normal break-words rounded-md border border-slate-500/40 bg-slate-500/12 px-1.5 py-0.5 text-[10px] font-semibold leading-snug text-slate-700 dark:text-slate-300';
+  return 'max-w-full whitespace-normal break-words rounded-md border border-border bg-bg-tertiary px-1.5 py-0.5 text-[10px] font-semibold leading-snug text-text-secondary';
 }
 
 function StateModifierBadges({ modifiers }: { modifiers?: string[] }) {
@@ -690,6 +939,7 @@ function useWikiEntityAiTranslation<T extends { untranslatedFields?: string[] }>
   hasUntranslated: (detail: T) => boolean;
   translateAll: (opts: {
     detail: T;
+    lang?: string;
     forceRetranslate?: boolean;
     onProgress?: (done: number, total: number, detail?: string) => void;
   }) => Promise<{ record: WikiAiTranslationRecord | null; translatedCount: number; failedCount: number }>;
@@ -705,6 +955,9 @@ function useWikiEntityAiTranslation<T extends { untranslatedFields?: string[] }>
     translateAll,
     entityLabel,
   } = params;
+  const { t, i18n: i18nInst } = useTranslation('fgaa');
+  const targetLang = normalizeWikiAiTargetLang(i18nInst.language);
+  const isJapaneseUi = targetLang === 'ja-JP';
   const [trRecord, setTrRecord] = useState<WikiAiTranslationRecord | null>(null);
   const [translating, setTranslating] = useState(false);
   const [trProgress, setTrProgress] = useState('');
@@ -714,7 +967,12 @@ function useWikiEntityAiTranslation<T extends { untranslatedFields?: string[] }>
     setTrRecord(null);
     setTranslating(false);
     setTrProgress('');
-    fetchAiTranslation(kind, id)
+    if (isJapaneseUi) {
+      return () => {
+        active = false;
+      };
+    }
+    fetchAiTranslation(kind, id, targetLang)
       .then((rec) => {
         if (active) setTrRecord(rec);
       })
@@ -722,74 +980,122 @@ function useWikiEntityAiTranslation<T extends { untranslatedFields?: string[] }>
     return () => {
       active = false;
     };
-  }, [kind, id]);
+  }, [kind, id, targetLang, isJapaneseUi]);
 
   const needsAiTranslation = useMemo(
-    () => Boolean(data && hasUntranslated(data)),
-    [data, hasUntranslated],
+    () => Boolean(!isJapaneseUi && data && hasUntranslated(data)),
+    [isJapaneseUi, data, hasUntranslated],
   );
 
   useEffect(() => {
-    if (!data || !trRecord) return;
-    if (!hasUntranslated(data)) {
+    if (isJapaneseUi || !data || !trRecord) return;
+    const hasManualEdits = Boolean(
+      trRecord.manualFields &&
+        Object.values(trRecord.manualFields).some((v) => typeof v === 'string' && v.trim().length > 0),
+    );
+    if (!hasManualEdits && !hasUntranslated(data)) {
       setTrRecord(null);
-      void deleteAiTranslation(kind, id);
+      void deleteAiTranslation(kind, id, targetLang);
     }
-  }, [data, trRecord, kind, id, hasUntranslated]);
+  }, [isJapaneseUi, data, trRecord, kind, id, targetLang, hasUntranslated]);
 
   const runTranslate = useCallback(
     async (forceRetranslate = false) => {
-      if (!data || translating) return;
+      if (isJapaneseUi || !data || translating) return;
       setTranslating(true);
-      setTrProgress('翻译中…');
+      setTrProgress(t('wiki.aiTr.translating', '翻译中…'));
       try {
         const res = await translateAll({
           detail: data,
+          lang: targetLang,
           forceRetranslate,
           onProgress: (done, total, detail) => {
             if (detail) {
-              setTrProgress(total > 1 ? `翻译 ${done}/${total} · ${detail}` : detail);
+              setTrProgress(
+                total > 1
+                  ? t('wiki.aiTr.progressWithDetail', {
+                      defaultValue: '翻译 {{done}}/{{total}} · {{detail}}',
+                      done,
+                      total,
+                      detail,
+                    })
+                  : detail,
+              );
             } else {
-              setTrProgress(total > 1 ? `翻译 ${done}/${total}` : '翻译中…');
+              setTrProgress(
+                total > 1
+                  ? t('wiki.aiTr.progress', {
+                      defaultValue: '翻译 {{done}}/{{total}}',
+                      done,
+                      total,
+                    })
+                  : t('wiki.aiTr.translating', '翻译中…'),
+              );
             }
           },
         });
         setTrRecord(res.record);
         if (res.failedCount > 0) {
           toast.warning(
-            `已完成 ${res.translatedCount} 处${entityLabel}日文 AI 翻译并缓存；另有 ${res.failedCount} 处经 5 次尝试后格式仍不匹配，可稍后重试`,
+            t('wiki.aiTr.entityPartialDone', {
+              defaultValue:
+                '已完成 {{count}} 处{{entity}}日文 AI 翻译并缓存；另有 {{failed}} 处经 5 次尝试后格式仍不匹配，可稍后重试',
+              count: res.translatedCount,
+              entity: entityLabel,
+              failed: res.failedCount,
+            }),
           );
         } else if (res.translatedCount > 0) {
-          toast.success(`已完成 ${res.translatedCount} 处${entityLabel}日文 AI 翻译并缓存`);
+          toast.success(
+            t('wiki.aiTr.entityDone', {
+              defaultValue: '已完成 {{count}} 处{{entity}}日文 AI 翻译并缓存',
+              count: res.translatedCount,
+              entity: entityLabel,
+            }),
+          );
         } else {
-          toast.info(`当前${entityLabel}内容已为中文，无需额外翻译`);
+          toast.info(
+            t('wiki.aiTr.entityAlreadyTranslated', {
+              defaultValue: '当前{{entity}}内容已翻译完成，无需额外翻译',
+              entity: entityLabel,
+            }),
+          );
         }
       } catch (err) {
         if (err instanceof AiNotConfiguredError) {
           toast.warning(err.message);
         } else {
-          toast.error(`AI 翻译失败：${err instanceof Error ? err.message : String(err)}`);
+          toast.error(
+            t('wiki.aiTr.failed', {
+              defaultValue: 'AI 翻译失败：{{error}}',
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
         }
       } finally {
         setTranslating(false);
         setTrProgress('');
       }
     },
-    [data, translating, translateAll, entityLabel],
+    [isJapaneseUi, data, translating, translateAll, targetLang, entityLabel, t],
   );
 
   const handleHeaderTranslateClick = useCallback(() => {
-    if (translating) return;
+    if (isJapaneseUi || translating) return;
     const hasCached = trRecord && Object.keys(trRecord.fields).length > 0;
     if (hasCached) {
       const nextEnabled = !trRecord.enabled;
       setTrRecord({ ...trRecord, enabled: nextEnabled });
-      void setAiTranslationEnabled(kind, id, nextEnabled);
-      toast.info(nextEnabled ? '已切换为 AI 译文' : '已切换为原文');
+      void setAiTranslationEnabled(kind, id, nextEnabled, targetLang);
+      toast.info(
+        nextEnabled
+          ? t('wiki.aiTr.switchedToTranslated', '已切换为 AI 译文')
+          : t('wiki.aiTr.switchedToOriginal', '已切换为原文'),
+      );
       return;
     }
     void runTranslate(false);
-  }, [translating, trRecord, kind, id, runTranslate]);
+  }, [isJapaneseUi, translating, trRecord, kind, id, targetLang, runTranslate, t]);
 
   const hasCachedTr = Boolean(
     needsAiTranslation && trRecord && Object.keys(trRecord.fields).length > 0,
@@ -797,12 +1103,12 @@ function useWikiEntityAiTranslation<T extends { untranslatedFields?: string[] }>
   const trActive = Boolean(hasCachedTr && trRecord?.enabled);
   const activeTrFields = trActive ? trRecord!.fields : null;
   const translateBtnLabel = translating
-    ? trProgress || '翻译中…'
+    ? trProgress || t('wiki.aiTr.translating', '翻译中…')
     : hasCachedTr
       ? trActive
-        ? '译文·开'
-        : '译文·关'
-      : 'AI 翻译';
+        ? t('wiki.aiTr.toggleOn', '译文·开')
+        : t('wiki.aiTr.toggleOff', '译文·关')
+      : t('wiki.aiTr.button', 'AI 翻译');
 
   useEffect(() => {
     if (!isActive || !onHeaderActionChange) return;
@@ -866,7 +1172,9 @@ function AiTranslationCacheBanner({
       <div className="flex items-center gap-1.5 text-text-primary">
         <Languages size={13} className="shrink-0 text-accent" />
         <span>
-          {trActive ? '正在显示 AI 译文' : 'AI 译文已缓存（当前显示原文）'}
+          {trActive
+            ? twd('wiki.aiTr.showingTranslated', '正在显示 AI 译文')
+            : twd('wiki.aiTr.cachedShowingOriginal', 'AI 译文已缓存（当前显示原文）')}
           {model ? ` · ${model}` : ''}
         </span>
       </div>
@@ -877,7 +1185,7 @@ function AiTranslationCacheBanner({
           onClick={onToggle}
           className="font-semibold text-accent hover:underline disabled:opacity-50"
         >
-          {trActive ? '看原文' : '开译文'}
+          {trActive ? twd('wiki.aiTr.viewOriginal', '看原文') : twd('wiki.aiTr.viewTranslated', '开译文')}
         </button>
         <button
           type="button"
@@ -885,7 +1193,7 @@ function AiTranslationCacheBanner({
           onClick={onRetranslate}
           className="text-text-secondary hover:text-text-primary disabled:opacity-50"
         >
-          重新翻译
+          {twd('wiki.aiTr.retranslate', '重新翻译')}
         </button>
       </div>
     </div>
@@ -921,7 +1229,7 @@ function UnresolvedNotesBanner({ notes }: { notes?: string[] }) {
   if (!notes || notes.length === 0) return null;
   return (
     <div className="flex flex-wrap items-center gap-1 border-t border-amber-500/25 bg-amber-500/8 px-2.5 py-1 text-[10px] text-amber-700 dark:text-amber-300">
-      <span className="font-semibold">未完全解析：</span>
+      <span className="font-semibold">{twd('wiki.detail.unresolvedPrefix', '未完全解析：')}</span>
       {notes.map((note, idx) => (
         <span
           key={`unres-${idx}`}
@@ -937,7 +1245,7 @@ function UnresolvedNotesBanner({ notes }: { notes?: string[] }) {
 function UnlockConditionBadges({
   unlockCondition,
   shownSummary,
-  prefixLabel = '解锁要求：',
+  prefixLabel,
   inline = false,
   className = 'mt-1.5',
 }: {
@@ -947,13 +1255,14 @@ function UnlockConditionBadges({
   inline?: boolean;
   className?: string;
 }) {
+  const resolvedPrefix = prefixLabel ?? twd('wiki.detail.unlockPrefix', '解锁要求：');
   const releaseDates = formatUnlockReleaseDates(unlockCondition);
   if (!shownSummary && releaseDates.length === 0) return null;
   const content = (
     <>
       {shownSummary && (
         <span className="max-w-full whitespace-normal break-words rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium leading-snug text-amber-700 dark:text-amber-300">
-          {prefixLabel}
+          {resolvedPrefix}
           {shownSummary}
         </span>
       )}
@@ -962,7 +1271,7 @@ function UnlockConditionBadges({
           key={dt}
           className="rounded-md border border-border bg-bg-primary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary"
         >
-          实装 {dt}
+          {twd('wiki.detail.releasedDate', '实装 {{date}}', { date: dt })}
         </span>
       ))}
     </>
@@ -1062,7 +1371,7 @@ export function SkillNameVariantsBar({
 
   return (
     <div className={`${className ? `${className} ` : ''}flex flex-wrap items-center gap-1 text-[10px]`}>
-      <span className="text-text-muted">条件名称：</span>
+      <span className="text-text-muted">{twd('wiki.detail.condNameLabel', '条件名称：')}</span>
       <button
         type="button"
         onClick={() => onSelectIdx(-1)}
@@ -1072,7 +1381,7 @@ export function SkillNameVariantsBar({
             : 'border-border bg-bg-primary text-text-secondary hover:text-text-primary'
         }`}
       >
-        {baseShownName || '默认'}
+        {baseShownName || twd('wiki.detail.defaultLabel', '默认')}
       </button>
       {nameVariants.map((nv, ni) => {
         const shownVarName = pick(
@@ -1190,7 +1499,7 @@ export function BattlePointPhaseTable({
           >
             <div className="mb-2 flex flex-wrap items-baseline gap-1.5">
               <span className="rounded-md bg-accent/15 px-1.5 py-0.5 text-[10px] font-bold text-accent">
-                专属计量槽
+                {twd('wiki.detail.battlePointGauge', '专属计量槽')}
               </span>
               <h4 className="text-xs font-bold text-text-primary">{title}</h4>
               {bp.originalName && bp.originalName !== bp.name && (
@@ -1371,7 +1680,13 @@ export function formatTriggerSkillIds(
     if (uniq.length <= 3) {
       return { text: full, title: full };
     }
-    return { text: `#${uniq[0]} 等 ${uniq.length} 个`, title: full };
+    return {
+      text: twd('wiki.detail.triggerSkillIdSummary', '#{{first}} 等 {{count}} 个', {
+        first: uniq[0],
+        count: uniq.length,
+      }),
+      title: full,
+    };
   }
   if (trig.skillId) {
     return { text: `#${trig.skillId}` };
@@ -1386,19 +1701,24 @@ export function formatTriggerLevels(
   if (!levels || levels.length === 0) return null;
   const allSame = levels.every((lv) => lv === levels[0]);
   if (allSame) {
-    return `子技能 Lv.${levels[0]}`;
+    return twd('wiki.detail.subSkillLvFixed', '子技能 Lv.{{lv}}', { lv: levels[0] });
   }
   const sequential = levels.every((lv, idx) => lv === idx + 1);
   if (sequential) {
     if (parentMode === 'np' && levels.length === 5) {
-      return `1~5宝 → 子Lv.1~5`;
+      return twd('wiki.detail.npToSubLvSeq', '1~5宝 → 子Lv.1~5');
     }
     return null;
   }
   if (parentMode === 'np' && levels.length <= 5) {
-    return `1~${levels.length}宝 → 子Lv.${levels.join('/')}`;
+    return twd('wiki.detail.npToSubLvList', '1~{{count}}宝 → 子Lv.{{levels}}', {
+      count: levels.length,
+      levels: levels.join('/'),
+    });
   }
-  return `子技能等级 Lv.${levels.join('/')}`;
+  return twd('wiki.detail.subSkillLvList', '子技能等级 Lv.{{levels}}', {
+    levels: levels.join('/'),
+  });
 }
 
 function summarizeTriggerHighlight(rows: SkillEffectRow[]): string {
@@ -1459,7 +1779,9 @@ export function MetricGridBody({
               className="grid divide-x divide-border/60 bg-bg-tertiary/30 text-center"
               style={{ gridTemplateColumns: colTemplate }}
             >
-              <div className="px-1 py-1 font-mono text-[9px] font-semibold text-text-muted">宝\OC</div>
+              <div className="px-1 py-1 font-mono text-[9px] font-semibold text-text-muted">
+                {twd('wiki.detail.npOcCorner', '宝\\OC')}
+              </div>
               {Array.from({ length: ocCols }, (_, c) => (
                 <div key={`mh-${c}`} className="px-1 py-1 font-mono text-[9px] text-text-muted">
                   {ocHeaders[c] ?? `OC${c + 1}`}
@@ -1473,7 +1795,7 @@ export function MetricGridBody({
                 style={{ gridTemplateColumns: colTemplate }}
               >
                 <div className="bg-bg-tertiary/20 px-1 py-1 font-mono text-[9px] font-semibold text-text-secondary">
-                  {rIdx + 1}宝
+                  {twd('wiki.detail.npLevelShort', '{{lv}}宝', { lv: rIdx + 1 })}
                 </div>
                 {rowVals.map((v, cIdx) => (
                   <div
@@ -1541,7 +1863,7 @@ export function MetricGridBody({
                     >
                       {gShowLabels && (
                         <div className="flex items-center justify-center bg-bg-tertiary/30 px-1 py-1 font-mono text-[9px] font-semibold text-text-muted">
-                          等级
+                          {twd('wiki.detail.levelHeader', '等级')}
                         </div>
                       )}
                       {Array.from({ length: band.cols }, (_, i) => {
@@ -1628,7 +1950,7 @@ export function MetricGridBody({
           ? ['100%', '200%', '300%', '400%', '500%']
           : ['OC100%', 'OC200%', 'OC300%', 'OC400%', 'OC500%']
         : mode === 'np'
-          ? ['1宝', '2宝', '3宝', '4宝', '5宝']
+          ? [1, 2, 3, 4, 5].map((n) => twd('wiki.detail.npLevelShort', '{{lv}}宝', { lv: n }))
           : Array.from({ length: gMaxLen }, (_, i) => `Lv.${i + 1}`);
       const colTemplate = gShowLabels
         ? `clamp(46px, 14vw, 62px) repeat(${gMaxLen}, minmax(0, 1fr))`
@@ -1645,7 +1967,11 @@ export function MetricGridBody({
               >
                 {gShowLabels && (
                   <div className="flex items-center justify-center bg-bg-tertiary/30 px-1 py-1 font-mono text-[9px] font-semibold text-text-muted">
-                    {groupIsOc ? 'OC' : mode === 'np' ? '宝具' : '等级'}
+                    {groupIsOc
+                      ? 'OC'
+                      : mode === 'np'
+                        ? twd('wiki.detail.npHeader', '宝具')
+                        : twd('wiki.detail.levelHeader', '等级')}
                   </div>
                 )}
                 {Array.from({ length: gMaxLen }, (_, i) => {
@@ -1772,7 +2098,7 @@ export function TriggerEffectCard({
   const trig = row.trigger;
   const subEffects = row.subEffects ?? [];
   const subMode = resolveTriggerSubEffectsMode(subEffects, mode);
-  const timingLabel = trig?.timing || '触发效果';
+  const timingLabel = trig?.timing || twd('wiki.detail.triggerEffectFallback', '触发效果');
   const timingRepeatsLabel =
     normalizeCompareName(timingLabel) === normalizeCompareName(row.label);
   const rawLevelMapLabel = formatTriggerLevels(trig?.levels, mode);
@@ -1793,17 +2119,25 @@ export function TriggerEffectCard({
   const nonResolvedNotice =
     trig && trig.state !== 'resolved'
       ? trig.state === 'cycle'
-        ? `检测到触发循环${trig.skillName ? `（${trig.skillName}）` : ''}`
+        ? trig.skillName
+          ? twd('wiki.detail.triggerCycleNamed', '检测到触发循环（{{name}}）', {
+              name: trig.skillName,
+            })
+          : twd('wiki.detail.triggerCycle', '检测到触发循环')
         : trig.state === 'missing'
-          ? '缺少子技能数据'
-          : `已达触发展开深度上限${trig.skillName ? `（${trig.skillName}）` : ''}`
+          ? twd('wiki.detail.triggerMissing', '缺少子技能数据')
+          : trig.skillName
+            ? twd('wiki.detail.triggerDepthLimitNamed', '已达触发展开深度上限（{{name}}）', {
+                name: trig.skillName,
+              })
+            : twd('wiki.detail.triggerDepthLimit', '已达触发展开深度上限')
       : null;
 
   const badgeText = timingRepeatsLabel
     ? subEffects.length > 0
       ? expanded
-        ? '收起'
-        : '展开'
+        ? twd('wiki.actions.collapse', '收起')
+        : twd('wiki.actions.expand', '展开')
       : ''
     : timingLabel;
   const badgeInner = (
@@ -1845,7 +2179,7 @@ export function TriggerEffectCard({
             />
           ))}
           {mixedDims ? (
-            <span className={OC_PILL_CLS}>等级+OC</span>
+            <span className={OC_PILL_CLS}>{twd('wiki.detail.lvPlusOc', '等级+OC')}</span>
           ) : (
             hasOcMetric && <span className={OC_PILL_CLS}>OC</span>
           )}
@@ -1884,7 +2218,7 @@ export function TriggerEffectCard({
         <div className="flex flex-wrap items-center gap-1.5 border-b border-border/50 bg-bg-secondary/40 px-2.5 py-1 text-[10px] text-text-secondary sm:px-3">
           {resolvedSkillName && (
             <span className="break-words font-medium text-text-primary">
-              触发技能：{resolvedSkillName}
+              {twd('wiki.detail.triggeredSkill', '触发技能：{{name}}', { name: resolvedSkillName })}
             </span>
           )}
           {levelMapLabel && (
@@ -1911,8 +2245,12 @@ export function TriggerEffectCard({
           onClick={() => setExpanded(true)}
           className="flex w-full items-center justify-between gap-2 border-t border-border/50 bg-bg-secondary/40 px-2.5 py-1.5 text-left text-[11px] text-text-secondary hover:bg-bg-hover sm:px-3"
         >
-          <span className="min-w-0 break-words">触发结果：{summary}</span>
-          <span className="shrink-0 text-[10px] font-semibold text-accent">展开</span>
+          <span className="min-w-0 break-words">
+            {twd('wiki.detail.triggerResult', '触发结果：{{summary}}', { summary })}
+          </span>
+          <span className="shrink-0 text-[10px] font-semibold text-accent">
+            {twd('wiki.actions.expand', '展开')}
+          </span>
         </button>
       )}
 
@@ -2083,7 +2421,9 @@ export function EffectValueTable({
                         : 'inline-flex shrink-0 items-center rounded-md border border-rose-500/40 bg-rose-500/12 px-1.5 py-0.5 text-[10px] font-semibold leading-snug text-rose-700 dark:text-rose-300'
                     }
                   >
-                    {isActRestriction ? '生效限制' : '使用条件'}
+                    {isActRestriction
+                      ? twd('wiki.detail.actRestriction', '生效限制')
+                      : twd('wiki.detail.castCondition', '使用条件')}
                   </span>
                   <span className="min-w-0 break-words font-medium leading-snug text-text-primary">
                     {text}
@@ -2104,7 +2444,7 @@ export function EffectValueTable({
                     orphanSelectButtons.title,
                     orphanSelectButtons.titleUntranslated,
                   )
-                : orphanSelectButtons.title || '可选分支'}
+                : orphanSelectButtons.title || twd('wiki.detail.selectBranchesFallback', '可选分支')}
             </span>
             {orphanSelectButtons.buttons.map((btn) => {
               const btnName =
@@ -2163,12 +2503,12 @@ export function EffectValueTable({
                 <span>
                   {isSelect
                     ? selectTitle
-                      ? `可选效果：${selectTitle}`
-                      : '选择以下效果之一发动'
-                    : '随机发动以下效果之一'}
+                      ? twd('wiki.detail.selectEffectTitled', '可选效果：{{title}}', { title: selectTitle })
+                      : twd('wiki.detail.selectEffectDefault', '选择以下效果之一发动')
+                    : twd('wiki.detail.randomEffectHeader', '随机发动以下效果之一')}
                 </span>
                 <span className="font-mono text-[10px] font-medium opacity-80">
-                  共 {block.groups.length} 项
+                  {twd('wiki.detail.optionCount', '共 {{count}} 项', { count: block.groups.length })}
                 </span>
               </div>
               <div className="space-y-2 p-2 sm:p-2.5">
@@ -2188,14 +2528,19 @@ export function EffectValueTable({
                   const groupHeading =
                     resolvedBtnName ||
                     grp.label ||
-                    (isSelect ? `选项 ${grp.groupNum}` : `随机分支 ${grp.groupNum}`);
+                    (isSelect
+                      ? twd('wiki.detail.optionNumber', '选项 {{num}}', { num: grp.groupNum })
+                      : twd('wiki.detail.randomBranchNumber', '随机分支 {{num}}', { num: grp.groupNum }));
                   const weightLabel =
                     !isSelect && grp.weight != null && grp.weight > 0
                       ? totalWeight === 100
                         ? `${grp.weight}%`
                         : totalWeight > 0
-                          ? `${Math.round((grp.weight / totalWeight) * 1000) / 10}%（权重 ${grp.weight}）`
-                          : `权重 ${grp.weight}`
+                          ? twd('wiki.detail.weightPct', '{{pct}}%（权重 {{weight}}）', {
+                              pct: Math.round((grp.weight / totalWeight) * 1000) / 10,
+                              weight: grp.weight,
+                            })
+                          : twd('wiki.detail.weightOnly', '权重 {{weight}}', { weight: grp.weight })
                       : null;
                   return (
                     <div
@@ -2210,7 +2555,9 @@ export function EffectValueTable({
                               : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                           }`}
                         >
-                          {isSelect ? `选项 ${grp.groupNum}` : `分支 ${grp.groupNum}`}
+                          {isSelect
+                            ? twd('wiki.detail.optionNumber', '选项 {{num}}', { num: grp.groupNum })
+                            : twd('wiki.detail.branchNumber', '分支 {{num}}', { num: grp.groupNum })}
                         </span>
                         <span className="break-words font-semibold text-text-primary">
                           {groupHeading}
@@ -2389,7 +2736,7 @@ export function EffectValueTable({
                 />
               ))}
               {mixedDims ? (
-                <span className={OC_PILL_CLS}>等级+OC</span>
+                <span className={OC_PILL_CLS}>{twd('wiki.detail.lvPlusOc', '等级+OC')}</span>
               ) : (
                 hasOcMetric && <span className={OC_PILL_CLS}>OC</span>
               )}
@@ -2419,7 +2766,7 @@ function MaterialBadgeGrid({
   items: MaterialAmount[];
   onOpenItem: (id: number) => void;
 }) {
-  if (!items.length) return <span className="text-xs text-text-muted">无</span>;
+  if (!items.length) return <span className="text-xs text-text-muted">{twd('wiki.detail.none', '无')}</span>;
   return (
     <div className="flex flex-wrap gap-1.5">
       {items.map((it) => (
@@ -2431,10 +2778,9 @@ function MaterialBadgeGrid({
           className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-primary px-2 py-1 text-xs hover:border-accent/60 hover:bg-bg-hover active:scale-[0.98] transition"
         >
           {it.icon && (
-            <img
+            <FgoAssetImage
               src={it.icon}
               alt={it.name}
-              loading="lazy"
               className="h-6 w-6 rounded object-contain shrink-0"
             />
           )}
@@ -2460,7 +2806,9 @@ function UpgradeTable({
     <section className="rounded-2xl border border-border bg-bg-secondary overflow-hidden">
       <div className="flex items-center justify-between border-b border-border bg-bg-tertiary/40 px-3.5 py-2.5">
         <h3 className="text-xs font-bold tracking-wide text-text-primary">{title}</h3>
-        <span className="text-[11px] text-text-muted">点击素材查看详情</span>
+        <span className="text-[11px] text-text-muted">
+          {twd('wiki.detail.clickMaterialHint', '点击素材查看详情')}
+        </span>
       </div>
       <div className="divide-y divide-border/70">
         {stages.map((st) => (
@@ -2490,7 +2838,7 @@ export function resolveSkillVersionLabel(
   untranslatedFields?: string[],
 ): string {
   const v = versions[index];
-  if (!v) return `形态 ${index + 1}`;
+  if (!v) return twd('wiki.detail.formNumber', '形态 {{num}}', { num: index + 1 });
   if (v.variantLabel) {
     return v.variantLabel;
   }
@@ -2502,22 +2850,28 @@ export function resolveSkillVersionLabel(
   if (unlabeledIsStrengthening) {
     const uIdx = unlabeled.indexOf(v);
     if (unlabeled.length === 2) {
-      return uIdx === 0 ? '强化前' : '强化后';
+      return uIdx === 0
+        ? twd('wiki.detail.beforeUpgrade', '强化前')
+        : twd('wiki.detail.afterUpgrade', '强化后');
     }
-    return uIdx === 0 ? '初始' : `强化 ${uIdx}`;
+    return uIdx === 0
+      ? twd('wiki.detail.initialVersion', '初始')
+      : twd('wiki.detail.upgradeNumber', '强化 {{num}}', { num: uIdx });
   }
   if (
     unlabeled.length === 1 &&
     versions.some((x) => x.strengthStatus >= 2 && x.strengthStatus !== v.strengthStatus)
   ) {
-    return v.strengthStatus < 2 ? '初始' : '强化后';
+    return v.strengthStatus < 2
+      ? twd('wiki.detail.initialVersion', '初始')
+      : twd('wiki.detail.afterUpgrade', '强化后');
   }
   if (versions.length >= 4) {
     const pick = createAiFieldPicker(trFields, untranslatedFields);
     const nm = pick(`skill:${v.id}:name`, v.name, v.nameUntranslated);
-    return nm || `形态 ${index + 1}`;
+    return nm || twd('wiki.detail.formNumber', '形态 {{num}}', { num: index + 1 });
   }
-  return `形态 ${index + 1}`;
+  return twd('wiki.detail.formNumber', '形态 {{num}}', { num: index + 1 });
 }
 
 export function GroupedActiveSkillCard({
@@ -2581,22 +2935,20 @@ export function GroupedActiveSkillCard({
   return (
     <div className="rounded-2xl border border-border bg-bg-secondary p-3.5 shadow-xs">
       <div className="flex items-start gap-3">
-        {skill.icon ? (
-          <img
-            src={skill.icon}
-            alt={shownName}
-            loading="lazy"
-            className="h-11 w-11 shrink-0 rounded-xl border border-border bg-bg-primary p-0.5 object-contain"
-          />
-        ) : (
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border bg-bg-primary text-xs font-bold text-text-muted">
-            S{slot}
-          </div>
-        )}
+        <FgoAssetImage
+          src={skill.icon}
+          alt={shownName}
+          className="h-11 w-11 shrink-0 rounded-xl border border-border bg-bg-primary p-0.5 object-contain"
+          fallback={
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border bg-bg-primary text-xs font-bold text-text-muted">
+              S{slot}
+            </div>
+          }
+        />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="rounded-md bg-accent/15 px-1.5 py-0.5 text-[10px] font-bold text-accent">
-              技能 {slot}
+              {twd('wiki.detail.skillSlot', '技能 {{slot}}', { slot })}
             </span>
             <h4 className="text-sm font-bold text-text-primary">{shownName}</h4>
             {cdStart != null && (
@@ -2631,7 +2983,7 @@ export function GroupedActiveSkillCard({
                   }}
                   className={`max-w-[160px] lg:max-w-[230px] truncate rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
                     i === selectedIdx
-                      ? 'bg-accent text-white shadow-xs'
+                      ? 'accent-action shadow-xs'
                       : 'text-text-secondary hover:text-text-primary'
                   }`}
                 >
@@ -2643,9 +2995,13 @@ export function GroupedActiveSkillCard({
         </div>
       </div>
       {shownDetail && (
-        <p className="mt-2.5 rounded-xl bg-bg-primary/80 px-3 py-2 text-xs leading-relaxed text-text-primary whitespace-pre-line">
-          {shownDetail}
-        </p>
+        <LocalizableTextBlock
+          fieldKey={`skill:${skill.id}:detail`}
+          officialText={skill.detail}
+          explicitUntranslated={skill.detailUntranslated}
+          shownText={shownDetail}
+          className="mt-2.5 rounded-xl bg-bg-primary/80 px-3 py-2 text-xs leading-relaxed text-text-primary"
+        />
       )}
       <EffectValueTable
         effects={skill.effects}
@@ -2750,7 +3106,9 @@ export function NoblePhantasmCard({
   const npVersionLabel = (v: WikiNpDetail, i: number): string => {
     if (versions.length >= 4 && !hasModeSwitch) {
       const nm = pick(`np:${v.id}:name`, v.name || v.originalName, v.nameUntranslated);
-      const shortNm = nm ? nm.replace(/^假想宝具\s*/, '') : `形态 ${i + 1}`;
+      const shortNm = nm
+        ? nm.replace(/^假想宝具\s*/, '')
+        : twd('wiki.detail.formNumber', '形态 {{num}}', { num: i + 1 });
       return `${i + 1}. ${shortNm}`;
     }
     if (hasModeSwitch || (hasCardOrCategorySwitch && !isStrengtheningSeries)) {
@@ -2759,7 +3117,7 @@ export function NoblePhantasmCard({
       const sameGroup = versions.filter((x) => x.card === v.card && x.npCategory === v.npCategory);
       if (sameGroup.length > 1) {
         if (v.strengthStatus >= 2 && sameGroup.some((x) => x.strengthStatus < 2)) {
-          return `${base}(强化)`;
+          return twd('wiki.detail.upgradedSuffix', '{{base}}(强化)', { base });
         }
         const firstBaseDmg = (npItem: WikiNpDetail): number => {
           const row = npItem.effects.find((e) => e.label === '宝具倍率');
@@ -2770,7 +3128,7 @@ export function NoblePhantasmCard({
         const minDmg = Math.min(...sameGroup.map(firstBaseDmg));
         const maxDmg = Math.max(...sameGroup.map(firstBaseDmg));
         if (maxDmg > minDmg && myDmg === maxDmg) {
-          return `${base}(强化)`;
+          return twd('wiki.detail.upgradedSuffix', '{{base}}(强化)', { base });
         }
         if (v.strengthStatus >= 2 && sameGroup.every((x) => x.strengthStatus >= 2)) {
           const pos = sameGroup.findIndex((x) => x.id === v.id);
@@ -2781,13 +3139,21 @@ export function NoblePhantasmCard({
           return `${base} ${pos + 1}`;
         }
       }
-      return versions.length === 2 && !hasModeSwitch ? `形态 ${i + 1} (${base})` : base;
+      return versions.length === 2 && !hasModeSwitch
+        ? `${twd('wiki.detail.formNumber', '形态 {{num}}', { num: i + 1 })} (${base})`
+        : base;
     }
     if (isStrengtheningSeries) {
-      if (versions.length === 2) return i === 0 ? '强化前' : '强化后';
-      return i === 0 ? '初始' : `强化 ${i}`;
+      if (versions.length === 2) {
+        return i === 0
+          ? twd('wiki.detail.beforeUpgrade', '强化前')
+          : twd('wiki.detail.afterUpgrade', '强化后');
+      }
+      return i === 0
+        ? twd('wiki.detail.initialVersion', '初始')
+        : twd('wiki.detail.upgradeNumber', '强化 {{num}}', { num: i });
     }
-    return `形态 ${i + 1}`;
+    return twd('wiki.detail.formNumber', '形态 {{num}}', { num: i + 1 });
   };
 
   const showNpGainLine = Boolean(
@@ -2822,7 +3188,7 @@ export function NoblePhantasmCard({
               ·{' '}
               <span
                 className={isSupportNp ? 'line-through opacity-70' : undefined}
-                title={isSupportNp ? '辅助宝具不造成直接伤害' : undefined}
+                title={isSupportNp ? twd('wiki.detail.supportNpNoDamage', '辅助宝具不造成直接伤害') : undefined}
               >
                 {np.npHits} Hits
               </span>
@@ -2839,7 +3205,7 @@ export function NoblePhantasmCard({
                     setOverwriteIdx(-1);
                   }}
                   className={`max-w-[165px] lg:max-w-[230px] truncate rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
-                    i === selectedIdx ? 'bg-white text-slate-900 shadow-xs' : 'text-white/85 hover:text-white'
+                    i === selectedIdx ? 'bg-bg-secondary text-text-primary shadow-xs' : 'text-white/85 hover:text-white'
                   }`}
                 >
                   {npVersionLabel(v, i)}
@@ -2866,10 +3232,12 @@ export function NoblePhantasmCard({
             <SkillScriptNotesBadges notes={np.scriptNotes} className="" />
             {np.npDistribution && np.npDistribution.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-text-secondary">
-                <span className="font-semibold text-text-muted">Hit 伤害占比：</span>
+                <span className="font-semibold text-text-muted">
+                  {twd('wiki.detail.hitDistribution', 'Hit 伤害占比：')}
+                </span>
                 <span
                   className={`font-mono ${isSupportNp ? 'line-through opacity-70 text-text-muted' : 'text-text-primary'}`}
-                  title={isSupportNp ? '辅助宝具不造成直接伤害' : undefined}
+                  title={isSupportNp ? twd('wiki.detail.supportNpNoDamage', '辅助宝具不造成直接伤害') : undefined}
                 >
                   {np.npDistribution.map((pct) => `${pct}%`).join(' / ')}
                 </span>
@@ -2877,23 +3245,29 @@ export function NoblePhantasmCard({
             )}
             {showNpGainLine && np.npGain && (
               <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-text-secondary">
-                <span className="font-semibold text-text-muted">NP 获取率：</span>
+                <span className="font-semibold text-text-muted">
+                  {twd('wiki.detail.npGainRate', 'NP 获取率：')}
+                </span>
                 {hasDistinctCardNpGain(np.npGain) ? (
                   <span className="font-mono text-text-primary">
                     A {np.npGain.arts.toFixed(2)}% · B {np.npGain.buster.toFixed(2)}% · Q{' '}
-                    {np.npGain.quick.toFixed(2)}% · EX {np.npGain.extra.toFixed(2)}% · 宝具{' '}
-                    {np.npGain.np.toFixed(2)}% · 受击 {np.npGain.defence.toFixed(1)}%
+                    {np.npGain.quick.toFixed(2)}% · EX {np.npGain.extra.toFixed(2)}% ·{' '}
+                    {twd('wiki.detail.npShort', '宝具')} {np.npGain.np.toFixed(2)}% ·{' '}
+                    {twd('wiki.detail.defShort', '受击')} {np.npGain.defence.toFixed(1)}%
                   </span>
                 ) : (
                   <span className="font-mono text-text-primary">
-                    宝具 {np.npGain.np.toFixed(2)}% · 受击 {np.npGain.defence.toFixed(1)}%
+                    {twd('wiki.detail.npShort', '宝具')} {np.npGain.np.toFixed(2)}% ·{' '}
+                    {twd('wiki.detail.defShort', '受击')} {np.npGain.defence.toFixed(1)}%
                   </span>
                 )}
               </div>
             )}
             {overwriteVariants.length > 0 && (
               <div className="flex flex-wrap items-center gap-1 text-[10px]">
-                <span className="text-text-muted">再临 / 灵衣覆写：</span>
+                <span className="text-text-muted">
+                  {twd('wiki.detail.ascCostumeOverwrite', '再临 / 灵衣覆写：')}
+                </span>
                 <button
                   type="button"
                   onClick={() => setOverwriteIdx(-1)}
@@ -2903,7 +3277,7 @@ export function NoblePhantasmCard({
                       : 'border-border bg-bg-primary text-text-secondary hover:text-text-primary'
                   }`}
                 >
-                  默认
+                  {twd('wiki.detail.defaultLabel', '默认')}
                 </button>
                 {overwriteVariants.map((ov, oi) => {
                   const ovLabel = pick(`np:${np.id}:overwrite:${oi}:label`, ov.label);
@@ -2931,9 +3305,13 @@ export function NoblePhantasmCard({
           </div>
         )}
         {shownDetail && (
-          <p className="rounded-xl bg-bg-primary/80 px-3 py-2 text-xs leading-relaxed text-text-primary whitespace-pre-line">
-            {shownDetail}
-          </p>
+          <LocalizableTextBlock
+            fieldKey={`np:${np.id}:detail`}
+            officialText={np.detail}
+            explicitUntranslated={np.detailUntranslated}
+            shownText={shownDetail}
+            className="rounded-xl bg-bg-primary/80 px-3 py-2 text-xs leading-relaxed text-text-primary"
+          />
         )}
         <EffectValueTable
           effects={np.effects}
@@ -3003,10 +3381,9 @@ export function ClassPassiveSkillCard({
     >
       <div className="flex items-start gap-2.5">
         {sk.icon && (
-          <img
+          <FgoAssetImage
             src={sk.icon}
             alt={shownPassiveName}
-            loading="lazy"
             className="h-9 w-9 shrink-0 rounded-lg border border-border bg-bg-primary p-0.5 object-contain"
           />
         )}
@@ -3028,9 +3405,13 @@ export function ClassPassiveSkillCard({
             pick={pick}
             className="mt-1"
           />
-          <p className="mt-0.5 text-[11px] leading-relaxed text-text-secondary whitespace-pre-line">
-            {shownPassiveDetail || '—'}
-          </p>
+          <LocalizableTextBlock
+            fieldKey={`passive:${sk.id}:detail`}
+            officialText={sk.detail}
+            explicitUntranslated={sk.detailUntranslated}
+            shownText={shownPassiveDetail || '—'}
+            className="mt-0.5 text-[11px] leading-relaxed text-text-secondary"
+          />
           {!isComplexPassive && sk.effects.length === 1 && (
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {sk.effects.map((row, eIdx) => {
@@ -3121,10 +3502,9 @@ export function OverwritePassiveSkillCard({
     <div className="rounded-lg border border-border/60 bg-bg-secondary p-2.5">
       <div className="flex items-start gap-2.5">
         {osk.icon && (
-          <img
+          <FgoAssetImage
             src={osk.icon}
             alt={shownOskName}
-            loading="lazy"
             className="h-8 w-8 shrink-0 rounded-lg border border-border bg-bg-primary p-0.5 object-contain"
           />
         )}
@@ -3220,10 +3600,9 @@ export function ExtraPassiveSkillCard({
     <div className={containerCls}>
       <div className="flex items-start gap-2.5">
         {sk.icon && (
-          <img
+          <FgoAssetImage
             src={sk.icon}
             alt={shownEpName}
-            loading="lazy"
             className={`h-9 w-9 shrink-0 rounded-lg border border-border ${iconBgCls} p-0.5 object-contain`}
           />
         )}
@@ -3232,7 +3611,7 @@ export function ExtraPassiveSkillCard({
             <span className="text-xs font-bold text-text-primary">{shownEpName}</span>
             {variant === 'fixed' && (
               <span className="rounded-md border border-emerald-500/35 bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                常驻额外被动
+                {twd('wiki.detail.permanentExtraPassive', '常驻额外被动')}
               </span>
             )}
             {variant === 'main' && shownEventName && (
@@ -3247,7 +3626,7 @@ export function ExtraPassiveSkillCard({
                 </span>
               ) : entry.eventId ? (
                 <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] text-text-muted">
-                  限定活动
+                  {twd('wiki.detail.limitedEvent', '限定活动')}
                 </span>
               ) : null)}
             <UnlockConditionBadges
@@ -3258,7 +3637,7 @@ export function ExtraPassiveSkillCard({
             />
             {variant === 'main' && entry.isExpired && (
               <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
-                已过期（历史）
+                {twd('wiki.detail.expiredHistorical', '已过期（历史）')}
               </span>
             )}
             {period && <span className="font-mono text-[10px] text-text-muted">{period}</span>}
@@ -3270,7 +3649,9 @@ export function ExtraPassiveSkillCard({
                     : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                 }`}
               >
-                {entry.isExpired ? '已过期（历史）' : '限时生效'}
+                {entry.isExpired
+                  ? twd('wiki.detail.expiredHistorical', '已过期（历史）')
+                  : twd('wiki.detail.limitedTimeActive', '限时生效')}
               </span>
             )}
           </div>
@@ -3347,17 +3728,16 @@ export function AppendSkillCard({
     <div className="rounded-xl border border-border bg-bg-secondary p-3">
       <div className="flex items-start gap-2.5">
         {sk.icon && (
-          <img
+          <FgoAssetImage
             src={sk.icon}
             alt={shownAppendName}
-            loading="lazy"
             className="h-8 w-8 shrink-0 rounded-lg border border-border bg-bg-primary p-0.5 object-contain"
           />
         )}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] font-semibold text-text-secondary">
-              附加 {index + 1}
+              {twd('wiki.detail.appendSlot', '附加 {{num}}', { num: index + 1 })}
             </span>
             <span className="text-xs font-bold text-text-primary">{shownAppendName}</span>
             {!hideSharedUnlock && (
@@ -3382,9 +3762,13 @@ export function AppendSkillCard({
         </div>
       </div>
       {shownAppendDetail && (
-        <p className="mt-1.5 text-[11px] leading-relaxed text-text-secondary whitespace-pre-line">
-          {shownAppendDetail}
-        </p>
+        <LocalizableTextBlock
+          fieldKey={`append:${sk.id}:detail`}
+          officialText={sk.detail}
+          explicitUntranslated={sk.detailUntranslated}
+          shownText={shownAppendDetail}
+          className="mt-1.5 text-[11px] leading-relaxed text-text-secondary"
+        />
       )}
       <EffectValueTable
         effects={sk.effects}
@@ -3452,25 +3836,23 @@ export function CommandCodeSkillCard({
   return (
     <div className="rounded-2xl border border-border bg-bg-secondary p-3.5 shadow-xs">
       <div className="flex items-start gap-2.5">
-        {sk.icon ? (
-          <img
-            src={sk.icon}
-            alt={shownSkName || '刻印效果'}
-            loading="lazy"
-            className="h-9 w-9 shrink-0 rounded-lg border border-border bg-bg-primary p-0.5 object-contain"
-          />
-        ) : (
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-bg-primary text-accent">
-            <Sparkles size={15} />
-          </div>
-        )}
+        <FgoAssetImage
+          src={sk.icon}
+          alt={shownSkName || twd('wiki.detail.ccEffectTitle', '刻印效果')}
+          className="h-9 w-9 shrink-0 rounded-lg border border-border bg-bg-primary p-0.5 object-contain"
+          fallback={
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-bg-primary text-accent">
+              <Sparkles size={15} />
+            </div>
+          }
+        />
         <div className="min-w-0 flex-1">
           {hasExtraHeaderMeta ? (
             <>
               <div className="flex flex-wrap items-center gap-1.5">
                 {!ccName && (
                   <span className="rounded-md bg-accent/15 px-2 py-0.5 text-[11px] font-bold text-accent">
-                    刻印效果
+                    {twd('wiki.detail.ccEffectTitle', '刻印效果')}
                   </span>
                 )}
                 {shownSkName && !repeatsCcName && (
@@ -3503,7 +3885,7 @@ export function CommandCodeSkillCard({
             </p>
           ) : (
             <span className="rounded-md bg-accent/15 px-2 py-0.5 text-[11px] font-bold text-accent">
-              刻印效果
+              {twd('wiki.detail.ccEffectTitle', '刻印效果')}
             </span>
           )}
         </div>
@@ -3580,6 +3962,9 @@ export function ServantDetailView({
   const voicePlayerRef = useRef<MultiSegmentAudioPlayer | null>(null);
 
   // Voice ASR state (models, per-line transcripts, prompt toggle, modals, LongTaskCenter batch)
+  const { t, i18n: uiI18n } = useTranslation('fgaa');
+  const displayLang = uiI18n.language;
+  const wikiRegion = useChaldeaDataStore((s) => s.wikiRegion);
   const wikiServantsIndex = useChaldeaDataStore((s) => s.wikiIndex?.servants ?? null);
   const [voiceAsrStatus, setVoiceAsrStatus] = useState<VoiceAsrStatus>(() =>
     createDefaultVoiceAsrStatus(),
@@ -3600,6 +3985,19 @@ export function ServantDetailView({
   const [trRecord, setTrRecord] = useState<WikiAiTranslationRecord | null>(null);
   const [translating, setTranslating] = useState(false);
   const [trProgress, setTrProgress] = useState<string>('');
+
+  // Community Localization overlay & modals (§2.2, §6.1, §8 #3)
+  const resolvedLoc = useWikiLocalizationStore((s) => s.resolvedBySvtId[id] ?? null);
+  const resolveServantLoc = useWikiLocalizationStore((s) => s.resolveServant);
+  const setServantOverride = useWikiLocalizationStore((s) => s.setServantOverride);
+  const saveManualLocField = useWikiLocalizationStore((s) => s.saveManualField);
+  const voiceJpPriority = useWikiLocalizationStore(
+    (s) => s.config.displayPreference.defaultVoiceJpPriority,
+  );
+  const [locMenuOpen, setLocMenuOpen] = useState(false);
+  const [locDownloadModalOpen, setLocDownloadModalOpen] = useState(false);
+  const [locShareModalOpen, setLocShareModalOpen] = useState(false);
+  const [locProvenanceDetailsOpen, setLocProvenanceDetailsOpen] = useState(false);
 
   const stopAudio = useCallback(() => {
     voicePlayerRef.current?.stop();
@@ -3640,7 +4038,12 @@ export function ServantDetailView({
     setTrRecord(null);
     setTranslating(false);
     setTrProgress('');
-    fetchServantDetail(id)
+    setLocMenuOpen(false);
+    setLocDownloadModalOpen(false);
+    setLocShareModalOpen(false);
+    setLocProvenanceDetailsOpen(false);
+    void resolveServantLoc(id).catch(() => {});
+    fetchServantDetail(id, { region: wikiRegion, lang: displayLang })
       .then((res) => {
         if (active) {
           setData(res);
@@ -3656,15 +4059,18 @@ export function ServantDetailView({
           setLoading(false);
         }
       });
-    fetchAiTranslation('servant', id)
-      .then((rec) => {
-        if (active) setTrRecord(rec);
-      })
-      .catch(() => {});
+    const nextTargetLang = normalizeWikiAiTargetLang(displayLang);
+    if (nextTargetLang !== 'ja-JP') {
+      fetchAiTranslation('servant', id, nextTargetLang)
+        .then((rec) => {
+          if (active) setTrRecord(rec);
+        })
+        .catch(() => {});
+    }
     return () => {
       active = false;
     };
-  }, [id, stopAudio]);
+  }, [id, wikiRegion, displayLang, stopAudio, resolveServantLoc]);
 
   // Lazy load bond profiles & MyRoom dialogue when entering "资料与语音" tab,
   // OR when an existing AI translation cache includes lore/voice keys so we can verify whether official CN arrived.
@@ -3681,13 +4087,13 @@ export function ServantDetailView({
 
   useEffect(() => {
     if ((section !== 'profile' && !cachedHasLoreKeys) || lore) return;
-    const reqKey = `${id}`;
+    const reqKey = `${id}:${wikiRegion}:${displayLang}`;
     if (loreReqKeyRef.current === reqKey) return;
     loreReqKeyRef.current = reqKey;
     let active = true;
     setLoreLoading(true);
     setLoreError('');
-    fetchServantLore(id)
+    fetchServantLore(id, false, { region: wikiRegion, lang: displayLang })
       .then((res) => {
         if (active) {
           setLore(res);
@@ -3709,92 +4115,326 @@ export function ServantDetailView({
         loreReqKeyRef.current = null;
       }
     };
-  }, [section, cachedHasLoreKeys, id, lore]);
+  }, [section, cachedHasLoreKeys, id, wikiRegion, displayLang, lore]);
+
+  const locOverlayEnabled = resolvedLoc?.override?.enabled !== false;
+  const locPreferLocalAi = Boolean(resolvedLoc?.override?.preferLocalAi);
+
+  // Merge reliable Japanese voice transcripts (local manual > local ASR > community)
+  // so 1-click batch AI translation automatically queues upstream-subtitle-less voice lines (§6.2).
+  const resolvedVoiceJpByKey = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (locOverlayEnabled && resolvedLoc?.voiceTranscripts) {
+      for (const [key, entry] of Object.entries(resolvedLoc.voiceTranscripts)) {
+        const txt = entry.textJp?.trim();
+        if (txt) map[key] = txt;
+      }
+    }
+    for (const [key, rec] of Object.entries(voiceTranscripts)) {
+      const manualTxt = rec.manualRevision?.text?.trim();
+      if (manualTxt) {
+        map[key] = manualTxt;
+        continue;
+      }
+      const pref = rec.preferredModelId;
+      const picked =
+        (pref && rec.resultsByModel[pref]) ||
+        rec.resultsByModel.kotoba ||
+        rec.resultsByModel.small ||
+        Object.values(rec.resultsByModel)[0];
+      if (picked && !picked.unreliable && picked.text?.trim()) {
+        if (!map[key] || voiceJpPriority === 'local_asr_first') {
+          map[key] = picked.text.trim();
+        }
+      }
+    }
+    return map;
+  }, [locOverlayEnabled, resolvedLoc?.voiceTranscripts, voiceTranscripts, voiceJpPriority]);
+
+  const communityVoiceKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (!resolvedLoc?.voiceTranscripts) return keys;
+    for (const [key, entry] of Object.entries(resolvedLoc.voiceTranscripts)) {
+      if (
+        entry.textJp?.trim() &&
+        (entry.provenance?.sourceKind === 'single_pack' ||
+          entry.provenance?.sourceKind === 'subscription')
+      ) {
+        keys.add(key);
+      }
+    }
+    return keys;
+  }, [resolvedLoc?.voiceTranscripts]);
+
+  const targetLang = normalizeWikiAiTargetLang(displayLang);
+  const isJapaneseUi = targetLang === 'ja-JP';
 
   const needsAiTranslation = useMemo(
-    () => Boolean(data && hasUntranslatedJapaneseInServant(data, lore)),
-    [data, lore],
+    () =>
+      Boolean(
+        !isJapaneseUi &&
+          data &&
+          hasUntranslatedJapaneseInServant(data, lore, {
+            resolvedVoiceJpByKey,
+          }),
+      ),
+    [isJapaneseUi, data, lore, resolvedVoiceJpByKey],
   );
 
-  // If official data has updated to Chinese (no Japanese remaining), automatically disable AI translation & clear cache.
+  // Safe official-CN pruning (§2.2 C, §9.2 #3): ONLY prune local AI cache when EVERY cached field
+  // now has official CN AND no ASR/community voice subtitle translations or manualFields exist.
   useEffect(() => {
-    if (!data || !trRecord) return;
+    if (isJapaneseUi || !data || !trRecord) return;
     if (cachedHasLoreKeys && !lore) return;
-    if (!hasUntranslatedJapaneseInServant(data, lore)) {
+    if (canSafelyPruneLocalAiTranslation(data, lore, trRecord)) {
       setTrRecord(null);
-      void deleteAiTranslation('servant', id);
+      void deleteAiTranslation('servant', id, targetLang);
     }
-  }, [data, lore, trRecord, cachedHasLoreKeys, id]);
+  }, [isJapaneseUi, data, lore, trRecord, cachedHasLoreKeys, id, targetLang]);
 
   const runTranslate = useCallback(
     async (forceRetranslate = false) => {
-      if (!data || translating) return;
+      if (isJapaneseUi || !data || translating) return;
       setTranslating(true);
-      setTrProgress('翻译中…');
+      setTrProgress(t('wiki.aiTr.translating', '翻译中…'));
       try {
+        // §2.2 A #3: Explicit "Re-run AI Translate" sets `preferLocalAi: true` so auto-synced
+        // community repos do not silently override the player's freshly paid AI translation.
+        if (forceRetranslate) {
+          void setServantOverride(id, {
+            ...(resolvedLoc?.override ?? {}),
+            enabled: true,
+            preferLocalAi: true,
+          }).catch(() => {});
+        }
         const res = await translateServantAllWithAi({
           detail: data,
           lore,
+          resolvedVoiceJpByKey,
+          region: wikiRegion,
+          lang: targetLang,
           forceRetranslate,
           onProgress: (done, total, detail) => {
             if (detail) {
-              setTrProgress(total > 1 ? `翻译 ${done}/${total} · ${detail}` : detail);
+              setTrProgress(
+                total > 1
+                  ? t('wiki.aiTr.progressWithDetail', {
+                      defaultValue: '翻译 {{done}}/{{total}} · {{detail}}',
+                      done,
+                      total,
+                      detail,
+                    })
+                  : detail,
+              );
             } else {
-              setTrProgress(total > 1 ? `翻译 ${done}/${total}` : '翻译中…');
+              setTrProgress(
+                total > 1
+                  ? t('wiki.aiTr.progress', {
+                      defaultValue: '翻译 {{done}}/{{total}}',
+                      done,
+                      total,
+                    })
+                  : t('wiki.aiTr.translating', '翻译中…'),
+              );
             }
           },
         });
         if (res.lore && !lore) setLore(res.lore);
         setTrRecord(res.record);
+        void resolveServantLoc(id, true).catch(() => {});
         if (res.failedCount > 0) {
           toast.warning(
-            `已完成 ${res.translatedCount} 处日文 AI 翻译并缓存；另有 ${res.failedCount} 处经 5 次尝试后格式仍不匹配，可稍后重试`,
+            t('wiki.aiTr.servantPartialDone', {
+              defaultValue:
+                '已完成 {{count}} 处日文 AI 翻译并缓存；另有 {{failed}} 处经 5 次尝试后格式仍不匹配，可稍后重试',
+              count: res.translatedCount,
+              failed: res.failedCount,
+            }),
           );
         } else if (res.translatedCount > 0) {
-          toast.success(`已完成 ${res.translatedCount} 处日文 AI 翻译并缓存`);
+          toast.success(
+            t('wiki.aiTr.servantDone', {
+              defaultValue: '已完成 {{count}} 处日文 AI 翻译并缓存',
+              count: res.translatedCount,
+            }),
+          );
         } else {
-          toast.info('当前从者资料与技能均已为中文，无需额外翻译');
+          toast.info(t('wiki.aiTr.servantAlreadyTranslated', '当前从者资料与技能均已翻译完成，无需额外翻译'));
         }
       } catch (err) {
         if (err instanceof VoiceAiNotConfiguredError || err instanceof AiNotConfiguredError) {
           toast.warning(err.message);
         } else {
-          toast.error(`AI 翻译失败：${err instanceof Error ? err.message : String(err)}`);
+          toast.error(
+            t('wiki.aiTr.failed', {
+              defaultValue: 'AI 翻译失败：{{error}}',
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
         }
       } finally {
         setTranslating(false);
         setTrProgress('');
       }
     },
-    [data, lore, translating],
+    [
+      isJapaneseUi,
+      data,
+      lore,
+      wikiRegion,
+      targetLang,
+      translating,
+      id,
+      resolvedLoc?.override,
+      resolvedVoiceJpByKey,
+      setServantOverride,
+      resolveServantLoc,
+      t,
+    ],
   );
 
   const handleHeaderTranslateClick = useCallback(() => {
-    if (translating) return;
+    if (isJapaneseUi || translating) return;
     const hasCachedFields = trRecord && Object.keys(trRecord.fields).length > 0;
     if (hasCachedFields) {
       const nextEnabled = !trRecord.enabled;
       setTrRecord({ ...trRecord, enabled: nextEnabled });
-      void setAiTranslationEnabled('servant', id, nextEnabled);
-      toast.info(nextEnabled ? '已切换为 AI 译文' : '已切换为原文');
+      void setAiTranslationEnabled('servant', id, nextEnabled, targetLang);
+      toast.info(
+        nextEnabled
+          ? t('wiki.aiTr.switchedToTranslated', '已切换为 AI 译文')
+          : t('wiki.aiTr.switchedToOriginal', '已切换为原文'),
+      );
       return;
     }
     void runTranslate(false);
-  }, [translating, trRecord, id, runTranslate]);
+  }, [isJapaneseUi, translating, trRecord, id, targetLang, runTranslate, t]);
 
   const hasCachedTr = Boolean(
     needsAiTranslation && trRecord && Object.keys(trRecord.fields).length > 0,
   );
   const trActive = Boolean(hasCachedTr && trRecord?.enabled);
-  const activeTrFields = trActive ? trRecord!.fields : null;
+
+  const effectiveManualFields = useMemo(() => {
+    const merged: Record<string, string> = {};
+    if (trRecord?.manualFields) {
+      for (const [k, v] of Object.entries(trRecord.manualFields)) {
+        if (v?.trim()) merged[k] = v.trim();
+      }
+    }
+    if (resolvedLoc?.manualFields) {
+      for (const [k, v] of Object.entries(resolvedLoc.manualFields)) {
+        if (v?.trim()) merged[k] = v.trim();
+      }
+    }
+    return merged;
+  }, [trRecord?.manualFields, resolvedLoc?.manualFields]);
+
+  const effectiveResolvedFields = useMemo(() => {
+    if (!locOverlayEnabled) return null;
+    if (!resolvedLoc?.textFields) return null;
+    if (!locPreferLocalAi || !trRecord?.fields) return resolvedLoc.textFields;
+    const adjusted = { ...resolvedLoc.textFields };
+    for (const [k, v] of Object.entries(trRecord.fields)) {
+      if (v?.trim() && adjusted[k]?.provenance?.sourceKind !== 'local_manual') {
+        adjusted[k] = {
+          text: v.trim(),
+          provenance: {
+            sourceKind: 'local_ai',
+            sourceLabel: t('wiki.loc.localAiSourceLabel'),
+            model: trRecord.model,
+            updatedAt: trRecord.updatedAt,
+          },
+          stale: false,
+        };
+      }
+    }
+    return adjusted;
+  }, [locOverlayEnabled, resolvedLoc?.textFields, locPreferLocalAi, trRecord, t]);
+
+  const effectiveAiFields = useMemo(() => {
+    if (!locOverlayEnabled) return null;
+    if (trActive || locPreferLocalAi) return trRecord?.fields ?? null;
+    return null;
+  }, [locOverlayEnabled, trActive, locPreferLocalAi, trRecord]);
+
+  const activeTrFields = useMemo(() => {
+    if (!locOverlayEnabled) return null;
+    const merged: Record<string, string> = {};
+    if (effectiveAiFields) {
+      Object.assign(merged, effectiveAiFields);
+    }
+    if (effectiveResolvedFields) {
+      for (const [k, entry] of Object.entries(effectiveResolvedFields)) {
+        if (entry?.text?.trim()) {
+          merged[k] = entry.text.trim();
+        }
+      }
+    }
+    for (const [k, v] of Object.entries(effectiveManualFields)) {
+      if (v.trim()) merged[k] = v.trim();
+    }
+    return Object.keys(merged).length > 0 ? merged : null;
+  }, [locOverlayEnabled, effectiveAiFields, effectiveResolvedFields, effectiveManualFields]);
+
+  const activeCommunitySources = useMemo(
+    () =>
+      (resolvedLoc?.activeSources ?? []).filter(
+        (s) => s.kind === 'single_pack' || s.kind === 'subscription',
+      ),
+    [resolvedLoc?.activeSources],
+  );
+
+  const handleSaveManualField = useCallback(
+    async (fieldKey: string, text: string | null) => {
+      try {
+        await saveManualLocField('servant', id, fieldKey, text);
+        const refreshedTr = isJapaneseUi
+          ? null
+          : await fetchAiTranslation('servant', id, targetLang).catch(() => null);
+        if (refreshedTr) setTrRecord(refreshedTr);
+        toast.success(
+          text === null
+            ? t('wiki.loc.manualEditReverted', '已撤销本机手动修订')
+            : t('wiki.loc.manualEditSaved', '已保存本机手动修订'),
+        );
+      } catch (err) {
+        toast.error(
+          t('wiki.loc.manualEditFailed', {
+            defaultValue: '保存修订失败：{{error}}',
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
+    },
+    [id, isJapaneseUi, targetLang, saveManualLocField, t],
+  );
+
+  const handleApplyServantOverride = useCallback(
+    async (
+      patch: Partial<{ enabled: boolean; preferLocalAi: boolean; pinnedPackId: string | null }>,
+      toastMsg: string,
+    ) => {
+      try {
+        await setServantOverride(id, {
+          ...(resolvedLoc?.override ?? {}),
+          ...patch,
+        });
+        toast.info(toastMsg);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [id, resolvedLoc?.override, setServantOverride],
+  );
 
   const translateBtnLabel = translating
-    ? trProgress || '翻译中…'
+    ? trProgress || t('wiki.aiTr.translating', '翻译中…')
     : hasCachedTr
       ? trActive
-        ? '译文·开'
-        : '译文·关'
-      : 'AI 翻译';
+        ? t('wiki.aiTr.toggleOn', '译文·开')
+        : t('wiki.aiTr.toggleOff', '译文·关')
+      : t('wiki.aiTr.button', 'AI 翻译');
 
   useEffect(() => {
     if (!isActive || !onHeaderActionChange) return;
@@ -3856,21 +4496,27 @@ export function ServantDetailView({
       }
       const plan = resolveVoiceAudioPlan(line);
       if (plan.isEmptyTrack) {
-        toast.info('该条目暂无可播放音频轨道');
+        toast.info(t('voiceAsr.line.emptyAudioTrack'));
         return;
       }
       if (!voicePlayerRef.current) {
         voicePlayerRef.current = new MultiSegmentAudioPlayer();
       }
       setPlayingVoiceKey(line.key);
-      setPlayingSegmentLabel(plan.segments.length > 1 ? `1/${plan.segments.length}` : '停止');
+      setPlayingSegmentLabel(
+        plan.segments.length > 1
+          ? `1/${plan.segments.length}`
+          : t('voiceAsr.line.stopAudio', '停止'),
+      );
       void voicePlayerRef.current
         .play(line.key, plan, {
           onSegmentStart: (idx, total) => {
-            setPlayingSegmentLabel(total > 1 ? `${idx + 1}/${total}` : '停止');
+            setPlayingSegmentLabel(
+              total > 1 ? `${idx + 1}/${total}` : t('voiceAsr.line.stopAudio', '停止'),
+            );
           },
           onSegmentError: (idx, total) => {
-            toast.error(`第 ${idx + 1}/${total} 段音频播放失败，请检查网络连接`);
+            toast.error(t('voiceAsr.line.segmentPlayFailed', { index: idx + 1, total }));
           },
           onFinish: () => {
             setPlayingVoiceKey((prev) => (prev === line.key ? null : prev));
@@ -3882,7 +4528,7 @@ export function ServantDetailView({
           setPlayingSegmentLabel(null);
         });
     },
-    [playingVoiceKey, stopAudio],
+    [playingVoiceKey, stopAudio, t],
   );
 
   const handleToggleInitialPrompt = useCallback((enabled: boolean) => {
@@ -3910,7 +4556,7 @@ export function ServantDetailView({
       }
       const audioPlan = resolveVoiceAudioPlan(line);
       if (audioPlan.isEmptyTrack) {
-        toast.warning('该条目暂无可用音频，无法转写');
+        toast.warning(t('voiceAsr.toast.noAudioForAsr', '该条目暂无可用音频，无法转写'));
         return;
       }
       const effectivePromptFlag = options?.useInitialPrompt ?? useInitialPrompt;
@@ -3941,15 +4587,22 @@ export function ServantDetailView({
         });
         setVoiceTranscripts((prev) => ({ ...prev, [line.key]: res.entry }));
         if (res.unreliable) {
-          toast.warning('识别结果已标记为「未可靠识别」，可尝试无提示词重试或手动修订');
+          toast.warning(
+            t('voiceAsr.toast.unreliableMarked', '识别结果已标记为「未可靠识别」，可尝试无提示词重试或手动修订'),
+          );
         }
       } catch (err) {
-        toast.error(`语音转写失败：${err instanceof Error ? err.message : String(err)}`);
+        toast.error(
+          t('voiceAsr.toast.transcribeFailed', {
+            defaultValue: '语音转写失败：{{error}}',
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
       } finally {
         setTranscribingKeys((prev) => ({ ...prev, [line.key]: false }));
       }
     },
-    [data, voiceAsrStatus.activeModelId, useInitialPrompt, resolveRelatedServantName],
+    [data, voiceAsrStatus.activeModelId, useInitialPrompt, resolveRelatedServantName, t],
   );
 
   const handleSaveVoiceRevision = useCallback(
@@ -3963,12 +4616,17 @@ export function ServantDetailView({
           baseModelId: baseModelId ?? null,
         });
         setVoiceTranscripts((prev) => ({ ...prev, [line.key]: updated }));
-        toast.success('已保存手动修订');
+        toast.success(t('voiceAsr.toast.revisionSaved', '已保存手动修订'));
       } catch (err) {
-        toast.error(`保存修订失败：${err instanceof Error ? err.message : String(err)}`);
+        toast.error(
+          t('voiceAsr.toast.revisionSaveFailed', {
+            defaultValue: '保存修订失败：{{error}}',
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
       }
     },
-    [data],
+    [data, t],
   );
 
   const handleRestoreVoiceOriginal = useCallback(
@@ -3981,17 +4639,26 @@ export function ServantDetailView({
           preferredModelId: preferredModelId ?? undefined,
         });
         setVoiceTranscripts((prev) => ({ ...prev, [line.key]: updated }));
-        toast.success(preferredModelId ? '已切换首选模型结果' : '已恢复转写原文');
+        toast.success(
+          preferredModelId
+            ? t('voiceAsr.toast.preferredModelSwitched', '已切换首选模型结果')
+            : t('voiceAsr.toast.originalRestored', '已恢复转写原文'),
+        );
       } catch (err) {
-        toast.error(`恢复原文失败：${err instanceof Error ? err.message : String(err)}`);
+        toast.error(
+          t('voiceAsr.toast.restoreFailed', {
+            defaultValue: '恢复原文失败：{{error}}',
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
       }
     },
-    [data],
+    [data, t],
   );
 
   const handleTranslateVoiceLineAi = useCallback(
     async (line: WikiVoiceLine, japaneseText: string) => {
-      if (!data) return;
+      if (isJapaneseUi || !data) return;
       setTranslatingVoiceKeys((prev) => ({ ...prev, [line.key]: true }));
       try {
         const res = await translateSingleVoiceLineWithAi({
@@ -3999,20 +4666,31 @@ export function ServantDetailView({
           voiceKey: line.key,
           voiceName: line.name,
           japaneseText,
+          targetLanguage: targetLang,
         });
-        setTrRecord(res.record);
-        toast.success('已完成该条语音的 AI 中文翻译');
+        if (res.record) {
+          setTrRecord(res.record);
+        }
+        void resolveServantLoc(id, true).catch(() => {});
+        if (!res.skipped) {
+          toast.success(t('voiceAsr.toast.voiceAiTranslated', '已完成该条语音的 AI 翻译'));
+        }
       } catch (err) {
         if (err instanceof VoiceAiNotConfiguredError || err instanceof AiNotConfiguredError) {
           toast.warning(err.message);
         } else {
-          toast.error(`AI 翻译失败：${err instanceof Error ? err.message : String(err)}`);
+          toast.error(
+            t('wiki.aiTr.failed', {
+              defaultValue: 'AI 翻译失败：{{error}}',
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
         }
       } finally {
         setTranslatingVoiceKeys((prev) => ({ ...prev, [line.key]: false }));
       }
     },
-    [data],
+    [isJapaneseUi, data, id, targetLang, resolveServantLoc, t],
   );
 
   const handleStartVoiceBatch = useCallback(
@@ -4038,17 +4716,29 @@ export function ServantDetailView({
           },
           onLineError: (_lineKey, errMsg) => {
             if (errMsg.toLowerCase().includes('memory')) {
-              toast.warning('设备内存紧张，已自动暂停批量补全并保留检查点');
+              toast.warning(
+                t('voiceAsr.toast.lowMemoryPaused', '设备内存紧张，已自动暂停批量补全并保留检查点'),
+              );
             }
           },
         })
         .then((outcome) => {
           if (outcome.status === 'completed') {
-            toast.success(`批量补全完成（已处理 ${outcome.completedKeys.length} 条）`);
+            toast.success(
+              t('voiceAsr.toast.batchCompleted', {
+                defaultValue: '批量补全完成（已处理 {{count}} 条）',
+                count: outcome.completedKeys.length,
+              }),
+            );
           }
         })
         .catch((err) => {
-          toast.error(`批量补全失败：${err instanceof Error ? err.message : String(err)}`);
+          toast.error(
+            t('voiceAsr.toast.batchFailed', {
+              defaultValue: '批量补全失败：{{error}}',
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
         });
     },
     [
@@ -4058,6 +4748,7 @@ export function ServantDetailView({
       useInitialPrompt,
       voiceTranscripts,
       resolveRelatedServantName,
+      t,
     ],
   );
 
@@ -4077,9 +4768,10 @@ export function ServantDetailView({
             lore,
             existingTranscripts: voiceTranscripts,
             activeModelId: voiceAsrStatus.activeModelId,
+            communityVoiceKeys,
           })
         : null,
-    [lore, voiceTranscripts, voiceAsrStatus.activeModelId],
+    [lore, voiceTranscripts, voiceAsrStatus.activeModelId, communityVoiceKeys],
   );
 
   const voiceSelfTestCandidates = useMemo<VoiceSelfTestCandidate[]>(() => {
@@ -4135,9 +4827,30 @@ export function ServantDetailView({
     );
   }, [data, selectedFormId]);
 
-  const pick = useMemo(
-    () => createAiFieldPicker(activeTrFields, data?.untranslatedFields),
-    [activeTrFields, data?.untranslatedFields],
+  const locPicker = useMemo(
+    () =>
+      createLocalizationFieldPicker({
+        resolvedFields: effectiveResolvedFields,
+        manualFields: effectiveManualFields,
+        aiFields: effectiveAiFields,
+        untranslatedFields: data?.untranslatedFields,
+        overlayEnabled: locOverlayEnabled,
+      }),
+    [
+      effectiveResolvedFields,
+      effectiveManualFields,
+      effectiveAiFields,
+      data?.untranslatedFields,
+      locOverlayEnabled,
+    ],
+  );
+  const pick = locPicker.pick;
+  const fieldLocCtxValue = useMemo<ServantFieldLocalizationContextValue>(
+    () => ({
+      resolve: locPicker.resolve,
+      onSaveManualField: handleSaveManualField,
+    }),
+    [locPicker.resolve, handleSaveManualField],
   );
 
   const shownSvtName = useMemo(
@@ -4219,16 +4932,19 @@ export function ServantDetailView({
 
   if (loading) {
     return (
-      <div className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
+      <div role="status" className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
         <Loader2 size={18} className="animate-spin text-accent" />
-        <span>正在读取从者详情…</span>
+        <span>{t('wiki.detail.loadingServant', '正在读取从者详情…')}</span>
       </div>
     );
   }
   if (error || !data) {
     return (
-      <div className="p-6 text-center text-sm text-error">
-        从者详情加载失败：{error || '未找到数据'}
+      <div role="alert" className="p-6 text-center text-sm text-error">
+        {t('wiki.detail.servantLoadFailed', {
+          defaultValue: '从者详情加载失败：{{error}}',
+          error: error || t('wiki.detail.dataNotFound', '未找到数据'),
+        })}
       </div>
     );
   }
@@ -4245,7 +4961,7 @@ export function ServantDetailView({
             className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover"
           >
             <ArrowLeft size={14} />
-            <span>返回列表</span>
+            <span>{t('wiki.actions.backToList', '返回列表')}</span>
           </button>
           <span className="truncate text-sm font-semibold text-text-primary">{shownSvtName}</span>
           <span className="ml-auto font-mono text-xs text-text-muted">No.{data.collectionNo}</span>
@@ -4268,29 +4984,257 @@ export function ServantDetailView({
             <button
               type="button"
               disabled={translating}
-              title="重新 AI 翻译（含补译未翻条）"
+              aria-label={t('wiki.aiTr.retranslateWithMissingTooltip', '重新 AI 翻译（含补译未翻条）')}
+              title={t('wiki.aiTr.retranslateWithMissingTooltip', '重新 AI 翻译（含补译未翻条）')}
               onClick={() => void runTranslate(true)}
               className="inline-flex items-center justify-center rounded-lg border border-border bg-bg-primary p-1.5 text-text-secondary hover:bg-bg-hover disabled:opacity-50"
             >
               <RefreshCw size={13} className={translating ? 'animate-spin' : ''} />
             </button>
           )}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setLocMenuOpen((v) => !v)}
+              data-testid="servant-community-loc-btn"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                activeCommunitySources.length > 0 && locOverlayEnabled && !locPreferLocalAi
+                  ? 'border-teal-500/45 bg-teal-500/12 text-teal-700 dark:text-teal-300'
+                  : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+              }`}
+            >
+              <Globe size={13} />
+              <span>{t('wiki.loc.menuButton', '社区汉化')}</span>
+              <ChevronDown size={12} />
+            </button>
+            {locMenuOpen && (
+              <div className="mxu-overlay-surface absolute right-0 top-full z-30 mt-1.5 w-48 overflow-hidden rounded-xl border border-border bg-bg-secondary py-1 shadow-xl text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocMenuOpen(false);
+                    setLocDownloadModalOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-text-primary hover:bg-bg-hover"
+                >
+                  <Download size={13} className="text-accent shrink-0" />
+                  <span>{t('wiki.loc.downloadForServant', '下载本从者汉化')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocMenuOpen(false);
+                    setLocShareModalOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-text-primary hover:bg-bg-hover"
+                >
+                  <Share2 size={13} className="text-teal-600 dark:text-teal-400 shrink-0" />
+                  <span>{t('wiki.loc.shareForServant', '分享本从者汉化')}</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
+      <ServantFieldLocalizationContext.Provider value={fieldLocCtxValue}>
       <div
         ref={scrollRef}
         onScroll={handleScroll}
         className="min-h-0 flex-1 overflow-y-auto pb-8"
       >
       <div className="mx-auto max-w-5xl space-y-4 p-3.5 sm:p-5">
+        {/* Compact / Android Action Menu Entry for Community Localization (§8 #3) */}
+        {!showDesktopBack && (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setLocMenuOpen((v) => !v)}
+                data-testid="servant-community-loc-btn-compact"
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                  activeCommunitySources.length > 0 && locOverlayEnabled && !locPreferLocalAi
+                    ? 'border-teal-500/45 bg-teal-500/12 text-teal-700 dark:text-teal-300'
+                    : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
+                }`}
+              >
+                <Globe size={13} />
+                <span>{t('wiki.loc.menuButton', '社区汉化')}</span>
+                <ChevronDown size={12} />
+              </button>
+              {locMenuOpen && (
+                <div className="mxu-overlay-surface absolute right-0 top-full z-30 mt-1.5 w-48 overflow-hidden rounded-xl border border-border bg-bg-secondary py-1 shadow-xl text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocMenuOpen(false);
+                      setLocDownloadModalOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-text-primary hover:bg-bg-hover"
+                  >
+                    <Download size={13} className="text-accent shrink-0" />
+                    <span>{t('wiki.loc.downloadForServant', '下载本从者汉化')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocMenuOpen(false);
+                      setLocShareModalOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-text-primary hover:bg-bg-hover"
+                  >
+                    <Share2 size={13} className="text-teal-600 dark:text-teal-400 shrink-0" />
+                    <span>{t('wiki.loc.shareForServant', '分享本从者汉化')}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Collapsible Community Localization Provenance Bar (§8 #3) */}
+        {(activeCommunitySources.length > 0 || !locOverlayEnabled || locPreferLocalAi) && (() => {
+          const primarySource = activeCommunitySources[0] ?? null;
+          const coveredModules = [
+            ...new Set(activeCommunitySources.flatMap((s) => s.modules)),
+          ];
+          const moduleText = coveredModules.map(formatLocModuleShortLabel).join('/');
+          const qualityText = primarySource ? formatLocQualityShortLabel(primarySource.quality) : '';
+          return (
+            <div
+              className="rounded-xl border border-teal-500/35 bg-teal-500/8 px-3 py-2 text-[11px] space-y-2"
+              data-testid="servant-loc-provenance-bar"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5 text-text-primary">
+                  <Globe size={13} className="text-teal-600 dark:text-teal-400 shrink-0" />
+                  <span className="truncate font-medium">
+                    {!locOverlayEnabled
+                      ? t('wiki.loc.pausedShowingOriginal', '社区汉化已暂停（当前显示原文）')
+                      : locPreferLocalAi
+                        ? t('wiki.loc.preferLocalAiActive', '本机 AI 优先（已保护本次 AI 翻译）')
+                        : primarySource
+                          ? `${t('wiki.loc.activePrefix', '社区汉化：')}${primarySource.label}${
+                              qualityText ? `（${qualityText}）` : ''
+                            }${moduleText ? ` · ${moduleText}` : ''}`
+                          : t('wiki.loc.activeGeneric', '社区汉化已启用')}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {locOverlayEnabled ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleApplyServantOverride(
+                          { enabled: false },
+                          t('wiki.loc.switchedToOriginal', '已切换为原文'),
+                        )
+                      }
+                      className="font-medium text-text-secondary hover:text-text-primary"
+                    >
+                      {t('wiki.loc.switchOriginal', '切换原文')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleApplyServantOverride(
+                          { enabled: true, preferLocalAi: false },
+                          t('wiki.loc.switchedToCommunity', '已启用社区汉化'),
+                        )
+                      }
+                      className="font-semibold text-teal-700 dark:text-teal-300 hover:underline"
+                    >
+                      {t('wiki.loc.useCommunity', '使用社区汉化')}
+                    </button>
+                  )}
+                  {locOverlayEnabled && !locPreferLocalAi && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleApplyServantOverride(
+                          { enabled: true, preferLocalAi: true },
+                          t('wiki.loc.switchedToLocalAi', '已切回本机 AI 优先'),
+                        )
+                      }
+                      className="font-medium text-text-secondary hover:text-accent"
+                    >
+                      {t('wiki.loc.switchLocalAi', '切回本机 AI')}
+                    </button>
+                  )}
+                  {locOverlayEnabled && locPreferLocalAi && activeCommunitySources.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleApplyServantOverride(
+                          { enabled: true, preferLocalAi: false },
+                          t('wiki.loc.switchedToCommunity', '已切回社区汉化'),
+                        )
+                      }
+                      className="font-semibold text-teal-700 dark:text-teal-300 hover:underline"
+                    >
+                      {t('wiki.loc.useCommunity', '使用社区汉化')}
+                    </button>
+                  )}
+                  {activeCommunitySources.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setLocProvenanceDetailsOpen((v) => !v)}
+                      className="inline-flex items-center gap-0.5 text-text-secondary hover:text-text-primary"
+                    >
+                      <Info size={11} />
+                      <span>{t('wiki.loc.sourceDetails', '来源详情')}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              {locProvenanceDetailsOpen && (resolvedLoc?.activeSources?.length ?? 0) > 0 && (
+                <div className="space-y-1.5 border-t border-teal-500/20 pt-2">
+                  {resolvedLoc!.activeSources.map((src) => (
+                    <div
+                      key={`${src.kind}-${src.id}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bg-primary/80 px-2.5 py-1.5 text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span className="font-semibold text-text-primary">{src.label}</span>
+                        {src.quality && (
+                          <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] text-text-secondary">
+                            {formatLocQualityShortLabel(src.quality)}
+                          </span>
+                        )}
+                        {src.modules.length > 0 && (
+                          <span className="text-[10px] text-text-muted">
+                            {src.modules.map(formatLocModuleShortLabel).join(' / ')}
+                          </span>
+                        )}
+                      </div>
+                      {src.originUrl && (
+                        <a
+                          href={src.originUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-[10px] font-medium text-accent hover:underline"
+                        >
+                          <ExternalLink size={10} />
+                          <span>{t('wiki.loc.openSourceLink', '溯源')}</span>
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
         {/* Compact AI Translation Cache Banner (shown when this servant has cached translations) */}
         {hasCachedTr && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent/8 px-3 py-2 text-[11px]">
             <div className="flex items-center gap-1.5 text-text-primary">
               <Languages size={13} className="text-accent shrink-0" />
               <span>
-                {trActive ? '正在显示 AI 译文' : 'AI 译文已缓存（当前显示原文）'}
+                {trActive
+                  ? t('wiki.aiTr.showingTranslated', '正在显示 AI 译文')
+                  : t('wiki.aiTr.cachedShowingOriginal', 'AI 译文已缓存（当前显示原文）')}
                 {trRecord?.model ? ` · ${trRecord.model}` : ''}
               </span>
             </div>
@@ -4301,7 +5245,7 @@ export function ServantDetailView({
                 onClick={handleHeaderTranslateClick}
                 className="font-semibold text-accent hover:underline disabled:opacity-50"
               >
-                {trActive ? '看原文' : '开译文'}
+                {trActive ? t('wiki.aiTr.viewOriginal', '看原文') : t('wiki.aiTr.viewTranslated', '开译文')}
               </button>
               <button
                 type="button"
@@ -4309,7 +5253,7 @@ export function ServantDetailView({
                 onClick={() => void runTranslate(true)}
                 className="text-text-secondary hover:text-text-primary disabled:opacity-50"
               >
-                重新翻译
+                {t('wiki.aiTr.retranslate', '重新翻译')}
               </button>
             </div>
           </div>
@@ -4325,17 +5269,17 @@ export function ServantDetailView({
                   onClick={() => setLightboxUrl(activePortrait.url)}
                   className="group relative w-44 overflow-hidden rounded-xl border border-border bg-bg-primary shadow-sm sm:w-full"
                 >
-                  <img
+                  <FgoAssetImage
                     src={activePortrait.url}
                     alt={`${data.name} ${activePortrait.label}`}
                     className="aspect-[512/724] w-full object-cover transition duration-200 group-hover:scale-[1.02]"
                   />
                   <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] text-white">
-                    点击查看大图
+                    {t('wiki.detail.clickToZoom', '点击查看大图')}
                   </span>
                 </button>
               ) : data.icon ? (
-                <img
+                <FgoAssetImage
                   src={data.icon}
                   alt={data.name}
                   className="h-28 w-28 rounded-2xl border border-border object-cover"
@@ -4357,7 +5301,7 @@ export function ServantDetailView({
                       onClick={() => setPortraitIdx(idx)}
                       className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
                         idx === portraitIdx
-                          ? 'bg-accent text-white'
+                          ? 'accent-action'
                           : 'border border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
                       }`}
                     >
@@ -4372,7 +5316,7 @@ export function ServantDetailView({
             <div className="min-w-0 flex-1 space-y-3">
               <div className="flex items-start gap-3">
                 {data.icon && (
-                  <img
+                  <FgoAssetImage
                     src={data.icon}
                     alt={data.name}
                     className={`h-14 w-14 shrink-0 rounded-xl border-2 object-cover ${rarityFrameClass(data.rarity)}`}
@@ -4381,7 +5325,7 @@ export function ServantDetailView({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {data.classIcon && (
-                      <img src={data.classIcon} alt={classNameDisplay(data.className)} className="h-5 w-5 object-contain" />
+                      <FgoAssetImage src={data.classIcon} alt={classNameDisplay(data.className)} className="h-5 w-5 object-contain" />
                     )}
                     <span className="text-xs font-semibold text-text-secondary">
                       {classNameDisplay(data.className)}
@@ -4391,7 +5335,7 @@ export function ServantDetailView({
                     </span>
                     {data.obtain && (
                       <span className="rounded-full bg-accent/12 px-2 py-0.5 text-[10px] font-medium text-accent">
-                        {obtainLabelCn(data.obtain)}
+                        {obtainLabel(data.obtain)}
                       </span>
                     )}
                   </div>
@@ -4414,7 +5358,9 @@ export function ServantDetailView({
               {/* Command Cards + Hit Counts (5 equal cards, EX aligned neatly on top-right) */}
               <div className="rounded-xl border border-border/80 bg-bg-primary/70 p-2.5 space-y-2">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-text-secondary">指令卡配置</span>
+                  <span className="font-semibold text-text-secondary">
+                    {t('wiki.servant.commandCards', '指令卡配置')}
+                  </span>
                   {data.cardHits.Extra ? (
                     <span className="font-mono text-text-muted">EX {data.cardHits.Extra} Hits</span>
                   ) : null}
@@ -4439,7 +5385,9 @@ export function ServantDetailView({
               {/* Mooncell 2-Column Info Grid */}
               <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border/80 bg-border/80 text-xs">
                 <div className="bg-bg-primary/90 px-3 py-2">
-                  <div className="text-[10px] text-text-muted">满级 ATK / 基础</div>
+                  <div className="text-[10px] text-text-muted">
+                    {t('wiki.servant.atkMaxBase', '满级 ATK / 基础')}
+                  </div>
                   <div className="font-mono font-bold text-text-primary">
                     {data.atkMax.toLocaleString()}
                     <span className="ml-1 text-[10px] font-normal text-text-muted">
@@ -4448,7 +5396,9 @@ export function ServantDetailView({
                   </div>
                 </div>
                 <div className="bg-bg-primary/90 px-3 py-2">
-                  <div className="text-[10px] text-text-muted">满级 HP / 基础</div>
+                  <div className="text-[10px] text-text-muted">
+                    {t('wiki.servant.hpMaxBase', '满级 HP / 基础')}
+                  </div>
                   <div className="font-mono font-bold text-text-primary">
                     {data.hpMax.toLocaleString()}
                     <span className="ml-1 text-[10px] font-normal text-text-muted">
@@ -4457,20 +5407,26 @@ export function ServantDetailView({
                   </div>
                 </div>
                 <div className="bg-bg-primary/90 px-3 py-2">
-                  <div className="text-[10px] text-text-muted">属性 · 阵营 · 性别</div>
+                  <div className="text-[10px] text-text-muted">
+                    {t('wiki.servant.attrAlignGender', '属性 · 阵营 · 性别')}
+                  </div>
                   <div className="font-medium text-text-primary">
-                    {attributeLabelCn(data.attribute)} · {alignmentLabelCn(data.policy, data.personality)} ·{' '}
-                    {genderLabelCn(data.gender)}
+                    {attributeLabel(data.attribute)} · {alignmentLabel(data.policy, data.personality)} ·{' '}
+                    {genderLabel(data.gender)}
                   </div>
                 </div>
                 <div className="bg-bg-primary/90 px-3 py-2">
-                  <div className="text-[10px] text-text-muted">集星 / 产星 / 即死</div>
+                  <div className="text-[10px] text-text-muted">
+                    {t('wiki.servant.starDeathStats', '集星 / 产星 / 即死')}
+                  </div>
                   <div className="font-mono text-text-primary">
                     {data.starAbsorb} / {(data.starGen / 10).toFixed(1)}% / {(data.instantDeathChance / 10).toFixed(1)}%
                   </div>
                 </div>
                 <div className="bg-bg-primary/90 px-3 py-2">
-                  <div className="text-[10px] text-text-muted">NP 获取率 (攻 / 受)</div>
+                  <div className="text-[10px] text-text-muted">
+                    {t('wiki.servant.npGainAtkDef', 'NP 获取率 (攻 / 受)')}
+                  </div>
                   {data.npGain && hasDistinctCardNpGain(data.npGain) ? (
                     <div className="font-mono text-[11px] leading-snug text-text-primary">
                       <div>
@@ -4478,7 +5434,8 @@ export function ServantDetailView({
                         {data.npGain.quick.toFixed(2)}%
                       </div>
                       <div className="text-[10px] text-text-secondary">
-                        EX {data.npGain.extra.toFixed(2)}% · 宝具 {data.npGain.np.toFixed(2)}% · 受击{' '}
+                        EX {data.npGain.extra.toFixed(2)}% · {t('wiki.detail.npShort', '宝具')}{' '}
+                        {data.npGain.np.toFixed(2)}% · {t('wiki.detail.defShort', '受击')}{' '}
                         {data.npGain.defence.toFixed(1)}%
                       </div>
                     </div>
@@ -4489,7 +5446,9 @@ export function ServantDetailView({
                   )}
                 </div>
                 <div className="bg-bg-primary/90 px-3 py-2">
-                  <div className="text-[10px] text-text-muted">声优 / 画师</div>
+                  <div className="text-[10px] text-text-muted">
+                    {t('wiki.servant.cvIllustrator', '声优 / 画师')}
+                  </div>
                   <div className="break-words leading-snug text-text-primary">
                     {data.cv || '—'} / {data.illustrator || '—'}
                   </div>
@@ -4499,14 +5458,23 @@ export function ServantDetailView({
               {/* 6-Parameter Bar (Mooncell Signature) */}
               {Object.keys(data.params).length > 0 && (
                 <div className="grid grid-cols-6 gap-1">
-                  {(['筋力', '耐久', '敏捷', '魔力', '幸运', '宝具'] as const).map((k) => (
+                  {(
+                    [
+                      ['筋力', 'STR', t('wiki.servant.param.str', '筋力')],
+                      ['耐久', 'END', t('wiki.servant.param.end', '耐久')],
+                      ['敏捷', 'AGI', t('wiki.servant.param.agi', '敏捷')],
+                      ['魔力', 'MP', t('wiki.servant.param.mp', '魔力')],
+                      ['幸运', 'LUK', t('wiki.servant.param.luk', '幸运')],
+                      ['宝具', 'NP', t('wiki.servant.param.np', '宝具')],
+                    ] as const
+                  ).map(([cnKey, enKey, label]) => (
                     <div
-                      key={k}
+                      key={cnKey}
                       className="rounded-lg border border-border/80 bg-bg-primary/70 py-1.5 text-center"
                     >
-                      <div className="text-[10px] text-text-muted">{k}</div>
+                      <div className="text-[10px] text-text-muted">{label}</div>
                       <div className="font-mono text-xs font-bold text-text-primary">
-                        {data.params[k] || '—'}
+                        {data.params[cnKey] || data.params[enKey] || '—'}
                       </div>
                     </div>
                   ))}
@@ -4517,19 +5485,24 @@ export function ServantDetailView({
         </section>
 
         {/* Section Switcher (scrolls away naturally; form switcher below sticks instead when present) */}
-        <div className="flex gap-1.5 rounded-xl border border-border bg-bg-secondary p-1">
+        <div
+          role="tablist"
+          className="flex gap-1.5 rounded-xl border border-border bg-bg-secondary p-1"
+        >
           {[
-            { id: 'combat' as const, label: '宝具与技能', icon: Swords },
-            { id: 'materials' as const, label: '再临与素材', icon: Package },
-            { id: 'profile' as const, label: '资料与语音', icon: BookOpen },
+            { id: 'combat' as const, label: t('wiki.servant.tabCombat', '宝具与技能'), icon: Swords },
+            { id: 'materials' as const, label: t('wiki.servant.tabMaterials', '再临与素材'), icon: Package },
+            { id: 'profile' as const, label: t('wiki.servant.tabProfile', '资料与语音'), icon: BookOpen },
           ].map(({ id: tabId, label, icon: Icon }) => (
             <button
               key={tabId}
               type="button"
+              role="tab"
+              aria-selected={section === tabId}
               onClick={() => setSection(tabId)}
               className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
                 section === tabId
-                  ? 'bg-accent text-white shadow-xs'
+                  ? 'accent-action shadow-xs'
                   : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
               }`}
             >
@@ -4546,7 +5519,9 @@ export function ServantDetailView({
             {data.combatForms && data.combatForms.length > 1 && (
               <div className="sticky top-0 z-20 -mx-3.5 border-b border-border/80 bg-bg-primary/95 px-3.5 py-2 backdrop-blur-xs sm:-mx-5 sm:px-5">
                 <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-accent/25 bg-accent/6 p-1.5">
-                  <span className="px-1.5 text-[11px] font-bold text-accent">形态切换</span>
+                  <span className="px-1.5 text-[11px] font-bold text-accent">
+                    {t('wiki.servant.formSwitch', '形态切换')}
+                  </span>
                   {data.combatForms.map((form) => {
                     const selected = activeCombatForm?.id === form.id;
                     return (
@@ -4556,7 +5531,7 @@ export function ServantDetailView({
                         onClick={() => setSelectedFormId(form.id)}
                         className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
                           selected
-                            ? 'border-accent bg-accent text-white shadow-xs'
+                            ? 'border-accent accent-action shadow-xs'
                             : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
                         }`}
                       >
@@ -4571,7 +5546,7 @@ export function ServantDetailView({
             {displayedNps.length > 0 && (
               <div className="space-y-2">
                 <h3 className="px-1 text-xs font-bold uppercase tracking-wider text-text-secondary">
-                  宝具
+                  {t('wiki.servant.noblePhantasm', '宝具')}
                 </h3>
                 <NoblePhantasmCard
                   key={activeCombatForm?.id ?? 'default'}
@@ -4591,7 +5566,7 @@ export function ServantDetailView({
             {groupedSkills.length > 0 && (
               <div className="space-y-2.5">
                 <h3 className="px-1 text-xs font-bold uppercase tracking-wider text-text-secondary">
-                  保有技能
+                  {t('wiki.servant.activeSkills', '保有技能')}
                 </h3>
                 {groupedSkills.map(([slot, versions]) => (
                   <GroupedActiveSkillCard
@@ -4610,11 +5585,11 @@ export function ServantDetailView({
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center gap-2 px-1">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-text-secondary">
-                    职阶技能（被动）
+                    {t('wiki.servant.classPassives', '职阶技能（被动）')}
                   </h3>
                   {isPassiveOverwritten && (
                     <span className="rounded-md border border-accent/35 bg-accent/12 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
-                      当前形态灵衣覆盖生效
+                      {t('wiki.servant.passiveOverwrittenBadge', '当前形态灵衣覆盖生效')}
                     </span>
                   )}
                 </div>
@@ -4640,7 +5615,10 @@ export function ServantDetailView({
                       className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-semibold text-text-secondary hover:bg-bg-hover"
                     >
                       <span>
-                        形态 / 灵衣覆盖被动（{unrepresentedOverwritePassives.length} 组，互斥替换）
+                        {t('wiki.servant.overwritePassivesHeader', {
+                          defaultValue: '形态 / 灵衣覆盖被动（{{count}} 组，互斥替换）',
+                          count: unrepresentedOverwritePassives.length,
+                        })}
                       </span>
                       <ChevronDown
                         size={14}
@@ -4655,20 +5633,23 @@ export function ServantDetailView({
                             grp.label,
                             grp.labelUntranslated,
                           );
-                          const labelHasAsc = /灵基|再临/.test(shownGrpLabel);
-                          const labelHasCostume = shownGrpLabel.includes('灵衣');
+                          const labelHasAsc = /灵基|再临|ascension/i.test(shownGrpLabel);
+                          const labelHasCostume = /灵衣|costume/i.test(shownGrpLabel);
                           return (
                             <div key={grp.key} className="space-y-1.5 rounded-lg border border-border/70 bg-bg-primary/70 p-2.5">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[11px] font-bold text-accent">{shownGrpLabel}</span>
                                 {!labelHasAsc && grp.ascensions && grp.ascensions.length > 0 && (
                                   <span className="rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary">
-                                    再临 {grp.ascensions.join('/')}
+                                    {t('wiki.servant.ascensionStages', {
+                                      defaultValue: '再临 {{stages}}',
+                                      stages: grp.ascensions.join('/'),
+                                    })}
                                   </span>
                                 )}
                                 {!labelHasCostume && grp.costumeIds && grp.costumeIds.length > 0 && (
                                   <span className="rounded bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
-                                    灵衣限定
+                                    {t('wiki.servant.costumeOnly', '灵衣限定')}
                                   </span>
                                 )}
                               </div>
@@ -4714,11 +5695,14 @@ export function ServantDetailView({
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-text-secondary">
-                      附加技能（Append）
+                      {t('wiki.servant.appendSkills', '附加技能（Append）')}
                     </h3>
                     {sharedAppendUnlock && (
                       <span className="rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                        解锁：{sharedAppendUnlock}
+                        {t('wiki.servant.unlockShort', {
+                          defaultValue: '解锁：{{summary}}',
+                          summary: sharedAppendUnlock,
+                        })}
                       </span>
                     )}
                   </div>
@@ -4744,7 +5728,12 @@ export function ServantDetailView({
                   onClick={() => setMainExtraPassivesOpen((v) => !v)}
                   className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-xs font-bold text-text-secondary hover:bg-bg-hover"
                 >
-                  <span>主线 / 特殊被动（{data.extraPassivesMain.length} 项）</span>
+                  <span>
+                    {t('wiki.servant.mainExtraPassives', {
+                      defaultValue: '主线 / 特殊被动（{{count}} 项）',
+                      count: data.extraPassivesMain.length,
+                    })}
+                  </span>
                   <ChevronDown
                     size={14}
                     className={`shrink-0 transition-transform ${mainExtraPassivesOpen ? 'rotate-180' : ''}`}
@@ -4772,7 +5761,12 @@ export function ServantDetailView({
                   onClick={() => setEventExtraPassivesOpen((v) => !v)}
                   className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-xs font-bold text-text-secondary hover:bg-bg-hover"
                 >
-                  <span>活动 / 历史加成被动（{data.extraPassivesEvent.length} 项）</span>
+                  <span>
+                    {t('wiki.servant.eventExtraPassives', {
+                      defaultValue: '活动 / 历史加成被动（{{count}} 项）',
+                      count: data.extraPassivesEvent.length,
+                    })}
+                  </span>
                   <ChevronDown
                     size={14}
                     className={`shrink-0 transition-transform ${eventExtraPassivesOpen ? 'rotate-180' : ''}`}
@@ -4801,10 +5795,13 @@ export function ServantDetailView({
             <section className="rounded-2xl border border-border bg-bg-secondary p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
                 <h3 className="text-xs font-bold text-text-primary">
-                  满破 + 310（三技能满级）所需素材总计
+                  {t('wiki.servant.totalMaterialsTitle', '满破 + 310（三技能满级）所需素材总计')}
                 </h3>
                 <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-xs font-bold text-amber-600 dark:text-amber-400">
-                  总计 {formatQp(data.totalQp)} QP
+                  {t('wiki.servant.totalQp', {
+                    defaultValue: '总计 {{qp}} QP',
+                    qp: formatQp(data.totalQp),
+                  })}
                 </span>
               </div>
               <MaterialBadgeGrid
@@ -4814,17 +5811,17 @@ export function ServantDetailView({
             </section>
 
             <UpgradeTable
-              title="灵基再临（突破 1 → 4）"
+              title={t('wiki.servant.ascensionTableTitle', '灵基再临（突破 1 → 4）')}
               stages={data.ascensionMaterials}
               onOpenItem={(itemId) => onOpenDetail({ kind: 'item', id: itemId })}
             />
             <UpgradeTable
-              title="保有技能强化（单技能 Lv.1 → 10）"
+              title={t('wiki.servant.skillTableTitle', '保有技能强化（单技能 Lv.1 → 10）')}
               stages={data.skillMaterials}
               onOpenItem={(itemId) => onOpenDetail({ kind: 'item', id: itemId })}
             />
             <UpgradeTable
-              title="附加技能强化（单技能 Lv.1 → 10）"
+              title={t('wiki.servant.appendTableTitle', '附加技能强化（单技能 Lv.1 → 10）')}
               stages={data.appendMaterials}
               onOpenItem={(itemId) => onOpenDetail({ kind: 'item', id: itemId })}
             />
@@ -4836,14 +5833,16 @@ export function ServantDetailView({
           <div className="space-y-4">
             {data.bondCeId && (
               <section className="rounded-2xl border border-border bg-bg-secondary p-3.5">
-                <h3 className="mb-2 text-xs font-bold text-text-secondary">专属羁绊礼装</h3>
+                <h3 className="mb-2 text-xs font-bold text-text-secondary">
+                  {t('wiki.servant.bondCeTitle', '专属羁绊礼装')}
+                </h3>
                 <button
                   type="button"
                   onClick={() => onOpenDetail({ kind: 'craftEssence', id: data.bondCeId! })}
                   className="flex w-full items-center gap-3 rounded-xl border border-border bg-bg-primary p-2.5 text-left hover:border-accent/60 hover:bg-bg-hover transition"
                 >
                   {data.bondCeIcon && (
-                    <img
+                    <FgoAssetImage
                       src={data.bondCeIcon}
                       alt={data.bondCeName || ''}
                       className="h-12 w-12 shrink-0 rounded-lg border border-amber-400/60 object-cover"
@@ -4853,9 +5852,11 @@ export function ServantDetailView({
                     <div className="truncate text-sm font-semibold text-text-primary">
                       {data.bondCeName
                         ? pick('svt:bondCeName', data.bondCeName)
-                        : `礼装 #${data.bondCeId}`}
+                        : t('wiki.servant.ceFallbackId', { defaultValue: '礼装 #{{id}}', id: data.bondCeId })}
                     </div>
-                    <div className="text-[11px] text-text-muted">点击查看羁绊礼装详情与满破效果</div>
+                    <div className="text-[11px] text-text-muted">
+                      {t('wiki.servant.clickViewBondCe', '点击查看羁绊礼装详情与满破效果')}
+                    </div>
                   </div>
                   <ChevronRight size={16} className="shrink-0 text-text-muted" />
                 </button>
@@ -4865,7 +5866,7 @@ export function ServantDetailView({
             {data.traits.length > 0 && (
               <section className="rounded-2xl border border-border bg-bg-secondary p-3.5">
                 <h3 className="mb-2.5 text-xs font-bold text-text-secondary">
-                  特性标签（点击带下划线特性可反查从者与敌人）
+                  {t('wiki.servant.traitsHeader', '特性标签（点击带下划线特性可反查从者与敌人）')}
                 </h3>
                 <div className="flex flex-wrap gap-1.5">
                   {data.traits.map((tr, i) => {
@@ -4878,7 +5879,10 @@ export function ServantDetailView({
                           key={`${tr}-${i}`}
                           type="button"
                           data-trait-clickable="true"
-                          title={`点击查看持有「${shownTrait}」特性的从者与敌人`}
+                          title={t('wiki.servant.traitReverseLookupTooltip', {
+                            defaultValue: '点击查看持有「{{trait}}」特性的从者与敌人',
+                            trait: shownTrait,
+                          })}
                           onClick={() =>
                             onOpenDetail({
                               kind: 'traitFilter',
@@ -4926,7 +5930,9 @@ export function ServantDetailView({
               if (dedupedAliases.length === 0) return null;
               return (
                 <section className="rounded-2xl border border-border bg-bg-secondary p-3.5">
-                  <h3 className="mb-2 text-xs font-bold text-text-secondary">常用称呼 / 译名</h3>
+                  <h3 className="mb-2 text-xs font-bold text-text-secondary">
+                    {t('wiki.servant.aliasesTitle', '常用称呼 / 译名')}
+                  </h3>
                   <div className="flex flex-wrap gap-1.5">
                     {dedupedAliases.map((al, i) => (
                       <span
@@ -4944,7 +5950,8 @@ export function ServantDetailView({
             {data.mcLink && (
               <section className="flex items-center justify-between rounded-2xl border border-border bg-bg-secondary px-3.5 py-3 text-xs">
                 <span className="text-text-secondary">
-                  Mooncell 词条：<strong className="text-text-primary">{data.mcLink}</strong>
+                  {t('wiki.servant.mooncellEntryLabel', 'Mooncell 词条：')}
+                  <strong className="text-text-primary">{data.mcLink}</strong>
                 </span>
                 <a
                   href={`https://fgo.wiki/w/${encodeURIComponent(data.mcLink)}`}
@@ -4952,7 +5959,7 @@ export function ServantDetailView({
                   rel="noreferrer"
                   className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
                 >
-                  <span>打开外部词条</span>
+                  <span>{t('wiki.servant.openExternalWiki', '打开外部词条')}</span>
                   <ExternalLink size={12} />
                 </a>
               </section>
@@ -4967,19 +5974,31 @@ export function ServantDetailView({
                 className="flex w-full items-center justify-between gap-2 bg-bg-tertiary/40 px-3.5 py-3 text-left transition hover:bg-bg-hover"
               >
                 <div className="flex items-center gap-2">
-                  <h3 className="text-xs font-bold text-text-primary">羁绊故事与角色资料</h3>
+                  <h3 className="text-xs font-bold text-text-primary">
+                    {t('wiki.servant.bondLoreTitle', '羁绊故事与角色资料')}
+                  </h3>
                   {lore?.sourceRegion && (
                     <span className="rounded-full bg-bg-primary px-2 py-0.5 font-mono text-[10px] text-text-muted">
-                      {lore.sourceRegion} 源
+                      {t('wiki.servant.loreSourceRegion', {
+                        defaultValue: '{{region}} 源',
+                        region: lore.sourceRegion,
+                      })}
                     </span>
                   )}
                   {lore && lore.comments.length > 0 && (
-                    <span className="text-[11px] text-text-muted">{lore.comments.length} 篇</span>
+                    <span className="text-[11px] text-text-muted">
+                      {t('wiki.servant.loreEntryCount', {
+                        defaultValue: '{{count}} 篇',
+                        count: lore.comments.length,
+                      })}
+                    </span>
                   )}
                 </div>
                 <div className="flex items-center gap-1.5 text-text-muted">
                   {loreLoading && <Loader2 size={13} className="animate-spin text-accent" />}
-                  <span className="text-[11px]">{loreExpanded ? '收起' : '展开'}</span>
+                  <span className="text-[11px]">
+                    {loreExpanded ? t('wiki.actions.collapse', '收起') : t('wiki.actions.expand', '展开')}
+                  </span>
                   <ChevronDown
                     size={15}
                     className={`transition-transform duration-200 ${loreExpanded ? 'rotate-180' : ''}`}
@@ -4991,7 +6010,7 @@ export function ServantDetailView({
                   {loreLoading && !lore ? (
                     <div className="flex items-center justify-center gap-2 p-5 text-xs text-text-secondary">
                       <Loader2 size={14} className="animate-spin text-accent" />
-                      <span>正在加载牵绊文本与个人空间对话…</span>
+                      <span>{t('wiki.servant.loadingLore', '正在加载牵绊文本与个人空间对话…')}</span>
                     </div>
                   ) : loreError && !lore ? (
                     <div className="flex items-center justify-between p-4 text-xs text-error">
@@ -5001,21 +6020,21 @@ export function ServantDetailView({
                         onClick={() => {
                           setLoreError('');
                           setLoreLoading(true);
-                          fetchServantLore(id, true)
+                          fetchServantLore(id, true, { region: wikiRegion, lang: displayLang })
                             .then((r) => setLore(r))
                             .catch((e) => setLoreError(String(e)))
                             .finally(() => setLoreLoading(false));
                         }}
                         className="rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-text-primary"
                       >
-                        重试
+                        {t('wiki.actions.retry', '重试')}
                       </button>
                     </div>
                   ) : lore && lore.comments.length > 0 ? (
                     <div className="divide-y divide-border/70">
                       {lore.comments.map((c) => {
-                        const cond = pickTranslatedOrOfficial(c.condMessage, activeTrFields?.[`lore:${c.id}:cond`]);
-                        const body = pickTranslatedOrOfficial(c.comment, activeTrFields?.[`lore:${c.id}:comment`]);
+                        const cond = pick(`lore:${c.id}:cond`, c.condMessage);
+                        const body = pick(`lore:${c.id}:comment`, c.comment);
                         return (
                           <div key={c.id} className="space-y-1.5 p-3.5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -5026,15 +6045,20 @@ export function ServantDetailView({
                                 <span className="text-[11px] text-text-muted">{cond}</span>
                               )}
                             </div>
-                            <p className="text-xs leading-relaxed text-text-primary whitespace-pre-line">
-                              {body}
-                            </p>
+                            <LocalizableTextBlock
+                              fieldKey={`lore:${c.id}:comment`}
+                              officialText={c.comment}
+                              shownText={body}
+                              className="text-xs leading-relaxed text-text-primary"
+                            />
                           </div>
                         );
                       })}
                     </div>
                   ) : (
-                    <div className="p-4 text-xs text-text-muted">暂无牵绊文本资料</div>
+                    <div className="p-4 text-xs text-text-muted">
+                      {t('wiki.servant.noLoreData', '暂无牵绊文本资料')}
+                    </div>
                   )}
                 </div>
               )}
@@ -5049,16 +6073,23 @@ export function ServantDetailView({
                 className="flex w-full items-center justify-between gap-2 bg-bg-tertiary/40 px-3.5 py-3 text-left transition hover:bg-bg-hover"
               >
                 <div className="flex items-center gap-2">
-                  <h3 className="text-xs font-bold text-text-primary">个人空间对话与语音</h3>
+                  <h3 className="text-xs font-bold text-text-primary">
+                    {t('wiki.servant.myRoomVoicesTitle', '个人空间对话与语音')}
+                  </h3>
                   {lore && lore.voiceGroups.length > 0 && (
                     <span className="text-[11px] text-text-muted">
-                      {lore.voiceGroups.reduce((sum, g) => sum + g.lines.length, 0)} 条
+                      {t('wiki.servant.voiceLineCount', {
+                        defaultValue: '{{count}} 条',
+                        count: lore.voiceGroups.reduce((sum, g) => sum + g.lines.length, 0),
+                      })}
                     </span>
                   )}
                 </div>
                 <div className="flex items-center gap-1.5 text-text-muted">
                   {loreLoading && <Loader2 size={13} className="animate-spin text-accent" />}
-                  <span className="text-[11px]">{voicesExpanded ? '收起' : '展开'}</span>
+                  <span className="text-[11px]">
+                    {voicesExpanded ? t('wiki.actions.collapse', '收起') : t('wiki.actions.expand', '展开')}
+                  </span>
                   <ChevronDown
                     size={15}
                     className={`transition-transform duration-200 ${voicesExpanded ? 'rotate-180' : ''}`}
@@ -5070,7 +6101,7 @@ export function ServantDetailView({
                   {loreLoading && !lore ? (
                     <div className="flex items-center justify-center gap-2 p-5 text-xs text-text-secondary">
                       <Loader2 size={14} className="animate-spin text-accent" />
-                      <span>正在加载个人空间对话与语音…</span>
+                      <span>{t('wiki.servant.loadingVoices', '正在加载个人空间对话与语音…')}</span>
                     </div>
                   ) : loreError && !lore ? (
                     <div className="flex items-center justify-between p-4 text-xs text-error">
@@ -5080,14 +6111,14 @@ export function ServantDetailView({
                         onClick={() => {
                           setLoreError('');
                           setLoreLoading(true);
-                          fetchServantLore(id, true)
+                          fetchServantLore(id, true, { region: wikiRegion, lang: displayLang })
                             .then((r) => setLore(r))
                             .catch((e) => setLoreError(String(e)))
                             .finally(() => setLoreLoading(false));
                         }}
                         className="rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-text-primary"
                       >
-                        重试
+                        {t('wiki.actions.retry', '重试')}
                       </button>
                     </div>
                   ) : lore && lore.voiceGroups.length > 0 ? (
@@ -5098,6 +6129,8 @@ export function ServantDetailView({
                         onToggleInitialPrompt={handleToggleInitialPrompt}
                         onOpenModelPanel={() => setVoiceModelPanelOpen(true)}
                         onOpenBatchModal={() => setVoiceBatchModalOpen(true)}
+                        onOpenCommunityDownload={() => setLocDownloadModalOpen(true)}
+                        communityCoveredCount={communityVoiceKeys.size}
                         batchTask={voiceBatchTask}
                         onPauseBatch={(taskId) => {
                           getSharedVoiceBatchRunner(sharedLongTaskCenter).pauseTask(taskId);
@@ -5117,7 +6150,7 @@ export function ServantDetailView({
                               onClick={() => setVoiceGroupIdx(idx)}
                               className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                                 idx === voiceGroupIdx
-                                  ? 'bg-accent text-white'
+                                  ? 'accent-action'
                                   : 'border border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
                               }`}
                             >
@@ -5128,12 +6161,12 @@ export function ServantDetailView({
                       </div>
                       <div className="divide-y divide-border/70">
                         {(lore.voiceGroups[voiceGroupIdx] ?? lore.voiceGroups[0])?.lines.map((line) => {
-                          const lineName = pickTranslatedOrOfficial(
-                            line.name,
-                            activeTrFields?.[`voice:${line.key}:name`],
-                          );
-                          const aiVoiceZh =
-                            trRecord?.fields?.[`voice:${line.key}:subtitle`] ?? null;
+                          const lineName = pick(`voice:${line.key}:name`, line.name);
+                          const voiceZhKey = `voice:${line.key}:subtitle`;
+                          const aiVoiceZh = trRecord?.fields?.[voiceZhKey] ?? null;
+                          const communityVoice = resolvedLoc?.voiceTranscripts?.[line.key] ?? null;
+                          const resolvedZhField = effectiveResolvedFields?.[voiceZhKey] ?? null;
+                          const manualZhText = effectiveManualFields[voiceZhKey] ?? null;
                           const isPlaying = playingVoiceKey === line.key;
                           return (
                             <VoiceLineAsrControls
@@ -5142,6 +6175,11 @@ export function ServantDetailView({
                               lineName={lineName}
                               transcript={voiceTranscripts[line.key] ?? null}
                               aiTranslatedZh={aiVoiceZh}
+                              communityVoice={communityVoice}
+                              resolvedZhField={resolvedZhField}
+                              manualZhText={manualZhText}
+                              overlayEnabled={locOverlayEnabled}
+                              voiceJpPriority={voiceJpPriority}
                               status={voiceAsrStatus}
                               isPlaying={isPlaying}
                               playingSegmentLabel={isPlaying ? playingSegmentLabel : null}
@@ -5154,13 +6192,18 @@ export function ServantDetailView({
                               onSaveRevision={handleSaveVoiceRevision}
                               onRestoreOriginal={handleRestoreVoiceOriginal}
                               onTranslateAi={handleTranslateVoiceLineAi}
+                              onSaveManualZh={(targetLine, text) =>
+                                handleSaveManualField(`voice:${targetLine.key}:subtitle`, text)
+                              }
                             />
                           );
                         })}
                       </div>
                     </>
                   ) : (
-                    <div className="p-4 text-xs text-text-muted">暂无个人空间语音资料</div>
+                    <div className="p-4 text-xs text-text-muted">
+                      {t('wiki.servant.noVoiceData', '暂无个人空间语音资料')}
+                    </div>
                   )}
                 </div>
               )}
@@ -5169,6 +6212,7 @@ export function ServantDetailView({
         )}
       </div>
       </div>
+      </ServantFieldLocalizationContext.Provider>
 
       {lightboxUrl && allPortraits.length > 0 && (
         <ImageLightbox
@@ -5184,43 +6228,61 @@ export function ServantDetailView({
         />
       )}
 
-      {voiceModelPanelOpen && (
-        <ModalPortal>
-          <div
-            role="dialog"
-            aria-modal="true"
-            className="fixed inset-0 z-[1620] flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
-            onClick={() => setVoiceModelPanelOpen(false)}
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="max-h-[88vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-border bg-bg-primary p-4 sm:p-5 shadow-2xl"
-            >
-              <VoiceModelPanel
-                initialStatus={voiceAsrStatus}
-                selfTestCandidates={voiceSelfTestCandidates}
-                onStatusChange={(next) => setVoiceAsrStatus(next)}
-                onClose={() => setVoiceModelPanelOpen(false)}
-              />
-            </div>
-          </div>
-        </ModalPortal>
-      )}
+      <ModalDialog
+        open={voiceModelPanelOpen}
+        onClose={() => setVoiceModelPanelOpen(false)}
+        ariaLabel={t('wiki.voiceModal.modelManagerDialogAria')}
+        backdropClassName="bg-black/65"
+        panelClassName="max-w-4xl max-h-[88vh] bg-bg-primary"
+      >
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+          <VoiceModelPanel
+            initialStatus={voiceAsrStatus}
+            selfTestCandidates={voiceSelfTestCandidates}
+            onStatusChange={(next) => setVoiceAsrStatus(next)}
+            onClose={() => setVoiceModelPanelOpen(false)}
+          />
+        </div>
+      </ModalDialog>
 
       {voiceBatchModalOpen && lore && data && (
-        <ModalPortal>
-          <VoiceBatchModal
-            servantName={shownSvtName}
-            lore={lore}
-            existingTranscripts={voiceTranscripts}
-            status={voiceAsrStatus}
-            resumableTask={voiceBatchTask}
-            onStartBatch={(keys) => handleStartVoiceBatch(keys)}
-            onResumeBatch={handleResumeVoiceBatch}
-            onOpenModelPanel={() => setVoiceModelPanelOpen(true)}
-            onClose={() => setVoiceBatchModalOpen(false)}
-          />
-        </ModalPortal>
+        <VoiceBatchModal
+          servantName={shownSvtName}
+          lore={lore}
+          existingTranscripts={voiceTranscripts}
+          communityVoiceKeys={communityVoiceKeys}
+          status={voiceAsrStatus}
+          resumableTask={voiceBatchTask}
+          onStartBatch={(keys) => handleStartVoiceBatch(keys)}
+          onResumeBatch={handleResumeVoiceBatch}
+          onOpenModelPanel={() => setVoiceModelPanelOpen(true)}
+          onClose={() => setVoiceBatchModalOpen(false)}
+        />
+      )}
+
+      {data && (
+        <ServantLocalizationDownloadModal
+          open={locDownloadModalOpen}
+          onClose={() => setLocDownloadModalOpen(false)}
+          svtId={data.id}
+          collectionNo={data.collectionNo}
+          nameJp={data.nameJp}
+          nameCn={shownSvtName}
+          onApplied={() => {
+            void resolveServantLoc(data.id, true).catch(() => {});
+          }}
+        />
+      )}
+
+      {data && (
+        <ServantLocalizationShareModal
+          open={locShareModalOpen}
+          onClose={() => setLocShareModalOpen(false)}
+          svtId={data.id}
+          collectionNo={data.collectionNo}
+          nameJp={data.nameJp}
+          nameCn={shownSvtName}
+        />
       )}
     </div>
   );
@@ -5280,10 +6342,9 @@ function CeSkillCard({
     >
       <div className="flex items-start gap-2.5">
         {sk.icon && (
-          <img
+          <FgoAssetImage
             src={sk.icon}
             alt={shownName || badgeText}
-            loading="lazy"
             className="h-8 w-8 shrink-0 rounded-lg border border-border bg-bg-primary p-0.5 object-contain"
           />
         )}
@@ -5362,13 +6423,15 @@ export function CeSkillSections({
   return (
     <section className="space-y-3">
       <h3 className="px-1 text-xs font-bold uppercase tracking-wider text-text-secondary">
-        礼装效果
+        {twd('wiki.ce.effectsTitle', '礼装效果')}
       </h3>
       {regular.length > 0 && (
         <div className="space-y-2">
           {regular.length > 1 && (
             <div className="px-1 text-[11px] font-semibold text-text-secondary">
-              常规效果（含活动加成 · {regular.length} 项）
+              {twd('wiki.ce.regularEffectsHeader', '常规效果（含活动加成 · {{count}} 项）', {
+                count: regular.length,
+              })}
             </div>
           )}
           {regular.map(({ skill, idx }, pos) => (
@@ -5376,7 +6439,11 @@ export function CeSkillSections({
               key={`${skill.id}-${skill.slot}-${idx}`}
               skill={skill}
               isMlbCard={false}
-              badgeText={regular.length > 1 ? `常规效果 ${pos + 1}` : '常规效果'}
+              badgeText={
+                regular.length > 1
+                  ? twd('wiki.ce.regularEffectIndexed', '常规效果 {{num}}', { num: pos + 1 })
+                  : twd('wiki.ce.regularEffect', '常规效果')
+              }
               pick={pick}
               ceName={ceName}
               ceNameJp={ceNameJp}
@@ -5388,7 +6455,9 @@ export function CeSkillSections({
         <div className="space-y-2">
           {mlb.length > 1 && (
             <div className="px-1 text-[11px] font-semibold text-amber-600 dark:text-amber-300">
-              最大解放（满破 · {mlb.length} 项）
+              {twd('wiki.ce.mlbEffectsHeader', '最大解放（满破 · {{count}} 项）', {
+                count: mlb.length,
+              })}
             </div>
           )}
           {mlb.map(({ skill, idx }, pos) => (
@@ -5396,7 +6465,11 @@ export function CeSkillSections({
               key={`${skill.id}-${skill.slot}-${idx}`}
               skill={skill}
               isMlbCard
-              badgeText={mlb.length > 1 ? `满破效果 ${pos + 1}` : '最大解放（满破）'}
+              badgeText={
+                mlb.length > 1
+                  ? twd('wiki.ce.mlbEffectIndexed', '满破效果 {{num}}', { num: pos + 1 })
+                  : twd('wiki.ce.mlbEffect', '最大解放（满破）')
+              }
               pick={pick}
               ceName={ceName}
               ceNameJp={ceNameJp}
@@ -5416,6 +6489,9 @@ export function CeDetailView({
   isActive = true,
   onHeaderActionChange,
 }: { id: number } & DetailNavProps) {
+  const { t, i18n: uiI18n } = useTranslation('fgaa');
+  const displayLang = uiI18n.language;
+  const wikiRegion = useChaldeaDataStore((s) => s.wikiRegion);
   const { scrollRef, handleScroll } = usePreservedScroll(isActive);
   const [data, setData] = useState<WikiCeDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -5424,7 +6500,7 @@ export function CeDetailView({
   useEffect(() => {
     let active = true;
     setLoading(true);
-    fetchCeDetail(id)
+    fetchCeDetail(id, { region: wikiRegion, lang: displayLang })
       .then((res) => {
         if (active) {
           setData(res);
@@ -5437,7 +6513,7 @@ export function CeDetailView({
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, wikiRegion, displayLang]);
 
   const {
     trRecord,
@@ -5458,24 +6534,30 @@ export function CeDetailView({
     onHeaderActionChange,
     hasUntranslated: hasUntranslatedJapaneseInCe,
     translateAll: translateCeAllWithAi,
-    entityLabel: '礼装',
+    entityLabel: t('wiki.nav.craftEssencesShort', '礼装'),
   });
 
   if (loading) {
     return (
-      <div className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
+      <div role="status" className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
         <Loader2 size={18} className="animate-spin text-accent" />
-        <span>正在读取概念礼装详情…</span>
+        <span>{t('wiki.ce.loading', '正在读取概念礼装详情…')}</span>
       </div>
     );
   }
-  if (!data) return <div className="p-6 text-center text-sm text-error">未找到该概念礼装</div>;
+  if (!data) {
+    return (
+      <div role="alert" className="p-6 text-center text-sm text-error">
+        {t('wiki.ce.notFound', '未找到该概念礼装')}
+      </div>
+    );
+  }
 
   const shownCeName = pick('ce:name', data.name);
   const shownCeProfile = pick('ce:profile', data.profile);
   const shownBondSvtName = data.bondSvtName
     ? pick('ce:bondSvtName', data.bondSvtName)
-    : `从者 #${data.bondSvtId}`;
+    : t('wiki.ce.servantFallbackId', { defaultValue: '从者 #{{id}}', id: data.bondSvtId });
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-bg-primary">
@@ -5487,7 +6569,7 @@ export function CeDetailView({
             className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover"
           >
             <ArrowLeft size={14} />
-            <span>返回列表</span>
+            <span>{t('wiki.actions.backToList', '返回列表')}</span>
           </button>
           <span className="truncate text-sm font-semibold">{shownCeName}</span>
           {needsAiTranslation && (
@@ -5509,7 +6591,8 @@ export function CeDetailView({
             <button
               type="button"
               disabled={translating}
-              title="重新 AI 翻译"
+              aria-label={t('wiki.aiTr.retranslateTooltip', '重新 AI 翻译')}
+              title={t('wiki.aiTr.retranslateTooltip', '重新 AI 翻译')}
               onClick={() => void runTranslate(true)}
               className="inline-flex items-center justify-center rounded-lg border border-border bg-bg-primary p-1.5 text-text-secondary hover:bg-bg-hover disabled:opacity-50"
             >
@@ -5540,13 +6623,13 @@ export function CeDetailView({
               onClick={() => setLightboxUrl(data.portrait)}
               className="group relative mx-auto w-44 shrink-0 overflow-hidden rounded-xl border border-border bg-bg-primary shadow-sm sm:mx-0 sm:w-48"
             >
-              <img
+              <FgoAssetImage
                 src={data.portrait}
                 alt={shownCeName}
                 className="aspect-[512/875] w-full object-cover transition duration-200 group-hover:scale-[1.02]"
               />
               <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] text-white">
-                点击查看大图
+                {t('wiki.detail.clickToZoom', '点击查看大图')}
               </span>
             </button>
           )}
@@ -5557,11 +6640,11 @@ export function CeDetailView({
                   {'★'.repeat(Math.max(0, data.rarity))}
                 </span>
                 <span className="rounded-full bg-accent/12 px-2 py-0.5 text-[10px] font-medium text-accent">
-                  {ceCategoryLabelCn(data.category)}
+                  {ceCategoryLabel(data.category)}
                 </span>
                 {(() => {
-                  const obtainText = obtainLabelCn(data.obtain);
-                  if (!obtainText || obtainText === ceCategoryLabelCn(data.category)) return null;
+                  const obtainText = obtainLabel(data.obtain);
+                  if (!obtainText || obtainText === ceCategoryLabel(data.category)) return null;
                   return (
                     <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[10px] text-text-secondary">
                       {obtainText}
@@ -5570,7 +6653,10 @@ export function CeDetailView({
                 })()}
               </div>
               <h2 className="mt-1 text-lg font-bold text-text-primary">{shownCeName}</h2>
-              <OriginalNameSubtitle name={shownCeName} originalName={data.nameJp} />
+              <OriginalNameSubtitle
+                name={shownCeName}
+                originalName={pickSecondaryEntityName(data, shownCeName, displayLang) ?? data.nameJp}
+              />
               <p className="mt-0.5 font-mono text-[11px] text-text-muted">
                 No.{data.collectionNo} · ID {data.id} · COST {data.cost}
               </p>
@@ -5579,7 +6665,7 @@ export function CeDetailView({
             <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border/80 bg-border/80 text-xs">
               <div className="bg-bg-primary/90 px-3 py-2">
                 <div className="text-[10px] text-text-muted">
-                  {data.atkBase === data.atkMax ? 'ATK' : 'ATK (初始 → 满级)'}
+                  {data.atkBase === data.atkMax ? 'ATK' : t('wiki.ce.atkRange', 'ATK (初始 → 满级)')}
                 </div>
                 <div className="font-mono font-bold text-text-primary">
                   {data.atkBase === data.atkMax
@@ -5589,7 +6675,7 @@ export function CeDetailView({
               </div>
               <div className="bg-bg-primary/90 px-3 py-2">
                 <div className="text-[10px] text-text-muted">
-                  {data.hpBase === data.hpMax ? 'HP' : 'HP (初始 → 满级)'}
+                  {data.hpBase === data.hpMax ? 'HP' : t('wiki.ce.hpRange', 'HP (初始 → 满级)')}
                 </div>
                 <div className="font-mono font-bold text-text-primary">
                   {data.hpBase === data.hpMax
@@ -5598,7 +6684,7 @@ export function CeDetailView({
                 </div>
               </div>
               <div className="col-span-2 bg-bg-primary/90 px-3 py-2">
-                <div className="text-[10px] text-text-muted">画师</div>
+                <div className="text-[10px] text-text-muted">{t('wiki.detail.illustrator', '画师')}</div>
                 <div className="break-words text-text-primary">{data.illustrator || '—'}</div>
               </div>
             </div>
@@ -5616,20 +6702,24 @@ export function CeDetailView({
 
         {data.bondSvtId && (
           <section className="rounded-2xl border border-border bg-bg-secondary p-3.5">
-            <h3 className="mb-2 text-xs font-bold text-text-secondary">专属羁绊从者</h3>
+            <h3 className="mb-2 text-xs font-bold text-text-secondary">
+              {t('wiki.ce.bondServantTitle', '专属羁绊从者')}
+            </h3>
             <button
               type="button"
               onClick={() => onOpenDetail({ kind: 'servant', id: data.bondSvtId! })}
               className="flex w-full items-center gap-3 rounded-xl border border-border bg-bg-primary p-2.5 text-left hover:border-accent/60 hover:bg-bg-hover"
             >
               {data.bondSvtIcon && (
-                <img src={data.bondSvtIcon} alt="" className="h-11 w-11 rounded-xl object-cover" />
+                <FgoAssetImage src={data.bondSvtIcon} alt="" className="h-11 w-11 rounded-xl object-cover" />
               )}
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-semibold text-text-primary">
                   {shownBondSvtName}
                 </div>
-                <div className="text-[11px] text-text-muted">点击查看该从者详情</div>
+                <div className="text-[11px] text-text-muted">
+                  {t('wiki.ce.clickViewServant', '点击查看该从者详情')}
+                </div>
               </div>
               <ChevronRight size={16} className="text-text-muted" />
             </button>
@@ -5638,7 +6728,9 @@ export function CeDetailView({
 
         {shownCeProfile && (
           <section className="rounded-2xl border border-border bg-bg-secondary p-4">
-            <h3 className="mb-2 text-xs font-bold text-text-secondary">礼装介绍</h3>
+            <h3 className="mb-2 text-xs font-bold text-text-secondary">
+              {t('wiki.ce.profileTitle', '礼装介绍')}
+            </h3>
             <p className="text-xs leading-relaxed text-text-primary whitespace-pre-line">{shownCeProfile}</p>
           </section>
         )}
@@ -5669,6 +6761,10 @@ export function ItemDetailView({
   isActive = true,
   onHeaderActionChange,
 }: { id: number } & DetailNavProps) {
+  const { t, i18n: uiI18n } = useTranslation('fgaa');
+  const displayLang = uiI18n.language;
+  const wikiRegion = useChaldeaDataStore((s) => s.wikiRegion);
+  const wikiServantsIndex = useChaldeaDataStore((s) => s.wikiIndex?.servants ?? null);
   const { scrollRef, handleScroll } = usePreservedScroll(isActive);
   const [data, setData] = useState<WikiItemDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -5678,7 +6774,7 @@ export function ItemDetailView({
     let active = true;
     setLoading(true);
     setFilterText('');
-    fetchItemDetail(id)
+    fetchItemDetail(id, { region: wikiRegion, lang: displayLang })
       .then((res) => {
         if (active) {
           setData(res);
@@ -5691,7 +6787,7 @@ export function ItemDetailView({
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, wikiRegion, displayLang]);
 
   const {
     trRecord,
@@ -5711,27 +6807,46 @@ export function ItemDetailView({
     onHeaderActionChange,
     hasUntranslated: hasUntranslatedJapaneseInItem,
     translateAll: translateItemAllWithAi,
-    entityLabel: '道具',
+    entityLabel: t('wiki.nav.itemsShort', '道具'),
   });
+
+  const servantById = useMemo(() => {
+    const m = new Map<number, { nameCn: string; nameTw?: string; nameJp: string; nameEn: string; nameKr?: string }>();
+    for (const s of wikiServantsIndex ?? []) {
+      m.set(s.id, s);
+    }
+    return m;
+  }, [wikiServantsIndex]);
 
   const filteredUsedBy = useMemo(() => {
     if (!data) return [];
     const q = filterText.trim().toLowerCase();
     if (!q) return data.usedBy;
-    return data.usedBy.filter(
-      (u) => u.nameCn.toLowerCase().includes(q) || String(u.collectionNo).includes(q),
-    );
-  }, [data, filterText]);
+    return data.usedBy.filter((u) => {
+      const idxSvt = servantById.get(u.svtId);
+      return (
+        u.nameCn.toLowerCase().includes(q) ||
+        (idxSvt ? matchesLocalizedEntityQuery(idxSvt, q) : false) ||
+        String(u.collectionNo).includes(q)
+      );
+    });
+  }, [data, filterText, servantById]);
 
   if (loading) {
     return (
-      <div className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
+      <div role="status" className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
         <Loader2 size={18} className="animate-spin text-accent" />
-        <span>正在读取素材详情…</span>
+        <span>{t('wiki.item.loading', '正在读取素材详情…')}</span>
       </div>
     );
   }
-  if (!data) return <div className="p-6 text-center text-sm text-error">未找到该素材</div>;
+  if (!data) {
+    return (
+      <div role="alert" className="p-6 text-center text-sm text-error">
+        {t('wiki.item.notFound', '未找到该素材')}
+      </div>
+    );
+  }
 
   const grandTotal = data.usedBy.reduce((acc, u) => acc + u.total, 0);
   const shownItemName = pick('item:name', data.name);
@@ -5747,7 +6862,7 @@ export function ItemDetailView({
             className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover"
           >
             <ArrowLeft size={14} />
-            <span>返回列表</span>
+            <span>{t('wiki.actions.backToList', '返回列表')}</span>
           </button>
           <span className="truncate text-sm font-semibold">{shownItemName}</span>
           {needsAiTranslation && (
@@ -5769,7 +6884,8 @@ export function ItemDetailView({
             <button
               type="button"
               disabled={translating}
-              title="重新 AI 翻译"
+              aria-label={t('wiki.aiTr.retranslateTooltip', '重新 AI 翻译')}
+              title={t('wiki.aiTr.retranslateTooltip', '重新 AI 翻译')}
               onClick={() => void runTranslate(true)}
               className="inline-flex items-center justify-center rounded-lg border border-border bg-bg-primary p-1.5 text-text-secondary hover:bg-bg-hover disabled:opacity-50"
             >
@@ -5796,7 +6912,7 @@ export function ItemDetailView({
         <section className="space-y-3 rounded-2xl border border-border bg-bg-secondary p-4 shadow-xs">
           <div className="flex items-start gap-3.5">
             {data.icon && (
-              <img
+              <FgoAssetImage
                 src={data.icon}
                 alt={shownItemName}
                 className={`h-16 w-16 shrink-0 rounded-2xl border-2 p-1 object-contain ${rarityFrameClass(data.rarity + 1)}`}
@@ -5804,10 +6920,13 @@ export function ItemDetailView({
             )}
             <div className="min-w-0 flex-1">
               <span className="rounded-full bg-accent/12 px-2 py-0.5 text-[10px] font-medium text-accent">
-                {itemCategoryLabelCn(data.category)}
+                {itemCategoryLabel(data.category)}
               </span>
               <h2 className="mt-1 text-lg font-bold leading-tight text-text-primary">{shownItemName}</h2>
-              <OriginalNameSubtitle name={shownItemName} originalName={data.nameJp} />
+              <OriginalNameSubtitle
+                name={shownItemName}
+                originalName={pickSecondaryEntityName(data, shownItemName, displayLang) ?? data.nameJp}
+              />
               <p className="mt-0.5 font-mono text-[11px] text-text-muted">ID {data.id}</p>
             </div>
           </div>
@@ -5823,9 +6942,15 @@ export function ItemDetailView({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
               <div>
                 <h3 className="text-xs font-bold text-text-primary">
-                  需求从者列表（共 {data.usedBy.length} 骑 · 总计 {grandTotal.toLocaleString()} 个）
+                  {t('wiki.item.usedByTitle', {
+                    defaultValue: '需求从者列表（共 {{servants}} 骑 · 总计 {{total}} 个）',
+                    servants: data.usedBy.length,
+                    total: grandTotal.toLocaleString(),
+                  })}
                 </h3>
-                <p className="text-[11px] text-text-muted">按单从者满破 + 310 + 附加总需求降序</p>
+                <p className="text-[11px] text-text-muted">
+                  {t('wiki.item.usedBySubtitle', '按单从者满破 + 310 + 附加总需求降序')}
+                </p>
               </div>
               <div className="relative w-36">
                 <input
@@ -5833,13 +6958,13 @@ export function ItemDetailView({
                   inputMode="search"
                   value={filterText}
                   onChange={(e) => setFilterText(e.target.value)}
-                  placeholder="筛选从者名…"
-                  className="w-full rounded-lg border border-border bg-bg-primary py-1 pl-2.5 pr-6 text-xs text-text-primary focus:border-accent focus:outline-none"
+                  placeholder={t('wiki.item.filterServantPlaceholder', '筛选从者名…')}
+                  className="w-full rounded-lg border border-border bg-bg-primary py-1 pl-2.5 pr-6 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 />
                 {filterText && (
                   <button
                     type="button"
-                    aria-label="清空筛选"
+                    aria-label={t('wiki.actions.clearFilter', '清空筛选')}
                     onClick={() => setFilterText('')}
                     className="absolute right-1.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary"
                   >
@@ -5849,7 +6974,12 @@ export function ItemDetailView({
               </div>
             </div>
             <div className="divide-y divide-border/60">
-              {filteredUsedBy.slice(0, 120).map((u) => (
+              {filteredUsedBy.slice(0, 120).map((u) => {
+                const idxSvt = servantById.get(u.svtId);
+                const svtDisplayName = idxSvt
+                  ? pickLocalizedEntityName(idxSvt, displayLang)
+                  : u.nameCn;
+                return (
                 <button
                   key={u.svtId}
                   type="button"
@@ -5857,26 +6987,38 @@ export function ItemDetailView({
                   className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-bg-hover transition"
                 >
                   {u.icon && (
-                    <img
+                    <FgoAssetImage
                       src={u.icon}
-                      alt={u.nameCn}
-                      loading="lazy"
+                      alt={svtDisplayName}
                       className={`h-10 w-10 shrink-0 rounded-xl border object-cover ${rarityFrameClass(u.rarity)}`}
                     />
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-semibold text-text-primary">{u.nameCn}</div>
+                    <div className="truncate text-xs font-semibold text-text-primary">{svtDisplayName}</div>
                     <div className="mt-0.5 flex flex-wrap gap-2 font-mono text-[10px] text-text-muted">
-                      {u.ascension > 0 && <span>再临 {u.ascension}</span>}
-                      {u.skill > 0 && <span>技能 {u.skill}</span>}
-                      {u.append > 0 && <span>附加 {u.append}</span>}
+                      {u.ascension > 0 && (
+                        <span>
+                          {t('wiki.item.costAscension', { defaultValue: '再临 {{count}}', count: u.ascension })}
+                        </span>
+                      )}
+                      {u.skill > 0 && (
+                        <span>
+                          {t('wiki.item.costSkill', { defaultValue: '技能 {{count}}', count: u.skill })}
+                        </span>
+                      )}
+                      {u.append > 0 && (
+                        <span>
+                          {t('wiki.item.costAppend', { defaultValue: '附加 {{count}}', count: u.append })}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <span className="shrink-0 rounded-lg bg-accent/12 px-2.5 py-1 font-mono text-xs font-bold text-accent">
                     ×{u.total}
                   </span>
                 </button>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
@@ -5897,6 +7039,9 @@ export function MysticCodeDetailView({
   isActive = true,
   onHeaderActionChange,
 }: { id: number } & DetailNavProps) {
+  const { t, i18n: uiI18n } = useTranslation('fgaa');
+  const displayLang = uiI18n.language;
+  const wikiRegion = useChaldeaDataStore((s) => s.wikiRegion);
   const { scrollRef, handleScroll } = usePreservedScroll(isActive);
   const [data, setData] = useState<WikiMysticCodeDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -5906,7 +7051,7 @@ export function MysticCodeDetailView({
   useEffect(() => {
     let active = true;
     setLoading(true);
-    fetchMysticCodeDetail(id)
+    fetchMysticCodeDetail(id, { region: wikiRegion, lang: displayLang })
       .then((res) => {
         if (active) {
           setData(res);
@@ -5919,7 +7064,7 @@ export function MysticCodeDetailView({
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, wikiRegion, displayLang]);
 
   const {
     trRecord,
@@ -5940,23 +7085,33 @@ export function MysticCodeDetailView({
     onHeaderActionChange,
     hasUntranslated: hasUntranslatedJapaneseInMysticCode,
     translateAll: translateMysticCodeAllWithAi,
-    entityLabel: '魔术礼装',
+    entityLabel: t('wiki.nav.mysticCodes', '魔术礼装'),
   });
 
   if (loading) {
     return (
-      <div className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
+      <div role="status" className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
         <Loader2 size={18} className="animate-spin text-accent" />
-        <span>正在读取魔术礼装详情…</span>
+        <span>{t('wiki.mc.loading', '正在读取魔术礼装详情…')}</span>
       </div>
     );
   }
-  if (!data) return <div className="p-6 text-center text-sm text-error">未找到该魔术礼装</div>;
+  if (!data) {
+    return (
+      <div role="alert" className="p-6 text-center text-sm text-error">
+        {t('wiki.mc.notFound', '未找到该魔术礼装')}
+      </div>
+    );
+  }
 
   const figure = gender === 'female' ? data.figureFemale || data.figureMale : data.figureMale || data.figureFemale;
-  const mcFigures = [
-    ...(data.figureFemale ? [{ label: '女御主', url: data.figureFemale }] : []),
-    ...(data.figureMale ? [{ label: '男御主', url: data.figureMale }] : []),
+  const mcFigures: Array<{ id: 'female' | 'male'; label: string; url: string }> = [
+    ...(data.figureFemale
+      ? [{ id: 'female' as const, label: t('wiki.mc.femaleMaster', '女御主'), url: data.figureFemale }]
+      : []),
+    ...(data.figureMale
+      ? [{ id: 'male' as const, label: t('wiki.mc.maleMaster', '男御主'), url: data.figureMale }]
+      : []),
   ];
   const mcLightboxIdx = Math.max(
     0,
@@ -5975,7 +7130,7 @@ export function MysticCodeDetailView({
             className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover"
           >
             <ArrowLeft size={14} />
-            <span>返回列表</span>
+            <span>{t('wiki.actions.backToList', '返回列表')}</span>
           </button>
           <span className="truncate text-sm font-semibold">{shownMcName}</span>
           {needsAiTranslation && (
@@ -5997,7 +7152,8 @@ export function MysticCodeDetailView({
             <button
               type="button"
               disabled={translating}
-              title="重新 AI 翻译"
+              aria-label={t('wiki.aiTr.retranslateTooltip', '重新 AI 翻译')}
+              title={t('wiki.aiTr.retranslateTooltip', '重新 AI 翻译')}
               onClick={() => void runTranslate(true)}
               className="inline-flex items-center justify-center rounded-lg border border-border bg-bg-primary p-1.5 text-text-secondary hover:bg-bg-hover disabled:opacity-50"
             >
@@ -6029,13 +7185,13 @@ export function MysticCodeDetailView({
                 onClick={() => setLightboxOpen(true)}
                 className="group relative h-52 w-40 overflow-hidden rounded-xl border border-border bg-bg-primary p-2 shadow-sm sm:w-full"
               >
-                <img
+                <FgoAssetImage
                   src={figure}
                   alt={shownMcName}
                   className="h-full w-full object-contain transition duration-200 group-hover:scale-[1.02]"
                 />
                 <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] text-white">
-                  点击查看大图
+                  {t('wiki.detail.clickToZoom', '点击查看大图')}
                 </span>
               </button>
               {data.figureFemale && data.figureMale && (
@@ -6043,16 +7199,16 @@ export function MysticCodeDetailView({
                   <button
                     type="button"
                     onClick={() => setGender('female')}
-                    className={`rounded-md px-2.5 py-0.5 font-medium transition ${gender === 'female' ? 'bg-accent text-white' : 'text-text-secondary hover:text-text-primary'}`}
+                    className={`rounded-md px-2.5 py-0.5 font-medium transition ${gender === 'female' ? 'accent-action' : 'text-text-secondary hover:text-text-primary'}`}
                   >
-                    女御主
+                    {t('wiki.mc.femaleMaster', '女御主')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setGender('male')}
-                    className={`rounded-md px-2.5 py-0.5 font-medium transition ${gender === 'male' ? 'bg-accent text-white' : 'text-text-secondary hover:text-text-primary'}`}
+                    className={`rounded-md px-2.5 py-0.5 font-medium transition ${gender === 'male' ? 'accent-action' : 'text-text-secondary hover:text-text-primary'}`}
                   >
-                    男御主
+                    {t('wiki.mc.maleMaster', '男御主')}
                   </button>
                 </div>
               )}
@@ -6061,10 +7217,13 @@ export function MysticCodeDetailView({
           <div className="min-w-0 flex-1 space-y-3">
             <div>
               <span className="rounded-full bg-accent/12 px-2 py-0.5 text-[10px] font-medium text-accent">
-                魔术礼装
+                {t('wiki.nav.mysticCodes', '魔术礼装')}
               </span>
               <h2 className="mt-1 text-lg font-bold leading-tight text-text-primary">{shownMcName}</h2>
-              <OriginalNameSubtitle name={shownMcName} originalName={data.nameJp} />
+              <OriginalNameSubtitle
+                name={shownMcName}
+                originalName={pickSecondaryEntityName(data, shownMcName, displayLang) ?? data.nameJp}
+              />
               <p className="mt-0.5 font-mono text-[11px] text-text-muted">ID {data.id}</p>
             </div>
             {shownMcDetail && (
@@ -6074,11 +7233,11 @@ export function MysticCodeDetailView({
             )}
             <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border/80 bg-border/80 text-xs">
               <div className="bg-bg-primary/90 px-3 py-2">
-                <div className="text-[10px] text-text-muted">最高等级</div>
+                <div className="text-[10px] text-text-muted">{t('wiki.mc.maxLevel', '最高等级')}</div>
                 <div className="font-mono font-bold text-text-primary">Lv.{data.maxLv}</div>
               </div>
               <div className="bg-bg-primary/90 px-3 py-2">
-                <div className="text-[10px] text-text-muted">满级总经验</div>
+                <div className="text-[10px] text-text-muted">{t('wiki.mc.totalExp', '满级总经验')}</div>
                 <div className="font-mono font-bold text-text-primary">
                   {data.totalExp > 0 ? data.totalExp.toLocaleString() : '—'}
                 </div>
@@ -6089,7 +7248,7 @@ export function MysticCodeDetailView({
 
         <div className="space-y-2.5">
           <h3 className="px-1 text-xs font-bold uppercase tracking-wider text-text-secondary">
-            御主技能
+            {t('wiki.mc.masterSkills', '御主技能')}
           </h3>
           {data.skills.map((sk) => (
             <GroupedActiveSkillCard
@@ -6110,7 +7269,7 @@ export function MysticCodeDetailView({
           index={mcLightboxIdx}
           onIndexChange={(nextIdx) => {
             const target = mcFigures[nextIdx];
-            if (target) setGender(target.label === '男御主' ? 'male' : 'female');
+            if (target) setGender(target.id);
           }}
           title={shownMcName}
           onClose={() => setLightboxOpen(false)}
@@ -6131,6 +7290,9 @@ export function CommandCodeDetailView({
   isActive = true,
   onHeaderActionChange,
 }: { id: number } & DetailNavProps) {
+  const { t, i18n: uiI18n } = useTranslation('fgaa');
+  const displayLang = uiI18n.language;
+  const wikiRegion = useChaldeaDataStore((s) => s.wikiRegion);
   const { scrollRef, handleScroll } = usePreservedScroll(isActive);
   const [data, setData] = useState<WikiCommandCodeDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -6142,7 +7304,7 @@ export function CommandCodeDetailView({
     setLoading(true);
     setPortraitFailed(false);
     setLightboxUrl(null);
-    fetchCommandCodeDetail(id)
+    fetchCommandCodeDetail(id, { region: wikiRegion, lang: displayLang })
       .then((res) => {
         if (active) {
           setData(res);
@@ -6155,7 +7317,7 @@ export function CommandCodeDetailView({
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, wikiRegion, displayLang]);
 
   const {
     trRecord,
@@ -6175,18 +7337,24 @@ export function CommandCodeDetailView({
     onHeaderActionChange,
     hasUntranslated: hasUntranslatedJapaneseInCommandCode,
     translateAll: translateCommandCodeAllWithAi,
-    entityLabel: '指令纹章',
+    entityLabel: t('wiki.nav.commandCodes', '指令纹章'),
   });
 
   if (loading) {
     return (
-      <div className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
+      <div role="status" className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
         <Loader2 size={18} className="animate-spin text-accent" />
-        <span>正在读取指令纹章详情…</span>
+        <span>{t('wiki.cc.loading', '正在读取指令纹章详情…')}</span>
       </div>
     );
   }
-  if (!data) return <div className="p-6 text-center text-sm text-error">未找到该指令纹章</div>;
+  if (!data) {
+    return (
+      <div role="alert" className="p-6 text-center text-sm text-error">
+        {t('wiki.cc.notFound', '未找到该指令纹章')}
+      </div>
+    );
+  }
 
   const shownCcName = pick('cc:name', data.name);
   const shownCcComment = pick('cc:comment', data.comment);
@@ -6202,7 +7370,7 @@ export function CommandCodeDetailView({
             className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover"
           >
             <ArrowLeft size={14} />
-            <span>返回列表</span>
+            <span>{t('wiki.actions.backToList', '返回列表')}</span>
           </button>
           <span className="truncate text-sm font-semibold">{shownCcName}</span>
           {needsAiTranslation && (
@@ -6224,7 +7392,8 @@ export function CommandCodeDetailView({
             <button
               type="button"
               disabled={translating}
-              title="重新 AI 翻译"
+              aria-label={t('wiki.aiTr.retranslateTooltip', '重新 AI 翻译')}
+              title={t('wiki.aiTr.retranslateTooltip', '重新 AI 翻译')}
               onClick={() => void runTranslate(true)}
               className="inline-flex items-center justify-center rounded-lg border border-border bg-bg-primary p-1.5 text-text-secondary hover:bg-bg-hover disabled:opacity-50"
             >
@@ -6265,7 +7434,7 @@ export function CommandCodeDetailView({
                 className="h-full w-full object-contain transition duration-200 group-hover:scale-[1.02]"
               />
               <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] text-white">
-                点击查看大图
+                {t('wiki.detail.clickToZoom', '点击查看大图')}
               </span>
             </button>
           )}
@@ -6276,18 +7445,21 @@ export function CommandCodeDetailView({
                   {'★'.repeat(Math.max(0, data.rarity))}
                 </span>
                 <span className="rounded-full bg-accent/12 px-2 py-0.5 text-[10px] font-medium text-accent">
-                  指令纹章
+                  {t('wiki.nav.commandCodes', '指令纹章')}
                 </span>
               </div>
               <h2 className="mt-1 text-lg font-bold leading-tight text-text-primary">{shownCcName}</h2>
-              <OriginalNameSubtitle name={shownCcName} originalName={data.nameJp} />
+              <OriginalNameSubtitle
+                name={shownCcName}
+                originalName={pickSecondaryEntityName(data, shownCcName, displayLang) ?? data.nameJp}
+              />
               <p className="mt-0.5 font-mono text-[11px] text-text-muted">
                 No.{data.collectionNo} · ID {data.id}
               </p>
             </div>
             <div className="grid grid-cols-1 gap-px overflow-hidden rounded-xl border border-border/80 bg-border/80 text-xs">
               <div className="bg-bg-primary/90 px-3 py-2">
-                <div className="text-[10px] text-text-muted">画师</div>
+                <div className="text-[10px] text-text-muted">{t('wiki.detail.illustrator', '画师')}</div>
                 <div className="break-words text-text-primary">{data.illustrator || '—'}</div>
               </div>
             </div>
@@ -6297,7 +7469,7 @@ export function CommandCodeDetailView({
         {data.skills.length > 0 && (
           <section className="space-y-2.5">
             <h3 className="px-1 text-xs font-bold uppercase tracking-wider text-text-secondary">
-              刻印效果
+              {t('wiki.detail.ccEffectTitle', '刻印效果')}
             </h3>
             {data.skills.map((sk, idx) => (
               <CommandCodeSkillCard
@@ -6313,7 +7485,9 @@ export function CommandCodeDetailView({
 
         {shownCcComment && (
           <section className="rounded-2xl border border-border bg-bg-secondary p-4">
-            <h3 className="mb-2 text-xs font-bold text-text-secondary">纹章介绍</h3>
+            <h3 className="mb-2 text-xs font-bold text-text-secondary">
+              {t('wiki.cc.commentTitle', '纹章介绍')}
+            </h3>
             <p className="text-xs leading-relaxed text-text-primary whitespace-pre-line">
               {shownCcComment}
             </p>

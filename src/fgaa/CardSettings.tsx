@@ -29,6 +29,7 @@ export function CardSettings({
       <section className="fga-config-card fga-config-details">
         <p role="alert">{t('cards.unsupported')}</p>
         <button
+          type="button"
           onClick={() =>
             onChanged({
               card_priority: serializePriority([defaultCards]),
@@ -94,6 +95,7 @@ export function CardSettings({
         <div>
           {Array.from({ length: count }, (_, i) => (
             <button
+              type="button"
               key={i}
               aria-pressed={wave === i}
               onClick={() => setSelected(i)}
@@ -109,12 +111,12 @@ export function CardSettings({
           ))}
         </div>
         {count > 1 && (
-          <button aria-label={t('cards.removeWave')} onClick={removeLast}>
+          <button type="button" aria-label={t('cards.removeWave')} onClick={removeLast}>
             ×
           </button>
         )}
         {count < 3 && (
-          <button className="fga-card-add" aria-label={t('cards.addWave')} onClick={addWave}>
+          <button type="button" className="fga-card-add" aria-label={t('cards.addWave')} onClick={addWave}>
             +
           </button>
         )}

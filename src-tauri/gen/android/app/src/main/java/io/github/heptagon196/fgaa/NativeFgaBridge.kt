@@ -32,8 +32,13 @@ object NativeFgaBridge {
     fun setPaused(instanceId: String, taskId: Long, paused: Boolean): Boolean {
         val current = activeControl ?: return false
         if (current.instanceId != instanceId || !current.action.setPaused(taskId, paused)) return false
-        LocalInputService.instance?.refreshRunControls()
+        RunControlsCoordinator.refresh()
         return true
+    }
+    fun pauseActiveTaskForGuard(): Boolean {
+        val current = activeControl ?: return false
+        if (current.paused) return true
+        return setPaused(current.instanceId, current.taskId, true)
     }
     fun isPaused() = activeControl?.paused == true
     fun isOverlayHidden() = activeControl?.overlayHidden == true
@@ -47,11 +52,11 @@ object NativeFgaBridge {
         if (current.pending) return
         current.pending = true
         if (!setPaused(current.instanceId, current.taskId, !current.paused)) current.pending = false
-        LocalInputService.instance?.refreshRunControls()
+        RunControlsCoordinator.refresh()
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
             if (activeControl === current && current.pending) {
                 current.pending = false
-                LocalInputService.instance?.refreshRunControls()
+                RunControlsCoordinator.refresh()
             }
         }, 10000)
     }
@@ -93,6 +98,10 @@ object NativeFgaBridge {
     external fun detectPage(revision: Long, server: String): String?
     external fun pollDetection(instance: String, taskId: Long, cancel: Boolean): String?
     external fun launchCurrentPage(revision: Long, id: String, options: String): String?
+    external fun aiProxyChat(requestJson: String): String
+    external fun aiProxyCancel(requestId: String): Boolean
+    external fun aiRegisterLoopbackTestProvider(payloadJson: String): String
+    external fun activeInputGeneration(session: Int): Long
     private val detectionResults = OverlayDetectionResults()
     fun detectionResult(taskId: Long): String? = detectionResults.get(taskId)
 
@@ -107,10 +116,165 @@ object NativeFgaBridge {
     @Suppress("unused")
     fun hasActiveBackgroundSession(): Boolean =
         running.get() ||
+            BackgroundPiRecoveryManager.isRecoveryActive() ||
             NativeTaskSupervisorRuntime.supervisor.snapshot().isBusy ||
             VirtualDisplaySession.isActive() ||
             VirtualNativeCapture.active() ||
+            LocalShizukuSession.isActive() ||
+            LocalShizukuCapture.active() ||
             LocalCaptureService.instance != null
+
+    /** Direct JNI capability probe for Rust `fgaa_ai_runtime_capabilities`. */
+    @Suppress("unused")
+    fun probeHeadlessPiCapabilitiesJson(): String = try {
+        check(::applicationContext.isInitialized) { "FGA Android bridge is not initialized" }
+        HeadlessPiSandbox.probeCapabilities(applicationContext).toJson().toString()
+    } catch (error: Exception) {
+        buildJsonObject {
+            put("ready", false)
+            put("reason", "android_javascriptengine_probe_error:${error.javaClass.simpleName}")
+            put("sandboxSupported", false)
+            put("bundleAssetPresent", false)
+            put("bundleBytes", 0L)
+            put("piCoreVersion", "1.10.0")
+        }.toString()
+    }
+
+    /** Direct JNI query for background Pi recovery status & persisted records (works without WebView). */
+    @Suppress("unused")
+    fun headlessPiRecoveryStatusJson(): String = try {
+        check(::applicationContext.isInitialized) { "FGA Android bridge is not initialized" }
+        BackgroundPiRecoveryManager.statusJson(applicationContext).toString()
+    } catch (error: Exception) {
+        buildJsonObject { put("error", error.message ?: error.javaClass.simpleName) }.toString()
+    }
+
+    /** Direct JNI trigger for on-demand background Pi recovery session. */
+    @Suppress("unused")
+    fun triggerHeadlessPiRecoveryJson(payload: String): String = try {
+        check(::applicationContext.isInitialized) { "FGA Android bridge is not initialized" }
+        val req = BackgroundPiRecoveryManager.parseTriggerRequest(payload)
+        BackgroundPiRecoveryManager.triggerRecovery(applicationContext, req).toString()
+    } catch (error: Exception) {
+        buildJsonObject {
+            put("accepted", false)
+            put("error", error.message ?: error.javaClass.simpleName)
+        }.toString()
+    }
+
+    /** Direct JNI cancel for active background Pi recovery session. */
+    @Suppress("unused")
+    fun cancelHeadlessPiRecoveryJson(reason: String): String = try {
+        BackgroundPiRecoveryManager.cancelActiveRecovery(reason.ifBlank { "user_requested" }).toString()
+    } catch (error: Exception) {
+        buildJsonObject {
+            put("cancelled", false)
+            put("error", error.message ?: error.javaClass.simpleName)
+        }.toString()
+    }
+
+    /**
+     * Direct JNI controller-config resolution bypassing `MainActivity` / `wry::MAIN_PIPE` so
+     * overlay launches after rotation and background sessions can resolve/rebind without WebView.
+     * Returns `{ library_path, session, width, height, display_id, orientation, backend }`
+     * or `{ "error": "..." }` in exclusive order:
+     * `VirtualNativeCapture -> LocalShizukuCapture -> LocalCaptureService + LocalInputService`.
+     */
+    @Suppress("unused")
+    fun nativeControllerConfigJson(): String = try {
+        check(installed && ::nativeDirectory.isInitialized && ::applicationContext.isInitialized) {
+            "FGA Android bridge is not initialized"
+        }
+        resolveNativeControllerConfig(applicationContext, nativeDirectory.absolutePath).toString()
+    } catch (error: Exception) {
+        org.json.JSONObject()
+            .put("error", error.message ?: error.javaClass.simpleName)
+            .toString()
+    }
+
+    internal fun resolveNativeControllerConfig(
+        context: Context,
+        nativeLibDir: String,
+    ): org.json.JSONObject {
+        val libPath = "$nativeLibDir/libmxu_lib.so"
+        if (VirtualNativeCapture.active()) {
+            val virtualStatus = VirtualNativeCapture.status()
+            check(!virtualStatus.optBoolean("awaitingFreshFrame", false)) {
+                "Waiting for a fresh virtual display frame before connecting"
+            }
+            return org.json.JSONObject(virtualStatus.toString())
+                .put("library_path", libPath)
+                .put("backend", CaptureBackendKind.VIRTUAL_SHIZUKU.name)
+        }
+        if (LocalShizukuCapture.active()) {
+            val localShizuku = LocalShizukuCapture.status(context)
+            val session = localShizuku.getInt("session")
+            val width = localShizuku.getInt("width")
+            val height = localShizuku.getInt("height")
+            val orientation = localShizuku.optInt("rotation", 0)
+            check(session >= 0 && width > 0 && height > 0) {
+                "Waiting for a fresh local Shizuku frame before connecting"
+            }
+            check(LocalShizukuCapture.isInputReady(session)) {
+                localShizuku.optString("error").ifEmpty { "Local Shizuku session is not ready for input" }
+            }
+            return org.json.JSONObject()
+                .put("library_path", libPath)
+                .put("session", session)
+                .put("width", width)
+                .put("height", height)
+                .put("display_id", 0)
+                .put("orientation", orientation)
+                .put("backend", CaptureBackendKind.LOCAL_SHIZUKU.name)
+        }
+        fun resolveLocalAccessibility(): org.json.JSONObject {
+            val service = LocalInputService.instance ?: error("Enable FGAA local input first")
+            val health = service.health()
+            check(!health.getBoolean("pending") && health.getInt("heldContacts") == 0 && health.getString("fault").isEmpty()) {
+                "Release pending or uncertain input before connecting"
+            }
+            val captureStatus = LocalCaptureService.status()
+            val session = captureStatus.getInt("session")
+            val frame = LocalCaptureService.latestFrame()
+            val size = service.dimensions()
+            val orientation = service.rotation()
+            check(frame.width == size.widthPixels && frame.height == size.heightPixels) { "Display dimensions changed" }
+            val validation = LocalCaptureService.validateInput(session, 0, frame.width, frame.height, orientation)
+            if (validation is GeometryValidation.Rejected) error(validation.reason)
+            return org.json.JSONObject()
+                .put("library_path", libPath)
+                .put("session", session)
+                .put("width", frame.width)
+                .put("height", frame.height)
+                .put("display_id", 0)
+                .put("orientation", orientation)
+                .put("backend", CaptureBackendKind.LOCAL_ACCESSIBILITY.name)
+        }
+        return if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            resolveLocalAccessibility()
+        } else {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            var result: org.json.JSONObject? = null
+            var failure: Throwable? = null
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                try {
+                    result = resolveLocalAccessibility()
+                } catch (error: Throwable) {
+                    failure = error
+                } finally {
+                    latch.countDown()
+                }
+            }
+            if (!latch.await(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                error("Timed out resolving local accessibility controller config")
+            }
+            failure?.let {
+                if (it is RuntimeException) throw it
+                throw IllegalStateException(it.message ?: it.javaClass.simpleName, it)
+            }
+            result ?: error("Local accessibility controller config unavailable")
+        }
+    }
 
     /**
      * Direct JNI touch dispatch bypassing `MainActivity` / `wry::MAIN_PIPE` so background Maa runs
@@ -135,21 +299,33 @@ object NativeFgaBridge {
             VirtualNativeCapture.touch(args)
             ""
         } else {
-            val service = LocalInputService.instance
-                ?: return "Enable FGAA local input in Android accessibility settings"
-            if (args.captureSession < 0 || args.inputGeneration <= 0L) {
-                return "Native controller input permission is missing"
-            }
-            val latch = java.util.concurrent.CountDownLatch(1)
-            var failure: String? = null
-            service.touch(args) { error ->
-                failure = error
-                latch.countDown()
-            }
-            if (!latch.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
-                "Local touch dispatch timed out"
-            } else {
-                failure.orEmpty()
+            val owner = CaptureOwnerTracker.activeOwnerRecord()
+            when {
+                owner.backend == CaptureBackendKind.LOCAL_SHIZUKU -> {
+                    LocalShizukuCapture.touch(args)
+                    ""
+                }
+                owner.backend == CaptureBackendKind.VIRTUAL_SHIZUKU -> {
+                    "Refusing default-display touch while virtual display owns capture"
+                }
+                else -> {
+                    val service = LocalInputService.instance
+                        ?: return "Enable FGAA local input in Android accessibility settings"
+                    if (args.captureSession < 0 || args.inputGeneration <= 0L) {
+                        return "Native controller input permission is missing"
+                    }
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    var failure: String? = null
+                    service.touch(args) { error ->
+                        failure = error
+                        latch.countDown()
+                    }
+                    if (!latch.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                        "Local touch dispatch timed out"
+                    } else {
+                        failure.orEmpty()
+                    }
+                }
             }
         }
     } catch (error: Exception) {
@@ -169,7 +345,7 @@ object NativeFgaBridge {
             displayId = json.optInt("displayId", -1)
             packageName = json.optString("packageName", "")
         }
-        if (args.packageName != "com.bilibili.fatego") {
+        if (!io.github.fate_grand_automata.scripts.enums.GameServers.packageNames.containsKey(args.packageName)) {
             "Unsupported game package"
         } else if (args.displayId > 0) {
             VirtualNativeCapture.startGame(args)
@@ -178,7 +354,12 @@ object NativeFgaBridge {
             check(args.displayId == 0 && NativeFrameBridge.authorized(args.captureSession, args.inputGeneration)) {
                 "Native input permission was revoked"
             }
-            check(LocalCaptureService.status().getInt("session") == args.captureSession) {
+            val owner = CaptureOwnerTracker.activeOwnerRecord()
+            val expectedSession = when (owner.backend) {
+                CaptureBackendKind.LOCAL_SHIZUKU -> LocalShizukuCapture.currentSession()
+                else -> LocalCaptureService.status().getInt("session")
+            }
+            check(expectedSession == args.captureSession) {
                 "Capture session changed"
             }
             val intent = checkNotNull(applicationContext.packageManager.getLaunchIntentForPackage(args.packageName)) {
@@ -199,6 +380,9 @@ object NativeFgaBridge {
     fun releaseNativeTouchesDirect(generation: Long): String = try {
         if (VirtualNativeCapture.active() || VirtualNativeCapture.isDraining() || CaptureOwnerTracker.isVirtualOwner()) {
             VirtualNativeCapture.releaseTouches(generation)
+            ""
+        } else if (LocalShizukuCapture.active() || LocalShizukuCapture.isDraining() || CaptureOwnerTracker.isLocalShizukuOwner()) {
+            LocalShizukuCapture.releaseTouches(generation)
             ""
         } else if (!NativeFrameBridge.releaseRequired(generation)) {
             ""
@@ -237,6 +421,7 @@ object NativeFgaBridge {
         NativeTaskSupervisorRuntime.nativeStopHandler = { instanceId ->
             if (instanceId.isNotEmpty()) requestStop(instanceId) else stopActiveTaskDirect()
         }
+        BackgroundPiRecoveryManager.initialize(applicationContext)
         check(bind()) { "Could not initialize the FGA native bridge" }
         installed = true
     }
@@ -265,15 +450,23 @@ object NativeFgaBridge {
             )
             runEpoch = accepted.runEpoch
             NativeTaskSupervisorRuntime.supervisor.markRunning(runEpoch, phase = "running", stepSummary = parsed.taskLabel)
-            LocalInputService.instance?.refreshRunControls()
-            // A task can be queued before accessibility is revoked and enter
+            RunControlsCoordinator.refresh()
+            // A task can be queued before input permission is revoked and enter
             // this callback afterwards. Publish activeInstance first so a
             // subsequent service teardown cancels us; then validate input.
-            // Virtual-display input is owned by Shizuku, not accessibility.
+            // Shizuku backends (LOCAL_SHIZUKU and VIRTUAL_SHIZUKU) do not require accessibility.
             val action = FgaRunAction({
                 // Run inside MaaFgaRunner's initialization boundary so rejection
                 // emits its ordered failed terminal event and stops the queue.
-                NativeTaskReadiness.check(recordingIdentity(instanceId), LocalInputService.instance != null)
+                val identity = recordingIdentity(instanceId)
+                val session = if (identity != null && identity.size == 5) identity[0].toInt() else -1
+                NativeTaskReadiness.check(
+                    identity = identity,
+                    backend = CaptureOwnerTracker.currentBackend(),
+                    accessibilityAvailable = LocalInputService.instance != null,
+                    localShizukuReady = session >= 0 && LocalShizukuCapture.isInputReady(session),
+                    virtualShizukuReady = VirtualNativeCapture.active(),
+                )
                 FgaStorageLocation.forRun(applicationContext)
             }, true, startRecording = { _, storage ->
                 val directory = storage.recordingDirectory()
@@ -292,7 +485,7 @@ object NativeFgaBridge {
                         val nativeId = (event["nativeTaskId"] as? JsonPrimitive)?.contentOrNull
                         if (nativeId == current.taskId.toString()) {
                             current.overlayHidden = (payload?.get("hidden") as? JsonPrimitive)?.contentOrNull == "true"
-                            LocalInputService.instance?.refreshRunControls()
+                            RunControlsCoordinator.refresh()
                         }
                     }
                 }
@@ -307,7 +500,7 @@ object NativeFgaBridge {
                         current.paused = isPaused
                         current.pending = false
                     }
-                    LocalInputService.instance?.refreshRunControls()
+                    RunControlsCoordinator.refresh()
                 }
                 emit(instanceId, event.toString())
             }
@@ -332,7 +525,7 @@ object NativeFgaBridge {
             activeControl = null
             activeInstance = null; running.set(false)
             ScreensaverRuntime.onTaskEnded()
-            LocalInputService.instance?.refreshRunControls()
+            RunControlsCoordinator.refresh()
         }
     }
 }

@@ -171,7 +171,17 @@ pub fn is_webview2_disabled() -> Option<String> {
             if let Ok(RegistryValue::Sz(value)) = value_result {
                 // 如果值为空字符串，表示通过策略禁用了 WebView2
                 if value.is_empty() {
-                    return Some("通过组策略禁用 (BrowserExecutableFolder 为空)".to_string());
+                    return Some(
+                        mxu_lib::app_lang::system_app_lang()
+                            .pick(
+                                "通过组策略禁用 (BrowserExecutableFolder 为空)",
+                                "透過群組原則停用 (BrowserExecutableFolder 為空)",
+                                "Disabled via Group Policy (BrowserExecutableFolder is empty)",
+                                "グループポリシーで無効化されています (BrowserExecutableFolder が空)",
+                                "그룹 정책으로 비활성화됨 (BrowserExecutableFolder 비어 있음)",
+                            )
+                            .to_string(),
+                    );
                 }
             }
 
@@ -204,7 +214,17 @@ pub fn is_webview2_disabled() -> Option<String> {
 
             if let Ok(RegistryValue::Dword(dword_value)) = value_result {
                 if dword_value == 0 {
-                    return Some("WebView2 已被组策略禁用".to_string());
+                    return Some(
+                        mxu_lib::app_lang::system_app_lang()
+                            .pick(
+                                "WebView2 已被组策略禁用",
+                                "WebView2 已被群組原則停用",
+                                "WebView2 is disabled via Group Policy",
+                                "WebView2 はグループポリシーで無効化されています",
+                                "WebView2가 그룹 정책으로 비활성화됨",
+                            )
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -232,10 +252,29 @@ pub fn is_webview2_disabled() -> Option<String> {
                 // 存在 Debugger 值，表示进程被 IFEO 拦截
                 if !debugger_value.is_empty() {
                     // 如果 Debugger 值不为空，说明被拦截了
-                    return Some(format!(
-                        "{} 已被 IFEO 禁用\r\n(可能使用了 Edge Blocker 等工具)",
-                        display_name
-                    ));
+                    let lang = mxu_lib::app_lang::system_app_lang();
+                    return Some(match lang {
+                        mxu_lib::app_lang::AppLang::ZhCn => format!(
+                            "{} 已被 IFEO 禁用\r\n(可能使用了 Edge Blocker 等工具)",
+                            display_name
+                        ),
+                        mxu_lib::app_lang::AppLang::ZhTw => format!(
+                            "{} 已被 IFEO 停用\r\n(可能使用了 Edge Blocker 等工具)",
+                            display_name
+                        ),
+                        mxu_lib::app_lang::AppLang::JaJp => format!(
+                            "WebView2 ({}) は IFEO により無効化されています\r\n(Edge Blocker 等のツールが使用されている可能性があります)",
+                            exe_name
+                        ),
+                        mxu_lib::app_lang::AppLang::KoKr => format!(
+                            "WebView2 ({})가 IFEO로 비활성화되었습니다\r\n(Edge Blocker 등의 도구가 사용되었을 수 있습니다)",
+                            exe_name
+                        ),
+                        mxu_lib::app_lang::AppLang::EnUs => format!(
+                            "WebView2 ({}) is blocked by IFEO\r\n(a tool such as Edge Blocker may be active)",
+                            exe_name
+                        ),
+                    });
                 }
             }
         }

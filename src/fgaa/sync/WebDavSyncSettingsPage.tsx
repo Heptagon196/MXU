@@ -12,12 +12,16 @@ import {
   KeyRound,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   ShieldAlert,
+  Sparkles,
   Trash2,
   Unlink,
   Upload,
+  X,
 } from 'lucide-react';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import {
   SettingsControlRow,
   SettingsPaneLayout,
@@ -30,9 +34,11 @@ import {
   settingsSelectClass,
 } from '@/components/settings/SettingsPrimitives';
 import { getSharedSyncCoordinator } from './syncCoordinator';
+import { normalizeWebDavLinkedScopes } from './webdavBridge';
 import type {
   ConflictResolutionChoice,
   SaveWebDavConfigInput,
+  WebDavProfileScope,
   WebDavSyncScopes,
 } from './types';
 
@@ -42,6 +48,13 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
+
+type PendingSyncConfirm =
+  | { kind: 'clearPassword' }
+  | { kind: 'clearPassphrase' }
+  | { kind: 'restorePoint'; pointId: string; label: string }
+  | { kind: 'importBackup'; snapshotId: string; label: string }
+  | { kind: 'unbind' };
 
 export function WebDavSyncSettingsPage({
   embedded = false,
@@ -65,8 +78,15 @@ export function WebDavSyncSettingsPage({
   const [remoteDir, setRemoteDir] = useState(snap.config.remoteDir);
   const [passphraseDraft, setPassphraseDraft] = useState('');
   const [deviceName, setDeviceName] = useState(snap.config.deviceName);
-  const [linkedProfileId, setLinkedProfileId] = useState(snap.config.linkedProfileId ?? 'default');
-  const [linkedRegion, setLinkedRegion] = useState(String(snap.config.linkedRegion ?? 'CN'));
+  const [linkedScopes, setLinkedScopes] = useState<WebDavProfileScope[]>(() =>
+    normalizeWebDavLinkedScopes(
+      snap.config.linkedScopes,
+      snap.config.linkedProfileId ?? 'default',
+      snap.config.linkedRegion ?? 'CN',
+    ),
+  );
+  const [newScopeProfileId, setNewScopeProfileId] = useState('default');
+  const [newScopeRegion, setNewScopeRegion] = useState('JP');
   const [joinSpaceId, setJoinSpaceId] = useState('');
   const [clearConfirmInput, setClearConfirmInput] = useState('');
   const [conflictChoices, setConflictChoices] = useState<
@@ -78,16 +98,34 @@ export function WebDavSyncSettingsPage({
   const [testing, setTesting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [statusError, setStatusError] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingSyncConfirm | null>(null);
 
   useEffect(() => {
-    void coordinator.initialize().then((cfg) => {
-      setBaseUrl(cfg.baseUrl);
-      setUsername(cfg.username);
-      setRemoteDir(cfg.remoteDir);
-      setDeviceName(cfg.deviceName);
-      setLinkedProfileId(cfg.linkedProfileId ?? 'default');
-      setLinkedRegion(String(cfg.linkedRegion ?? 'CN'));
-    });
+    let alive = true;
+    void coordinator
+      .initialize()
+      .then((cfg) => {
+        if (!alive) return;
+        setBaseUrl(cfg.baseUrl);
+        setUsername(cfg.username);
+        setRemoteDir(cfg.remoteDir);
+        setDeviceName(cfg.deviceName);
+        setLinkedScopes(
+          normalizeWebDavLinkedScopes(
+            cfg.linkedScopes,
+            cfg.linkedProfileId ?? 'default',
+            cfg.linkedRegion ?? 'CN',
+          ),
+        );
+      })
+      .catch((error) => {
+        if (!alive) return;
+        setStatusMessage(error instanceof Error ? error.message : String(error));
+        setStatusError(true);
+      });
+    return () => {
+      alive = false;
+    };
   }, [coordinator]);
 
   useEffect(() => {
@@ -110,16 +148,59 @@ export function WebDavSyncSettingsPage({
     setStatusError(isError);
   };
 
+  const normalizedScopes = normalizeWebDavLinkedScopes(linkedScopes, 'default', 'CN');
+  const primaryScope = normalizedScopes[0];
+
+  const handleAddScope = () => {
+    const pid = newScopeProfileId.trim() || 'default';
+    const reg = newScopeRegion.trim().toUpperCase() || 'CN';
+    const next = normalizeWebDavLinkedScopes(
+      [...normalizedScopes, { profileId: pid, region: reg }],
+      primaryScope.profileId,
+      primaryScope.region,
+    );
+    setLinkedScopes(next);
+    setDirty(true);
+  };
+
+  const handleRemoveScope = (index: number) => {
+    if (normalizedScopes.length <= 1) return;
+    const next = normalizedScopes.filter((_, i) => i !== index);
+    setLinkedScopes(next);
+    setDirty(true);
+  };
+
+  const handleDetectLocalScopes = async () => {
+    setBusy(true);
+    try {
+      const detected = await coordinator.listAvailableLocalScopes();
+      const merged = normalizeWebDavLinkedScopes(
+        [...normalizedScopes, ...detected],
+        primaryScope.profileId,
+        primaryScope.region,
+      );
+      setLinkedScopes(merged);
+      setDirty(true);
+      showNotice(t('sync.space.detectedScopesNotice', { count: detected.length }));
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSave = async (extra?: SaveWebDavConfigInput) => {
     setBusy(true);
     try {
+      const scopesToSave = normalizeWebDavLinkedScopes(linkedScopes, 'default', 'CN');
       const input: SaveWebDavConfigInput = {
         baseUrl: baseUrl.trim(),
         username: username.trim(),
         remoteDir: remoteDir.trim() || '/FGAA',
         deviceName: deviceName.trim() || snap.config.deviceName,
-        linkedProfileId: linkedProfileId.trim() || 'default',
-        linkedRegion: linkedRegion.trim() || 'CN',
+        linkedProfileId: scopesToSave[0].profileId,
+        linkedRegion: scopesToSave[0].region,
+        linkedScopes: scopesToSave,
         ...(passwordDraft.trim() ? { password: passwordDraft.trim() } : {}),
         ...(passphraseDraft.trim() ? { passphrase: passphraseDraft.trim() } : {}),
         ...extra,
@@ -163,7 +244,7 @@ export function WebDavSyncSettingsPage({
         remoteDir: remoteDir.trim() || undefined,
       });
       if (!res.ok) {
-        showNotice(res.error ?? 'Connection test failed', true);
+        showNotice(res.error ?? t('sync.errors.connectionTestFailed'), true);
       } else if (!res.supportsConditionalWrite) {
         showNotice(res.degradedReason ?? t('sync.connection.degradedWarning'), true);
       } else {
@@ -184,18 +265,20 @@ export function WebDavSyncSettingsPage({
       if (dirty || passwordDraft.trim() || passphraseDraft.trim()) {
         await handleSave();
       }
+      const scopesToSave = normalizeWebDavLinkedScopes(linkedScopes, 'default', 'CN');
       const res = await coordinator.initOrJoinSpace({
         mode,
         spaceId: mode === 'join' ? (targetSpaceId ?? joinSpaceId.trim()) || null : null,
         deviceName: deviceName.trim() || snap.config.deviceName,
-        linkedProfileId: linkedProfileId.trim() || 'default',
-        linkedRegion: linkedRegion.trim() || 'CN',
+        linkedProfileId: scopesToSave[0].profileId,
+        linkedRegion: scopesToSave[0].region,
+        linkedScopes: scopesToSave,
         passphrase: passphraseDraft.trim() || null,
       });
       showNotice(
         mode === 'create'
-          ? `Space created: ${res.spaceId}`
-          : `Joined space: ${res.spaceId}`,
+          ? t('sync.space.spaceCreated', { spaceId: res.spaceId })
+          : t('sync.space.spaceJoined', { spaceId: res.spaceId }),
       );
     } catch (error) {
       showNotice(error instanceof Error ? error.message : String(error), true);
@@ -209,10 +292,12 @@ export function WebDavSyncSettingsPage({
     try {
       const res = await coordinator.syncNow('manual');
       if (!res.ok) {
-        showNotice(res.error ?? 'Sync failed', true);
+        showNotice(res.error ?? t('sync.errors.syncFailed'), true);
       } else {
         showNotice(t('sync.status.idle'));
       }
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : String(error), true);
     } finally {
       setBusy(false);
     }
@@ -223,10 +308,12 @@ export function WebDavSyncSettingsPage({
     try {
       const res = await coordinator.confirmFirstSync(conflictChoices);
       if (!res.ok) {
-        showNotice(res.error ?? 'First sync failed', true);
+        showNotice(res.error ?? t('sync.errors.firstSyncFailed'), true);
       } else {
         showNotice(t('sync.status.idle'));
       }
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : String(error), true);
     } finally {
       setBusy(false);
     }
@@ -237,10 +324,12 @@ export function WebDavSyncSettingsPage({
     try {
       const res = await coordinator.resolveConflicts(conflictChoices);
       if (!res.ok) {
-        showNotice(res.error ?? 'Conflict resolution failed', true);
+        showNotice(res.error ?? t('sync.errors.conflictResolveFailed'), true);
       } else {
         showNotice(t('sync.status.idle'));
       }
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : String(error), true);
     } finally {
       setBusy(false);
     }
@@ -290,13 +379,15 @@ export function WebDavSyncSettingsPage({
         confirmSpaceId: clearRemote ? clearConfirmInput.trim() : null,
       });
       if (!res.unbound) {
-        showNotice(res.error ?? 'Unbind failed', true);
+        showNotice(res.error ?? t('sync.errors.unbindFailed'), true);
       } else {
         setClearConfirmInput('');
         showNotice(
           res.remoteCleared ? t('sync.danger.clearedSuccess') : t('sync.danger.unboundSuccess'),
         );
       }
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : String(error), true);
     } finally {
       setBusy(false);
     }
@@ -335,11 +426,11 @@ export function WebDavSyncSettingsPage({
           onChange={(checked) => void handleToggleEnabled(checked)}
         />
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
             {snap.online ? (
-              <Cloud className="h-4 w-4 text-accent" />
+              <Cloud className="h-4 w-4 shrink-0 text-accent" />
             ) : (
-              <CloudOff className="h-4 w-4 text-amber-500" />
+              <CloudOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             )}
             <span className="font-medium text-text-primary">
               {t(`sync.status.${snap.state}`)}
@@ -363,7 +454,7 @@ export function WebDavSyncSettingsPage({
               onClick={() => void handleSyncNow()}
               className={settingsPrimaryButtonClass}
             >
-              <RefreshCw className={clsx('h-3.5 w-3.5', snap.state === 'syncing' && 'animate-spin')} />
+              <RefreshCw className={clsx('h-4 w-4', snap.state === 'syncing' && 'animate-spin')} />
               <span>{t('sync.actions.syncNow')}</span>
             </button>
             <button
@@ -374,12 +465,12 @@ export function WebDavSyncSettingsPage({
             >
               {snap.config.paused ? (
                 <>
-                  <Play className="h-3.5 w-3.5" />
+                  <Play className="h-4 w-4" />
                   <span>{t('sync.actions.resume')}</span>
                 </>
               ) : (
                 <>
-                  <Pause className="h-3.5 w-3.5" />
+                  <Pause className="h-4 w-4" />
                   <span>{t('sync.actions.pause')}</span>
                 </>
               )}
@@ -387,14 +478,20 @@ export function WebDavSyncSettingsPage({
           </div>
         </div>
         {!snap.online && (
-          <div className="px-4 py-2.5 text-xs text-amber-600 dark:text-amber-300 bg-amber-500/10">
+          <div
+            role="status"
+            className="px-4 py-2.5 text-xs text-amber-600 dark:text-amber-300 bg-amber-500/10"
+          >
             {t('sync.status.offlineNotice')}
           </div>
         )}
         {snap.lastError && (
-          <div className="flex items-start gap-2 px-4 py-2.5 text-xs text-error bg-error/10">
+          <div
+            role="alert"
+            className="flex items-start gap-2 px-4 py-2.5 text-xs text-error bg-error/10"
+          >
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-            <span>
+            <span className="min-w-0 break-words">
               {snap.lastErrorCode ? `[${snap.lastErrorCode}] ` : ''}
               {snap.lastError}
             </span>
@@ -404,7 +501,10 @@ export function WebDavSyncSettingsPage({
 
       {/* Security Banner: Pending Remote AI Base URL Change Confirmations */}
       {snap.pendingBaseUrlChanges.length > 0 && (
-        <div className="rounded-2xl border border-amber-500/50 bg-amber-500/10 p-4 space-y-3">
+        <div
+          role="alert"
+          className="rounded-2xl border border-amber-500/50 bg-amber-500/10 p-4 space-y-3"
+        >
           <div className="flex items-center gap-2 text-sm font-semibold text-amber-700 dark:text-amber-300">
             <ShieldAlert className="h-4 w-4" />
             <span>{t('sync.security.baseUrlTitle')}</span>
@@ -444,7 +544,10 @@ export function WebDavSyncSettingsPage({
 
       {/* Missing Required Battle Assets / Optional Pending Attachments */}
       {snap.missingAssets.missingRequiredBattleBlobs.length > 0 && (
-        <div className="rounded-2xl border border-error/40 bg-error/10 p-4 space-y-2">
+        <div
+          role="alert"
+          className="rounded-2xl border border-error/40 bg-error/10 p-4 space-y-2"
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-error">
               <AlertTriangle className="h-4 w-4" />
@@ -540,13 +643,14 @@ export function WebDavSyncSettingsPage({
                     <button
                       key={opt}
                       type="button"
+                      aria-pressed={chosen === opt}
                       onClick={() =>
                         setConflictChoices((prev) => ({ ...prev, [c.conflictId]: opt }))
                       }
                       className={clsx(
-                        'rounded-lg border px-2.5 py-1 text-xs transition-colors',
+                        'inline-flex min-h-[40px] items-center rounded-xl border px-3 py-2 text-xs font-medium transition-colors',
                         chosen === opt
-                          ? 'border-accent bg-accent text-white'
+                          ? 'border-accent accent-action'
                           : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover',
                       )}
                     >
@@ -635,10 +739,10 @@ export function WebDavSyncSettingsPage({
               : undefined
           }
           control={
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <input
                 type="password"
-                className={settingsInputClass}
+                className={clsx(settingsInputClass, 'min-w-0 flex-1')}
                 value={passwordDraft}
                 placeholder={t('sync.connection.passwordPlaceholder')}
                 onChange={(e) => setPasswordDraft(e.target.value)}
@@ -647,8 +751,8 @@ export function WebDavSyncSettingsPage({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void handleSave({ clearPassword: true })}
-                  className={settingsSecondaryButtonClass}
+                  onClick={() => setPendingConfirm({ kind: 'clearPassword' })}
+                  className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
                 >
                   {t('sync.connection.clearPassword')}
                 </button>
@@ -683,11 +787,11 @@ export function WebDavSyncSettingsPage({
               : undefined
           }
           control={
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <KeyRound className="h-4 w-4 shrink-0 text-text-muted" />
               <input
                 type="password"
-                className={settingsInputClass}
+                className={clsx(settingsInputClass, 'min-w-0 flex-1')}
                 value={passphraseDraft}
                 placeholder={t('sync.connection.passphrasePlaceholder')}
                 onChange={(e) => setPassphraseDraft(e.target.value)}
@@ -696,8 +800,8 @@ export function WebDavSyncSettingsPage({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void handleSave({ clearPassphrase: true })}
-                  className={settingsSecondaryButtonClass}
+                  onClick={() => setPendingConfirm({ kind: 'clearPassphrase' })}
+                  className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
                 >
                   {t('sync.connection.clearPassphrase')}
                 </button>
@@ -712,7 +816,7 @@ export function WebDavSyncSettingsPage({
             onClick={() => void handleTestConnection()}
             className={settingsSecondaryButtonClass}
           >
-            <RefreshCw className={clsx('h-3.5 w-3.5', testing && 'animate-spin')} />
+            <RefreshCw className={clsx('h-4 w-4', testing && 'animate-spin')} />
             <span>
               {testing ? t('sync.actions.testing') : t('sync.actions.testConnection')}
             </span>
@@ -750,7 +854,10 @@ export function WebDavSyncSettingsPage({
           )}
 
           {degraded && (
-            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300"
+            >
               {t('sync.connection.degradedWarning')}
             </div>
           )}
@@ -779,42 +886,89 @@ export function WebDavSyncSettingsPage({
           }
         />
         <SettingsControlRow
-          title={t('sync.space.linkedProfile')}
+          stacked
+          title={t('sync.space.linkedScopesTitle')}
+          subtitle={t('sync.space.linkedScopesDesc')}
           control={
-            <input
-              type="text"
-              className={clsx(settingsInputClass, 'w-44')}
-              value={linkedProfileId}
-              onChange={(e) => {
-                setLinkedProfileId(e.target.value);
-                setDirty(true);
-              }}
-            />
-          }
-        />
-        <SettingsControlRow
-          title={t('sync.space.linkedRegion')}
-          control={
-            <select
-              className={settingsSelectClass}
-              value={linkedRegion}
-              onChange={(e) => {
-                setLinkedRegion(e.target.value);
-                setDirty(true);
-              }}
-            >
-              {(['CN', 'JP', 'NA', 'TW', 'KR'] as const).map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
+            <div className="space-y-2.5" data-testid="fgaa-sync-linked-scopes">
+              <div className="flex flex-wrap gap-2">
+                {normalizedScopes.map((sc, idx) => (
+                  <div
+                    key={`${sc.profileId}:${sc.region}`}
+                    className={clsx(
+                      'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-border bg-bg-primary pl-2.5 text-xs',
+                      normalizedScopes.length > 1 ? 'pr-0.5' : 'pr-2.5',
+                    )}
+                  >
+                    <span className="font-mono font-medium text-text-primary">{sc.profileId}</span>
+                    <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                      {sc.region}
+                    </span>
+                    {idx === 0 && (
+                      <span className="text-[10px] text-text-muted">
+                        ({t('sync.space.primaryScopeBadge')})
+                      </span>
+                    )}
+                    {normalizedScopes.length > 1 && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleRemoveScope(idx)}
+                        className="ml-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-bg-hover hover:text-error"
+                        aria-label={t('sync.space.removeScope')}
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  className={clsx(settingsInputClass, 'w-40')}
+                  value={newScopeProfileId}
+                  placeholder={t('sync.space.profilePlaceholder')}
+                  onChange={(e) => setNewScopeProfileId(e.target.value)}
+                />
+                <select
+                  aria-label={t('sync.space.regionSelectAria')}
+                  className={settingsSelectClass}
+                  value={newScopeRegion}
+                  onChange={(e) => setNewScopeRegion(e.target.value)}
+                >
+                  {(['CN', 'JP', 'NA', 'TW', 'KR'] as const).map((r) => (
+                    <option key={r} value={r}>
+                      {t(`sync.regions.${r}`)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleAddScope}
+                  className={settingsSecondaryButtonClass}
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>{t('sync.space.addScope')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleDetectLocalScopes()}
+                  className={settingsSecondaryButtonClass}
+                >
+                  <Sparkles className="h-4 w-4" />
+                  <span>{t('sync.space.detectLocalScopes')}</span>
+                </button>
+              </div>
+            </div>
           }
         />
         <div className="px-4 py-3 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-text-secondary">{t('sync.space.currentSpace')}</span>
-            <span className="font-mono text-text-primary">
+            <span className="shrink-0 text-text-secondary">{t('sync.space.currentSpace')}</span>
+            <span className="min-w-0 break-all font-mono text-text-primary">
               {snap.config.spaceId ?? t('sync.space.noSpace')}
             </span>
           </div>
@@ -830,17 +984,20 @@ export function WebDavSyncSettingsPage({
                     key={sp.spaceId}
                     className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs"
                   >
-                    <div>
-                      <div className="font-mono font-medium text-text-primary">{sp.spaceId}</div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-mono font-medium text-text-primary">
+                        {sp.spaceId}
+                      </div>
                       <div className="text-text-muted">
-                        v{sp.schemaVersion ?? '?'} · {sp.devicesCount ?? 0} devices
+                        v{sp.schemaVersion ?? '?'} ·{' '}
+                        {t('sync.space.devicesCount', { count: sp.devicesCount ?? 0 })}
                       </div>
                     </div>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleInitOrJoin('join', sp.spaceId)}
-                      className={settingsSecondaryButtonClass}
+                      className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
                     >
                       {t('sync.actions.joinSpace')}
                     </button>
@@ -979,7 +1136,7 @@ export function WebDavSyncSettingsPage({
               onClick={() => void coordinator.refreshRecoveryPoints()}
               className={settingsSecondaryButtonClass}
             >
-              <History className="h-3.5 w-3.5" />
+              <History className="h-4 w-4" />
               <span>{t('sync.actions.refreshRecovery')}</span>
             </button>
             <button
@@ -988,7 +1145,7 @@ export function WebDavSyncSettingsPage({
               onClick={() => void handleUploadBackup()}
               className={settingsSecondaryButtonClass}
             >
-              <Upload className="h-3.5 w-3.5" />
+              <Upload className="h-4 w-4" />
               <span>{t('sync.actions.uploadBackup')}</span>
             </button>
             <button
@@ -997,7 +1154,7 @@ export function WebDavSyncSettingsPage({
               onClick={() => void coordinator.refreshBackupSnapshots()}
               className={settingsSecondaryButtonClass}
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download className="h-4 w-4" />
               <span>{t('sync.recovery.backupSnapshotsTitle')}</span>
             </button>
           </div>
@@ -1011,7 +1168,7 @@ export function WebDavSyncSettingsPage({
                   key={pt.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs"
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="font-medium text-text-primary truncate">{pt.summary ?? pt.reason}</div>
                     <div className="text-text-muted">
                       {pt.createdAt} · {pt.reason} · {formatBytes(pt.sizeBytes)}
@@ -1020,8 +1177,14 @@ export function WebDavSyncSettingsPage({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void handleRestorePoint(pt.id)}
-                    className={settingsSecondaryButtonClass}
+                    onClick={() =>
+                      setPendingConfirm({
+                        kind: 'restorePoint',
+                        pointId: pt.id,
+                        label: pt.summary ?? pt.reason,
+                      })
+                    }
+                    className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
                   >
                     {t('sync.actions.restorePoint')}
                   </button>
@@ -1040,7 +1203,7 @@ export function WebDavSyncSettingsPage({
                   key={bk.snapshotId}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs"
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="font-medium text-text-primary truncate">
                       {bk.label || bk.snapshotId}
                     </div>
@@ -1051,8 +1214,14 @@ export function WebDavSyncSettingsPage({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void handleImportBackup(bk.snapshotId)}
-                    className={settingsSecondaryButtonClass}
+                    onClick={() =>
+                      setPendingConfirm({
+                        kind: 'importBackup',
+                        snapshotId: bk.snapshotId,
+                        label: bk.label || bk.snapshotId,
+                      })
+                    }
+                    className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
                   >
                     {t('sync.actions.importBackup')}
                   </button>
@@ -1070,10 +1239,10 @@ export function WebDavSyncSettingsPage({
           <button
             type="button"
             disabled={busy || (!snap.config.spaceId && !snap.config.baseUrl)}
-            onClick={() => void handleUnbind(false)}
+            onClick={() => setPendingConfirm({ kind: 'unbind' })}
             className={settingsSecondaryButtonClass}
           >
-            <Unlink className="h-3.5 w-3.5" />
+            <Unlink className="h-4 w-4" />
             <span>{t('sync.actions.unbind')}</span>
           </button>
         </div>
@@ -1101,12 +1270,72 @@ export function WebDavSyncSettingsPage({
                 'border-error/50 text-error hover:bg-error/10',
               )}
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-4 w-4" />
               <span>{t('sync.actions.clearRemote')}</span>
             </button>
           </div>
         )}
       </SettingsSectionBlock>
+
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={
+          pendingConfirm?.kind === 'clearPassword'
+            ? t('sync.confirm.clearPasswordTitle')
+            : pendingConfirm?.kind === 'clearPassphrase'
+              ? t('sync.confirm.clearPassphraseTitle')
+              : pendingConfirm?.kind === 'restorePoint'
+                ? t('sync.confirm.restorePointTitle')
+                : pendingConfirm?.kind === 'importBackup'
+                  ? t('sync.confirm.importBackupTitle')
+                  : pendingConfirm?.kind === 'unbind'
+                    ? t('sync.confirm.unbindTitle')
+                    : ''
+        }
+        message={
+          pendingConfirm?.kind === 'clearPassword'
+            ? t('sync.confirm.clearPasswordDesc')
+            : pendingConfirm?.kind === 'clearPassphrase'
+              ? t('sync.confirm.clearPassphraseDesc')
+              : pendingConfirm?.kind === 'restorePoint'
+                ? t('sync.confirm.restorePointDesc', { label: pendingConfirm.label })
+                : pendingConfirm?.kind === 'importBackup'
+                  ? t('sync.confirm.importBackupDesc', { label: pendingConfirm.label })
+                  : pendingConfirm?.kind === 'unbind'
+                    ? t('sync.confirm.unbindDesc')
+                    : undefined
+        }
+        confirmText={
+          pendingConfirm?.kind === 'clearPassword'
+            ? t('sync.connection.clearPassword')
+            : pendingConfirm?.kind === 'clearPassphrase'
+              ? t('sync.connection.clearPassphrase')
+              : pendingConfirm?.kind === 'restorePoint'
+                ? t('sync.actions.restorePoint')
+                : pendingConfirm?.kind === 'importBackup'
+                  ? t('sync.actions.importBackup')
+                  : t('sync.actions.unbind')
+        }
+        cancelText={t('translation:common.cancel')}
+        destructive
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          const action = pendingConfirm;
+          setPendingConfirm(null);
+          if (!action) return;
+          if (action.kind === 'clearPassword') {
+            void handleSave({ clearPassword: true });
+          } else if (action.kind === 'clearPassphrase') {
+            void handleSave({ clearPassphrase: true });
+          } else if (action.kind === 'restorePoint') {
+            void handleRestorePoint(action.pointId);
+          } else if (action.kind === 'importBackup') {
+            void handleImportBackup(action.snapshotId);
+          } else if (action.kind === 'unbind') {
+            void handleUnbind(false);
+          }
+        }}
+      />
     </SettingsPaneLayout>
   );
 }

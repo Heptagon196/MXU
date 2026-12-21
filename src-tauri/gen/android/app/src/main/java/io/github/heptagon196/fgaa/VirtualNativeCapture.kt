@@ -4,17 +4,6 @@ import android.os.SystemClock
 import app.tauri.plugin.JSObject
 import org.json.JSONObject
 
-/** Tracks which capture mode (virtual vs local) last owned NativeFrameBridge so touch cleanup never crosses displays. */
-internal object CaptureOwnerTracker {
-    @Volatile private var lastOwnerDisplayId: Int = -1
-
-    fun recordOwner(displayId: Int) {
-        lastOwnerDisplayId = displayId
-    }
-
-    fun isVirtualOwner(): Boolean = lastOwnerDisplayId > 0
-}
-
 /** Pure diagnostics state holder for [VirtualNativeCapture] so clean-stop vs fault-stop semantics are unit-testable. */
 internal class VirtualCaptureDiagnosticsState {
     var error: String = ""
@@ -144,7 +133,7 @@ object VirtualNativeCapture {
                 check(token == revision && starting) { "Virtual capture start cancelled" }
                 val session = NativeFrameBridge.begin(lease.displayId)
                 check(session >= 0) { "Stop the current capture before starting another" }
-                CaptureOwnerTracker.recordOwner(lease.displayId)
+                CaptureOwnerTracker.recordOwner(CaptureBackendKind.VIRTUAL_SHIZUKU, session, lease.displayId)
                 try {
                     check(NativeFrameBridge.publish(session, first.width, first.height, first.bgr)) {
                         "Unable to publish virtual frame"
@@ -268,9 +257,15 @@ object VirtualNativeCapture {
             )
         } else {
             ScreensaverRuntime.onVirtualDisplayStopped()
+            BackgroundPiRecoveryManager.cancelActiveRecovery("virtual_capture_disconnected")
         }
         if (previous != null) {
             TapRuntimeTelemetry.collector.onTouchesCancelled(previous.key.displayId, SystemClock.elapsedRealtime())
+            CaptureOwnerTracker.markDraining(
+                CaptureBackendKind.VIRTUAL_SHIZUKU,
+                previous.key.captureSession,
+                previous.key.displayId,
+            )
             NativeFrameBridge.clear(previous.key.captureSession)
             drainingCount++
             Thread({

@@ -6,7 +6,10 @@ import {
   Check,
   Columns2,
   Copy,
+  Download,
   Edit3,
+  ExternalLink,
+  Info,
   Languages,
   Layers,
   Loader2,
@@ -20,14 +23,23 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { CheckboxInput } from '@/components/FormControls';
+import { ModalDialog } from '@/components/ui/Modal';
 import type { LongTaskRecord } from '../../ai/types';
-import type { WikiServantLore, WikiVoiceLine } from '../chaldeaDataStore';
+import {
+  normalizeWikiAiTargetLang,
+  type WikiServantLore,
+  type WikiVoiceLine,
+} from '../chaldeaDataStore';
+import type { ResolvedTextField, ResolvedVoiceTranscript } from '../localization/types';
 import {
   VOICE_MODEL_SPECS,
   type VoiceAsrStatus,
   type VoiceCaptionSourceKind,
   type VoiceModelId,
+  type VoiceSourceProvenanceInfo,
   type VoiceTranscriptRecord,
+  type VoiceZhSourceKind,
 } from './types';
 import { resolveVoiceAudioPlan, resolveVoiceLineDisplay } from './voiceBridge';
 import { planVoiceBatch } from './voiceBatchRunner';
@@ -42,6 +54,8 @@ export interface VoiceAsrTopBarProps {
   onToggleInitialPrompt: (enabled: boolean) => void;
   onOpenModelPanel: () => void;
   onOpenBatchModal: () => void;
+  onOpenCommunityDownload?: () => void;
+  communityCoveredCount?: number;
   batchTask: LongTaskRecord | null;
   onPauseBatch: (taskId: string) => void;
   onResumeBatch: (taskId: string) => void;
@@ -55,6 +69,8 @@ export function VoiceAsrTopBar({
   onToggleInitialPrompt,
   onOpenModelPanel,
   onOpenBatchModal,
+  onOpenCommunityDownload,
+  communityCoveredCount = 0,
   batchTask,
   onPauseBatch,
   onResumeBatch,
@@ -63,6 +79,7 @@ export function VoiceAsrTopBar({
 }: VoiceAsrTopBarProps) {
   const { t } = useTranslation('fgaa');
   const activeSpec = status.activeModelId ? VOICE_MODEL_SPECS[status.activeModelId] : null;
+  const hasAnyModelInstalled = status.models.some((m) => m.installed);
   const batchRunning = batchTask?.status === 'running' || batchTask?.status === 'pausing';
   const batchPaused = batchTask?.status === 'paused' || batchTask?.status === 'failed';
 
@@ -81,7 +98,11 @@ export function VoiceAsrTopBar({
             }`}
           >
             <Settings2 size={12} />
-            <span>{activeSpec ? activeSpec.titleZh : t('voiceAsr.modelNotEnabled')}</span>
+            <span>
+              {activeSpec
+                ? t(`voiceAsr.models.${activeSpec.id}.title`, { defaultValue: activeSpec.titleZh })
+                : t('voiceAsr.modelNotEnabled')}
+            </span>
           </button>
           <span className="text-[10px] text-text-muted hidden sm:inline">
             {t('voiceAsr.deviceSpecNotice')}
@@ -89,14 +110,30 @@ export function VoiceAsrTopBar({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenCommunityDownload && (
+            <button
+              type="button"
+              onClick={onOpenCommunityDownload}
+              data-testid="voice-import-community-btn"
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                !hasAnyModelInstalled
+                  ? 'border-accent accent-action shadow-xs hover:opacity-95'
+                  : 'border-teal-500/40 bg-teal-500/12 text-teal-700 dark:text-teal-300 hover:bg-teal-500/20'
+              }`}
+            >
+              <Download size={12} />
+              <span>
+                {t('voiceAsr.line.importCommunityShortcut', '导入本从者语音转写 / 汉化')}
+                {communityCoveredCount > 0 ? ` (${communityCoveredCount})` : ''}
+              </span>
+            </button>
+          )}
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-text-secondary select-none">
-            <input
-              type="checkbox"
+            <CheckboxInput
               checked={useInitialPrompt}
               onChange={(e) => onToggleInitialPrompt(e.target.checked)}
-              className="rounded border-border"
             />
-            <span>专有名词提示词</span>
+            <span>{t('voiceAsr.line.promptShort', '专有名词提示词')}</span>
           </label>
           <button
             type="button"
@@ -111,6 +148,28 @@ export function VoiceAsrTopBar({
           </button>
         </div>
       </div>
+
+      {/* Highlighted Community Shortcut Hint when Whisper model is not downloaded yet (§8 #3) */}
+      {onOpenCommunityDownload && !hasAnyModelInstalled && missingJpCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent/8 px-3 py-1.5 text-[11px] text-text-secondary">
+          <span className="flex items-center gap-1.5">
+            <Info size={12} className="shrink-0 text-accent" />
+            <span>
+              {t(
+                'voiceAsr.line.importCommunityHintNoModel',
+                '可先直接从社区下载他人已转写台词，无需下载本地 Whisper 模型',
+              )}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={onOpenCommunityDownload}
+            className="shrink-0 font-semibold text-accent hover:underline"
+          >
+            {t('voiceAsr.line.importCommunityShortcut', '导入本从者语音转写 / 汉化')}
+          </button>
+        </div>
+      )}
 
       {/* Active / Paused Batch Progress Banner */}
       {batchTask && (batchRunning || batchPaused) && (
@@ -154,7 +213,7 @@ export function VoiceAsrTopBar({
               <button
                 type="button"
                 onClick={() => onResumeBatch(batchTask.taskId)}
-                className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent text-white px-2 py-1 text-[11px] hover:opacity-90"
+                className="inline-flex items-center gap-1 rounded-lg border border-accent/40 accent-action px-2 py-1 text-[11px] hover:opacity-90"
               >
                 <Play size={11} />
                 <span>{t('voiceAsr.batch.resume')}</span>
@@ -184,6 +243,11 @@ export interface VoiceLineAsrControlsProps {
   lineName: string;
   transcript: VoiceTranscriptRecord | null;
   aiTranslatedZh: string | null;
+  communityVoice?: ResolvedVoiceTranscript | null;
+  resolvedZhField?: ResolvedTextField | null;
+  manualZhText?: string | null;
+  overlayEnabled?: boolean;
+  voiceJpPriority?: 'community_proofread_first' | 'local_asr_first';
   status: VoiceAsrStatus;
   isPlaying: boolean;
   playingSegmentLabel?: string | null;
@@ -201,10 +265,42 @@ export interface VoiceLineAsrControlsProps {
   onSaveRevision: (line: WikiVoiceLine, revisedText: string, baseModelId?: VoiceModelId | null) => Promise<void>;
   onRestoreOriginal: (line: WikiVoiceLine, preferredModelId?: VoiceModelId | null) => Promise<void>;
   onTranslateAi: (line: WikiVoiceLine, japaneseText: string) => Promise<void>;
+  onSaveManualZh?: (line: WikiVoiceLine, text: string | null) => Promise<void>;
 }
 
-function SourceTag({ kind }: { kind: VoiceCaptionSourceKind | 'ai' }) {
+function buildProvenanceTooltip(
+  provenance: VoiceSourceProvenanceInfo | null | undefined,
+  t: (key: string, defaultValue: string) => string,
+): string | undefined {
+  if (!provenance) return undefined;
+  const parts: string[] = [];
+  if (provenance.sourceLabel) {
+    parts.push(`${t('voiceAsr.line.provenanceSource', '来源')}: ${provenance.sourceLabel}`);
+  }
+  if (provenance.author) {
+    parts.push(`${t('voiceAsr.line.provenanceAuthor', '作者')}: ${provenance.author}`);
+  }
+  if (provenance.model) {
+    parts.push(`${t('voiceAsr.line.provenanceModel', '模型')}: ${provenance.model}`);
+  }
+  if (provenance.updatedAt) {
+    parts.push(`${t('voiceAsr.line.provenanceUpdatedAt', '更新')}: ${provenance.updatedAt.slice(0, 10)}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
+function SourceTag({
+  kind,
+  provenance,
+  isZh = false,
+}: {
+  kind: VoiceCaptionSourceKind | VoiceZhSourceKind;
+  provenance?: VoiceSourceProvenanceInfo | null;
+  isZh?: boolean;
+}) {
   const { t } = useTranslation('fgaa');
+  const [popoverOpen, setPopoverOpen] = useState(false);
+
   const meta = (() => {
     switch (kind) {
       case 'upstream':
@@ -227,19 +323,111 @@ function SourceTag({ kind }: { kind: VoiceCaptionSourceKind | 'ai' }) {
           label: t('voiceAsr.line.sources.manual'),
           cls: 'border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300',
         };
+      case 'local_manual':
+        return {
+          label: t('voiceAsr.line.sources.localManual', '本机手改'),
+          cls: 'border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300',
+        };
       case 'ai':
         return {
           label: t('voiceAsr.line.sources.aiTranslation'),
           cls: 'border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300',
         };
+      case 'community_proofread':
+        return {
+          label: isZh
+            ? t('voiceAsr.line.sources.communityZhProofread', '社区人工汉化')
+            : t('voiceAsr.line.sources.communityProofread', '社区校对'),
+          cls: 'border-teal-500/40 bg-teal-500/12 text-teal-700 dark:text-teal-300',
+        };
+      case 'community_asr':
+        return {
+          label: t('voiceAsr.line.sources.communityAsr', '社区转写'),
+          cls: 'border-cyan-500/40 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300',
+        };
+      case 'community_ai':
+        return {
+          label: t('voiceAsr.line.sources.communityAi', '社区 AI 汉化'),
+          cls: 'border-blue-500/40 bg-blue-500/12 text-blue-700 dark:text-blue-300',
+        };
     }
   })();
 
+  const tooltip = buildProvenanceTooltip(provenance, (k, d) => t(k, d));
+  const hasPopoverDetails = Boolean(
+    provenance &&
+      (provenance.sourceLabel ||
+        provenance.author ||
+        provenance.model ||
+        provenance.updatedAt ||
+        provenance.originUrl),
+  );
+
+  if (!hasPopoverDetails) {
+    return (
+      <span
+        title={tooltip}
+        className={`inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${meta.cls}`}
+      >
+        {meta.label}
+      </span>
+    );
+  }
+
   return (
-    <span
-      className={`inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${meta.cls}`}
-    >
-      {meta.label}
+    <span className="relative inline-flex shrink-0 items-center">
+      <button
+        type="button"
+        title={tooltip}
+        onClick={() => setPopoverOpen((v) => !v)}
+        className={`inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none hover:opacity-85 transition ${meta.cls}`}
+      >
+        <span>{meta.label}</span>
+      </button>
+      {popoverOpen && (
+        <div
+          className="mxu-overlay-surface absolute left-0 top-full z-30 mt-1 w-60 rounded-xl border border-border bg-bg-secondary p-2.5 text-[11px] text-text-primary shadow-xl space-y-1"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold truncate">{provenance!.sourceLabel}</span>
+            <button
+              type="button"
+              aria-label={t('wiki.voiceModal.closeSourcePopoverAria')}
+              onClick={() => setPopoverOpen(false)}
+              className="text-text-muted hover:text-text-primary"
+            >
+              <X size={11} />
+            </button>
+          </div>
+          {provenance!.author && (
+            <div className="text-[10px] text-text-secondary">
+              {t('voiceAsr.line.provenanceAuthor', '作者')}：{provenance!.author}
+            </div>
+          )}
+          {provenance!.model && (
+            <div className="text-[10px] text-text-secondary">
+              {t('voiceAsr.line.provenanceModel', '模型')}：{provenance!.model}
+            </div>
+          )}
+          {provenance!.updatedAt && (
+            <div className="text-[10px] text-text-muted font-mono">
+              {t('voiceAsr.line.provenanceUpdatedAt', '更新')}：{provenance!.updatedAt.slice(0, 19).replace('T', ' ')}
+            </div>
+          )}
+          {provenance!.originUrl && (
+            <a
+              href={provenance!.originUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-[10px] font-medium text-accent hover:underline"
+            >
+              <ExternalLink size={10} />
+              <span className="truncate">{provenance!.originUrl}</span>
+            </a>
+          )}
+        </div>
+      )}
     </span>
   );
 }
@@ -249,6 +437,11 @@ export function VoiceLineAsrControls({
   lineName,
   transcript,
   aiTranslatedZh,
+  communityVoice,
+  resolvedZhField,
+  manualZhText,
+  overlayEnabled = true,
+  voiceJpPriority = 'community_proofread_first',
   status,
   isPlaying,
   playingSegmentLabel,
@@ -259,11 +452,16 @@ export function VoiceLineAsrControls({
   onSaveRevision,
   onRestoreOriginal,
   onTranslateAi,
+  onSaveManualZh,
 }: VoiceLineAsrControlsProps) {
-  const { t } = useTranslation('fgaa');
+  const { t, i18n } = useTranslation('fgaa');
+  const isJapaneseUi = normalizeWikiAiTargetLang(i18n.language) === 'ja-JP';
   const [editing, setEditing] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [editingZh, setEditingZh] = useState(false);
+  const [draftZhText, setDraftZhText] = useState('');
+  const [savingZhEdit, setSavingZhEdit] = useState(false);
   const [showCompare, setShowCompare] = useState(false);
 
   const audioPlan = useMemo(() => resolveVoiceAudioPlan(line), [line]);
@@ -272,10 +470,26 @@ export function VoiceLineAsrControls({
       resolveVoiceLineDisplay({
         line,
         transcript,
-        aiTranslatedZh,
+        aiTranslatedZh: isJapaneseUi ? null : aiTranslatedZh,
         activeModelId: status.activeModelId,
+        communityVoice,
+        resolvedZhField: isJapaneseUi ? null : resolvedZhField,
+        manualZhText: isJapaneseUi ? null : manualZhText,
+        voiceJpPriority,
+        overlayEnabled,
       }),
-    [line, transcript, aiTranslatedZh, status.activeModelId],
+    [
+      line,
+      transcript,
+      isJapaneseUi,
+      aiTranslatedZh,
+      status.activeModelId,
+      communityVoice,
+      resolvedZhField,
+      manualZhText,
+      voiceJpPriority,
+      overlayEnabled,
+    ],
   );
 
   const otherModelId: VoiceModelId | null = useMemo(() => {
@@ -297,12 +511,12 @@ export function VoiceLineAsrControls({
       await navigator.clipboard.writeText(parts.join('\n'));
       toast.success(t('voiceAsr.line.copied'));
     } catch {
-      toast.error('复制失败');
+      toast.error(t('voiceAsr.line.copyFailed', '复制失败'));
     }
   };
 
-  const handleStartEdit = () => {
-    setDraftText(resolved.displayJp ?? '');
+  const handleStartEdit = (initialText?: string) => {
+    setDraftText(initialText ?? resolved.displayJp ?? '');
     setEditing(true);
   };
 
@@ -318,6 +532,19 @@ export function VoiceLineAsrControls({
     }
   };
 
+  const handleSaveZhEdit = async () => {
+    if (!onSaveManualZh) return;
+    const trimmed = draftZhText.trim();
+    if (!trimmed) return;
+    setSavingZhEdit(true);
+    try {
+      await onSaveManualZh(line, trimmed);
+      setEditingZh(false);
+    } finally {
+      setSavingZhEdit(false);
+    }
+  };
+
   return (
     <div className="space-y-2 p-3.5" data-testid={`voice-line-${line.key}`}>
       {/* Line Header & Audio Playback Button */}
@@ -329,7 +556,21 @@ export function VoiceLineAsrControls({
               {line.condHint}
             </span>
           )}
-          {resolved.jpSourceKind && <SourceTag kind={resolved.jpSourceKind} />}
+          {resolved.jpSourceKind && (
+            <SourceTag kind={resolved.jpSourceKind} provenance={resolved.jpProvenance} />
+          )}
+          {resolved.audioShaMismatch && (
+            <span
+              title={t(
+                'voiceAsr.line.audioShaMismatchHint',
+                '社区转写所基于的音频摘要与本机已缓存音频不一致，仅供参考，建议试听核对。',
+              )}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-800 dark:text-amber-200"
+            >
+              <AlertTriangle size={10} />
+              {t('voiceAsr.line.audioShaMismatch', '音频版本可能有差异')}
+            </span>
+          )}
           {resolved.unreliable && (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 dark:text-amber-200">
               <AlertTriangle size={10} />
@@ -344,17 +585,17 @@ export function VoiceLineAsrControls({
             onClick={() => onToggleAudio(line)}
             className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
               isPlaying
-                ? 'border-accent bg-accent text-white'
+                ? 'border-accent accent-action'
                 : 'border-border bg-bg-primary text-text-secondary hover:border-accent/60 hover:text-accent'
             }`}
           >
             {isPlaying ? <Pause size={11} /> : <Volume2 size={11} />}
             <span>
               {isPlaying
-                ? playingSegmentLabel || '停止'
+                ? playingSegmentLabel || t('voiceAsr.line.stopAudio', '停止')
                 : audioPlan.segments.length > 1
                   ? t('voiceAsr.line.playMultiSegment', { count: audioPlan.segments.length })
-                  : '语音'}
+                  : t('voiceAsr.line.playVoice', '语音')}
             </span>
           </button>
         ) : (
@@ -363,7 +604,7 @@ export function VoiceLineAsrControls({
             title={t('voiceAsr.line.emptyAudioTrack')}
           >
             <VolumeX size={10} />
-            <span>无音频</span>
+            <span>{t('voiceAsr.line.noAudio', '无音频')}</span>
           </span>
         )}
       </div>
@@ -406,7 +647,7 @@ export function VoiceLineAsrControls({
             value={draftText}
             onChange={(e) => setDraftText(e.target.value)}
             rows={3}
-            className="w-full rounded-lg border border-border bg-bg-secondary px-2.5 py-2 text-xs text-text-primary focus:border-accent focus:outline-none"
+            className="w-full rounded-lg border border-border bg-bg-secondary px-2.5 py-2 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           />
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] text-text-muted">
@@ -425,7 +666,7 @@ export function VoiceLineAsrControls({
                 type="button"
                 disabled={savingEdit || !draftText.trim()}
                 onClick={() => void handleSaveEdit()}
-                className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-white"
+                className="inline-flex items-center gap-1 rounded-lg accent-action px-2.5 py-1 text-[11px] font-medium"
               >
                 {savingEdit && <Loader2 size={11} className="animate-spin" />}
                 <span>{t('voiceAsr.line.saveEdit')}</span>
@@ -437,7 +678,9 @@ export function VoiceLineAsrControls({
         <div className="rounded-xl bg-bg-primary/80 px-3 py-2 space-y-1">
           <div className="flex items-center gap-1.5 text-[10px] font-semibold text-text-muted">
             <span>{t('voiceAsr.line.jaLabel')}</span>
-            {resolved.jpSourceKind && <SourceTag kind={resolved.jpSourceKind} />}
+            {resolved.jpSourceKind && (
+              <SourceTag kind={resolved.jpSourceKind} provenance={resolved.jpProvenance} />
+            )}
           </div>
           <p className="text-xs leading-relaxed text-text-primary whitespace-pre-line">
             {resolved.displayJp}
@@ -447,79 +690,206 @@ export function VoiceLineAsrControls({
         <p className="text-[11px] text-text-muted">{t('voiceAsr.line.missingJpPlaceholder')}</p>
       ) : null}
 
-      {/* Chinese Caption Display (Upstream CN prioritized over AI translation) */}
-      {resolved.displayZh && resolved.displayZh !== resolved.displayJp && (
-        <div className="rounded-xl border border-border/60 bg-bg-primary/60 px-3 py-2 space-y-1">
-          <div className="flex items-center gap-1.5 text-[10px] font-semibold text-text-muted">
-            <span>{t('voiceAsr.line.zhLabel')}</span>
-            {resolved.zhSourceKind && <SourceTag kind={resolved.zhSourceKind} />}
-          </div>
-          <p className="text-xs leading-relaxed text-text-primary whitespace-pre-line">
-            {resolved.displayZh}
-          </p>
-        </div>
-      )}
-
-      {/* Dual-Model Side-by-Side Comparison Panel */}
-      {showCompare && (resolved.smallResult || resolved.kotobaResult) && (
-        <div className="grid grid-cols-1 gap-2 rounded-xl border border-border bg-bg-tertiary/25 p-2.5 sm:grid-cols-2">
-          {(
-            [
-              { id: 'small' as const, label: VOICE_MODEL_SPECS.small.titleZh, res: resolved.smallResult },
-              { id: 'kotoba' as const, label: VOICE_MODEL_SPECS.kotoba.titleZh, res: resolved.kotobaResult },
-            ] as const
-          ).map((item) => (
-            <div
-              key={item.id}
-              className="rounded-lg border border-border bg-bg-primary/90 p-2.5 space-y-1.5 text-xs"
+      {/* Chinese Caption Display or Inline Manual Editor (Upstream CN prioritized over manual/community/AI) */}
+      {editingZh ? (
+        <div className="space-y-2 rounded-xl border border-accent/40 bg-bg-primary p-2.5">
+          <textarea
+            value={draftZhText}
+            onChange={(e) => setDraftZhText(e.target.value)}
+            rows={2}
+            className="w-full rounded-lg border border-border bg-bg-secondary px-2.5 py-2 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          />
+          <div className="flex items-center justify-end gap-1.5">
+            {resolved.zhSourceKind === 'local_manual' && onSaveManualZh && (
+              <button
+                type="button"
+                disabled={savingZhEdit}
+                onClick={() => {
+                  setSavingZhEdit(true);
+                  void onSaveManualZh(line, null)
+                    .then(() => setEditingZh(false))
+                    .finally(() => setSavingZhEdit(false));
+                }}
+                className="mr-auto rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-200"
+              >
+                {t('voiceAsr.line.clearManualZh', '撤销手改')}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={savingZhEdit}
+              onClick={() => setEditingZh(false)}
+              className="rounded-lg border border-border bg-bg-secondary px-2.5 py-1 text-[11px] text-text-secondary"
             >
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="font-semibold text-text-primary text-[11px]">{item.label}</span>
-                {item.res ? (
-                  <button
-                    type="button"
-                    onClick={() => void onRestoreOriginal(line, item.id)}
-                    className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
-                      transcript?.preferredModelId === item.id && !resolved.hasManualRevision
-                        ? 'border-accent bg-accent/15 text-accent'
-                        : 'border-border bg-bg-secondary text-text-secondary hover:border-accent/50'
-                    }`}
-                  >
-                    <Check size={10} />
-                    <span>选用此结果</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={isTranscribing || audioPlan.isEmptyTrack}
-                    onClick={() =>
-                      onTranscribe(line, { modelId: item.id, forceRetranscribe: false })
-                    }
-                    className="rounded-md border border-border bg-bg-secondary px-1.5 py-0.5 text-[10px] text-text-secondary hover:border-accent/50"
-                  >
-                    用此模型转写
-                  </button>
-                )}
-              </div>
-              {item.res ? (
-                <>
-                  <p className="text-[11px] leading-relaxed text-text-primary whitespace-pre-line">
-                    {item.res.text || '（空文本）'}
-                  </p>
-                  <div className="flex flex-wrap gap-2 text-[10px] text-text-muted font-mono">
-                    <span>{item.res.transcribeTimeMs} ms</span>
-                    {item.res.unreliable && (
-                      <span className="text-amber-600 dark:text-amber-300">未可靠识别</span>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <p className="text-[11px] text-text-muted">尚无此模型转写结果</p>
+              {t('voiceAsr.line.cancelEdit')}
+            </button>
+            <button
+              type="button"
+              disabled={savingZhEdit || !draftZhText.trim()}
+              onClick={() => void handleSaveZhEdit()}
+              className="inline-flex items-center gap-1 rounded-lg accent-action px-2.5 py-1 text-[11px] font-medium"
+            >
+              {savingZhEdit && <Loader2 size={11} className="animate-spin" />}
+              <span>{t('voiceAsr.line.saveEdit')}</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        resolved.displayZh &&
+        resolved.displayZh !== resolved.displayJp && (
+          <div className="rounded-xl border border-border/60 bg-bg-primary/60 px-3 py-2 space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold text-text-muted">
+              <span>{t('voiceAsr.line.zhLabel')}</span>
+              {resolved.zhSourceKind && (
+                <SourceTag kind={resolved.zhSourceKind} provenance={resolved.zhProvenance} isZh />
+              )}
+              {resolved.zhStale && (
+                <span className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/40 bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-200">
+                  <AlertTriangle size={9} />
+                  {t('voiceAsr.line.staleZhBadge', '原文已更新，译文可能滞后')}
+                </span>
+              )}
+              {onSaveManualZh && !resolved.upstreamCn && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftZhText(resolved.displayZh ?? '');
+                    setEditingZh(true);
+                  }}
+                  className="ml-auto inline-flex items-center gap-0.5 text-[10px] font-medium text-text-muted hover:text-accent"
+                >
+                  <Edit3 size={10} />
+                  <span>{t('voiceAsr.line.editZh', '编辑中文')}</span>
+                </button>
               )}
             </div>
-          ))}
-        </div>
+            <p className="text-xs leading-relaxed text-text-primary whitespace-pre-line">
+              {resolved.displayZh}
+            </p>
+          </div>
+        )
       )}
+
+      {/* Side-by-Side Comparison Drawer: Small vs Kotoba vs Community Transcript (§6.1 #3) */}
+      {showCompare &&
+        (resolved.smallResult || resolved.kotobaResult || resolved.communityTranscript) && (
+          <div
+            className={`grid grid-cols-1 gap-2 rounded-xl border border-border bg-bg-tertiary/25 p-2.5 ${
+              resolved.communityTranscript ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+            }`}
+            data-testid={`voice-compare-drawer-${line.key}`}
+          >
+            {(
+              [
+                {
+                  id: 'small' as const,
+                  label: t('voiceAsr.models.small.title', {
+                    defaultValue: VOICE_MODEL_SPECS.small.titleZh,
+                  }),
+                  res: resolved.smallResult,
+                },
+                {
+                  id: 'kotoba' as const,
+                  label: t('voiceAsr.models.kotoba.title', {
+                    defaultValue: VOICE_MODEL_SPECS.kotoba.titleZh,
+                  }),
+                  res: resolved.kotobaResult,
+                },
+              ] as const
+            ).map((item) => (
+              <div
+                key={item.id}
+                className="rounded-lg border border-border bg-bg-primary/90 p-2.5 space-y-1.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="font-semibold text-text-primary text-[11px]">{item.label}</span>
+                  {item.res ? (
+                    <button
+                      type="button"
+                      onClick={() => void onRestoreOriginal(line, item.id)}
+                      className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
+                        transcript?.preferredModelId === item.id && !resolved.hasManualRevision
+                          ? 'border-accent bg-accent/15 text-accent'
+                          : 'border-border bg-bg-secondary text-text-secondary hover:border-accent/50'
+                      }`}
+                    >
+                      <Check size={10} />
+                      <span>{t('voiceAsr.line.useThisResult', '选用此结果')}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isTranscribing || audioPlan.isEmptyTrack}
+                      onClick={() =>
+                        onTranscribe(line, { modelId: item.id, forceRetranscribe: false })
+                      }
+                      className="rounded-md border border-border bg-bg-secondary px-1.5 py-0.5 text-[10px] text-text-secondary hover:border-accent/50"
+                    >
+                      {t('voiceAsr.line.transcribeWithModel', '用此模型转写')}
+                    </button>
+                  )}
+                </div>
+                {item.res ? (
+                  <>
+                    <p className="text-[11px] leading-relaxed text-text-primary whitespace-pre-line">
+                      {item.res.text || t('voiceAsr.line.emptyText', '（空文本）')}
+                    </p>
+                    <div className="flex flex-wrap gap-2 text-[10px] text-text-muted font-mono">
+                      <span>{item.res.transcribeTimeMs} ms</span>
+                      {item.res.unreliable && (
+                        <span className="text-amber-600 dark:text-amber-300">
+                          {t('voiceAsr.line.unreliableTag')}
+                        </span>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-text-muted">
+                    {t('voiceAsr.line.noModelResultYet', '尚无此模型转写结果')}
+                  </p>
+                )}
+              </div>
+            ))}
+
+            {/* 3rd Column: Community Transcript + 1-click "基于社区转写微调" */}
+            {resolved.communityTranscript && (
+              <div className="rounded-lg border border-teal-500/40 bg-teal-500/5 p-2.5 space-y-1.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="font-semibold text-teal-700 dark:text-teal-300 text-[11px]">
+                    {t('voiceAsr.line.communityColumnTitle', '社区转写')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleStartEdit(resolved.communityTranscript!.textJp)}
+                    className="inline-flex items-center gap-0.5 rounded-md border border-teal-500/45 bg-bg-primary px-1.5 py-0.5 text-[10px] font-medium text-teal-700 dark:text-teal-300 hover:bg-teal-500/15"
+                  >
+                    <Edit3 size={10} />
+                    <span>{t('voiceAsr.line.refineFromCommunity', '基于社区转写微调')}</span>
+                  </button>
+                </div>
+                <p className="text-[11px] leading-relaxed text-text-primary whitespace-pre-line">
+                  {resolved.communityTranscript.textJp}
+                </p>
+                <div className="flex flex-wrap gap-1.5 text-[10px] text-text-muted">
+                  <span>{resolved.communityTranscript.sourceLabel}</span>
+                  {resolved.communityTranscript.author && (
+                    <span>· {resolved.communityTranscript.author}</span>
+                  )}
+                  {resolved.communityTranscript.updatedAt && (
+                    <span className="font-mono">
+                      · {resolved.communityTranscript.updatedAt.slice(0, 10)}
+                    </span>
+                  )}
+                </div>
+                {resolved.communityTranscript.notes && (
+                  <p className="text-[10px] text-text-secondary">
+                    {resolved.communityTranscript.notes}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
       {/* Action Toolbar */}
       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -559,25 +929,32 @@ export function VoiceLineAsrControls({
           </button>
         )}
 
-        {/* Dual-model compare button */}
-        {!resolved.hasUpstreamJp && (resolved.hasDualModelResults || (resolved.displayJp && otherModelId)) && (
-          <button
-            type="button"
-            onClick={() => setShowCompare((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2 py-1 text-[11px] text-text-secondary hover:border-accent/50 hover:text-accent transition"
-          >
-            <Columns2 size={11} />
-            <span>
-              {showCompare ? t('voiceAsr.line.hideCompare') : t('voiceAsr.line.compareModels')}
-            </span>
-          </button>
-        )}
+        {/* Dual-model + Community compare button */}
+        {!resolved.hasUpstreamJp &&
+          (resolved.hasComparableSources ||
+            resolved.hasDualModelResults ||
+            (resolved.displayJp && otherModelId)) && (
+            <button
+              type="button"
+              onClick={() => setShowCompare((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2 py-1 text-[11px] text-text-secondary hover:border-accent/50 hover:text-accent transition"
+            >
+              <Columns2 size={11} />
+              <span>
+                {showCompare
+                  ? t('voiceAsr.line.hideCompare')
+                  : resolved.communityTranscript
+                    ? t('voiceAsr.line.compareSources', '对比转写')
+                    : t('voiceAsr.line.compareModels')}
+              </span>
+            </button>
+          )}
 
         {/* Manual edit revision (NEVER overwrites upstream JP) */}
         {!resolved.hasUpstreamJp && resolved.displayJp && !editing && (
           <button
             type="button"
-            onClick={handleStartEdit}
+            onClick={() => handleStartEdit()}
             className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2 py-1 text-[11px] text-text-secondary hover:border-accent/50 hover:text-accent transition"
           >
             <Edit3 size={11} />
@@ -597,8 +974,8 @@ export function VoiceLineAsrControls({
           </button>
         )}
 
-        {/* Explicit per-line AI translation to Chinese when Chinese is missing */}
-        {resolved.displayJp && !resolved.upstreamCn && (
+        {/* Explicit per-line AI translation when translation is missing (hidden in ja-JP native mode) */}
+        {!isJapaneseUi && resolved.displayJp && !resolved.upstreamCn && (
           <button
             type="button"
             disabled={isTranslatingAi}
@@ -614,7 +991,7 @@ export function VoiceLineAsrControls({
               {isTranslatingAi
                 ? t('voiceAsr.line.translatingAi')
                 : resolved.zhSourceKind === 'ai'
-                  ? '重新 AI 翻译'
+                  ? t('voiceAsr.line.retranslateAi', '重新 AI 翻译')
                   : t('voiceAsr.line.translateAi')}
             </span>
           </button>
@@ -644,6 +1021,7 @@ export interface VoiceBatchModalProps {
   servantName: string;
   lore: WikiServantLore;
   existingTranscripts: Record<string, VoiceTranscriptRecord>;
+  communityVoiceKeys?: ReadonlySet<string> | readonly string[] | null;
   status: VoiceAsrStatus;
   resumableTask: LongTaskRecord | null;
   onStartBatch: (selectedLineKeys: string[]) => void;
@@ -656,6 +1034,7 @@ export function VoiceBatchModal({
   servantName,
   lore,
   existingTranscripts,
+  communityVoiceKeys,
   status,
   resumableTask,
   onStartBatch,
@@ -664,14 +1043,18 @@ export function VoiceBatchModal({
   onClose,
 }: VoiceBatchModalProps) {
   const { t } = useTranslation('fgaa');
+  const [includeCommunityCovered, setIncludeCommunityCovered] = useState(false);
+
   const plan = useMemo(
     () =>
       planVoiceBatch({
         lore,
         existingTranscripts,
         activeModelId: status.activeModelId,
+        communityVoiceKeys,
+        includeCommunityCovered,
       }),
-    [lore, existingTranscripts, status.activeModelId],
+    [lore, existingTranscripts, status.activeModelId, communityVoiceKeys, includeCommunityCovered],
   );
 
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(
@@ -694,66 +1077,64 @@ export function VoiceBatchModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      className="fixed inset-0 z-[1650] flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
-      onClick={onClose}
+    <ModalDialog
+      open
+      onClose={onClose}
+      ariaLabel={t('wiki.voiceModal.batchDialogAria')}
+      backdropClassName="bg-black/65"
+      panelClassName="max-w-xl"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[85vh] w-full max-w-xl flex-col rounded-2xl border border-border bg-bg-secondary shadow-2xl overflow-hidden"
-      >
-        <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <div>
-            <h3 className="text-sm font-bold text-text-primary">
-              {t('voiceAsr.batch.title')} · {servantName}
-            </h3>
-            <p className="text-[11px] text-text-secondary">
-              {t('voiceAsr.batch.previewSummary', {
-                missingCount: plan.missingJpItems.length,
-                runnableCount: plan.runnableMissingJpItems.length,
-                noAudioCount: plan.missingAudioItems.length,
-              })}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"
-          >
-            <X size={16} />
-          </button>
+      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <div>
+          <h3 className="text-sm font-bold text-text-primary">
+            {t('voiceAsr.batch.title')} · {servantName}
+          </h3>
+          <p className="text-[11px] text-text-secondary">
+            {t('voiceAsr.batch.previewSummary', {
+              missingCount: plan.missingJpItems.length,
+              runnableCount: plan.runnableMissingJpItems.length,
+              noAudioCount: plan.missingAudioItems.length,
+            })}
+          </p>
         </div>
+        <button
+          type="button"
+          aria-label={t('wiki.voiceModal.closeBatchModalAria')}
+          onClick={onClose}
+          className="rounded-lg p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+        >
+          <X size={16} />
+        </button>
+      </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-3">
-          {/* Resumable paused task notice */}
-          {resumableTask && (resumableTask.status === 'paused' || resumableTask.status === 'failed') && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2.5 text-xs">
-              <span className="text-text-primary">
-                {t('voiceAsr.batch.resumeAvailable', {
-                  done: resumableTask.completed ?? 0,
-                  total: resumableTask.total ?? 0,
-                })}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  onResumeBatch(resumableTask.taskId);
-                  onClose();
-                }}
-                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white"
-              >
-                <Play size={12} />
-                <span>{t('voiceAsr.batch.resume')}</span>
-              </button>
-            </div>
-          )}
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
+        {/* Resumable paused task notice */}
+        {resumableTask && (resumableTask.status === 'paused' || resumableTask.status === 'failed') && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2.5 text-xs">
+            <span className="text-text-primary">
+              {t('voiceAsr.batch.resumeAvailable', {
+                done: resumableTask.completed ?? 0,
+                total: resumableTask.total ?? 0,
+              })}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onResumeBatch(resumableTask.taskId);
+                onClose();
+              }}
+              className="inline-flex items-center gap-1 rounded-lg accent-action px-3 py-1.5 text-xs font-semibold"
+            >
+              <Play size={12} />
+              <span>{t('voiceAsr.batch.resume')}</span>
+            </button>
+          </div>
+        )}
 
           {/* Active model check */}
           {!activeSpec ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-200">
-              <span>尚未选择本地转写模型，请先下载或启用模型。</span>
+              <span>{t('voiceAsr.batch.noActiveModelHint', '尚未选择本地转写模型，请先下载或启用模型。')}</span>
               <button
                 type="button"
                 onClick={() => {
@@ -762,16 +1143,35 @@ export function VoiceBatchModal({
                 }}
                 className="rounded-lg border border-amber-600/40 bg-bg-primary px-2.5 py-1 text-xs font-semibold"
               >
-                选择模型
+                {t('voiceAsr.batch.selectModel', '选择模型')}
               </button>
             </div>
           ) : (
             <div className="rounded-xl border border-border bg-bg-primary/70 px-3 py-2 text-[11px] text-text-secondary space-y-1">
               <div className="font-semibold text-text-primary">
-                {t('voiceAsr.batch.activeModel', { model: activeSpec.titleZh })}
+                {t('voiceAsr.batch.activeModel', {
+                  model: t(`voiceAsr.models.${activeSpec.id}.title`, { defaultValue: activeSpec.titleZh }),
+                })}
               </div>
               <p>{t('voiceAsr.batch.modelSwitchNotice')}</p>
             </div>
+          )}
+
+          {/* Community-Covered Skip Opt-in Checkbox (§6.1 #2) */}
+          {plan.communitySkippedItems.length > 0 && (
+            <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-teal-500/35 bg-teal-500/8 px-3 py-2 text-[11px] text-text-primary select-none">
+              <CheckboxInput
+                checked={includeCommunityCovered}
+                onChange={(e) => setIncludeCommunityCovered(e.target.checked)}
+              />
+              <span>
+                {t(
+                  'voiceAsr.batch.includeCommunityCovered',
+                  '包含已有社区转写的条目（用于本机复核对比）',
+                )}
+                {' '}({plan.communitySkippedItems.length})
+              </span>
+            </label>
           )}
 
           {/* Quick Selection Toolbar */}
@@ -793,7 +1193,10 @@ export function VoiceBatchModal({
                 }
                 className="rounded-lg border border-border bg-bg-primary px-2 py-1 text-text-secondary hover:border-accent/50"
               >
-                全选缺失日文 ({plan.runnableMissingJpItems.length})
+                {t('voiceAsr.batch.selectAllMissingJp', {
+                  defaultValue: '全选缺失日文 ({{count}})',
+                  count: plan.runnableMissingJpItems.length,
+                })}
               </button>
               <button
                 type="button"
@@ -811,7 +1214,7 @@ export function VoiceBatchModal({
           {/* Missing JP Lines Preview List */}
           {plan.missingJpItems.length === 0 ? (
             <div className="rounded-xl border border-border bg-bg-primary p-4 text-center text-xs text-text-muted">
-              当前从者所有语音均已有上游日文字幕，无需批量补全。
+              {t('voiceAsr.batch.allHaveUpstreamJp', '当前从者所有语音均已有上游日文字幕，无需批量补全。')}
             </div>
           ) : (
             <div className="divide-y divide-border/70 rounded-xl border border-border bg-bg-primary overflow-hidden">
@@ -826,8 +1229,7 @@ export function VoiceBatchModal({
                     }`}
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <input
-                        type="checkbox"
+                      <CheckboxInput
                         disabled={disabled}
                         checked={checked}
                         onChange={() => toggleKey(item.line.key)}
@@ -839,11 +1241,21 @@ export function VoiceBatchModal({
                     </div>
                     <div className="shrink-0 text-[10px]">
                       {!item.hasAudio ? (
-                        <span className="text-rose-600 dark:text-rose-400">缺失音频</span>
+                        <span className="text-rose-600 dark:text-rose-400">
+                          {t('voiceAsr.batch.statusMissingAudio', '缺失音频')}
+                        </span>
                       ) : item.hasAnyCachedTranscript ? (
-                        <span className="text-emerald-600 dark:text-emerald-400">已缓存（默认跳过）</span>
+                        <span className="text-emerald-600 dark:text-emerald-400">
+                          {t('voiceAsr.batch.statusCachedSkip', '已缓存（默认跳过）')}
+                        </span>
+                      ) : item.hasCommunityTranscript ? (
+                        <span className="text-teal-600 dark:text-teal-400">
+                          {t('voiceAsr.batch.statusCommunitySkip', '已有社区转写（默认跳过）')}
+                        </span>
                       ) : (
-                        <span className="text-text-muted">待补全</span>
+                        <span className="text-text-muted">
+                          {t('voiceAsr.batch.statusPending', '待补全')}
+                        </span>
                       )}
                     </div>
                   </label>
@@ -868,13 +1280,12 @@ export function VoiceBatchModal({
               onStartBatch([...selectedKeys]);
               onClose();
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl accent-action px-4 py-2 text-xs font-semibold hover:opacity-95 disabled:opacity-50"
           >
             <Layers size={13} />
             <span>{t('voiceAsr.batch.start')}</span>
           </button>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

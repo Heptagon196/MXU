@@ -68,6 +68,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useOverlayPresets } from '@/fgaa/useOverlayPresets';
 import { resolveStartupScheduleConfig } from '@/fgaa/startupConfig';
 import { markStartup } from '@/fgaa/startupMetrics';
+import { useShellNavigationStore } from '@/fgaa/shellNavigationStore';
 import { useShallow } from 'zustand/react/shallow';
 // register/unregisterAll 在 useEffect 内动态导入，此处仅声明类型引用
 // （动态导入可避免浏览器环境加载失败）
@@ -188,6 +189,7 @@ const LazyVersionWarningModal = lazy(async () => {
 interface AppShellProps {
   settingsInProductShell?: boolean;
   titleBarInProductShell?: boolean;
+  toasterInProductShell?: boolean;
   automationVisible?: boolean;
   mobileSurface?: 'automation';
 }
@@ -195,6 +197,7 @@ interface AppShellProps {
 function AppContent({
   settingsInProductShell = false,
   titleBarInProductShell = false,
+  toasterInProductShell,
   automationVisible = true,
   mobileSurface,
 }: AppShellProps) {
@@ -218,6 +221,18 @@ function AppContent({
   const [mobileNavSlot, setMobileNavSlot] = useState<HTMLDivElement | null>(null);
   const [mobileScreenshotOpen, setMobileScreenshotOpen] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!mobileSurface) return;
+    const openScreenshot = () => setMobileScreenshotOpen(true);
+    useShellNavigationStore.getState().setAutomationScreenshotHandler(openScreenshot);
+    return () => {
+      const store = useShellNavigationStore.getState();
+      if (store.automationScreenshotHandler === openScreenshot) {
+        store.setAutomationScreenshotHandler(null);
+      }
+    };
+  }, [mobileSurface]);
 
   // 启用 MAA 回调日志监听
   useMaaCallbackLogger();
@@ -1247,7 +1262,7 @@ function AppContent({
       dispatchPendingAutoStartTasks();
     } catch (err) {
       log.error('加载 interface.json 失败:', err);
-      setErrorMessage(err instanceof Error ? err.message : '加载失败');
+      setErrorMessage(err instanceof Error ? err.message : t('fgaa:shell.loadFailed'));
       setLoadingState('error');
       // 加载失败时保持禁用自动持久化，防止错误状态覆盖用户配置
       setConfigPersistenceReady(false);
@@ -2051,16 +2066,22 @@ function AppContent({
     };
   }, []);
 
+  // When hosted inside ProductShell, ProductShell owns the single global <Toaster />.
+  const hideLocalToaster =
+    toasterInProductShell ?? (settingsInProductShell || titleBarInProductShell);
+
   const toaster = (
     <>
       <FocusDialogs />
-      <Toaster
-        theme={resolveThemeMode(theme)}
-        position="bottom-center"
-        toastOptions={{
-          className: '!bg-bg-secondary !text-text-primary !border-border',
-        }}
-      />
+      {!hideLocalToaster && (
+        <Toaster
+          theme={resolveThemeMode(theme)}
+          position="bottom-center"
+          toastOptions={{
+            className: '!bg-bg-secondary !text-text-primary !border-border',
+          }}
+        />
+      )}
     </>
   );
 
@@ -2105,7 +2126,7 @@ function AppContent({
     // 副标题：使用 description（支持国际化）或默认
     const subtitle = projectInterface.description
       ? resolveI18nText(projectInterface.description, translations)
-      : 'MaaFramework 下一代通用 GUI';
+      : t('fgaa:shell.defaultSubtitle');
 
     return { title, subtitle };
   };
@@ -2218,7 +2239,7 @@ function AppContent({
             </>
           ) : mobileSurface ? (
             <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="android-automation">
-              <div className="shrink-0 border-b border-border bg-bg-secondary/70 px-2.5 py-2">
+              <div className="shrink-0 bg-bg-primary px-3 pt-2.5 pb-1">
                 <ConnectionPanel
                   compactMobile
                   onOpenScreenshot={() => setMobileScreenshotOpen(true)}

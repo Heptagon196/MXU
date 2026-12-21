@@ -1,4 +1,16 @@
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import {
+  runLinearPlanOnKernel,
+  runMedusaConditionalBranchesOnKernel,
+  type LinearDriverResult,
+  type MedusaBranchKernelReport,
+} from './laplace/battleIrDriver';
+import { chaldeaBuildBattleBundle } from './laplace/laplaceWorkerClient';
+import { useBattleSessionStore } from './laplace/useBattleSessionStore';
+import type { Formation } from './formation';
+import type { ChaldeaRegion } from './chaldeaConfig';
+import type { BattleQuestRef } from './laplace/types';
 import type {
   WorkspaceCheckIssue,
   WorkspaceCheckJump,
@@ -8,11 +20,62 @@ import type {
 export function FormationWorkspaceCheck({
   report,
   onJump,
+  formation,
+  skillCommand,
+  region = 'cn',
+  questRef,
 }: {
   report: WorkspaceCheckReport;
   onJump(jump: WorkspaceCheckJump): void;
+  formation?: Formation;
+  skillCommand?: string;
+  region?: ChaldeaRegion;
+  questRef?: BattleQuestRef | null;
 }) {
   const { t } = useTranslation('fgaa');
+  const sessionStore = useBattleSessionStore();
+  const [simBusy, setSimBusy] = useState(false);
+  const [simError, setSimError] = useState<string | null>(null);
+  const [linearResult, setLinearResult] = useState<LinearDriverResult | null>(null);
+  const [medusaReports, setMedusaReports] = useState<MedusaBranchKernelReport[] | null>(null);
+
+  const runHeadlessCheck = async () => {
+    if (!formation) return;
+    setSimBusy(true);
+    setSimError(null);
+    try {
+      const effectiveQuest = questRef ?? sessionStore.questRef ?? { questId: 93000001, phase: 3 };
+      const bundle =
+        sessionStore.bundle ??
+        (await chaldeaBuildBattleBundle({
+          region,
+          formation,
+          questRef: effectiveQuest,
+        }));
+      if (skillCommand && skillCommand.trim()) {
+        const res = await runLinearPlanOnKernel({
+          bundle,
+          formation,
+          command: skillCommand,
+        });
+        setLinearResult(res);
+        sessionStore.hydrateExternalSnapshot({
+          sessionId: res.sessionId,
+          snapshot: res.finalSnapshot,
+          formation,
+          questRef: effectiveQuest,
+          region,
+        });
+      } else {
+        const reps = await runMedusaConditionalBranchesOnKernel({ bundle });
+        setMedusaReports(reps);
+      }
+    } catch (reason) {
+      setSimError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setSimBusy(false);
+    }
+  };
 
   const renderSection = (title: string, items: WorkspaceCheckIssue[], isAlert: boolean) => (
     <section className="formation-panel">
@@ -28,7 +91,7 @@ export function FormationWorkspaceCheck({
                 {issue.detail && <span className="formation-muted"> · {issue.detail}</span>}
               </span>
               {issue.jump && (
-                <button onClick={() => onJump(issue.jump!)}>
+                <button type="button" onClick={() => onJump(issue.jump!)}>
                   {t('formation.workspace.check.jumpToIssue')}
                 </button>
               )}
@@ -87,6 +150,38 @@ export function FormationWorkspaceCheck({
         t('formation.workspace.check.warningsTitle', { count: report.warnings.length }),
         report.warnings,
         false,
+      )}
+
+      {formation && (
+        <section className="formation-panel" data-testid="workspace-check-kernel-section">
+          <h3>{t('laplace.cond.kernelSimTitle')}</h3>
+          <button type="button" disabled={simBusy} onClick={() => void runHeadlessCheck()}>
+            {simBusy ? t('laplace.cond.running') : t('laplace.cond.runBranchSim')}
+          </button>
+          {simError && (
+            <p role="alert" className="formation-warning">
+              {simError}
+            </p>
+          )}
+          {linearResult && (
+            <div className="formation-muted" role="status">
+              {linearResult.won ? 'Battle Win' : linearResult.failed ? 'Failed' : 'Completed'} ·{' '}
+              {linearResult.stepsExecuted} steps ·{' '}
+              {linearResult.waveSummaries
+                .map((w) => `W${w.wave}T${w.turn}: ${w.lowDamage.toLocaleString()} DMG / +${w.npGain.toFixed(1)}% NP`)
+                .join(' | ')}
+            </div>
+          )}
+          {medusaReports && (
+            <ul className="formation-diff-list">
+              {medusaReports.map((r) => (
+                <li key={r.scenarioId}>
+                  <strong>{r.label}</strong>: DMG {r.result.lowDamage.toLocaleString()} · NP +{r.result.npGain.toFixed(2)}%
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
     </div>
   );

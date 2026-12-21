@@ -331,6 +331,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
       <nav className="formation-workspace-tabs" aria-label={t('formation.title')}>
         {(['party', 'turns', 'check'] as const).map((tab) => (
           <button
+            type="button"
             key={tab}
             aria-current={workspaceTab === tab ? 'page' : undefined}
             onClick={() => setWorkspaceTab(tab)}
@@ -369,7 +370,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
               data-active={active === index}
               data-support={isSupport}
             >
-              <button className="formation-position" onClick={() => openMember(index)} aria-pressed={active === index}>
+              <button type="button" className="formation-position" onClick={() => openMember(index)} aria-pressed={active === index}>
                 <span>{t('formation.position', { number: index + 1 })}</span>
                 {isSupport && (
                   <b className="fgo-party-card-support-tag">
@@ -378,6 +379,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
                 )}
               </button>
               <button
+                type="button"
                 className="formation-portrait"
                 data-filled={member.svtId !== null}
                 draggable
@@ -418,6 +420,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
                 </div>
               </button>
               <button
+                type="button"
                 className="formation-equip"
                 data-filled={member.ceId !== null}
                 draggable
@@ -526,7 +529,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
       <section className="formation-panel" aria-label={t('formation.supportFilter.effectiveTitle')}>
         <div className="formation-tools">
           <strong>{t('formation.supportFilter.effectiveTitle')}</strong>
-          <button onClick={() => openMember(draft.supportSlot, 'supportFilter')}>
+          <button type="button" onClick={() => openMember(draft.supportSlot, 'supportFilter')}>
             {t('formation.tabs.supportFilter')}
           </button>
         </div>
@@ -572,7 +575,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
             className="fgo-master-bar-avatar"
           />
         )}
-        <button onClick={() => setPicker('mysticCode')}>{t('formation.master')}：{name('mysticCode', draft.mysticCode.id)}</button>
+        <button type="button" onClick={() => setPicker('mysticCode')}>{t('formation.master')}：{name('mysticCode', draft.mysticCode.id)}</button>
         <label>{t('formation.masterLevel')}<input type="number" min={1} max={10} value={draft.mysticCode.level ?? ''} placeholder={t('formation.unconfirmed')}
           onChange={e => { const n = e.target.value === '' ? null : Number(e.target.value); if (n === null || Number.isInteger(n) && n >= 1 && n <= 10) edit(v => { v.mysticCode.level = n; }); }} /></label>
         {draft.mysticCode.id !== null && (
@@ -600,16 +603,23 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
           skillCommand={snapshot.skillCommand}
           entries={entries}
           report={checkReport}
+          region={region}
           onCommit={commit}
         />
       )}
       {!memberOpen && workspaceTab === 'check' && (
-        <FormationWorkspaceCheck report={checkReport} onJump={handleCheckJump} />
+        <FormationWorkspaceCheck
+          report={checkReport}
+          onJump={handleCheckJump}
+          formation={draft}
+          skillCommand={snapshot.skillCommand}
+          region={region}
+        />
       )}
       {memberOpen && <section className="formation-details" aria-label={t('formation.details')}>
         <div className="formation-member-bar">
           <h2>{t('formation.position', { number: active + 1 })}</h2>
-          <button disabled={draft.supportSlot === active} onClick={() => commit(s => {
+          <button type="button" disabled={draft.supportSlot === active} onClick={() => commit(s => {
             const previousSupport = s.formation.supportSlot;
             s.formation.supportSlot = active;
             const metas = structuredClone(s.partyEditor.slots ?? defaultSlotMeta(previousSupport));
@@ -631,10 +641,10 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
           }}><option value="">—</option>{draft.slots.map((_, i) => i !== active && <option key={i} value={i}>{i + 1}</option>)}</select></label>
         </div>
         <nav className="formation-member-tabs" aria-label={t('formation.details')}>
-          {['attributes', 'skills', 'equipment', 'cards', 'advanced', 'supportFilter'].map(tab => <button key={tab}
+          {['attributes', 'skills', 'equipment', 'cards', 'advanced', 'supportFilter'].map(tab => <button type="button" key={tab}
             aria-current={memberTab === tab ? 'page' : undefined} onClick={() => setMemberTab(tab)}>{t(`formation.tabs.${tab}`)}</button>)}
         </nav>
-        {memberTab === 'attributes' && <button className="formation-member-choice" onClick={() => setPicker('servant')}>
+        {memberTab === 'attributes' && <button type="button" className="formation-member-choice" onClick={() => setPicker('servant')}>
           {image('servant', slot.svtId)}{t('formation.chooseServant', { number: active + 1 })} · {name('servant', slot.svtId)}
         </button>}
         <div className="formation-stats">
@@ -693,7 +703,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
               onChange={e => { const n = e.target.value === '' ? null : Number(e.target.value); if (n === null || Number.isInteger(n) && n >= 0 && n <= 2147483647) edit(v => { v.slots[active][key] = n; }); }} />
           </label>)}
           {memberTab === 'attributes' && <p>{t('formation.fixedStatHint')}</p>}
-          {memberTab === 'equipment' && <><button onClick={() => { setEquipTarget('normal'); setPicker('craftEssence'); }}>{t('catalog.kinds.craftEssence')} · {name('craftEssence', slot.ceId)}</button><label>{t('formation.limitBreak')}<select value={slot.ceLimitBreak === null ? '' : String(slot.ceLimitBreak)} onChange={e => edit(v => { v.slots[active].ceLimitBreak = e.target.value === '' ? null : e.target.value === 'true'; })}>
+          {memberTab === 'equipment' && <><button type="button" onClick={() => { setEquipTarget('normal'); setPicker('craftEssence'); }}>{t('catalog.kinds.craftEssence')} · {name('craftEssence', slot.ceId)}</button><label>{t('formation.limitBreak')}<select value={slot.ceLimitBreak === null ? '' : String(slot.ceLimitBreak)} onChange={e => edit(v => { v.slots[active].ceLimitBreak = e.target.value === '' ? null : e.target.value === 'true'; })}>
             <option value="">{t('formation.unconfirmed')}</option><option value="false">{t('formation.no')}</option><option value="true">{t('formation.yes')}</option>
           </select></label>
           </>}
@@ -733,7 +743,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
         )}
         {memberTab === 'equipment' && <><p>{t('formation.extraEquipHint')}</p>
         {(['bondEquip', 'rewardEquip'] as const).map(target => <div className="formation-stats" key={target}>
-          <button onClick={() => { setEquipTarget(target); setPicker('craftEssence'); }}>{t(`formation.${target}`)}：{name('craftEssence', slot[target]?.id ?? null)}</button>
+          <button type="button" onClick={() => { setEquipTarget(target); setPicker('craftEssence'); }}>{t(`formation.${target}`)}：{name('craftEssence', slot[target]?.id ?? null)}</button>
           <label>{t('formation.extraEquipLevel', { kind: t(`formation.${target}`) })}<input type="number" min={1} max={100} value={slot[target]?.level ?? ''} disabled={!slot[target]?.id}
             onChange={e => { const n = e.target.value === '' ? null : Number(e.target.value); if (n === null || Number.isInteger(n) && n >= 1 && n <= 100) edit(v => { if (v.slots[active][target]) v.slots[active][target]!.level = n; }); }} /></label>
           <label>{t('formation.extraEquipMlb', { kind: t(`formation.${target}`) })}<select aria-label={t('formation.extraEquipMlb', { kind: t(`formation.${target}`) })} value={slot[target]?.limitBreak == null ? '' : String(slot[target]?.limitBreak)} disabled={!slot[target]?.id}
@@ -744,12 +754,12 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
         </>}
         {memberTab === 'cards' && <><div className="formation-tools">
           <h3>{t('catalog.kinds.commandCode')}</h3>
-          <button onClick={() => edit(v => { v.slots[active].commandCodeIds = [0, 0, 0, 0, 0]; })}>{t('formation.noCommandCodes')}</button>
+          <button type="button" onClick={() => edit(v => { v.slots[active].commandCodeIds = [0, 0, 0, 0, 0]; })}>{t('formation.noCommandCodes')}</button>
         </div>
         <div className="formation-stats">
           {Array.from({ length: 5 }, (_, card) => {
             const id = slot.commandCodeIds?.[card];
-            return <button key={card} aria-label={t('formation.commandCodeCard', { number: card + 1 })}
+            return <button type="button" key={card} aria-label={t('formation.commandCodeCard', { number: card + 1 })}
               onClick={() => { setCodeCard(card); setPicker('commandCode'); }}>
               {t('formation.commandCodeCard', { number: card + 1 })}：{id == null ? t('formation.unconfirmed') : id === 0 ? t('formation.noCode') : name('commandCode', id)}
             </button>;
@@ -844,12 +854,18 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
       />
     )}
     {formSwitchTargetId !== null && formSwitchPreview && targetFormDescriptor && (
-      <div className="formation-submodal-backdrop">
+      <div
+        className="formation-submodal-backdrop"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setFormSwitchTargetId(null);
+        }}
+      >
         <div
-          className="formation-submodal"
+          className="mxu-overlay-surface formation-submodal"
           role="dialog"
           aria-modal="true"
           aria-label={t('formation.formSwitch.title')}
+          onMouseDown={(event) => event.stopPropagation()}
         >
           <h3>{t('formation.formSwitch.title')}</h3>
           <p className="formation-warning">{t('formation.formSwitch.offlineNotice')}</p>
@@ -937,12 +953,18 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
       </div>
     )}
     {mcClearOpen && mcClearImpact && (
-      <div className="formation-submodal-backdrop">
+      <div
+        className="formation-submodal-backdrop"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setMcClearOpen(false);
+        }}
+      >
         <div
-          className="formation-submodal"
+          className="mxu-overlay-surface formation-submodal"
           role="dialog"
           aria-modal="true"
           aria-label={t('formation.mysticCodeClear.title')}
+          onMouseDown={(event) => event.stopPropagation()}
         >
           <h3>{t('formation.mysticCodeClear.title')}</h3>
           <p role="alert" className="formation-warning">

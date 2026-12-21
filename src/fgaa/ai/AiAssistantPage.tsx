@@ -28,6 +28,7 @@ import {
   Edit3,
   History,
   ListTodo,
+  Loader2,
   MessageSquare,
   Paperclip,
   Pause,
@@ -45,7 +46,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { toast } from 'sonner';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { CheckboxInput, formInputClass } from '@/components/FormControls';
+import { settingsSelectClass } from '@/components/settings/SettingsPrimitives';
+import { ModalDialog } from '@/components/ui/Modal';
+import { SelectInput } from '@/components/ui/SelectInput';
 import { useAppStore } from '@/stores/appStore';
+import { useAndroidServerStore } from '@/stores/androidServerStore';
 import { isTauri } from '@/utils/paths';
 import { SchedulePolicyEditor } from '@/components/SchedulePanel';
 import { useShellNavigationStore, type AssistantSubTab } from '../shellNavigationStore';
@@ -91,7 +99,16 @@ const ALWAYS_EXPOSED_CHAT_TOOLS = [
   'permission.request',
 ] as const;
 
-function groupSessionsByRecency(sessions: ChatSessionRecord[]): Array<{
+function groupSessionsByRecency(
+  sessions: ChatSessionRecord[],
+  labels: {
+    pinned: string;
+    today: string;
+    yesterday: string;
+    last7Days: string;
+    earlier: string;
+  },
+): Array<{
   label: string;
   items: ChatSessionRecord[];
 }> {
@@ -119,11 +136,11 @@ function groupSessionsByRecency(sessions: ChatSessionRecord[]): Array<{
   }
 
   return [
-    { label: '置顶', items: pinned },
-    { label: '今天', items: today },
-    { label: '昨天', items: yesterday },
-    { label: '近 7 天', items: week },
-    { label: '更早', items: earlier },
+    { label: labels.pinned, items: pinned },
+    { label: labels.today, items: today },
+    { label: labels.yesterday, items: yesterday },
+    { label: labels.last7Days, items: week },
+    { label: labels.earlier, items: earlier },
   ].filter((g) => g.items.length > 0);
 }
 
@@ -164,16 +181,25 @@ export function AiAssistantPage() {
 
   const instances = useAppStore((s) => s.instances);
   const activeInstanceId = useAppStore((s) => s.activeInstanceId);
+  const androidRegion = useAndroidServerStore((s) => s.region);
+  const setAndroidRegion = useAndroidServerStore((s) => s.setRegion);
 
   const [regionOverride, setRegionOverride] = useState<GameRegion | null>(null);
+  useEffect(() => {
+    if (!android) {
+      setRegionOverride(null);
+    }
+  }, [android, activeInstanceId]);
+
+  const effectiveOverrideRegion: GameRegion | null = android ? androidRegion : regionOverride;
   const { scope: activeScope, detectedRegion } = useMemo(
     () =>
       resolveActiveProfileScope({
         instances,
         activeInstanceId,
-        overrideRegion: regionOverride,
+        overrideRegion: effectiveOverrideRegion,
       }),
-    [instances, activeInstanceId, regionOverride],
+    [instances, activeInstanceId, effectiveOverrideRegion],
   );
 
   const [config, setConfig] = useState<AiHostConfig>(() => getCachedAiHostConfig());
@@ -217,6 +243,9 @@ export function AiAssistantPage() {
     sessionIds: string[];
     runningJobs: LongTaskRecord[];
   } | null>(null);
+  const [confirmDeleteSessionIds, setConfirmDeleteSessionIds] = useState<string[] | null>(null);
+  const [confirmClearTask, setConfirmClearTask] = useState<LongTaskRecord | null>(null);
+  const [enablingAi, setEnablingAi] = useState(false);
 
   // Schedule instance selector for Long-Term Plans page
   const [scheduleInstanceId, setScheduleInstanceId] = useState<string>(
@@ -230,8 +259,13 @@ export function AiAssistantPage() {
 
   // Subscriptions
   useEffect(() => {
-    void loadAiHostConfig().then(setConfig).catch(() => {});
-    const unsubCfg = subscribeAiHostConfig(setConfig);
+    const applySafeConfig = (next: AiHostConfig | null | undefined) => {
+      if (next && Array.isArray(next.providers)) {
+        setConfig(next);
+      }
+    };
+    void loadAiHostConfig().then(applySafeConfig).catch(() => {});
+    const unsubCfg = subscribeAiHostConfig(applySafeConfig);
     const unsubTasks = sharedLongTaskCenter.subscribe((all) => setTasks(all));
     const unsubSessions = sharedChatSessionStore.subscribe(() => setSessionVersion((v) => v + 1));
     const unsubInt = sharedInteractionManager.subscribe(setPendingInteractions);
@@ -249,6 +283,12 @@ export function AiAssistantPage() {
 
   useEffect(() => {
     setPlans(sharedPlanStore.list(activeScope));
+    void Promise.all([
+      sharedChatSessionStore.hydrateFromPersistence(activeScope),
+      sharedPlanStore.hydrateFromPersistence(activeScope).then(() => {
+        setPlans(sharedPlanStore.list(activeScope));
+      }),
+    ]).catch(() => {});
   }, [activeScope]);
 
   // Sync draft when switching activeSessionId
@@ -319,13 +359,14 @@ export function AiAssistantPage() {
 
   // Active provider resolution
   const activeProvider = useMemo(() => {
-    if (config.providers.length === 0) return null;
+    const providers = Array.isArray(config?.providers) ? config.providers : [];
+    if (providers.length === 0) return null;
     return (
-      config.providers.find((p) => p.id === config.plannerModel?.providerId) ??
-      config.providers[0]
+      providers.find((p) => p.id === config?.plannerModel?.providerId) ??
+      providers[0]
     );
   }, [config]);
-  const isAiReady = config.enabled && activeProvider !== null;
+  const isAiReady = Boolean(config?.enabled) && activeProvider !== null;
   const modelSupportsVision = Boolean(activeProvider?.supportsVision);
 
   // Auto-follow scroll when user is already at bottom
@@ -354,9 +395,19 @@ export function AiAssistantPage() {
   };
 
   const handleQuickEnableAi = async () => {
-    const next: AiHostConfig = { ...config, enabled: true };
-    const saved = await saveAiHostConfig(next);
-    setConfig(saved);
+    if (enablingAi) return;
+    setEnablingAi(true);
+    try {
+      const next: AiHostConfig = { ...config, enabled: true };
+      const saved = await saveAiHostConfig(next);
+      if (saved && Array.isArray(saved.providers)) {
+        setConfig(saved);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEnablingAi(false);
+    }
   };
 
   const handleStop = () => {
@@ -374,18 +425,18 @@ export function AiAssistantPage() {
       const isImage = file.type.startsWith('image/');
       try {
         if (file.size > 10 * 1024 * 1024) {
-          throw new Error('文件超过 10MB 上限');
+          throw new Error(t('ai.chat.fileTooLarge'));
         }
         if (isImage) {
           const dataUrl = await new Promise<string>((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => resolve(String(reader.result ?? ''));
-            reader.onerror = () => reject(new Error('图片读取失败'));
+            reader.onerror = () => reject(new Error(t('ai.chat.imageReadFailed')));
             reader.readAsDataURL(file);
           });
           nextItems.push({
             id,
-            name: file.name || '粘贴截图.png',
+            name: file.name || t('ai.chat.pastedScreenshot'),
             mimeType: file.type || 'image/png',
             sizeBytes: file.size,
             previewUrl: dataUrl,
@@ -407,12 +458,12 @@ export function AiAssistantPage() {
       } catch (err) {
         nextItems.push({
           id,
-          name: file.name || '附件',
+          name: file.name || t('ai.chat.attachmentFallbackName'),
           mimeType: file.type || 'application/octet-stream',
           sizeBytes: file.size,
           willSendToModel: false,
           uploadStatus: 'failed',
-          errorMessage: err instanceof Error ? err.message : '读取失败',
+          errorMessage: err instanceof Error ? err.message : t('ai.chat.readFailed'),
         });
       }
     }
@@ -487,7 +538,11 @@ export function AiAssistantPage() {
       priorMessages: AgentMessage[];
       completedWriteOpIds?: string[];
     }) => {
-      const latestConfig = await loadAiHostConfig().catch(() => config);
+      const loadedConfig = await loadAiHostConfig().catch(() => config);
+      const latestConfig: AiHostConfig =
+        loadedConfig && Array.isArray(loadedConfig.providers)
+          ? loadedConfig
+          : { ...config, providers: Array.isArray(config?.providers) ? config.providers : [] };
       setConfig(latestConfig);
       const provider =
         latestConfig.providers.find((p) => p.id === latestConfig.plannerModel?.providerId) ??
@@ -505,7 +560,7 @@ export function AiAssistantPage() {
       if (!isTauri()) {
         sharedChatSessionStore.updateMessage(params.sessionId, params.assistantNodeId, {
           status: 'failed',
-          content: '浏览器预览模式不包含宿主代理，请在桌面端或 Android 客户端中发起真实 AI 请求。',
+          content: t('ai.chat.hostRequiredError'),
           errorMessage: 'HOST_REQUIRED',
         });
         return;
@@ -589,10 +644,10 @@ export function AiAssistantPage() {
         const displayText =
           res.finalText.trim() ||
           (res.status === 'cancelled'
-            ? '已停止生成。'
+            ? t('ai.chat.stoppedNotice')
             : res.errorMessage
-              ? `请求未完成：${res.errorMessage}`
-              : '已完成工具调用，未返回附加文本。');
+              ? t('ai.chat.incompleteError', { error: res.errorMessage })
+              : t('ai.chat.toolsOnlyNotice'));
 
         const writeOps = res.executedTools
           .filter(
@@ -621,7 +676,7 @@ export function AiAssistantPage() {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         sharedChatSessionStore.updateMessage(params.sessionId, params.assistantNodeId, {
-          content: `请求异常：${msg}`,
+          content: t('ai.chat.requestError', { error: msg }),
           status: 'failed',
           errorMessage: msg,
         });
@@ -757,12 +812,16 @@ export function AiAssistantPage() {
     });
     if (answer.action === 'confirm') {
       const choiceText = [
-        `[已通过宿主卡片确认：${resolved.interaction.title}]`,
-        `选择：${answer.selectedOptionIds.join(', ')}`,
-        answer.dataDestination ? `数据去向：${answer.dataDestination}` : '',
-        answer.freeText ? `补充：${answer.freeText}` : '',
+        t('ai.interaction.confirmedHeader', { title: resolved.interaction.title }),
+        t('ai.interaction.confirmedChoices', { choices: answer.selectedOptionIds.join(', ') }),
+        answer.dataDestination
+          ? t('ai.interaction.confirmedDestination', { destination: answer.dataDestination })
+          : '',
+        answer.freeText ? t('ai.interaction.confirmedNote', { note: answer.freeText }) : '',
         resolved.interaction.resumeContext?.originalPrompt
-          ? `请基于本次选择继续原问题：${resolved.interaction.resumeContext.originalPrompt}`
+          ? t('ai.interaction.confirmedResumePrompt', {
+              prompt: resolved.interaction.resumeContext.originalPrompt,
+            })
           : '',
       ]
         .filter(Boolean)
@@ -775,9 +834,10 @@ export function AiAssistantPage() {
     try {
       await navigator.clipboard.writeText(node.content);
       setCopiedId(node.id);
+      toast.success(t('ai.chat.copied'));
       setTimeout(() => setCopiedId((prev) => (prev === node.id ? null : prev)), 1600);
     } catch {
-      // Ignore clipboard failures
+      toast.error(t('ai.chat.copyFailed'));
     }
   };
 
@@ -798,18 +858,30 @@ export function AiAssistantPage() {
       setDeleteDialog({ sessionIds, runningJobs });
       return;
     }
-    sharedChatSessionStore.deleteSessions(sessionIds);
-    if (activeSessionId && sessionIds.includes(activeSessionId)) {
+    setConfirmDeleteSessionIds(sessionIds);
+  };
+
+  const handleConfirmDeleteSimpleSessions = () => {
+    if (!confirmDeleteSessionIds) return;
+    sharedChatSessionStore.deleteSessions(confirmDeleteSessionIds);
+    if (activeSessionId && confirmDeleteSessionIds.includes(activeSessionId)) {
       setActiveSessionId(null);
     }
-    setSelectedHistoryIds((prev) => prev.filter((id) => !sessionIds.includes(id)));
+    setSelectedHistoryIds((prev) => prev.filter((id) => !confirmDeleteSessionIds.includes(id)));
+    setConfirmDeleteSessionIds(null);
+  };
+
+  const handleConfirmClearTask = () => {
+    if (!confirmClearTask) return;
+    sharedLongTaskCenter.deleteTask(confirmClearTask.taskId);
+    setConfirmClearTask(null);
   };
 
   const handleConfirmDeleteSessions = (cancelIndependentJobs: boolean) => {
     if (!deleteDialog) return;
     if (cancelIndependentJobs) {
       for (const job of deleteDialog.runningJobs) {
-        sharedLongTaskCenter.cancelTask(job.taskId, '随原会话一同取消');
+        sharedLongTaskCenter.cancelTask(job.taskId, t('ai.history.cancelledWithSession'));
       }
     }
     sharedChatSessionStore.deleteSessions(deleteDialog.sessionIds);
@@ -847,20 +919,23 @@ export function AiAssistantPage() {
         ...existing,
         {
           id: `plan_${plan.planId}_${actionType}_${Date.now().toString(36)}`,
-          name: actionType === 'notify' ? `提醒：${plan.title}` : plan.title,
+          name: actionType === 'notify' ? t('ai.plans.reminderPrefix', { title: plan.title }) : plan.title,
           enabled: true,
           weekdays: [0, 1, 2, 3, 4, 5, 6],
           times: actionType === 'notify' ? ['20:00'] : ['08:00', '20:00'],
           actionType,
           ...(actionType === 'notify'
             ? {
-                notificationTitle: `养成计划提醒 · ${plan.title}`,
-                notificationBody: `请检查「${plan.title}」的当前进度与素材缺口。`,
+                notificationTitle: t('ai.plans.reminderNotifTitle', { title: plan.title }),
+                notificationBody: t('ai.plans.reminderNotifBody', { title: plan.title }),
               }
             : {}),
         },
       ],
     });
+    toast.success(
+      actionType === 'notify' ? t('ai.chat.reminderAdded') : t('ai.chat.scheduleAdded'),
+    );
   };
 
   // Bridge active conversation into assistant-ui ExternalStoreRuntime
@@ -890,17 +965,17 @@ export function AiAssistantPage() {
     icon: typeof MessageSquare;
     badge?: number;
   }> = [
-    { id: 'chat', label: t('ai.tabs.chat', '对话'), icon: MessageSquare },
-    { id: 'history', label: t('ai.tabs.history', '历史'), icon: History },
+    { id: 'chat', label: t('ai.tabs.chat'), icon: MessageSquare },
+    { id: 'history', label: t('ai.tabs.history'), icon: History },
     {
       id: 'plans',
-      label: t('ai.tabs.plans', '长期计划'),
+      label: t('ai.tabs.plans'),
       icon: CalendarClock,
       badge: totalSchedulePolicies + plans.length > 0 ? totalSchedulePolicies + plans.length : undefined,
     },
     {
       id: 'tasks',
-      label: t('ai.tabs.tasks', '长任务中心'),
+      label: t('ai.tabs.tasks'),
       icon: ListTodo,
       badge: needsAttentionCount > 0 ? needsAttentionCount : undefined,
     },
@@ -919,15 +994,20 @@ export function AiAssistantPage() {
             {task.completed !== undefined && task.total !== undefined
               ? ` · ${task.completed}/${task.total}${task.unit ?? ''}`
               : ''}
-            {' · '}上次保存 {task.lastSavedAt ? new Date(task.lastSavedAt).toLocaleTimeString() : '-'}
+            {' · '}
+            {t('ai.tasks.lastSaved', {
+              time: task.lastSavedAt ? new Date(task.lastSavedAt).toLocaleTimeString() : '-',
+            })}
           </div>
           {task.waitingReason && (
             <div className="mt-1 text-[11px] text-amber-600 dark:text-amber-300">
-              等待原因：{task.waitingReason}
+              {t('ai.tasks.waitingReason', { reason: task.waitingReason })}
             </div>
           )}
           {task.nextStepHint && (
-            <div className="text-[11px] text-text-secondary">下一步：{task.nextStepHint}</div>
+            <div className="text-[11px] text-text-secondary">
+              {t('ai.tasks.nextStep', { hint: task.nextStepHint })}
+            </div>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -935,48 +1015,48 @@ export function AiAssistantPage() {
             <button
               type="button"
               onClick={() => void getSharedAiRuntime().scheduler.confirmAndResumeJob(task.taskId)}
-              className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-medium text-white hover:opacity-90"
+              className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg accent-action px-2.5 py-1 text-xs font-medium transition-opacity"
             >
               <Play className="h-3 w-3" />
-              确认继续
+              {t('ai.tasks.confirmResume')}
             </button>
           )}
           {(task.status === 'running' || task.status === 'queued') && (
             <button
               type="button"
               onClick={() => sharedLongTaskCenter.requestPause(task.taskId)}
-              className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2 py-1 text-text-primary hover:bg-bg-hover"
+              className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-2 py-1 text-text-primary hover:bg-bg-hover"
             >
               <Pause className="h-3 w-3" />
-              {t('ai.tasks.pause', '暂停')}
+              {t('ai.tasks.pause')}
             </button>
           )}
           {(task.status === 'paused' || task.status === 'waiting_network' || task.status === 'failed') && (
             <button
               type="button"
               onClick={() => void getSharedAiRuntime().scheduler.confirmAndResumeJob(task.taskId)}
-              className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2 py-1 text-text-primary hover:bg-bg-hover"
+              className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-2 py-1 text-text-primary hover:bg-bg-hover"
             >
               <Play className="h-3 w-3" />
-              {t('ai.tasks.resume', '继续')}
+              {t('ai.tasks.resume')}
             </button>
           )}
           {task.sourceSessionId && sharedChatSessionStore.getSession(task.sourceSessionId) && (
             <button
               type="button"
               onClick={() => openChatSession(task.sourceSessionId!)}
-              className="rounded-lg border border-border bg-bg-primary px-2 py-1 text-text-secondary hover:bg-bg-hover"
+              className="min-h-[40px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-2 py-1 text-text-secondary hover:bg-bg-hover"
             >
-              回原对话
+              {t('ai.tasks.backToChat')}
             </button>
           )}
           {(task.status === 'completed' || task.status === 'cancelled' || task.status === 'failed') && (
             <button
               type="button"
-              onClick={() => sharedLongTaskCenter.deleteTask(task.taskId)}
-              className="rounded-lg border border-border bg-bg-primary px-2 py-1 text-text-secondary hover:text-error"
+              onClick={() => setConfirmClearTask(task)}
+              className="min-h-[40px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-2 py-1 text-text-secondary hover:text-error"
             >
-              清理
+              {t('ai.tasks.clear')}
             </button>
           )}
         </div>
@@ -1005,11 +1085,16 @@ export function AiAssistantPage() {
                 className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2 text-xs font-medium text-accent hover:bg-accent/15 transition-colors"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>新建对话</span>
+                <span>{t('ai.chat.newChat')}</span>
               </button>
             </div>
 
-            <nav className="space-y-0.5 px-2" aria-label="AI 助手入口">
+            <nav
+              role="tablist"
+              aria-orientation="vertical"
+              aria-label={t('ai.chat.navAriaLabel')}
+              className="space-y-0.5 px-2"
+            >
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = subTab === item.id;
@@ -1017,6 +1102,8 @@ export function AiAssistantPage() {
                   <button
                     key={item.id}
                     type="button"
+                    role="tab"
+                    aria-selected={active}
                     id={`fgaa-ai-tab-${item.id}`}
                     onClick={() => setSubTab(item.id)}
                     className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs transition-colors ${
@@ -1031,7 +1118,7 @@ export function AiAssistantPage() {
                     </span>
                     {item.badge !== undefined && (
                       <span
-                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                        className={`rounded-full px-1.5 py-0.5 text-[11px] font-medium ${
                           item.id === 'tasks'
                             ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
                             : 'bg-bg-tertiary text-text-secondary'
@@ -1045,6 +1132,8 @@ export function AiAssistantPage() {
               })}
               <button
                 type="button"
+                role="tab"
+                aria-selected={subTab === 'skills'}
                 id="fgaa-ai-tab-skills"
                 onClick={() => setSubTab('skills')}
                 className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs transition-colors ${
@@ -1055,10 +1144,10 @@ export function AiAssistantPage() {
               >
                 <span className="inline-flex items-center gap-2">
                   <Blocks className="h-3.5 w-3.5" />
-                  <span>{t('ugc.skills.tabLabel', '技能库')}</span>
+                  <span>{t('ugc.skills.tabLabel')}</span>
                 </span>
                 {externalSkillCount > 0 && (
-                  <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-300">
+                  <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300">
                     +{externalSkillCount}
                   </span>
                 )}
@@ -1068,17 +1157,17 @@ export function AiAssistantPage() {
             {/* Recent sessions quick list */}
             <div className="mt-3 flex-1 overflow-y-auto border-t border-border/70 px-2 py-2.5">
               <div className="mb-1.5 flex items-center justify-between px-2 text-[11px] font-medium text-text-secondary">
-                <span>最近会话</span>
+                <span>{t('ai.chat.recentSessions')}</span>
                 <button
                   type="button"
                   onClick={() => setSubTab('history')}
                   className="text-accent hover:underline"
                 >
-                  全部
+                  {t('ai.chat.viewAll')}
                 </button>
               </div>
               {recentSessions.length === 0 ? (
-                <p className="px-2 text-[11px] text-text-muted">发送首条消息后自动保存在此处</p>
+                <p className="px-2 text-[11px] text-text-muted">{t('ai.chat.recentEmpty')}</p>
               ) : (
                 <div className="space-y-0.5">
                   {recentSessions.map((sess) => {
@@ -1106,23 +1195,22 @@ export function AiAssistantPage() {
             {/* Region & Settings footer */}
             <div className="border-t border-border p-2.5 space-y-2">
               <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-text-secondary">当前区服</span>
-                <select
-                  aria-label="当前区服"
+                <span className="shrink-0 text-text-secondary">{t('ai.chat.activeRegion')}</span>
+                <SelectInput
+                  aria-label={t('ai.chat.activeRegion')}
                   value={activeScope.region}
-                  onChange={(e) => {
-                    const next = e.target.value as GameRegion;
+                  onValueChange={(val) => {
+                    const next = val as GameRegion;
                     setRegionOverride(next === detectedRegion ? null : next);
                   }}
-                  className="rounded border border-border bg-bg-primary px-1.5 py-0.5 text-[11px] text-text-primary"
+                  className="w-28"
                 >
                   {ALL_GAME_REGIONS.map((r) => (
                     <option key={r} value={r}>
-                      {r}
-                      {r === detectedRegion ? ' (默认)' : ''}
+                      {`${r}${r === detectedRegion ? t('ai.chat.regionDefaultSuffix') : ''}`}
                     </option>
                   ))}
-                </select>
+                </SelectInput>
               </div>
               <button
                 type="button"
@@ -1130,7 +1218,7 @@ export function AiAssistantPage() {
                 className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary"
               >
                 <Settings className="h-3.5 w-3.5" />
-                <span>AI 服务与模型设置</span>
+                <span>{t('ai.chat.openSettings')}</span>
               </button>
             </div>
           </aside>
@@ -1141,17 +1229,23 @@ export function AiAssistantPage() {
           {/* Android compact top bar (PC uses left sidebar) */}
           {android && (
             <div className="flex items-center justify-between gap-2 border-b border-border bg-bg-secondary px-3 py-2">
-              <div className="flex items-center gap-1 overflow-x-auto">
+              <div
+                role="tablist"
+                aria-label={t('ai.chat.navAriaLabel')}
+                className="fgaa-no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto"
+              >
                 {navItems.map((item) => {
                   const active = subTab === item.id;
                   return (
                     <button
                       key={item.id}
                       type="button"
+                      role="tab"
+                      aria-selected={active}
                       id={`fgaa-ai-tab-${item.id}`}
                       onClick={() => setSubTab(item.id)}
-                      className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium ${
-                        active ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg-hover'
+                      className={`min-h-[40px] shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                        active ? 'accent-action' : 'text-text-secondary hover:bg-bg-hover'
                       }`}
                     >
                       {item.label}
@@ -1161,26 +1255,47 @@ export function AiAssistantPage() {
                 })}
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={subTab === 'skills'}
                   id="fgaa-ai-tab-skills"
                   onClick={() => setSubTab('skills')}
-                  className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium ${
+                  className={`min-h-[40px] shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                     subTab === 'skills'
-                      ? 'bg-accent text-white'
+                      ? 'accent-action'
                       : 'text-text-secondary hover:bg-bg-hover'
                   }`}
                 >
-                  {t('ugc.skills.tabLabel', '技能库')}
+                  {t('ugc.skills.tabLabel')}
                   {externalSkillCount > 0 ? ` (+${externalSkillCount})` : ''}
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={startNewChat}
-                title="新建对话"
-                className="shrink-0 rounded-lg border border-border bg-bg-primary p-1.5 text-accent"
-              >
-                <Plus className="h-4 w-4" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <select
+                  aria-label={t('ai.chat.activeRegion')}
+                  data-testid="fgaa-android-ai-region-select"
+                  value={activeScope.region}
+                  onChange={(e) => {
+                    const next = e.target.value as GameRegion;
+                    setAndroidRegion(next);
+                  }}
+                  className={`${settingsSelectClass} px-2 py-1 text-xs font-medium`}
+                >
+                  {ALL_GAME_REGIONS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={startNewChat}
+                  title={t('ai.chat.newChat')}
+                  aria-label={t('ai.chat.newChat')}
+                  className="inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg border border-border bg-bg-primary text-accent hover:bg-bg-hover"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -1193,28 +1308,33 @@ export function AiAssistantPage() {
               <div className="relative flex min-w-0 flex-1 flex-col">
                 {/* Status / quick-enable banner */}
                 {!isAiReady && (
-                  <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-text-primary flex flex-wrap items-center justify-between gap-2">
+                  <div
+                    role="alert"
+                    className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-text-primary flex flex-wrap items-center justify-between gap-2"
+                  >
                     <span>
                       {activeProvider
-                        ? 'AI 助手当前已关闭（已配置服务，开启后即可对话；本地定时与计划仍可用）。'
+                        ? t('ai.chat.disabledWithProviderHint')
                         : t('ai.chat.noProviderHint')}
                     </span>
                     <div className="flex items-center gap-2">
                       {activeProvider && !config.enabled && (
                         <button
                           type="button"
-                          onClick={handleQuickEnableAi}
-                          className="rounded-lg bg-accent px-2.5 py-1 text-xs font-medium text-white"
+                          disabled={enablingAi}
+                          onClick={() => void handleQuickEnableAi()}
+                          className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg accent-action px-2.5 py-1 text-xs font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          立即开启
+                          {enablingAi && <Loader2 className="h-3 w-3 animate-spin" />}
+                          <span>{t('ai.chat.enableNow')}</span>
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={openAiSettings}
-                        className="rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs text-text-primary"
+                        className="min-h-[40px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs text-text-primary hover:bg-bg-hover"
                       >
-                        前往设置
+                        {t('ai.chat.goToSettings')}
                       </button>
                     </div>
                   </div>
@@ -1223,8 +1343,11 @@ export function AiAssistantPage() {
                 {/* Pending host interactions banner if any */}
                 {pendingInteractions.length > 0 && activeThread.length === 0 && (
                   <div className="mx-auto w-full max-w-3xl px-4 pt-3">
-                    <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-                      有 {pendingInteractions.length} 项待确认的数据补充/操作请求等待处理。
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+                    >
+                      {t('ai.chat.pendingInteractionsBanner', { count: pendingInteractions.length })}
                     </div>
                   </div>
                 )}
@@ -1235,7 +1358,10 @@ export function AiAssistantPage() {
                   onScroll={handleScroll}
                   className="flex-1 overflow-y-auto px-4 py-4"
                 >
-                  <div className="mx-auto w-full max-w-3xl space-y-4 pb-6">
+                  <div
+                    data-allow-text-select="true"
+                    className="mx-auto w-full max-w-3xl space-y-4 pb-6"
+                  >
                     {activeThread.length === 0 ? (
                       <div className="py-10 text-center space-y-4">
                         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-bg-secondary">
@@ -1243,10 +1369,10 @@ export function AiAssistantPage() {
                         </div>
                         <div className="space-y-1">
                           <h2 className="text-base font-semibold text-text-primary">
-                            FGO 游戏助手 · {activeScope.region}
+                            {t('ai.chat.heroTitle', { region: activeScope.region })}
                           </h2>
                           <p className="text-xs text-text-secondary">
-                            优先核对 Chaldea 实库（自动对照当前服与日服），支持配队验证、养成缺口、定时弹窗提醒与长任务断点续做。
+                            {t('ai.chat.heroSubtitle')}
                           </p>
                         </div>
                         {!hideRecs && recommendations.length > 0 && (
@@ -1303,32 +1429,33 @@ export function AiAssistantPage() {
                             <div
                               className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3 text-sm ${
                                 node.role === 'user'
-                                  ? 'bg-accent text-white'
+                                  ? 'bg-accent text-on-accent'
                                   : 'w-full border border-border bg-bg-secondary text-text-primary'
                               }`}
                             >
                               {isEditing ? (
-                                <div className="space-y-2">
+                                <div className="space-y-2 rounded-xl border border-border bg-bg-secondary p-2.5 text-text-primary">
                                   <textarea
                                     rows={3}
+                                    aria-label={t('ai.chat.editAndBranch')}
                                     value={editDraft}
                                     onChange={(e) => setEditDraft(e.target.value)}
-                                    className="w-full rounded-lg border border-white/30 bg-black/15 p-2 text-xs text-white focus:outline-none"
+                                    className="w-full rounded-lg border border-border bg-bg-primary p-2 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                                   />
                                   <div className="flex justify-end gap-1.5 text-xs">
                                     <button
                                       type="button"
                                       onClick={() => setEditingMsgId(null)}
-                                      className="rounded-lg bg-white/15 px-2.5 py-1"
+                                      className="rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-text-secondary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                                     >
-                                      取消
+                                      {t('ai.chat.cancel')}
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => void handleEditAndBranch(node.id)}
-                                      className="rounded-lg bg-white px-2.5 py-1 font-medium text-accent"
+                                      className="rounded-lg accent-action px-2.5 py-1 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                                     >
-                                      保存并分支重问
+                                      {t('ai.chat.saveAndBranch')}
                                     </button>
                                   </div>
                                 </div>
@@ -1353,14 +1480,20 @@ export function AiAssistantPage() {
                                             onClick={() => setSandboxCard(cardToRender)}
                                             className="text-[11px] text-accent hover:underline"
                                           >
-                                            {android ? '全屏查看过程与依据' : '在右侧沙盒栏展开详情'}
+                                            {android
+                                              ? t('ai.chat.openSandboxMobile')
+                                              : t('ai.chat.openSandboxDesktop')}
                                           </button>
                                         </div>
                                       )}
 
                                       {node.status === 'streaming' && !node.content ? (
-                                        <div className="text-xs text-text-secondary">
-                                          正在思考并调用工具…
+                                        <div
+                                          role="status"
+                                          className="inline-flex items-center gap-1.5 text-xs text-text-secondary"
+                                        >
+                                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                                          <span>{t('ai.chat.thinkingAndTools')}</span>
                                         </div>
                                       ) : (
                                         <SafeMarkdown content={node.content} />
@@ -1376,13 +1509,13 @@ export function AiAssistantPage() {
 
                                       {node.status === 'interrupted' && (
                                         <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-600 dark:text-amber-300">
-                                          <span>回复已中断</span>
+                                          <span>{t('ai.chat.replyInterrupted')}</span>
                                           <button
                                             type="button"
                                             onClick={() => void handleRegenerate(node.id)}
                                             className="font-medium underline"
                                           >
-                                            继续生成
+                                            {t('ai.chat.continueGenerate')}
                                           </button>
                                         </div>
                                       )}
@@ -1395,7 +1528,7 @@ export function AiAssistantPage() {
                                       {node.attachments.map((att) => (
                                         <span
                                           key={att.id}
-                                          className="inline-flex items-center gap-1 rounded bg-black/15 px-2 py-0.5 text-[11px]"
+                                          className="inline-flex items-center gap-1 rounded border border-border/50 bg-bg-secondary/90 px-2 py-0.5 text-[11px] text-text-primary"
                                         >
                                           <Paperclip className="h-3 w-3" />
                                           {att.name}
@@ -1417,6 +1550,8 @@ export function AiAssistantPage() {
                                   <span className="inline-flex items-center gap-0.5 rounded border border-border px-1 py-0.5">
                                     <button
                                       type="button"
+                                      aria-label={t('ai.chat.prevBranchAria')}
+                                      title={t('ai.chat.prevBranchAria')}
                                       disabled={branchIndex === 0}
                                       onClick={() =>
                                         activeSessionId &&
@@ -1426,7 +1561,7 @@ export function AiAssistantPage() {
                                           siblingIds[branchIndex - 1],
                                         )
                                       }
-                                      className="disabled:opacity-35"
+                                      className="disabled:opacity-35 disabled:cursor-not-allowed"
                                     >
                                       <ChevronLeft className="h-3 w-3" />
                                     </button>
@@ -1435,6 +1570,8 @@ export function AiAssistantPage() {
                                     </span>
                                     <button
                                       type="button"
+                                      aria-label={t('ai.chat.nextBranchAria')}
+                                      title={t('ai.chat.nextBranchAria')}
                                       disabled={branchIndex >= branchCount - 1}
                                       onClick={() =>
                                         activeSessionId &&
@@ -1444,7 +1581,7 @@ export function AiAssistantPage() {
                                           siblingIds[branchIndex + 1],
                                         )
                                       }
-                                      className="disabled:opacity-35"
+                                      className="disabled:opacity-35 disabled:cursor-not-allowed"
                                     >
                                       <ChevronRight className="h-3 w-3" />
                                     </button>
@@ -1455,7 +1592,8 @@ export function AiAssistantPage() {
                                   type="button"
                                   onClick={() => void handleCopyMessage(node)}
                                   className="inline-flex items-center gap-0.5 hover:text-text-primary"
-                                  title="复制"
+                                  title={t('ai.chat.copy')}
+                                  aria-label={t('ai.chat.copy')}
                                 >
                                   {copiedId === node.id ? (
                                     <Check className="h-3 w-3 text-emerald-500" />
@@ -1472,7 +1610,8 @@ export function AiAssistantPage() {
                                       setEditDraft(node.content);
                                     }}
                                     className="inline-flex items-center gap-0.5 hover:text-text-primary"
-                                    title="编辑并分支重问"
+                                    title={t('ai.chat.editAndBranch')}
+                                    aria-label={t('ai.chat.editAndBranch')}
                                   >
                                     <Edit3 className="h-3 w-3" />
                                   </button>
@@ -1483,7 +1622,8 @@ export function AiAssistantPage() {
                                     type="button"
                                     onClick={() => void handleRegenerate(node.id)}
                                     className="inline-flex items-center gap-0.5 hover:text-text-primary"
-                                    title="重新生成（不重放已完成写操作）"
+                                    title={t('ai.chat.regenerateTitle')}
+                                    aria-label={t('ai.chat.regenerateTitle')}
                                   >
                                     <RotateCcw className="h-3 w-3" />
                                   </button>
@@ -1505,7 +1645,7 @@ export function AiAssistantPage() {
                     className="absolute bottom-28 right-6 z-10 inline-flex items-center gap-1 rounded-full border border-border bg-bg-secondary px-3 py-1.5 text-xs shadow-md hover:bg-bg-hover"
                   >
                     <ArrowDown className="h-3.5 w-3.5" />
-                    <span>返回底部</span>
+                    <span>{t('ai.chat.scrollToBottom')}</span>
                   </button>
                 )}
 
@@ -1532,20 +1672,22 @@ export function AiAssistantPage() {
                             )}
                             <div className="min-w-0">
                               <div className="truncate max-w-[140px] font-medium">{att.name}</div>
-                              <div className="text-[10px] text-text-secondary">
+                              <div className="text-[11px] text-text-secondary">
                                 {att.uploadStatus === 'failed'
                                   ? att.errorMessage
                                   : att.willSendToModel
-                                    ? '将发送给模型'
-                                    : '当前模型不支持图像（仅本地保留）'}
+                                    ? t('ai.chat.willSendToModel')
+                                    : t('ai.chat.visionUnsupportedLocalOnly')}
                               </div>
                             </div>
                             <button
                               type="button"
+                              aria-label={t('ai.chat.removeAttachmentAria')}
+                              title={t('ai.chat.removeAttachmentAria')}
                               onClick={() =>
                                 setAttachments((prev) => prev.filter((x) => x.id !== att.id))
                               }
-                              className="text-text-muted hover:text-text-primary"
+                              className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 items-center justify-center rounded text-text-muted hover:text-text-primary"
                             >
                               <X className="h-3.5 w-3.5" />
                             </button>
@@ -1571,8 +1713,9 @@ export function AiAssistantPage() {
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
-                        title="添加附件或截图"
-                        className="shrink-0 rounded-xl p-2 text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                        title={t('ai.chat.addAttachmentTitle')}
+                        aria-label={t('ai.chat.addAttachmentTitle')}
+                        className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 shrink-0 items-center justify-center rounded-xl p-2 text-text-secondary hover:bg-bg-hover hover:text-text-primary"
                       >
                         <Paperclip className="h-4 w-4" />
                       </button>
@@ -1588,17 +1731,17 @@ export function AiAssistantPage() {
                         onPaste={handlePaste}
                         placeholder={
                           android
-                            ? '提问、查活动或设置定时提醒…'
-                            : '提问、查从者/活动、设提醒或贴入攻略（Enter 发送，Shift+Enter 换行）…'
+                            ? t('ai.chat.placeholderMobile')
+                            : t('ai.chat.placeholderDesktop')
                         }
-                        className="max-h-44 min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm text-text-primary placeholder:text-text-muted focus:outline-none"
+                        className="max-h-44 min-h-[36px] flex-1 resize-none rounded-lg bg-transparent px-1 py-1.5 text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                       />
 
                       {runningRunId ? (
                         <button
                           type="button"
                           onClick={handleStop}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-red-500 px-3 py-2 text-xs font-medium text-white hover:opacity-90"
+                          className="inline-flex min-h-[40px] sm:min-h-0 shrink-0 items-center gap-1 rounded-xl border border-error/30 bg-error/10 px-3 py-2 text-xs font-medium text-error hover:bg-error/20"
                         >
                           <Square className="h-3.5 w-3.5" />
                           <span>{t('ai.chat.stop')}</span>
@@ -1608,7 +1751,7 @@ export function AiAssistantPage() {
                           type="button"
                           disabled={!input.trim()}
                           onClick={() => void handleSendText(input)}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-accent px-3 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-45"
+                          className="inline-flex min-h-[40px] sm:min-h-0 shrink-0 items-center gap-1 rounded-xl accent-action px-3 py-2 text-xs font-medium transition-opacity disabled:opacity-45 disabled:cursor-not-allowed"
                         >
                           <Send className="h-3.5 w-3.5" />
                           <span>{t('ai.chat.send')}</span>
@@ -1619,19 +1762,17 @@ export function AiAssistantPage() {
                 </div>
               </div>
 
-              {/* PC right-side sandbox / details drawer OR Android fullscreen overlay */}
-              {sandboxCard && (
-                <div
-                  className={
-                    android
-                      ? 'fixed inset-0 z-40 flex flex-col bg-bg-primary p-4'
-                      : 'w-80 shrink-0 border-l border-border bg-bg-secondary/60 p-3 overflow-y-auto'
-                  }
-                >
+              {/* PC right-side sandbox / details drawer */}
+              {sandboxCard && !android && (
+                <div className="w-80 shrink-0 border-l border-border bg-bg-secondary/60 p-3 overflow-y-auto">
                   <div className="mb-3 flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-text-primary">过程、来源与沙盒预览</h3>
+                    <h3 className="text-xs font-semibold text-text-primary">
+                      {t('ai.chat.sandboxTitle')}
+                    </h3>
                     <button
                       type="button"
+                      aria-label={t('ai.chat.closeSandboxAria')}
+                      title={t('ai.chat.closeSandboxAria')}
                       onClick={() => setSandboxCard(null)}
                       className="rounded-lg p-1 text-text-secondary hover:bg-bg-hover"
                     >
@@ -1640,6 +1781,36 @@ export function AiAssistantPage() {
                   </div>
                   <SkillProgressCard card={{ ...sandboxCard, expanded: true }} />
                 </div>
+              )}
+
+              {/* Android fullscreen sandbox overlay via ModalDialog */}
+              {android && (
+                <ModalDialog
+                  open={Boolean(sandboxCard)}
+                  onClose={() => setSandboxCard(null)}
+                  zIndexClass="z-50"
+                  ariaLabel={t('ai.chat.sandboxTitle')}
+                  backdropClassName="items-stretch p-0"
+                  panelClassName="h-full max-h-none rounded-none border-0 p-4"
+                >
+                  <div className="mb-3 flex shrink-0 items-center justify-between">
+                    <h3 className="text-sm font-semibold text-text-primary">
+                      {t('ai.chat.sandboxTitle')}
+                    </h3>
+                    <button
+                      type="button"
+                      aria-label={t('ai.chat.closeSandboxAria')}
+                      title={t('ai.chat.closeSandboxAria')}
+                      onClick={() => setSandboxCard(null)}
+                      className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-text-secondary hover:bg-bg-hover"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-y-auto">
+                    {sandboxCard && <SkillProgressCard card={{ ...sandboxCard, expanded: true }} />}
+                  </div>
+                </ModalDialog>
               )}
             </div>
           )}
@@ -1650,33 +1821,34 @@ export function AiAssistantPage() {
               <div className="mx-auto max-w-3xl space-y-4">
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-base font-semibold">历史对话</h2>
+                    <h2 className="text-base font-semibold">{t('ai.history.title')}</h2>
                     <div className="flex shrink-0 items-center gap-2">
                       <button
                         type="button"
+                        aria-pressed={showArchived}
                         onClick={() => setShowArchived((v) => !v)}
-                        className={`rounded-lg border px-2.5 py-1 text-xs whitespace-nowrap ${
+                        className={`min-h-[40px] sm:min-h-0 rounded-lg border px-2.5 py-1 text-xs whitespace-nowrap ${
                           showArchived
                             ? 'border-accent bg-accent/10 text-accent'
                             : 'border-border bg-bg-secondary text-text-secondary'
                         }`}
                       >
-                        {showArchived ? '隐藏已归档' : '显示已归档'}
+                        {showArchived ? t('ai.history.hideArchived') : t('ai.history.showArchived')}
                       </button>
                       {selectedHistoryIds.length > 0 && (
                         <button
                           type="button"
                           onClick={() => handleRequestDeleteSessions(selectedHistoryIds)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-red-500 px-2.5 py-1 text-xs font-medium text-white whitespace-nowrap"
+                          className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-error/30 bg-error/10 px-2.5 py-1 text-xs font-medium text-error hover:bg-error/20 whitespace-nowrap"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          删除所选 ({selectedHistoryIds.length})
+                          {t('ai.history.deleteSelected', { count: selectedHistoryIds.length })}
                         </button>
                       )}
                     </div>
                   </div>
                   <p className="text-xs text-text-secondary">
-                    按档案与区服隔离（{activeScope.region}），支持检索、置顶、归档、批量删除与导出。
+                    {t('ai.history.subtitle', { region: activeScope.region })}
                   </p>
                 </div>
 
@@ -1686,15 +1858,15 @@ export function AiAssistantPage() {
                     type="text"
                     value={historyQuery}
                     onChange={(e) => setHistoryQuery(e.target.value)}
-                    placeholder="搜索对话标题或正文内容…"
-                    className={`w-full rounded-xl border border-border bg-bg-secondary py-2 pl-9 text-xs text-text-primary focus:border-accent focus:outline-none ${
+                    placeholder={t('ai.history.searchPlaceholder')}
+                    className={`w-full rounded-xl border border-border bg-bg-secondary py-2 pl-9 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                       historyQuery ? 'pr-8' : 'pr-3'
                     }`}
                   />
                   {historyQuery && (
                     <button
                       type="button"
-                      aria-label="清除搜索"
+                      aria-label={t('ai.history.clearSearch')}
                       onClick={() => setHistoryQuery('')}
                       className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"
                     >
@@ -1705,11 +1877,17 @@ export function AiAssistantPage() {
 
                 {scopedSessions.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-border p-8 text-center text-xs text-text-secondary">
-                    暂无匹配的对话记录。发起新对话并发送消息后将自动保存在此。
+                    {t('ai.history.empty')}
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    {groupSessionsByRecency(scopedSessions).map((group) => (
+                    {groupSessionsByRecency(scopedSessions, {
+                      pinned: t('ai.history.groupPinned'),
+                      today: t('ai.history.groupToday'),
+                      yesterday: t('ai.history.groupYesterday'),
+                      last7Days: t('ai.history.groupLast7Days'),
+                      earlier: t('ai.history.groupEarlier'),
+                    }).map((group) => (
                       <div key={group.label} className="space-y-1.5">
                         <div className="text-[11px] font-semibold text-text-secondary">
                           {group.label}
@@ -1723,8 +1901,8 @@ export function AiAssistantPage() {
                               className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg-secondary px-3 py-2.5 text-xs"
                             >
                               <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                                <input
-                                  type="checkbox"
+                                <CheckboxInput
+                                  aria-label={t('ai.history.selectSessionAria', { title: sess.title })}
                                   checked={checked}
                                   onChange={(e) =>
                                     setSelectedHistoryIds((prev) =>
@@ -1738,9 +1916,10 @@ export function AiAssistantPage() {
                                   <div className="flex flex-1 items-center gap-1.5">
                                     <input
                                       type="text"
+                                      aria-label={t('ai.history.rename')}
                                       value={renameDraft}
                                       onChange={(e) => setRenameDraft(e.target.value)}
-                                      className="flex-1 rounded border border-accent bg-bg-primary px-2 py-1 text-xs"
+                                      className={`${formInputClass} min-w-0 flex-1 bg-bg-primary px-2 py-1 text-xs`}
                                     />
                                     <button
                                       type="button"
@@ -1751,9 +1930,9 @@ export function AiAssistantPage() {
                                         );
                                         setRenamingSessionId(null);
                                       }}
-                                      className="rounded bg-accent px-2 py-1 text-white"
+                                      className="rounded-lg accent-action px-2.5 py-1 text-xs font-medium"
                                     >
-                                      保存
+                                      {t('ai.history.save')}
                                     </button>
                                   </div>
                                 ) : (
@@ -1765,15 +1944,17 @@ export function AiAssistantPage() {
                                     <div className="flex items-center gap-1.5 font-medium text-text-primary truncate">
                                       {sess.pinned && <Pin className="h-3 w-3 text-accent shrink-0" />}
                                       {sess.archived && (
-                                        <span className="rounded bg-bg-tertiary px-1 text-[10px] text-text-secondary">
-                                          已归档
+                                        <span className="rounded bg-bg-tertiary px-1 text-[11px] text-text-secondary">
+                                          {t('ai.history.archivedBadge')}
                                         </span>
                                       )}
                                       <span className="truncate">{sess.title}</span>
                                     </div>
                                     <div className="text-[11px] text-text-muted">
-                                      {Object.keys(sess.nodes).length} 条消息 · 更新于{' '}
-                                      {new Date(sess.updatedAt).toLocaleString()}
+                                      {t('ai.history.messageCountUpdated', {
+                                        count: Object.keys(sess.nodes).length,
+                                        time: new Date(sess.updatedAt).toLocaleString(),
+                                      })}
                                     </div>
                                   </button>
                                 )}
@@ -1782,46 +1963,61 @@ export function AiAssistantPage() {
                               <div className="flex items-center gap-1 shrink-0">
                                 <button
                                   type="button"
-                                  title="重命名"
+                                  title={t('ai.history.rename')}
+                                  aria-label={t('ai.history.rename')}
                                   onClick={() => {
                                     setRenamingSessionId(sess.sessionId);
                                     setRenameDraft(sess.title);
                                   }}
-                                  className="rounded p-1.5 text-text-secondary hover:bg-bg-hover"
+                                  className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 items-center justify-center rounded p-1.5 text-text-secondary hover:bg-bg-hover"
                                 >
                                   <Pencil className="h-3.5 w-3.5" />
                                 </button>
                                 <button
                                   type="button"
-                                  title={sess.pinned ? '取消置顶' : '置顶'}
+                                  title={sess.pinned ? t('ai.history.unpin') : t('ai.history.pin')}
+                                  aria-label={sess.pinned ? t('ai.history.unpin') : t('ai.history.pin')}
+                                  aria-pressed={Boolean(sess.pinned)}
                                   onClick={() => sharedChatSessionStore.togglePin(sess.sessionId)}
-                                  className="rounded p-1.5 text-text-secondary hover:bg-bg-hover"
+                                  className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 items-center justify-center rounded p-1.5 text-text-secondary hover:bg-bg-hover"
                                 >
                                   <Pin className={`h-3.5 w-3.5 ${sess.pinned ? 'text-accent' : ''}`} />
                                 </button>
                                 <button
                                   type="button"
-                                  title={sess.archived ? '取消归档' : '归档'}
+                                  title={
+                                    sess.archived
+                                      ? t('ai.history.unarchive')
+                                      : t('ai.history.archive')
+                                  }
+                                  aria-label={
+                                    sess.archived
+                                      ? t('ai.history.unarchive')
+                                      : t('ai.history.archive')
+                                  }
+                                  aria-pressed={Boolean(sess.archived)}
                                   onClick={() =>
                                     sharedChatSessionStore.setArchived(sess.sessionId, !sess.archived)
                                   }
-                                  className="rounded p-1.5 text-text-secondary hover:bg-bg-hover"
+                                  className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 items-center justify-center rounded p-1.5 text-text-secondary hover:bg-bg-hover"
                                 >
                                   <Archive className="h-3.5 w-3.5" />
                                 </button>
                                 <button
                                   type="button"
-                                  title="脱敏导出 Markdown"
+                                  title={t('ai.history.exportMarkdown')}
+                                  aria-label={t('ai.history.exportMarkdown')}
                                   onClick={() => handleExportSession(sess.sessionId)}
-                                  className="rounded p-1.5 text-text-secondary hover:bg-bg-hover"
+                                  className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 items-center justify-center rounded p-1.5 text-text-secondary hover:bg-bg-hover"
                                 >
                                   <Download className="h-3.5 w-3.5" />
                                 </button>
                                 <button
                                   type="button"
-                                  title="删除会话"
+                                  title={t('ai.history.deleteSession')}
+                                  aria-label={t('ai.history.deleteSession')}
                                   onClick={() => handleRequestDeleteSessions([sess.sessionId])}
-                                  className="rounded p-1.5 text-text-secondary hover:text-error"
+                                  className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 items-center justify-center rounded p-1.5 text-text-secondary hover:text-error"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -1845,30 +2041,31 @@ export function AiAssistantPage() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h2 className="text-sm font-semibold text-text-primary">
-                        定时策略与弹窗提醒
+                        {t('ai.plans.scheduleTitle')}
                       </h2>
                       <p className="text-xs text-text-secondary">
-                        支持「执行新任务」与「定时弹窗通知」两种模式；AI 助手可直接帮您设置单次或周期提醒。
+                        {t('ai.plans.scheduleDesc')}
                       </p>
                     </div>
                     {instances.length > 1 && (
-                      <select
+                      <SelectInput
+                        aria-label={t('ai.plans.instanceSelectAria')}
                         value={scheduleInstanceId}
-                        onChange={(e) => setScheduleInstanceId(e.target.value)}
-                        className="rounded-lg border border-border bg-bg-primary px-2 py-1 text-xs"
+                        onValueChange={setScheduleInstanceId}
+                        className="min-w-[140px]"
                       >
                         {instances.map((inst) => (
                           <option key={inst.id} value={inst.id}>
                             {inst.name}
                           </option>
                         ))}
-                      </select>
+                      </SelectInput>
                     )}
                   </div>
                   {scheduleInstanceId ? (
                     <SchedulePolicyEditor instanceId={scheduleInstanceId} />
                   ) : (
-                    <p className="text-xs text-text-muted">暂无可用实例。</p>
+                    <p className="text-xs text-text-muted">{t('ai.plans.noInstance')}</p>
                   )}
                 </section>
 
@@ -1894,8 +2091,9 @@ export function AiAssistantPage() {
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
                               <span className="font-semibold text-text-primary">{plan.title}</span>
-                              <span className="ml-2 rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] text-text-secondary">
-                                {plan.status} · v{plan.revision}
+                              <span className="ml-2 rounded bg-bg-tertiary px-1.5 py-0.5 text-[11px] text-text-secondary">
+                                {t(`ai.plans.status.${plan.status}`, { defaultValue: plan.status })}{' '}
+                                · v{plan.revision}
                               </span>
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -1906,23 +2104,23 @@ export function AiAssistantPage() {
                                     sharedPlanStore.confirmPlan(plan.planId, activeScope);
                                     setPlans(sharedPlanStore.list(activeScope));
                                   }}
-                                  className="rounded-lg bg-accent px-2.5 py-1 text-white"
+                                  className="min-h-[40px] sm:min-h-0 rounded-lg accent-action px-2.5 py-1 font-medium"
                                 >
-                                  确认保存计划
+                                  {t('ai.plans.confirmSavePlan')}
                                 </button>
                               )}
                               <button
                                 type="button"
                                 onClick={() => handlePromotePlanToSchedule(plan, 'notify')}
-                                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-amber-600 dark:text-amber-300"
+                                className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-amber-600 dark:text-amber-300"
                               >
                                 <Bell className="h-3 w-3" />
-                                设为弹窗提醒
+                                {t('ai.plans.setReminder')}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handlePromotePlanToSchedule(plan, 'run_task')}
-                                className="rounded-lg border border-border bg-bg-secondary px-2 py-1 text-text-primary"
+                                className="min-h-[40px] sm:min-h-0 rounded-lg border border-border bg-bg-secondary px-2 py-1 text-text-primary hover:bg-bg-hover"
                               >
                                 {t('ai.plans.addToSchedule')}
                               </button>
@@ -1933,9 +2131,9 @@ export function AiAssistantPage() {
                                     sharedPlanStore.setStatus(plan.planId, activeScope, 'archived');
                                     setPlans(sharedPlanStore.list(activeScope));
                                   }}
-                                  className="rounded-lg border border-border px-2 py-1 text-text-secondary"
+                                  className="min-h-[40px] sm:min-h-0 rounded-lg border border-border px-2 py-1 text-text-secondary hover:bg-bg-hover"
                                 >
-                                  归档
+                                  {t('ai.plans.archive')}
                                 </button>
                               )}
                             </div>
@@ -1945,7 +2143,13 @@ export function AiAssistantPage() {
                             <ul className="space-y-1 text-text-secondary list-disc pl-4">
                               {plan.steps.map((st) => (
                                 <li key={st.stepId}>
-                                  {st.title}（{st.group} · {st.confidence}）
+                                  {st.title} (
+                                  {t(`ai.plans.stepGroup.${st.group}`, { defaultValue: st.group })}{' '}
+                                  ·{' '}
+                                  {t(`ai.plans.confidence.${st.confidence}`, {
+                                    defaultValue: st.confidence,
+                                  })}
+                                  )
                                 </li>
                               ))}
                             </ul>
@@ -1953,10 +2157,16 @@ export function AiAssistantPage() {
 
                           {plan.reminders.length > 0 && (
                             <div className="rounded-lg bg-bg-secondary p-2 space-y-1 text-[11px] text-text-secondary">
-                              <div className="font-medium text-text-primary">已关联提醒：</div>
+                              <div className="font-medium text-text-primary">
+                                {t('ai.plans.linkedReminders')}
+                              </div>
                               {plan.reminders.map((rem) => (
                                 <div key={rem.reminderId}>
-                                  [{rem.status}] {rem.triggerAt} — {rem.message}
+                                  [
+                                  {t(`ai.plans.reminderStatus.${rem.status}`, {
+                                    defaultValue: rem.status,
+                                  })}
+                                  ] {rem.triggerAt} — {rem.message}
                                 </div>
                               ))}
                             </div>
@@ -1975,10 +2185,8 @@ export function AiAssistantPage() {
             <div className="flex-1 overflow-y-auto p-4">
               <div className="mx-auto max-w-3xl space-y-5">
                 <div>
-                  <h2 className="text-base font-semibold">长任务中心</h2>
-                  <p className="text-xs text-text-secondary">
-                    仅展示支持独立调度与断点续做的后台长作业，普通问答不会出现在此。
-                  </p>
+                  <h2 className="text-base font-semibold">{t('ai.tabs.tasks')}</h2>
+                  <p className="text-xs text-text-secondary">{t('ai.tasks.subtitle')}</p>
                 </div>
 
                 {groupedTasks.needsAttention.length === 0 &&
@@ -1986,9 +2194,11 @@ export function AiAssistantPage() {
                 groupedTasks.finished.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-border bg-bg-secondary/50 p-8 text-center space-y-2">
                     <ListTodo className="mx-auto h-8 w-8 text-text-muted" />
-                    <div className="text-sm font-medium text-text-primary">当前档案暂无长任务</div>
+                    <div className="text-sm font-medium text-text-primary">
+                      {t('ai.tasks.emptyTitle')}
+                    </div>
                     <p className="text-xs text-text-secondary max-w-md mx-auto">
-                      当您发起「扫描仓库与练度」「批量验证候选队伍」「多阶段下载/重算」等可断点续做的工作时，任务会在此持久化展示并支持重启自动恢复。
+                      {t('ai.tasks.emptyHint')}
                     </p>
                   </div>
                 ) : (
@@ -1996,7 +2206,9 @@ export function AiAssistantPage() {
                     {groupedTasks.needsAttention.length > 0 && (
                       <section className="space-y-2.5">
                         <h3 className="text-xs font-semibold text-amber-600 dark:text-amber-300">
-                          需要处理 ({groupedTasks.needsAttention.length})
+                          {t('ai.tasks.needsAttention', {
+                            count: groupedTasks.needsAttention.length,
+                          })}
                         </h3>
                         {groupedTasks.needsAttention.map(renderTaskItem)}
                       </section>
@@ -2004,7 +2216,7 @@ export function AiAssistantPage() {
                     {groupedTasks.inProgress.length > 0 && (
                       <section className="space-y-2.5">
                         <h3 className="text-xs font-semibold text-accent">
-                          进行中 ({groupedTasks.inProgress.length})
+                          {t('ai.tasks.inProgress', { count: groupedTasks.inProgress.length })}
                         </h3>
                         {groupedTasks.inProgress.map(renderTaskItem)}
                       </section>
@@ -2012,7 +2224,7 @@ export function AiAssistantPage() {
                     {groupedTasks.finished.length > 0 && (
                       <section className="space-y-2.5">
                         <h3 className="text-xs font-semibold text-text-secondary">
-                          已结束 ({groupedTasks.finished.length})
+                          {t('ai.tasks.finished', { count: groupedTasks.finished.length })}
                         </h3>
                         {groupedTasks.finished.map(renderTaskItem)}
                       </section>
@@ -2025,41 +2237,78 @@ export function AiAssistantPage() {
         </div>
 
         {/* Delete session with running independent tasks dialog */}
-        {deleteDialog && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-md rounded-2xl border border-border bg-bg-primary p-5 shadow-xl space-y-3">
-              <h3 className="text-sm font-semibold text-text-primary">
-                所选会话包含 {deleteDialog.runningJobs.length} 个独立运行中的长任务
+        <ModalDialog
+          open={Boolean(deleteDialog)}
+          onClose={() => setDeleteDialog(null)}
+          role="alertdialog"
+          ariaLabelledBy="fgaa-ai-delete-session-title"
+          panelClassName="max-w-md"
+        >
+          {deleteDialog && (
+            <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-3">
+              <h3
+                id="fgaa-ai-delete-session-title"
+                className="text-sm font-semibold text-text-primary"
+              >
+                {t('ai.history.deleteDialogTitle', { count: deleteDialog.runningJobs.length })}
               </h3>
               <p className="text-xs text-text-secondary leading-relaxed">
-                删除历史对话不会隐式取消独立长任务。请选择保留后台任务（完成后仍可在长任务中心打开成果），或明确一并取消。
+                {t('ai.history.deleteDialogDesc')}
               </p>
               <div className="flex flex-wrap justify-end gap-2 pt-2 text-xs">
                 <button
                   type="button"
                   onClick={() => setDeleteDialog(null)}
-                  className="rounded-lg border border-border px-3 py-1.5 text-text-secondary"
+                  className="min-h-[40px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-text-secondary hover:bg-bg-hover"
                 >
-                  取消操作
+                  {t('ai.history.cancelAction')}
                 </button>
                 <button
                   type="button"
                   onClick={() => handleConfirmDeleteSessions(false)}
-                  className="rounded-lg bg-accent px-3 py-1.5 font-medium text-white"
+                  className="min-h-[40px] sm:min-h-0 rounded-lg accent-action px-3 py-1.5 font-medium"
                 >
-                  仅删会话（保留独立任务）
+                  {t('ai.history.deleteKeepTasks')}
                 </button>
                 <button
                   type="button"
                   onClick={() => handleConfirmDeleteSessions(true)}
-                  className="rounded-lg bg-red-500 px-3 py-1.5 font-medium text-white"
+                  className="min-h-[40px] sm:min-h-0 rounded-lg border border-error/30 bg-error/10 px-3 py-1.5 font-medium text-error hover:bg-error/20"
                 >
-                  删会话并取消任务
+                  {t('ai.history.deleteAndCancelTasks')}
                 </button>
               </div>
             </div>
-          </div>
-        )}
+          )}
+        </ModalDialog>
+
+        {/* Delete session(s) without running tasks confirmation */}
+        <ConfirmDialog
+          open={Boolean(confirmDeleteSessionIds)}
+          destructive
+          title={t('ai.history.deleteConfirmTitle')}
+          message={
+            confirmDeleteSessionIds && confirmDeleteSessionIds.length > 1
+              ? t('ai.history.deleteConfirmDescBatch', { count: confirmDeleteSessionIds.length })
+              : t('ai.history.deleteConfirmDescSingle')
+          }
+          confirmText={t('ai.history.deleteSession')}
+          cancelText={t('ai.history.cancelAction')}
+          onConfirm={handleConfirmDeleteSimpleSessions}
+          onCancel={() => setConfirmDeleteSessionIds(null)}
+        />
+
+        {/* Clear finished long task confirmation */}
+        <ConfirmDialog
+          open={Boolean(confirmClearTask)}
+          destructive
+          title={t('ai.tasks.clearConfirmTitle')}
+          message={t('ai.tasks.clearConfirmDesc', { title: confirmClearTask?.title ?? '' })}
+          confirmText={t('ai.tasks.clear')}
+          cancelText={t('ai.history.cancelAction')}
+          onConfirm={handleConfirmClearTask}
+          onCancel={() => setConfirmClearTask(null)}
+        />
       </div>
     </AssistantRuntimeProvider>
   );

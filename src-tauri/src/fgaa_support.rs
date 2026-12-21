@@ -49,7 +49,32 @@ fn resolve_within(root: &Path, relative: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn image_path(root: &Path, kind: &str, name: &str) -> Result<PathBuf, String> {
+fn normalize_support_server(server: Option<&str>) -> Result<Option<&'static str>, String> {
+    let Some(raw) = server.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "shared" | "legacy" | "all" => Ok(None),
+        "cn" => Ok(Some("Cn")),
+        "jp" | "jp bfgo" => Ok(Some("Jp")),
+        "en" | "en bfgo" | "na" => Ok(Some("En")),
+        "tw" => Ok(Some("Tw")),
+        "kr" => Ok(Some("Kr")),
+        _ => Err("Unsupported support image server".into()),
+    }
+}
+
+fn support_kind_relative(server: Option<&str>, kind: &str) -> Result<String, String> {
+    if !["servant", "ce", "friend"].contains(&kind) {
+        return Err("Unknown support image kind".into());
+    }
+    match normalize_support_server(server)? {
+        Some(simple) => Ok(format!("data/fga/support/{simple}/{kind}")),
+        None => Ok(format!("data/fga/support/{kind}")),
+    }
+}
+
+fn image_path(root: &Path, kind: &str, name: &str, server: Option<&str>) -> Result<PathBuf, String> {
     if !["servant", "ce", "friend"].contains(&kind)
         || name.len() > 240
         || !name.to_ascii_lowercase().ends_with(".png")
@@ -71,7 +96,8 @@ fn image_path(root: &Path, kind: &str, name: &str) -> Result<PathBuf, String> {
             return Err("Invalid support image name".into());
         }
     }
-    resolve(root, &format!("data/fga/support/{kind}/{name}"))
+    let prefix = support_kind_relative(server, kind)?;
+    resolve(root, &format!("{prefix}/{name}"))
 }
 
 const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -92,8 +118,8 @@ fn validate_png(data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn import_image(root: &Path, kind: &str, name: &str, data: &[u8]) -> Result<(), String> {
-    let path = image_path(root, kind, name)?;
+fn import_image(root: &Path, kind: &str, name: &str, data: &[u8], server: Option<&str>) -> Result<(), String> {
+    let path = image_path(root, kind, name, server)?;
     validate_png(data)?;
     fs::create_dir_all(path.parent().ok_or("Missing support parent")?)
         .map_err(|e| e.to_string())?;
@@ -117,8 +143,8 @@ fn import_image(root: &Path, kind: &str, name: &str, data: &[u8]) -> Result<(), 
     Ok(())
 }
 
-fn preview_image(root: &Path, kind: &str, name: &str) -> Result<String, String> {
-    let path = image_path(root, kind, name)?;
+fn preview_image(root: &Path, kind: &str, name: &str, server: Option<&str>) -> Result<String, String> {
+    let path = image_path(root, kind, name, server)?;
     let data = read_png(&path)?;
     Ok(format!(
         "data:image/png;base64,{}",
@@ -171,11 +197,11 @@ fn captured_files(root: &Path, session: &str) -> Result<Vec<String>, String> {
     Ok(files)
 }
 
-fn save_captured(root: &Path, session: &str, file: &str, name: &str) -> Result<(), String> {
+fn save_captured(root: &Path, session: &str, file: &str, name: &str, server: Option<&str>) -> Result<(), String> {
     let source = captured_path(root, session, file)?;
     let data = read_png(&source)?;
     let kind = file.split('_').next().ok_or("Invalid image kind")?;
-    import_image(root, kind, name, &data)?;
+    import_image(root, kind, name, &data, server)?;
     fs::remove_file(source).map_err(|e| e.to_string())
 }
 
@@ -301,7 +327,9 @@ pub async fn fgaa_save_captured_support_image(
     session: String,
     file: String,
     name: String,
+    server: Option<String>,
 ) -> Result<(), String> {
+    let normalized_server = normalize_support_server(server.as_deref())?;
     #[cfg(target_os = "android")]
     {
         let capture_session = session.clone();
@@ -313,6 +341,7 @@ pub async fn fgaa_save_captured_support_image(
         }).await.map_err(|e| e.to_string())??;
         if crate::fgaa_document_storage::route::<bool>(&_app, serde_json::json!({
             "operation": "import", "kind": file.split('_').next(), "name": name,
+            "server": normalized_server.unwrap_or(""),
             "data": base64::engine::general_purpose::STANDARD.encode(bytes)
         })).await?.is_some() {
             return fs::remove_file(source).map_err(|e| e.to_string());
@@ -324,6 +353,7 @@ pub async fn fgaa_save_captured_support_image(
             &session,
             &file,
             &name,
+            normalized_server,
         )
     })
     .await
@@ -336,38 +366,43 @@ pub async fn fgaa_import_support_image(
     kind: String,
     name: String,
     data: String,
+    server: Option<String>,
 ) -> Result<(), String> {
+    let normalized_server = normalize_support_server(server.as_deref())?;
     if data.len() > MAX_IMAGE_BYTES * 4 / 3 + 4 {
         return Err("Support image is too large".into());
     }
     #[cfg(target_os = "android")]
-    if crate::fgaa_document_storage::route::<bool>(&_app, serde_json::json!({"operation":"import", "kind":kind, "name":name, "data":data})).await?.is_some() { return Ok(()); }
+    if crate::fgaa_document_storage::route::<bool>(&_app, serde_json::json!({"operation":"import", "kind":kind, "name":name, "data":data, "server": normalized_server.unwrap_or("")})).await?.is_some() { return Ok(()); }
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(data)
             .map_err(|_| "Invalid image encoding")?;
-        import_image(&crate::fgaa_storage::storage_root()?, &kind, &name, &bytes)
+        import_image(&crate::fgaa_storage::storage_root()?, &kind, &name, &bytes, normalized_server)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn fgaa_preview_support_image(_app: tauri::AppHandle, kind: String, name: String) -> Result<String, String> {
+pub async fn fgaa_preview_support_image(
+    _app: tauri::AppHandle,
+    kind: String,
+    name: String,
+    server: Option<String>,
+) -> Result<String, String> {
+    let normalized_server = normalize_support_server(server.as_deref())?;
     #[cfg(target_os = "android")]
-    if let Some(value) = crate::fgaa_document_storage::route(&_app, serde_json::json!({"operation":"preview", "kind":kind, "name":name})).await? { return Ok(value); }
+    if let Some(value) = crate::fgaa_document_storage::route(&_app, serde_json::json!({"operation":"preview", "kind":kind, "name":name, "server": normalized_server.unwrap_or("")})).await? { return Ok(value); }
     tauri::async_runtime::spawn_blocking(move || {
-        preview_image(&crate::fgaa_storage::storage_root()?, &kind, &name)
+        preview_image(&crate::fgaa_storage::storage_root()?, &kind, &name, normalized_server)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-fn list(root: &Path, kind: &str) -> Result<Vec<String>, String> {
-    if !["servant", "ce", "friend"].contains(&kind) {
-        return Err("Unknown support image kind".into());
-    }
-    let relative = format!("data/fga/support/{kind}");
+fn list(root: &Path, kind: &str, server: Option<&str>) -> Result<Vec<String>, String> {
+    let relative = support_kind_relative(server, kind)?;
     let directory = resolve(root, &relative)?;
     if !directory.exists() {
         return Ok(vec![]);
@@ -391,10 +426,15 @@ fn list(root: &Path, kind: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-fn install(root: &Path) -> Result<usize, String> {
+fn install(root: &Path, server: Option<&str>) -> Result<usize, String> {
+    let normalized = normalize_support_server(server)?;
     let mut copied = 0;
     for name in SupportImages::iter().filter(|name| name.ends_with(".png")) {
-        let path = resolve(root, &format!("data/fga/support/{name}"))?;
+        let relative = match normalized {
+            Some(simple) => format!("data/fga/support/{simple}/{name}"),
+            None => format!("data/fga/support/{name}"),
+        };
+        let path = resolve(root, &relative)?;
         fs::create_dir_all(path.parent().ok_or("Missing support parent")?)
             .map_err(|e| e.to_string())?;
         let content = SupportImages::get(&name).ok_or("Missing bundled support image")?;
@@ -419,10 +459,11 @@ fn install(root: &Path) -> Result<usize, String> {
     Ok(copied)
 }
 
-fn image_files(root: &Path, kind: &str) -> Result<Vec<String>, String> {
+fn image_files(root: &Path, kind: &str, server: Option<&str>) -> Result<Vec<String>, String> {
+    let prefix = support_kind_relative(server, kind)?;
     let mut files = vec![];
-    for reference in list(root, kind)? {
-        let path = resolve(root, &format!("data/fga/support/{kind}/{reference}"))?;
+    for reference in list(root, kind, server)? {
+        let path = resolve(root, &format!("{prefix}/{reference}"))?;
         let candidates = if path.is_dir() {
             fs::read_dir(path)
                 .map_err(|e| e.to_string())?
@@ -436,7 +477,7 @@ fn image_files(root: &Path, kind: &str) -> Result<Vec<String>, String> {
             vec![reference]
         };
         for name in candidates {
-            if let Ok(path) = image_path(root, kind, &name) {
+            if let Ok(path) = image_path(root, kind, &name, server) {
                 if path.is_file() {
                     files.push(name);
                 }
@@ -448,11 +489,16 @@ fn image_files(root: &Path, kind: &str) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-pub async fn fgaa_list_support_image_files(_app: tauri::AppHandle, kind: String) -> Result<Vec<String>, String> {
+pub async fn fgaa_list_support_image_files(
+    _app: tauri::AppHandle,
+    kind: String,
+    server: Option<String>,
+) -> Result<Vec<String>, String> {
+    let normalized_server = normalize_support_server(server.as_deref())?;
     #[cfg(target_os = "android")]
-    if let Some(value) = crate::fgaa_document_storage::route(&_app, serde_json::json!({"operation":"files", "kind":kind})).await? { return Ok(value); }
+    if let Some(value) = crate::fgaa_document_storage::route(&_app, serde_json::json!({"operation":"files", "kind":kind, "server": normalized_server.unwrap_or("")})).await? { return Ok(value); }
     tauri::async_runtime::spawn_blocking(move || {
-        image_files(&crate::fgaa_storage::storage_root()?, &kind)
+        image_files(&crate::fgaa_storage::storage_root()?, &kind, normalized_server)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -469,17 +515,21 @@ pub struct StorageInfo {
 }
 
 #[tauri::command]
-pub async fn fgaa_support_storage_info(_app: tauri::AppHandle) -> Result<StorageInfo, String> {
+pub async fn fgaa_support_storage_info(
+    _app: tauri::AppHandle,
+    server: Option<String>,
+) -> Result<StorageInfo, String> {
+    let normalized_server = normalize_support_server(server.as_deref())?;
     #[cfg(target_os = "android")]
-    if let Some(value) = crate::fgaa_document_storage::route(&_app, serde_json::json!({"operation":"info"})).await? { return Ok(value); }
+    if let Some(value) = crate::fgaa_document_storage::route(&_app, serde_json::json!({"operation":"info", "server": normalized_server.unwrap_or("")})).await? { return Ok(value); }
     tauri::async_runtime::spawn_blocking(move || {
         let root = crate::fgaa_storage::storage_root()?;
         Ok(StorageInfo {
             data_directory: resolve(&root, "data/fga")?.to_string_lossy().into_owned(),
             configuration_directory: resolve(&root, "data/fgaa")?.to_string_lossy().into_owned(),
-            servants: list(&root, "servant")?.len(),
-            ces: list(&root, "ce")?.len(),
-            friends: list(&root, "friend")?.len(),
+            servants: list(&root, "servant", normalized_server)?.len(),
+            ces: list(&root, "ce", normalized_server)?.len(),
+            friends: list(&root, "friend", normalized_server)?.len(),
         })
     })
     .await
@@ -487,21 +537,34 @@ pub async fn fgaa_support_storage_info(_app: tauri::AppHandle) -> Result<Storage
 }
 
 #[tauri::command]
-pub async fn fgaa_list_support_images(_app: tauri::AppHandle, kind: String) -> Result<Vec<String>, String> {
+pub async fn fgaa_list_support_images(
+    _app: tauri::AppHandle,
+    kind: String,
+    server: Option<String>,
+) -> Result<Vec<String>, String> {
+    let normalized_server = normalize_support_server(server.as_deref())?;
     #[cfg(target_os = "android")]
-    if let Some(value) = crate::fgaa_document_storage::route(&_app, serde_json::json!({"operation":"list", "kind":kind})).await? { return Ok(value); }
-    tauri::async_runtime::spawn_blocking(move || list(&crate::fgaa_storage::storage_root()?, &kind))
-        .await
-        .map_err(|e| e.to_string())?
+    if let Some(value) = crate::fgaa_document_storage::route(&_app, serde_json::json!({"operation":"list", "kind":kind, "server": normalized_server.unwrap_or("")})).await? { return Ok(value); }
+    tauri::async_runtime::spawn_blocking(move || {
+        list(&crate::fgaa_storage::storage_root()?, &kind, normalized_server)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn fgaa_extract_support_images(_app: tauri::AppHandle) -> Result<usize, String> {
+pub async fn fgaa_extract_support_images(
+    _app: tauri::AppHandle,
+    server: Option<String>,
+) -> Result<usize, String> {
+    let normalized_server = normalize_support_server(server.as_deref())?;
     #[cfg(target_os = "android")]
-    if let Some(value) = crate::fgaa_document_storage::route(&_app, serde_json::json!({"operation":"extract"})).await? { return Ok(value); }
-    tauri::async_runtime::spawn_blocking(move || install(&crate::fgaa_storage::storage_root()?))
-        .await
-        .map_err(|e| e.to_string())?
+    if let Some(value) = crate::fgaa_document_storage::route(&_app, serde_json::json!({"operation":"extract", "server": normalized_server.unwrap_or("")})).await? { return Ok(value); }
+    tauri::async_runtime::spawn_blocking(move || {
+        install(&crate::fgaa_storage::storage_root()?, normalized_server)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -581,12 +644,12 @@ mod tests {
         assert!(captured_files(&root, "../outside").is_err());
         assert!(captured_path(&root, session, "../friend_0.png").is_err());
         assert!(captured_path(&root, session, "ce_6.png").is_err());
-        assert!(save_captured(&root, session, "friend_0.png", "../bad.png").is_err());
+        assert!(save_captured(&root, session, "friend_0.png", "../bad.png", None).is_err());
         assert!(source.exists());
-        import_image(&root, "friend", "Existing.png", &png).unwrap();
-        assert!(save_captured(&root, session, "friend_0.png", "Existing.png").is_err());
+        import_image(&root, "friend", "Existing.png", &png, None).unwrap();
+        assert!(save_captured(&root, session, "friend_0.png", "Existing.png", None).is_err());
         assert!(source.exists());
-        save_captured(&root, session, "friend_0.png", "Saved.png").unwrap();
+        save_captured(&root, session, "friend_0.png", "Saved.png", None).unwrap();
         assert!(!source.exists());
         assert!(pending_captures(&root).unwrap().is_empty());
         assert_eq!(
@@ -594,29 +657,29 @@ mod tests {
             &png[..]
         );
         assert!(captured_files(&root, session).unwrap().is_empty());
-        import_image(&root, "servant", "Custom/portrait.png", &png).unwrap();
-        assert_eq!(list(&root, "servant").unwrap(), vec!["Custom"]);
+        import_image(&root, "servant", "Custom/portrait.png", &png, None).unwrap();
+        assert_eq!(list(&root, "servant", None).unwrap(), vec!["Custom"]);
         assert_eq!(
-            image_files(&root, "servant").unwrap(),
+            image_files(&root, "servant", None).unwrap(),
             vec!["Custom/portrait.png"]
         );
-        import_image(&root, "servant", "Custom/second.png", &png).unwrap();
-        import_image(&root, "servant", "single.png", &png).unwrap();
+        import_image(&root, "servant", "Custom/second.png", &png, None).unwrap();
+        import_image(&root, "servant", "single.png", &png, None).unwrap();
         assert_eq!(
-            image_files(&root, "servant").unwrap(),
+            image_files(&root, "servant", None).unwrap(),
             vec!["Custom/portrait.png", "Custom/second.png", "single.png"]
         );
         fs::write(root.join("data/fga/support/servant/Custom/.nomedia"), []).unwrap();
         fs::write(root.join("data/fga/support/servant/notes.txt"), []).unwrap();
-        assert_eq!(image_files(&root, "servant").unwrap().len(), 3);
+        assert_eq!(image_files(&root, "servant", None).unwrap().len(), 3);
         assert_eq!(
-            preview_image(&root, "servant", "Custom/portrait.png").unwrap(),
+            preview_image(&root, "servant", "Custom/portrait.png", None).unwrap(),
             format!(
                 "data:image/png;base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(&png)
             )
         );
-        assert!(import_image(&root, "servant", "Custom/portrait.png", &png).is_err());
+        assert!(import_image(&root, "servant", "Custom/portrait.png", &png, None).is_err());
         assert_eq!(
             fs::read(root.join("data/fga/support/servant/Custom/portrait.png")).unwrap(),
             &png[..]
@@ -629,10 +692,10 @@ mod tests {
             "bad.png ",
             "a:bad.png",
         ] {
-            assert!(import_image(&root, "ce", name, &png).is_err(), "{name}");
+            assert!(import_image(&root, "ce", name, &png, None).is_err(), "{name}");
         }
-        assert!(import_image(&root, "unknown", "a.png", &png).is_err());
-        assert!(import_image(&root, "ce", "invalid.png", b"not a PNG").is_err());
+        assert!(import_image(&root, "unknown", "a.png", &png, None).is_err());
+        assert!(import_image(&root, "ce", "invalid.png", b"not a PNG", None).is_err());
         assert!(!root.join("data/fga/support/ce/invalid.png").exists());
         let mut oversized = png.to_vec();
         oversized[16..20].copy_from_slice(&2049u32.to_be_bytes());
@@ -651,18 +714,60 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&root).unwrap();
-        assert!(list(&root, "servant").unwrap().is_empty());
-        assert!(list(&root, "../ce").is_err());
+        assert!(list(&root, "servant", None).unwrap().is_empty());
+        assert!(list(&root, "../ce", None).is_err());
         assert!(resolve(&root, "data/../outside").is_err());
-        let count = install(&root).unwrap();
+        let count = install(&root, None).unwrap();
         assert!(count > 0);
-        let name = list(&root, "ce").unwrap().remove(0);
+        let name = list(&root, "ce", None).unwrap().remove(0);
         let image = root.join("data/fga/support/ce").join(&name);
         fs::write(&image, b"custom user content").unwrap();
-        assert_eq!(install(&root).unwrap(), 0);
+        assert_eq!(install(&root, None).unwrap(), 0);
         assert_eq!(fs::read(&image).unwrap(), b"custom user content");
-        assert!(!list(&root, "servant").unwrap().is_empty());
-        assert!(list(&root, "friend").unwrap().is_empty());
+        assert!(!list(&root, "servant", None).unwrap().is_empty());
+        assert!(list(&root, "friend", None).unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn per_server_support_images_are_scoped_and_isolated_from_legacy_root() {
+        let root = std::env::temp_dir().join(format!(
+            "fgaa-support-server-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let bundled = SupportImages::iter()
+            .find(|name| name.ends_with(".png"))
+            .unwrap();
+        let png = SupportImages::get(&bundled).unwrap().data;
+
+        assert_eq!(normalize_support_server(None).unwrap(), None);
+        assert_eq!(normalize_support_server(Some("")).unwrap(), None);
+        assert_eq!(normalize_support_server(Some("shared")).unwrap(), None);
+        assert_eq!(normalize_support_server(Some("CN")).unwrap(), Some("Cn"));
+        assert_eq!(normalize_support_server(Some("Jp BFGO")).unwrap(), Some("Jp"));
+        assert_eq!(normalize_support_server(Some("NA")).unwrap(), Some("En"));
+        assert_eq!(normalize_support_server(Some("En BFGO")).unwrap(), Some("En"));
+        assert_eq!(normalize_support_server(Some("Tw")).unwrap(), Some("Tw"));
+        assert_eq!(normalize_support_server(Some("Kr")).unwrap(), Some("Kr"));
+        assert!(normalize_support_server(Some("../escape")).is_err());
+
+        import_image(&root, "servant", "castoria.png", &png, Some("Jp")).unwrap();
+        import_image(&root, "servant", "oberon.png", &png, Some("Cn")).unwrap();
+        import_image(&root, "servant", "shared_merlin.png", &png, None).unwrap();
+
+        assert_eq!(list(&root, "servant", Some("Jp BFGO")).unwrap(), vec!["castoria.png"]);
+        assert_eq!(list(&root, "servant", Some("Cn")).unwrap(), vec!["oberon.png"]);
+        assert_eq!(list(&root, "servant", None).unwrap(), vec!["shared_merlin.png"]);
+        assert!(root.join("data/fga/support/Jp/servant/castoria.png").is_file());
+        assert!(root.join("data/fga/support/Cn/servant/oberon.png").is_file());
+        assert!(preview_image(&root, "servant", "castoria.png", Some("Jp")).is_ok());
+        assert!(preview_image(&root, "servant", "castoria.png", Some("Cn")).is_err());
+
         fs::remove_dir_all(root).unwrap();
     }
 }

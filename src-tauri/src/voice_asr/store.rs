@@ -129,12 +129,22 @@ pub fn load_device_state(data_root: &Path) -> VoiceDeviceState {
 }
 
 pub fn save_device_state(data_root: &Path, state: &VoiceDeviceState) -> Result<(), String> {
+    use crate::app_lang::tr;
     let path = device_state_path(data_root);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建语音转写配置目录失败: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "{}: {e}",
+                tr("创建语音转写配置目录失败", "建立語音轉寫設定目錄失敗", "Failed to create voice transcription config directory", "音声文字起こし設定ディレクトリの作成に失敗", "음성 전사 설정 디렉터리 생성 실패")
+            )
+        })?;
     }
-    let json = serde_json::to_string_pretty(state)
-        .map_err(|e| format!("序列化语音转写设备状态失败: {e}"))?;
+    let json = serde_json::to_string_pretty(state).map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr("序列化语音转写设备状态失败", "序列化語音轉寫裝置狀態失敗", "Failed to serialize voice transcription device state", "音声文字起こしデバイス状態のシリアライズに失敗", "음성 전사 장치 상태 직렬화 실패")
+        )
+    })?;
     atomic_write(&path, &json)
 }
 
@@ -162,17 +172,27 @@ pub fn save_servant_transcripts(
     data_root: &Path,
     data: &VoiceServantTranscripts,
 ) -> Result<(), String> {
+    use crate::app_lang::tr;
     let path = servant_transcript_path(data_root, data.svt_id);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建字幕缓存目录失败: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "{}: {e}",
+                tr("创建字幕缓存目录失败", "建立字幕快取目錄失敗", "Failed to create transcript cache directory", "字幕キャッシュディレクトリの作成に失敗", "자막 캐시 디렉터리 생성 실패")
+            )
+        })?;
     }
     let file = ServantTranscriptFile {
         schema_version: TRANSCRIPTS_SCHEMA_VERSION,
         svt_id: data.svt_id,
         records: data.records.clone(),
     };
-    let json = serde_json::to_string_pretty(&file)
-        .map_err(|e| format!("序列化字幕记录失败: {e}"))?;
+    let json = serde_json::to_string_pretty(&file).map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr("序列化字幕记录失败", "序列化字幕記錄失敗", "Failed to serialize transcript record", "字幕レコードのシリアライズに失敗", "자막 기록 직렬화 실패")
+        )
+    })?;
     atomic_write(&path, &json)
 }
 
@@ -247,7 +267,14 @@ pub fn save_manual_revision(
 ) -> Result<VoiceTranscriptRecord, String> {
     let trimmed = revised_text.trim();
     if trimmed.is_empty() {
-        return Err("修订内容不能为空；如需恢复原文请使用恢复操作".to_string());
+        return Err(crate::app_lang::tr(
+            "修订内容不能为空；如需恢复原文请使用恢复操作",
+            "修訂內容不能為空；如需恢復原文請使用恢復操作",
+            "Revised text cannot be empty; use Restore to revert to the original transcript",
+            "修正内容は空にできません。原文に戻す場合は復元操作を使用してください",
+            "수정 내용은 비워 둘 수 없습니다. 원문으로 되돌리려면 복원 기능을 사용하세요",
+        )
+        .to_string());
     }
     let mut all = load_servant_transcripts(data_root, svt_id);
     let now = chrono::Utc::now().to_rfc3339();
@@ -288,10 +315,15 @@ pub fn restore_original_transcript(
     preferred_model_id: Option<VoiceModelId>,
 ) -> Result<VoiceTranscriptRecord, String> {
     let mut all = load_servant_transcripts(data_root, svt_id);
-    let rec = all
-        .records
-        .get_mut(voice_key)
-        .ok_or_else(|| format!("未找到语音条目 {voice_key} 的本地转写记录"))?;
+    let rec = all.records.get_mut(voice_key).ok_or_else(|| {
+        match crate::app_lang::current_app_lang() {
+            crate::app_lang::AppLang::ZhCn => format!("未找到语音条目 {voice_key} 的本地转写记录"),
+            crate::app_lang::AppLang::ZhTw => format!("未找到語音項目 {voice_key} 的本機轉寫記錄"),
+            crate::app_lang::AppLang::EnUs => format!("No local transcript record found for voice line {voice_key}"),
+            crate::app_lang::AppLang::JaJp => format!("ボイス項目 {voice_key} のローカル文字起こし記録が見つかりません"),
+            crate::app_lang::AppLang::KoKr => format!("음성 항목 {voice_key}의 로컬 전사 기록을 찾을 수 없습니다"),
+        }
+    })?;
     rec.manual_revision = None;
     if let Some(m) = preferred_model_id {
         if rec.results_by_model.contains_key(m.as_str()) {
@@ -348,7 +380,12 @@ pub fn export_sync_payload(data_root: &Path) -> Result<VoiceSyncPayload, String>
     let dir = transcripts_dir(data_root);
     let mut records = Vec::new();
     if dir.is_dir() {
-        let entries = fs::read_dir(&dir).map_err(|e| format!("读取字幕目录失败: {e}"))?;
+        let entries = fs::read_dir(&dir).map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr("读取字幕目录失败", "讀取字幕目錄失敗", "Failed to read transcripts directory", "字幕ディレクトリの読み込みに失敗", "자막 디렉터리 읽기 실패")
+            )
+        })?;
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -382,7 +419,14 @@ pub fn import_sync_payload(
 ) -> Result<VoiceSyncImportSummary, String> {
     if payload.schema_version != VOICE_SYNC_SCHEMA_VERSION {
         return Err(format!(
-            "不支持的语音字幕同步格式版本: {}",
+            "{}: {}",
+            crate::app_lang::tr(
+                "不支持的语音字幕同步格式版本",
+                "不支援的語音字幕同步格式版本",
+                "Unsupported voice transcript sync schema version",
+                "非対応の音声字幕同期フォーマットバージョン",
+                "지원하지 않는 음성 자막 동기화 형식 버전",
+            ),
             payload.schema_version
         ));
     }

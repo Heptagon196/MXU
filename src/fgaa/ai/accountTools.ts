@@ -1,6 +1,7 @@
 import type { AccountMemoryStore } from './accountMemory';
 import type { AccountSnapshotStore } from './accountSnapshot';
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
+import { tai } from './aiLocaleText';
 
 /**
  * Registers all AI-2 host tools:
@@ -16,7 +17,7 @@ export function registerAccountAndMemoryTools(
 ): void {
   registry.register({
     name: 'memory.read',
-    label: '读取账户长期记忆',
+    label: tai('ai.tools.acct.memoryReadLabel', '读取账户长期记忆'),
     description: 'Read active hard limits and long-term preferences for the bound profile/region.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -34,7 +35,9 @@ export function registerAccountAndMemoryTools(
       });
       return {
         status: 'ok',
-        summary: `读取到 ${entries.length} 条有效账户记忆`,
+        summary: tai('ai.tools.acct.memoryReadSummary', '读取到 {{count}} 条有效账户记忆', {
+          count: entries.length,
+        }),
         data: {
           profileId: ctx.scope.profileId,
           region: ctx.scope.region,
@@ -53,7 +56,7 @@ export function registerAccountAndMemoryTools(
 
   registry.register({
     name: 'memory.propose',
-    label: '提议保存长期偏好',
+    label: tai('ai.tools.acct.memoryProposeLabel', '提议保存长期偏好'),
     description: 'Create a pending_suggestion memory entry awaiting explicit player confirmation.',
     effect: 'draft_write',
     allowedScopes: ['chat'],
@@ -77,7 +80,11 @@ export function registerAccountAndMemoryTools(
       });
       return {
         status: 'ok',
-        summary: `已生成待确认记忆建议：${suggestion.key}=${suggestion.value}（需玩家确认后生效）`,
+        summary: tai(
+          'ai.tools.acct.memoryProposeSummary',
+          '已生成待确认记忆建议：{{key}}={{value}}（需玩家确认后生效）',
+          { key: suggestion.key, value: suggestion.value },
+        ),
         data: suggestion,
       };
     },
@@ -85,7 +92,7 @@ export function registerAccountAndMemoryTools(
 
   registry.register({
     name: 'constraints.resolve',
-    label: '整理目标与约束清单',
+    label: tai('ai.tools.acct.constraintsLabel', '整理目标与约束清单'),
     description: 'Combine player goal, hard limits, preferences, and one-off exceptions into a Constraints artifact.',
     effect: 'local_compute',
     allowedScopes: ['chat', 'mcp'],
@@ -115,7 +122,10 @@ export function registerAccountAndMemoryTools(
       const ref = ctx.artifacts.put({
         type: 'Constraints',
         scope: ctx.scope,
-        summary: `目标约束：${resolved.goal}（冲突 ${resolved.conflicts.length}）`,
+        summary: tai('ai.tools.acct.constraintsArtifact', '目标约束：{{goal}}（冲突 {{conflicts}}）', {
+          goal: resolved.goal,
+          conflicts: resolved.conflicts.length,
+        }),
         data: resolved,
         source: 'constraints.resolve',
       });
@@ -123,8 +133,12 @@ export function registerAccountAndMemoryTools(
         status: resolved.conflicts.length > 0 ? 'incomplete' : 'ok',
         summary:
           resolved.conflicts.length > 0
-            ? `发现 ${resolved.conflicts.length} 项与硬限制冲突，需玩家确认`
-            : `已整理约束清单（${ref.refId}）`,
+            ? tai('ai.tools.acct.constraintsConflicts', '发现 {{count}} 项与硬限制冲突，需玩家确认', {
+                count: resolved.conflicts.length,
+              })
+            : tai('ai.tools.acct.constraintsDone', '已整理约束清单（{{refId}}）', {
+                refId: ref.refId,
+              }),
         data: resolved,
         artifactRef: ref.refId,
       };
@@ -133,7 +147,7 @@ export function registerAccountAndMemoryTools(
 
   registry.register({
     name: 'account.coverage',
-    label: '检查账号快照覆盖与缺项',
+    label: tai('ai.tools.acct.coverageLabel', '检查账号快照覆盖与缺项'),
     description: 'Inspect coverage status (confirmed, confirmed_zero, unknown, stale, unscanned) and unresolved review items for current profile.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -163,7 +177,15 @@ export function registerAccountAndMemoryTools(
       const pendingReviews = snap.reviewQueue.filter((r) => !r.resolved);
       return {
         status: missingFields.length > 0 || pendingReviews.length > 0 ? 'incomplete' : 'ok',
-        summary: `快照 v${snap.version}：缺项 ${missingFields.length}，待人工复核 ${pendingReviews.length}`,
+        summary: tai(
+          'ai.tools.acct.coverageSummary',
+          '快照 v{{version}}：缺项 {{missing}}，待人工复核 {{pending}}',
+          {
+            version: snap.version,
+            missing: missingFields.length,
+            pending: pendingReviews.length,
+          },
+        ),
         data: {
           version: snap.version,
           updatedAt: snap.updatedAt,
@@ -179,7 +201,7 @@ export function registerAccountAndMemoryTools(
 
   registry.register({
     name: 'roster.search',
-    label: '查询已持有从者副本',
+    label: tai('ai.tools.acct.rosterLabel', '查询已持有从者副本'),
     description: 'Search owned servant instances without merging duplicate copies.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -205,7 +227,9 @@ export function registerAccountAndMemoryTools(
         .slice(0, limit);
       return {
         status: 'ok',
-        summary: `匹配到 ${matched.length} 份从者副本`,
+        summary: tai('ai.tools.acct.rosterSummary', '匹配到 {{count}} 份从者副本', {
+          count: matched.length,
+        }),
         data: {
           snapshotVersion: snap.version,
           copies: matched,
@@ -216,7 +240,7 @@ export function registerAccountAndMemoryTools(
 
   registry.register({
     name: 'inventory.items',
-    label: '查询素材与资源持有量',
+    label: tai('ai.tools.acct.inventoryLabel', '查询素材与资源持有量'),
     description: 'Query inventory quantities and coverage status for specific item IDs.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -246,7 +270,10 @@ export function registerAccountAndMemoryTools(
       const unknownIds = items.filter((i) => i.quantity === null).map((i) => i.itemId);
       return {
         status: unknownIds.length > 0 ? 'incomplete' : 'ok',
-        summary: `已查询 ${items.length} 项素材（未知 ${unknownIds.length} 项）`,
+        summary: tai('ai.tools.acct.inventorySummary', '已查询 {{total}} 项素材（未知 {{unknown}} 项）', {
+          total: items.length,
+          unknown: unknownIds.length,
+        }),
         data: { snapshotVersion: snap.version, items },
         missingFields: unknownIds.map((id) => `inventory:${id}`),
       };
@@ -255,7 +282,7 @@ export function registerAccountAndMemoryTools(
 
   registry.register({
     name: 'equipment.search',
-    label: '查询礼装与御主装备',
+    label: tai('ai.tools.acct.equipLabel', '查询礼装与御主装备'),
     description: 'Search owned craft essence instances (preserving MLB and counts) and mystic codes.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -276,7 +303,11 @@ export function registerAccountAndMemoryTools(
       });
       return {
         status: 'ok',
-        summary: `匹配到 ${ces.length} 组礼装与 ${Object.keys(snap.mysticCodes).length} 件御主装备`,
+        summary: tai(
+          'ai.tools.acct.equipSummary',
+          '匹配到 {{ces}} 组礼装与 {{mcs}} 件御主装备',
+          { ces: ces.length, mcs: Object.keys(snap.mysticCodes).length },
+        ),
         data: {
           snapshotVersion: snap.version,
           craftEssences: ces,
@@ -288,7 +319,7 @@ export function registerAccountAndMemoryTools(
 
   registry.register({
     name: 'boards.inspect',
-    label: '查看职阶星图与冠位星图节点',
+    label: tai('ai.tools.acct.boardsLabel', '查看职阶星图与冠位星图节点'),
     description: 'Inspect actual unlocked/enhanced/unknown nodes on class boards and grand class boards.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -309,7 +340,7 @@ export function registerAccountAndMemoryTools(
       if (!board) {
         return {
           status: 'incomplete',
-          summary: `尚未扫描 ${kind} 星图 ${key}`,
+          summary: tai('ai.tools.acct.boardsUnscanned', '尚未扫描 {{kind}} 星图 {{key}}', { kind, key }),
           missingFields: [`board:${kind}:${key}`],
         };
       }
@@ -317,7 +348,17 @@ export function registerAccountAndMemoryTools(
       const unknown = board.nodes.filter((n) => n.status === 'unknown');
       return {
         status: unknown.length > 0 ? 'incomplete' : 'ok',
-        summary: `${kind}:${key} 已强化 ${enhanced.length} 节点，未知 ${unknown.length} 节点（可见总分 ${board.visibleTotalScore ?? '未知'}）`,
+        summary: tai(
+          'ai.tools.acct.boardsSummary',
+          '{{kind}}:{{key}} 已强化 {{enhanced}} 节点，未知 {{unknown}} 节点（可见总分 {{score}}）',
+          {
+            kind,
+            key,
+            enhanced: enhanced.length,
+            unknown: unknown.length,
+            score: board.visibleTotalScore ?? tai('ai.tools.acct.unknownValue', '未知'),
+          },
+        ),
         data: board,
         missingFields: unknown.map((n) => `board_node:${kind}:${key}:${n.nodeId}`),
       };
@@ -326,7 +367,7 @@ export function registerAccountAndMemoryTools(
 
   registry.register({
     name: 'scan.propose',
-    label: '生成最少补扫请求卡',
+    label: tai('ai.tools.acct.scanProposeLabel', '生成最少补扫请求卡'),
     description:
       'Return a read-only scan request card listing minimal pages to scan. Never initiates game interaction automatically.',
     effect: 'local_compute',
@@ -343,16 +384,25 @@ export function registerAccountAndMemoryTools(
       const fields = (params.missingFields as string[]) ?? [];
       const pages = new Set<string>();
       for (const f of fields) {
-        if (f.startsWith('inventory:')) pages.add('素材持有列表');
-        else if (f.startsWith('servant:')) pages.add('强化 → 技能强化 → 从者列表（缺项交叉核对从者一览）');
-        else if (f.startsWith('board_node:grand') || f.startsWith('board:grand')) pages.add('冠位星图');
-        else if (f.startsWith('board')) pages.add('职阶星图');
-        else if (f.startsWith('ce:')) pages.add('礼装一览');
+        if (f.startsWith('inventory:')) pages.add(tai('ai.tools.acct.pageInventory', '素材持有列表'));
+        else if (f.startsWith('servant:'))
+          pages.add(
+            tai(
+              'ai.tools.acct.pageServantSkills',
+              '强化 → 技能强化 → 从者列表（缺项交叉核对从者一览）',
+            ),
+          );
+        else if (f.startsWith('board_node:grand') || f.startsWith('board:grand'))
+          pages.add(tai('ai.tools.acct.pageGrandBoard', '冠位星图'));
+        else if (f.startsWith('board')) pages.add(tai('ai.tools.acct.pageClassBoard', '职阶星图'));
+        else if (f.startsWith('ce:')) pages.add(tai('ai.tools.acct.pageCeList', '礼装一览'));
       }
-      if (pages.size === 0) pages.add('素材持有列表');
+      if (pages.size === 0) pages.add(tai('ai.tools.acct.pageInventory', '素材持有列表'));
       return {
         status: 'ok',
-        summary: `已生成补扫请求卡（需玩家手动启动）：${[...pages].join('、')}`,
+        summary: tai('ai.tools.acct.scanProposeSummary', '已生成补扫请求卡（需玩家手动启动）：{{pages}}', {
+          pages: [...pages].join('、'),
+        }),
         data: {
           cardType: 'scan_request_card',
           profileId: ctx.scope.profileId,

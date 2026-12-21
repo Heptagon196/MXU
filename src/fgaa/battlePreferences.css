@@ -280,6 +280,14 @@ p.fga-config-preference {
   padding: 2px;
   opacity: 0.4;
 }
+@media (max-width: 767px) {
+  .fga-support-classes button {
+    flex: 0 0 40px;
+    width: 40px;
+    height: 40px;
+    padding: 6px;
+  }
+}
 .fga-support-classes button[aria-pressed='true'] {
   opacity: 1;
   outline: 2px solid var(--fga-config-primary);
@@ -357,7 +365,7 @@ p.fga-config-preference {
 }
 .fga-support-skills button[aria-pressed='true'] {
   background: var(--fga-config-primary);
-  color: white;
+  color: var(--color-on-accent);
 }
 
 .fga-support-skills > span {
@@ -386,7 +394,7 @@ p.fga-config-preference {
 }
 .fga-support-segments button[aria-pressed='true'] {
   background: var(--color-accent);
-  color: white;
+  color: var(--color-on-accent);
 }
 .fga-summary-row {
   display: flex;
@@ -493,7 +501,7 @@ p.fga-config-preference {
 }
 .fga-party-grid button[aria-pressed='true'] {
   background: var(--color-accent);
-  color: white;
+  color: var(--color-on-accent);
 }
 .fga-dialog-actions {
   display: flex;
@@ -670,7 +678,7 @@ p.fga-config-preference {
 }
 .fga-spam-slots button[aria-pressed='true'] {
   background: var(--color-accent);
-  color: white;
+  color: var(--color-on-accent);
 }
 .fga-spam-action-row {
   display: flex;
@@ -711,7 +719,7 @@ p.fga-config-preference {
 }
 .fga-spam-waves label:has(input:checked) > span {
   background: var(--color-accent);
-  color: white;
+  color: var(--color-on-accent);
 }
 .fga-spam-waves label:focus-within {
   outline: 2px solid var(--fga-config-primary);
@@ -804,7 +812,7 @@ p.fga-config-preference {
 .fga-card-wave-selector button[aria-pressed='true'],
 .fga-card-wave-selector .fga-card-add {
   background: var(--color-accent);
-  color: white;
+  color: var(--color-on-accent);
 }
 .fga-card-options {
   display: flex;
@@ -888,7 +896,7 @@ p.fga-config-preference {
   color: var(--fga-config-muted);
 }
 .fga-global-tabs button[aria-pressed='true'] {
-  color: white;
+  color: var(--color-on-accent);
   background: var(--color-accent);
 }
 .fga-global-tune-entry {
@@ -1041,7 +1049,7 @@ p.fga-config-preference {
   padding: 12px 8px;
   overflow-wrap: anywhere;
 }
-.fga-support-picker-list input {
+.fga-support-picker-list label > input {
   width: 20px;
   height: 20px;
   flex-shrink: 0;

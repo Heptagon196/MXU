@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   computeBattleStageSnapshot,
   getClassAffinity,
+  getTimelineSeparator,
 } from '../src/fgaa/battleVisualContext';
 import { validateCatalogResult, type CatalogEntry } from '../src/fgaa/chaldeaCatalog';
 import { validateQuestBattlePreview, type QuestBattlePreview } from '../src/fgaa/chaldeaSimulation';
@@ -24,21 +25,30 @@ function makeMemoryStorage() {
   };
 }
 
-test('editorPreferences defaults both classicSkillEditor and skillConfirm to false and persists updates', () => {
+test('editorPreferences defaults classicSkillEditor/skillConfirm to false and battleEditorView to stage, persisting updates', () => {
   const storage = makeMemoryStorage();
   assert.deepEqual(loadEditorPreferences(storage), defaultEditorPreferences);
   assert.deepEqual(loadEditorPreferences(storage), {
     classicSkillEditor: false,
+    battleEditorView: 'stage',
     skillConfirm: false,
   });
   saveEditorPreferences({ skillConfirm: true }, storage);
   assert.deepEqual(loadEditorPreferences(storage), {
     classicSkillEditor: false,
+    battleEditorView: 'stage',
     skillConfirm: true,
   });
   saveEditorPreferences({ classicSkillEditor: true }, storage);
   assert.deepEqual(loadEditorPreferences(storage), {
     classicSkillEditor: true,
+    battleEditorView: 'classic',
+    skillConfirm: true,
+  });
+  saveEditorPreferences({ battleEditorView: 'laplace' }, storage);
+  assert.deepEqual(loadEditorPreferences(storage), {
+    classicSkillEditor: false,
+    battleEditorView: 'laplace',
     skillConfirm: true,
   });
 });
@@ -345,4 +355,31 @@ test('computeBattleStageSnapshot tracks swap roster, skill cooldowns, and wave e
   assert.equal(afterSwapWave2.mysticCode.skills[2].remainingCooldown, 14);
   assert.equal(afterSwapWave2.enemies[0].name, '波次2Boss');
   assert.equal(afterSwapWave2.enemies[0].hpBars, 2);
+});
+
+test('getTimelineSeparator hides comma separators, strips commas from wave breaks, and labels post-attack turns', () => {
+  const commaSkillsPlan = parseCommand('a,b1,f1,i1,4,#,d1,g1,4,#,a,b1,x21,d,e1,f1');
+  const labels = commaSkillsPlan.flatMap((waveActions, w) =>
+    waveActions.map((_, tr) => getTimelineSeparator(waveActions, w, tr)),
+  );
+  assert.deepEqual(
+    labels.filter(Boolean),
+    [
+      { kind: 'wave', label: '#', number: 2 },
+      { kind: 'wave', label: '#', number: 3 },
+    ],
+  );
+
+  const multiTurnWavePlan = parseCommand('ab4,cd5,#,ef6');
+  assert.equal(getTimelineSeparator(multiTurnWavePlan[0], 0, 0), null);
+  assert.deepEqual(getTimelineSeparator(multiTurnWavePlan[0], 0, 1), {
+    kind: 'turn',
+    label: 'T2',
+    number: 2,
+  });
+  assert.deepEqual(getTimelineSeparator(multiTurnWavePlan[1], 1, 0), {
+    kind: 'wave',
+    label: '#',
+    number: 2,
+  });
 });

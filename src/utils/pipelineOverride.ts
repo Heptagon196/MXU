@@ -549,7 +549,7 @@ export const generateTaskPipelineOverride = (
   globalOptionValues?: Record<string, OptionValue>,
 ): string => {
   if (projectInterface?.name === 'FGAA' && selectedTask.taskName.startsWith('FGAA.')) {
-    return currentFgaTaskSnapshot(selectedTask, projectInterface);
+    return currentFgaTaskSnapshot(selectedTask, projectInterface, resourceName);
   }
   // 处理 MXU 内置特殊任务
   if (isMxuSpecialTask(selectedTask.taskName)) {

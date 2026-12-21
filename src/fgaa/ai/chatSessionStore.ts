@@ -1,6 +1,7 @@
 import type { AiPersistenceAdapter } from './aiPersistence';
 import type { CompactionCheckpoint } from './contextCompactor';
 import type { PendingUserInteraction, ProfileScope, SkillProgressCardModel } from './types';
+import { tai } from './aiLocaleText';
 
 export interface ChatAttachmentItem {
   id: string;
@@ -145,7 +146,7 @@ export class ChatSessionStore {
   }): ChatSessionRecord {
     const now = new Date().toISOString();
     const sessionId = params.sessionId ?? `sess_${++this.seq}_${Date.now().toString(36)}`;
-    const title = params.firstPromptTitle.trim().slice(0, 42) || '新对话';
+    const title = params.firstPromptTitle.trim().slice(0, 42) || tai('ai.rt.chat.newSessionTitle', '新对话');
     const record: ChatSessionRecord = {
       sessionId,
       profileId: params.scope.profileId,
@@ -465,12 +466,16 @@ export class ChatSessionStore {
     const lines = [
       `# ${redactSensitiveText(s.title, s.profileId)}`,
       '',
-      `- 区服：${s.region}`,
-      `- 导出时间：${new Date().toISOString()}（已脱敏）`,
+      tai('ai.rt.chat.exportRegion', '- 区服：{{region}}', { region: s.region }),
+      tai('ai.rt.chat.exportTime', '- 导出时间：{{timestamp}}（已脱敏）', { timestamp: new Date().toISOString() }),
       '',
     ];
     for (const { node } of thread) {
-      lines.push(`## ${node.role === 'user' ? '玩家' : 'FGO 助手'} (${node.createdAt})`);
+      const roleLabel =
+        node.role === 'user'
+          ? tai('ai.rt.chat.exportRoleUser', '玩家')
+          : tai('ai.rt.chat.exportRoleAssistant', 'FGO 助手');
+      lines.push(`## ${roleLabel} (${node.createdAt})`);
       lines.push('');
       lines.push(redactSensitiveText(node.content, s.profileId));
       lines.push('');

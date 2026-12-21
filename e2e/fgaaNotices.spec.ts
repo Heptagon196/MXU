@@ -8,8 +8,7 @@ test('bundled notices are searchable and readable in narrow settings without net
   await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
   await page.goto('/');
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
-  await page.getByRole('button', { name: '外观', exact: true }).click();
-  await page.getByRole('button', { name: '关于', exact: true }).click();
+  await page.getByRole('button', { name: /^关于/ }).click();
   await page.getByRole('button', { name: '开源组件声明', exact: true }).click();
   const notices = page.getByRole('region', { name: '开源组件声明', exact: true });
   const search = notices.getByRole('textbox', { name: '搜索组件名称或版本' });
@@ -44,8 +43,7 @@ test('missing catalog can be retried without reloading the settings', async ({ p
   });
   await page.goto('/');
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
-  await page.getByRole('button', { name: '外观', exact: true }).click();
-  await page.getByRole('button', { name: '关于', exact: true }).click();
+  await page.getByRole('button', { name: /^关于/ }).click();
   await page.getByRole('button', { name: '开源组件声明', exact: true }).click();
   const notices = page.getByRole('region', { name: '开源组件声明', exact: true });
   await expect(notices.getByRole('alert')).toContainText('无法读取组件声明');

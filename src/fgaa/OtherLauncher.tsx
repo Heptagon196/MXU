@@ -1,7 +1,16 @@
 import { useTranslation } from 'react-i18next';
+import { CheckboxInput, SwitchInput } from '@/components/FormControls';
+import { settingsSelectClass } from '@/components/settings/SettingsPrimitives';
 import { useAppStore } from '@/stores/appStore';
 import type { SelectedTask, OptionValue } from '@/types/interface';
-import { launcherDefaults, parameterBounds, taskOptionKey, taskServers } from './taskInterface';
+import { useOuterFgaServer } from './outerServer';
+import {
+  launcherDefaults,
+  parameterBounds,
+  startGameDefaultPackage,
+  startGamePackagesByServer,
+  taskOptionKey,
+} from './taskInterface';
 import { LauncherStepper } from './LauncherStepper';
 import './battleLauncher.css';
 
@@ -16,14 +25,15 @@ export function OtherLauncher({
 }) {
   const { t } = useTranslation('fgaa');
   const mode = task.taskName.slice('FGAA.'.length);
-  const defaults = launcherDefaults[mode];
+  const defaults = launcherDefaults[mode] ?? {};
+  const server = useOuterFgaServer(instanceId);
   const setOption = useAppStore((s) => s.setTaskOptionValue);
   const value = (field: string) => {
     const option = task.optionValues[taskOptionKey(mode, field)];
     if (option?.type === 'select') return option.caseName;
     if (option?.type === 'switch') return option.value;
     if (option?.type === 'input') return option.values.value;
-    return field === 'server' ? 'Cn' : defaults[field];
+    return defaults[field] ?? '';
   };
   const commit = (field: string, next: OptionValue) => {
     if (!disabled) setOption(instanceId, task.id, taskOptionKey(mode, field), next);
@@ -32,12 +42,17 @@ export function OtherLauncher({
   const toggle = (field: string, switchRole = false) => (
     <label className="fga-launch-toggle">
       <span>{t(`tasks.${field}`)}</span>
-      <input
-        type="checkbox"
-        role={switchRole ? 'switch' : undefined}
-        checked={checked(field)}
-        onChange={(event) => commit(field, { type: 'switch', value: event.target.checked })}
-      />
+      {switchRole ? (
+        <SwitchInput
+          checked={checked(field)}
+          onChange={(event) => commit(field, { type: 'switch', value: event.target.checked })}
+        />
+      ) : (
+        <CheckboxInput
+          checked={checked(field)}
+          onChange={(event) => commit(field, { type: 'switch', value: event.target.checked })}
+        />
+      )}
     </label>
   );
   const stepper = (field: string, inactive = false) => {
@@ -63,29 +78,47 @@ export function OtherLauncher({
       ))}
     </>
   );
-  const server = String(value('server'));
+  const title = mode === 'StartGame' ? t('tasks.startGame') : t(`tasks.modes.${mode}`);
+  const knownPackages = startGamePackagesByServer[server] ?? [];
+  const defaultPkg = startGameDefaultPackage(server);
+  const pkgValue = String(value('package') ?? '');
   return (
     <fieldset
       className="fga-launcher fga-other-launcher"
       disabled={disabled}
-      aria-label={t(`tasks.modes.${mode}`)}
+      aria-label={title}
     >
-      <label className="fga-launch-server">
-        {t('tasks.server')}
-        <select
-          value={server}
-          onChange={(event) => commit('server', { type: 'select', caseName: event.target.value })}
-        >
-          {!taskServers.includes(server) && <option value={server}>{server}</option>}
-          {taskServers.map((item) => (
-            <option key={item} value={item}>
-              {t(`settings.options.${item}`)}
-            </option>
-          ))}
-        </select>
-      </label>
-      <h3>{t(`tasks.modes.${mode}`)}</h3>
+      <h3>{title}</h3>
       <hr />
+      {mode === 'StartGame' && (
+        <div className="space-y-2">
+          <div className="fga-launch-row">
+            <span>{t('tasks.server')}</span>
+            <span className="text-xs font-medium text-text-secondary">
+              {t(`settings.options.${server}`, { defaultValue: server })}
+            </span>
+          </div>
+          <label className="fga-launch-server">
+            {t('tasks.startGamePackage')}
+            <select
+              className={settingsSelectClass}
+              value={knownPackages.includes(pkgValue) ? pkgValue : ''}
+              onChange={(event) =>
+                commit('package', { type: 'input', values: { value: event.target.value } })
+              }
+            >
+              <option value="">
+                {t('tasks.startGamePackageAuto', { pkg: defaultPkg })}
+              </option>
+              {knownPackages.map((pkg) => (
+                <option key={pkg} value={pkg}>
+                  {pkg}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
       {mode === 'FP' && (
         <>
           {toggle('should_fp_limit', true)}

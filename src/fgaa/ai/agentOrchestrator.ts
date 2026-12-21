@@ -1,6 +1,8 @@
 import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from '@earendil-works/pi-agent-core';
 import { isContextOverflow, type AssistantMessage } from '@earendil-works/pi-ai';
+import i18n from 'i18next';
 import { ArtifactStore } from './artifactStore';
+import { tai } from './aiLocaleText';
 import {
   ContextCompactor,
   ContextOverflowPausedError,
@@ -33,6 +35,38 @@ import type {
 
 export const FGO_ASSISTANT_IDENTITY_PROMPT =
   '你是《Fate/Grand Order》（FGO）的游戏助手。FGAA 是承载你的应用。玩家提到从者、礼装、活动、关卡或养成时，默认指 FGO。回答游戏事实前优先查 Chaldea，默认同时核对玩家当前服与日服，分别标注区服、版本和时间。按玩家明确指定的范围查询。公开资料不要求先绑定账号。需要个人数据时先查覆盖情况，缺失时说明能先回答什么，并给出可选的补充方式。仅依据真实工具结果说明查过、扫过或已完成的操作。无工具时说明限制。';
+
+/**
+ * Builds language-aware response guidance aligned to active UI language (`i18n.language`)
+ * while preserving dual-region Chaldea cross-checking (`activeRegion` + `JP`).
+ */
+export function buildResponseLanguageInstruction(
+  language?: string | null,
+  compact = false,
+): string {
+  const raw = (language ?? i18n.language ?? 'zh-CN').trim().toLowerCase();
+  if (raw.startsWith('ja')) {
+    return compact
+      ? '応答言語：自然な日本語（FGO公式用語）で回答。'
+      : '応答言語：自然な日本語（FGO公式用語）で回答してください（プレイヤーが別言語を指定した場合を除く）。引き続きプレイヤーの現在サーバーと日本版(JP)の双方を Chaldea で照合し、サーバー・バージョン・日時を明記してください。';
+  }
+  if (raw.startsWith('en')) {
+    return compact
+      ? 'Response language: Reply in natural English with FGO terminology.'
+      : 'Response language: Reply in natural English with standard FGO terminology (unless the player asks for another language). Keep cross-checking both the player’s active server and JP in Chaldea, clearly labeling server, version, and dates.';
+  }
+  if (raw.startsWith('ko')) {
+    return compact
+      ? '응답 언어: 자연스러운 한국어 FGO 용어로 답변하세요.'
+      : '응답 언어: 자연스러운 한국어 FGO 용어로 답변하세요(플레이어가 다른 언어를 요청한 경우 제외). 플레이어의 현재 서버와 일본 서버(JP)를 Chaldea에서 교차 확인하고 서버·버전·날짜를 명시하세요.';
+  }
+  if (raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-hant')) {
+    return compact
+      ? '回應語言：請使用繁體中文回覆。'
+      : '回應語言：請使用繁體中文與 FGO 繁中常用術語回覆（玩家明確要求其他語言時除外）。仍同時核對玩家目前伺服器與日服的 Chaldea 資料，分別標註區服、版本與時間。';
+  }
+  return compact ? '' : '回复语言：默认使用简体中文回复（玩家明确要求其他语言时除外）。';
+}
 
 /**
  * Wraps untrusted external skill instructions in an explicit boundary envelope and neutralizes
@@ -110,6 +144,8 @@ export interface OrchestratorRunInput {
   taskTitle?: string;
   /** Optional non-private data availability summary injected into the system prompt. */
   dataAvailabilitySummary?: string;
+  /** Optional explicit UI language override (defaults to active `i18n.language`). */
+  responseLanguage?: string;
   /** Optional clock provider for deterministic per-turn HH:mm:ss timestamp tests. */
   nowProvider?: () => Date;
   signal?: AbortSignal;
@@ -325,14 +361,27 @@ export class FgaaAiOrchestrator {
     try {
       // Text-only model path: execute deterministic local flow first, ask model only for plain text interpretation.
       if (activeProvider.supportsTools === false) {
-        emitStage('local_flow', '本地确定性流程', 'running', '当前模型不支持工具调用，已切换本地固定流程');
+        emitStage(
+          'local_flow',
+          tai('ai.rt.orch.localFlowTitle', '本地确定性流程'),
+          'running',
+          tai('ai.rt.orch.localFlowSwitched', '当前模型不支持工具调用，已切换本地固定流程'),
+        );
         const localResult = input.localFallbackRunner
           ? await input.localFallbackRunner()
-          : { summary: '本地流程已完成（无额外计算任务）', artifactRefs: [] };
+          : {
+              summary: tai('ai.rt.orch.localFlowDone', '本地流程已完成（无额外计算任务）'),
+              artifactRefs: [],
+            };
         for (const ref of localResult.artifactRefs ?? []) {
           artifactRefs.add(ref);
         }
-        emitStage('local_flow', '本地确定性流程', 'completed', localResult.summary);
+        emitStage(
+          'local_flow',
+          tai('ai.rt.orch.localFlowTitle', '本地确定性流程'),
+          'completed',
+          localResult.summary,
+        );
 
         recordModelUse(currentRole, activeProvider.id, activeModelId);
         const streamFn = createHostProxyStreamFn({
@@ -354,7 +403,8 @@ export class FgaaAiOrchestrator {
           initialState: {
             systemPrompt: [
               FGO_ASSISTANT_IDENTITY_PROMPT,
-              '当前模型不支持工具调用，请仅对下方本地确定性结果做中文解读，禁止输出任何可执行指令或假装执行了工具。',
+              buildResponseLanguageInstruction(input.responseLanguage),
+              'Current model does not support tool calling. Only interpret the deterministic local results below in the active response language; never emit executable commands or pretend tools were called.',
               envContext,
               buildPerTurnTimeContext(nowProvider()),
               ...(input.dataAvailabilitySummary ? [`数据可用性：${input.dataAvailabilitySummary}`] : []),
@@ -382,9 +432,9 @@ export class FgaaAiOrchestrator {
           const cancelled = lastAssistant.stopReason === 'aborted' || controller.signal.aborted;
           emitStage(
             'interpret',
-            '结果解读',
+            tai('ai.rt.orch.interpretTitle', '结果解读'),
             cancelled ? 'cancelled' : 'failed',
-            lastAssistant.errorMessage ?? '模型请求失败',
+            lastAssistant.errorMessage ?? tai('ai.rt.orch.modelReqFailed', '模型请求失败'),
           );
           return {
             runId,
@@ -405,7 +455,7 @@ export class FgaaAiOrchestrator {
           };
         }
 
-        emitStage('interpret', '结果解读', 'completed', text.slice(0, 120));
+        emitStage('interpret', tai('ai.rt.orch.interpretTitle', '结果解读'), 'completed', text.slice(0, 120));
         return {
           runId,
           jobId: attachedJobId,
@@ -460,7 +510,7 @@ export class FgaaAiOrchestrator {
       const discoveryTools: AgentTool<any>[] = [
         {
           name: 'skills.find',
-          label: '检索可用技能',
+          label: tai('ai.rt.orch.toolFindSkills', '检索可用技能'),
           description:
             'Discover available FGAA skills by player goal or missing artifact type. Returns summaries only; call skills.open to read details.',
           parameters: {
@@ -480,7 +530,14 @@ export class FgaaAiOrchestrator {
               includeExternal: sessionScope === 'chat',
             });
             executedTools.push({ name: 'skills.find', status: 'ok' });
-            emitStage('discover', '发现技能', 'completed', `找到 ${res.skills.length} 项候选技能`);
+            emitStage(
+              'discover',
+              tai('ai.rt.orch.stageDiscoverTitle', '发现技能'),
+              'completed',
+              tai('ai.rt.orch.stageDiscoverCount', '找到 {{count}} 项候选技能', {
+                count: res.skills.length,
+              }),
+            );
             return {
               content: [{ type: 'text', text: JSON.stringify(res) }],
               details: res,
@@ -489,7 +546,7 @@ export class FgaaAiOrchestrator {
         },
         {
           name: 'skills.open',
-          label: '加载技能说明与工具',
+          label: tai('ai.rt.orch.toolOpenSkill', '加载技能说明与工具'),
           description:
             'Open a specific skill package by id to read instructions and unlock its host-approved tools for subsequent turns.',
           parameters: {
@@ -557,13 +614,22 @@ export class FgaaAiOrchestrator {
                 opened.summary.title,
                 'running',
                 isExternal
-                  ? `已加载外部技能 ${skillId}（开放 ${allowedOpenedTools.length} 个已批准安全工具）`
-                  : `已加载技能 ${skillId}（开放 ${allowedOpenedTools.length} 个工具）`,
+                  ? tai(
+                      'ai.rt.orch.externalSkillLoaded',
+                      '已加载外部技能 {{skillId}}（开放 {{count}} 个已批准安全工具）',
+                      { skillId, count: allowedOpenedTools.length },
+                    )
+                  : tai('ai.rt.orch.builtinSkillLoaded', '已加载技能 {{skillId}}（开放 {{count}} 个工具）', {
+                      skillId,
+                      count: allowedOpenedTools.length,
+                    }),
                 skillId,
                 isExternal
                   ? {
                       skillOrigin: 'external',
-                      skillSourceLabel: opened.summary.sourceLabel ?? '外部技能',
+                      skillSourceLabel:
+                        opened.summary.sourceLabel ??
+                        tai('ai.rt.orch.externalSkillSourceFallback', '外部技能'),
                     }
                   : { skillOrigin: 'builtin' },
               );
@@ -606,14 +672,20 @@ export class FgaaAiOrchestrator {
         const win =
           activeProvider.contextWindowTokens ?? input.config.defaultContextWindowTokens ?? 16384;
         if (win <= 2048) {
+          const compactLang = buildResponseLanguageInstruction(input.responseLanguage, true);
           return [
             FGO_ASSISTANT_IDENTITY_PROMPT,
+            compactLang,
             buildNonPrivateEnvironmentContext(input.scope.region, nowDate),
-          ].join('\n');
+          ]
+            .filter(Boolean)
+            .join('\n');
         }
+        const langGuidance = buildResponseLanguageInstruction(input.responseLanguage, false);
         const hasExternalSkills = this.catalog.listExternalPackages().length > 0;
         return [
           FGO_ASSISTANT_IDENTITY_PROMPT,
+          langGuidance,
           buildNonPrivateEnvironmentContext(input.scope.region, nowDate),
           ...(input.dataAvailabilitySummary ? [`可用性：${input.dataAvailabilitySummary}`] : []),
           hasExternalSkills
@@ -826,7 +898,12 @@ export class FgaaAiOrchestrator {
       if (input.onEvent) agent.subscribe(input.onEvent);
       controller.signal.addEventListener('abort', () => agent.abort(), { once: true });
 
-      emitStage('plan', '理解目标与调用工具', 'running', '开始处理请求');
+      emitStage(
+        'plan',
+        tai('ai.rt.orch.stagePlanTitle', '理解目标与调用工具'),
+        'running',
+        tai('ai.rt.orch.stagePlanStart', '开始处理请求'),
+      );
       await agent.prompt(input.prompt);
 
       let lastAssistant = [...agent.state.messages]
@@ -864,14 +941,20 @@ export class FgaaAiOrchestrator {
             .find((m): m is AssistantMessage => m.role === 'assistant');
           if (!compactionError && lastAssistant && isContextOverflow(lastAssistant, activeWindow)) {
             compactionError = new ContextOverflowPausedError(
-              '服务端在压缩重试后仍返回上下文超限；已保留原文与检查点并暂停，请缩小范围或切换更大窗口模型。',
+              tai(
+                'ai.rt.orch.overflowRetryFailed',
+                '服务端在压缩重试后仍返回上下文超限；已保留原文与检查点并暂停，请缩小范围或切换更大窗口模型。',
+              ),
               nextEstimate,
               activeWindow,
             );
           }
         } else if (!compactionError) {
           compactionError = new ContextOverflowPausedError(
-            '服务端返回上下文超限，且无法在不丢失必需内容的前提下继续缩小输入；已暂停，请缩小范围或切换更大窗口模型。',
+            tai(
+              'ai.rt.orch.overflowCannotShrink',
+              '服务端返回上下文超限，且无法在不丢失必需内容的前提下继续缩小输入；已暂停，请缩小范围或切换更大窗口模型。',
+            ),
             nextEstimate,
             activeWindow,
           );
@@ -886,7 +969,12 @@ export class FgaaAiOrchestrator {
           .join('') ?? '';
 
       if (pendingInteraction) {
-        emitStage('interaction', '等待玩家确认', 'awaiting_confirmation', pendingInteraction.title);
+        emitStage(
+          'interaction',
+          tai('ai.rt.orch.stageAwaitConfirm', '等待玩家确认'),
+          'awaiting_confirmation',
+          pendingInteraction.title,
+        );
         return {
           runId,
           jobId: attachedJobId,
@@ -910,7 +998,12 @@ export class FgaaAiOrchestrator {
       }
 
       if (compactionError instanceof ContextOverflowPausedError) {
-        emitStage('plan', '上下文超限已暂停', 'failed', compactionError.message);
+        emitStage(
+          'plan',
+          tai('ai.rt.orch.stageOverflowPaused', '上下文超限已暂停'),
+          'failed',
+          compactionError.message,
+        );
         return {
           runId,
           jobId: attachedJobId,
@@ -934,7 +1027,12 @@ export class FgaaAiOrchestrator {
       }
 
       if (controller.signal.aborted || lastAssistant?.stopReason === 'aborted') {
-        emitStage('plan', '任务已取消', 'cancelled', '请求已被取消');
+        emitStage(
+          'plan',
+          tai('ai.rt.orch.stageCancelledTitle', '任务已取消'),
+          'cancelled',
+          tai('ai.rt.orch.stageCancelledSummary', '请求已被取消'),
+        );
         return {
           runId,
           jobId: attachedJobId,
@@ -958,8 +1056,11 @@ export class FgaaAiOrchestrator {
       }
 
       if (compactionError || lastAssistant?.stopReason === 'error') {
-        const errText = compactionError?.message ?? lastAssistant?.errorMessage ?? '未知错误';
-        emitStage('plan', '模型请求失败', 'failed', errText);
+        const errText =
+          compactionError?.message ??
+          lastAssistant?.errorMessage ??
+          tai('ai.rt.orch.unknownError', '未知错误');
+        emitStage('plan', tai('ai.rt.orch.modelReqFailed', '模型请求失败'), 'failed', errText);
         return {
           runId,
           jobId: attachedJobId,
@@ -985,9 +1086,12 @@ export class FgaaAiOrchestrator {
       const hasIncomplete = executedTools.some((t) => t.status === 'incomplete');
       emitStage(
         'plan',
-        '完成',
+        tai('ai.rt.orch.stageDoneTitle', '完成'),
         'completed',
-        finalText.slice(0, 140) || `已完成 ${executedTools.length} 次工具调用`,
+        finalText.slice(0, 140) ||
+          tai('ai.rt.orch.stageDoneToolsSummary', '已完成 {{count}} 次工具调用', {
+            count: executedTools.length,
+          }),
       );
       return {
         runId,

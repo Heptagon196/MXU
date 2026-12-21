@@ -43,8 +43,8 @@ pub struct PinnedWhisperModelSpec {
 
 pub const PINNED_SMALL_MODEL: PinnedWhisperModelSpec = PinnedWhisperModelSpec {
     id: VoiceModelId::Small,
-    display_name: "Small · 均衡",
-    actual_model_name: "Whisper Small 多语言 Q5_1",
+    display_name: "Small · Balanced",
+    actual_model_name: "Whisper Small Multilingual Q5_1",
     filename: "ggml-small-q5_1.bin",
     repo: "ggerganov/whisper.cpp",
     revision: "5359861c739e955e79d9a303bcbc70fb988958b1",
@@ -56,7 +56,7 @@ pub const PINNED_SMALL_MODEL: PinnedWhisperModelSpec = PinnedWhisperModelSpec {
 
 pub const PINNED_KOTOBA_MODEL: PinnedWhisperModelSpec = PinnedWhisperModelSpec {
     id: VoiceModelId::Kotoba,
-    display_name: "Kotoba · 日语优先",
+    display_name: "Kotoba · Japanese First",
     actual_model_name: "Kotoba Whisper v2.0 Q5_0",
     filename: "ggml-kotoba-whisper-v2.0-q5_0.bin",
     repo: "kotoba-tech/kotoba-whisper-v2.0-ggml",
@@ -66,6 +66,42 @@ pub const PINNED_KOTOBA_MODEL: PinnedWhisperModelSpec = PinnedWhisperModelSpec {
     recommended_free_storage_bytes: 1_288_490_189, // ~1.2 GiB
     recommended_free_memory_bytes: 3_072 * 1024 * 1024, // ~3.0 GiB
 };
+
+impl PinnedWhisperModelSpec {
+    pub fn localized_display_name(&self) -> &'static str {
+        use crate::app_lang::tr;
+        match self.id {
+            VoiceModelId::Small => tr(
+                "Small · 均衡",
+                "Small · 均衡",
+                "Small · Balanced",
+                "Small · バランス型",
+                "Small · 균형형",
+            ),
+            VoiceModelId::Kotoba => tr(
+                "Kotoba · 日语优先",
+                "Kotoba · 日語優先",
+                "Kotoba · Japanese First",
+                "Kotoba · 日本語特化",
+                "Kotoba · 일본어 우선",
+            ),
+        }
+    }
+
+    pub fn localized_actual_model_name(&self) -> &'static str {
+        use crate::app_lang::tr;
+        match self.id {
+            VoiceModelId::Small => tr(
+                "Whisper Small 多语言 Q5_1",
+                "Whisper Small 多語言 Q5_1",
+                "Whisper Small Multilingual Q5_1",
+                "Whisper Small 多言語 Q5_1",
+                "Whisper Small 다국어 Q5_1",
+            ),
+            VoiceModelId::Kotoba => self.actual_model_name,
+        }
+    }
+}
 
 pub fn model_spec(model_id: VoiceModelId) -> &'static PinnedWhisperModelSpec {
     match model_id {
@@ -111,7 +147,16 @@ pub fn validate_download_source_config(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "自定义下载源必须填写有效的 HTTPS 根地址".to_string())?;
+                .ok_or_else(|| {
+                    crate::app_lang::tr(
+                        "自定义下载源必须填写有效的 HTTPS 根地址",
+                        "自訂下載來源必須填寫有效的 HTTPS 根位址",
+                        "Custom download source requires a valid HTTPS base URL",
+                        "カスタムダウンロード元には有効な HTTPS ベース URL が必要です",
+                        "사용자 지정 다운로드 소스에는 유효한 HTTPS 기본 URL이 필요합니다",
+                    )
+                    .to_string()
+                })?;
             let normalized = normalize_custom_https_base(raw)?;
             Ok(VoiceDownloadSourceConfig {
                 provider: VoiceDownloadProvider::Custom,
@@ -123,19 +168,59 @@ pub fn validate_download_source_config(
 }
 
 pub fn normalize_custom_https_base(raw: &str) -> Result<String, String> {
+    use crate::app_lang::tr;
     let trimmed = raw.trim().trim_end_matches('/');
-    let parsed = url::Url::parse(trimmed).map_err(|e| format!("自定义下载源 URL 格式非法: {e}"))?;
+    let parsed = url::Url::parse(trimmed).map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr(
+                "自定义下载源 URL 格式非法",
+                "自訂下載來源 URL 格式無效",
+                "Invalid custom download source URL",
+                "カスタムダウンロード元 URL の形式が無効です",
+                "사용자 지정 다운로드 소스 URL 형식이 잘못되었습니다",
+            )
+        )
+    })?;
     if parsed.scheme() != "https" {
-        return Err("自定义下载源仅允许 HTTPS 协议".to_string());
+        return Err(tr(
+            "自定义下载源仅允许 HTTPS 协议",
+            "自訂下載來源僅允許 HTTPS 協定",
+            "Custom download source only allows HTTPS",
+            "カスタムダウンロード元は HTTPS のみ許可されています",
+            "사용자 지정 다운로드 소스는 HTTPS 프로토콜만 허용됩니다",
+        )
+        .to_string());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("公开模型下载源不允许包含账号或密码凭据".to_string());
+        return Err(tr(
+            "公开模型下载源不允许包含账号或密码凭据",
+            "公開模型下載來源不允許包含帳號或密碼憑證",
+            "Public model download source must not contain credentials",
+            "公開モデルダウンロード元に認証情報を含めることはできません",
+            "공개 모델 다운로드 소스에는 계정이나 비밀번호를 포함할 수 없습니다",
+        )
+        .to_string());
     }
     if parsed.host_str().is_none() {
-        return Err("自定义下载源缺少有效主机名".to_string());
+        return Err(tr(
+            "自定义下载源缺少有效主机名",
+            "自訂下載來源缺少有效主機名稱",
+            "Custom download source is missing a valid hostname",
+            "カスタムダウンロード元に有効なホスト名がありません",
+            "사용자 지정 다운로드 소스에 유효한 호스트 이름이 없습니다",
+        )
+        .to_string());
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err("自定义下载源根地址不应包含查询参数或锚点".to_string());
+        return Err(tr(
+            "自定义下载源根地址不应包含查询参数或锚点",
+            "自訂下載來源根位址不應包含查詢參數或錨點",
+            "Custom download source base URL must not contain query parameters or fragments",
+            "カスタムダウンロード元のベース URL にクエリやフラグメントを含めることはできません",
+            "사용자 지정 다운로드 소스 기본 URL에는 쿼리 매개변수나 프래그먼트를 포함할 수 없습니다",
+        )
+        .to_string());
     }
     Ok(trimmed.to_string())
 }
@@ -150,9 +235,16 @@ pub fn build_model_download_url(
     let base = match validated.provider {
         VoiceDownloadProvider::Huggingface => HF_OFFICIAL_BASE.to_string(),
         VoiceDownloadProvider::HfMirror => HF_MIRROR_BASE.to_string(),
-        VoiceDownloadProvider::Custom => validated
-            .custom_base_url
-            .ok_or_else(|| "缺少自定义 HTTPS 根地址".to_string())?,
+        VoiceDownloadProvider::Custom => validated.custom_base_url.ok_or_else(|| {
+            crate::app_lang::tr(
+                "缺少自定义 HTTPS 根地址",
+                "缺少自訂 HTTPS 根位址",
+                "Missing custom HTTPS base URL",
+                "カスタム HTTPS ベース URL が不足しています",
+                "사용자 지정 HTTPS 기본 URL이 없습니다",
+            )
+            .to_string()
+        })?,
     };
     Ok(format!(
         "{}/{}/resolve/{}/{}",
@@ -211,7 +303,14 @@ impl ModelDownloadTracker {
         let mut map = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(slot) = map.get(&model_id) {
             if slot.in_flight {
-                return Err(format!("模型 {} 正在下载中", model_spec(model_id).display_name));
+                let name = model_spec(model_id).localized_display_name();
+                return Err(match crate::app_lang::current_app_lang() {
+                    crate::app_lang::AppLang::ZhCn => format!("模型 {name} 正在下载中"),
+                    crate::app_lang::AppLang::ZhTw => format!("模型 {name} 正在下載中"),
+                    crate::app_lang::AppLang::EnUs => format!("Model {name} is already downloading"),
+                    crate::app_lang::AppLang::JaJp => format!("モデル {name} はダウンロード中です"),
+                    crate::app_lang::AppLang::KoKr => format!("모델 {name} 다운로드가 이미 진행 중입니다"),
+                });
             }
         }
         let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -370,8 +469,8 @@ pub fn build_model_status(
 
     VoiceModelStatus {
         id: spec.id,
-        display_name: spec.display_name.to_string(),
-        actual_model_name: spec.actual_model_name.to_string(),
+        display_name: spec.localized_display_name().to_string(),
+        actual_model_name: spec.localized_actual_model_name().to_string(),
         filename: spec.filename.to_string(),
         repo: spec.repo.to_string(),
         revision: spec.revision.to_string(),
@@ -438,10 +537,14 @@ pub async fn download_model_with_url(
         compute_missing_storage_bytes(spec.expected_bytes, existing_partial, avail_space)
     {
         let missing_mib = (missing as f64 / 1_048_576.0).ceil() as u64;
-        let err_msg = format!(
-            "存储空间不足，下载 {} 还缺少约 {} MiB（{} 字节）可用空间",
-            spec.display_name, missing_mib, missing
-        );
+        let name = spec.localized_display_name();
+        let err_msg = match crate::app_lang::current_app_lang() {
+            crate::app_lang::AppLang::ZhCn => format!("存储空间不足，下载 {name} 还缺少约 {missing_mib} MiB（{missing} 字节）可用空间"),
+            crate::app_lang::AppLang::ZhTw => format!("儲存空間不足，下載 {name} 還缺少約 {missing_mib} MiB（{missing} 位元組）可用空間"),
+            crate::app_lang::AppLang::EnUs => format!("Insufficient storage space: downloading {name} requires about {missing_mib} MiB ({missing} bytes) more free space"),
+            crate::app_lang::AppLang::JaJp => format!("ストレージ容量不足：{name} のダウンロードにはあと約 {missing_mib} MiB（{missing} バイト）の空き容量が必要です"),
+            crate::app_lang::AppLang::KoKr => format!("저장 공간 부족: {name} 다운로드에 약 {missing_mib} MiB({missing} 바이트)의 여유 공간이 더 필요합니다"),
+        };
         tracker.finish_error(model_id, err_msg.clone(), Some(missing));
         emit_download_event(
             app,
@@ -570,7 +673,14 @@ pub async fn download_model_with_url(
                         missing_storage_bytes: None,
                     },
                 );
-                return Err("下载已取消".to_string());
+                return Err(crate::app_lang::tr(
+                    "下载已取消",
+                    "下載已取消",
+                    "Download cancelled",
+                    "ダウンロードがキャンセルされました",
+                    "다운로드가 취소되었습니다",
+                )
+                .to_string());
             }
         }
         tracker.finish_error(model_id, err.clone(), None);
@@ -613,7 +723,16 @@ pub async fn download_model_with_url(
     if let Err(load_err) = worker.trial_load(model_id, part_path.clone(), false) {
         let _ = fs::remove_file(&part_path);
         let _ = fs::remove_file(&meta_path);
-        let msg = format!("模型试加载失败，已拒绝发布并保留原有状态: {load_err}");
+        let msg = format!(
+            "{}: {load_err}",
+            crate::app_lang::tr(
+                "模型试加载失败，已拒绝发布并保留原有状态",
+                "模型試載入失敗，已拒絕發佈並保留原有狀態",
+                "Model trial load failed; publication rejected and previous state preserved",
+                "モデルの試験読み込みに失敗しました。公開を中止し元の状態を維持します",
+                "모델 시험 로드 실패로 게시가 거부되었으며 이전 상태를 유지합니다",
+            )
+        );
         tracker.finish_error(model_id, msg.clone(), None);
         emit_download_event(
             app,
@@ -662,9 +781,16 @@ pub async fn download_model_with_url(
     if activate_after_download {
         let sel = select_model(data_root, worker, Some(model_id))?;
         if !sel.ok {
-            return Err(sel
-                .error
-                .unwrap_or_else(|| "下载完成但激活模型试加载失败，已恢复原选择".to_string()));
+            return Err(sel.error.unwrap_or_else(|| {
+                crate::app_lang::tr(
+                    "下载完成但激活模型试加载失败，已恢复原选择",
+                    "下載完成但啟用模型試載入失敗，已恢復原選擇",
+                    "Download completed, but activating the model failed; previous selection restored",
+                    "ダウンロードは完了しましたがモデルの有効化に失敗したため元の選択を復元しました",
+                    "다운로드는 완료되었으나 모델 활성화 시험 로드에 실패하여 이전 선택을 복원했습니다",
+                )
+                .to_string()
+            }));
         }
     }
 
@@ -705,19 +831,33 @@ pub fn import_offline_model(
     activate_after_import: bool,
     available_storage_override: Option<Option<u64>>,
 ) -> Result<VoiceModelStatus, String> {
+    use crate::app_lang::{current_app_lang, tr, AppLang};
     let spec = model_spec(model_id);
     if !source_path.is_file() {
-        return Err(format!("找不到离线模型文件: {}", source_path.display()));
+        return Err(format!(
+            "{}: {}",
+            tr("找不到离线模型文件", "找不到離線模型檔案", "Offline model file not found", "オフラインモデルファイルが見つかりません", "오프라인 모델 파일을 찾을 수 없습니다"),
+            source_path.display()
+        ));
     }
 
-    let meta = fs::metadata(source_path).map_err(|e| format!("读取模型文件属性失败: {e}"))?;
+    let meta = fs::metadata(source_path).map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr("读取模型文件属性失败", "讀取模型檔案屬性失敗", "Failed to read model file metadata", "モデルファイル情報の読み込みに失敗", "모델 파일 메타데이터 읽기 실패")
+        )
+    })?;
     if meta.len() != spec.expected_bytes {
-        return Err(format!(
-            "离线模型文件大小不匹配（{}）：期望 {} 字节，实际 {} 字节",
-            spec.filename,
-            spec.expected_bytes,
-            meta.len()
-        ));
+        let fname = spec.filename;
+        let exp = spec.expected_bytes;
+        let act = meta.len();
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("离线模型文件大小不匹配（{fname}）：期望 {exp} 字节，实际 {act} 字节"),
+            AppLang::ZhTw => format!("離線模型檔案大小不符（{fname}）：預期 {exp} 位元組，實際 {act} 位元組"),
+            AppLang::EnUs => format!("Offline model file size mismatch ({fname}): expected {exp} bytes, got {act} bytes"),
+            AppLang::JaJp => format!("オフラインモデルファイルサイズが不一致（{fname}）：期待値 {exp} バイト、実際 {act} バイト"),
+            AppLang::KoKr => format!("오프라인 모델 파일 크기 불일치 ({fname}): 예상 {exp} 바이트, 실제 {act} 바이트"),
+        });
     }
 
     let avail_space = match available_storage_override {
@@ -726,31 +866,52 @@ pub fn import_offline_model(
     };
     if let Some(missing) = compute_missing_storage_bytes(spec.expected_bytes, 0, avail_space) {
         let missing_mib = (missing as f64 / 1_048_576.0).ceil() as u64;
-        let msg = format!(
-            "存储空间不足，导入 {} 还缺少约 {} MiB（{} 字节）可用空间",
-            spec.display_name, missing_mib, missing
-        );
+        let name = spec.localized_display_name();
+        let msg = match current_app_lang() {
+            AppLang::ZhCn => format!("存储空间不足，导入 {name} 还缺少约 {missing_mib} MiB（{missing} 字节）可用空间"),
+            AppLang::ZhTw => format!("儲存空間不足，匯入 {name} 還缺少約 {missing_mib} MiB（{missing} 位元組）可用空間"),
+            AppLang::EnUs => format!("Insufficient storage space: importing {name} requires about {missing_mib} MiB ({missing} bytes) more free space"),
+            AppLang::JaJp => format!("ストレージ容量不足：{name} のインポートにはあと約 {missing_mib} MiB（{missing} バイト）の空き容量が必要です"),
+            AppLang::KoKr => format!("저장 공간 부족: {name} 가져오기에 약 {missing_mib} MiB({missing} 바이트)의 여유 공간이 더 필요합니다"),
+        };
         tracker.finish_error(model_id, msg.clone(), Some(missing));
         return Err(msg);
     }
 
     let actual_sha = sha256_file(source_path)?;
     if !actual_sha.eq_ignore_ascii_case(spec.sha256) {
-        return Err(format!(
-            "离线模型 SHA-256 校验失败：期望 {}，实际 {}",
-            spec.sha256, actual_sha
-        ));
+        let exp = spec.sha256;
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("离线模型 SHA-256 校验失败：期望 {exp}，实际 {actual_sha}"),
+            AppLang::ZhTw => format!("離線模型 SHA-256 校驗失敗：預期 {exp}，實際 {actual_sha}"),
+            AppLang::EnUs => format!("Offline model SHA-256 mismatch: expected {exp}, got {actual_sha}"),
+            AppLang::JaJp => format!("オフラインモデルの SHA-256 が不一致：期待値 {exp}、実際 {actual_sha}"),
+            AppLang::KoKr => format!("오프라인 모델 SHA-256 검증 실패: 예상 {exp}, 실제 {actual_sha}"),
+        });
     }
 
     // Stage into downloads dir before trial-load & atomic publish
     let dl_dir = downloads_dir(data_root);
-    fs::create_dir_all(&dl_dir).map_err(|e| format!("创建模型暂存目录失败: {e}"))?;
+    fs::create_dir_all(&dl_dir).map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr("创建模型暂存目录失败", "建立模型暫存目錄失敗", "Failed to create model staging directory", "モデルステージングディレクトリの作成に失敗", "모델 스테이징 디렉터리 생성 실패")
+        )
+    })?;
     let staging_path = dl_dir.join(format!("{}.import.tmp", spec.filename));
-    fs::copy(source_path, &staging_path).map_err(|e| format!("复制模型到暂存目录失败: {e}"))?;
+    fs::copy(source_path, &staging_path).map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr("复制模型到暂存目录失败", "複製模型到暫存目錄失敗", "Failed to copy model to staging directory", "モデルのステージングディレクトリへのコピーに失敗", "스테이징 디렉터리로 모델 복사 실패")
+        )
+    })?;
 
     if let Err(load_err) = worker.trial_load(model_id, staging_path.clone(), false) {
         let _ = fs::remove_file(&staging_path);
-        return Err(format!("离线模型试加载失败，已拒绝发布: {load_err}"));
+        return Err(format!(
+            "{}: {load_err}",
+            tr("离线模型试加载失败，已拒绝发布", "離線模型試載入失敗，已拒絕發佈", "Offline model trial load failed; publication rejected", "オフラインモデルの試験読み込みに失敗しました。公開を中止しました", "오프라인 모델 시험 로드 실패로 게시가 거부되었습니다")
+        ));
     }
 
     let final_path = final_model_path(data_root, model_id);
@@ -773,7 +934,14 @@ pub fn import_offline_model(
             revision: spec.revision.to_string(),
             sha256: spec.sha256.to_string(),
             size_bytes: spec.expected_bytes,
-            source_label: "离线导入".to_string(),
+            source_label: crate::app_lang::tr(
+                "离线导入",
+                "離線匯入",
+                "Offline Import",
+                "オフラインインポート",
+                "오프라인 가져오기",
+            )
+            .to_string(),
             installed_at: chrono::Utc::now().to_rfc3339(),
         },
     );
@@ -783,9 +951,16 @@ pub fn import_offline_model(
     if activate_after_import {
         let sel = select_model(data_root, worker, Some(model_id))?;
         if !sel.ok {
-            return Err(sel
-                .error
-                .unwrap_or_else(|| "离线导入完成但试加载激活失败，已恢复原选择".to_string()));
+            return Err(sel.error.unwrap_or_else(|| {
+                crate::app_lang::tr(
+                    "离线导入完成但试加载激活失败，已恢复原选择",
+                    "離線匯入完成但試載入啟用失敗，已恢復原選擇",
+                    "Offline import completed, but activating the model failed; previous selection restored",
+                    "オフラインインポートは完了しましたがモデルの有効化に失敗したため元の選択を復元しました",
+                    "오프라인 가져오기는 완료되었으나 모델 활성화 시험 로드에 실패하여 이전 선택을 복원했습니다",
+                )
+                .to_string()
+            }));
         }
     }
 
@@ -828,12 +1003,19 @@ pub fn select_model(
     let spec = model_spec(model_id);
     let path = final_model_path(data_root, model_id);
     if !path.is_file() {
+        let name = spec.localized_display_name();
         return Ok(VoiceSelectModelResult {
             ok: false,
             active_model_id: previous,
             previous_model_id: previous,
             load_time_ms: None,
-            error: Some(format!("模型 {} 尚未下载到本地", spec.display_name)),
+            error: Some(match crate::app_lang::current_app_lang() {
+                crate::app_lang::AppLang::ZhCn => format!("模型 {name} 尚未下载到本地"),
+                crate::app_lang::AppLang::ZhTw => format!("模型 {name} 尚未下載到本機"),
+                crate::app_lang::AppLang::EnUs => format!("Model {name} has not been downloaded locally yet"),
+                crate::app_lang::AppLang::JaJp => format!("モデル {name} はまだローカルにダウンロードされていません"),
+                crate::app_lang::AppLang::KoKr => format!("모델 {name}이(가) 아직 로컬에 다운로드되지 않았습니다"),
+            }),
         });
     }
 
@@ -856,7 +1038,16 @@ pub fn select_model(
                 active_model_id: previous,
                 previous_model_id: previous,
                 load_time_ms: None,
-                error: Some(format!("切换模型试加载失败，已恢复原选择: {err}")),
+                error: Some(format!(
+                    "{}: {err}",
+                    crate::app_lang::tr(
+                        "切换模型试加载失败，已恢复原选择",
+                        "切換模型試載入失敗，已恢復原選擇",
+                        "Failed to trial-load selected model; previous selection restored",
+                        "モデル切り替え時の試験読み込みに失敗したため元の選択を復元しました",
+                        "모델 전환 시험 로드에 실패하여 이전 선택을 복원했습니다",
+                    )
+                )),
             })
         }
     }
@@ -878,7 +1069,18 @@ pub fn delete_model(
 
     let final_path = final_model_path(data_root, model_id);
     if final_path.exists() {
-        fs::remove_file(&final_path).map_err(|e| format!("删除模型权重文件失败: {e}"))?;
+        fs::remove_file(&final_path).map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr(
+                    "删除模型权重文件失败",
+                    "刪除模型權重檔案失敗",
+                    "Failed to delete model weight file",
+                    "モデル重みファイルの削除に失敗",
+                    "모델 가중치 파일 삭제 실패",
+                )
+            )
+        })?;
     }
     let part_path = part_model_path(data_root, model_id);
     if part_path.exists() {

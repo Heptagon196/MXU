@@ -7,8 +7,8 @@ export function FormationExtraPassives({selected,entry,onChange}:{selected:numbe
  return <details className="formation-boards formation-extra-passives"><summary>{t('formation.extraPassives')} · {selected.length}</summary>
   <p>{t('formation.extraPassiveHint')}</p>
   <div className="formation-tools">
-   <button disabled={!choices.some(s=>!s.hidden)} onClick={()=>onChange([...new Set([...selected,...choices.filter(s=>!s.hidden).map(s=>s.id)])])}>{t('formation.boardAll')}</button>
-   <button disabled={!selected.length} onClick={()=>onChange([])}>{t('formation.boardClear')}</button>
+   <button type="button" disabled={!choices.some(s=>!s.hidden)} onClick={()=>onChange([...new Set([...selected,...choices.filter(s=>!s.hidden).map(s=>s.id)])])}>{t('formation.boardAll')}</button>
+   <button type="button" disabled={!selected.length} onClick={()=>onChange([])}>{t('formation.boardClear')}</button>
   </div>
   {!choices.length&&<p>{t('formation.extraPassiveUnavailable')}</p>}
   <div className="formation-board-grid">{[...choices,...missing.map(id=>({id,name:`ID ${id}`,events:[],minBond:0,hidden:false}))].map(skill=><label key={skill.id}>

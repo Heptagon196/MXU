@@ -1,390 +1,778 @@
 {
   "Proof": {
     "en": "Proof of Hero",
-    "zh": "英雄之证"
+    "zh": "英雄之证",
+    "zh-CN": "英雄之证",
+    "zh-TW": "英雄之證",
+    "ja": "英雄の証",
+    "ko": "영웅의 증표"
   },
   "Bone": {
     "en": "Evil Bone",
-    "zh": "凶骨"
+    "zh": "凶骨",
+    "zh-CN": "凶骨",
+    "zh-TW": "凶骨",
+    "ja": "凶骨",
+    "ko": "흉골"
   },
   "Fang": {
     "en": "Dragon's Fang",
-    "zh": "龙之牙"
+    "zh": "龙之牙",
+    "zh-CN": "龙之牙",
+    "zh-TW": "龍之牙",
+    "ja": "竜の牙",
+    "ko": "용의 송곳니"
   },
   "Dust": {
     "en": "Void's Dust",
-    "zh": "虚影之尘"
+    "zh": "虚影之尘",
+    "zh-CN": "虚影之尘",
+    "zh-TW": "虛影之塵",
+    "ja": "虚栄の塵",
+    "ko": "허영의 먼지"
   },
   "Chain": {
     "en": "Fool's Chain",
-    "zh": "愚者之锁"
+    "zh": "愚者之锁",
+    "zh-CN": "愚者之锁",
+    "zh-TW": "愚者之鎖",
+    "ja": "愚者の鎖",
+    "ko": "우자의 사슬"
   },
   "Stinger": {
     "en": "Deadly Poisonous Needle",
-    "zh": "万死的毒针"
+    "zh": "万死的毒针",
+    "zh-CN": "万死的毒针",
+    "zh-TW": "萬死的毒針",
+    "ja": "万死の毒針",
+    "ko": "만사의 독침"
   },
   "Fluid": {
     "en": "Mystic Spinal Fluid",
-    "zh": "魔术髓液"
+    "zh": "魔术髓液",
+    "zh-CN": "魔术髓液",
+    "zh-TW": "魔術髓液",
+    "ja": "魔術髄液",
+    "ko": "마술수액"
   },
   "Stake": {
     "en": "Stake of Wailing Night",
-    "zh": "宵泣之铁桩"
+    "zh": "宵泣之铁桩",
+    "zh-CN": "宵泣之铁桩",
+    "zh-TW": "宵泣之鐵樁",
+    "ja": "宵哭きの鉄杭",
+    "ko": "소곡의 철항"
   },
   "Gunpowder": {
     "en": "Mystic Gunpowder",
-    "zh": "震荡火药"
+    "zh": "震荡火药",
+    "zh-CN": "震荡火药",
+    "zh-TW": "振盪火藥",
+    "ja": "励振火薬",
+    "ko": "여진화약"
   },
   "AmnestyBell": {
     "en": "Tiny Bell of Amnesty",
-    "zh": "赦免的小钟"
+    "zh": "赦免的小钟",
+    "zh-CN": "赦免的小钟",
+    "zh-TW": "赦免的小鐘",
+    "ja": "赦免の小鐘",
+    "ko": "사면의 작은 종"
   },
   "CeremonialBlade": {
     "en": "Twilight Ceremonial Blade",
-    "zh": "黄昏的仪式剑"
+    "zh": "黄昏的仪式剑",
+    "zh-CN": "黄昏的仪式剑",
+    "zh-TW": "黃昏的儀式劍（暫譯）",
+    "ja": "黄昏の儀式剣",
+    "ko": "황혼의 의식검"
   },
   "UnforgettableAshes": {
     "en": "Unforgettable Ashes",
-    "zh": "不忘之灰"
+    "zh": "不忘之灰",
+    "zh-CN": "不忘之灰",
+    "zh-TW": "不忘之灰（暫譯）",
+    "ja": "忘れじの灰",
+    "ko": "잊을 수 없는 재"
   },
   "ObsidianEdge": {
     "en": "Obsidian Edge",
-    "zh": "黑曜锐刃"
+    "zh": "黑曜锐刃",
+    "zh-CN": "黑曜锐刃",
+    "zh-TW": "黑曜銳刃（暫譯）",
+    "ja": "黒曜鋭刃",
+    "ko": "흑요예인"
   },
   "VestigeOfMadness": {
     "en": "Vestige of Madness",
-    "zh": "疯狂的残渣"
+    "zh": "疯狂的残渣",
+    "zh-CN": "疯狂的残渣",
+    "zh-TW": "瘋狂的殘渣（暫譯）",
+    "ja": "狂気の残滓",
+    "ko": "광기의 잔재"
   },
   "Seed": {
     "en": "Seed of Yggdrasil",
-    "zh": "世界树之种"
+    "zh": "世界树之种",
+    "zh-CN": "世界树之种",
+    "zh-TW": "世界樹之種",
+    "ja": "世界樹の種",
+    "ko": "세계수의 씨앗"
   },
   "GhostLantern": {
     "en": "Ghost Lantern",
-    "zh": "鬼魂提灯"
+    "zh": "鬼魂提灯",
+    "zh-CN": "鬼魂提灯",
+    "zh-TW": "鬼魂提燈",
+    "ja": "ゴーストランタン",
+    "ko": "고스트 랜턴"
   },
   "OctupletCrystal": {
     "en": "Octuplet Crystal",
-    "zh": "八连双晶"
+    "zh": "八连双晶",
+    "zh-CN": "八连双晶",
+    "zh-TW": "八連雙晶",
+    "ja": "八連双晶",
+    "ko": "팔연쌍정"
   },
   "SerpentJewel": {
     "en": "Serpent Jewel",
-    "zh": "蛇之宝玉"
+    "zh": "蛇之宝玉",
+    "zh-CN": "蛇之宝玉",
+    "zh-TW": "蛇之寶玉",
+    "ja": "蛇の宝玉",
+    "ko": "뱀의 보옥"
   },
   "Feather": {
     "en": "Phoenix Feather",
-    "zh": "凤凰羽毛"
+    "zh": "凤凰羽毛",
+    "zh-CN": "凤凰羽毛",
+    "zh-TW": "鳳凰羽毛",
+    "ja": "鳳凰の羽根",
+    "ko": "봉황의 깃털"
   },
   "Gear": {
     "en": "Eternal Gear",
-    "zh": "无间齿轮"
+    "zh": "无间齿轮",
+    "zh-CN": "无间齿轮",
+    "zh-TW": "無間齒輪",
+    "ja": "無間の歯車",
+    "ko": "무간의 톱니바퀴"
   },
   "Page": {
     "en": "Forbidden Page",
-    "zh": "禁断书页"
+    "zh": "禁断书页",
+    "zh-CN": "禁断书页",
+    "zh-TW": "禁斷書頁",
+    "ja": "禁断の頁",
+    "ko": "금단의 페이지"
   },
   "HomunculusBaby": {
     "en": "Homunculus Baby",
-    "zh": "人工生命体幼体"
+    "zh": "人工生命体幼体",
+    "zh-CN": "人工生命体幼体",
+    "zh-TW": "人工生命體幼體",
+    "ja": "ホムンクルスベビー",
+    "ko": "호문쿨루스 베이비"
   },
   "Horseshoe": {
     "en": "Meteor Horseshoe",
-    "zh": "陨蹄铁"
+    "zh": "陨蹄铁",
+    "zh-CN": "陨蹄铁",
+    "zh-TW": "隕蹄鐵",
+    "ja": "隕蹄鉄",
+    "ko": "운제철"
   },
   "Medal": {
     "en": "Knight's Medal",
-    "zh": "大骑士勋章"
+    "zh": "大骑士勋章",
+    "zh-CN": "大骑士勋章",
+    "zh-TW": "大騎士勳章",
+    "ja": "大騎士勲章",
+    "ko": "대기사 훈장"
   },
   "ShellOfReminiscence": {
     "en": "Shell of Reminiscence",
-    "zh": "追忆的贝壳"
+    "zh": "追忆的贝壳",
+    "zh-CN": "追忆的贝壳",
+    "zh-TW": "追憶的貝殼",
+    "ja": "追憶の貝殻",
+    "ko": "추억의 소라껍데기"
   },
   "Magatama": {
     "en": "Refined Magatama",
-    "zh": "枯淡勾玉"
+    "zh": "枯淡勾玉",
+    "zh-CN": "枯淡勾玉",
+    "zh-TW": "枯淡勾玉",
+    "ja": "枯淡勾玉",
+    "ko": "고담곡옥"
   },
   "EternalIce": {
     "en": "Eternal Ice",
-    "zh": "永远结冰"
+    "zh": "永远结冰",
+    "zh-CN": "永远结冰",
+    "zh-TW": "永遠結冰",
+    "ja": "永遠結氷",
+    "ko": "영원결빙"
   },
   "GiantRing": {
     "en": "Giant's Ring",
-    "zh": "巨人的戒指"
+    "zh": "巨人的戒指",
+    "zh-CN": "巨人的戒指",
+    "zh-TW": "巨人的指輪",
+    "ja": "巨人の指輪",
+    "ko": "거인의 반지"
   },
   "AuroraSteel": {
     "en": "Aurora Steel",
-    "zh": "极光之钢"
+    "zh": "极光之钢",
+    "zh-CN": "极光之钢",
+    "zh-TW": "極光之鋼",
+    "ja": "オーロラ鋼",
+    "ko": "오로라강"
   },
   "SoundlessBell": {
     "en": "Soundless Bell",
-    "zh": "闲古铃"
+    "zh": "闲古铃",
+    "zh-CN": "闲古铃",
+    "zh-TW": "閑古鈴",
+    "ja": "閑古鈴",
+    "ko": "한고령"
   },
   "Arrowhead": {
     "en": "Arrowhead of Malice",
-    "zh": "祸罪之箭头"
+    "zh": "祸罪之箭头",
+    "zh-CN": "祸罪之箭头",
+    "zh-TW": "禍罪之箭頭",
+    "ja": "禍罪の矢尻",
+    "ko": "재난의 화살촉"
   },
   "Tiara": {
     "en": "Moonlit Tiara",
-    "zh": "光银之冠"
+    "zh": "光银之冠",
+    "zh-CN": "光银之冠",
+    "zh-TW": "光銀之冠",
+    "ja": "光銀の冠",
+    "ko": "광은의 관"
   },
   "DivineSpiritParticle": {
     "en": "Divine Spirit Particle",
-    "zh": "神脉灵子"
+    "zh": "神脉灵子",
+    "zh-CN": "神脉灵子",
+    "zh-TW": "神脈靈子",
+    "ja": "神脈霊子",
+    "ko": "신맥영자"
   },
   "RainbowThreadBall": {
     "en": "Rainbow Thread Ball",
-    "zh": "虹之线球"
+    "zh": "虹之线球",
+    "zh-CN": "虹之线球",
+    "zh-TW": "虹色線球",
+    "ja": "虹の糸玉",
+    "ko": "무지갯빛 실타리"
   },
   "FantasyScales": {
     "en": "Scales of Fantasies",
-    "zh": "梦幻的鳞粉"
+    "zh": "梦幻的鳞粉",
+    "zh-CN": "梦幻的鳞粉",
+    "zh-TW": "夢幻的鱗粉",
+    "ja": "夢幻の鱗粉",
+    "ko": "몽환의 비늘가루"
   },
   "Sunscale": {
     "en": "Sunscale",
-    "zh": "太阳皮"
+    "zh": "太阳皮",
+    "zh-CN": "太阳皮",
+    "zh-TW": "太陽皮（暫譯）",
+    "ja": "太陽皮",
+    "ko": "태양피"
   },
   "Converger": {
     "en": "Ether Proton Converger",
-    "zh": "以太收光体"
+    "zh": "以太收光体",
+    "zh-CN": "以太收光体",
+    "zh-TW": "乙太蓄光體（暫譯）",
+    "ja": "エーテル収光体",
+    "ko": "에테르 수광체"
   },
   "FlowerOfTheEnd": {
     "en": "Flower of the End",
-    "zh": "终之花"
+    "zh": "终之花",
+    "zh-CN": "终之花",
+    "zh-TW": "終之花",
+    "ja": "終の花",
+    "ko": "최후의 꽃"
   },
   "UniversalCube": {
     "en": "Universal Cube",
-    "zh": "宇宙立方体"
+    "zh": "宇宙立方体",
+    "zh-CN": "宇宙立方体",
+    "zh-TW": "宇宙立方體",
+    "ja": "ユニバーサルキューブ",
+    "ko": "유니버설 큐브"
   },
   "DivineLens": {
     "en": "Divine Lens",
-    "zh": "神彩透镜"
+    "zh": "神彩透镜",
+    "zh-CN": "神彩透镜",
+    "zh-TW": "Divine Lens",
+    "ja": "神彩のレンズ",
+    "ko": "신채의 렌즈"
   },
   "Claw": {
     "en": "Claw of Chaos",
-    "zh": "混沌之爪"
+    "zh": "混沌之爪",
+    "zh-CN": "混沌之爪",
+    "zh-TW": "混沌之爪",
+    "ja": "混沌の爪",
+    "ko": "혼돈의 발톱"
   },
   "Heart": {
     "en": "Heart of the Foreign God",
-    "zh": "蛮神心脏"
+    "zh": "蛮神心脏",
+    "zh-CN": "蛮神心脏",
+    "zh-TW": "蠻神心臟",
+    "ja": "蛮神の心臓",
+    "ko": "만신의 심장"
   },
   "DragonScale": {
     "en": "Reverse Dragon Scale",
-    "zh": "龙之逆麟"
+    "zh": "龙之逆麟",
+    "zh-CN": "龙之逆麟",
+    "zh-TW": "龍之逆鱗",
+    "ja": "竜の逆鱗",
+    "ko": "용의 역린"
   },
   "SpiritRoot": {
     "en": "Spirit Root",
-    "zh": "精灵根"
+    "zh": "精灵根",
+    "zh-CN": "精灵根",
+    "zh-TW": "精靈根",
+    "ja": "精霊根",
+    "ko": "정령근"
   },
   "YoungHorn": {
     "en": "Warhorse's Young Horn",
-    "zh": "战马的幼角"
+    "zh": "战马的幼角",
+    "zh-CN": "战马的幼角",
+    "zh-TW": "戰馬的幼角",
+    "ja": "戦馬の幼角",
+    "ko": "전마의 유각"
   },
   "TearStone": {
     "en": "Tearstone of Blood",
-    "zh": "血之泪石"
+    "zh": "血之泪石",
+    "zh-CN": "血之泪石",
+    "zh-TW": "血之淚石",
+    "ja": "血の涙石",
+    "ko": "혈루석"
   },
   "Grease": {
     "en": "Black Beast Grease",
-    "zh": "黑兽脂"
+    "zh": "黑兽脂",
+    "zh-CN": "黑兽脂",
+    "zh-TW": "黑獸脂",
+    "ja": "黒獣脂",
+    "ko": "흑수지"
   },
   "LampOfEvilSealing": {
     "en": "Lamp of Evil Sealing",
-    "zh": "封魔之灯"
+    "zh": "封魔之灯",
+    "zh-CN": "封魔之灯",
+    "zh-TW": "封魔之燈",
+    "ja": "封魔のランプ",
+    "ko": "봉마의 램프"
   },
   "Scarab": {
     "en": "Scarab of Wisdom",
-    "zh": "智慧之圣甲虫像"
+    "zh": "智慧之圣甲虫像",
+    "zh-CN": "智慧之圣甲虫像",
+    "zh-TW": "智慧之聖甲蟲像",
+    "ja": "智慧のスカラベ",
+    "ko": "지혜의 스카라베"
   },
   "Lanugo": {
     "en": "Primordial Lanugo",
-    "zh": "起源的胎毛"
+    "zh": "起源的胎毛",
+    "zh-CN": "起源的胎毛",
+    "zh-TW": "起源的胎毛",
+    "ja": "原初の産毛",
+    "ko": "원초의 산모"
   },
   "Gallstone": {
     "en": "Cursed Beast Gallstone",
-    "zh": "咒兽胆石"
+    "zh": "咒兽胆石",
+    "zh-CN": "咒兽胆石",
+    "zh-TW": "咒獸膽石",
+    "ja": "呪獣胆石",
+    "ko": "주수담석"
   },
   "MysteriousWine": {
     "en": "Mysterious Divine Wine",
-    "zh": "奇奇神酒"
+    "zh": "奇奇神酒",
+    "zh-CN": "奇奇神酒",
+    "zh-TW": "奇奇神酒",
+    "ja": "奇奇神酒",
+    "ko": "기기신주"
   },
   "ReactorCore": {
     "en": "Reactor Core of Dawn",
-    "zh": "晓光炉心"
+    "zh": "晓光炉心",
+    "zh-CN": "晓光炉心",
+    "zh-TW": "曉光爐心",
+    "ja": "暁光炉心",
+    "ko": "효광노심"
   },
   "TsukumoMirror": {
     "en": "Tsukumo Mirror",
-    "zh": "九十九镜"
+    "zh": "九十九镜",
+    "zh-CN": "九十九镜",
+    "zh-TW": "九十九鏡",
+    "ja": "九十九鏡",
+    "ko": "구십구경"
   },
   "EggOfTruth": {
     "en": "Egg of Truth",
-    "zh": "真理之卵"
+    "zh": "真理之卵",
+    "zh-CN": "真理之卵",
+    "zh-TW": "真理之卵",
+    "ja": "真理の卵",
+    "ko": "진리의 알"
   },
   "StarShard": {
     "en": "Glittering Star Shard",
-    "zh": "煌星碎片"
+    "zh": "煌星碎片",
+    "zh-CN": "煌星碎片",
+    "zh-TW": "煌星碎片",
+    "ja": "煌星のカケラ",
+    "ko": "황성의 조각"
   },
   "FruitOfEternity": {
     "en": "Fruit of Eternity",
-    "zh": "悠久果实"
+    "zh": "悠久果实",
+    "zh-CN": "悠久果实",
+    "zh-TW": "悠久果實",
+    "ja": "悠久の実",
+    "ko": "유구의 열매"
   },
   "DemonFlameLantern": {
     "en": "Demon Flame Lantern",
-    "zh": "鬼炎鬼灯"
+    "zh": "鬼炎鬼灯",
+    "zh-CN": "鬼炎鬼灯",
+    "zh-TW": "鬼炎鬼燈",
+    "ja": "鬼炎鬼灯",
+    "ko": "도깨비불 꽈리"
   },
   "GoldenCauldron": {
     "en": "Golden Cauldron",
-    "zh": "黄金釜"
+    "zh": "黄金釜",
+    "zh-CN": "黄金釜",
+    "zh-TW": "黃金釜",
+    "ja": "黄金釜",
+    "ko": "황금 가마솥"
   },
   "MoonlightNucleus": {
     "en": "Moonlight Nucleus",
-    "zh": "月光核"
+    "zh": "月光核",
+    "zh-CN": "月光核",
+    "zh-TW": "月光核",
+    "ja": "月光核",
+    "ko": "월광핵"
   },
   "HolyWaterOfDestiny": {
     "en": "Holy Water of Destiny",
-    "zh": "天命圣水"
+    "zh": "天命圣水",
+    "zh-CN": "天命圣水",
+    "zh-TW": "Holy Water of Destiny",
+    "ja": "天命の聖水",
+    "ko": "천명의 성수"
   },
   "ReliquaryOfDepartedSoul": {
     "en": "Reliquary of Departed Soul",
-    "zh": "遗灵盒"
+    "zh": "遗灵盒",
+    "zh-CN": "遗灵盒",
+    "zh-TW": "Reliquary of Departed Soul",
+    "ja": "遺霊箱",
+    "ko": "유령상"
   },
   "MonumentSaber": {
     "en": "Saber Monument",
-    "zh": "剑阶金像"
+    "zh": "剑阶金像",
+    "zh-CN": "剑阶金像",
+    "zh-TW": "劍階金像",
+    "ja": "セイバー モニュメント",
+    "ko": "세이버 모뉴먼트"
   },
   "MonumentArcher": {
     "en": "Archer Monument",
-    "zh": "弓阶金像"
+    "zh": "弓阶金像",
+    "zh-CN": "弓阶金像",
+    "zh-TW": "弓階金像",
+    "ja": "アーチャー モニュメント",
+    "ko": "아쳐 모뉴먼트"
   },
   "MonumentLancer": {
     "en": "Lancer Monument",
-    "zh": "枪阶金像"
+    "zh": "枪阶金像",
+    "zh-CN": "枪阶金像",
+    "zh-TW": "槍階金像",
+    "ja": "ランサー モニュメント",
+    "ko": "랜서 모뉴먼트"
   },
   "MonumentRider": {
     "en": "Rider Monument",
-    "zh": "骑阶金像"
+    "zh": "骑阶金像",
+    "zh-CN": "骑阶金像",
+    "zh-TW": "騎階金像",
+    "ja": "ライダー モニュメント",
+    "ko": "라이더 모뉴먼트"
   },
   "MonumentCaster": {
     "en": "Caster Monument",
-    "zh": "术阶金像"
+    "zh": "术阶金像",
+    "zh-CN": "术阶金像",
+    "zh-TW": "術階金像",
+    "ja": "キャスター モニュメント",
+    "ko": "캐스터 모뉴먼트"
   },
   "MonumentAssassin": {
     "en": "Assassin Monument",
-    "zh": "杀阶金像"
+    "zh": "杀阶金像",
+    "zh-CN": "杀阶金像",
+    "zh-TW": "殺階金像",
+    "ja": "アサシン モニュメント",
+    "ko": "어쌔신 모뉴먼트"
   },
   "MonumentBerserker": {
     "en": "Berserker Monument",
-    "zh": "狂阶金像"
+    "zh": "狂阶金像",
+    "zh-CN": "狂阶金像",
+    "zh-TW": "狂階金像",
+    "ja": "バーサーカー モニュメント",
+    "ko": "버서커 모뉴먼트"
   },
   "PieceSaber": {
     "en": "Saber Piece",
-    "zh": "剑阶银棋"
+    "zh": "剑阶银棋",
+    "zh-CN": "剑阶银棋",
+    "zh-TW": "劍階銀棋",
+    "ja": "セイバー ピース",
+    "ko": "세이버 피스"
   },
   "PieceArcher": {
     "en": "Archer Piece",
-    "zh": "弓阶银棋"
+    "zh": "弓阶银棋",
+    "zh-CN": "弓阶银棋",
+    "zh-TW": "弓階銀棋",
+    "ja": "アーチャー ピース",
+    "ko": "아쳐 피스"
   },
   "PieceLancer": {
     "en": "Lancer Piece",
-    "zh": "枪阶银棋"
+    "zh": "枪阶银棋",
+    "zh-CN": "枪阶银棋",
+    "zh-TW": "槍階銀棋",
+    "ja": "ランサー ピース",
+    "ko": "랜서 피스"
   },
   "PieceRider": {
     "en": "Rider Piece",
-    "zh": "骑阶银棋"
+    "zh": "骑阶银棋",
+    "zh-CN": "骑阶银棋",
+    "zh-TW": "騎階銀棋",
+    "ja": "ライダー ピース",
+    "ko": "라이더 피스"
   },
   "PieceCaster": {
     "en": "Caster Piece",
-    "zh": "术阶银棋"
+    "zh": "术阶银棋",
+    "zh-CN": "术阶银棋",
+    "zh-TW": "術階銀棋",
+    "ja": "キャスター ピース",
+    "ko": "캐스터 피스"
   },
   "PieceAssassin": {
     "en": "Assassin Piece",
-    "zh": "杀阶银棋"
+    "zh": "杀阶银棋",
+    "zh-CN": "杀阶银棋",
+    "zh-TW": "殺階銀棋",
+    "ja": "アサシン ピース",
+    "ko": "어쌔신 피스"
   },
   "PieceBerserker": {
     "en": "Berserker Piece",
-    "zh": "狂阶银棋"
+    "zh": "狂阶银棋",
+    "zh-CN": "狂阶银棋",
+    "zh-TW": "狂階銀棋",
+    "ja": "バーサーカー ピース",
+    "ko": "버서커 피스"
   },
   "SkillGoldSaber": {
     "en": "Secret Gem of Saber",
-    "zh": "剑之秘石"
+    "zh": "剑之秘石",
+    "zh-CN": "剑之秘石",
+    "zh-TW": "劍之秘石",
+    "ja": "剣の秘石",
+    "ko": "검의 비석"
   },
   "SkillGoldArcher": {
     "en": "Secret Gem of Archer",
-    "zh": "弓之秘石"
+    "zh": "弓之秘石",
+    "zh-CN": "弓之秘石",
+    "zh-TW": "弓之秘石",
+    "ja": "弓の秘石",
+    "ko": "궁의 비석"
   },
   "SkillGoldLancer": {
     "en": "Secret Gem of Lancer",
-    "zh": "枪之秘石"
+    "zh": "枪之秘石",
+    "zh-CN": "枪之秘石",
+    "zh-TW": "槍之秘石",
+    "ja": "槍の秘石",
+    "ko": "창의 비석"
   },
   "SkillGoldRider": {
     "en": "Secret Gem of Rider",
-    "zh": "骑之秘石"
+    "zh": "骑之秘石",
+    "zh-CN": "骑之秘石",
+    "zh-TW": "騎之秘石",
+    "ja": "騎の秘石",
+    "ko": "기의 비석"
   },
   "SkillGoldCaster": {
     "en": "Secret Gem of Caster",
-    "zh": "术之秘石"
+    "zh": "术之秘石",
+    "zh-CN": "术之秘石",
+    "zh-TW": "術之秘石",
+    "ja": "術の秘石",
+    "ko": "술의 비석"
   },
   "SkillGoldAssassin": {
     "en": "Secret Gem of Assassin",
-    "zh": "杀之秘石"
+    "zh": "杀之秘石",
+    "zh-CN": "杀之秘石",
+    "zh-TW": "殺之秘石",
+    "ja": "殺の秘石",
+    "ko": "살의 비석"
   },
   "SkillGoldBerserker": {
     "en": "Secret Gem of Berserker",
-    "zh": "狂之秘石"
+    "zh": "狂之秘石",
+    "zh-CN": "狂之秘石",
+    "zh-TW": "狂之秘石",
+    "ja": "狂の秘石",
+    "ko": "광의 비석"
   },
   "SkillRedSaber": {
     "en": "Magic Gem of Saber",
-    "zh": "剑之魔石"
+    "zh": "剑之魔石",
+    "zh-CN": "剑之魔石",
+    "zh-TW": "劍之魔石",
+    "ja": "剣の魔石",
+    "ko": "검의 마석"
   },
   "SkillRedArcher": {
     "en": "Magic Gem of Archer",
-    "zh": "弓之魔石"
+    "zh": "弓之魔石",
+    "zh-CN": "弓之魔石",
+    "zh-TW": "弓之魔石",
+    "ja": "弓の魔石",
+    "ko": "궁의 마석"
   },
   "SkillRedLancer": {
     "en": "Magic Gem of Lancer",
-    "zh": "枪之魔石"
+    "zh": "枪之魔石",
+    "zh-CN": "枪之魔石",
+    "zh-TW": "槍之魔石",
+    "ja": "槍の魔石",
+    "ko": "창의 마석"
   },
   "SkillRedRider": {
     "en": "Magic Gem of Rider",
-    "zh": "骑之魔石"
+    "zh": "骑之魔石",
+    "zh-CN": "骑之魔石",
+    "zh-TW": "騎之魔石",
+    "ja": "騎の魔石",
+    "ko": "기의 마석"
   },
   "SkillRedCaster": {
     "en": "Magic Gem of Caster",
-    "zh": "术之魔石"
+    "zh": "术之魔石",
+    "zh-CN": "术之魔石",
+    "zh-TW": "術之魔石",
+    "ja": "術の魔石",
+    "ko": "술의 마석"
   },
   "SkillRedAssassin": {
     "en": "Magic Gem of Assassin",
-    "zh": "杀之魔石"
+    "zh": "杀之魔石",
+    "zh-CN": "杀之魔石",
+    "zh-TW": "殺之魔石",
+    "ja": "殺の魔石",
+    "ko": "살의 마석"
   },
   "SkillRedBerserker": {
     "en": "Magic Gem of Berserker",
-    "zh": "狂之魔石"
+    "zh": "狂之魔石",
+    "zh-CN": "狂之魔石",
+    "zh-TW": "狂之魔石",
+    "ja": "狂の魔石",
+    "ko": "광의 마석"
   },
   "SkillBlueSaber": {
     "en": "Gem of Saber",
-    "zh": "剑之辉石"
+    "zh": "剑之辉石",
+    "zh-CN": "剑之辉石",
+    "zh-TW": "劍之輝石",
+    "ja": "剣の輝石",
+    "ko": "검의 휘석"
   },
   "SkillBlueArcher": {
     "en": "Gem of Archer",
-    "zh": "弓之辉石"
+    "zh": "弓之辉石",
+    "zh-CN": "弓之辉石",
+    "zh-TW": "弓之輝石",
+    "ja": "弓の輝石",
+    "ko": "궁의 휘석"
   },
   "SkillBlueLancer": {
     "en": "Gem of Lancer",
-    "zh": "枪之辉石"
+    "zh": "枪之辉石",
+    "zh-CN": "枪之辉石",
+    "zh-TW": "槍之輝石",
+    "ja": "槍の輝石",
+    "ko": "창의 휘석"
   },
   "SkillBlueRider": {
     "en": "Gem of Rider",
-    "zh": "骑之辉石"
+    "zh": "骑之辉石",
+    "zh-CN": "骑之辉石",
+    "zh-TW": "騎之輝石",
+    "ja": "騎の輝石",
+    "ko": "기의 휘석"
   },
   "SkillBlueCaster": {
     "en": "Gem of Caster",
-    "zh": "术之辉石"
+    "zh": "术之辉石",
+    "zh-CN": "术之辉石",
+    "zh-TW": "術之輝石",
+    "ja": "術の輝石",
+    "ko": "술의 휘석"
   },
   "SkillBlueAssassin": {
     "en": "Gem of Assassin",
-    "zh": "杀之辉石"
+    "zh": "杀之辉石",
+    "zh-CN": "杀之辉石",
+    "zh-TW": "殺之輝石",
+    "ja": "殺の輝石",
+    "ko": "살의 휘석"
   },
   "SkillBlueBerserker": {
     "en": "Gem of Berserker",
-    "zh": "狂之辉石"
+    "zh": "狂之辉石",
+    "zh-CN": "狂之辉石",
+    "zh-TW": "狂之輝石",
+    "ja": "狂の輝石",
+    "ko": "광의 휘석"
   }
 }

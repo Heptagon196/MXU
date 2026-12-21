@@ -141,7 +141,7 @@ export function ResourceSelector({
             return next;
           });
         } else if (message === 'Resource.Loading.Failed') {
-          setError('资源加载失败');
+          setError(t('resource.loadFailed'));
           setIsLoaded(false);
           onLoadStatusChange?.(false);
           setIsLoading(false);
@@ -185,7 +185,7 @@ export function ResourceSelector({
       // 记录等待中的 res_ids，后续由回调处理完成状态
       setPendingResIds(new Set(resIds));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '资源加载失败');
+      setError(err instanceof Error ? err.message : t('resource.loadFailed'));
       setIsLoaded(false);
       onLoadStatusChange?.(false);
       setIsLoading(false);
@@ -207,7 +207,7 @@ export function ResourceSelector({
       // 加载新资源
       await loadResource(newResource);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '切换资源失败');
+      setError(err instanceof Error ? err.message : t('resource.switchFailed'));
       setIsLoading(false);
       lastLoadedResourceRef.current = null;
     }

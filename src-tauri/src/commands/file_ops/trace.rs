@@ -16,7 +16,13 @@ struct Stamp {
 }
 
 fn changed() -> io::Error {
-    io::Error::other("MaaTrace 会话在导出期间发生变化，请在任务停止后重试")
+    io::Error::other(crate::app_lang::tr(
+        "MaaTrace 会话在导出期间发生变化，请在任务停止后重试",
+        "MaaTrace 工作階段在匯出期間發生變化，請在任務停止後重試",
+        "MaaTrace session changed during export; please retry after stopping the task",
+        "エクスポート中に MaaTrace セッションが変更されました。タスク停止後に再試行してください",
+        "내보내기 중 MaaTrace 세션이 변경되었습니다. 작업을 중지한 후 다시 시도하세요",
+    ))
 }
 
 fn scan(

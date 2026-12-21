@@ -1,7 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { create } from 'zustand';
+import i18next from 'i18next';
 import { useHostReadinessStore } from './hostReadinessStore';
+
+const tf = (key: string, defaultValue: string) =>
+  i18next.isInitialized ? i18next.t(key, { ns: 'fgaa', defaultValue }) : defaultValue;
 
 export type UpstreamKind = 'release' | 'raw';
 export type AcceleratorMode = 'auto' | 'direct' | 'proxy';
@@ -126,25 +130,25 @@ export function formatSpeed(bytesPerSec: number): string {
 export function validateCustomProxyUrl(raw: string): { ok: true; normalized: string } | { ok: false; error: string } {
   const trimmed = raw.trim();
   if (!trimmed) {
-    return { ok: false, error: '自定义加速网址不能为空' };
+    return { ok: false, error: tf('automationComponent.proxyErrors.empty', 'Custom accelerator URL cannot be empty') };
   }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { ok: false, error: '无效的网址格式，请输入完整的 https:// 前缀' };
+    return { ok: false, error: tf('automationComponent.proxyErrors.invalidUrl', 'Invalid URL format; enter a full https:// prefix') };
   }
   if (parsed.protocol !== 'https:') {
-    return { ok: false, error: '自定义加速网址必须使用 https:// 协议' };
+    return { ok: false, error: tf('automationComponent.proxyErrors.httpsRequired', 'Custom accelerator URL must use https://') };
   }
   if (!parsed.hostname) {
-    return { ok: false, error: '自定义加速网址缺少主机名' };
+    return { ok: false, error: tf('automationComponent.proxyErrors.missingHost', 'Custom accelerator URL is missing a hostname') };
   }
   if (parsed.username || parsed.password) {
-    return { ok: false, error: '自定义加速网址不允许包含账号或密码' };
+    return { ok: false, error: tf('automationComponent.proxyErrors.noCredentials', 'Custom accelerator URL must not contain credentials') };
   }
   if (parsed.search || parsed.hash) {
-    return { ok: false, error: '自定义加速网址不能包含查询参数或锚点' };
+    return { ok: false, error: tf('automationComponent.proxyErrors.noQueryOrHash', 'Custom accelerator URL must not contain query parameters or fragments') };
   }
   const normalized = parsed.toString().endsWith('/') ? parsed.toString() : `${parsed.toString()}/`;
   return { ok: true, normalized };
@@ -195,11 +199,13 @@ export function formatAcceleratorModeLabel(
   config: GitHubAcceleratorConfig | null | undefined,
 ): string {
   const cfg = config ?? DEFAULT_ACCELERATOR_CONFIG;
-  if (cfg.mode === 'direct') return '仅直连 GitHub';
+  if (cfg.mode === 'direct') return tf('automationComponent.modeLabels.direct', 'Direct GitHub only');
   if (cfg.mode === 'proxy') {
-    return cfg.proxyProvider === 'custom' ? '自定义加速' : 'gh-proxy.com 加速';
+    return cfg.proxyProvider === 'custom'
+      ? tf('automationComponent.modeLabels.custom', 'Custom proxy')
+      : tf('automationComponent.modeLabels.ghProxy', 'gh-proxy.com');
   }
-  return '自动（直连→加速）';
+  return tf('automationComponent.modeLabels.auto', 'Auto (Direct -> Proxy)');
 }
 
 /**
@@ -267,10 +273,17 @@ function syncHostReadinessFromComponent(status: AutomationComponentStatus) {
   } else if (status.state === 'missing' || status.state === 'needs_repair') {
     readiness.setMaaStateLocal(
       'missing',
-      status.lastError ?? 'AUTOMATION_COMPONENT_REQUIRED: 尚未安装或需要修复自动化组件（MaaFramework + OCR）',
+      status.lastError ??
+        tf(
+          'automationComponent.errors.required',
+          'AUTOMATION_COMPONENT_REQUIRED: Automation component (MaaFramework + OCR) is missing or needs repair',
+        ),
     );
   } else if (status.state === 'error') {
-    readiness.setMaaStateLocal('error', status.lastError ?? '自动化组件安装失败');
+    readiness.setMaaStateLocal(
+      'error',
+      status.lastError ?? tf('automationComponent.errors.installFailed', 'Automation component installation failed'),
+    );
   }
 }
 
@@ -300,7 +313,9 @@ async function ensureProgressListener(): Promise<void> {
         ) {
           useAutomationComponentStore.setState({
             bootPhase: 'error',
-            bootError: progress.message || '自动化组件下载失败',
+            bootError:
+              progress.message ||
+              tf('automationComponent.errors.downloadFailed', 'Automation component download failed'),
           });
         }
       },
@@ -366,7 +381,12 @@ export const useAutomationComponentStore = create<AutomationComponentStoreState>
     if (!status) {
       set({
         bootPhase: 'error',
-        bootError: get().lastMessage || '无法检查自动化组件状态，请重试或跳过先进入应用。',
+        bootError:
+          get().lastMessage ||
+          tf(
+            'automationComponent.errors.statusCheckFailed',
+            'Unable to check automation component status. Retry or skip to enter the app.',
+          ),
         bootGateActive: true,
       });
       return;
@@ -402,7 +422,10 @@ export const useAutomationComponentStore = create<AutomationComponentStoreState>
       result?.message ||
       get().lastMessage ||
       get().status?.lastError ||
-      '自动化组件下载失败，请检查网络、切换加速线路或跳过先进入应用。';
+      tf(
+        'automationComponent.errors.downloadRetryHint',
+        'Automation component download failed. Check network, switch accelerator, or skip to enter the app.',
+      );
     set({ bootPhase: 'error', bootError: errMsg, bootGateActive: true });
   },
 
@@ -421,7 +444,10 @@ export const useAutomationComponentStore = create<AutomationComponentStoreState>
       result?.message ||
       get().lastMessage ||
       get().status?.lastError ||
-      '自动化组件下载失败，请检查网络、切换加速线路或跳过先进入应用。';
+      tf(
+        'automationComponent.errors.downloadRetryHint',
+        'Automation component download failed. Check network, switch accelerator, or skip to enter the app.',
+      );
     set({ bootPhase: 'error', bootError: errMsg, bootGateActive: true });
   },
 
@@ -473,7 +499,18 @@ export const useAutomationComponentStore = create<AutomationComponentStoreState>
           status = await Promise.race([
             p,
             new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error('检查自动化组件超时')), 2500);
+              timer = setTimeout(
+                () =>
+                  reject(
+                    new Error(
+                      tf(
+                        'automationComponent.errors.statusTimeout',
+                        'Timed out checking automation component status',
+                      ),
+                    ),
+                  ),
+                2500,
+              );
             }),
           ]);
           break;
@@ -487,7 +524,15 @@ export const useAutomationComponentStore = create<AutomationComponentStoreState>
         }
       }
       if (!status) {
-        throw lastErr ?? new Error('检查自动化组件超时');
+        throw (
+          lastErr ??
+          new Error(
+            tf(
+              'automationComponent.errors.statusTimeout',
+              'Timed out checking automation component status',
+            ),
+          )
+        );
       }
       syncHostReadinessFromComponent(status);
       set({ status, loading: false });

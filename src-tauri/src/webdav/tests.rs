@@ -11,14 +11,16 @@ use crate::webdav::protocol::{
     config_path, create_recovery_point, execute_download_backup_snapshot,
     execute_fetch_remote_manifest, execute_init_or_join_space, execute_list_backup_snapshots,
     execute_pull_staging_bundle, execute_put_objects_and_commit, execute_test_connection,
-    execute_unbind, execute_upload_backup_snapshot, get_config_view, list_recovery_points,
-    restore_recovery_point, save_config_from_input,
+    execute_unbind, execute_upload_backup_snapshot, export_wiki_localization_sync_payload,
+    get_config_view, import_wiki_localization_sync_payload,
+    is_webdav_syncable_wiki_localization_path, list_recovery_points, restore_recovery_point,
+    save_config_from_input,
 };
 use crate::webdav::secrets::{read_secret, write_secret, SecretKind, DEFAULT_SECRET_SLOT};
 use crate::webdav::{
     WebDavCreateRecoveryPointInput, WebDavInitOrJoinSpaceInput, WebDavManifest,
-    WebDavManifestObjectEntry, WebDavPullStagingInput, WebDavPutAndCommitInput, WebDavPutBlobInput,
-    WebDavPutObjectInput, WebDavSaveConfigInput, WebDavUnbindInput,
+    WebDavManifestObjectEntry, WebDavProfileScope, WebDavPullStagingInput, WebDavPutAndCommitInput,
+    WebDavPutBlobInput, WebDavPutObjectInput, WebDavSaveConfigInput, WebDavUnbindInput,
     WebDavUploadBackupSnapshotInput, WEBDAV_SCHEMA_VERSION,
 };
 use axum::body::Bytes;
@@ -386,8 +388,11 @@ fn configure_device(
 fn url_validation_enforces_https_and_rejects_embedded_creds() {
     assert!(validate_webdav_base_url("https://dav.example.com/remote.php/dav/files/alice").is_ok());
     assert!(validate_webdav_base_url("http://dav.example.com/dav").is_err());
+    assert!(validate_webdav_base_url("http://192.168.1.10:8080/dav").is_err());
     assert!(validate_webdav_base_url("https://user:pass@dav.example.com/dav").is_err());
     assert!(validate_webdav_base_url("http://127.0.0.1:8080/dav").is_ok());
+    assert!(validate_webdav_base_url("http://localhost:18443/dav").is_ok());
+    assert!(validate_webdav_base_url("http://[::1]:18443/dav").is_ok());
     assert!(is_strong_etag("\"abc123\""));
     assert!(!is_strong_etag("W/\"abc123\""));
     assert!(!is_strong_etag("w/\"abc123\""));
@@ -568,6 +573,7 @@ async fn capability_probe_detects_strong_etag_and_degrades_on_weak_or_ignored_if
             device_name: "PC".into(),
             linked_profile_id: None,
             linked_region: None,
+            linked_scopes: None,
             passphrase: None,
         },
     )
@@ -643,6 +649,7 @@ async fn cas_initial_create_concurrent_412_encrypted_pull_and_wrong_key() {
             device_name: "Windows PC".into(),
             linked_profile_id: Some("prof_1".into()),
             linked_region: Some("CN".into()),
+            linked_scopes: None,
             passphrase: None,
         },
     )
@@ -756,6 +763,7 @@ async fn cas_initial_create_concurrent_412_encrypted_pull_and_wrong_key() {
             device_name: "Android Phone".into(),
             linked_profile_id: Some("prof_1".into()),
             linked_region: Some("CN".into()),
+            linked_scopes: None,
             passphrase: None,
         },
     )
@@ -927,6 +935,7 @@ async fn unsupported_schema_truncation_corruption_recovery_points_and_unbind() {
             device_name: "PC".into(),
             linked_profile_id: None,
             linked_region: None,
+            linked_scopes: None,
             passphrase: None,
         },
     )
@@ -1076,4 +1085,309 @@ async fn unsupported_schema_truncation_corruption_recovery_points_and_unbind() {
     assert!(remote_unbind.unbound);
     assert!(remote_unbind.remote_cleared);
     assert!(!state.has_file("dav/FGAA/v1/sp_resilient/manifest.json"));
+}
+
+#[test]
+fn multi_scope_config_syncs_legacy_fields_and_hydrates_old_files() {
+    let dir = tempdir().unwrap();
+
+    // 1. Saving multiple scopes (CN + JP) populates linkedScopes and mirrors first to legacy fields.
+    let saved = save_config_from_input(
+        dir.path(),
+        WebDavSaveConfigInput {
+            linked_scopes: Some(vec![
+                WebDavProfileScope {
+                    profile_id: "prof_cn".into(),
+                    region: "cn".into(),
+                },
+                WebDavProfileScope {
+                    profile_id: "prof_jp".into(),
+                    region: "JP".into(),
+                },
+                // Duplicate should be deduplicated
+                WebDavProfileScope {
+                    profile_id: "prof_cn".into(),
+                    region: "CN".into(),
+                },
+            ]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(saved.linked_scopes.len(), 2);
+    assert_eq!(saved.linked_scopes[0].profile_id, "prof_cn");
+    assert_eq!(saved.linked_scopes[0].region, "CN");
+    assert_eq!(saved.linked_scopes[1].profile_id, "prof_jp");
+    assert_eq!(saved.linked_scopes[1].region, "JP");
+    assert_eq!(saved.linked_profile_id.as_deref(), Some("prof_cn"));
+    assert_eq!(saved.linked_region.as_deref(), Some("CN"));
+
+    // 2. Loading a legacy config JSON without `linkedScopes` hydrates `linkedScopes` automatically.
+    let legacy_dir = tempdir().unwrap();
+    let cfg_file = config_path(legacy_dir.path());
+    std::fs::create_dir_all(cfg_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &cfg_file,
+        serde_json::to_string_pretty(&json!({
+            "version": 1,
+            "enabled": true,
+            "deviceId": "dev_legacy",
+            "linkedProfileId": "prof_legacy",
+            "linkedRegion": "JP"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let hydrated = get_config_view(legacy_dir.path()).unwrap();
+    assert_eq!(hydrated.linked_profile_id.as_deref(), Some("prof_legacy"));
+    assert_eq!(hydrated.linked_region.as_deref(), Some("JP"));
+    assert_eq!(
+        hydrated.linked_scopes,
+        vec![WebDavProfileScope {
+            profile_id: "prof_legacy".into(),
+            region: "JP".into(),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn wiki_localization_webdav_sync_includes_config_and_manual_revisions_excludes_subscription_servants_cache() {
+    // Path eligibility checks
+    assert!(is_webdav_syncable_wiki_localization_path("wiki-localization/config.json"));
+    assert!(is_webdav_syncable_wiki_localization_path("data/fgaa/wiki-localization/config.json"));
+    assert!(is_webdav_syncable_wiki_localization_path("chaldea-data/ai-translations/servant_100100.json"));
+    assert!(is_webdav_syncable_wiki_localization_path("voice-asr/transcripts/svt_100100.json"));
+    assert!(!is_webdav_syncable_wiki_localization_path(
+        "wiki-localization/subscriptions/sub_abc/servants/svt_100100.json"
+    ));
+    assert!(!is_webdav_syncable_wiki_localization_path(
+        "data/fgaa/wiki-localization/subscriptions/sub_abc/servants/svt_406200.json"
+    ));
+    assert!(!is_webdav_syncable_wiki_localization_path(
+        "wiki-localization/subscriptions/sub_abc/entities/craftEssence_9400001.json"
+    ));
+    assert!(!is_webdav_syncable_wiki_localization_path(
+        "wiki-localization/subscriptions/sub_abc/manifest-cache.json"
+    ));
+    assert!(!is_webdav_syncable_wiki_localization_path("wiki-localization/merged-index.json"));
+
+    let (url, state) = spawn_mock_webdav(MockServerMode::FullConditionalWrite).await;
+    let dev_a = tempdir().unwrap();
+    let dev_b = tempdir().unwrap();
+    configure_device(dev_a.path(), &url, "loc-sync", Some("loc-passphrase-1234"));
+    configure_device(dev_b.path(), &url, "loc-sync", Some("loc-passphrase-1234"));
+
+    // Setup Device A: subscription config + bulk servant cache + manual Chinese edit + manual Voice JP edit
+    let mut cfg_a = crate::ugc::localization::WikiLocalizationConfigDocument::default();
+    cfg_a.subscriptions.push(crate::ugc::localization::LocalizationRepoSubscriptionRecord {
+        id: "sub_main".into(),
+        name: "日服汉化主仓".into(),
+        description: "Community repo".into(),
+        enabled: true,
+        priority: 0,
+        repo_ref: crate::ugc::github::parse_github_repo_url(
+            "https://github.com/TestOrg/fgo-wiki-loc",
+        )
+        .unwrap(),
+        discussion_url: None,
+        target_locale: "zh-CN".into(),
+        enabled_modules: crate::ugc::localization::LocalizationModule::ALL.to_vec(),
+        sync_scope: crate::ugc::localization::LocalizationSyncScope::MissingOfficialOnly,
+        selected_servant_ids: None,
+        auto_update_policy: crate::ugc::localization::LocalizationAutoUpdatePolicy::AutoApplySafe,
+        tracking: crate::ugc::localization::LocalizationRepoTrackingState::default(),
+        stats: crate::ugc::localization::LocalizationRepoStats::default(),
+    });
+    crate::ugc::localization::save_config_to_root(dev_a.path(), cfg_a).unwrap();
+
+    // Write large bulk cache file under subscriptions/sub_main/servants/svt_100100.json
+    let bulk_cache_path = crate::ugc::localization::subscription_servant_path(
+        dev_a.path(),
+        "sub_main",
+        100100,
+    );
+    std::fs::create_dir_all(bulk_cache_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &bulk_cache_path,
+        r#"{"schemaVersion":1,"kind":"fgaa.servantLocalizationPack","sentinel":"BULK_CACHE_MUST_NOT_SYNC"}"#,
+    )
+    .unwrap();
+
+    // Write manual Chinese text revision & manual voice JP revision on Device A
+    crate::chaldea_data::save_manual_translation_field_in_root(
+        dev_a.path(),
+        "servant",
+        100100,
+        "skill:1001:detail",
+        Some("本机手改技能译文"),
+    )
+    .unwrap();
+    crate::voice_asr::store::save_manual_revision(
+        dev_a.path(),
+        100100,
+        "v_battle_1",
+        "本機手動校正セリフ",
+        None,
+    )
+    .unwrap();
+
+    // Export sync payload on Device A
+    let sync_payload = export_wiki_localization_sync_payload(dev_a.path()).unwrap();
+    let payload_json = serde_json::to_value(&sync_payload).unwrap();
+    let payload_str = serde_json::to_string(&payload_json).unwrap();
+    assert!(!payload_str.contains("BULK_CACHE_MUST_NOT_SYNC"));
+    assert!(sync_payload
+        .included_paths
+        .iter()
+        .all(|p| !p.contains("subscriptions/")));
+    assert_eq!(sync_payload.config.subscriptions.len(), 1);
+    assert_eq!(
+        sync_payload
+            .manual_text_revisions
+            .get("servant_100100")
+            .and_then(|m| m.get("skill:1001:detail"))
+            .map(String::as_str),
+        Some("本机手改技能译文")
+    );
+    assert_eq!(sync_payload.voice_manual_revisions.len(), 1);
+
+    // Upload to WebDAV space & verify forbidden wiki_localization_cache category is rejected
+    let init_a = execute_init_or_join_space(
+        dev_a.path(),
+        WebDavInitOrJoinSpaceInput {
+            mode: "create".into(),
+            space_id: Some("sp_loc".into()),
+            device_name: "PC".into(),
+            linked_profile_id: None,
+            linked_region: None,
+            linked_scopes: None,
+            passphrase: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let forbidden_err = execute_put_objects_and_commit(
+        dev_a.path(),
+        WebDavPutAndCommitInput {
+            space_id: Some("sp_loc".into()),
+            expected_etag: None,
+            manifest: WebDavManifest {
+                schema_version: WEBDAV_SCHEMA_VERSION,
+                space_id: "sp_loc".into(),
+                commit_id: "c_bad".into(),
+                parent_commit_id: None,
+                updated_at: "2026-12-21T00:00:00Z".into(),
+                updated_by_device_id: init_a.device_id.clone(),
+                encryption_enabled: false,
+                devices: BTreeMap::new(),
+                objects: BTreeMap::new(),
+                blobs: BTreeMap::new(),
+            },
+            objects: vec![WebDavPutObjectInput {
+                object_id: "wiki_loc_cache_sub_main".into(),
+                revision: "rev_1".into(),
+                category: "wiki_localization_cache".into(),
+                encrypted: false,
+                deleted: false,
+                payload: json!({ "bulk": "forbidden" }),
+            }],
+            blobs: vec![],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(forbidden_err.contains("WEBDAV_FORBIDDEN_SYNC_OBJECT"));
+
+    // Valid commit of wiki_localization config + personal revisions
+    let commit = execute_put_objects_and_commit(
+        dev_a.path(),
+        WebDavPutAndCommitInput {
+            space_id: Some("sp_loc".into()),
+            expected_etag: None,
+            manifest: WebDavManifest {
+                schema_version: WEBDAV_SCHEMA_VERSION,
+                space_id: "sp_loc".into(),
+                commit_id: "c_loc_1".into(),
+                parent_commit_id: None,
+                updated_at: "2026-12-21T00:00:00Z".into(),
+                updated_by_device_id: init_a.device_id.clone(),
+                encryption_enabled: false,
+                devices: BTreeMap::new(),
+                objects: BTreeMap::new(),
+                blobs: BTreeMap::new(),
+            },
+            objects: vec![WebDavPutObjectInput {
+                object_id: "wiki_localization_state".into(),
+                revision: "rev_1".into(),
+                category: "wiki_localization".into(),
+                encrypted: false,
+                deleted: false,
+                payload: payload_json,
+            }],
+            blobs: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    assert!(commit.committed);
+    let raw_remote = state
+        .get_file_bytes("loc-sync/FGAA/v1/sp_loc/objects/wiki_localization_state/rev_1.json")
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&raw_remote).contains("BULK_CACHE_MUST_NOT_SYNC"));
+
+    // Device B joins, pulls, and imports
+    execute_init_or_join_space(
+        dev_b.path(),
+        WebDavInitOrJoinSpaceInput {
+            mode: "join".into(),
+            space_id: Some("sp_loc".into()),
+            device_name: "Android".into(),
+            linked_profile_id: None,
+            linked_region: None,
+            linked_scopes: None,
+            passphrase: None,
+        },
+    )
+    .await
+    .unwrap();
+    let pulled = execute_pull_staging_bundle(
+        dev_b.path(),
+        WebDavPullStagingInput {
+            space_id: Some("sp_loc".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(pulled.ok);
+    let pulled_payload: crate::webdav::WikiLocalizationWebDavSyncPayload =
+        serde_json::from_value(pulled.objects[0].payload.clone()).unwrap();
+    let imported = import_wiki_localization_sync_payload(dev_b.path(), pulled_payload).unwrap();
+    assert_eq!(imported.subscriptions_merged, 1);
+    assert_eq!(imported.manual_text_fields_merged, 1);
+    assert_eq!(imported.voice_revisions_imported, 1);
+
+    // Verify Device B received config + manual revisions, and did NOT receive subscriptions/*/servants/*
+    let cfg_b = crate::ugc::localization::load_config_from_root(dev_b.path()).unwrap();
+    assert_eq!(cfg_b.subscriptions.len(), 1);
+    assert_eq!(
+        cfg_b.subscriptions[0].repo_ref.canonical_url,
+        "https://github.com/TestOrg/fgo-wiki-loc"
+    );
+    assert!(!crate::ugc::localization::subscription_servant_path(
+        dev_b.path(),
+        "sub_main",
+        100100
+    )
+    .exists());
+    let resolved_b = crate::ugc::localization::resolve_servant_from_root(dev_b.path(), 100100).unwrap();
+    assert_eq!(
+        resolved_b.text_fields.get("skill:1001:detail").map(|f| f.text.as_str()),
+        Some("本机手改技能译文")
+    );
+    assert_eq!(
+        resolved_b.voice_transcripts.get("v_battle_1").map(|v| v.text_jp.as_str()),
+        Some("本機手動校正セリフ")
+    );
 }

@@ -318,20 +318,29 @@
 /* Measure the space left after the disclosure and actions, even in a wide window. */
 [data-skin-slot='logs'] .inspector-title {
   container: log-title / inline-size;
+  overflow: hidden;
 }
 [data-skin-slot='logs'] .inspector-actions {
   min-width: 3.125rem;
 }
 .log-switcher {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
   white-space: nowrap;
   gap: 0.125rem;
   padding: 0.125rem;
   background: var(--color-bg-tertiary);
   border-radius: var(--radius-md);
 }
+.log-switcher::-webkit-scrollbar {
+  display: none;
+}
 .log-switcher button {
-  padding: 0.25rem clamp(0.125rem, 7.5cqi - 0.5rem, 0.5rem);
+  flex: none;
+  padding: 0.25rem clamp(0.25rem, 4cqi, 0.5rem);
   border-radius: var(--radius-sm);
   font-size: 0.8125rem;
   line-height: 1.25;
@@ -339,12 +348,12 @@
 .log-tab-compact {
   display: none;
 }
-@container log-title (width < 10.625rem) {
+@container log-title (width < 16rem) {
   .inspector-title .skin-decor--logs {
     display: none;
   }
 }
-@container log-title (width < 8.25rem) {
+@container log-title (width < 14.5rem) {
   .log-tab-label {
     display: none;
   }

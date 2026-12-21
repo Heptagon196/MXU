@@ -123,7 +123,11 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
       className="flex w-full items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent/10 px-4 py-3 text-sm font-semibold text-accent transition-colors enabled:hover:bg-accent/15 disabled:opacity-45"
       onClick={() => {
         if (!region) {
-          toast.info(`请先选择数据区服（推荐：${t(`catalog.regions.${fallbackRegion}`)}）`);
+          toast.info(
+            t('catalog.selectRegionFirstToast', {
+              region: t(`catalog.regions.${fallbackRegion}`),
+            }),
+          );
           regionSelectRef.current?.focus();
           return;
         }
@@ -137,13 +141,13 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
       <ChevronRight size={16} aria-hidden="true" />
     </button>
     {(partyEditorState.kind === 'invalid' || partyEditorState.kind === 'unsupported') && (
-      <p role="alert" className="text-xs text-rose-500">{t('formation.supportFilter.unsupportedPartyEditor')}</p>
+      <p role="alert" className="text-xs text-error">{t('formation.supportFilter.unsupportedPartyEditor')}</p>
     )}
     {partyEditorState.kind === 'ready' && runtimeGuard.blocked && (
-      <p role="alert" className="text-xs text-amber-500">{t('formation.supportFilter.runtimeUnsupported')}</p>
+      <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">{t('formation.supportFilter.runtimeUnsupported')}</p>
     )}
     {partyEditorState.kind === 'ready' && !runtimeGuard.blocked && runtimeGuard.hostRuntimeReady && (
-      <p role="status" className="text-xs text-emerald-600">{t('formation.workspace.check.hostRuntimeReady')}</p>
+      <p role="status" className="text-xs text-emerald-600 dark:text-emerald-400">{t('formation.workspace.check.hostRuntimeReady')}</p>
     )}
     {formationOpen && region && <FormationEditor
       initial={config?.formation ?? null}
@@ -220,7 +224,7 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
         {t('catalog.useLegacy')}
       </button>
     </div> : <p className="pt-0.5 text-xs text-text-muted">{t('catalog.legacyReferencesActive')}</p>)}
-    {missing.length > 0 && <p role="alert" className="text-xs text-rose-500">{t('catalog.missingBindings', { ids: missing.join(', ') })}</p>}
+    {missing.length > 0 && <p role="alert" className="text-xs text-error">{t('catalog.missingBindings', { ids: missing.join(', ') })}</p>}
     {picker && region && <CatalogPicker key={`${picker}:${region}`} kind={picker} region={region} selected={ids(picker)}
       multiple={picker !== 'quest'} onClose={() => setPicker(null)} onApply={(values, version) => apply(picker, values, version)} />}
   </section>;

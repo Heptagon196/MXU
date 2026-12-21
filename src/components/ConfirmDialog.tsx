@@ -14,6 +14,7 @@ export function ConfirmDialog({
   confirmDisabled,
   secondaryConfirmDisabled,
   secondaryDestructive,
+  zIndexClass = 'z-50',
   onConfirm,
   onSecondaryConfirm,
   onCancel,
@@ -29,6 +30,7 @@ export function ConfirmDialog({
   confirmDisabled?: boolean;
   secondaryConfirmDisabled?: boolean;
   secondaryDestructive?: boolean;
+  zIndexClass?: string;
   onConfirm: () => void;
   onSecondaryConfirm?: () => void;
   onCancel: () => void;
@@ -82,7 +84,10 @@ export function ConfirmDialog({
   return (
     <ModalPortal>
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm"
+        className={clsx(
+          'fixed inset-0 flex items-center justify-center bg-black/40 backdrop-blur-sm',
+          zIndexClass,
+        )}
         onMouseDown={(event) => {
           if (event.target === event.currentTarget) onCancel();
         }}
@@ -92,7 +97,7 @@ export function ConfirmDialog({
           role="dialog"
           aria-modal="true"
           aria-label={title}
-          className="w-full max-w-sm max-h-[85vh] bg-bg-secondary rounded-xl border border-border shadow-2xl overflow-hidden flex flex-col"
+          className="mxu-overlay-surface w-full max-w-sm max-h-[85vh] bg-bg-secondary rounded-xl border border-border shadow-2xl overflow-hidden flex flex-col"
           onMouseDown={(event) => event.stopPropagation()}
         >
           <div className="px-5 py-4 border-b border-border flex-shrink-0">

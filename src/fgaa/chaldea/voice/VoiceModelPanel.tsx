@@ -19,10 +19,13 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { CheckboxInput } from '@/components/FormControls';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import {
   settingsInputClass,
   settingsPrimaryButtonClass,
   settingsSecondaryButtonClass,
+  settingsSelectClass,
 } from '@/components/settings/SettingsPrimitives';
 import { formatBytes } from '../wikiHelpers';
 import {
@@ -218,10 +221,19 @@ export function VoiceModelPanel({
         activateAfterDownload,
       });
       await refreshStatus();
+      const modelTitle = t(`voiceAsr.models.${modelId}.title`, {
+        defaultValue: VOICE_MODEL_SPECS[modelId].titleZh,
+      });
       toast.success(
         activateAfterDownload
-          ? `${VOICE_MODEL_SPECS[modelId].titleZh} 下载并校验完成，已启用`
-          : `${VOICE_MODEL_SPECS[modelId].titleZh} 仅下载完成，可随时切换使用`,
+          ? t('voiceAsr.toast.downloadAndActivated', {
+              defaultValue: '{{name}} 下载并校验完成，已启用',
+              name: modelTitle,
+            })
+          : t('voiceAsr.toast.downloadOnlyDone', {
+              defaultValue: '{{name}} 仅下载完成，可随时切换使用',
+              name: modelTitle,
+            }),
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -256,22 +268,39 @@ export function VoiceModelPanel({
 
   const handleSelectModel = async (modelId: VoiceModelId) => {
     if (status.busy) {
-      toast.warning('当前有语音正在转写，请等待完成或先取消后再切换模型');
+      toast.warning(
+        t('voiceAsr.toast.busySwitchWarning', '当前有语音正在转写，请等待完成或先取消后再切换模型'),
+      );
       return;
     }
     setBusyModelId(modelId);
     try {
       const res = await getVoiceBridge().selectModel(modelId);
       await refreshStatus();
+      const modelTitle = t(`voiceAsr.models.${modelId}.title`, {
+        defaultValue: VOICE_MODEL_SPECS[modelId].titleZh,
+      });
       if (res.ok) {
         toast.success(
-          `已切换为 ${VOICE_MODEL_SPECS[modelId].titleZh}${
-            res.loadTimeMs ? `（试加载 ${formatDurationMs(res.loadTimeMs)}）` : ''
-          }`,
+          res.loadTimeMs
+            ? t('voiceAsr.toast.switchedModelWithTime', {
+                defaultValue: '已切换为 {{name}}（试加载 {{duration}}）',
+                name: modelTitle,
+                duration: formatDurationMs(res.loadTimeMs),
+              })
+            : t('voiceAsr.toast.switchedModel', {
+                defaultValue: '已切换为 {{name}}',
+                name: modelTitle,
+              }),
         );
       } else {
         toast.error(
-          `切换模型失败，已恢复原选择${res.error ? `：${res.error}` : ''}`,
+          res.error
+            ? t('voiceAsr.toast.switchFailedWithReason', {
+                defaultValue: '切换模型失败，已恢复原选择：{{reason}}',
+                reason: res.error,
+              })
+            : t('voiceAsr.toast.switchFailed', '切换模型失败，已恢复原选择'),
         );
       }
     } catch (err) {
@@ -290,10 +319,19 @@ export function VoiceModelPanel({
     try {
       const next = await getVoiceBridge().deleteModel(target.id);
       publishStatus(next);
+      const targetTitle = t(`voiceAsr.models.${target.id}.title`, {
+        defaultValue: VOICE_MODEL_SPECS[target.id].titleZh,
+      });
       toast.success(
         target.active
-          ? `已删除 ${VOICE_MODEL_SPECS[target.id].titleZh}（已保存字幕均已保留，当前为未启用状态）`
-          : `已删除 ${VOICE_MODEL_SPECS[target.id].titleZh}（已保存字幕均已保留）`,
+          ? t('voiceAsr.toast.deletedActive', {
+              defaultValue: '已删除 {{name}}（已保存字幕均已保留，当前为未启用状态）',
+              name: targetTitle,
+            })
+          : t('voiceAsr.toast.deletedInactive', {
+              defaultValue: '已删除 {{name}}（已保存字幕均已保留）',
+              name: targetTitle,
+            }),
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -329,7 +367,7 @@ export function VoiceModelPanel({
       setImportModelId(null);
       setImportPath('');
       await refreshStatus();
-      toast.success('离线模型校验与导入成功');
+      toast.success(t('voiceAsr.toast.importSuccess', '离线模型校验与导入成功'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -344,7 +382,7 @@ export function VoiceModelPanel({
       | VoiceModelId
       | undefined;
     if (!modelId) {
-      toast.warning('请先下载或导入至少一个转写模型');
+      toast.warning(t('voiceAsr.toast.needModelForSelfTest', '请先下载或导入至少一个转写模型'));
       return;
     }
     if (!selectedCandidate) {
@@ -475,7 +513,8 @@ export function VoiceModelPanel({
               onClick={() => void refreshStatus()}
               disabled={loading}
               className="rounded-lg border border-border bg-bg-primary p-1.5 text-text-secondary hover:bg-bg-hover"
-              title="刷新状态"
+              aria-label={t('voiceAsr.actions.refreshStatus', '刷新状态')}
+              title={t('voiceAsr.actions.refreshStatus', '刷新状态')}
             >
               <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
             </button>
@@ -504,32 +543,50 @@ export function VoiceModelPanel({
             {status.availableStorageBytes > 0 && (
               <span className="inline-flex items-center gap-1">
                 <HardDrive size={11} />
-                可用存储：{formatBytes(status.availableStorageBytes)}
+                {t('voiceAsr.storage.availableStorage', {
+                  defaultValue: '可用存储：{{size}}',
+                  size: formatBytes(status.availableStorageBytes),
+                })}
               </span>
             )}
             {status.availableMemoryBytes > 0 && (
               <span>
-                可用内存：{formatBytes(status.availableMemoryBytes)} / {formatBytes(status.totalMemoryBytes)}
+                {t('voiceAsr.storage.availableMemory', {
+                  defaultValue: '可用内存：{{avail}} / {{total}}',
+                  avail: formatBytes(status.availableMemoryBytes),
+                  total: formatBytes(status.totalMemoryBytes),
+                })}
               </span>
             )}
           </div>
         </div>
         <p className="text-[11px] text-text-secondary leading-relaxed">
-          {t('voiceAsr.storageBothHint')}（两者共存约 {BOTH_MODELS_STORAGE_MIB_LABEL}）
+          {t('voiceAsr.storageBothHint')} ({BOTH_MODELS_STORAGE_MIB_LABEL})
         </p>
         <p className="text-[11px] text-text-muted">{t('voiceAsr.scopeNotice')}</p>
 
         {status.lowMemoryWarning && (
-          <div className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+          <div
+            role="status"
+            className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200"
+          >
             <AlertTriangle size={14} className="mt-0.5 shrink-0" />
             <span>{t('voiceAsr.storage.lowMemoryWarning')}</span>
           </div>
         )}
 
         {!status.runtimeAvailable && status.runtimeError && (
-          <div className="flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300">
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300"
+          >
             <ShieldAlert size={14} className="mt-0.5 shrink-0" />
-            <span>原生语音推理库未就绪：{status.runtimeError}</span>
+            <span>
+              {t('voiceAsr.runtimeUnavailable', {
+                defaultValue: '原生语音推理库未就绪：{{error}}',
+                error: status.runtimeError,
+              })}
+            </span>
           </div>
         )}
       </div>
@@ -568,8 +625,12 @@ export function VoiceModelPanel({
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <h4 className="text-sm font-bold text-text-primary">{spec.titleZh}</h4>
-                    <p className="text-[11px] font-mono text-text-muted">{spec.actualModelName}</p>
+                    <h4 className="text-sm font-bold text-text-primary">
+                      {t(`voiceAsr.models.${id}.title`, { defaultValue: spec.titleZh })}
+                    </h4>
+                    <p className="text-[11px] font-mono text-text-muted">
+                      {t(`voiceAsr.models.${id}.actualModel`, { defaultValue: spec.actualModelName })}
+                    </p>
                   </div>
                   {renderStatusBadge(model)}
                 </div>
@@ -577,34 +638,55 @@ export function VoiceModelPanel({
                 {/* Spec Table */}
                 <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[11px]">
                   <dt className="text-text-muted">{t('voiceAsr.fields.whoFor')}</dt>
-                  <dd className="text-text-primary">{spec.whoFor}</dd>
+                  <dd className="text-text-primary">
+                    {t(`voiceAsr.models.${id}.whoFor`, { defaultValue: spec.whoFor })}
+                  </dd>
 
                   <dt className="text-text-muted">{t('voiceAsr.fields.downloadSize')}</dt>
-                  <dd className="font-mono text-text-primary">{spec.downloadSizeLabel}</dd>
+                  <dd className="font-mono text-text-primary">
+                    {t(`voiceAsr.models.${id}.downloadSize`, { defaultValue: spec.downloadSizeLabel })}
+                  </dd>
 
                   <dt className="text-text-muted">{t('voiceAsr.fields.currentUsage')}</dt>
                   <dd className="font-mono text-text-secondary">
                     {model.localBytes > 0
                       ? formatBytes(model.localBytes)
                       : model.partialBytes > 0
-                        ? `未完成 ${formatBytes(model.partialBytes)}`
+                        ? t('voiceAsr.storage.incompleteBytes', {
+                            defaultValue: '未完成 {{size}}',
+                            size: formatBytes(model.partialBytes),
+                          })
                         : '0 B'}
                   </dd>
 
                   <dt className="text-text-muted">{t('voiceAsr.fields.recommendedFreeStorage')}</dt>
-                  <dd className="text-text-secondary">{spec.recommendedFreeStorageLabel}</dd>
+                  <dd className="text-text-secondary">
+                    {t(`voiceAsr.models.${id}.recommendedFreeStorage`, {
+                      defaultValue: spec.recommendedFreeStorageLabel,
+                    })}
+                  </dd>
 
                   <dt className="text-text-muted">{t('voiceAsr.fields.windowsSpec')}</dt>
-                  <dd className="text-text-secondary">{spec.windowsSpec}</dd>
+                  <dd className="text-text-secondary">
+                    {t(`voiceAsr.models.${id}.windowsSpec`, { defaultValue: spec.windowsSpec })}
+                  </dd>
 
                   <dt className="text-text-muted">{t('voiceAsr.fields.androidSpec')}</dt>
-                  <dd className="text-text-secondary">{spec.androidSpec}</dd>
+                  <dd className="text-text-secondary">
+                    {t(`voiceAsr.models.${id}.androidSpec`, { defaultValue: spec.androidSpec })}
+                  </dd>
 
                   <dt className="text-text-muted">{t('voiceAsr.fields.recommendedAvailRam')}</dt>
-                  <dd className="text-text-secondary">{spec.recommendedFreeMemoryLabel}</dd>
+                  <dd className="text-text-secondary">
+                    {t(`voiceAsr.models.${id}.recommendedAvailRam`, {
+                      defaultValue: spec.recommendedFreeMemoryLabel,
+                    })}
+                  </dd>
 
                   <dt className="text-text-muted">{t('voiceAsr.fields.usageTip')}</dt>
-                  <dd className="text-text-primary">{spec.usageTip}</dd>
+                  <dd className="text-text-primary">
+                    {t(`voiceAsr.models.${id}.usageTip`, { defaultValue: spec.usageTip })}
+                  </dd>
 
                   <dt className="text-text-muted">{t('voiceAsr.fields.source')}</dt>
                   <dd className="truncate font-mono text-text-muted" title={spec.repo}>
@@ -618,9 +700,13 @@ export function VoiceModelPanel({
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-text-secondary">
                         {isVerifying
-                          ? '正在校验 SHA-256 与试加载…'
+                          ? t('voiceAsr.progress.verifyingSha', '正在校验 SHA-256 与试加载…')
                           : isPaused
-                            ? `已暂停 · ${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}`
+                            ? t('voiceAsr.progress.pausedBytes', {
+                                defaultValue: '已暂停 · {{done}} / {{total}}',
+                                done: formatBytes(downloadedBytes),
+                                total: formatBytes(totalBytes),
+                              })
                             : `${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}`}
                       </span>
                       <span className="font-mono text-text-muted">
@@ -641,7 +727,10 @@ export function VoiceModelPanel({
 
                 {/* Insufficient storage notice */}
                 {missingBytes && missingBytes > 0 && (
-                  <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-700 dark:text-rose-300">
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-700 dark:text-rose-300"
+                  >
                     <strong>{t('voiceAsr.storage.insufficientTitle')}：</strong>
                     {t('voiceAsr.storage.insufficientDetail', {
                       missing: formatBytes(missingBytes),
@@ -651,7 +740,10 @@ export function VoiceModelPanel({
 
                 {/* Last error */}
                 {model.lastError && !missingBytes && (
-                  <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-300">
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-300"
+                  >
                     {model.lastError}
                   </div>
                 )}
@@ -659,9 +751,12 @@ export function VoiceModelPanel({
                 {/* Saved benchmark summary */}
                 {savedBench && (
                   <div className="rounded-xl border border-border/70 bg-bg-primary/60 px-2.5 py-1.5 text-[11px] text-text-secondary">
-                    本机试转记录：加载 {formatDurationMs(savedBench.loadTimeMs)} · 转写{' '}
-                    {formatDurationMs(savedBench.transcribeTimeMs)} · 音频{' '}
-                    {formatDurationMs(savedBench.audioDurationMs)}
+                    {t('voiceAsr.selfTest.savedSummary', {
+                      defaultValue: '本机试转记录：加载 {{load}} · 转写 {{transcribe}} · 音频 {{audio}}',
+                      load: formatDurationMs(savedBench.loadTimeMs),
+                      transcribe: formatDurationMs(savedBench.transcribeTimeMs),
+                      audio: formatDurationMs(savedBench.audioDurationMs),
+                    })}
                   </div>
                 )}
               </div>
@@ -708,7 +803,7 @@ export function VoiceModelPanel({
                         className={settingsSecondaryButtonClass}
                       >
                         <Trash2 size={13} />
-                        <span>清理未完成文件</span>
+                        <span>{t('voiceAsr.actions.cleanPartial', '清理未完成文件')}</span>
                       </button>
                     )}
                   </>
@@ -761,7 +856,7 @@ export function VoiceModelPanel({
                       <button
                         type="button"
                         disabled
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
                       >
                         <CheckCircle2 size={13} />
                         <span>{t('voiceAsr.actions.inUse')}</span>
@@ -799,10 +894,17 @@ export function VoiceModelPanel({
         <div className="rounded-2xl border border-accent/40 bg-bg-secondary p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h4 className="text-xs font-bold text-text-primary">
-              离线导入：{VOICE_MODEL_SPECS[importModelId].titleZh}（{VOICE_MODEL_SPECS[importModelId].filename}）
+              {t('voiceAsr.import.title', {
+                defaultValue: '离线导入：{{name}}（{{filename}}）',
+                name: t(`voiceAsr.models.${importModelId}.title`, {
+                  defaultValue: VOICE_MODEL_SPECS[importModelId].titleZh,
+                }),
+                filename: VOICE_MODEL_SPECS[importModelId].filename,
+              })}
             </h4>
             <button
               type="button"
+              aria-label={t('wiki.voiceModal.closeImportPanelAria')}
               onClick={() => setImportModelId(null)}
               className="text-text-muted hover:text-text-primary"
             >
@@ -810,14 +912,17 @@ export function VoiceModelPanel({
             </button>
           </div>
           <p className="text-[11px] text-text-secondary">
-            导入后会执行精确字节数与 SHA-256 核验并试加载，校验失败会拒绝发布并保留原有状态。
+            {t(
+              'voiceAsr.import.hint',
+              '导入后会执行精确字节数与 SHA-256 核验并试加载，校验失败会拒绝发布并保留原有状态。',
+            )}
           </p>
           <div className="flex flex-col gap-2 sm:flex-row">
             <input
               type="text"
               value={importPath}
               onChange={(e) => setImportPath(e.target.value)}
-              placeholder="本地 .bin 模型文件路径…"
+              placeholder={t('voiceAsr.import.pathPlaceholder', '本地 .bin 模型文件路径…')}
               className={settingsInputClass}
             />
             <button
@@ -826,16 +931,15 @@ export function VoiceModelPanel({
               className={settingsSecondaryButtonClass}
             >
               <FolderOpen size={13} />
-              <span>浏览文件</span>
+              <span>{t('voiceAsr.import.browseFile', '浏览文件')}</span>
             </button>
           </div>
-          <label className="flex items-center gap-2 text-xs text-text-secondary">
-            <input
-              type="checkbox"
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+            <CheckboxInput
               checked={importActivate}
               onChange={(e) => setImportActivate(e.target.checked)}
             />
-            <span>导入并通过试加载后立即启用此模型</span>
+            <span>{t('voiceAsr.import.activateAfterImport', '导入并通过试加载后立即启用此模型')}</span>
           </label>
           <div className="flex items-center gap-2">
             <button
@@ -845,7 +949,7 @@ export function VoiceModelPanel({
               className={settingsPrimaryButtonClass}
             >
               {importing && <Loader2 size={13} className="animate-spin" />}
-              <span>校验并导入</span>
+              <span>{t('voiceAsr.import.verifyAndImport', '校验并导入')}</span>
             </button>
             <button
               type="button"
@@ -926,7 +1030,7 @@ export function VoiceModelPanel({
                 aria-label={t('voiceAsr.selfTest.selectLine')}
                 value={selectedCandidateIdx}
                 onChange={(e) => setSelectedCandidateIdx(Number(e.target.value))}
-                className={settingsInputClass}
+                className={`${settingsSelectClass} w-full`}
               >
                 {selfTestCandidates.map((cand, idx) => (
                   <option key={`${cand.svtId}:${cand.voiceKey}`} value={idx}>
@@ -935,15 +1039,15 @@ export function VoiceModelPanel({
                 ))}
               </select>
               <select
-                aria-label="选择试转模型"
+                aria-label={t('voiceAsr.selfTest.selectModel', '选择试转模型')}
                 value={selfTestModelId}
                 onChange={(e) => setSelfTestModelId(e.target.value as VoiceModelId)}
-                className={settingsInputClass}
+                className={`${settingsSelectClass} w-full`}
               >
                 {VOICE_MODEL_ORDER.map((id) => (
                   <option key={id} value={id} disabled={!modelsById[id].installed}>
-                    {VOICE_MODEL_SPECS[id].titleZh}
-                    {modelsById[id].installed ? '' : '（未下载）'}
+                    {t(`voiceAsr.models.${id}.title`, { defaultValue: VOICE_MODEL_SPECS[id].titleZh })}
+                    {modelsById[id].installed ? '' : ` (${t('voiceAsr.status.notInstalled')})`}
                   </option>
                 ))}
               </select>
@@ -1008,50 +1112,37 @@ export function VoiceModelPanel({
               </div>
             )}
             <div className="rounded-lg border border-border/70 bg-bg-secondary px-3 py-2 text-text-primary whitespace-pre-line">
-              {selfTestResult.text || '（空文本）'}
+              {selfTestResult.text || t('voiceAsr.line.emptyText', '（空文本）')}
             </div>
           </div>
         )}
       </div>
 
       {/* Delete Confirmation Dialog */}
-      {pendingDeleteModel && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-[1700] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-border bg-bg-secondary p-5 shadow-2xl space-y-3">
-            <h4 className="text-sm font-bold text-text-primary">
-              {t('voiceAsr.deleteConfirm.title', {
-                name: VOICE_MODEL_SPECS[pendingDeleteModel.id].titleZh,
-              })}
-            </h4>
-            <p className="text-xs leading-relaxed text-text-secondary">
-              {pendingDeleteModel.active
-                ? t('voiceAsr.deleteConfirm.bodyActive')
-                : t('voiceAsr.deleteConfirm.bodyInactive')}
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setPendingDeleteModel(null)}
-                className={settingsSecondaryButtonClass}
-              >
-                <span>{t('voiceAsr.actions.cancel')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleConfirmDelete()}
-                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-rose-500/50 bg-rose-600 px-4 py-2 text-xs font-medium text-white hover:bg-rose-700"
-              >
-                <Trash2 size={13} />
-                <span>{t('voiceAsr.actions.confirm')}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        open={Boolean(pendingDeleteModel)}
+        title={
+          pendingDeleteModel
+            ? t('voiceAsr.deleteConfirm.title', {
+                name: t(`voiceAsr.models.${pendingDeleteModel.id}.title`, {
+                  defaultValue: VOICE_MODEL_SPECS[pendingDeleteModel.id].titleZh,
+                }),
+              })
+            : ''
+        }
+        message={
+          pendingDeleteModel
+            ? pendingDeleteModel.active
+              ? t('voiceAsr.deleteConfirm.bodyActive')
+              : t('voiceAsr.deleteConfirm.bodyInactive')
+            : undefined
+        }
+        confirmText={t('voiceAsr.actions.confirm')}
+        cancelText={t('voiceAsr.actions.cancel')}
+        destructive
+        onCancel={() => setPendingDeleteModel(null)}
+        onConfirm={() => void handleConfirmDelete()}
+      />
     </div>
   );
 }

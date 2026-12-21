@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formInputClass } from '@/components/FormControls';
 import catalog from '@/i18n/locales/fgaa-materials.json';
+import { pickLocalizedLookup, type LocalizedLookupEntry } from './supportNames';
 
-const entries: Record<string, { en: string; zh: string }> = catalog;
+const entries = catalog as Record<string, LocalizedLookupEntry>;
 export function MaterialIcon({ id, label }: { id: string; label: string }) {
   return Object.prototype.hasOwnProperty.call(entries, id) ? (
     <img className="fga-material-icon" src={`/fga/materials/${id}.png`} alt={label} title={label} />
@@ -25,11 +27,13 @@ export function MaterialPicker({
   const { t, i18n } = useTranslation('fgaa');
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState([...selected]);
-  const label = (id: string) => entries[id]?.[i18n.language.startsWith('zh') ? 'zh' : 'en'] ?? id;
+  const label = (id: string) => pickLocalizedLookup(entries[id], i18n.language, id);
   const search = query.trim().toLocaleLowerCase();
-  const visible = [...new Set([...draft, ...selected, ...Object.keys(entries)])].filter((id) =>
-    `${id} ${entries[id]?.en ?? ''} ${entries[id]?.zh ?? ''}`.toLocaleLowerCase().includes(search),
-  );
+  const visible = [...new Set([...draft, ...selected, ...Object.keys(entries)])].filter((id) => {
+    const entry = entries[id];
+    const haystack = entry ? `${id} ${Object.values(entry).filter(Boolean).join(' ')}` : id;
+    return haystack.toLocaleLowerCase().includes(search);
+  });
   return (
     <div className="fga-material-picker space-y-2.5">
       <div className="flex items-center gap-2">
@@ -39,7 +43,7 @@ export function MaterialPicker({
           placeholder={t('materials.search')}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          className="min-w-0 flex-1 rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-sm text-text-primary focus:border-accent focus:outline-none"
+          className={`${formInputClass} min-w-0 flex-1 rounded-xl bg-bg-primary`}
         />
         <button
           type="button"
@@ -71,7 +75,7 @@ export function MaterialPicker({
                 type="checkbox"
                 aria-label={label(id)}
                 checked={checked}
-                className="sr-only"
+                className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
                 onChange={(event) =>
                   setDraft(
                     event.target.checked ? [...draft, id] : draft.filter((value) => value !== id),

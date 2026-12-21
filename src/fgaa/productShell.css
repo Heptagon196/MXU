@@ -50,8 +50,10 @@
     transform: translateX(260%);
   }
 }
-.fgaa-boot-bar {
-  animation: fgaa-boot-slide 1.2s ease-in-out infinite;
+@media (prefers-reduced-motion: no-preference) {
+  .fgaa-boot-bar {
+    animation: fgaa-boot-slide 1.2s ease-in-out infinite;
+  }
 }
 
 .fgaa-no-scrollbar {

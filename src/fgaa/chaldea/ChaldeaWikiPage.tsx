@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   ArrowDownUp,
   ChevronRight,
@@ -18,11 +19,16 @@ import {
   UserRound,
   X,
 } from 'lucide-react';
+import { ModalDialog } from '@/components/ui/Modal';
+import { settingsSelectClass } from '@/components/settings/SettingsPrimitives';
+import { FgoAssetImage } from '../FgoAssetImage';
 import {
+  ALL_WIKI_DATA_REGIONS,
   useChaldeaDataStore,
   type TraitExprNode,
   type WikiCeSummary,
   type WikiCommandCodeSummary,
+  type WikiDataRegion,
   type WikiItemSummary,
   type WikiMysticCodeSummary,
   type WikiServantSummary,
@@ -44,17 +50,30 @@ import {
   MOONCELL_OTHER_TRAIT_OPTIONS,
   MOONCELL_PERSONALITY_OPTIONS,
   MOONCELL_POLICY_OPTIONS,
+  battleTraitOptionLabel,
   cardMeta,
-  ceCategoryLabelCn,
+  ceCategoryLabel,
+  classFilterShortLabel,
   classNameDisplay,
   formatBytes,
-  itemCategoryLabelCn,
+  itemCategoryLabel,
+  matchesLocalizedEntityQuery,
   npTypeLabel,
+  pickLocalizedEntityName,
   rarityFrameClass,
   rarityTextClass,
 } from './wikiHelpers';
 import { useShellNavigationStore, type ChaldeaSubRoute } from '../shellNavigationStore';
 import { markStartup } from '../startupMetrics';
+import { useBattleStore } from '../battleStore';
+import { ChaldeaTeamsSearchPage } from '../laplace/ChaldeaTeamsSearchPage';
+import { LaplaceVerticalEditor } from '../laplace/LaplaceVerticalEditor';
+import { WikiLocalizationDrawer } from './localization/WikiLocalizationDrawer';
+import { useWikiLocalizationStore } from './localization/useWikiLocalizationStore';
+import {
+  scheduleStartupLocalizationSync,
+  triggerPostChaldeaSyncLocalizationCheck,
+} from './localization/wikiLocBridge';
 
 type WikiTab = ChaldeaSubRoute;
 type SortKey = 'no' | 'rarity' | 'atk' | 'hp';
@@ -63,11 +82,13 @@ const PAGE_STEP = 48;
 
 export function ChaldeaWikiPage({
   active,
-  onLaunchLaplace,
+  onLaunchLaplace: _onLaunchLaplace,
 }: {
   active: boolean;
   onLaunchLaplace?: () => void;
 }) {
+  const { t, i18n } = useTranslation('fgaa');
+  const displayLang = i18n.language;
   const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
   const chaldeaRoute = useShellNavigationStore((s) => s.chaldeaRoute);
   const setChaldeaRoute = useShellNavigationStore((s) => s.setChaldeaRoute);
@@ -77,9 +98,19 @@ export function ChaldeaWikiPage({
 
   const status = useChaldeaDataStore((s) => s.status);
   const wikiIndex = useChaldeaDataStore((s) => s.wikiIndex);
+  const wikiRegion = useChaldeaDataStore((s) => s.wikiRegion);
+  const setWikiRegion = useChaldeaDataStore((s) => s.setWikiRegion);
   const syncData = useChaldeaDataStore((s) => s.syncData);
   const cancelSync = useChaldeaDataStore((s) => s.cancelSync);
   const refreshIndex = useChaldeaDataStore((s) => s.refreshIndex);
+
+  const locMergedIndex = useWikiLocalizationStore((s) => s.mergedIndex);
+  const locPendingUpdateCount = useWikiLocalizationStore((s) => s.pendingUpdateCount);
+  const locSyncing = useWikiLocalizationStore((s) => s.syncing);
+  const loadLocConfig = useWikiLocalizationStore((s) => s.loadConfig);
+  const loadLocMergedIndex = useWikiLocalizationStore((s) => s.loadMergedIndex);
+  const [locDrawerOpen, setLocDrawerOpen] = useState(false);
+  const prevChaldeaDataVersionRef = useRef<number | null>(null);
 
   // Auto-load compiled Wiki index as soon as background/boot sync marks data ready.
   useEffect(() => {
@@ -88,7 +119,37 @@ export function ChaldeaWikiPage({
     }
   }, [status.ready, wikiIndex, refreshIndex]);
 
+  // Load localization index & schedule 15s delayed startup check once Wiki index is ready (§4.3 #1).
+  useEffect(() => {
+    if (!wikiIndex) return;
+    void Promise.all([loadLocConfig().catch(() => {}), loadLocMergedIndex().catch(() => {})]);
+    scheduleStartupLocalizationSync({
+      onCompleted: () => {
+        void Promise.all([loadLocConfig().catch(() => {}), loadLocMergedIndex().catch(() => {})]);
+      },
+    });
+  }, [wikiIndex, loadLocConfig, loadLocMergedIndex]);
+
+  // Trigger post-Chaldea-sync localization check when Chaldea data version advances (§4.3 #2).
+  useEffect(() => {
+    if (!status.ready || !status.dataVersion) return;
+    if (prevChaldeaDataVersionRef.current === null) {
+      prevChaldeaDataVersionRef.current = status.dataVersion;
+      return;
+    }
+    if (status.dataVersion !== prevChaldeaDataVersionRef.current) {
+      prevChaldeaDataVersionRef.current = status.dataVersion;
+      void triggerPostChaldeaSyncLocalizationCheck({
+        onCompleted: () => {
+          void Promise.all([loadLocConfig().catch(() => {}), loadLocMergedIndex().catch(() => {})]);
+        },
+      });
+    }
+  }, [status.ready, status.dataVersion, loadLocConfig, loadLocMergedIndex]);
+
   const [tab, setTab] = useState<WikiTab>(chaldeaRoute);
+  const [laplaceSubTab, setLaplaceSubTab] = useState<'search' | 'sandbox'>('search');
+  const addBattleEntry = useBattleStore((s) => s.add);
   const [search, setSearch] = useState('');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [filterOpen, setFilterOpen] = useState(false);
@@ -168,20 +229,35 @@ export function ChaldeaWikiPage({
   const activeDetailTitle = useMemo(() => {
     if (!activeDetail || !wikiIndex) return '';
     switch (activeDetail.kind) {
-      case 'servant':
-        return wikiIndex.servants.find((s) => s.id === activeDetail.id)?.nameCn ?? '从者详情';
-      case 'craftEssence':
-        return wikiIndex.craftEssences.find((c) => c.id === activeDetail.id)?.nameCn ?? '礼装详情';
-      case 'item':
-        return wikiIndex.items.find((i) => i.id === activeDetail.id)?.nameCn ?? '素材详情';
-      case 'mysticCode':
-        return wikiIndex.mysticCodes.find((m) => m.id === activeDetail.id)?.nameCn ?? '魔术礼装';
-      case 'commandCode':
-        return wikiIndex.commandCodes.find((c) => c.id === activeDetail.id)?.nameCn ?? '指令纹章';
+      case 'servant': {
+        const s = wikiIndex.servants.find((x) => x.id === activeDetail.id);
+        return (s && pickLocalizedEntityName(s, displayLang)) || t('wiki.detailTitle.servant', '从者详情');
+      }
+      case 'craftEssence': {
+        const c = wikiIndex.craftEssences.find((x) => x.id === activeDetail.id);
+        return (c && pickLocalizedEntityName(c, displayLang)) || t('wiki.detailTitle.craftEssence', '礼装详情');
+      }
+      case 'item': {
+        const i = wikiIndex.items.find((x) => x.id === activeDetail.id);
+        return (i && pickLocalizedEntityName(i, displayLang)) || t('wiki.detailTitle.item', '素材详情');
+      }
+      case 'mysticCode': {
+        const m = wikiIndex.mysticCodes.find((x) => x.id === activeDetail.id);
+        return (m && pickLocalizedEntityName(m, displayLang)) || t('wiki.detailTitle.mysticCode', '魔术礼装');
+      }
+      case 'commandCode': {
+        const c = wikiIndex.commandCodes.find((x) => x.id === activeDetail.id);
+        return (c && pickLocalizedEntityName(c, displayLang)) || t('wiki.detailTitle.commandCode', '指令纹章');
+      }
       case 'traitFilter':
-        return activeDetail.title ? `特性 · ${activeDetail.title}` : '特性筛选';
+        return activeDetail.title
+          ? t('wiki.detailTitle.traitWithTitle', {
+              defaultValue: '特性 · {{title}}',
+              title: activeDetail.title,
+            })
+          : t('wiki.detailTitle.traitFilter', '特性筛选');
     }
-  }, [activeDetail, wikiIndex]);
+  }, [activeDetail, wikiIndex, displayLang, t]);
 
   // Register mobile sub-header for Android hardware Back & TopBar back button (+ right-side AI translate action)
   useEffect(() => {
@@ -190,7 +266,7 @@ export function ChaldeaWikiPage({
       pushMobileSubHeader({
         id: headerId,
         depth: 10,
-        title: detailTitleOverride || activeDetailTitle || '图鉴详情',
+        title: detailTitleOverride || activeDetailTitle || t('wiki.detailTitle.fallback', '图鉴详情'),
         onBack: popDetail,
         rightAction: detailRightAction,
       });
@@ -198,7 +274,7 @@ export function ChaldeaWikiPage({
     }
     removeMobileSubHeader(headerId);
     return undefined;
-  }, [android, active, activeDetail, activeDetailTitle, detailTitleOverride, detailRightAction, popDetail, pushMobileSubHeader, removeMobileSubHeader]);
+  }, [android, active, activeDetail, activeDetailTitle, detailTitleOverride, detailRightAction, popDetail, pushMobileSubHeader, removeMobileSubHeader, t]);
 
   // Reset pagination when filters/search/tab change
   useEffect(() => {
@@ -318,13 +394,12 @@ export function ChaldeaWikiPage({
       }
 
       if (!q) return true;
+      const commName = locMergedIndex.servants[String(s.id)]?.nameCn?.toLowerCase() ?? '';
       return (
-        s.nameCn.toLowerCase().includes(q) ||
-        s.nameJp.toLowerCase().includes(q) ||
-        s.nameEn.toLowerCase().includes(q) ||
+        matchesLocalizedEntityQuery(s, q) ||
+        (commName.length > 0 && commName.includes(q)) ||
         String(s.collectionNo).includes(q) ||
-        String(s.id).includes(q) ||
-        s.aliases.some((a) => a.toLowerCase().includes(q))
+        String(s.id).includes(q)
       );
     });
     const dir = sortDesc ? -1 : 1;
@@ -352,6 +427,7 @@ export function ChaldeaWikiPage({
     traitInvert,
     sortKey,
     sortDesc,
+    locMergedIndex,
   ]);
 
   const filteredCes = useMemo<WikiCeSummary[]>(() => {
@@ -362,13 +438,10 @@ export function ChaldeaWikiPage({
       if (ceCategory !== null && c.category !== ceCategory) return false;
       if (!q) return true;
       return (
-        c.nameCn.toLowerCase().includes(q) ||
-        c.nameJp.toLowerCase().includes(q) ||
-        c.nameEn.toLowerCase().includes(q) ||
+        matchesLocalizedEntityQuery(c, q) ||
         c.skillBrief.toLowerCase().includes(q) ||
         String(c.collectionNo).includes(q) ||
-        String(c.id).includes(q) ||
-        c.aliases.some((a) => a.toLowerCase().includes(q))
+        String(c.id).includes(q)
       );
     });
     const dir = sortDesc ? -1 : 1;
@@ -382,11 +455,8 @@ export function ChaldeaWikiPage({
       if (itemCategory !== null && i.category !== itemCategory) return false;
       if (!q) return true;
       return (
-        i.nameCn.toLowerCase().includes(q) ||
-        i.nameJp.toLowerCase().includes(q) ||
-        i.nameEn.toLowerCase().includes(q) ||
-        String(i.id).includes(q) ||
-        i.aliases.some((a) => a.toLowerCase().includes(q))
+        matchesLocalizedEntityQuery(i, q) ||
+        String(i.id).includes(q)
       );
     });
   }, [wikiIndex, search, itemCategory]);
@@ -397,8 +467,7 @@ export function ChaldeaWikiPage({
     if (!q) return wikiIndex.mysticCodes;
     return wikiIndex.mysticCodes.filter(
       (m) =>
-        m.nameCn.toLowerCase().includes(q) ||
-        m.nameJp.toLowerCase().includes(q) ||
+        matchesLocalizedEntityQuery(m, q) ||
         m.skillNames.some((s) => s.toLowerCase().includes(q)),
     );
   }, [wikiIndex, search]);
@@ -410,8 +479,7 @@ export function ChaldeaWikiPage({
       ? wikiIndex.commandCodes
       : wikiIndex.commandCodes.filter(
           (c) =>
-            c.nameCn.toLowerCase().includes(q) ||
-            c.nameJp.toLowerCase().includes(q) ||
+            matchesLocalizedEntityQuery(c, q) ||
             c.skillBrief.toLowerCase().includes(q) ||
             String(c.collectionNo).includes(q),
         );
@@ -506,12 +574,12 @@ export function ChaldeaWikiPage({
   };
 
   const navItems: { id: WikiTab; label: string; shortLabel: string; icon: typeof UserRound }[] = [
-    { id: 'servants', label: '从者图鉴', shortLabel: '从者', icon: UserRound },
-    { id: 'craftEssences', label: '概念礼装', shortLabel: '礼装', icon: Layers },
-    { id: 'items', label: '素材道具', shortLabel: '素材', icon: Package },
-    { id: 'mysticCodes', label: '魔术礼装', shortLabel: '御主礼装', icon: Shirt },
-    { id: 'commandCodes', label: '指令纹章', shortLabel: '纹章', icon: Sparkles },
-    { id: 'laplace', label: '战斗模拟', shortLabel: '模拟', icon: FlaskConical },
+    { id: 'servants', label: t('wiki.nav.servants', '从者图鉴'), shortLabel: t('wiki.nav.servantsShort', '从者'), icon: UserRound },
+    { id: 'craftEssences', label: t('wiki.nav.craftEssences', '概念礼装'), shortLabel: t('wiki.nav.craftEssencesShort', '礼装'), icon: Layers },
+    { id: 'items', label: t('wiki.nav.items', '素材道具'), shortLabel: t('wiki.nav.itemsShort', '素材'), icon: Package },
+    { id: 'mysticCodes', label: t('wiki.nav.mysticCodes', '魔术礼装'), shortLabel: t('wiki.nav.mysticCodesShort', '御主礼装'), icon: Shirt },
+    { id: 'commandCodes', label: t('wiki.nav.commandCodes', '指令纹章'), shortLabel: t('wiki.nav.commandCodesShort', '纹章'), icon: Sparkles },
+    { id: 'laplace', label: t('wiki.nav.laplace', '战斗模拟'), shortLabel: t('wiki.nav.laplaceShort', '模拟'), icon: FlaskConical },
   ];
 
   // Offline / background-downloading / skipped state
@@ -532,13 +600,13 @@ export function ChaldeaWikiPage({
           <div className="space-y-1">
             <h2 className="text-base font-bold text-text-primary">
               {isLoadingIndex
-                ? '正在载入本地图鉴索引…'
+                ? t('wiki.offline.loadingIndex', '正在载入本地图鉴索引…')
                 : isSyncing
-                  ? '正在下载 FGO 图鉴数据…'
-                  : '尚未下载 FGO 图鉴数据'}
+                  ? t('wiki.offline.downloading', '正在下载 FGO 图鉴数据…')
+                  : t('wiki.offline.notDownloaded', '尚未下载 FGO 图鉴数据')}
             </h2>
             <p className="text-xs text-text-secondary">
-              下载一次（约 5 MB）即可离线毫秒级浏览全部从者、礼装、素材与御主礼装。
+              {t('wiki.offline.description', '下载一次（约 5 MB）即可离线毫秒级浏览全部从者、礼装、素材与御主礼装。')}
             </p>
           </div>
           {isSyncing && (
@@ -563,16 +631,16 @@ export function ChaldeaWikiPage({
                   className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-4 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary"
                 >
                   <X size={14} />
-                  <span>取消下载</span>
+                  <span>{t('wiki.offline.cancelDownload', '取消下载')}</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => void syncData({ force: false, mirrorCn: status.mirrorCn })}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white hover:opacity-95"
+                  className="inline-flex items-center gap-1.5 rounded-xl accent-action px-4 py-2 text-xs font-semibold hover:opacity-95"
                 >
                   <CloudDownload size={14} />
-                  <span>立即下载图鉴数据</span>
+                  <span>{t('wiki.offline.downloadNow', '立即下载图鉴数据')}</span>
                 </button>
               )}
               <button
@@ -581,7 +649,11 @@ export function ChaldeaWikiPage({
                 className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs text-text-primary hover:bg-bg-hover"
               >
                 <Globe size={13} className="text-accent" />
-                <span>{status.mirrorCn ? '切换国际源' : '切换国内镜像'}</span>
+                <span>
+                  {status.mirrorCn
+                    ? t('wiki.offline.switchGlobalSource', '切换国际源')
+                    : t('wiki.offline.switchCnMirror', '切换国内镜像')}
+                </span>
               </button>
             </div>
           )}
@@ -635,7 +707,34 @@ export function ChaldeaWikiPage({
       {!android && (
         <aside className="flex w-52 shrink-0 flex-col border-r border-border bg-bg-secondary/60 p-3">
           <div className="px-2 pb-2 pt-1 text-[11px] font-bold uppercase tracking-wider text-text-muted">
-            FGO 图鉴 Wiki
+            {t('wiki.brandTitle', 'FGO 图鉴 Wiki')}
+          </div>
+          {/* Game Server / Data Region switcher (display language follows global Settings) */}
+          <div className="mb-3 rounded-xl border border-border/80 bg-bg-primary/70 p-2">
+            <div className="mb-1 flex items-center justify-between text-[10px] font-semibold text-text-muted">
+              <span>{t('wiki.serverDataRegion', '数据区服')}</span>
+              <span className="font-mono uppercase text-accent">{wikiRegion}</span>
+            </div>
+            <div className="grid grid-cols-5 gap-1" role="group" aria-label={t('wiki.serverDataRegion', '数据区服')}>
+              {ALL_WIKI_DATA_REGIONS.map((reg) => {
+                const selected = wikiRegion === reg;
+                return (
+                  <button
+                    key={reg}
+                    type="button"
+                    data-testid={`fgaa-wiki-region-btn-${reg}`}
+                    onClick={() => setWikiRegion(reg)}
+                    className={`rounded-md py-1 text-[10px] font-bold uppercase transition ${
+                      selected
+                        ? 'accent-action shadow-xs'
+                        : 'bg-bg-secondary text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                    }`}
+                  >
+                    {reg}
+                  </button>
+                );
+              })}
+            </div>
           </div>
           <nav className="space-y-1">
             {navItems.map(({ id, label, icon: Icon }) => {
@@ -647,7 +746,7 @@ export function ChaldeaWikiPage({
                   onClick={() => handleSwitchTab(id)}
                   className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
                     selected
-                      ? 'bg-accent text-white shadow-xs'
+                      ? 'accent-action shadow-xs'
                       : 'text-text-primary hover:bg-bg-hover'
                   }`}
                 >
@@ -660,10 +759,11 @@ export function ChaldeaWikiPage({
           {wikiIndex && (
             <div className="mt-auto space-y-1 rounded-xl border border-border/80 bg-bg-primary/70 p-2.5 text-[10px] text-text-muted">
               <div className="flex items-center justify-between">
-                <span>本地高速索引</span>
+                <span>{t('wiki.localFastIndex', '本地高速索引')}</span>
                 <button
                   type="button"
-                  title="检查图鉴数据更新"
+                  aria-label={t('wiki.checkDataUpdate', '检查图鉴数据更新')}
+                  title={t('wiki.checkDataUpdate', '检查图鉴数据更新')}
                   onClick={() => void syncData({ force: false, background: true })}
                   className="text-accent hover:underline"
                 >
@@ -671,10 +771,19 @@ export function ChaldeaWikiPage({
                 </button>
               </div>
               <div className="font-mono">
-                从者 {wikiIndex.servants.length} · 礼装 {wikiIndex.craftEssences.length}
+                {t('wiki.indexStats', {
+                  defaultValue: '从者 {{servants}} · 礼装 {{ces}}',
+                  servants: wikiIndex.servants.length,
+                  ces: wikiIndex.craftEssences.length,
+                })}
               </div>
               {status.cacheSizeBytes > 0 && (
-                <div className="font-mono">缓存 {formatBytes(status.cacheSizeBytes)}</div>
+                <div className="font-mono">
+                  {t('wiki.cacheSize', {
+                    defaultValue: '缓存 {{size}}',
+                    size: formatBytes(status.cacheSizeBytes),
+                  })}
+                </div>
               )}
             </div>
           )}
@@ -710,43 +819,72 @@ export function ChaldeaWikiPage({
 
         <div className={hasDetailOpen ? 'hidden' : 'flex min-h-0 flex-1 flex-col overflow-hidden'}>
         {tab === 'laplace' ? (
-          /* Clean Native Laplace Entry (never auto-mounts 966MB Flutter iframe!) */
-          <div className="flex h-full flex-col items-center justify-center p-6">
-            <div className="w-full max-w-md space-y-4 rounded-2xl border border-border bg-bg-secondary p-6 text-center shadow-xs">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-accent/12 text-accent">
-                <FlaskConical size={24} />
-              </div>
-              <div className="space-y-1">
-                <h2 className="text-base font-bold text-text-primary">战斗模拟（Laplace）</h2>
-                <p className="text-xs leading-relaxed text-text-secondary">
-                  推荐在「战斗」页中直接编辑编队与技能轴并进行实时模拟，无需加载重量级前端界面。
-                </p>
-              </div>
-              <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+          /* Native Headless Laplace Sandbox + Online Team Search Center (zero Flutter iframe!) */
+          <div className="flex h-full min-h-0 flex-col overflow-hidden" data-testid="wiki-laplace-center">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bg-secondary px-4 py-2 text-xs">
+              <div className="flex items-center gap-1.5" role="tablist">
                 <button
                   type="button"
-                  onClick={() => setPage('battle')}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2.5 text-xs font-semibold text-white hover:opacity-95"
+                  role="tab"
+                  data-testid="wiki-laplace-tab-search"
+                  aria-selected={laplaceSubTab === 'search'}
+                  onClick={() => setLaplaceSubTab('search')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold ${
+                    laplaceSubTab === 'search'
+                      ? 'accent-action'
+                      : 'border border-border bg-bg-primary text-text-secondary hover:text-text-primary'
+                  }`}
                 >
-                  <Swords size={14} />
-                  <span>前往战斗配置与模拟</span>
+                  <Search size={13} />
+                  <span>{t('laplace.wiki.tabSearch')}</span>
                 </button>
-                {onLaunchLaplace && (
-                  <button
-                    type="button"
-                    onClick={onLaunchLaplace}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3.5 py-2.5 text-xs font-medium text-text-primary hover:bg-bg-hover"
-                  >
-                    <FlaskConical size={14} />
-                    <span>按需打开原版 Laplace</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="wiki-laplace-tab-sandbox"
+                  aria-selected={laplaceSubTab === 'sandbox'}
+                  onClick={() => setLaplaceSubTab('sandbox')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold ${
+                    laplaceSubTab === 'sandbox'
+                      ? 'accent-action'
+                      : 'border border-border bg-bg-primary text-text-secondary hover:text-text-primary'
+                  }`}
+                >
+                  <FlaskConical size={13} />
+                  <span>{t('laplace.wiki.tabSandbox')}</span>
+                </button>
               </div>
+              <button
+                type="button"
+                onClick={() => setPage('battle')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-primary px-3 py-1.5 font-medium text-text-primary hover:bg-bg-hover"
+              >
+                <Swords size={13} />
+                <span>{t('wiki.laplace.openBattlePage', '前往战斗配置与模拟')}</span>
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-hidden">
+              {laplaceSubTab === 'search' ? (
+                <ChaldeaTeamsSearchPage
+                  region={wikiRegion}
+                  onReplayTeamInVerticalEditor={() => setLaplaceSubTab('sandbox')}
+                  onImportDraftToLibrary={(draft) => {
+                    addBattleEntry(draft);
+                  }}
+                />
+              ) : (
+                <LaplaceVerticalEditor
+                  onSaveExtendedDraft={(draft) => {
+                    addBattleEntry(draft);
+                    setPage('battle');
+                  }}
+                />
+              )}
             </div>
           </div>
         ) : (
           <>
-            {/* Mobile Horizontal Category Pill Strip */}
+            {/* Mobile Horizontal Category Pill Strip + Data Server Region Selector */}
             {android && (
               <div className="fgaa-no-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-bg-secondary/70 px-2.5 py-1.5">
                 {navItems
@@ -760,7 +898,7 @@ export function ChaldeaWikiPage({
                         onClick={() => handleSwitchTab(id)}
                         className={`inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold transition ${
                           selected
-                            ? 'bg-accent text-white shadow-xs'
+                            ? 'accent-action shadow-xs'
                             : 'bg-bg-primary/80 text-text-secondary hover:bg-bg-hover hover:text-text-primary'
                         }`}
                       >
@@ -769,6 +907,19 @@ export function ChaldeaWikiPage({
                       </button>
                     );
                   })}
+                <select
+                  data-testid="fgaa-wiki-region-select"
+                  aria-label={t('wiki.serverDataRegion', '数据区服')}
+                  value={wikiRegion}
+                  onChange={(e) => setWikiRegion(e.target.value as WikiDataRegion)}
+                  className={`${settingsSelectClass} ml-auto min-h-0 shrink-0 rounded-full px-2 py-1 text-[11px] font-bold uppercase text-accent`}
+                >
+                  {ALL_WIKI_DATA_REGIONS.map((reg) => (
+                    <option key={reg} value={reg}>
+                      {reg.toUpperCase()}
+                    </option>
+                  ))}
+                </select>
               </div>
             )}
 
@@ -788,19 +939,19 @@ export function ChaldeaWikiPage({
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder={
                       tab === 'servants'
-                        ? '搜索从者 / 昵称 / 编号…'
+                        ? t('wiki.search.servants', '搜索从者 / 昵称 / 编号…')
                         : tab === 'craftEssences'
-                          ? '搜索礼装 / 效果 / 编号…'
+                          ? t('wiki.search.craftEssences', '搜索礼装 / 效果 / 编号…')
                           : tab === 'items'
-                            ? '搜索素材名称 / ID…'
-                            : '搜索名称…'
+                            ? t('wiki.search.items', '搜索素材名称 / ID…')
+                            : t('wiki.search.generic', '搜索名称…')
                     }
-                    className="w-full rounded-xl border border-border bg-bg-primary py-2 pl-9 pr-8 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none"
+                    className="w-full rounded-xl border border-border bg-bg-primary py-2 pl-9 pr-8 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   />
                   {search && (
                     <button
                       type="button"
-                      aria-label="清空搜索"
+                      aria-label={t('wiki.actions.clearSearch', '清空搜索')}
                       onClick={() => setSearch('')}
                       className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary"
                     >
@@ -820,9 +971,9 @@ export function ChaldeaWikiPage({
                     }`}
                   >
                     <Filter size={14} />
-                    <span className="hidden sm:inline">筛选</span>
+                    <span className="hidden sm:inline">{t('wiki.actions.filter', '筛选')}</span>
                     {activeFilterCount > 0 && (
-                      <span className="rounded-full bg-accent px-1.5 text-[10px] font-bold text-white">
+                      <span className="rounded-full bg-accent px-1.5 text-[10px] font-bold text-on-accent">
                         {activeFilterCount}
                       </span>
                     )}
@@ -832,7 +983,16 @@ export function ChaldeaWikiPage({
                 {(tab === 'servants' || tab === 'craftEssences' || tab === 'commandCodes') && (
                   <button
                     type="button"
-                    title={sortDesc ? '当前降序（点击切换升序）' : '当前升序（点击切换降序）'}
+                    aria-label={
+                      sortDesc
+                        ? t('wiki.sort.descTooltip', '当前降序（点击切换升序）')
+                        : t('wiki.sort.ascTooltip', '当前升序（点击切换降序）')
+                    }
+                    title={
+                      sortDesc
+                        ? t('wiki.sort.descTooltip', '当前降序（点击切换升序）')
+                        : t('wiki.sort.ascTooltip', '当前升序（点击切换降序）')
+                    }
                     onClick={() => setSortDesc((v) => !v)}
                     className="inline-flex h-9 items-center gap-1 rounded-xl border border-border bg-bg-primary px-2.5 text-xs text-text-primary hover:bg-bg-hover"
                   >
@@ -843,13 +1003,44 @@ export function ChaldeaWikiPage({
                 {(tab === 'servants' || tab === 'craftEssences' || tab === 'items') && (
                   <button
                     type="button"
-                    title={viewMode === 'list' ? '切换网格视图' : '切换列表视图'}
+                    aria-label={
+                      viewMode === 'list'
+                        ? t('wiki.view.switchToGrid', '切换网格视图')
+                        : t('wiki.view.switchToList', '切换列表视图')
+                    }
+                    title={
+                      viewMode === 'list'
+                        ? t('wiki.view.switchToGrid', '切换网格视图')
+                        : t('wiki.view.switchToList', '切换列表视图')
+                    }
                     onClick={() => setViewMode((m) => (m === 'list' ? 'grid' : 'list'))}
                     className="inline-flex h-9 items-center justify-center rounded-xl border border-border bg-bg-primary px-2.5 text-text-primary hover:bg-bg-hover"
                   >
                     {viewMode === 'list' ? <Grid2x2 size={15} /> : <List size={15} />}
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  data-testid="wiki-open-localization-drawer-btn"
+                  onClick={() => setLocDrawerOpen(true)}
+                  className={`relative inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition ${
+                    locPendingUpdateCount > 0
+                      ? 'border-accent bg-accent/12 text-accent'
+                      : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+                  }`}
+                >
+                  <Globe size={14} className={locSyncing ? 'animate-spin text-accent' : 'text-accent'} />
+                  <span className="hidden sm:inline">{t('wikiLoc.toolbar.communityLoc')}</span>
+                  {locPendingUpdateCount > 0 && (
+                    <span
+                      data-testid="wiki-loc-update-badge"
+                      className="rounded-full bg-accent px-1.5 text-[10px] font-bold text-on-accent"
+                    >
+                      {locPendingUpdateCount}
+                    </span>
+                  )}
+                </button>
               </div>
 
               {/* Row 1: Dedicated Official Class Icon Filter Strip for Servants */}
@@ -860,11 +1051,11 @@ export function ChaldeaWikiPage({
                     onClick={() => setSvtClassId(null)}
                     className={`shrink-0 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition ${
                       svtClassId === null
-                        ? 'border-accent bg-accent text-white shadow-xs'
+                        ? 'border-accent accent-action shadow-xs'
                         : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
                     }`}
                   >
-                    全部
+                    {t('wiki.common.all', '全部')}
                   </button>
                   {classIconBarItems.map((cls) => {
                     const selected = svtClassId === cls.id;
@@ -872,7 +1063,7 @@ export function ChaldeaWikiPage({
                       <button
                         key={cls.id}
                         type="button"
-                        title={`${cls.short} · ${cls.name}`}
+                        title={`${classFilterShortLabel(cls)} · ${cls.name}`}
                         aria-label={cls.name}
                         onClick={() => setSvtClassId(selected ? null : cls.id)}
                         className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border p-1.5 transition ${
@@ -881,7 +1072,7 @@ export function ChaldeaWikiPage({
                             : 'border-border/80 bg-bg-primary/90 hover:border-accent/40 hover:bg-bg-hover'
                         }`}
                       >
-                        <img
+                        <FgoAssetImage
                           src={cls.icon!}
                           alt={cls.name}
                           className="h-6 w-6 object-contain"
@@ -911,9 +1102,9 @@ export function ChaldeaWikiPage({
                   ))}
                   <span className="shrink-0 text-border">|</span>
                   {[
-                    { id: 2, label: '红宝具', cls: 'border-red-500 bg-red-500/15 text-red-600 dark:text-red-400' },
-                    { id: 1, label: '蓝宝具', cls: 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-400' },
-                    { id: 3, label: '绿宝具', cls: 'border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' },
+                    { id: 2, label: t('wiki.npCard.buster', '红宝具'), cls: 'border-red-500 bg-red-500/15 text-red-600 dark:text-red-400' },
+                    { id: 1, label: t('wiki.npCard.arts', '蓝宝具'), cls: 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-400' },
+                    { id: 3, label: t('wiki.npCard.quick', '绿宝具'), cls: 'border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' },
                   ].map((c) => (
                     <button
                       key={c.id}
@@ -932,31 +1123,31 @@ export function ChaldeaWikiPage({
                       onClick={clearFilters}
                       className="shrink-0 rounded-full bg-error/10 px-2 py-0.5 text-error hover:bg-error/20"
                     >
-                      重置
+                      {t('wiki.actions.reset', '重置')}
                     </button>
                   )}
                 </div>
               )}
 
               {/* Mooncell Battle-Trait Filter Modal for Servants (Zero duplication of Class/Rarity/Card) */}
-              {filterOpen && tab === 'servants' && (
-                <div
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label="战斗特性筛选"
-                  onClick={() => setFilterOpen(false)}
-                  className="fixed inset-0 z-[1500] flex items-end justify-center bg-black/50 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
-                >
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    className="flex max-h-[84vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl border border-border bg-bg-primary shadow-2xl sm:rounded-2xl"
-                  >
+              <ModalDialog
+                open={filterOpen && tab === 'servants'}
+                onClose={() => setFilterOpen(false)}
+                ariaLabel={t('wiki.traitModal.title', '战斗特性筛选')}
+                backdropClassName="items-end sm:items-center p-0 sm:p-4"
+                panelClassName="rounded-t-2xl sm:rounded-2xl max-w-3xl max-h-[84vh] bg-bg-primary"
+              >
                     {/* Modal Header */}
                     <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-bg-secondary px-4 py-3">
                       <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-bold text-text-primary">战斗特性筛选</h3>
+                        <h3 className="text-sm font-bold text-text-primary">
+                          {t('wiki.traitModal.title', '战斗特性筛选')}
+                        </h3>
                         <span className="rounded-full bg-accent/12 px-2 py-0.5 font-mono text-[11px] font-semibold text-accent">
-                          匹配 {filteredServants.length} 骑
+                          {t('wiki.traitModal.matchedCount', {
+                            defaultValue: '匹配 {{count}} 骑',
+                            count: filteredServants.length,
+                          })}
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5 sm:gap-2">
@@ -966,7 +1157,7 @@ export function ChaldeaWikiPage({
                             const clauses: TraitExprNode[] = [];
                             const makeOptNode = (
                               ids: number[],
-                              opts: Array<{ label: string; traitId: number }>,
+                              opts: Array<{ key: string; label: string; traitId: number }>,
                               op: 'and' | 'or',
                               negateGroup = false,
                             ): TraitExprNode | null => {
@@ -978,7 +1169,7 @@ export function ChaldeaWikiPage({
                                   terms.push({
                                     kind: 'term',
                                     traitId: 2008,
-                                    name: '从者(EA特攻)',
+                                    name: t('wiki.traits.eaWeak', '从者(EA特攻)'),
                                     negated: true,
                                   });
                                 } else if (id === -303) {
@@ -986,16 +1177,16 @@ export function ChaldeaWikiPage({
                                     kind: 'group',
                                     op: 'and',
                                     children: [
-                                      { kind: 'term', traitId: 303, name: '善', negated: true },
-                                      { kind: 'term', traitId: 304, name: '恶', negated: true },
-                                      { kind: 'term', traitId: 305, name: '中庸', negated: true },
+                                      { kind: 'term', traitId: 303, name: t('wiki.traits.good', '善'), negated: true },
+                                      { kind: 'term', traitId: 304, name: t('wiki.traits.evil', '恶'), negated: true },
+                                      { kind: 'term', traitId: 305, name: t('wiki.traits.balanced', '中庸'), negated: true },
                                     ],
                                   });
                                 } else if (id > 0) {
                                   terms.push({
                                     kind: 'term',
                                     traitId: id,
-                                    name: opt.label,
+                                    name: battleTraitOptionLabel(opt),
                                     negated: false,
                                   });
                                 }
@@ -1036,45 +1227,45 @@ export function ChaldeaWikiPage({
                           className="inline-flex items-center gap-1 rounded-lg border border-accent/45 bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent hover:bg-accent/20"
                         >
                           <Sparkles size={12} />
-                          高级筛选
+                          {t('wiki.traitModal.advancedFilter', '高级筛选')}
                         </button>
                         <button
                           type="button"
                           onClick={clearBattleTraitFilters}
                           className="rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-error hover:bg-error/10"
                         >
-                          清空
+                          {t('wiki.actions.clear', '清空')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setFilterOpen(false)}
-                          className="rounded-lg bg-accent px-3 py-1 text-xs font-semibold text-white hover:opacity-95"
+                          className="rounded-lg accent-action px-3 py-1 text-xs font-semibold hover:opacity-95"
                         >
-                          确定
+                          {t('wiki.actions.confirm', '确定')}
                         </button>
                       </div>
                     </div>
 
                     {/* Modal Scrollable Body */}
                     <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5 pb-8 text-xs">
-                      {/* 1. 性别 */}
+                      {/* 1. Gender */}
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between">
-                          <span className="font-bold text-text-secondary">性别</span>
+                          <span className="font-bold text-text-secondary">{t('wiki.traitModal.gender', '性别')}</span>
                           <div className="flex items-center gap-1.5 text-[11px]">
                             <button
                               type="button"
                               onClick={() => setSelGenders(MOONCELL_GENDER_OPTIONS.map((o) => o.traitId))}
                               className="rounded border border-border bg-bg-secondary px-2 py-0.5 text-text-secondary hover:bg-bg-hover"
                             >
-                              全选
+                              {t('wiki.actions.selectAll', '全选')}
                             </button>
                             <button
                               type="button"
                               onClick={() => setSelGenders([])}
                               className="rounded border border-border bg-bg-secondary px-2 py-0.5 text-text-secondary hover:bg-bg-hover"
                             >
-                              清除
+                              {t('wiki.actions.clearSelection', '清除')}
                             </button>
                           </div>
                         </div>
@@ -1088,36 +1279,36 @@ export function ChaldeaWikiPage({
                                 onClick={() => setSelGenders((prev) => toggleIdInList(prev, opt.traitId))}
                                 className={`rounded-lg border py-1.5 text-center text-xs font-medium transition ${
                                   activeOpt
-                                    ? 'border-accent bg-accent text-white shadow-xs'
+                                    ? 'border-accent accent-action shadow-xs'
                                     : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
                                 }`}
                               >
-                                {opt.label}
+                                {battleTraitOptionLabel(opt)}
                               </button>
                             );
                           })}
                         </div>
                       </div>
 
-                      {/* 2. 属性（秩序/中立/混沌 + 善/中庸/恶/其他 + 天/地/人/星/兽） */}
+                      {/* 2. Alignment & Attribute */}
                       <div className="space-y-2 border-t border-border/70 pt-3">
-                        <span className="block font-bold text-text-secondary">属性</span>
+                        <span className="block font-bold text-text-secondary">{t('wiki.traitModal.attributeAndAlignment', '属性')}</span>
 
-                        {/* 秩序 / 中立 / 混沌 */}
+                        {/* Policy */}
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => setSelPolicies(MOONCELL_POLICY_OPTIONS.map((o) => o.traitId))}
                             className="shrink-0 rounded-md border border-border bg-bg-secondary px-2 py-1 text-[10px] text-text-secondary hover:bg-bg-hover"
                           >
-                            全选
+                            {t('wiki.actions.selectAll', '全选')}
                           </button>
                           <button
                             type="button"
                             onClick={() => setSelPolicies([])}
                             className="shrink-0 rounded-md border border-border bg-bg-secondary px-2 py-1 text-[10px] text-text-secondary hover:bg-bg-hover"
                           >
-                            清除
+                            {t('wiki.actions.clearSelection', '清除')}
                           </button>
                           <div className="grid flex-1 grid-cols-3 gap-1.5">
                             {MOONCELL_POLICY_OPTIONS.map((opt) => {
@@ -1129,32 +1320,32 @@ export function ChaldeaWikiPage({
                                   onClick={() => setSelPolicies((prev) => toggleIdInList(prev, opt.traitId))}
                                   className={`rounded-lg border py-1 text-center text-[11px] font-medium transition ${
                                     activeOpt
-                                      ? 'border-accent bg-accent text-white shadow-xs'
+                                      ? 'border-accent accent-action shadow-xs'
                                       : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
                                   }`}
                                 >
-                                  {opt.label}
+                                  {battleTraitOptionLabel(opt)}
                                 </button>
                               );
                             })}
                           </div>
                         </div>
 
-                        {/* 善 / 中庸 / 恶 / 其他 */}
+                        {/* Personality */}
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => setSelPersonalities(MOONCELL_PERSONALITY_OPTIONS.map((o) => o.traitId))}
                             className="shrink-0 rounded-md border border-border bg-bg-secondary px-2 py-1 text-[10px] text-text-secondary hover:bg-bg-hover"
                           >
-                            全选
+                            {t('wiki.actions.selectAll', '全选')}
                           </button>
                           <button
                             type="button"
                             onClick={() => setSelPersonalities([])}
                             className="shrink-0 rounded-md border border-border bg-bg-secondary px-2 py-1 text-[10px] text-text-secondary hover:bg-bg-hover"
                           >
-                            清除
+                            {t('wiki.actions.clearSelection', '清除')}
                           </button>
                           <div className="grid flex-1 grid-cols-4 gap-1.5">
                             {MOONCELL_PERSONALITY_OPTIONS.map((opt) => {
@@ -1166,32 +1357,32 @@ export function ChaldeaWikiPage({
                                   onClick={() => setSelPersonalities((prev) => toggleIdInList(prev, opt.traitId))}
                                   className={`rounded-lg border py-1 text-center text-[11px] font-medium transition ${
                                     activeOpt
-                                      ? 'border-accent bg-accent text-white shadow-xs'
+                                      ? 'border-accent accent-action shadow-xs'
                                       : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
                                   }`}
                                 >
-                                  {opt.label}
+                                  {battleTraitOptionLabel(opt)}
                                 </button>
                               );
                             })}
                           </div>
                         </div>
 
-                        {/* 天 / 地 / 人 / 星 / 兽 */}
+                        {/* Attribute */}
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => setSelAttributes(MOONCELL_ATTRIBUTE_OPTIONS.map((o) => o.traitId))}
                             className="shrink-0 rounded-md border border-border bg-bg-secondary px-2 py-1 text-[10px] text-text-secondary hover:bg-bg-hover"
                           >
-                            全选
+                            {t('wiki.actions.selectAll', '全选')}
                           </button>
                           <button
                             type="button"
                             onClick={() => setSelAttributes([])}
                             className="shrink-0 rounded-md border border-border bg-bg-secondary px-2 py-1 text-[10px] text-text-secondary hover:bg-bg-hover"
                           >
-                            清除
+                            {t('wiki.actions.clearSelection', '清除')}
                           </button>
                           <div className="grid flex-1 grid-cols-5 gap-1.5">
                             {MOONCELL_ATTRIBUTE_OPTIONS.map((opt) => {
@@ -1203,11 +1394,11 @@ export function ChaldeaWikiPage({
                                   onClick={() => setSelAttributes((prev) => toggleIdInList(prev, opt.traitId))}
                                   className={`rounded-lg border py-1 text-center text-[11px] font-medium transition ${
                                     activeOpt
-                                      ? 'border-accent bg-accent text-white shadow-xs'
+                                      ? 'border-accent accent-action shadow-xs'
                                       : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
                                   }`}
                                 >
-                                  {opt.label}
+                                  {battleTraitOptionLabel(opt)}
                                 </button>
                               );
                             })}
@@ -1215,10 +1406,10 @@ export function ChaldeaWikiPage({
                         </div>
                       </div>
 
-                      {/* 3. 其他特性（Mooncell 38 项完整战斗特性 + 同时满足 / 反向筛选） */}
+                      {/* 3. Other Traits */}
                       <div className="space-y-2 border-t border-border/70 pt-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-bold text-text-secondary">其他特性</span>
+                          <span className="font-bold text-text-secondary">{t('wiki.traitModal.otherTraits', '其他特性')}</span>
                           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                             <button
                               type="button"
@@ -1229,7 +1420,7 @@ export function ChaldeaWikiPage({
                                   : 'border-border bg-bg-secondary text-text-secondary hover:bg-bg-hover'
                               }`}
                             >
-                              同时满足
+                              {t('wiki.traitModal.matchAll', '同时满足')}
                             </button>
                             <button
                               type="button"
@@ -1240,21 +1431,21 @@ export function ChaldeaWikiPage({
                                   : 'border-border bg-bg-secondary text-text-secondary hover:bg-bg-hover'
                               }`}
                             >
-                              反向筛选
+                              {t('wiki.traitModal.invert', '反向筛选')}
                             </button>
                             <button
                               type="button"
                               onClick={() => setSelOtherTraits(MOONCELL_OTHER_TRAIT_OPTIONS.map((o) => o.traitId))}
                               className="rounded-md border border-border bg-bg-secondary px-2 py-0.5 text-text-secondary hover:bg-bg-hover"
                             >
-                              全选
+                              {t('wiki.actions.selectAll', '全选')}
                             </button>
                             <button
                               type="button"
                               onClick={() => setSelOtherTraits([])}
                               className="rounded-md border border-border bg-bg-secondary px-2 py-0.5 text-text-secondary hover:bg-bg-hover"
                             >
-                              清除
+                              {t('wiki.actions.clearSelection', '清除')}
                             </button>
                           </div>
                         </div>
@@ -1268,45 +1459,49 @@ export function ChaldeaWikiPage({
                                 onClick={() => setSelOtherTraits((prev) => toggleIdInList(prev, opt.traitId))}
                                 className={`truncate rounded-lg border px-1.5 py-1.5 text-center text-[11px] font-medium transition ${
                                   activeOpt
-                                    ? 'border-accent bg-accent text-white shadow-xs'
+                                    ? 'border-accent accent-action shadow-xs'
                                     : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
                                 }`}
                               >
-                                {opt.label}
+                                {battleTraitOptionLabel(opt)}
                               </button>
                             );
                           })}
                         </div>
                       </div>
 
-                      {/* 4. 宝具类型 & 排序（不与星级/色卡/职阶重复） */}
+                      {/* 4. NP Type & Sort */}
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-[11px] font-bold text-text-secondary">宝具类型</span>
+                          <span className="text-[11px] font-bold text-text-secondary">
+                            {t('wiki.traitModal.npType', '宝具类型')}
+                          </span>
                           {[
-                            { id: 'aoe', label: '群体' },
-                            { id: 'st', label: '单体' },
-                            { id: 'support', label: '辅助' },
-                          ].map((t) => (
+                            { id: 'aoe', label: npTypeLabel('aoe') },
+                            { id: 'st', label: npTypeLabel('st') },
+                            { id: 'support', label: npTypeLabel('support') },
+                          ].map((opt) => (
                             <button
-                              key={t.id}
+                              key={opt.id}
                               type="button"
-                              onClick={() => setSvtNpType(svtNpType === t.id ? null : t.id)}
+                              onClick={() => setSvtNpType(svtNpType === opt.id ? null : opt.id)}
                               className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium ${
-                                svtNpType === t.id
-                                  ? 'border-accent bg-accent text-white'
+                                svtNpType === opt.id
+                                  ? 'border-accent accent-action'
                                   : 'border-border bg-bg-secondary text-text-primary'
                               }`}
                             >
-                              {t.label}
+                              {opt.label}
                             </button>
                           ))}
                         </div>
                         <div className="flex items-center gap-1.5">
-                          <span className="text-[11px] font-bold text-text-secondary">排序</span>
+                          <span className="text-[11px] font-bold text-text-secondary">
+                            {t('wiki.sort.label', '排序')}
+                          </span>
                           {([
-                            ['no', '编号'],
-                            ['rarity', '星级'],
+                            ['no', t('wiki.sort.no', '编号')],
+                            ['rarity', t('wiki.sort.rarity', '星级')],
                             ['atk', 'ATK'],
                             ['hp', 'HP'],
                           ] as const).map(([k, lbl]) => (
@@ -1316,7 +1511,7 @@ export function ChaldeaWikiPage({
                               onClick={() => setSortKey(k)}
                               className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium ${
                                 sortKey === k
-                                  ? 'border-accent bg-accent text-white'
+                                  ? 'border-accent accent-action'
                                   : 'border-border bg-bg-secondary text-text-primary'
                               }`}
                             >
@@ -1326,9 +1521,7 @@ export function ChaldeaWikiPage({
                         </div>
                       </div>
                     </div>
-                  </div>
-                </div>
-              )}
+              </ModalDialog>
 
               {filterOpen && tab === 'craftEssences' && (
                 <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-bg-primary p-2.5 text-[11px]">
@@ -1338,7 +1531,7 @@ export function ChaldeaWikiPage({
                       type="button"
                       onClick={() => setCeRarity(ceRarity === r ? null : r)}
                       className={`rounded-lg border px-2 py-0.5 ${
-                        ceRarity === r ? 'border-accent bg-accent text-white' : 'border-border bg-bg-secondary'
+                        ceRarity === r ? 'border-accent accent-action' : 'border-border bg-bg-secondary'
                       }`}
                     >
                       {r}★
@@ -1351,15 +1544,15 @@ export function ChaldeaWikiPage({
                       type="button"
                       onClick={() => setCeCategory(ceCategory === cat ? null : cat)}
                       className={`rounded-lg border px-2 py-0.5 ${
-                        ceCategory === cat ? 'border-accent bg-accent text-white' : 'border-border bg-bg-secondary'
+                        ceCategory === cat ? 'border-accent accent-action' : 'border-border bg-bg-secondary'
                       }`}
                     >
-                      {ceCategoryLabelCn(cat)}
+                      {ceCategoryLabel(cat)}
                     </button>
                   ))}
                   {activeFilterCount > 0 && (
                     <button type="button" onClick={clearFilters} className="ml-auto text-error">
-                      重置
+                      {t('wiki.actions.reset', '重置')}
                     </button>
                   )}
                 </div>
@@ -1371,10 +1564,13 @@ export function ChaldeaWikiPage({
                     type="button"
                     onClick={() => setItemCategory(null)}
                     className={`shrink-0 rounded-full border px-2.5 py-0.5 ${
-                      itemCategory === null ? 'border-accent bg-accent text-white' : 'border-border bg-bg-primary text-text-secondary'
+                      itemCategory === null ? 'border-accent accent-action' : 'border-border bg-bg-primary text-text-secondary'
                     }`}
                   >
-                    全部 ({wikiIndex?.items.length ?? 0})
+                    {t('wiki.common.allWithCount', {
+                      defaultValue: '全部 ({{count}})',
+                      count: wikiIndex?.items.length ?? 0,
+                    })}
                   </button>
                   {['material', 'gem', 'piece', 'special', 'currency', 'event'].map((cat) => (
                     <button
@@ -1382,10 +1578,10 @@ export function ChaldeaWikiPage({
                       type="button"
                       onClick={() => setItemCategory(cat)}
                       className={`shrink-0 rounded-full border px-2.5 py-0.5 ${
-                        itemCategory === cat ? 'border-accent bg-accent text-white' : 'border-border bg-bg-primary text-text-secondary'
+                        itemCategory === cat ? 'border-accent accent-action' : 'border-border bg-bg-primary text-text-secondary'
                       }`}
                     >
-                      {itemCategoryLabelCn(cat)}
+                      {itemCategoryLabel(cat)}
                     </button>
                   ))}
                 </div>
@@ -1408,6 +1604,15 @@ export function ChaldeaWikiPage({
                   <div className="space-y-1.5">
                     {filteredServants.slice(0, visibleCount).map((s) => {
                       const npCm = cardMeta(s.npCard);
+                      const locEntry = locMergedIndex.servants[String(s.id)];
+                      const missingOfficialCn =
+                        displayLang.toLowerCase().startsWith('zh') &&
+                        (!s.nameCn?.trim() || s.nameCn.trim() === s.nameJp.trim());
+                      const displayName =
+                        missingOfficialCn && locEntry?.nameCn?.trim()
+                          ? locEntry.nameCn.trim()
+                          : pickLocalizedEntityName(s, displayLang);
+                      const showCommunityBadge = Boolean(locEntry && locEntry.modules.length > 0);
                       return (
                         <button
                           key={s.id}
@@ -1416,23 +1621,20 @@ export function ChaldeaWikiPage({
                           className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover active:scale-[0.995]"
                         >
                           <div className="relative h-12 w-12 shrink-0">
-                            {s.icon ? (
-                              <img
-                                src={s.icon}
-                                alt={s.nameCn}
-                                loading="lazy"
-                                className={`h-12 w-12 rounded-xl border-2 object-cover ${rarityFrameClass(s.rarity)}`}
-                              />
-                            ) : (
-                              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-bg-primary text-xs font-bold">
-                                {s.collectionNo}
-                              </div>
-                            )}
+                            <FgoAssetImage
+                              src={s.icon}
+                              alt={displayName}
+                              className={`h-12 w-12 rounded-xl border-2 object-cover ${rarityFrameClass(s.rarity)}`}
+                              fallback={
+                                <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-bg-primary text-xs font-bold">
+                                  {s.collectionNo}
+                                </div>
+                              }
+                            />
                             {s.classIcon && (
-                              <img
+                              <FgoAssetImage
                                 src={s.classIcon}
                                 alt={s.className}
-                                loading="lazy"
                                 className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-bg-primary/90 p-0.5 shadow-xs"
                               />
                             )}
@@ -1441,8 +1643,17 @@ export function ChaldeaWikiPage({
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
                               <span className="truncate text-sm font-bold text-text-primary">
-                                {s.nameCn}
+                                {displayName}
                               </span>
+                              {showCommunityBadge && (
+                                <span
+                                  data-testid={`wiki-servant-community-badge-${s.id}`}
+                                  title={t('wikiLoc.toolbar.communityBadgeTitle')}
+                                  className="shrink-0 rounded bg-accent/15 px-1 py-0.2 text-[10px] font-semibold text-accent"
+                                >
+                                  {t('wikiLoc.toolbar.communityBadge')}
+                                </span>
+                              )}
                               <span className={`shrink-0 text-[11px] font-bold ${rarityTextClass(s.rarity)}`}>
                                 {s.rarity}★
                               </span>
@@ -1489,7 +1700,17 @@ export function ChaldeaWikiPage({
                   </div>
                 ) : (
                   <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
-                    {filteredServants.slice(0, visibleCount).map((s) => (
+                    {filteredServants.slice(0, visibleCount).map((s) => {
+                      const locEntry = locMergedIndex.servants[String(s.id)];
+                      const missingOfficialCn =
+                        displayLang.toLowerCase().startsWith('zh') &&
+                        (!s.nameCn?.trim() || s.nameCn.trim() === s.nameJp.trim());
+                      const displayName =
+                        missingOfficialCn && locEntry?.nameCn?.trim()
+                          ? locEntry.nameCn.trim()
+                          : pickLocalizedEntityName(s, displayLang);
+                      const showCommunityBadge = Boolean(locEntry && locEntry.modules.length > 0);
+                      return (
                       <button
                         key={s.id}
                         type="button"
@@ -1498,30 +1719,37 @@ export function ChaldeaWikiPage({
                       >
                         <div className="relative w-full aspect-square">
                           {s.icon && (
-                            <img
+                            <FgoAssetImage
                               src={s.icon}
-                              alt={s.nameCn}
-                              loading="lazy"
+                              alt={displayName}
                               className={`h-full w-full rounded-lg border-2 object-cover ${rarityFrameClass(s.rarity)}`}
                             />
                           )}
                           <span className="absolute left-0.5 top-0.5 rounded bg-black/65 px-1 text-[9px] font-bold text-amber-300">
                             {s.rarity}★
                           </span>
+                          {showCommunityBadge && (
+                            <span
+                              title={t('wikiLoc.toolbar.communityBadgeTitle')}
+                              className="absolute right-0.5 top-0.5 rounded bg-accent/90 px-1 text-[9px] font-bold text-on-accent"
+                            >
+                              {t('wikiLoc.toolbar.communityBadge')}
+                            </span>
+                          )}
                           {s.classIcon && (
-                            <img
+                            <FgoAssetImage
                               src={s.classIcon}
                               alt=""
-                              loading="lazy"
                               className="absolute bottom-0.5 right-0.5 h-4 w-4 rounded-full bg-black/55 p-0.5"
                             />
                           )}
                         </div>
                         <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
-                          {s.nameCn}
+                          {displayName}
                         </span>
                       </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 ))}
 
@@ -1529,7 +1757,9 @@ export function ChaldeaWikiPage({
               {tab === 'craftEssences' &&
                 (viewMode === 'list' ? (
                   <div className="space-y-1.5">
-                    {filteredCes.slice(0, visibleCount).map((c) => (
+                    {filteredCes.slice(0, visibleCount).map((c) => {
+                      const displayName = pickLocalizedEntityName(c, displayLang);
+                      return (
                       <button
                         key={c.id}
                         type="button"
@@ -1537,22 +1767,21 @@ export function ChaldeaWikiPage({
                         className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover"
                       >
                         {c.icon && (
-                          <img
+                          <FgoAssetImage
                             src={c.icon}
-                            alt={c.nameCn}
-                            loading="lazy"
+                            alt={displayName}
                             className={`h-12 w-12 shrink-0 rounded-xl border-2 object-cover ${rarityFrameClass(c.rarity)}`}
                           />
                         )}
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate text-sm font-bold text-text-primary">{c.nameCn}</span>
+                            <span className="truncate text-sm font-bold text-text-primary">{displayName}</span>
                             <span className={`shrink-0 text-[11px] font-bold ${rarityTextClass(c.rarity)}`}>
                               {c.rarity}★
                             </span>
                           </div>
                           <p className="mt-0.5 line-clamp-1 text-[11px] text-text-secondary">
-                            {c.skillBrief || ceCategoryLabelCn(c.category)}
+                            {c.skillBrief || ceCategoryLabel(c.category)}
                           </p>
                         </div>
                         <div className="shrink-0 text-right font-mono text-[10px] text-text-muted">
@@ -1560,11 +1789,14 @@ export function ChaldeaWikiPage({
                           <div>COST {c.cost}</div>
                         </div>
                       </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
-                    {filteredCes.slice(0, visibleCount).map((c) => (
+                    {filteredCes.slice(0, visibleCount).map((c) => {
+                      const displayName = pickLocalizedEntityName(c, displayLang);
+                      return (
                       <button
                         key={c.id}
                         type="button"
@@ -1572,18 +1804,18 @@ export function ChaldeaWikiPage({
                         className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-1.5 text-center hover:border-accent/60"
                       >
                         {c.icon && (
-                          <img
+                          <FgoAssetImage
                             src={c.icon}
-                            alt={c.nameCn}
-                            loading="lazy"
+                            alt={displayName}
                             className={`aspect-square w-full rounded-lg border-2 object-cover ${rarityFrameClass(c.rarity)}`}
                           />
                         )}
                         <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
-                          {c.nameCn}
+                          {displayName}
                         </span>
                       </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 ))}
 
@@ -1591,7 +1823,9 @@ export function ChaldeaWikiPage({
               {tab === 'items' &&
                 (viewMode === 'list' ? (
                   <div className="grid gap-1.5 sm:grid-cols-2">
-                    {filteredItems.slice(0, visibleCount).map((i) => (
+                    {filteredItems.slice(0, visibleCount).map((i) => {
+                      const displayName = pickLocalizedEntityName(i, displayLang);
+                      return (
                       <button
                         key={i.id}
                         type="button"
@@ -1599,26 +1833,28 @@ export function ChaldeaWikiPage({
                         className="flex items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover"
                       >
                         {i.icon && (
-                          <img
+                          <FgoAssetImage
                             src={i.icon}
-                            alt={i.nameCn}
-                            loading="lazy"
+                            alt={displayName}
                             className={`h-11 w-11 shrink-0 rounded-xl border p-0.5 object-contain ${rarityFrameClass(i.rarity + 1)}`}
                           />
                         )}
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-semibold text-text-primary">{i.nameCn}</div>
+                          <div className="truncate text-sm font-semibold text-text-primary">{displayName}</div>
                           <div className="truncate text-[11px] text-text-muted">
-                            {itemCategoryLabelCn(i.category)} · ID {i.id}
+                            {itemCategoryLabel(i.category)} · ID {i.id}
                           </div>
                         </div>
                         <ChevronRight size={15} className="shrink-0 text-text-muted" />
                       </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
-                    {filteredItems.slice(0, visibleCount).map((i) => (
+                    {filteredItems.slice(0, visibleCount).map((i) => {
+                      const displayName = pickLocalizedEntityName(i, displayLang);
+                      return (
                       <button
                         key={i.id}
                         type="button"
@@ -1626,25 +1862,27 @@ export function ChaldeaWikiPage({
                         className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-2 text-center hover:border-accent/60"
                       >
                         {i.icon && (
-                          <img
+                          <FgoAssetImage
                             src={i.icon}
-                            alt={i.nameCn}
-                            loading="lazy"
+                            alt={displayName}
                             className="h-11 w-11 object-contain"
                           />
                         )}
                         <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
-                          {i.nameCn}
+                          {displayName}
                         </span>
                       </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 ))}
 
               {/* 4. Mystic Codes */}
               {tab === 'mysticCodes' && (
                 <div className="grid gap-2 sm:grid-cols-2">
-                  {filteredMcs.slice(0, visibleCount).map((m) => (
+                  {filteredMcs.slice(0, visibleCount).map((m) => {
+                    const displayName = pickLocalizedEntityName(m, displayLang);
+                    return (
                     <button
                       key={m.id}
                       type="button"
@@ -1652,15 +1890,15 @@ export function ChaldeaWikiPage({
                       className="flex items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 p-3 text-left transition hover:border-accent/50 hover:bg-bg-hover"
                     >
                       {(m.masterFaceFemale || m.icon) && (
-                        <img
-                          src={m.masterFaceFemale || m.icon || ''}
-                          alt={m.nameCn}
-                          loading="lazy"
+                        <FgoAssetImage
+                          src={m.masterFaceFemale}
+                          fallbackSrc={m.icon}
+                          alt={displayName}
                           className="h-14 w-14 shrink-0 rounded-xl border border-border bg-bg-primary object-cover"
                         />
                       )}
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-bold text-text-primary">{m.nameCn}</div>
+                        <div className="truncate text-sm font-bold text-text-primary">{displayName}</div>
                         <div className="mt-1 flex flex-wrap gap-1">
                           {m.skillNames.map((sn, idx) => (
                             <span
@@ -1674,14 +1912,17 @@ export function ChaldeaWikiPage({
                       </div>
                       <ChevronRight size={15} className="shrink-0 text-text-muted" />
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 
               {/* 5. Command Codes */}
               {tab === 'commandCodes' && (
                 <div className="space-y-1.5">
-                  {filteredCcs.slice(0, visibleCount).map((c) => (
+                  {filteredCcs.slice(0, visibleCount).map((c) => {
+                    const displayName = pickLocalizedEntityName(c, displayLang);
+                    return (
                     <button
                       key={c.id}
                       type="button"
@@ -1689,16 +1930,15 @@ export function ChaldeaWikiPage({
                       className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover"
                     >
                       {c.icon && (
-                        <img
+                        <FgoAssetImage
                           src={c.icon}
-                          alt={c.nameCn}
-                          loading="lazy"
+                          alt={displayName}
                           className={`h-11 w-11 shrink-0 rounded-xl border-2 object-cover ${rarityFrameClass(c.rarity)}`}
                         />
                       )}
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="truncate text-sm font-bold text-text-primary">{c.nameCn}</span>
+                          <span className="truncate text-sm font-bold text-text-primary">{displayName}</span>
                           <span className={`shrink-0 text-[11px] font-bold ${rarityTextClass(c.rarity)}`}>{c.rarity}★</span>
                         </div>
                         <p className="mt-0.5 line-clamp-1 text-[11px] text-text-secondary">
@@ -1709,19 +1949,24 @@ export function ChaldeaWikiPage({
                         No.{c.collectionNo}
                       </div>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 
               {activeTotalCount === 0 && (
                 <div className="py-12 text-center text-xs text-text-muted">
-                  没有找到匹配的条目，试试放宽搜索或筛选条件
+                  {t('wiki.emptySearch', '没有找到匹配的条目，试试放宽搜索或筛选条件')}
                 </div>
               )}
 
               {visibleCount < activeTotalCount && (
                 <div ref={sentinelRef} className="py-4 text-center text-xs text-text-muted">
-                  已显示 {visibleCount} / {activeTotalCount}，下滑继续加载…
+                  {t('wiki.loadMoreProgress', {
+                    defaultValue: '已显示 {{shown}} / {{total}}，下滑继续加载…',
+                    shown: visibleCount,
+                    total: activeTotalCount,
+                  })}
                 </div>
               )}
             </div>
@@ -1730,6 +1975,10 @@ export function ChaldeaWikiPage({
         </div>
       </div>
       </WikiTraitJumpProvider>
+      <WikiLocalizationDrawer
+        open={locDrawerOpen}
+        onClose={() => setLocDrawerOpen(false)}
+      />
     </div>
   );
 }

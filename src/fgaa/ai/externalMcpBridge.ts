@@ -2,6 +2,7 @@ import type { ControlledSkillCatalog } from './skillCatalog';
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
 import type { ArtifactStore } from './artifactStore';
 import type { ProfileScope } from './types';
+import { tai } from './aiLocaleText';
 
 export interface McpClientGrant {
   clientId: string;
@@ -102,7 +103,10 @@ export class ExternalMcpGateway {
     if (!this.enabled) {
       return {
         status: 'denied',
-        summary: '外部 MCP 接入默认关闭，请先在设置中启用并单独授权客户端',
+        summary: tai(
+          'ai.rt.mcp.disabled',
+          '外部 MCP 接入默认关闭，请先在设置中启用并单独授权客户端',
+        ),
         failureReason: 'MCP_DISABLED',
       };
     }
@@ -110,14 +114,19 @@ export class ExternalMcpGateway {
     if (!grant || grant.revoked) {
       return {
         status: 'denied',
-        summary: `外部客户端 ${clientId} 未授权或已被撤销`,
+        summary: tai('ai.rt.mcp.clientRevoked', '外部客户端 {{clientId}} 未授权或已被撤销', {
+          clientId,
+        }),
         failureReason: 'MCP_CLIENT_REVOKED_OR_UNKNOWN',
       };
     }
     if (toolName === 'game.capture' || toolName === 'game.click') {
       return {
         status: 'denied',
-        summary: '禁止外部 MCP 客户端继承修复会话或游戏控制权限',
+        summary: tai(
+          'ai.rt.mcp.privilegedForbidden',
+          '禁止外部 MCP 客户端继承修复会话或游戏控制权限',
+        ),
         failureReason: 'MCP_PRIVILEGED_TOOL_FORBIDDEN',
       };
     }

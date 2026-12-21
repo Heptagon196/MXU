@@ -1,6 +1,6 @@
 import type { ProjectInterface, SelectedTask } from '@/types/interface';
 import type { BattleLibrary } from './battleLibrary';
-import type { GlobalSettings } from './globalSettings';
+import type { GlobalServerOverrides, GlobalSettings } from './globalSettings';
 import { fgaTaskOverride, launcherDefaults, parameterBounds, refillResources, taskOptionKey, taskServers } from './taskInterface';
 
 export interface OverlayLauncherField {
@@ -23,7 +23,7 @@ export interface OverlayLauncherTemplate {
 
 /** Ephemeral launch templates; saved battle data and task queues are never edited. */
 export function collectOverlayLaunchers(project: ProjectInterface, library: BattleLibrary,
-  globals: GlobalSettings, translate: (key: string) => string): OverlayLauncherTemplate[] {
+  globals: GlobalSettings, translate: (key: string) => string, serverOverrides?: GlobalServerOverrides): OverlayLauncherTemplate[] {
   if (project.name !== 'FGAA') return [];
   const result: OverlayLauncherTemplate[] = [];
   for (const server of taskServers) for (const [mode, defaults] of Object.entries(launcherDefaults)) {
@@ -35,7 +35,7 @@ export function collectOverlayLaunchers(project: ProjectInterface, library: Batt
         optionValues: { [taskOptionKey(mode, 'server')]: { type: 'select', caseName: server } } };
       if (config) task.optionValues[taskOptionKey(mode, 'battle_config')] = { type: 'select', caseName: config.id };
       let pipelineOverride: string;
-      try { pipelineOverride = fgaTaskOverride(task, project, globals, library); }
+      try { pipelineOverride = fgaTaskOverride(task, project, globals, library, serverOverrides, server); }
       catch { continue; } // A different server's battle configuration is not a valid choice.
       const fields = Object.entries(defaults).flatMap<OverlayLauncherField>(([key, value]) => {
         if (key === 'battle_config' || key === 'navigate_quest') return [];

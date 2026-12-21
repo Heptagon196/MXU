@@ -60,16 +60,36 @@ pub struct DecodedVoiceAudio {
 /// Verify that an audio URL belongs strictly to Chaldea/Atlas Wiki static assets
 /// (or a local cached audio file in tests). Never accepts arbitrary URLs, devices, or streams.
 pub fn validate_chaldea_audio_url(raw_url: &str) -> Result<url::Url, String> {
+    use crate::app_lang::tr;
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
-        return Err("音频地址为空".to_string());
+        return Err(tr("音频地址为空", "音訊位址為空", "Audio URL is empty", "音声 URL が空です", "오디오 URL이 비어 있습니다").to_string());
     }
-    let parsed = url::Url::parse(trimmed).map_err(|e| format!("非法音频 URL: {e}"))?;
+    let parsed = url::Url::parse(trimmed).map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr("非法音频 URL", "無效音訊 URL", "Invalid audio URL", "無効な音声 URL", "잘못된 오디오 URL")
+        )
+    })?;
     if parsed.scheme() != "https" {
-        return Err("图鉴音频仅允许 HTTPS 地址".to_string());
+        return Err(tr(
+            "图鉴音频仅允许 HTTPS 地址",
+            "圖鑑音訊僅允許 HTTPS 位址",
+            "Wiki audio URLs must use HTTPS",
+            "図鑑音声は HTTPS URL のみ許可されています",
+            "도감 오디오는 HTTPS 주소만 허용됩니다",
+        )
+        .to_string());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("音频 URL 不允许包含凭据".to_string());
+        return Err(tr(
+            "音频 URL 不允许包含凭据",
+            "音訊 URL 不允許包含憑證",
+            "Audio URL must not contain credentials",
+            "音声 URL に認証情報を含めることはできません",
+            "오디오 URL에는 자격 증명을 포함할 수 없습니다",
+        )
+        .to_string());
     }
     let host = parsed
         .host_str()
@@ -77,7 +97,14 @@ pub fn validate_chaldea_audio_url(raw_url: &str) -> Result<url::Url, String> {
         .unwrap_or_default();
     if !ALLOWED_CHALDEA_AUDIO_HOSTS.contains(&host.as_str()) {
         return Err(format!(
-            "语音转写仅限 Chaldea 图鉴音频源，拒绝外部主机: {host}"
+            "{}: {host}",
+            tr(
+                "语音转写仅限 Chaldea 图鉴音频源，拒绝外部主机",
+                "語音轉寫僅限 Chaldea 圖鑑音訊來源，拒絕外部主機",
+                "Voice transcription only allows Chaldea wiki audio hosts; rejected external host",
+                "音声文字起こしは Chaldea 図鑑音声ソースのみ許可されています。外部ホストを拒否",
+                "음성 전사는 Chaldea 도감 오디오 소스만 허용됩니다. 외부 호스트 거부됨",
+            )
         ));
     }
     Ok(parsed)
@@ -136,7 +163,18 @@ pub async fn prepare_and_decode_voice_audio(
     offline_only: bool,
 ) -> Result<DecodedVoiceAudio, String> {
     let cache_dir = audio_cache_dir(data_root);
-    fs::create_dir_all(&cache_dir).map_err(|e| format!("创建图鉴音频缓存目录失败: {e}"))?;
+    fs::create_dir_all(&cache_dir).map_err(|e| {
+        format!(
+            "{}: {e}",
+            crate::app_lang::tr(
+                "创建图鉴音频缓存目录失败",
+                "建立圖鑑音訊快取目錄失敗",
+                "Failed to create wiki audio cache directory",
+                "図鑑音声キャッシュディレクトリの作成に失敗",
+                "도감 오디오 캐시 디렉터리 생성 실패",
+            )
+        )
+    })?;
 
     if audio_assets.is_empty() {
         return Ok(DecodedVoiceAudio {
@@ -186,9 +224,27 @@ pub async fn prepare_and_decode_voice_audio(
             .map(|s| s.to_string());
 
         let bytes_res: Result<Vec<u8>, String> = if cache_path.is_file() {
-            fs::read(&cache_path).map_err(|e| format!("读取本地音频缓存失败: {e}"))
+            fs::read(&cache_path).map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    crate::app_lang::tr(
+                        "读取本地音频缓存失败",
+                        "讀取本機音訊快取失敗",
+                        "Failed to read local audio cache",
+                        "ローカル音声キャッシュの読み込みに失敗",
+                        "로컬 오디오 캐시 읽기 실패",
+                    )
+                )
+            })
         } else if offline_only {
-            Err("离线模式下未找到该音频片段缓存".to_string())
+            Err(crate::app_lang::tr(
+                "离线模式下未找到该音频片段缓存",
+                "離線模式下未找到該音訊片段快取",
+                "Audio segment cache not found in offline mode",
+                "オフラインモードで音声キャッシュが見つかりません",
+                "오프라인 모드에서 오디오 세그먼트 캐시를 찾을 수 없습니다",
+            )
+            .to_string())
         } else {
             let client = match client_opt.as_ref() {
                 Some(c) => c,
@@ -231,7 +287,16 @@ pub async fn prepare_and_decode_voice_audio(
                     local_path: None,
                     size_bytes: 0,
                     delay_secs: seg_delay,
-                    error: Some("音频片段为空文件".to_string()),
+                    error: Some(
+                        crate::app_lang::tr(
+                            "音频片段为空文件",
+                            "音訊片段為空檔案",
+                            "Audio segment file is empty",
+                            "音声セグメントが空のファイルです",
+                            "오디오 세그먼트 파일이 비어 있습니다",
+                        )
+                        .to_string(),
+                    ),
                 });
                 raw_segments.push((seg_delay, None, hint_ext));
             }
@@ -266,7 +331,16 @@ pub async fn prepare_and_decode_voice_audio(
                 if pcm.is_empty() {
                     if let Some(pos) = cached_segments.iter().position(|s| s.index == idx) {
                         let mut seg = cached_segments.remove(pos);
-                        seg.error = Some("音频片段解码后无有效采样".to_string());
+                        seg.error = Some(
+                            crate::app_lang::tr(
+                                "音频片段解码后无有效采样",
+                                "音訊片段解碼後無有效取樣",
+                                "Decoded audio segment contains no valid samples",
+                                "音声セグメントのデコード後に有効なサンプルがありません",
+                                "디코딩된 오디오 세그먼트에 유효한 샘플이 없습니다",
+                            )
+                            .to_string(),
+                        );
                         failed_segments.push(seg);
                     }
                 } else {
@@ -306,25 +380,47 @@ pub async fn prepare_and_decode_voice_audio(
 }
 
 async fn fetch_audio_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("下载图鉴音频失败: {e}"))?;
+    use crate::app_lang::tr;
+    let resp = client.get(url).send().await.map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr("下载图鉴音频失败", "下載圖鑑音訊失敗", "Failed to download wiki audio", "図鑑音声のダウンロードに失敗", "도감 오디오 다운로드 실패")
+        )
+    })?;
     if !resp.status().is_success() {
-        return Err(format!("下载图鉴音频返回 HTTP {}", resp.status().as_u16()));
+        return Err(format!(
+            "{} HTTP {}",
+            tr("下载图鉴音频返回", "下載圖鑑音訊傳回", "Wiki audio download returned", "図鑑音声ダウンロードが返却", "도감 오디오 다운로드 응답"),
+            resp.status().as_u16()
+        ));
     }
     if let Some(len) = resp.content_length() {
         if len as usize > MAX_AUDIO_FILE_BYTES {
-            return Err("音频片段体积异常超过上限".to_string());
+            return Err(tr(
+                "音频片段体积异常超过上限",
+                "音訊片段體積異常超過上限",
+                "Audio segment size exceeds allowed limit",
+                "音声セグメントのサイズが上限を超えています",
+                "오디오 세그먼트 크기가 허용 한도를 초과했습니다",
+            )
+            .to_string());
         }
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("读取图鉴音频内容失败: {e}"))?;
+    let bytes = resp.bytes().await.map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr("读取图鉴音频内容失败", "讀取圖鑑音訊內容失敗", "Failed to read wiki audio body", "図鑑音声データの読み込みに失敗", "도감 오디오 내용 읽기 실패")
+        )
+    })?;
     if bytes.len() > MAX_AUDIO_FILE_BYTES {
-        return Err("音频片段体积异常超过上限".to_string());
+        return Err(tr(
+            "音频片段体积异常超过上限",
+            "音訊片段體積異常超過上限",
+            "Audio segment size exceeds allowed limit",
+            "音声セグメントのサイズが上限を超えています",
+            "오디오 세그먼트 크기가 허용 한도를 초과했습니다",
+        )
+        .to_string());
     }
     Ok(bytes.to_vec())
 }
@@ -351,20 +447,39 @@ pub fn decode_audio_bytes_to_16k_mono(
             &FormatOptions::default(),
             &MetadataOptions::default(),
         )
-        .map_err(|e| format!("音频容器解析失败: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr("音频容器解析失败", "音訊容器解析失敗", "Failed to parse audio container", "音声コンテナの解析に失敗", "오디오 컨테이너 파싱 실패")
+            )
+        })?;
 
     let mut format = probed.format;
     let track = format
         .tracks()
         .iter()
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .ok_or_else(|| "音频中未找到可解码音轨".to_string())?;
+        .ok_or_else(|| {
+            crate::app_lang::tr(
+                "音频中未找到可解码音轨",
+                "音訊中未找到可解碼音軌",
+                "No decodable audio track found",
+                "デコード可能な音声トラックが見つかりません",
+                "디코딩 가능한 오디오 트랙을 찾을 수 없습니다",
+            )
+            .to_string()
+        })?;
 
     let track_id = track.id;
     let mut source_sample_rate = track.codec_params.sample_rate.unwrap_or(TARGET_SAMPLE_RATE);
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|e| format!("初始化音频解码器失败: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr("初始化音频解码器失败", "初始化音訊解碼器失敗", "Failed to initialize audio decoder", "音声デコーダの初期化に失敗", "오디오 디코더 초기화 실패")
+            )
+        })?;
 
     let mut mono_samples: Vec<f32> = Vec::new();
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
@@ -381,7 +496,12 @@ pub fn decode_audio_bytes_to_16k_mono(
                 decoder.reset();
                 continue;
             }
-            Err(e) => return Err(format!("读取音频数据包失败: {e}")),
+            Err(e) => {
+                return Err(format!(
+                    "{}: {e}",
+                    crate::app_lang::tr("读取音频数据包失败", "讀取音訊封包失敗", "Failed to read audio packet", "音声パケットの読み込みに失敗", "오디오 패킷 읽기 실패")
+                ))
+            }
         };
 
         if packet.track_id() != track_id {
@@ -426,7 +546,12 @@ pub fn decode_audio_bytes_to_16k_mono(
             {
                 break;
             }
-            Err(e) => return Err(format!("音频帧解码失败: {e}")),
+            Err(e) => {
+                return Err(format!(
+                    "{}: {e}",
+                    crate::app_lang::tr("音频帧解码失败", "音訊影格解碼失敗", "Failed to decode audio frame", "音声フレームのデコードに失敗", "오디오 프레임 디코딩 실패")
+                ))
+            }
         }
     }
 

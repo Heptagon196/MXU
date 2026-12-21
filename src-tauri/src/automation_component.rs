@@ -136,7 +136,7 @@ pub const WINDOWS_MAA_ALLOWED_BIN_FILES: &[&str] = &[
 pub const PINNED_OCR_FILES: &[PinnedUpstreamFile] = &[
     PinnedUpstreamFile {
         id: "ocr-zh-det",
-        label: "中文 OCR 检测模型 (det.onnx)",
+        label: "Chinese OCR Detection Model (det.onnx)",
         relative_dest: "resource/model/ocr/det.onnx",
         url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v4/zh_cn/det.onnx",
         size: 4_731_945,
@@ -145,7 +145,7 @@ pub const PINNED_OCR_FILES: &[PinnedUpstreamFile] = &[
     },
     PinnedUpstreamFile {
         id: "ocr-zh-rec",
-        label: "中文 OCR 识别模型 (rec.onnx)",
+        label: "Chinese OCR Recognition Model (rec.onnx)",
         relative_dest: "resource/model/ocr/rec.onnx",
         url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v4/zh_cn/rec.onnx",
         size: 10_816_419,
@@ -154,7 +154,7 @@ pub const PINNED_OCR_FILES: &[PinnedUpstreamFile] = &[
     },
     PinnedUpstreamFile {
         id: "ocr-zh-keys",
-        label: "中文 OCR 字典 (keys.txt)",
+        label: "Chinese OCR Dictionary (keys.txt)",
         relative_dest: "resource/model/ocr/keys.txt",
         url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v4/zh_cn/keys.txt",
         size: 26_249,
@@ -163,7 +163,7 @@ pub const PINNED_OCR_FILES: &[PinnedUpstreamFile] = &[
     },
     PinnedUpstreamFile {
         id: "ocr-zh-readme",
-        label: "中文 OCR 说明 (README.md)",
+        label: "Chinese OCR Notes (README.md)",
         relative_dest: "resource/model/ocr/README.md",
         url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v4/zh_cn/README.md",
         size: 588,
@@ -172,7 +172,7 @@ pub const PINNED_OCR_FILES: &[PinnedUpstreamFile] = &[
     },
     PinnedUpstreamFile {
         id: "ocr-zh-license",
-        label: "OCR 许可协议 (LICENSE)",
+        label: "OCR License (LICENSE)",
         relative_dest: "resource/model/ocr/LICENSE",
         url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/LICENSE",
         size: 1_060,
@@ -181,7 +181,7 @@ pub const PINNED_OCR_FILES: &[PinnedUpstreamFile] = &[
     },
     PinnedUpstreamFile {
         id: "ocr-en-rec",
-        label: "英文 OCR 识别模型 (fgaa_en/rec.onnx)",
+        label: "English OCR Recognition Model (fgaa_en/rec.onnx)",
         relative_dest: "resource/model/ocr/fgaa_en/rec.onnx",
         url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v4/en_us/rec.onnx",
         size: 7_656_612,
@@ -190,7 +190,7 @@ pub const PINNED_OCR_FILES: &[PinnedUpstreamFile] = &[
     },
     PinnedUpstreamFile {
         id: "ocr-en-keys",
-        label: "英文 OCR 字典 (fgaa_en/keys.txt)",
+        label: "English OCR Dictionary (fgaa_en/keys.txt)",
         relative_dest: "resource/model/ocr/fgaa_en/keys.txt",
         url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v4/en_us/keys.txt",
         size: 190,
@@ -199,7 +199,7 @@ pub const PINNED_OCR_FILES: &[PinnedUpstreamFile] = &[
     },
     PinnedUpstreamFile {
         id: "ocr-en-readme",
-        label: "英文 OCR 说明 (fgaa_en/README.md)",
+        label: "English OCR Notes (fgaa_en/README.md)",
         relative_dest: "resource/model/ocr/fgaa_en/README.md",
         url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v4/en_us/README.md",
         size: 506,
@@ -208,7 +208,7 @@ pub const PINNED_OCR_FILES: &[PinnedUpstreamFile] = &[
     },
     PinnedUpstreamFile {
         id: "ocr-en-license",
-        label: "英文 OCR 许可协议 (fgaa_en/LICENSE)",
+        label: "English OCR License (fgaa_en/LICENSE)",
         relative_dest: "resource/model/ocr/fgaa_en/LICENSE",
         url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/LICENSE",
         size: 1_060,
@@ -216,6 +216,263 @@ pub const PINNED_OCR_FILES: &[PinnedUpstreamFile] = &[
         kind: UpstreamKind::Raw,
     },
 ];
+
+impl PinnedUpstreamFile {
+    pub fn localized_label(&self) -> &'static str {
+        use crate::app_lang::tr;
+        match self.id {
+            "ocr-zh-det" => tr(
+                "中文 OCR 检测模型 (det.onnx)",
+                "中文 OCR 偵測模型 (det.onnx)",
+                "Chinese OCR Detection Model (det.onnx)",
+                "中国語 OCR 検出モデル (det.onnx)",
+                "중국어 OCR 검출 모델 (det.onnx)",
+            ),
+            "ocr-zh-rec" => tr(
+                "中文 OCR 识别模型 (rec.onnx)",
+                "中文 OCR 辨識模型 (rec.onnx)",
+                "Chinese OCR Recognition Model (rec.onnx)",
+                "中国語 OCR 認識モデル (rec.onnx)",
+                "중국어 OCR 인식 모델 (rec.onnx)",
+            ),
+            "ocr-zh-keys" => tr(
+                "中文 OCR 字典 (keys.txt)",
+                "中文 OCR 字典 (keys.txt)",
+                "Chinese OCR Dictionary (keys.txt)",
+                "中国語 OCR 辞書 (keys.txt)",
+                "중국어 OCR 사전 (keys.txt)",
+            ),
+            "ocr-zh-readme" => tr(
+                "中文 OCR 说明 (README.md)",
+                "中文 OCR 說明 (README.md)",
+                "Chinese OCR Notes (README.md)",
+                "中国語 OCR 説明 (README.md)",
+                "중국어 OCR 설명 (README.md)",
+            ),
+            "ocr-zh-license" => tr(
+                "OCR 许可协议 (LICENSE)",
+                "OCR 授權條款 (LICENSE)",
+                "OCR License (LICENSE)",
+                "OCR ライセンス (LICENSE)",
+                "OCR 라이선스 (LICENSE)",
+            ),
+            "ocr-en-rec" => tr(
+                "英文 OCR 识别模型 (fgaa_en/rec.onnx)",
+                "英文 OCR 辨識模型 (fgaa_en/rec.onnx)",
+                "English OCR Recognition Model (fgaa_en/rec.onnx)",
+                "英語 OCR 認識モデル (fgaa_en/rec.onnx)",
+                "영어 OCR 인식 모델 (fgaa_en/rec.onnx)",
+            ),
+            "ocr-en-keys" => tr(
+                "英文 OCR 字典 (fgaa_en/keys.txt)",
+                "英文 OCR 字典 (fgaa_en/keys.txt)",
+                "English OCR Dictionary (fgaa_en/keys.txt)",
+                "英語 OCR 辞書 (fgaa_en/keys.txt)",
+                "영어 OCR 사전 (fgaa_en/keys.txt)",
+            ),
+            "ocr-en-readme" => tr(
+                "英文 OCR 说明 (fgaa_en/README.md)",
+                "英文 OCR 說明 (fgaa_en/README.md)",
+                "English OCR Notes (fgaa_en/README.md)",
+                "英語 OCR 説明 (fgaa_en/README.md)",
+                "영어 OCR 설명 (fgaa_en/README.md)",
+            ),
+            "ocr-en-license" => tr(
+                "英文 OCR 许可协议 (fgaa_en/LICENSE)",
+                "英文 OCR 授權條款 (fgaa_en/LICENSE)",
+                "English OCR License (fgaa_en/LICENSE)",
+                "英語 OCR ライセンス (fgaa_en/LICENSE)",
+                "영어 OCR 라이선스 (fgaa_en/LICENSE)",
+            ),
+            _ => self.label,
+        }
+    }
+}
+
+/// Upper bound for optional regional OCR files whose exact byte size is verified by SHA-256.
+const MAX_OPTIONAL_OCR_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+pub struct RegionalOcrPack {
+    pub region: &'static str,
+    pub subdir: &'static str,
+    pub files: &'static [PinnedUpstreamFile],
+}
+
+pub const PINNED_OCR_JA_JP: &[PinnedUpstreamFile] = &[
+    PinnedUpstreamFile {
+        id: "ocr-ja-det",
+        label: "JP OCR det.onnx (ja_jp/det.onnx)",
+        relative_dest: "resource/model/ocr/ja_jp/det.onnx",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v4/zh_cn/det.onnx",
+        size: 4_731_945,
+        sha256: "767e663dded50813dca0abc9a49859e345e0f74a48b387661188f096a9211d74",
+        kind: UpstreamKind::Raw,
+    },
+    PinnedUpstreamFile {
+        id: "ocr-ja-rec",
+        label: "JP OCR rec.onnx (ja_jp/rec.onnx)",
+        relative_dest: "resource/model/ocr/ja_jp/rec.onnx",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v3/ja_jp/rec.onnx",
+        size: 0,
+        sha256: "1e7279358a21173c0d2370e0ac5b96e020db5c774f4d5f350684a59262143965",
+        kind: UpstreamKind::Raw,
+    },
+    PinnedUpstreamFile {
+        id: "ocr-ja-keys",
+        label: "JP OCR keys.txt (ja_jp/keys.txt)",
+        relative_dest: "resource/model/ocr/ja_jp/keys.txt",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v3/ja_jp/keys.txt",
+        size: 0,
+        sha256: "1dcfcb41eec90576a945b3084f22ade11ced506e24f14879245b071698f308e8",
+        kind: UpstreamKind::Raw,
+    },
+    PinnedUpstreamFile {
+        id: "ocr-ja-readme",
+        label: "JP OCR README.md (ja_jp/README.md)",
+        relative_dest: "resource/model/ocr/ja_jp/README.md",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v3/ja_jp/README.md",
+        size: 0,
+        sha256: "1287f40aeae1057eca669590a7e458a97e31395225ed112d60ba56c44ef93ed3",
+        kind: UpstreamKind::Raw,
+    },
+];
+
+pub const PINNED_OCR_KO_KR: &[PinnedUpstreamFile] = &[
+    PinnedUpstreamFile {
+        id: "ocr-ko-det",
+        label: "KR OCR det.onnx (ko_kr/det.onnx)",
+        relative_dest: "resource/model/ocr/ko_kr/det.onnx",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v4/zh_cn/det.onnx",
+        size: 4_731_945,
+        sha256: "767e663dded50813dca0abc9a49859e345e0f74a48b387661188f096a9211d74",
+        kind: UpstreamKind::Raw,
+    },
+    PinnedUpstreamFile {
+        id: "ocr-ko-rec",
+        label: "KR OCR rec.onnx (ko_kr/rec.onnx)",
+        relative_dest: "resource/model/ocr/ko_kr/rec.onnx",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v3/ko_kr/rec.onnx",
+        size: 0,
+        sha256: "4266592670045361b50919afb3afefcab344d11f0d79ec231762f737927e87f6",
+        kind: UpstreamKind::Raw,
+    },
+    PinnedUpstreamFile {
+        id: "ocr-ko-keys",
+        label: "KR OCR keys.txt (ko_kr/keys.txt)",
+        relative_dest: "resource/model/ocr/ko_kr/keys.txt",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v3/ko_kr/keys.txt",
+        size: 0,
+        sha256: "aa1fdc8ae8f7cd40a0ec4edb472eb0421e11427e6ccfee9915440742c18b0a20",
+        kind: UpstreamKind::Raw,
+    },
+    PinnedUpstreamFile {
+        id: "ocr-ko-readme",
+        label: "KR OCR README.md (ko_kr/README.md)",
+        relative_dest: "resource/model/ocr/ko_kr/README.md",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v3/ko_kr/README.md",
+        size: 0,
+        sha256: "2cac6e27c6d12dcf2e5b2fc48136062e0202ae2fa448a505a72d94e29110f497",
+        kind: UpstreamKind::Raw,
+    },
+];
+
+pub const PINNED_OCR_ZH_TW: &[PinnedUpstreamFile] = &[
+    PinnedUpstreamFile {
+        id: "ocr-tw-det",
+        label: "TW OCR det.onnx (zh_tw/det.onnx)",
+        relative_dest: "resource/model/ocr/zh_tw/det.onnx",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v3/zh_tw/det.onnx",
+        size: 0,
+        sha256: "92290f6e259d7fb3966ec87e8c781204e8afed2c88a4cd32fd01c12ca3aeaca9",
+        kind: UpstreamKind::Raw,
+    },
+    PinnedUpstreamFile {
+        id: "ocr-tw-rec",
+        label: "TW OCR rec.onnx (zh_tw/rec.onnx)",
+        relative_dest: "resource/model/ocr/zh_tw/rec.onnx",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v3/zh_tw/rec.onnx",
+        size: 0,
+        sha256: "e50fe0418a1ef441d97eba4e8b7f07aa41ce4e5182468e5d5de9795ed6e87e8e",
+        kind: UpstreamKind::Raw,
+    },
+    PinnedUpstreamFile {
+        id: "ocr-tw-keys",
+        label: "TW OCR keys.txt (zh_tw/keys.txt)",
+        relative_dest: "resource/model/ocr/zh_tw/keys.txt",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v3/zh_tw/keys.txt",
+        size: 0,
+        sha256: "832551fee1f2fbc97508772d81ebdc8dba12c00de97a35c71c9ddf43ddac1a83",
+        kind: UpstreamKind::Raw,
+    },
+    PinnedUpstreamFile {
+        id: "ocr-tw-readme",
+        label: "TW OCR README.md (zh_tw/README.md)",
+        relative_dest: "resource/model/ocr/zh_tw/README.md",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v3/zh_tw/README.md",
+        size: 0,
+        sha256: "02f9017ff85f0be04b56337900a01216ae714bd78735e71e13dcf4d60dca0e1f",
+        kind: UpstreamKind::Raw,
+    },
+];
+
+pub const PINNED_OCR_EN_US: &[PinnedUpstreamFile] = &[
+    PinnedUpstreamFile {
+        id: "ocr-enus-det",
+        label: "EN OCR det.onnx (en_us/det.onnx)",
+        relative_dest: "resource/model/ocr/en_us/det.onnx",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v4/zh_cn/det.onnx",
+        size: 4_731_945,
+        sha256: "767e663dded50813dca0abc9a49859e345e0f74a48b387661188f096a9211d74",
+        kind: UpstreamKind::Raw,
+    },
+    PinnedUpstreamFile {
+        id: "ocr-enus-rec",
+        label: "EN OCR rec.onnx (en_us/rec.onnx)",
+        relative_dest: "resource/model/ocr/en_us/rec.onnx",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v4/en_us/rec.onnx",
+        size: 7_656_612,
+        sha256: "af88197ae6ab9f391e59f3f26ad8a6851c1cbbebb91d37834fb7bc21f779a8d7",
+        kind: UpstreamKind::Raw,
+    },
+    PinnedUpstreamFile {
+        id: "ocr-enus-keys",
+        label: "EN OCR keys.txt (en_us/keys.txt)",
+        relative_dest: "resource/model/ocr/en_us/keys.txt",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v4/en_us/keys.txt",
+        size: 190,
+        sha256: "5662df9d2d03f0e8ca0d3b0649d6acbab904b6a14b3d3521463c71c37c668ce3",
+        kind: UpstreamKind::Raw,
+    },
+    PinnedUpstreamFile {
+        id: "ocr-enus-readme",
+        label: "EN OCR README.md (en_us/README.md)",
+        relative_dest: "resource/model/ocr/en_us/README.md",
+        url: "https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v4/en_us/README.md",
+        size: 506,
+        sha256: "dca83a274b29a969ea75be35d2237c085f233efed967e8ef334b24073d56ede5",
+        kind: UpstreamKind::Raw,
+    },
+];
+
+pub const OPTIONAL_REGIONAL_OCR_PACKS: &[RegionalOcrPack] = &[
+    RegionalOcrPack { region: "jp", subdir: "ja_jp", files: PINNED_OCR_JA_JP },
+    RegionalOcrPack { region: "kr", subdir: "ko_kr", files: PINNED_OCR_KO_KR },
+    RegionalOcrPack { region: "tw", subdir: "zh_tw", files: PINNED_OCR_ZH_TW },
+    RegionalOcrPack { region: "en", subdir: "en_us", files: PINNED_OCR_EN_US },
+];
+
+pub fn find_regional_ocr_pack(region_or_subdir: &str) -> Option<&'static RegionalOcrPack> {
+    let norm = region_or_subdir.trim().to_ascii_lowercase();
+    OPTIONAL_REGIONAL_OCR_PACKS.iter().find(|p| {
+        p.region == norm
+            || p.subdir == norm
+            || (p.region == "en" && matches!(norm.as_str(), "na" | "en-us" | "en_us"))
+            || (p.region == "jp" && matches!(norm.as_str(), "ja" | "ja-jp" | "ja_jp"))
+            || (p.region == "kr" && matches!(norm.as_str(), "ko" | "ko-kr" | "ko_kr"))
+            || (p.region == "tw" && matches!(norm.as_str(), "zh-tw" | "zh_tw"))
+    })
+}
 
 pub fn current_platform_arch() -> (&'static str, &'static str) {
     #[cfg(target_os = "android")]
@@ -316,7 +573,14 @@ impl DownloadRoute {
     pub fn direct() -> Self {
         Self {
             id: "direct".into(),
-            label: "GitHub 直连".into(),
+            label: crate::app_lang::tr(
+                "GitHub 直连",
+                "GitHub 直連",
+                "GitHub Direct",
+                "GitHub 直接接続",
+                "GitHub 직접 연결",
+            )
+            .into(),
             is_third_party: false,
             prefix: None,
         }
@@ -325,16 +589,30 @@ impl DownloadRoute {
     pub fn gh_proxy() -> Self {
         Self {
             id: "gh-proxy".into(),
-            label: "gh-proxy.com（第三方加速）".into(),
+            label: crate::app_lang::tr(
+                "gh-proxy.com（第三方加速）",
+                "gh-proxy.com（第三方加速）",
+                "gh-proxy.com (Third-party Proxy)",
+                "gh-proxy.com（サードパーティ加速）",
+                "gh-proxy.com (서드파티 가속)",
+            )
+            .into(),
             is_third_party: true,
             prefix: Some(GH_PROXY_PREFIX.to_string()),
         }
     }
 
     pub fn custom(normalized_prefix: String) -> Self {
+        let label = match crate::app_lang::current_app_lang() {
+            crate::app_lang::AppLang::ZhCn => format!("自定义加速（{normalized_prefix}，第三方）"),
+            crate::app_lang::AppLang::ZhTw => format!("自訂加速（{normalized_prefix}，第三方）"),
+            crate::app_lang::AppLang::EnUs => format!("Custom Proxy ({normalized_prefix}, Third-party)"),
+            crate::app_lang::AppLang::JaJp => format!("カスタム加速（{normalized_prefix}、サードパーティ）"),
+            crate::app_lang::AppLang::KoKr => format!("사용자 지정 가속 ({normalized_prefix}, 서드파티)"),
+        };
         Self {
             id: "custom-proxy".into(),
-            label: format!("自定义加速（{normalized_prefix}，第三方）"),
+            label,
             is_third_party: true,
             prefix: Some(normalized_prefix),
         }
@@ -352,22 +630,69 @@ impl DownloadRoute {
 /// - Must NOT contain query string or fragment
 /// - Ensures trailing slash '/'
 pub fn normalize_custom_proxy_prefix(raw: &str) -> Result<String, String> {
+    use crate::app_lang::tr;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("自定义加速网址不能为空".into());
+        return Err(tr(
+            "自定义加速网址不能为空",
+            "自訂加速網址不能為空",
+            "Custom proxy URL cannot be empty",
+            "カスタム加速 URL を空にすることはできません",
+            "사용자 지정 가속 URL은 비워 둘 수 없습니다",
+        )
+        .into());
     }
-    let parsed = url::Url::parse(trimmed).map_err(|e| format!("无效的网址格式: {e}"))?;
+    let parsed = url::Url::parse(trimmed).map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr(
+                "无效的网址格式",
+                "無效的網址格式",
+                "Invalid URL format",
+                "無効な URL 形式",
+                "잘못된 URL 형식",
+            )
+        )
+    })?;
     if parsed.scheme() != "https" {
-        return Err("自定义加速网址必须使用 https:// 协议".into());
+        return Err(tr(
+            "自定义加速网址必须使用 https:// 协议",
+            "自訂加速網址必須使用 https:// 協定",
+            "Custom proxy URL must use https://",
+            "カスタム加速 URL は https:// を使用する必要があります",
+            "사용자 지정 가속 URL은 https:// 프로토콜을 사용해야 합니다",
+        )
+        .into());
     }
     if parsed.host_str().is_none() {
-        return Err("自定义加速网址缺少主机名".into());
+        return Err(tr(
+            "自定义加速网址缺少主机名",
+            "自訂加速網址缺少主機名稱",
+            "Custom proxy URL is missing a hostname",
+            "カスタム加速 URL にホスト名がありません",
+            "사용자 지정 가속 URL에 호스트 이름이 없습니다",
+        )
+        .into());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("自定义加速网址不允许包含账号或密码".into());
+        return Err(tr(
+            "自定义加速网址不允许包含账号或密码",
+            "自訂加速網址不允許包含帳號或密碼",
+            "Custom proxy URL must not contain credentials",
+            "カスタム加速 URL に認証情報を含めることはできません",
+            "사용자 지정 가속 URL에는 계정이나 비밀번호를 포함할 수 없습니다",
+        )
+        .into());
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err("自定义加速网址不能包含查询参数或锚点".into());
+        return Err(tr(
+            "自定义加速网址不能包含查询参数或锚点",
+            "自訂加速網址不能包含查詢參數或錨點",
+            "Custom proxy URL must not contain query parameters or fragments",
+            "カスタム加速 URL にクエリやフラグメントを含めることはできません",
+            "사용자 지정 가속 URL에는 쿼리 매개변수나 프래그먼트를 포함할 수 없습니다",
+        )
+        .into());
     }
     let mut normalized = parsed.to_string();
     if !normalized.ends_with('/') {
@@ -416,7 +741,14 @@ pub fn validate_accelerator_config(
     } else if config.mode == AcceleratorMode::Proxy
         && config.proxy_provider == ProxyProvider::Custom
     {
-        return Err("选择自定义网址时必须填写有效的 HTTPS 前缀".into());
+        return Err(crate::app_lang::tr(
+            "选择自定义网址时必须填写有效的 HTTPS 前缀",
+            "選擇自訂網址時必須填寫有效的 HTTPS 前綴",
+            "A valid HTTPS prefix is required when using a custom URL",
+            "カスタム URL を使用する場合は有効な HTTPS プレフィックスを入力してください",
+            "사용자 지정 URL 선택 시 유효한 HTTPS 접두사를 입력해야 합니다",
+        )
+        .into());
     } else {
         config.custom_url.clear();
     }
@@ -538,6 +870,8 @@ pub struct AutomationComponentStatus {
     pub failures: Vec<ComponentFailureItem>,
     pub accelerator: GitHubAcceleratorConfig,
     pub has_resumable_cache: bool,
+    #[serde(default)]
+    pub installed_regional_ocr: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -598,13 +932,23 @@ fn sha256_bytes(data: &[u8]) -> String {
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|e| format!("无法打开 {}: {e}", path.display()))?;
+    let mut file = File::open(path).map_err(|e| {
+        format!(
+            "{} {}: {e}",
+            crate::app_lang::tr("无法打开", "無法開啟", "Failed to open", "開けません", "열 수 없음"),
+            path.display()
+        )
+    })?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
+        let n = file.read(&mut buf).map_err(|e| {
+            format!(
+                "{} {}: {e}",
+                crate::app_lang::tr("读取失败", "讀取失敗", "Failed to read", "読み込み失敗", "읽기 실패"),
+                path.display()
+            )
+        })?;
         if n == 0 {
             break;
         }
@@ -619,7 +963,16 @@ fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
             .split('/')
             .any(|seg| matches!(seg, "" | "." | ".."))
     {
-        return Err(format!("不安全的相对路径: {rel}"));
+        return Err(format!(
+            "{}: {rel}",
+            crate::app_lang::tr(
+                "不安全的相对路径",
+                "不安全的相對路徑",
+                "Unsafe relative path",
+                "安全でない相対パス",
+                "안전하지 않은 상대 경로",
+            )
+        ));
     }
     Ok(())
 }
@@ -645,21 +998,38 @@ fn accelerator_config_path(data_dir: &Path) -> PathBuf {
 }
 
 fn atomic_write_bytes(dest: &Path, content: &[u8]) -> Result<(), String> {
+    use crate::app_lang::tr;
     if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败 {}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "{} {}: {e}",
+                tr("创建目录失败", "建立目錄失敗", "Failed to create directory", "ディレクトリ作成失敗", "디렉터리 생성 실패"),
+                parent.display()
+            )
+        })?;
     }
     let tmp = dest.with_extension(format!(
         "tmp-{}-{}",
         std::process::id(),
         now_epoch_ms()
     ));
-    fs::write(&tmp, content).map_err(|e| format!("写入临时文件失败 {}: {e}", tmp.display()))?;
+    fs::write(&tmp, content).map_err(|e| {
+        format!(
+            "{} {}: {e}",
+            tr("写入临时文件失败", "寫入暫存檔失敗", "Failed to write temporary file", "一時ファイル書き込み失敗", "임시 파일 쓰기 실패"),
+            tmp.display()
+        )
+    })?;
     if dest.exists() {
         let _ = fs::remove_file(dest);
     }
     fs::rename(&tmp, dest).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("原子替换 {} 失败: {e}", dest.display())
+        format!(
+            "{} {}: {e}",
+            tr("原子替换失败", "原子取代失敗", "Atomic replace failed for", "アトミック置換失敗", "원자적 교체 실패"),
+            dest.display()
+        )
     })
 }
 
@@ -801,6 +1171,38 @@ pub fn resolve_active_ocr_resource_dir() -> Option<PathBuf> {
     None
 }
 
+pub fn regional_ocr_overlay_dir(data_dir: &Path) -> PathBuf {
+    component_root(data_dir).join("regional-ocr").join("resource")
+}
+
+/// Inspect a `resource` directory and return every installed regional OCR model subdir
+/// (`ja_jp`, `ko_kr`, `zh_tw`, `en_us`) whose `det.onnx`, `rec.onnx`, and `keys.txt` are present.
+pub fn installed_regional_ocr_in_resource(resource_dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for pack in OPTIONAL_REGIONAL_OCR_PACKS {
+        let dir = resource_dir.join("model").join("ocr").join(pack.subdir);
+        if dir.join("det.onnx").is_file()
+            && dir.join("rec.onnx").is_file()
+            && dir.join("keys.txt").is_file()
+        {
+            found.push(pack.subdir.to_string());
+        }
+    }
+    found
+}
+
+/// Resolve the persistent optional regional OCR overlay directory (`resource/model/ocr/<subdir>`)
+/// when at least one optional regional OCR model is installed.
+pub fn resolve_regional_ocr_overlay_dir() -> Option<PathBuf> {
+    let data_dir = crate::commands::utils::get_app_data_dir().ok()?;
+    let dir = regional_ocr_overlay_dir(&data_dir);
+    if !installed_regional_ocr_in_resource(&dir).is_empty() {
+        Some(dir)
+    } else {
+        None
+    }
+}
+
 /// Check whether a given base resource directory already contains valid pinned OCR models
 /// (for example in dev/debug workspaces).
 pub fn resource_dir_has_valid_ocr(resource_dir: &Path) -> bool {
@@ -822,7 +1224,17 @@ pub fn preload_android_maa_dependencies(maafw_dir: &Path) -> Result<(), String> 
     for lib_name in ANDROID_MAA_PRELOAD_ORDER {
         let path = maafw_dir.join(lib_name);
         if !path.is_file() {
-            return Err(format!("自动化组件缺少必要原生库: {}", path.display()));
+            return Err(format!(
+                "{}: {}",
+                crate::app_lang::tr(
+                    "自动化组件缺少必要原生库",
+                    "自動化元件缺少必要原生函式庫",
+                    "Automation component is missing required native library",
+                    "自動化コンポーネントに必要なネイティブライブラリがありません",
+                    "자동화 구성 요소에 필요한 네이티브 라이브러리가 없습니다",
+                ),
+                path.display()
+            ));
         }
         // Android 14+ (API 34+) Safer Dynamic Code Loading requires dynamically loaded .so files
         // in app data storage to be read-only (0444).
@@ -831,8 +1243,13 @@ pub fn preload_android_maa_dependencies(maafw_dir: &Path) -> Result<(), String> 
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o444));
         }
-        let cpath = CString::new(path.to_string_lossy().as_bytes())
-            .map_err(|_| format!("非法库路径: {}", path.display()))?;
+        let cpath = CString::new(path.to_string_lossy().as_bytes()).map_err(|_| {
+            format!(
+                "{}: {}",
+                crate::app_lang::tr("非法库路径", "無效函式庫路徑", "Invalid library path", "無効なライブラリパス", "잘못된 라이브러리 경로"),
+                path.display()
+            )
+        })?;
         let handle = unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
         if handle.is_null() {
             let err_msg = unsafe {
@@ -845,7 +1262,10 @@ pub fn preload_android_maa_dependencies(maafw_dir: &Path) -> Result<(), String> 
                         .into_owned()
                 }
             };
-            return Err(format!("加载原生库 {lib_name} 失败: {err_msg}"));
+            return Err(format!(
+                "{} {lib_name}: {err_msg}",
+                crate::app_lang::tr("加载原生库失败", "載入原生函式庫失敗", "Failed to load native library", "ネイティブライブラリの読み込みに失敗", "네이티브 라이브러리 로드 실패")
+            ));
         }
     }
     Ok(())
@@ -864,7 +1284,18 @@ fn build_public_http_client(timeout_secs: Option<u64>) -> Result<reqwest::Client
     if let Some(secs) = timeout_secs {
         builder = builder.timeout(Duration::from_secs(secs));
     }
-    builder.build().map_err(|e| format!("初始化下载客户端失败: {e}"))
+    builder.build().map_err(|e| {
+        format!(
+            "{}: {e}",
+            crate::app_lang::tr(
+                "初始化下载客户端失败",
+                "初始化下載用戶端失敗",
+                "Failed to initialize download client",
+                "ダウンロードクライアントの初期化に失敗",
+                "다운로드 클라이언트 초기화 실패",
+            )
+        )
+    })
 }
 
 fn looks_like_html_error(content_type: Option<&str>, first_chunk: &[u8]) -> bool {
@@ -949,7 +1380,12 @@ async fn download_single_file_with_routes(
     }
 
     if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建缓存目录失败: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr("创建缓存目录失败", "建立快取目錄失敗", "Failed to create cache directory", "キャッシュディレクトリの作成に失敗", "캐시 디렉터리 생성 실패")
+            )
+        })?;
     }
     let part_path = dest_path.with_extension("part");
     let meta_path = dest_path.with_extension("meta.json");
@@ -996,7 +1432,14 @@ async fn download_single_file_with_routes(
         }
     }
     Err(if last_err.is_empty() {
-        "没有可用的下载线路".into()
+        crate::app_lang::tr(
+            "没有可用的下载线路",
+            "沒有可用的下載線路",
+            "No download routes available",
+            "利用可能なダウンロードルートがありません",
+            "사용 가능한 다운로드 경로가 없습니다",
+        )
+        .into()
     } else {
         last_err
     })
@@ -1022,7 +1465,8 @@ async fn attempt_download_once(
         .ok()
         .and_then(|s| serde_json::from_str::<PartialDownloadMeta>(&s).ok());
     if let (Some(meta), Ok(part_meta)) = (saved_meta.as_ref(), fs::metadata(part_path)) {
-        if meta.sha256 == file.sha256 && part_meta.len() > 0 && part_meta.len() < file.size {
+        let size_limit = if file.size > 0 { file.size } else { MAX_OPTIONAL_OCR_FILE_BYTES };
+        if meta.sha256 == file.sha256 && part_meta.len() > 0 && part_meta.len() < size_limit {
             resume_offset = part_meta.len();
         }
     }
@@ -1041,17 +1485,42 @@ async fn attempt_download_once(
 
     let resp = tokio::time::timeout(Duration::from_secs(STALL_TIMEOUT_SECS), req.send())
         .await
-        .map_err(|_| "连接或响应超时".to_string())?
-        .map_err(|e| format!("网络请求失败: {e}"))?;
+        .map_err(|_| {
+            crate::app_lang::tr(
+                "连接或响应超时",
+                "連線或回應逾時",
+                "Connection or response timed out",
+                "接続または応答がタイムアウトしました",
+                "연결 또는 응답 시간 초과",
+            )
+            .to_string()
+        })?
+        .map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr("网络请求失败", "網路請求失敗", "Network request failed", "ネットワークリクエスト失敗", "네트워크 요청 실패")
+            )
+        })?;
 
     let status = resp.status();
     if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
         let _ = fs::remove_file(part_path);
         let _ = fs::remove_file(meta_path);
-        return Err("断点续传偏移不匹配，已重置缓存".into());
+        return Err(crate::app_lang::tr(
+            "断点续传偏移不匹配，已重置缓存",
+            "斷點續傳偏移不符，已重設快取",
+            "Resume range mismatch; cache has been reset",
+            "レジュームのオフセットが一致しないためキャッシュをリセットしました",
+            "이어받기 오프셋 불일치로 캐시가 초기화되었습니다",
+        )
+        .into());
     }
     if !(status.is_success() || status == reqwest::StatusCode::PARTIAL_CONTENT) {
-        return Err(format!("HTTP 状态异常: {}", status.as_u16()));
+        return Err(format!(
+            "{}: {}",
+            crate::app_lang::tr("HTTP 状态异常", "HTTP 狀態異常", "Unexpected HTTP status", "HTTP ステータス異常", "예기치 않은 HTTP 상태"),
+            status.as_u16()
+        ));
     }
 
     let content_type = resp
@@ -1078,7 +1547,7 @@ async fn attempt_download_once(
             .and_then(|v| v.to_str().ok())
             .and_then(parse_content_range_start)
             .is_some_and(|(start, total)| {
-                start == resume_offset && total.is_none_or(|t| t == file.size)
+                start == resume_offset && total.is_none_or(|t| file.size == 0 || t == file.size)
             });
         let identity_ok = saved_meta.as_ref().is_some_and(|meta| {
             let etag_ok = match (&meta.etag, &resp_etag) {
@@ -1104,9 +1573,19 @@ async fn attempt_download_once(
         OpenOptions::new()
             .append(true)
             .open(part_path)
-            .map_err(|e| format!("打开续传文件失败: {e}"))?
+            .map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    crate::app_lang::tr("打开续传文件失败", "開啟續傳檔案失敗", "Failed to open partial download file", "再開ファイルのオープンに失敗", "이어받기 파일 열기 실패")
+                )
+            })?
     } else {
-        File::create(part_path).map_err(|e| format!("创建临时下载文件失败: {e}"))?
+        File::create(part_path).map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr("创建临时下载文件失败", "建立暫存下載檔案失敗", "Failed to create temporary download file", "一時ダウンロードファイルの作成に失敗", "임시 다운로드 파일 생성 실패")
+            )
+        })?
     };
 
     let meta = PartialDownloadMeta {
@@ -1130,35 +1609,65 @@ async fn attempt_download_once(
     while let Some(chunk_res) =
         tokio::time::timeout(Duration::from_secs(STALL_TIMEOUT_SECS), stream.next())
             .await
-            .map_err(|_| "下载传输停滞超时".to_string())?
+            .map_err(|_| {
+                crate::app_lang::tr(
+                    "下载传输停滞超时",
+                    "下載傳輸停滯逾時",
+                    "Download transfer stalled and timed out",
+                    "ダウンロード転送が停滞しタイムアウトしました",
+                    "다운로드 전송이 중단되어 시간 초과되었습니다",
+                )
+                .to_string()
+            })?
     {
         if COORDINATOR.cancel_requested.load(Ordering::SeqCst) {
             let _ = out_file.flush();
             return Err("CANCELLED".into());
         }
-        let chunk = chunk_res.map_err(|e| format!("读取响应流失败: {e}"))?;
+        let chunk = chunk_res.map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr("读取响应流失败", "讀取回應串流失敗", "Failed to read response stream", "応答ストリームの読み込みに失敗", "응답 스트림 읽기 실패")
+            )
+        })?;
         if !checked_first_chunk {
             checked_first_chunk = true;
             if looks_like_html_error(content_type.as_deref(), &chunk) {
                 drop(out_file);
                 let _ = fs::remove_file(part_path);
                 let _ = fs::remove_file(meta_path);
-                return Err("线路返回了 HTML 错误页而非目标文件".into());
+                return Err(crate::app_lang::tr(
+                    "线路返回了 HTML 错误页而非目标文件",
+                    "線路傳回了 HTML 錯誤頁而非目標檔案",
+                    "Route returned an HTML error page instead of the target file",
+                    "ルートが対象ファイルではなく HTML エラーページを返しました",
+                    "경로에서 대상 파일 대신 HTML 오류 페이지를 반환했습니다",
+                )
+                .into());
             }
         }
-        out_file
-            .write_all(&chunk)
-            .map_err(|e| format!("写入磁盘失败（请检查剩余空间）: {e}"))?;
+        out_file.write_all(&chunk).map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::app_lang::tr(
+                    "写入磁盘失败（请检查剩余空间）",
+                    "寫入磁碟失敗（請檢查剩餘空間）",
+                    "Failed to write to disk (check free space)",
+                    "ディスク書き込みに失敗（空き容量を確認してください）",
+                    "디스크 쓰기 실패(남은 공간을 확인하세요)",
+                )
+            )
+        })?;
         downloaded_this_file = downloaded_this_file.saturating_add(chunk.len() as u64);
         bytes_since_start = bytes_since_start.saturating_add(chunk.len() as u64);
 
-        if downloaded_this_file > file.size {
+        let max_allowed = if file.size > 0 { file.size } else { MAX_OPTIONAL_OCR_FILE_BYTES };
+        if downloaded_this_file > max_allowed {
             drop(out_file);
             let _ = fs::remove_file(part_path);
             let _ = fs::remove_file(meta_path);
             return Err(format!(
-                "文件大小超出预期（预期 {} 字节）",
-                file.size
+                "Downloaded file exceeds expected size limit ({max_allowed} bytes)"
             ));
         }
 
@@ -1172,7 +1681,7 @@ async fn attempt_download_once(
                     state: ComponentLifecycleState::Downloading,
                     phase: "downloading".into(),
                     current_file_id: Some(file.id.into()),
-                    current_file_label: Some(file.label.into()),
+                    current_file_label: Some(file.localized_label().into()),
                     current_route: Some(route.label.clone()),
                     current_route_third_party: route.is_third_party,
                     downloaded_bytes: completed_bytes_before.saturating_add(downloaded_this_file),
@@ -1185,14 +1694,22 @@ async fn attempt_download_once(
             );
         }
     }
-    out_file.flush().map_err(|e| format!("刷盘失败: {e}"))?;
+    out_file.flush().map_err(|e| {
+        format!(
+            "{}: {e}",
+            crate::app_lang::tr("刷盘失败", "重新整理磁碟快取失敗", "Failed to flush file", "ディスクフラッシュに失敗", "디스크 플러시 실패")
+        )
+    })?;
     drop(out_file);
 
-    if downloaded_this_file != file.size {
+    if file.size > 0 && downloaded_this_file != file.size {
         return Err(format!(
-            "下载不完整（已收到 {downloaded_this_file}/{} 字节）",
+            "Incomplete download ({downloaded_this_file}/{} bytes)",
             file.size
         ));
+    }
+    if downloaded_this_file == 0 {
+        return Err("Incomplete download (0 bytes received)".into());
     }
 
     // Strict SHA-256 verification against built-in digest.
@@ -1200,17 +1717,26 @@ async fn attempt_download_once(
     if actual_sha != file.sha256 {
         let _ = fs::remove_file(part_path);
         let _ = fs::remove_file(meta_path);
-        return Err(format!(
-            "SHA-256 校验失败（已丢弃损坏文件）：期望 {}，实际 {}",
-            &file.sha256[..12],
-            &actual_sha[..12]
-        ));
+        let exp = &file.sha256[..12];
+        let act = &actual_sha[..12];
+        return Err(match crate::app_lang::current_app_lang() {
+            crate::app_lang::AppLang::ZhCn => format!("SHA-256 校验失败（已丢弃损坏文件）：期望 {exp}，实际 {act}"),
+            crate::app_lang::AppLang::ZhTw => format!("SHA-256 校驗失敗（已捨棄損毀檔案）：預期 {exp}，實際 {act}"),
+            crate::app_lang::AppLang::EnUs => format!("SHA-256 verification failed (discarded corrupt file): expected {exp}, got {act}"),
+            crate::app_lang::AppLang::JaJp => format!("SHA-256 検証失敗（破損ファイルを破棄）：期待値 {exp}、実際 {act}"),
+            crate::app_lang::AppLang::KoKr => format!("SHA-256 검증 실패(손상된 파일 삭제됨): 예상 {exp}, 실제 {act}"),
+        });
     }
 
     if dest_path.exists() {
         let _ = fs::remove_file(dest_path);
     }
-    fs::rename(part_path, dest_path).map_err(|e| format!("保存校验文件失败: {e}"))?;
+    fs::rename(part_path, dest_path).map_err(|e| {
+        format!(
+            "{}: {e}",
+            crate::app_lang::tr("保存校验文件失败", "儲存校驗檔案失敗", "Failed to save verified file", "検証済みファイルの保存に失敗", "검증된 파일 저장 실패")
+        )
+    })?;
     let _ = fs::remove_file(meta_path);
     Ok(())
 }
@@ -1220,6 +1746,7 @@ async fn attempt_download_once(
 // ============================================================================
 
 fn validate_extracted_binary(platform: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+    use crate::app_lang::tr;
     match platform {
         "android" => {
             if name.ends_with(".so") {
@@ -1228,7 +1755,16 @@ fn validate_extracted_binary(platform: &str, name: &str, bytes: &[u8]) -> Result
                     || &bytes[0..6] != b"\x7fELF\x02\x01"
                     || u16::from_le_bytes([bytes[18], bytes[19]]) != 183
                 {
-                    return Err(format!("原生库架构不匹配（非 Android ARM64 ELF）: {name}"));
+                    return Err(format!(
+                        "{}: {name}",
+                        tr(
+                            "原生库架构不匹配（非 Android ARM64 ELF）",
+                            "原生函式庫架構不符（非 Android ARM64 ELF）",
+                            "Native library architecture mismatch (not Android ARM64 ELF)",
+                            "ネイティブライブラリのアーキテクチャが不一致（Android ARM64 ELF ではありません）",
+                            "네이티브 라이브러리 아키텍처 불일치(Android ARM64 ELF 아님)",
+                        )
+                    ));
                 }
             }
             Ok(())
@@ -1236,7 +1772,16 @@ fn validate_extracted_binary(platform: &str, name: &str, bytes: &[u8]) -> Result
         "windows" => {
             if name.ends_with(".dll") || name.ends_with(".exe") {
                 if bytes.len() < 2 || &bytes[0..2] != b"MZ" {
-                    return Err(format!("无效的 Windows PE 二进制文件: {name}"));
+                    return Err(format!(
+                        "{}: {name}",
+                        tr(
+                            "无效的 Windows PE 二进制文件",
+                            "無效的 Windows PE 二進位檔案",
+                            "Invalid Windows PE binary",
+                            "無効な Windows PE バイナリ",
+                            "잘못된 Windows PE 바이너리",
+                        )
+                    ));
                 }
             }
             Ok(())
@@ -1251,19 +1796,51 @@ fn extract_verified_maa_archive(
     platform: &str,
     recorded_files: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
-    let file = File::open(archive_path)
-        .map_err(|e| format!("无法打开 MaaFramework 压缩包 {}: {e}", archive_path.display()))?;
-    let mut zip =
-        zip::ZipArchive::new(file).map_err(|e| format!("MaaFramework ZIP 格式损坏: {e}"))?;
+    use crate::app_lang::{current_app_lang, tr, AppLang};
+    let file = File::open(archive_path).map_err(|e| {
+        format!(
+            "{} {}: {e}",
+            tr(
+                "无法打开 MaaFramework 压缩包",
+                "無法開啟 MaaFramework 壓縮檔",
+                "Failed to open MaaFramework archive",
+                "MaaFramework アーカイブを開けません",
+                "MaaFramework 압축 파일을 열 수 없음",
+            ),
+            archive_path.display()
+        )
+    })?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr(
+                "MaaFramework ZIP 格式损坏",
+                "MaaFramework ZIP 格式損毀",
+                "Corrupt MaaFramework ZIP archive",
+                "MaaFramework ZIP 形式が破損しています",
+                "MaaFramework ZIP 형식이 손상되었습니다",
+            )
+        )
+    })?;
 
     let allowed_bin: &[&str] = match platform {
         "android" => ANDROID_MAA_ALLOWED_LIBS,
         "windows" => WINDOWS_MAA_ALLOWED_BIN_FILES,
-        other => return Err(format!("不支持的平台: {other}")),
+        other => {
+            return Err(format!(
+                "{}: {other}",
+                tr("不支持的平台", "不支援的平台", "Unsupported platform", "非対応のプラットフォーム", "지원하지 않는 플랫폼")
+            ))
+        }
     };
 
     let maafw_dest = staging_root.join("maafw");
-    fs::create_dir_all(&maafw_dest).map_err(|e| format!("创建 maafw 目录失败: {e}"))?;
+    fs::create_dir_all(&maafw_dest).map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr("创建 maafw 目录失败", "建立 maafw 目錄失敗", "Failed to create maafw directory", "maafw ディレクトリの作成に失敗", "maafw 디렉터리 생성 실패")
+        )
+    })?;
 
     let mut extracted_count = 0usize;
     for idx in 0..zip.len() {
@@ -1280,7 +1857,12 @@ fn extract_verified_maa_archive(
             let file_name = Path::new(&name)
                 .file_name()
                 .and_then(|s| s.to_str())
-                .ok_or_else(|| format!("非法条目名: {name}"))?;
+                .ok_or_else(|| {
+                    format!(
+                        "{}: {name}",
+                        tr("非法条目名", "無效項目名稱", "Invalid archive entry name", "無効なエントリ名", "잘못된 항목 이름")
+                    )
+                })?;
             format!("maafw/{file_name}")
         } else if name == "LICENSE.md" {
             "licenses/MaaFramework.md".to_string()
@@ -1291,16 +1873,25 @@ fn extract_verified_maa_archive(
         };
 
         let mut bytes = Vec::with_capacity(entry.size() as usize);
-        entry
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("解压 {name} 失败: {e}"))?;
+        entry.read_to_end(&mut bytes).map_err(|e| {
+            format!(
+                "{} {name}: {e}",
+                tr("解压失败", "解壓縮失敗", "Failed to extract", "展開失敗", "압축 해제 실패")
+            )
+        })?;
         validate_extracted_binary(platform, &name, &bytes)?;
 
         let out_path = staging_root.join(&target_rel);
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        fs::write(&out_path, &bytes).map_err(|e| format!("写入 {} 失败: {e}", out_path.display()))?;
+        fs::write(&out_path, &bytes).map_err(|e| {
+            format!(
+                "{} {}: {e}",
+                tr("写入失败", "寫入失敗", "Failed to write", "書き込み失敗", "쓰기 실패"),
+                out_path.display()
+            )
+        })?;
         #[cfg(all(target_os = "android", unix))]
         if target_rel.ends_with(".so") {
             use std::os::unix::fs::PermissionsExt;
@@ -1312,10 +1903,14 @@ fn extract_verified_maa_archive(
     }
 
     if extracted_count < allowed_bin.len() {
-        return Err(format!(
-            "MaaFramework 压缩包缺少必要运行库（仅提取 {extracted_count}/{}）",
-            allowed_bin.len()
-        ));
+        let total = allowed_bin.len();
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("MaaFramework 压缩包缺少必要运行库（仅提取 {extracted_count}/{total}）"),
+            AppLang::ZhTw => format!("MaaFramework 壓縮檔缺少必要執行函式庫（僅擷取 {extracted_count}/{total}）"),
+            AppLang::EnUs => format!("MaaFramework archive is missing required runtime libraries (extracted {extracted_count}/{total})"),
+            AppLang::JaJp => format!("MaaFramework アーカイブに必要なランタイムライブラリが不足しています（{extracted_count}/{total} のみ展開）"),
+            AppLang::KoKr => format!("MaaFramework 압축 파일에 필요한 런타임 라이브러리가 부족합니다 ({extracted_count}/{total} 추출됨)"),
+        });
     }
     Ok(())
 }
@@ -1327,49 +1922,83 @@ fn stage_and_activate_component(
     ocr_sources: &BTreeMap<String, PathBuf>,
     source_mode: &str,
 ) -> Result<PathBuf, String> {
+    use crate::app_lang::{current_app_lang, tr, AppLang};
     let (platform, arch) = current_platform_arch();
     let expected_archive = current_maa_archive()?;
 
     // Re-verify ZIP digest before extracting.
     let actual_zip_sha = sha256_file(maa_zip_path)?;
     if actual_zip_sha != expected_archive.sha256 {
-        return Err(format!(
-            "MaaFramework 压缩包 SHA-256 不匹配：期望 {}，实际 {}",
-            &expected_archive.sha256[..12],
-            &actual_zip_sha[..12]
-        ));
+        let exp = &expected_archive.sha256[..12];
+        let act = &actual_zip_sha[..12];
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("MaaFramework 压缩包 SHA-256 不匹配：期望 {exp}，实际 {act}"),
+            AppLang::ZhTw => format!("MaaFramework 壓縮檔 SHA-256 不符：預期 {exp}，實際 {act}"),
+            AppLang::EnUs => format!("MaaFramework archive SHA-256 mismatch: expected {exp}, got {act}"),
+            AppLang::JaJp => format!("MaaFramework アーカイブの SHA-256 が不一致：期待値 {exp}、実際 {act}"),
+            AppLang::KoKr => format!("MaaFramework 압축 파일 SHA-256 불일치: 예상 {exp}, 실제 {act}"),
+        });
     }
 
     let versions = versions_dir(data_dir);
-    fs::create_dir_all(&versions).map_err(|e| format!("创建组件版本目录失败: {e}"))?;
+    fs::create_dir_all(&versions).map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr("创建组件版本目录失败", "建立元件版本目錄失敗", "Failed to create component versions directory", "コンポーネントバージョンディレクトリの作成に失敗", "구성 요소 버전 디렉터리 생성 실패")
+        )
+    })?;
     let nonce = now_epoch_ms();
     let staging = versions.join(format!(".stage-{}-{nonce}", std::process::id()));
-    fs::create_dir_all(&staging).map_err(|e| format!("创建暂存目录失败: {e}"))?;
+    fs::create_dir_all(&staging).map_err(|e| {
+        format!(
+            "{}: {e}",
+            tr("创建暂存目录失败", "建立暫存目錄失敗", "Failed to create staging directory", "ステージングディレクトリの作成に失敗", "스테이징 디렉터리 생성 실패")
+        )
+    })?;
 
     let mut recorded_files = BTreeMap::new();
     let stage_result: Result<(), String> = (|| {
         extract_verified_maa_archive(maa_zip_path, &staging, platform, &mut recorded_files)?;
 
         for ocr in PINNED_OCR_FILES {
-            let src = ocr_sources
-                .get(ocr.id)
-                .ok_or_else(|| format!("缺少 OCR 文件: {}", ocr.relative_dest))?;
-            let bytes =
-                fs::read(src).map_err(|e| format!("读取 {} 失败: {e}", src.display()))?;
+            let src = ocr_sources.get(ocr.id).ok_or_else(|| {
+                format!(
+                    "{}: {}",
+                    tr("缺少 OCR 文件", "缺少 OCR 檔案", "Missing OCR file", "OCR ファイルが不足しています", "OCR 파일 누락"),
+                    ocr.relative_dest
+                )
+            })?;
+            let bytes = fs::read(src).map_err(|e| {
+                format!(
+                    "{} {}: {e}",
+                    tr("读取失败", "讀取失敗", "Failed to read", "読み込み失敗", "읽기 실패"),
+                    src.display()
+                )
+            })?;
             let actual = sha256_bytes(&bytes);
             if actual != ocr.sha256 {
-                return Err(format!(
-                    "OCR 文件 {} 校验失败：期望 {}，实际 {}",
-                    ocr.relative_dest,
-                    &ocr.sha256[..12],
-                    &actual[..12]
-                ));
+                let rel = ocr.relative_dest;
+                let exp = &ocr.sha256[..12];
+                let act = &actual[..12];
+                return Err(match current_app_lang() {
+                    AppLang::ZhCn => format!("OCR 文件 {rel} 校验失败：期望 {exp}，实际 {act}"),
+                    AppLang::ZhTw => format!("OCR 檔案 {rel} 校驗失敗：預期 {exp}，實際 {act}"),
+                    AppLang::EnUs => format!("OCR file {rel} checksum mismatch: expected {exp}, got {act}"),
+                    AppLang::JaJp => format!("OCR ファイル {rel} の検証失敗：期待値 {exp}、実際 {act}"),
+                    AppLang::KoKr => format!("OCR 파일 {rel} 검증 실패: 예상 {exp}, 실제 {act}"),
+                });
             }
             let dest = staging.join(ocr.relative_dest);
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            fs::write(&dest, &bytes).map_err(|e| format!("写入 {} 失败: {e}", dest.display()))?;
+            fs::write(&dest, &bytes).map_err(|e| {
+                format!(
+                    "{} {}: {e}",
+                    tr("写入失败", "寫入失敗", "Failed to write", "書き込み失敗", "쓰기 실패"),
+                    dest.display()
+                )
+            })?;
             recorded_files.insert(ocr.relative_dest.to_string(), actual);
         }
 
@@ -1386,8 +2015,12 @@ fn stage_and_activate_component(
             files: recorded_files,
         };
         let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
-        fs::write(staging.join("installed-manifest.json"), manifest_bytes)
-            .map_err(|e| format!("写入组件清单失败: {e}"))?;
+        fs::write(staging.join("installed-manifest.json"), manifest_bytes).map_err(|e| {
+            format!(
+                "{}: {e}",
+                tr("写入组件清单失败", "寫入元件清單失敗", "Failed to write component manifest", "コンポーネントマニフェストの書き込みに失敗", "구성 요소 매니페스트 쓰기 실패")
+            )
+        })?;
         Ok(())
     })();
 
@@ -1400,18 +2033,25 @@ fn stage_and_activate_component(
     let (valid, missing, corrupt) = verify_version_dir(&staging);
     if !valid {
         let _ = fs::remove_dir_all(&staging);
-        return Err(format!(
-            "暂存组件完整性检查失败（缺失 {} 个，损坏 {} 个）",
-            missing.len(),
-            corrupt.len()
-        ));
+        let m = missing.len();
+        let c = corrupt.len();
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("暂存组件完整性检查失败（缺失 {m} 个，损坏 {c} 个）"),
+            AppLang::ZhTw => format!("暫存元件完整性檢查失敗（缺失 {m} 個，損毀 {c} 個）"),
+            AppLang::EnUs => format!("Staged component integrity check failed ({m} missing, {c} corrupt)"),
+            AppLang::JaJp => format!("ステージングコンポーネントの整合性チェックに失敗（不足 {m} 件、破損 {c} 件）"),
+            AppLang::KoKr => format!("스테이징 구성 요소 무결성 검사 실패 (누락 {m}개, 손상 {c}개)"),
+        });
     }
 
     let version_folder_name = format!("{COMPONENT_VERSION}-{nonce}");
     let final_dir = versions.join(&version_folder_name);
     fs::rename(&staging, &final_dir).map_err(|e| {
         let _ = fs::remove_dir_all(&staging);
-        format!("原子发布组件目录失败: {e}")
+        format!(
+            "{}: {e}",
+            tr("原子发布组件目录失败", "原子發佈元件目錄失敗", "Failed to atomically publish component directory", "コンポーネントディレクトリのアトミック公開に失敗", "구성 요소 디렉터리 원자적 게시 실패")
+        )
     })?;
 
     let prev_pointer = read_active_pointer(data_dir);
@@ -1435,12 +2075,16 @@ fn stage_and_activate_component(
 /// 2. MaaFramework loads & reports version
 /// 3. Resource bundle loads base + OCR overlay without error
 async fn run_post_install_self_check(app: &AppHandle, installed_dir: &Path) -> Result<String, String> {
+    use crate::app_lang::{current_app_lang, tr, AppLang};
     let (ok, missing, corrupt) = verify_version_dir(installed_dir);
     if !ok {
-        return Err(format!(
-            "组件文件完整性自检失败：缺失 {:?}，损坏 {:?}",
-            missing, corrupt
-        ));
+        return Err(match current_app_lang() {
+            AppLang::ZhCn => format!("组件文件完整性自检失败：缺失 {missing:?}，损坏 {corrupt:?}"),
+            AppLang::ZhTw => format!("元件檔案完整性自檢失敗：缺失 {missing:?}，損毀 {corrupt:?}"),
+            AppLang::EnUs => format!("Component integrity self-check failed: missing {missing:?}, corrupt {corrupt:?}"),
+            AppLang::JaJp => format!("コンポーネント整合性セルフチェック失敗：不足 {missing:?}、破損 {corrupt:?}"),
+            AppLang::KoKr => format!("구성 요소 무결성 자가 점검 실패: 누락 {missing:?}, 손상 {corrupt:?}"),
+        });
     }
 
     let maafw_dir = installed_dir.join("maafw");
@@ -1450,7 +2094,18 @@ async fn run_post_install_self_check(app: &AppHandle, installed_dir: &Path) -> R
     let loaded_version =
         crate::commands::maa_core::maa_init(app.clone(), state, Some(maafw_dir.to_string_lossy().to_string()))
             .await
-            .map_err(|e| format!("MaaFramework 原生库加载自检失败: {e}"))?;
+            .map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    tr(
+                        "MaaFramework 原生库加载自检失败",
+                        "MaaFramework 原生函式庫載入自檢失敗",
+                        "MaaFramework native library load self-check failed",
+                        "MaaFramework ネイティブライブラリ読み込みチェックに失敗",
+                        "MaaFramework 네이티브 라이브러리 로드 자가 점검 실패",
+                    )
+                )
+            })?;
 
     // Verify Resource can load base bundle (if available) + OCR overlay bundle cleanly.
     let ocr_dir_clone = ocr_res_dir.clone();
@@ -1460,26 +2115,49 @@ async fn run_post_install_self_check(app: &AppHandle, installed_dir: &Path) -> R
         .filter(|p| p.is_dir());
 
     tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let res = maa_framework::resource::Resource::new()
-            .map_err(|e| format!("创建 MaaResource 失败: {e}"))?;
+        let res = maa_framework::resource::Resource::new().map_err(|e| {
+            format!(
+                "{}: {e}",
+                tr("创建 MaaResource 失败", "建立 MaaResource 失敗", "Failed to create MaaResource", "MaaResource の作成に失敗", "MaaResource 생성 실패")
+            )
+        })?;
         if let Some(base) = base_res_dir {
-            let job = res
-                .post_bundle(&base.to_string_lossy())
-                .map_err(|e| format!("加载基础资源目录失败: {e}"))?;
+            let job = res.post_bundle(&base.to_string_lossy()).map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    tr("加载基础资源目录失败", "載入基礎資源目錄失敗", "Failed to load base resource directory", "基本リソースディレクトリの読み込みに失敗", "기본 리소스 디렉터리 로드 실패")
+                )
+            })?;
             let status = job.wait();
             if status != maa_framework::MaaStatus::SUCCEEDED {
-                return Err(format!("基础资源加载自检未通过: {status:?}"));
+                return Err(format!(
+                    "{}: {status:?}",
+                    tr("基础资源加载自检未通过", "基礎資源載入自檢未通過", "Base resource load self-check failed", "基本リソース読み込みチェック不合格", "기본 리소스 로드 자가 점검 실패")
+                ));
             }
         }
-        let job = res
-            .post_bundle(&ocr_dir_clone.to_string_lossy())
-            .map_err(|e| format!("加载 OCR 资源目录失败: {e}"))?;
+        let job = res.post_bundle(&ocr_dir_clone.to_string_lossy()).map_err(|e| {
+            format!(
+                "{}: {e}",
+                tr("加载 OCR 资源目录失败", "載入 OCR 資源目錄失敗", "Failed to load OCR resource directory", "OCR リソースディレクトリの読み込みに失敗", "OCR 리소스 디렉터리 로드 실패")
+            )
+        })?;
         let status = job.wait();
         if status != maa_framework::MaaStatus::SUCCEEDED {
-            return Err(format!("OCR 资源加载自检未通过: {status:?}"));
+            return Err(format!(
+                "{}: {status:?}",
+                tr("OCR 资源加载自检未通过", "OCR 資源載入自檢未通過", "OCR resource load self-check failed", "OCR リソース読み込みチェック不合格", "OCR 리소스 로드 자가 점검 실패")
+            ));
         }
         if !res.loaded() {
-            return Err("MaaResource 自检状态为未加载".into());
+            return Err(tr(
+                "MaaResource 自检状态为未加载",
+                "MaaResource 自檢狀態為未載入",
+                "MaaResource self-check reports not loaded",
+                "MaaResource のセルフチェックが未読み込み状態です",
+                "MaaResource 자가 점검 상태가 로드되지 않음으로 보고되었습니다",
+            )
+            .into());
         }
         Ok(())
     })
@@ -1600,6 +2278,22 @@ pub fn build_status_snapshot(data_dir: &Path) -> AutomationComponentStatus {
         state = ComponentLifecycleState::Error;
     }
 
+    let mut installed_regional_ocr: Vec<String> = Vec::new();
+    for candidate in [
+        ocr_resource_dir.as_deref().map(PathBuf::from),
+        Some(regional_ocr_overlay_dir(data_dir)),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for subdir in installed_regional_ocr_in_resource(&candidate) {
+            if !installed_regional_ocr.contains(&subdir) {
+                installed_regional_ocr.push(subdir);
+            }
+        }
+    }
+    installed_regional_ocr.sort();
+
     AutomationComponentStatus {
         component_id: COMPONENT_ID.to_string(),
         state,
@@ -1626,6 +2320,7 @@ pub fn build_status_snapshot(data_dir: &Path) -> AutomationComponentStatus {
         failures,
         accelerator,
         has_resumable_cache,
+        installed_regional_ocr,
     }
 }
 
@@ -1687,7 +2382,16 @@ async fn probe_single_endpoint(
                 error: if ok {
                     None
                 } else if is_html {
-                    Some("返回了 HTML 页面而非文件内容".into())
+                    Some(
+                        crate::app_lang::tr(
+                            "返回了 HTML 页面而非文件内容",
+                            "傳回了 HTML 頁面而非檔案內容",
+                            "Returned an HTML page instead of file content",
+                            "ファイル内容ではなく HTML ページが返されました",
+                            "파일 내용 대신 HTML 페이지가 반환되었습니다",
+                        )
+                        .into(),
+                    )
                 } else {
                     Some(format!("HTTP {}", status.as_u16()))
                 },
@@ -1753,7 +2457,14 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
     // Single-flight: concurrent calls await the same lock instead of duplicating downloads.
     let _op_guard = COORDINATOR.op_lock.lock().await;
     if has_running_maa_tasks(&app) {
-        return Err("当前有自动化任务正在运行，请先停止任务再安装或修复组件".into());
+        return Err(crate::app_lang::tr(
+            "当前有自动化任务正在运行，请先停止任务再安装或修复组件",
+            "目前有自動化任務正在執行，請先停止任務再安裝或修復元件",
+            "An automation task is currently running. Stop it before installing or repairing components.",
+            "自動化タスクが実行中です。コンポーネントのインストールや修復の前にタスクを停止してください。",
+            "자동화 작업이 실행 중입니다. 구성 요소를 설치하거나 복구하기 전에 작업을 중지하세요.",
+        )
+        .into());
     }
 
     let data_dir = crate::commands::utils::get_app_data_dir()?;
@@ -1788,7 +2499,7 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
                 state: ComponentLifecycleState::Downloading,
                 phase: "downloading".into(),
                 current_file_id: Some(archive.id.into()),
-                current_file_label: Some(archive.label.into()),
+                current_file_label: Some(archive.localized_label().into()),
                 current_route: routes.first().map(|r| r.label.clone()),
                 current_route_third_party: routes.first().is_some_and(|r| r.is_third_party),
                 downloaded_bytes: completed_bytes,
@@ -1796,7 +2507,16 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
                 speed_bytes_per_sec: 0,
                 completed_files,
                 total_files,
-                message: Some("正在准备 MaaFramework 运行库".into()),
+                message: Some(
+                    crate::app_lang::tr(
+                        "正在准备 MaaFramework 运行库",
+                        "正在準備 MaaFramework 執行函式庫",
+                        "Preparing MaaFramework runtime",
+                        "MaaFramework ランタイムを準備中",
+                        "MaaFramework 런타임 준비 중",
+                    )
+                    .into(),
+                ),
             },
         );
 
@@ -1817,11 +2537,20 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
                 completed_bytes = completed_bytes.saturating_add(archive.size);
                 completed_files += 1;
             }
-            Err(err) if err == "CANCELLED" => return Err("已取消下载（已校验分块已保留）".into()),
+            Err(err) if err == "CANCELLED" => {
+                return Err(crate::app_lang::tr(
+                    "已取消下载（已校验分块已保留）",
+                    "已取消下載（已校驗分塊已保留）",
+                    "Download cancelled (verified chunks retained)",
+                    "ダウンロードをキャンセルしました（検証済みチャンクは保持）",
+                    "다운로드 취소됨(검증된 청크 유지됨)",
+                )
+                .into())
+            }
             Err(err) => {
                 failures.push(ComponentFailureItem {
                     file_id: archive.id.into(),
-                    label: archive.label.into(),
+                    label: archive.localized_label().into(),
                     upstream_url: archive.url.into(),
                     reason: err,
                 });
@@ -1832,7 +2561,14 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
         let mut ocr_sources: BTreeMap<String, PathBuf> = BTreeMap::new();
         for ocr in PINNED_OCR_FILES {
             if COORDINATOR.cancel_requested.load(Ordering::SeqCst) {
-                return Err("已取消下载（已校验分块已保留）".into());
+                return Err(crate::app_lang::tr(
+                    "已取消下载（已校验分块已保留）",
+                    "已取消下載（已校驗分塊已保留）",
+                    "Download cancelled (verified chunks retained)",
+                    "ダウンロードをキャンセルしました（検証済みチャンクは保持）",
+                    "다운로드 취소됨(검증된 청크 유지됨)",
+                )
+                .into());
             }
             if let Some(reused) = find_reusable_local_ocr(&data_dir, ocr) {
                 ocr_sources.insert(ocr.id.into(), reused);
@@ -1860,12 +2596,19 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
                     completed_files += 1;
                 }
                 Err(err) if err == "CANCELLED" => {
-                    return Err("已取消下载（已校验分块已保留）".into());
+                    return Err(crate::app_lang::tr(
+                        "已取消下载（已校验分块已保留）",
+                        "已取消下載（已校驗分塊已保留）",
+                        "Download cancelled (verified chunks retained)",
+                        "ダウンロードをキャンセルしました（検証済みチャンクは保持）",
+                        "다운로드 취소됨(검증된 청크 유지됨)",
+                    )
+                    .into());
                 }
                 Err(err) => {
                     failures.push(ComponentFailureItem {
                         file_id: ocr.id.into(),
-                        label: ocr.label.into(),
+                        label: ocr.localized_label().into(),
                         upstream_url: ocr.url.into(),
                         reason: err,
                     });
@@ -1877,12 +2620,19 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
             if let Ok(mut f) = COORDINATOR.last_failures.lock() {
                 *f = failures.clone();
             }
+            let sep = crate::app_lang::tr("；", "；", "; ", "；", "; ");
             let summary = failures
                 .iter()
                 .map(|x| format!("{}: {}", x.label, x.reason))
                 .collect::<Vec<_>>()
-                .join("；");
-            return Err(format!("部分组件文件下载失败：{summary}"));
+                .join(sep);
+            return Err(match crate::app_lang::current_app_lang() {
+                crate::app_lang::AppLang::ZhCn => format!("部分组件文件下载失败：{summary}"),
+                crate::app_lang::AppLang::ZhTw => format!("部分元件檔案下載失敗：{summary}"),
+                crate::app_lang::AppLang::EnUs => format!("Some component files failed to download: {summary}"),
+                crate::app_lang::AppLang::JaJp => format!("一部のコンポーネントファイルのダウンロードに失敗：{summary}"),
+                crate::app_lang::AppLang::KoKr => format!("일부 구성 요소 파일 다운로드 실패: {summary}"),
+            });
         }
 
         // 3. Extract, verify digests, and atomically activate.
@@ -1892,7 +2642,16 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
                 state: ComponentLifecycleState::Verifying,
                 phase: "extracting".into(),
                 current_file_id: None,
-                current_file_label: Some("正在校验并组装自动化组件".into()),
+                current_file_label: Some(
+                    crate::app_lang::tr(
+                        "正在校验并组装自动化组件",
+                        "正在校驗並組裝自動化元件",
+                        "Verifying and assembling automation component",
+                        "自動化コンポーネントを検証・構築中",
+                        "자동화 구성 요소 검증 및 조립 중",
+                    )
+                    .into(),
+                ),
                 current_route: None,
                 current_route_third_party: false,
                 downloaded_bytes: total_bytes,
@@ -1900,7 +2659,16 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
                 speed_bytes_per_sec: 0,
                 completed_files: total_files,
                 total_files,
-                message: Some("正在校验 SHA-256 并解压运行库与 OCR 模型".into()),
+                message: Some(
+                    crate::app_lang::tr(
+                        "正在校验 SHA-256 并解压运行库与 OCR 模型",
+                        "正在校驗 SHA-256 並解壓縮執行函式庫與 OCR 模型",
+                        "Verifying SHA-256 and extracting runtime and OCR models",
+                        "SHA-256 を検証し、ランタイムと OCR モデルを展開中",
+                        "SHA-256 검증 및 런타임/OCR 모델 압축 해제 중",
+                    )
+                    .into(),
+                ),
             },
         );
 
@@ -1919,7 +2687,16 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
                 state: ComponentLifecycleState::Loading,
                 phase: "self_check".into(),
                 current_file_id: None,
-                current_file_label: Some("正在加载运行库并自检 OCR 资源".into()),
+                current_file_label: Some(
+                    crate::app_lang::tr(
+                        "正在加载运行库并自检 OCR 资源",
+                        "正在載入執行函式庫並自檢 OCR 資源",
+                        "Loading runtime and self-checking OCR resources",
+                        "ランタイムを読み込み、OCR リソースを検証中",
+                        "런타임 로드 및 OCR 리소스 자가 점검 중",
+                    )
+                    .into(),
+                ),
                 current_route: None,
                 current_route_third_party: false,
                 downloaded_bytes: total_bytes,
@@ -1927,7 +2704,16 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
                 speed_bytes_per_sec: 0,
                 completed_files: total_files,
                 total_files,
-                message: Some("正在验证原生库加载与中英文 OCR 模型完整性".into()),
+                message: Some(
+                    crate::app_lang::tr(
+                        "正在验证原生库加载与中英文 OCR 模型完整性",
+                        "正在驗證原生函式庫載入與中英文 OCR 模型完整性",
+                        "Verifying native library load and base OCR model integrity",
+                        "ネイティブライブラリの読み込みと基本 OCR モデルの整合性を検証中",
+                        "네이티브 라이브러리 로드 및 기본 OCR 모델 무결성 검증 중",
+                    )
+                    .into(),
+                ),
             },
         );
 
@@ -1942,6 +2728,21 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
             if let Ok(mut e) = COORDINATOR.last_error.lock() {
                 *e = None;
             }
+            let lang = crate::app_lang::current_app_lang();
+            let ready_msg = match lang {
+                crate::app_lang::AppLang::ZhCn => format!("自动化组件已就绪（MaaFramework {loaded_ver}）"),
+                crate::app_lang::AppLang::ZhTw => format!("自動化元件已就緒（MaaFramework {loaded_ver}）"),
+                crate::app_lang::AppLang::JaJp => format!("自動化コンポーネントの準備完了（MaaFramework {loaded_ver}）"),
+                crate::app_lang::AppLang::KoKr => format!("자동화 구성 요소 준비 완료 (MaaFramework {loaded_ver})"),
+                crate::app_lang::AppLang::EnUs => format!("Automation component ready (MaaFramework {loaded_ver})"),
+            };
+            let done_msg = match lang {
+                crate::app_lang::AppLang::ZhCn => format!("自动化组件安装并自检通过（MaaFramework {loaded_ver}）"),
+                crate::app_lang::AppLang::ZhTw => format!("自動化元件安裝並自檢通過（MaaFramework {loaded_ver}）"),
+                crate::app_lang::AppLang::JaJp => format!("自動化コンポーネントのインストールと検証が完了しました（MaaFramework {loaded_ver}）"),
+                crate::app_lang::AppLang::KoKr => format!("자동화 구성 요소 설치 및 검증 완료 (MaaFramework {loaded_ver})"),
+                crate::app_lang::AppLang::EnUs => format!("Automation component installed and verified (MaaFramework {loaded_ver})"),
+            };
             emit_progress(
                 Some(&app),
                 AutomationComponentProgress {
@@ -1956,14 +2757,14 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
                     speed_bytes_per_sec: 0,
                     completed_files: total_files,
                     total_files,
-                    message: Some(format!("自动化组件已就绪（MaaFramework {loaded_ver}）")),
+                    message: Some(ready_msg),
                 },
             );
             let status = build_status_snapshot(&data_dir);
             Ok(ComponentActionResult {
                 ok: true,
                 requires_restart: COORDINATOR.requires_restart.load(Ordering::SeqCst),
-                message: format!("自动化组件安装并自检通过（MaaFramework {loaded_ver}）"),
+                message: done_msg,
                 status,
             })
         }
@@ -1999,6 +2800,103 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
     }
 }
 
+/// Install an optional regional OCR model pack (`jp`/`ja_jp`, `kr`/`ko_kr`, `tw`/`zh_tw`, `en`/`en_us`)
+/// into the persistent regional OCR overlay directory without affecting base `zh_cn` + `fgaa_en` verification.
+#[tauri::command]
+pub async fn automation_component_install_regional_ocr(
+    app: AppHandle,
+    region: String,
+) -> Result<ComponentActionResult, String> {
+    let pack = find_regional_ocr_pack(&region)
+        .ok_or_else(|| format!("Unsupported regional OCR model: {region}"))?;
+    let _op_guard = COORDINATOR.op_lock.lock().await;
+    let data_dir = crate::commands::utils::get_app_data_dir()?;
+    let accel_cfg = load_accelerator_config(&data_dir);
+    let routes = build_route_plan(&accel_cfg)?;
+    let dl_root = downloads_dir(&data_dir);
+    let client = build_public_http_client(None)?;
+
+    COORDINATOR.cancel_requested.store(false, Ordering::SeqCst);
+    COORDINATOR.busy.store(true, Ordering::SeqCst);
+
+    let total_files = pack.files.len();
+    let total_bytes: u64 = pack.files.iter().map(|f| f.size).sum();
+
+    let run_result: Result<(), String> = async {
+        let mut completed_bytes = 0u64;
+        let mut completed_files = 0usize;
+        let mut sources: Vec<(&PinnedUpstreamFile, PathBuf)> = Vec::new();
+        for file in pack.files {
+            if COORDINATOR.cancel_requested.load(Ordering::SeqCst) {
+                return Err("Cancelled".into());
+            }
+            let dest = dl_root.join(format!("{}-{}.blob", file.id, &file.sha256[..12]));
+            if let Some(reused) = find_reusable_local_ocr(&data_dir, file) {
+                sources.push((file, reused));
+                completed_bytes = completed_bytes.saturating_add(file.size);
+                completed_files += 1;
+                continue;
+            }
+            download_single_file_with_routes(
+                &client,
+                file,
+                &dest,
+                &routes,
+                Some(&app),
+                completed_bytes,
+                total_bytes,
+                completed_files,
+                total_files,
+            )
+            .await?;
+            sources.push((file, dest));
+            completed_bytes = completed_bytes.saturating_add(file.size);
+            completed_files += 1;
+        }
+
+        let overlay_root = regional_ocr_overlay_dir(&data_dir);
+        for (file, src) in sources {
+            let rel = file
+                .relative_dest
+                .strip_prefix("resource/")
+                .unwrap_or(file.relative_dest);
+            let target = overlay_root.join(rel);
+            let bytes = fs::read(&src).map_err(|e| format!("Failed reading {}: {e}", src.display()))?;
+            let actual = sha256_bytes(&bytes);
+            if actual != file.sha256 {
+                return Err(format!("SHA-256 mismatch for {}", file.relative_dest));
+            }
+            atomic_write_bytes(&target, &bytes)?;
+        }
+        Ok(())
+    }
+    .await;
+
+    COORDINATOR.busy.store(false, Ordering::SeqCst);
+    let status = build_status_snapshot(&data_dir);
+    let lang = crate::app_lang::current_app_lang();
+    match run_result {
+        Ok(()) => Ok(ComponentActionResult {
+            ok: true,
+            requires_restart: false,
+            message: match lang {
+                crate::app_lang::AppLang::ZhCn => format!("已安装区域 OCR 模型 ({})", pack.subdir),
+                crate::app_lang::AppLang::ZhTw => format!("已安裝區域 OCR 模型 ({})", pack.subdir),
+                crate::app_lang::AppLang::JaJp => format!("地域 OCR モデルをインストールしました ({})", pack.subdir),
+                crate::app_lang::AppLang::KoKr => format!("지역 OCR 모델 설치 완료 ({})", pack.subdir),
+                crate::app_lang::AppLang::EnUs => format!("Installed regional OCR model ({})", pack.subdir),
+            },
+            status,
+        }),
+        Err(err) => Ok(ComponentActionResult {
+            ok: false,
+            requires_restart: false,
+            message: err,
+            status,
+        }),
+    }
+}
+
 /// Offline import: accepts local official MaaFramework ZIP + local OCR directory
 /// (containing `det.onnx`, `rec.onnx`, `keys.txt`, `README.md`, `LICENSE`, and `fgaa_en/...`
 /// OR the `resource/model/ocr` layout), validates every file against built-in SHA-256 digests,
@@ -2011,16 +2909,43 @@ pub async fn automation_component_import_offline(
 ) -> Result<ComponentActionResult, String> {
     let _op_guard = COORDINATOR.op_lock.lock().await;
     if has_running_maa_tasks(&app) {
-        return Err("当前有自动化任务正在运行，请先停止任务再导入离线组件".into());
+        return Err(crate::app_lang::tr(
+            "当前有自动化任务正在运行，请先停止任务再导入离线组件",
+            "目前有自動化任務正在執行，請先停止任務再匯入離線元件",
+            "An automation task is currently running. Stop it before importing offline components.",
+            "自動化タスクが実行中です。オフラインインポートの前にタスクを停止してください。",
+            "자동화 작업이 실행 중입니다. 오프라인 구성 요소를 가져오기 전에 작업을 중지하세요.",
+        )
+        .into());
     }
     let data_dir = crate::commands::utils::get_app_data_dir()?;
     let zip_path = PathBuf::from(maa_zip_path.trim());
     let ocr_root = PathBuf::from(ocr_dir_path.trim());
     if !zip_path.is_file() {
-        return Err(format!("找不到指定的 MaaFramework ZIP 文件: {}", zip_path.display()));
+        return Err(format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "找不到指定的 MaaFramework ZIP 文件",
+                "找不到指定的 MaaFramework ZIP 檔案",
+                "Specified MaaFramework ZIP file not found",
+                "指定された MaaFramework ZIP ファイルが見つかりません",
+                "지정한 MaaFramework ZIP 파일을 찾을 수 없습니다",
+            ),
+            zip_path.display()
+        ));
     }
     if !ocr_root.is_dir() {
-        return Err(format!("找不到指定的 OCR 目录: {}", ocr_root.display()));
+        return Err(format!(
+            "{}: {}",
+            crate::app_lang::tr(
+                "找不到指定的 OCR 目录",
+                "找不到指定的 OCR 目錄",
+                "Specified OCR directory not found",
+                "指定された OCR ディレクトリが見つかりません",
+                "지정한 OCR 디렉터리를 찾을 수 없습니다",
+            ),
+            ocr_root.display()
+        ));
     }
 
     // Locate each of the 9 pinned OCR files inside ocr_root (supports both `model/ocr` root
@@ -2041,11 +2966,13 @@ pub async fn automation_component_import_offline(
             ocr_root.join(ocr.relative_dest),
         ];
         let found = candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
-            format!(
-                "离线 OCR 目录缺少文件：{}（目录：{}）",
-                under_ocr,
-                ocr_root.display()
-            )
+            match crate::app_lang::current_app_lang() {
+                crate::app_lang::AppLang::ZhCn => format!("离线 OCR 目录缺少文件：{under_ocr}（目录：{}）", ocr_root.display()),
+                crate::app_lang::AppLang::ZhTw => format!("離線 OCR 目錄缺少檔案：{under_ocr}（目錄：{}）", ocr_root.display()),
+                crate::app_lang::AppLang::EnUs => format!("Offline OCR directory is missing file: {under_ocr} (dir: {})", ocr_root.display()),
+                crate::app_lang::AppLang::JaJp => format!("オフライン OCR ディレクトリにファイルがありません：{under_ocr}（ディレクトリ：{}）", ocr_root.display()),
+                crate::app_lang::AppLang::KoKr => format!("오프라인 OCR 디렉터리에 파일이 누락되었습니다: {under_ocr} (디렉터리: {})", ocr_root.display()),
+            }
         })?;
         ocr_sources.insert(ocr.id.to_string(), found);
     }
@@ -2061,7 +2988,13 @@ pub async fn automation_component_import_offline(
     let final_res = match stage_res {
         Ok(installed_dir) => run_post_install_self_check(&app, &installed_dir)
             .await
-            .map(|ver| format!("离线导入并自检通过（MaaFramework {ver}）")),
+            .map(|ver| match crate::app_lang::current_app_lang() {
+                crate::app_lang::AppLang::ZhCn => format!("离线导入并自检通过（MaaFramework {ver}）"),
+                crate::app_lang::AppLang::ZhTw => format!("離線匯入並自檢通過（MaaFramework {ver}）"),
+                crate::app_lang::AppLang::EnUs => format!("Offline import and self-check passed (MaaFramework {ver})"),
+                crate::app_lang::AppLang::JaJp => format!("オフラインインポートとセルフチェック完了（MaaFramework {ver}）"),
+                crate::app_lang::AppLang::KoKr => format!("오프라인 가져오기 및 자가 점검 완료 (MaaFramework {ver})"),
+            }),
         Err(e) => Err(e),
     };
     COORDINATOR.busy.store(false, Ordering::SeqCst);
@@ -2113,9 +3046,23 @@ pub async fn automation_component_verify(app: AppHandle) -> Result<ComponentActi
                 status.state,
                 ComponentLifecycleState::Installed | ComponentLifecycleState::Ready
             ) {
-                "本地工作区自动化组件完整".into()
+                crate::app_lang::tr(
+                    "本地工作区自动化组件完整",
+                    "本機工作區自動化元件完整",
+                    "Local workspace automation components are intact",
+                    "ローカルワークスペースの自動化コンポーネントは正常です",
+                    "로컬 작업 공간 자동화 구성 요소가 정상입니다",
+                )
+                .into()
             } else {
-                "尚未安装自动化组件".into()
+                crate::app_lang::tr(
+                    "尚未安装自动化组件",
+                    "尚未安裝自動化元件",
+                    "Automation component is not installed yet",
+                    "自動化コンポーネントはまだインストールされていません",
+                    "자동화 구성 요소가 아직 설치되지 않았습니다",
+                )
+                .into()
             },
             status,
         });
@@ -2130,7 +3077,13 @@ pub async fn automation_component_verify(app: AppHandle) -> Result<ComponentActi
             Ok(ComponentActionResult {
                 ok: true,
                 requires_restart: false,
-                message: format!("自动化组件校验与自检通过（MaaFramework {ver}）"),
+                message: match crate::app_lang::current_app_lang() {
+                    crate::app_lang::AppLang::ZhCn => format!("自动化组件校验与自检通过（MaaFramework {ver}）"),
+                    crate::app_lang::AppLang::ZhTw => format!("自動化元件校驗與自檢通過（MaaFramework {ver}）"),
+                    crate::app_lang::AppLang::EnUs => format!("Automation component verification passed (MaaFramework {ver})"),
+                    crate::app_lang::AppLang::JaJp => format!("自動化コンポーネントの検証とセルフチェック完了（MaaFramework {ver}）"),
+                    crate::app_lang::AppLang::KoKr => format!("자동화 구성 요소 검증 및 자가 점검 통과 (MaaFramework {ver})"),
+                },
                 status,
             })
         }
@@ -2153,23 +3106,48 @@ pub async fn automation_component_verify(app: AppHandle) -> Result<ComponentActi
 pub async fn automation_component_rollback(app: AppHandle) -> Result<ComponentActionResult, String> {
     let _op_guard = COORDINATOR.op_lock.lock().await;
     if has_running_maa_tasks(&app) {
-        return Err("当前有自动化任务正在运行，请先停止任务再回退组件版本".into());
+        return Err(crate::app_lang::tr(
+            "当前有自动化任务正在运行，请先停止任务再回退组件版本",
+            "目前有自動化任務正在執行，請先停止任務再回退元件版本",
+            "An automation task is currently running. Stop it before rolling back component versions.",
+            "自動化タスクが実行中です。ロールバックの前にタスクを停止してください。",
+            "자동화 작업이 실행 중입니다. 구성 요소 버전을 롤백하기 전에 작업을 중지하세요.",
+        )
+        .into());
     }
     let data_dir = crate::commands::utils::get_app_data_dir()?;
     let Some(pointer) = read_active_pointer(&data_dir) else {
-        return Err("没有可回退的组件版本".into());
+        return Err(crate::app_lang::tr(
+            "没有可回退的组件版本",
+            "沒有可回退的元件版本",
+            "No component version available to roll back",
+            "ロールバック可能なコンポーネントバージョンがありません",
+            "롤백할 수 있는 구성 요소 버전이 없습니다",
+        )
+        .into());
     };
     let Some(prev) = pointer.previous_version.clone() else {
-        return Err("没有上一个可用组件版本可供回退".into());
+        return Err(crate::app_lang::tr(
+            "没有上一个可用组件版本可供回退",
+            "沒有上一個可用元件版本可供回退",
+            "No previous component version available to roll back to",
+            "ロールバック先となる前のコンポーネントバージョンがありません",
+            "롤백할 이전 구성 요소 버전이 없습니다",
+        )
+        .into());
     };
     let prev_dir = versions_dir(&data_dir).join(&prev);
     let (ok, missing, corrupt) = verify_version_dir(&prev_dir);
     if !ok {
-        return Err(format!(
-            "上一版本目录已损坏，无法回退（缺失 {} 个，损坏 {} 个）",
-            missing.len(),
-            corrupt.len()
-        ));
+        let m = missing.len();
+        let c = corrupt.len();
+        return Err(match crate::app_lang::current_app_lang() {
+            crate::app_lang::AppLang::ZhCn => format!("上一版本目录已损坏，无法回退（缺失 {m} 个，损坏 {c} 个）"),
+            crate::app_lang::AppLang::ZhTw => format!("上一版本目錄已損毀，無法回退（缺失 {m} 個，損毀 {c} 個）"),
+            crate::app_lang::AppLang::EnUs => format!("Previous version directory is corrupt and cannot be rolled back ({m} missing, {c} corrupt)"),
+            crate::app_lang::AppLang::JaJp => format!("前のバージョンのディレクトリが破損しているためロールバックできません（不足 {m} 件、破損 {c} 件）"),
+            crate::app_lang::AppLang::KoKr => format!("이전 버전 디렉터리가 손상되어 롤백할 수 없습니다 (누락 {m}개, 손상 {c}개)"),
+        });
     }
 
     let next_pointer = ActiveComponentPointer {
@@ -2189,9 +3167,21 @@ pub async fn automation_component_rollback(app: AppHandle) -> Result<ComponentAc
         ok: true,
         requires_restart: already_loaded,
         message: if already_loaded {
-            format!("已切换回组件版本 {prev}，因运行库已在进程中加载，重启应用后生效")
+            match crate::app_lang::current_app_lang() {
+                crate::app_lang::AppLang::ZhCn => format!("已切换回组件版本 {prev}，因运行库已在进程中加载，重启应用后生效"),
+                crate::app_lang::AppLang::ZhTw => format!("已切換回元件版本 {prev}，因執行函式庫已在處理程序中載入，重啟應用程式後生效"),
+                crate::app_lang::AppLang::EnUs => format!("Switched back to component version {prev}. Restart the app for the loaded runtime to update."),
+                crate::app_lang::AppLang::JaJp => format!("コンポーネントバージョン {prev} に切り替えました。ランタイムが読み込み済みのためアプリ再起動後に反映されます。"),
+                crate::app_lang::AppLang::KoKr => format!("구성 요소 버전 {prev}(으)로 전환되었습니다. 런타임이 이미 로드되어 있어 앱 재시작 후 적용됩니다."),
+            }
         } else {
-            format!("已回退至组件版本 {prev}（运行库与 OCR 模型已同步回退）")
+            match crate::app_lang::current_app_lang() {
+                crate::app_lang::AppLang::ZhCn => format!("已回退至组件版本 {prev}（运行库与 OCR 模型已同步回退）"),
+                crate::app_lang::AppLang::ZhTw => format!("已回退至元件版本 {prev}（執行函式庫與 OCR 模型已同步回退）"),
+                crate::app_lang::AppLang::EnUs => format!("Rolled back to component version {prev} (runtime and OCR models restored)"),
+                crate::app_lang::AppLang::JaJp => format!("コンポーネントバージョン {prev} にロールバックしました（ランタイムと OCR モデルを復元）"),
+                crate::app_lang::AppLang::KoKr => format!("구성 요소 버전 {prev}(으)로 롤백되었습니다 (런타임 및 OCR 모델 복원)"),
+            }
         },
         status,
     })

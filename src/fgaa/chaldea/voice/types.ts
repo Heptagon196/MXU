@@ -51,27 +51,27 @@ export interface VoiceModelStaticSpec {
 export const VOICE_MODEL_SPECS: Record<VoiceModelId, VoiceModelStaticSpec> = {
   small: {
     id: 'small',
-    titleZh: 'Small · 均衡',
+    titleZh: 'Small · Balanced',
     titleEn: 'Small · Balanced',
-    actualModelName: 'Whisper Small 多语言 Q5_1',
+    actualModelName: 'Whisper Small Multilingual Q5_1',
     filename: 'ggml-small-q5_1.bin',
     repo: 'ggerganov/whisper.cpp',
     revision: '5359861c739e955e79d9a303bcbc70fb988958b1',
     expectedBytes: 190085487,
     sha256: 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb',
-    downloadSizeLabel: '190.1 MB（181.3 MiB）',
+    downloadSizeLabel: '190.1 MB (181.3 MiB)',
     recommendedFreeStorageBytes: 450 * 1024 * 1024,
     recommendedFreeStorageLabel: '450 MiB',
     recommendedFreeMemoryBytes: Math.round(1.5 * 1024 * 1024 * 1024),
-    recommendedFreeMemoryLabel: '约 1.5 GiB 以上',
-    windowsSpec: '64 位四核 CPU，8 GB 内存',
-    androidSpec: 'ARM64，6 GB 内存起',
-    whoFor: '想少下载、先在手机试用，或设备可用内存有限',
-    usageTip: '优先兼顾占用与耗时',
+    recommendedFreeMemoryLabel: '~1.5 GiB+',
+    windowsSpec: '64-bit quad-core CPU, 8 GB RAM',
+    androidSpec: 'ARM64, 6 GB RAM+',
+    whoFor: 'Smaller download, mobile trial, or limited available memory',
+    usageTip: 'Balanced footprint and speed',
   },
   kotoba: {
     id: 'kotoba',
-    titleZh: 'Kotoba · 日语优先',
+    titleZh: 'Kotoba · Japanese First',
     titleEn: 'Kotoba · Japanese First',
     actualModelName: 'Kotoba Whisper v2.0 Q5_0',
     filename: 'ggml-kotoba-whisper-v2.0-q5_0.bin',
@@ -79,15 +79,15 @@ export const VOICE_MODEL_SPECS: Record<VoiceModelId, VoiceModelStaticSpec> = {
     revision: 'e3a0cf6a62b95911703cfb97d819292e058f12c3',
     expectedBytes: 537819875,
     sha256: '4a3b92192b5d3578ff854a5876213e2e27af0c2d357492c2d14271e82c303658',
-    downloadSizeLabel: '537.8 MB（512.9 MiB）',
+    downloadSizeLabel: '537.8 MB (512.9 MiB)',
     recommendedFreeStorageBytes: Math.round(1.2 * 1024 * 1024 * 1024),
     recommendedFreeStorageLabel: '1.2 GiB',
     recommendedFreeMemoryBytes: 3 * 1024 * 1024 * 1024,
-    recommendedFreeMemoryLabel: '约 3 GiB 以上',
-    windowsSpec: '64 位六核或以上 CPU，16 GB 内存',
-    androidSpec: '较新的高性能 ARM64，建议 12 GB 内存',
-    whoFor: '主要转写日语，在电脑或内存充足的手机上使用',
-    usageTip: '日语专用，资源消耗更高，建议先试一条',
+    recommendedFreeMemoryLabel: '~3 GiB+',
+    windowsSpec: '64-bit 6-core+ CPU, 16 GB RAM',
+    androidSpec: 'Modern ARM64, 12 GB RAM recommended',
+    whoFor: 'Japanese-focused transcription on PC or high-memory mobile devices',
+    usageTip: 'Japanese-specialized with higher resource usage; test one line first',
   },
 };
 
@@ -357,7 +357,45 @@ export interface VoiceSyncImportResult {
 // Frontend Display & Audio Playback Types
 // ============================================================================
 
-export type VoiceCaptionSourceKind = 'upstream' | 'small' | 'kotoba' | 'manual';
+export type VoiceCaptionSourceKind =
+  | 'upstream'
+  | 'manual'
+  | 'small'
+  | 'kotoba'
+  | 'community_proofread'
+  | 'community_asr';
+
+export type VoiceZhSourceKind =
+  | 'upstream'
+  | 'local_manual'
+  | 'ai'
+  | 'community_proofread'
+  | 'community_ai';
+
+export interface VoiceSourceProvenanceInfo {
+  sourceLabel: string;
+  sourceId?: string;
+  author?: string | null;
+  model?: string | null;
+  quality?: string;
+  origin?: string;
+  originUrl?: string | null;
+  updatedAt?: string | null;
+  stale?: boolean;
+}
+
+export interface CommunityVoiceAlternative {
+  textJp: string;
+  origin: string;
+  sourceLabel: string;
+  sourceId?: string;
+  author?: string | null;
+  model?: string | null;
+  updatedAt?: string | null;
+  audioContentSha256?: string;
+  unreliable?: boolean;
+  notes?: string;
+}
 
 export interface VoiceAudioPlaySegment {
   index: number;
@@ -383,10 +421,26 @@ export interface ResolvedVoiceLineDisplay {
   jpSourceKind: VoiceCaptionSourceKind | null;
   /** Model ID backing the effective ASR text if applicable. */
   jpModelId: VoiceModelId | null;
-  /** Effective Chinese text shown (upstream CN prioritized over AI translation). */
+  /** Effective Chinese text shown (upstream CN prioritized over manual/community/AI translation). */
   displayZh: string | null;
   /** Source label for Chinese text. */
-  zhSourceKind: 'upstream' | 'ai' | null;
+  zhSourceKind: VoiceZhSourceKind | null;
+  /** Provenance details for the effective JP caption (for tooltips/popovers). */
+  jpProvenance?: VoiceSourceProvenanceInfo | null;
+  /** Provenance details for the effective ZH caption (for tooltips/popovers). */
+  zhProvenance?: VoiceSourceProvenanceInfo | null;
+  /** True when the displayed ZH translation is marked stale relative to current JP text. */
+  zhStale?: boolean;
+  /** Primary community JP transcript available for this line (for display and side-by-side comparison). */
+  communityTranscript?: CommunityVoiceAlternative | null;
+  /** Additional community JP transcript alternatives if multiple sources provide this line. */
+  communityAlternatives?: CommunityVoiceAlternative[];
+  /** True when a community JP transcript is available for this line. */
+  hasCommunityTranscript?: boolean;
+  /** True when community `audioContentSha256` differs from locally cached audio hash (§2.2 B #3). */
+  audioShaMismatch?: boolean;
+  /** True when at least two distinct transcript sources (Small / Kotoba / Community) can be compared. */
+  hasComparableSources?: boolean;
   /** True when the displayed ASR transcript is flagged unreliable (short shout / silence / loop). */
   unreliable: boolean;
   unreliableReasons: string[];

@@ -3,7 +3,16 @@ import { useShellNavigationStore } from '@/fgaa/shellNavigationStore';
 import { globalGroups, fineTuneGroups } from '@/fgaa/globalSettings';
 import { chaldeaGroups } from '@/fgaa/chaldeaSettings';
 import { PiDescription } from './PiContent';
-import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  useMemo,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { useTranslation } from 'react-i18next';
@@ -71,6 +80,22 @@ interface SettingsPageProps {
 }
 
 const NO_EXTRA_SECTIONS: ExtraSection[] = [];
+
+const SettingsNestedSubpageContext = createContext<(() => () => void) | null>(null);
+
+/**
+ * Registers that a child settings view (depth >= 2) is currently rendering its own
+ * SettingsSubpageHeader so SettingsPage can suppress its outer depth=1 inline header
+ * on non-Android narrow viewports (<768px) and avoid stacked back bars.
+ * Android is unaffected because ProductShell manages the single mobile top bar by depth.
+ */
+export function useSettingsNestedSubpage(active: boolean) {
+  const register = useContext(SettingsNestedSubpageContext);
+  useEffect(() => {
+    if (!active || !register) return;
+    return register();
+  }, [active, register]);
+}
 
 interface RenderSettingsSection extends InterfaceSettingSection {
   resolvedLabel: string;
@@ -237,7 +262,15 @@ export function SettingsPage({
   const [editingAccent, setEditingAccent] = useState<CustomAccent | null>(null);
   const [pendingDeleteAccentId, setPendingDeleteAccentId] = useState<string | null>(null);
   const [undoDeletedAccent, setUndoDeletedAccent] = useState<CustomAccent | null>(null);
+  const [nestedSubpageCount, setNestedSubpageCount] = useState(0);
   const undoTimerRef = useRef<number | null>(null);
+
+  const registerNestedSubpage = useCallback(() => {
+    setNestedSubpageCount((c) => c + 1);
+    return () => {
+      setNestedSubpageCount((c) => Math.max(0, c - 1));
+    };
+  }, []);
 
   const openCreateAccentModal = useCallback(() => {
     setEditingAccent(null);
@@ -346,8 +379,8 @@ export function SettingsPage({
       icon: Paintbrush,
       iconTone: 'accent',
       label: t('settings.appearance'),
-      subtitle: '语言、明暗主题、强调色、皮肤与背景',
-      keywords: ['外观', '语言', '主题', '暗色', '浅色', '强调色', '皮肤', '背景', 'appearance', 'theme', 'accent', 'language'],
+      subtitle: t('fgaa:settingsHub.appearanceSubtitle'),
+      keywords: [t('settings.appearance'), t('fgaa:settingsHub.appearanceSubtitle'), 'appearance', 'theme', 'accent', 'language'],
     });
     list.push({
       id: 'general',
@@ -356,9 +389,9 @@ export function SettingsPage({
       iconTone: 'slate',
       label: t('settings.general'),
       subtitle: android
-        ? '避让挖孔、截图帧率、日志清理与删除确认'
-        : '启动行为、截图帧率、日志清理与删除确认',
-      keywords: ['常规', '通用', '刘海', '挖孔', '帧率', '启动', '通知', '确认', '日志', 'general', 'cutout'],
+        ? t('fgaa:settingsHub.generalSubtitleAndroid')
+        : t('fgaa:settingsHub.generalSubtitleDesktop'),
+      keywords: [t('settings.general'), 'general', 'cutout', 'fps', 'startup', 'log'],
     });
     if (settingsSections.length > 0) {
       list.push({
@@ -367,8 +400,8 @@ export function SettingsPage({
         icon: LayoutGrid,
         iconTone: 'emerald',
         label: t('settings.taskSettings'),
-        subtitle: '项目接口定义的全局任务选项',
-        keywords: ['任务设置', '全局选项', ...settingsSections.map((s) => s.resolvedLabel)],
+        subtitle: t('fgaa:settingsHub.taskSettingsSubtitle'),
+        keywords: [t('settings.taskSettings'), ...settingsSections.map((s) => s.resolvedLabel)],
       });
     }
     list.push({
@@ -376,26 +409,17 @@ export function SettingsPage({
       group: 'system',
       icon: Activity,
       iconTone: 'amber',
-      label: '下载与更新',
-      subtitle: '自动化组件（MaaFramework + OCR）、GitHub 下载加速、更新检查与诊断',
+      label: t('fgaa:settingsHub.maintenanceLabel'),
+      subtitle: t('fgaa:settingsHub.maintenanceSubtitle'),
       keywords: [
-        '下载',
-        '更新',
-        '自动化组件',
+        t('fgaa:settingsHub.maintenanceLabel'),
+        t('fgaa:settingsHub.maintenanceSubtitle'),
         'maa',
         'maaframework',
         'ocr',
         'github',
         'gh-proxy',
-        '代理',
-        '加速',
-        '离线导入',
-        '诊断',
-        '日志',
-        '调试',
-        '修复',
-        '回滚',
-        '版本',
+        'proxy',
         'update',
         'debug',
         'diagnostics',
@@ -407,13 +431,13 @@ export function SettingsPage({
       group: 'system',
       icon: Globe,
       iconTone: 'slate',
-      label: android ? t('webserver.title') : '网络与快捷工具',
+      label: android ? t('webserver.title') : t('fgaa:settingsHub.connectivityLabel'),
       subtitle: android
-        ? '局域网 WebUI 远程访问服务'
+        ? t('fgaa:settingsHub.webServerSubtitle')
         : `${t('webserver.title')} · ${t('settings.hotkeys')}`,
       keywords: android
-        ? ['web', '服务', '远程', 'webserver']
-        : ['web', '服务', '远程', '快捷键', '热键', 'hotkey', 'webserver'],
+        ? ['web', 'webserver', t('webserver.title')]
+        : ['web', 'hotkey', 'webserver', t('webserver.title'), t('settings.hotkeys')],
     });
     list.push({
       id: 'about',
@@ -421,8 +445,8 @@ export function SettingsPage({
       icon: Info,
       iconTone: 'slate',
       label: t('about.title'),
-      subtitle: '版本信息、致谢与开源许可',
-      keywords: ['关于', '版本', '许可', '开源', 'about', 'license'],
+      subtitle: t('fgaa:settingsHub.aboutSubtitle'),
+      keywords: [t('about.title'), 'about', 'license', 'version'],
     });
     return list;
   }, [extraSections, settingsSections, t]);
@@ -473,11 +497,11 @@ export function SettingsPage({
     const fgaCat = categories.find((c) => c.id === 'fgaa-fga');
     if (fgaCat) {
       const nestedEntries: { title: string; sub: string; kw: string }[] = [
-        { title: t('fgaa:globals.groups.storage'), sub: 'storage', kw: '存储 目录 助战图库 录像 storage' },
-        { title: t('fgaa:globals.groups.advanced'), sub: 'advanced', kw: '高级 advanced' },
-        { title: t('fgaa:globals.fineTune'), sub: 'fineTune', kw: '微调 参数 延迟 滑动 助战 fine tune' },
+        { title: t('fgaa:globals.groups.storage'), sub: 'storage', kw: 'storage support recordings' },
+        { title: t('fgaa:globals.groups.advanced'), sub: 'advanced', kw: 'advanced' },
+        { title: t('fgaa:globals.fineTune'), sub: 'fineTune', kw: 'fine tune timing delay swipe support' },
         ...(android
-          ? [{ title: 'Android 运行时与权限', sub: 'android', kw: 'android shizuku 无障碍 截屏 屏保 权限 独立屏' }]
+          ? [{ title: t('fgaa:globals.androidRuntimeTitle'), sub: 'android', kw: 'android shizuku accessibility capture screensaver' }]
           : []),
       ];
       for (const item of nestedEntries) {
@@ -523,8 +547,8 @@ export function SettingsPage({
     if (chaldeaCat) {
       const chaldeaVoiceEntry = {
         key: 'chaldea-sub:voice',
-        title: t('fgaa:chaldeaSettings.voice', { defaultValue: '从者语音' }),
-        kw: '从者语音 语音转写 whisper kotoba small asr 离线转写 模型下载 hf-mirror 本机试转 voice transcription',
+        title: t('fgaa:chaldeaSettings.voice'),
+        kw: 'whisper kotoba small asr hf-mirror voice transcription',
       };
       if (`${chaldeaVoiceEntry.title} ${chaldeaVoiceEntry.kw}`.toLowerCase().includes(q)) {
         hits.push({
@@ -558,18 +582,18 @@ export function SettingsPage({
       const syncKeywords = [
         {
           key: 'webdav',
-          title: t('fgaa:sync.connection.sectionTitle', { defaultValue: 'WebDAV 连接与客户端加密' }),
-          kw: 'webdav 同步 备份 云端 加密 口令 sync backup cloud encryption passphrase',
+          title: t('fgaa:sync.connection.sectionTitle'),
+          kw: 'webdav sync backup cloud encryption passphrase',
         },
         {
           key: 'scopes',
-          title: t('fgaa:sync.scopes.sectionTitle', { defaultValue: '同步范围与附件粒度' }),
-          kw: '同步范围 附件 截图 个人报告 wifi 仅wifi 定时 计划 scope attachment screenshot',
+          title: t('fgaa:sync.scopes.sectionTitle'),
+          kw: 'scope attachment screenshot wifi schedule',
         },
         {
           key: 'recovery',
-          title: t('fgaa:sync.recovery.sectionTitle', { defaultValue: '本地恢复点与单向备份' }),
-          kw: '恢复点 回滚 单向备份 冲突 解绑 清除云端 recovery rollback conflict unbind',
+          title: t('fgaa:sync.recovery.sectionTitle'),
+          kw: 'recovery rollback conflict unbind',
         },
       ];
       for (const item of syncKeywords) {
@@ -591,18 +615,18 @@ export function SettingsPage({
       const ugcKeywords = [
         {
           key: 'sources',
-          title: t('fgaa:ugc.settings.sourcesSection', { defaultValue: 'GitHub Discussions 社区源' }),
-          kw: '社区 订阅 广场 合集 github discussions ugc community subscription collection plaza',
+          title: t('fgaa:ugc.settings.sourcesSection'),
+          kw: 'github discussions ugc community subscription collection plaza',
         },
         {
           key: 'token',
-          title: t('fgaa:ugc.settings.tokenSection', { defaultValue: 'GitHub 个人访问令牌（PAT）' }),
-          kw: 'github pat token 令牌 投稿 凭据 credential',
+          title: t('fgaa:ugc.settings.tokenSection'),
+          kw: 'github pat token credential',
         },
         {
           key: 'proxy',
-          title: t('fgaa:ugc.settings.proxySection', { defaultValue: '社区网络与代理' }),
-          kw: '代理 网络 proxy network skill 外部技能',
+          title: t('fgaa:ugc.settings.proxySection'),
+          kw: 'proxy network skill',
         },
       ];
       for (const item of ugcKeywords) {
@@ -648,9 +672,9 @@ export function SettingsPage({
   );
 
   const groupMeta: { id: 'core' | 'app' | 'system'; title: string }[] = [
-    { id: 'core', title: '核心功能' },
-    { id: 'app', title: '外观与常规' },
-    { id: 'system', title: '系统与维护' },
+    { id: 'core', title: t('fgaa:settingsHub.groupCore') },
+    { id: 'app', title: t('fgaa:settingsHub.groupApp') },
+    { id: 'system', title: t('fgaa:settingsHub.groupSystem') },
   ];
 
   const renderCategoryContent = (categoryId: string) => {
@@ -691,7 +715,7 @@ export function SettingsPage({
             {maintenanceExtra}
             <SettingsCollapsibleCard
               title={t('debug.title')}
-              subtitle="运行日志导出、开发者诊断与底层选项"
+              subtitle={t('fgaa:settingsHub.debugSubtitle')}
               defaultOpen={!android}
             >
               <div className="p-4">
@@ -706,7 +730,7 @@ export function SettingsPage({
           <div className="space-y-4">
             <SettingsCollapsibleCard
               title={t('webserver.title')}
-              subtitle="局域网 WebUI 远程访问服务"
+              subtitle={t('fgaa:settingsHub.webServerSubtitle')}
               defaultOpen
             >
               <div className="p-4">
@@ -716,7 +740,7 @@ export function SettingsPage({
             {!android && (
               <SettingsCollapsibleCard
                 title={t('settings.hotkeys')}
-                subtitle="桌面端全局启动与停止快捷键"
+                subtitle={t('fgaa:settingsHub.hotkeysSubtitle')}
                 defaultOpen
               >
                 <div className="p-4">
@@ -748,18 +772,18 @@ export function SettingsPage({
         role="searchbox"
         value={searchQuery}
         onChange={(e) => setSearchQuery(e.target.value)}
-        placeholder="搜索设置项（如：微调、密钥、镜像、主题、屏保…）"
-        aria-label="搜索设置"
-        className={`${settingsInputClass} pl-9 pr-9`}
+        placeholder={t('fgaa:settingsHub.searchPlaceholder')}
+        aria-label={t('fgaa:settingsHub.searchAria')}
+        className={`${settingsInputClass} pl-9 pr-11`}
       />
       {searchQuery && (
         <button
           type="button"
-          aria-label="清除搜索"
+          aria-label={t('fgaa:settingsHub.clearSearch')}
           onClick={() => setSearchQuery('')}
-          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+          className="absolute right-0.5 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-md text-text-muted hover:bg-bg-hover hover:text-text-primary"
         >
-          <X className="h-3.5 w-3.5" />
+          <X className="h-4 w-4" />
         </button>
       )}
     </div>
@@ -777,14 +801,14 @@ export function SettingsPage({
           closeGlobalDrawer();
         }}
         className={clsx(
-          'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors',
+          'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors',
           active && selectedCategory === null
             ? 'bg-accent/15 font-medium text-accent'
             : 'text-text-primary hover:bg-bg-hover',
         )}
       >
         <LayoutGrid className="h-4 w-4 shrink-0" />
-        <span>全部设置与搜索</span>
+        <span>{t('fgaa:settingsHub.allSettingsAndSearch')}</span>
       </button>
       {categories.map((item) => {
         const Icon = item.icon;
@@ -797,7 +821,7 @@ export function SettingsPage({
             aria-current={isActive ? 'location' : undefined}
             onClick={() => openCategory(item.id)}
             className={clsx(
-              'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors',
+              'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors',
               isActive
                 ? 'bg-accent/15 font-medium text-accent'
                 : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
@@ -818,17 +842,21 @@ export function SettingsPage({
         <div className="flex items-center gap-3 px-4 py-3 bg-bg-secondary border-b border-border">
           {isMobile && !android && (
             <button
+              type="button"
               ref={menuButtonRef}
               onClick={() => setDrawerOpen(true)}
-              className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
+              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-2 hover:bg-bg-hover transition-colors"
               aria-label={t('settings.openNav')}
             >
               <Menu className="w-5 h-5 text-text-secondary" />
             </button>
           )}
           <button
+            type="button"
             onClick={onClose ?? (() => setCurrentPage('main'))}
-            className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
+            aria-label={t('fgaa:shell.backAria')}
+            title={t('fgaa:shell.backAria')}
+            className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-2 hover:bg-bg-hover transition-colors"
           >
             <ArrowLeft className="w-5 h-5 text-text-secondary" />
           </button>
@@ -862,7 +890,9 @@ export function SettingsPage({
             {searchQuery.trim() ? (
               <div className="space-y-1">
                 {searchHits.length === 0 ? (
-                  <p className="px-2 py-4 text-center text-xs text-text-muted">未找到匹配的设置项</p>
+                  <p className="px-2 py-4 text-center text-xs text-text-muted">
+                    {t('fgaa:settingsHub.noSearchResults')}
+                  </p>
                 ) : (
                   searchHits.map((hit) => {
                     const HitIcon = hit.icon;
@@ -933,10 +963,12 @@ export function SettingsPage({
                 {searchBar}
 
                 {searchQuery.trim() ? (
-                  <SettingsSectionBlock title={`搜索结果 (${searchHits.length})`}>
+                  <SettingsSectionBlock
+                    title={t('fgaa:settingsHub.searchResultsTitle', { count: searchHits.length })}
+                  >
                     {searchHits.length === 0 ? (
                       <div className="p-6 text-center text-xs text-text-muted">
-                        没有找到与「{searchQuery}」匹配的设置项
+                        {t('fgaa:settingsHub.noSearchResultsForQuery', { query: searchQuery })}
                       </div>
                     ) : (
                       searchHits.map((hit) => (
@@ -977,7 +1009,7 @@ export function SettingsPage({
           ) : (
             /* Level 2: Focused Category Detail View (full-height flex so inner SettingsPaneLayout docks footer cleanly) */
             <div className="flex h-full min-h-0 flex-1 flex-col">
-              {isMobile && activeCategoryMeta && (
+              {isMobile && activeCategoryMeta && (android || nestedSubpageCount === 0) && (
                 <SettingsSubpageHeader
                   headerId="settings:cat"
                   depth={1}
@@ -1000,9 +1032,11 @@ export function SettingsPage({
                   </div>
                 </div>
               )}
-              <div className="min-h-0 flex-1 overflow-hidden">
-                {selectedCategory && renderCategoryContent(selectedCategory)}
-              </div>
+              <SettingsNestedSubpageContext.Provider value={registerNestedSubpage}>
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  {selectedCategory && renderCategoryContent(selectedCategory)}
+                </div>
+              </SettingsNestedSubpageContext.Provider>
             </div>
           )}
         </div>

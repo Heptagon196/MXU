@@ -8,6 +8,7 @@ use super::detection::{is_webview2_disabled, is_webview2_installed};
 use super::dialog::CustomDialog;
 use super::LOG_TARGET;
 use log::{info, warn};
+use mxu_lib::app_lang::{system_app_lang, AppLang};
 use mxu_lib::early_log;
 use std::io::Read;
 use std::os::windows::process::CommandExt;
@@ -33,10 +34,28 @@ fn get_arch_info() -> Result<(&'static str, &'static str), String> {
     match std::env::consts::ARCH {
         "x86_64" => Ok(("x64", GUID_X64)),
         "aarch64" => Ok(("arm64", GUID_ARM64)),
-        other => Err(format!(
-            "不支持的 CPU 架构: {}。当前应用仅支持 64 位 Windows（x64、ARM64），请在 64 位系统上运行。",
-            other
-        )),
+        other => Err(match system_app_lang() {
+            AppLang::ZhCn => format!(
+                "不支持的 CPU 架构: {}。当前应用仅支持 64 位 Windows（x64、ARM64），请在 64 位系统上运行。",
+                other
+            ),
+            AppLang::ZhTw => format!(
+                "不支援的 CPU 架構: {}。目前應用程式僅支援 64 位元 Windows（x64、ARM64），請在 64 位元系統上執行。",
+                other
+            ),
+            AppLang::JaJp => format!(
+                "未対応の CPU アーキテクチャです: {}。64 ビット Windows（x64 / ARM64）のみ対応しています。",
+                other
+            ),
+            AppLang::KoKr => format!(
+                "지원하지 않는 CPU 아키텍처입니다: {}. 64비트 Windows(x64, ARM64)만 지원합니다.",
+                other
+            ),
+            AppLang::EnUs => format!(
+                "Unsupported CPU architecture: {}. Only 64-bit Windows (x64, ARM64) is supported.",
+                other
+            ),
+        }),
     }
 }
 
@@ -52,50 +71,152 @@ pub fn get_webview2_runtime_dir() -> Result<PathBuf, String> {
 /// 验证运行时目录包含关键可执行文件
 fn validate_runtime_dir(runtime_dir: &std::path::Path) -> Result<(), String> {
     if !runtime_dir.join("msedgewebview2.exe").exists() {
-        return Err(
-            "解压后的 WebView2 运行时目录不完整（未找到 msedgewebview2.exe）。\n\
-            请删除 cache/webview2_runtime/ 目录后重启程序重试。"
-                .to_string(),
-        );
+        return Err(system_app_lang()
+            .pick(
+                "解压后的 WebView2 运行时目录不完整（未找到 msedgewebview2.exe）。\n请删除 cache/webview2_runtime/ 目录后重启程序重试。",
+                "解壓後的 WebView2 執行階段目錄不完整（找不到 msedgewebview2.exe）。\n請刪除 cache/webview2_runtime/ 目錄後重新啟動程式再試。",
+                "The extracted WebView2 runtime directory is incomplete (msedgewebview2.exe not found).\nPlease delete cache/webview2_runtime/ and restart the application.",
+                "展開された WebView2 ランタイムディレクトリが不完全です（msedgewebview2.exe が見つかりません）。\ncache/webview2_runtime/ を削除してからアプリを再起動してください。",
+                "압축 해제된 WebView2 런타임 디렉터리가 불완전합니다(msedgewebview2.exe를 찾을 수 없음).\ncache/webview2_runtime/ 폴더를 삭제한 후 앱을 다시 시작하세요.",
+            )
+            .to_string());
     }
     Ok(())
 }
 
 fn show_download_failed_dialog(error: &str) {
+    let lang = system_app_lang();
+    let title = lang.pick(
+        "WebView2 下载失败",
+        "WebView2 下載失敗",
+        "WebView2 Download Failed",
+        "WebView2 ダウンロード失敗",
+        "WebView2 다운로드 실패",
+    );
     match get_arch_info() {
         Ok((arch_label, _)) => {
             let cab_name = format!(
                 "Microsoft.WebView2.FixedVersionRuntime.{}.{}.cab",
                 WEBVIEW2_VERSION, arch_label
             );
-            let message = format!(
-                "系统 WebView2 不可用，下载独立 WebView2 运行时失败：\r\n\
-                 {}\r\n\r\n\
-                 【方法一】检查网络连接后重启程序重试\r\n\r\n\
-                 【方法二】手动下载 cab 文件并放到程序同目录\r\n\
-                 1. 前往 https://aka.ms/webview2installer\r\n\
-                    选择 \"Fixed Version\" 下载对应架构（{}）的 cab 文件\r\n\
-                 2. 将下载的 cab 文件（文件名类似 {}）\r\n\
-                    放到本程序 exe 所在目录下\r\n\
-                 3. 重启程序，将自动检测并解压使用\r\n\r\n\
-                 【方法三】手动安装系统 WebView2 运行时\r\n\
-                 前往 https://aka.ms/webview2installer\r\n\
-                 下载 Evergreen Bootstrapper，运行安装后重启电脑即可",
-                error, arch_label, cab_name
-            );
-            CustomDialog::show_error("WebView2 下载失败", &message);
+            let message = match lang {
+                AppLang::ZhCn => format!(
+                    "系统 WebView2 不可用，下载独立 WebView2 运行时失败：\r\n\
+                     {}\r\n\r\n\
+                     【方法一】检查网络连接后重启程序重试\r\n\r\n\
+                     【方法二】手动下载 cab 文件并放到程序同目录\r\n\
+                     1. 前往 https://aka.ms/webview2installer\r\n\
+                        选择 \"Fixed Version\" 下载对应架构（{}）的 cab 文件\r\n\
+                     2. 将下载的 cab 文件（文件名类似 {}）\r\n\
+                        放到本程序 exe 所在目录下\r\n\
+                     3. 重启程序，将自动检测并解压使用\r\n\r\n\
+                     【方法三】手动安装系统 WebView2 运行时\r\n\
+                     前往 https://aka.ms/webview2installer\r\n\
+                     下载 Evergreen Bootstrapper，运行安装后重启电脑即可",
+                    error, arch_label, cab_name
+                ),
+                AppLang::ZhTw => format!(
+                    "系統 WebView2 無法使用，下載獨立 WebView2 執行階段失敗：\r\n\
+                     {}\r\n\r\n\
+                     【方法一】檢查網路連線後重新啟動程式再試\r\n\r\n\
+                     【方法二】手動下載 cab 檔案並放到程式同目錄\r\n\
+                     1. 前往 https://aka.ms/webview2installer\r\n\
+                        選擇 \"Fixed Version\" 下載對應架構（{}）的 cab 檔案\r\n\
+                     2. 將下載的 cab 檔案（檔名類似 {}）\r\n\
+                        放到本程式 exe 所在目錄下\r\n\
+                     3. 重新啟動程式，將自動偵測並解壓使用\r\n\r\n\
+                     【方法三】手動安裝系統 WebView2 執行階段\r\n\
+                     前往 https://aka.ms/webview2installer\r\n\
+                     下載 Evergreen Bootstrapper，執行安裝後重新啟動電腦即可",
+                    error, arch_label, cab_name
+                ),
+                AppLang::JaJp => format!(
+                    "システムの WebView2 が利用できず、独立版 WebView2 ランタイムのダウンロードに失敗しました：\r\n\
+                     {}\r\n\r\n\
+                     【方法 1】ネットワーク接続を確認してアプリを再起動してください\r\n\r\n\
+                     【方法 2】cab ファイルを手動ダウンロードしてアプリと同じフォルダに配置\r\n\
+                     1. https://aka.ms/webview2installer を開き、\r\n\
+                        \"Fixed Version\" から対応アーキテクチャ（{}）の cab をダウンロード\r\n\
+                     2. ダウンロードした cab（例: {}）を本アプリの exe と同じフォルダに配置\r\n\
+                     3. アプリを再起動すると自動的に展開されます\r\n\r\n\
+                     【方法 3】システム WebView2 ランタイムを手動インストール\r\n\
+                     https://aka.ms/webview2installer から Evergreen Bootstrapper をダウンロードしてインストールしてください",
+                    error, arch_label, cab_name
+                ),
+                AppLang::KoKr => format!(
+                    "시스템 WebView2를 사용할 수 없으며 독립 WebView2 런타임 다운로드에 실패했습니다:\r\n\
+                     {}\r\n\r\n\
+                     [방법 1] 네트워크 연결을 확인한 뒤 앱을 다시 시작하세요\r\n\r\n\
+                     [방법 2] cab 파일을 수동으로 다운로드하여 앱 폴더에 배치\r\n\
+                     1. https://aka.ms/webview2installer 에서\r\n\
+                        \"Fixed Version\"의 해당 아키텍처({}) cab 파일을 다운로드\r\n\
+                     2. 다운로드한 cab 파일(예: {})을 exe 파일과 같은 폴더에 복사\r\n\
+                     3. 앱을 다시 시작하면 자동으로 압축 해제됩니다\r\n\r\n\
+                     [방법 3] 시스템 WebView2 런타임 수동 설치\r\n\
+                     https://aka.ms/webview2installer 에서 Evergreen Bootstrapper를 다운로드하여 설치하세요",
+                    error, arch_label, cab_name
+                ),
+                AppLang::EnUs => format!(
+                    "System WebView2 is unavailable and downloading the standalone WebView2 Runtime failed:\r\n\
+                     {}\r\n\r\n\
+                     [Option 1] Check your network connection and restart the app.\r\n\r\n\
+                     [Option 2] Manually place the Fixed Version .cab next to the executable:\r\n\
+                     1. Visit https://aka.ms/webview2installer\r\n\
+                        and download the Fixed Version .cab for {}\r\n\
+                     2. Place the downloaded .cab (e.g. {})\r\n\
+                        in the same directory as this executable\r\n\
+                     3. Restart the app to extract and use it automatically\r\n\r\n\
+                     [Option 3] Install the system WebView2 Runtime:\r\n\
+                     Visit https://aka.ms/webview2installer,\r\n\
+                     run the Evergreen Bootstrapper, then restart your PC.",
+                    error, arch_label, cab_name
+                ),
+            };
+            CustomDialog::show_error(title, &message);
         }
         Err(arch_err) => {
-            let message = format!(
-                "系统 WebView2 不可用，下载独立 WebView2 运行时失败：\r\n\
-                 {}\r\n\r\n\
-                 此外，无法判断当前系统架构：{}\r\n\r\n\
-                 【手动安装系统 WebView2 运行时】\r\n\
-                 前往 https://aka.ms/webview2installer\r\n\
-                 下载 Evergreen Bootstrapper，运行安装后重启电脑即可",
-                error, arch_err
-            );
-            CustomDialog::show_error("WebView2 下载失败", &message);
+            let message = match lang {
+                AppLang::ZhCn => format!(
+                    "系统 WebView2 不可用，下载独立 WebView2 运行时失败：\r\n\
+                     {}\r\n\r\n\
+                     此外，无法判断当前系统架构：{}\r\n\r\n\
+                     【手动安装系统 WebView2 运行时】\r\n\
+                     前往 https://aka.ms/webview2installer\r\n\
+                     下载 Evergreen Bootstrapper，运行安装后重启电脑即可",
+                    error, arch_err
+                ),
+                AppLang::ZhTw => format!(
+                    "系統 WebView2 無法使用，下載獨立 WebView2 執行階段失敗：\r\n\
+                     {}\r\n\r\n\
+                     此外，無法判斷目前系統架構：{}\r\n\r\n\
+                     【手動安裝系統 WebView2 執行階段】\r\n\
+                     前往 https://aka.ms/webview2installer\r\n\
+                     下載 Evergreen Bootstrapper，執行安裝後重新啟動電腦即可",
+                    error, arch_err
+                ),
+                AppLang::JaJp => format!(
+                    "システムの WebView2 が利用できず、独立版ランタイムのダウンロードに失敗しました：\r\n\
+                     {}\r\n\r\n\
+                     システムアーキテクチャの判定にも失敗しました: {}\r\n\r\n\
+                     https://aka.ms/webview2installer から Evergreen Bootstrapper を手動インストールしてください。",
+                    error, arch_err
+                ),
+                AppLang::KoKr => format!(
+                    "시스템 WebView2를 사용할 수 없으며 독립 런타임 다운로드에 실패했습니다:\r\n\
+                     {}\r\n\r\n\
+                     시스템 아키텍처 확인 실패: {}\r\n\r\n\
+                     https://aka.ms/webview2installer 에서 Evergreen Bootstrapper를 수동 설치하세요.",
+                    error, arch_err
+                ),
+                AppLang::EnUs => format!(
+                    "System WebView2 is unavailable and downloading the standalone WebView2 Runtime failed:\r\n\
+                     {}\r\n\r\n\
+                     Additionally, CPU architecture could not be determined: {}\r\n\r\n\
+                     Please visit https://aka.ms/webview2installer and install the Evergreen Bootstrapper.",
+                    error, arch_err
+                ),
+            };
+            CustomDialog::show_error(title, &message);
         }
     }
 }
@@ -327,9 +448,22 @@ fn try_extract_local_cab(runtime_dir: &std::path::Path) -> Option<Result<(), Str
     // 如果在操作过程中文件被外部删除/修改（TOCTOU），视为 cab 不可用并回退到在线下载
     if let Some(cab_path) = matched {
         info!("检测到本地 WebView2 cab 文件: {}", cab_path.display());
+        let lang = system_app_lang();
         let progress_dialog = CustomDialog::new_progress(
-            "正在解压 WebView2",
-            "检测到本地 WebView2 运行时 cab 文件，正在解压...",
+            lang.pick(
+                "正在解压 WebView2",
+                "正在解壓 WebView2",
+                "Extracting WebView2",
+                "WebView2 を展開中",
+                "WebView2 압축 해제 중",
+            ),
+            lang.pick(
+                "检测到本地 WebView2 运行时 cab 文件，正在解压...",
+                "偵測到本機 WebView2 執行階段 cab 檔案，正在解壓...",
+                "Local WebView2 runtime .cab detected, extracting...",
+                "ローカルの WebView2 cab ファイルを検出しました。展開しています...",
+                "로컬 WebView2 런타임 cab 파일을 감지했습니다. 압축 해제 중...",
+            ),
         );
 
         let result = extract_cab_to_runtime(&cab_path, runtime_dir);
@@ -355,16 +489,52 @@ fn try_extract_local_cab(runtime_dir: &std::path::Path) -> Option<Result<(), Str
 
     // 仅存在不匹配的 cab，弹窗提示
     if let Some(cab_arch) = mismatched_arch {
-        CustomDialog::show_error(
+        let lang = system_app_lang();
+        let title = lang.pick(
             "WebView2 架构不匹配",
-            &format!(
+            "WebView2 架構不符",
+            "WebView2 Architecture Mismatch",
+            "WebView2 アーキテクチャ不一致",
+            "WebView2 아키텍처 불일치",
+        );
+        let msg = match lang {
+            AppLang::ZhCn => format!(
                 "检测到本地 WebView2 运行时 cab 文件，但架构不匹配：\r\n\
                  文件架构: {}\r\n\
                  系统架构: {}\r\n\r\n\
                  将忽略该文件并尝试在线下载正确版本。",
                 cab_arch, expected_arch
             ),
-        );
+            AppLang::ZhTw => format!(
+                "偵測到本機 WebView2 執行階段 cab 檔案，但架構不符：\r\n\
+                 檔案架構: {}\r\n\
+                 系統架構: {}\r\n\r\n\
+                 將忽略該檔案並嘗試線上線下載正確版本。",
+                cab_arch, expected_arch
+            ),
+            AppLang::JaJp => format!(
+                "ローカルの WebView2 cab ファイルを検出しましたが、アーキテクチャが一致しません：\r\n\
+                 ファイル: {}\r\n\
+                 システム: {}\r\n\r\n\
+                 このファイルを無視して正しいバージョンのダウンロードを試みます。",
+                cab_arch, expected_arch
+            ),
+            AppLang::KoKr => format!(
+                "로컬 WebView2 cab 파일을 감지했으나 아키텍처가 일치하지 않습니다:\r\n\
+                 파일 아키텍처: {}\r\n\
+                 시스템 아키텍처: {}\r\n\r\n\
+                 이 파일을 무시하고 올바른 버전을 온라인으로 다운로드합니다.",
+                cab_arch, expected_arch
+            ),
+            AppLang::EnUs => format!(
+                "A local WebView2 runtime .cab was found, but its architecture does not match:\r\n\
+                 File architecture: {}\r\n\
+                 System architecture: {}\r\n\r\n\
+                 This file will be ignored and the matching runtime will be downloaded instead.",
+                cab_arch, expected_arch
+            ),
+        };
+        CustomDialog::show_error(title, &msg);
     }
 
     None
@@ -398,9 +568,22 @@ pub fn download_and_extract() -> Result<(), String> {
         "本地 cab 不可用，开始从 CDN 下载 WebView2: {}",
         download_url
     );
+    let lang = system_app_lang();
     let progress_dialog = CustomDialog::new_progress(
-        "正在下载 WebView2",
-        "系统 WebView2 不可用，正在下载独立 WebView2...",
+        lang.pick(
+            "正在下载 WebView2",
+            "正在下載 WebView2",
+            "Downloading WebView2",
+            "WebView2 をダウンロード中",
+            "WebView2 다운로드 중",
+        ),
+        lang.pick(
+            "系统 WebView2 不可用，正在下载独立 WebView2...",
+            "系統 WebView2 無法使用，正在下載獨立 WebView2...",
+            "System WebView2 is unavailable. Downloading standalone WebView2...",
+            "システム WebView2 が利用できないため、独立版をダウンロードしています...",
+            "시스템 WebView2를 사용할 수 없어 독립 WebView2를 다운로드하는 중...",
+        ),
     );
 
     let temp_dir = std::env::temp_dir();
@@ -450,17 +633,26 @@ pub fn download_and_extract() -> Result<(), String> {
             if last_ui_update.elapsed() >= std::time::Duration::from_millis(200) {
                 last_ui_update = std::time::Instant::now();
                 if let Some(ref pw) = progress_dialog {
+                    let prefix = lang.pick(
+                        "正在下载独立 WebView2...",
+                        "正在下載獨立 WebView2...",
+                        "Downloading standalone WebView2...",
+                        "独立版 WebView2 をダウンロード中...",
+                        "독립 WebView2 다운로드 중...",
+                    );
                     if total_size > 0 {
                         let percent = ((downloaded as f64 / total_size as f64) * 100.0) as u32;
                         pw.set_progress(percent);
                         pw.set_status(format!(
-                            "正在下载独立 WebView2... {:.1} MB / {:.1} MB",
+                            "{} {:.1} MB / {:.1} MB",
+                            prefix,
                             downloaded as f64 / 1024.0 / 1024.0,
                             total_size as f64 / 1024.0 / 1024.0
                         ));
                     } else {
                         pw.set_status(format!(
-                            "正在下载独立 WebView2... {:.1} MB",
+                            "{} {:.1} MB",
+                            prefix,
                             downloaded as f64 / 1024.0 / 1024.0
                         ));
                     }
@@ -485,7 +677,16 @@ pub fn download_and_extract() -> Result<(), String> {
     // 更新进度：解压中
     if let Some(ref pw) = progress_dialog {
         pw.set_progress(100);
-        pw.set_status("正在解压...".to_string());
+        pw.set_status(
+            lang.pick(
+                "正在解压...",
+                "正在解壓...",
+                "Extracting...",
+                "展開中...",
+                "압축 해제 중...",
+            )
+            .to_string(),
+        );
     }
 
     // 解压 cab 文件
@@ -518,28 +719,63 @@ pub fn ensure_webview2() -> bool {
     // 检测 WebView2 是否被禁用，弹窗提示后继续走独立运行时流程
     if let Some(reason) = is_webview2_disabled() {
         early_log::warn(LOG_TARGET, &format!("系统 WebView2 已被禁用: {}", reason));
-        CustomDialog::show_error(
+        let lang = system_app_lang();
+        let title = lang.pick(
             "系统 WebView2 已被禁用",
-            &format!(
+            "系統 WebView2 已被停用",
+            "System WebView2 Is Disabled",
+            "システム WebView2 が無効化されています",
+            "시스템 WebView2가 비활성화됨",
+        );
+        let body = match lang {
+            AppLang::ZhCn => format!(
                 "检测到系统 WebView2 已被禁用：\r\n{}\r\n\r\n\
                  【什么是 WebView2？】\r\n\
-                 WebView2 是微软提供的网页渲染组件，本程序依赖它来\r\n\
-                 显示界面。如果 WebView2 被禁用，程序将无法正常运行。\r\n\r\n\
+                 WebView2 是微软提供的网页渲染组件，本程序依赖它来显示界面。\r\n\r\n\
                  【如何解决？】\r\n\
-                 方法一：如果使用了 Edge Blocker 等工具\r\n\
-                 - 打开 Edge Blocker，点击\"Unblock\"解除禁用\r\n\
-                 - 或删除注册表中的 IFEO 拦截项\r\n\r\n\
-                 方法二：修改组策略（需要管理员权限）\r\n\
-                 1. 按 Win + R，输入 gpedit.msc\r\n\
-                 2. 导航到：计算机配置 > 管理模板 > Microsoft Edge WebView2\r\n\
-                 3. 将相关策略设置为\"未配置\"或\"已启用\"\r\n\r\n\
-                 方法三：加入我们的 QQ 群，获取帮助和支持\r\n\
-                 - 群号可在我们的官网或文档底部找到\r\n\r\n\
+                 方法一：如果使用了 Edge Blocker 等工具，请解除禁用或删除注册表中的 IFEO 拦截项。\r\n\
+                 方法二：修改组策略（gpedit.msc > 计算机配置 > 管理模板 > Microsoft Edge WebView2）。\r\n\r\n\
                  点击确定后将尝试下载独立 WebView2 运行时以继续运行。\r\n\
-                 若想恢复使用系统 WebView2，请删除 exe 目录下的 cache/webview2_runtime 文件夹",
+                 若想恢复使用系统 WebView2，请删除 exe 目录下的 cache/webview2_runtime 文件夹。",
                 reason
             ),
-        );
+            AppLang::ZhTw => format!(
+                "偵測到系統 WebView2 已被停用：\r\n{}\r\n\r\n\
+                 【什麼是 WebView2？】\r\n\
+                 WebView2 是微軟提供的網頁渲染元件，本程式需要它來顯示介面。\r\n\r\n\
+                 【如何解決？】\r\n\
+                 方法一：若曾使用 Edge Blocker 等工具，請解除封鎖或刪除登錄檔中的 IFEO 攔截項。\r\n\
+                 方法二：修改群組原則（gpedit.msc > 電腦設定 > 系統管理範本 > Microsoft Edge WebView2）。\r\n\r\n\
+                 按一下「確定」後將嘗試下載獨立 WebView2 執行階段以繼續執行。\r\n\
+                 若想恢復使用系統 WebView2，請刪除 exe 目錄下的 cache/webview2_runtime 資料夾。",
+                reason
+            ),
+            AppLang::JaJp => format!(
+                "システムの WebView2 が無効化されています：\r\n{}\r\n\r\n\
+                 WebView2 は Microsoft が提供する画面描画コンポーネントで、本アプリの動作に必要です。\r\n\
+                 Edge Blocker 等のツールやグループポリシーで無効化されている場合は解除してください。\r\n\r\n\
+                 OK を押すと独立版 WebView2 ランタイムのダウンロードを試みます。\r\n\
+                 システム WebView2 に戻す場合は cache/webview2_runtime フォルダを削除してください。",
+                reason
+            ),
+            AppLang::KoKr => format!(
+                "시스템 WebView2가 비활성화되어 있습니다:\r\n{}\r\n\r\n\
+                 WebView2는 이 앱의 UI 표시에 필요한 Microsoft 렌더링 구성 요소입니다.\r\n\
+                 Edge Blocker 또는 그룹 정책으로 차단된 경우 차단을 해제해 주세요.\r\n\r\n\
+                 확인을 누르면 독립 WebView2 런타임 다운로드를 시도합니다.\r\n\
+                 시스템 WebView2로 복원하려면 cache/webview2_runtime 폴더를 삭제하세요.",
+                reason
+            ),
+            AppLang::EnUs => format!(
+                "System WebView2 is currently disabled:\r\n{}\r\n\r\n\
+                 WebView2 is Microsoft's web rendering runtime required to display the app UI.\r\n\
+                 If you used a blocker tool (such as Edge Blocker) or Group Policy, please unblock it.\r\n\r\n\
+                 Click OK to download a standalone WebView2 Runtime to continue.\r\n\
+                 To switch back to system WebView2 later, delete the cache/webview2_runtime folder.",
+                reason
+            ),
+        };
+        CustomDialog::show_error(title, &body);
     } else if is_webview2_installed() {
         // 系统 WebView2 可用且未被禁用，直接使用
         early_log::info(LOG_TARGET, "使用系统 WebView2");

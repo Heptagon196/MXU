@@ -42,6 +42,11 @@ export const DEFAULT_WEBDAV_SYNC_SCOPES: WebDavSyncScopes = {
   longTermPlans: true,
 };
 
+export interface WebDavProfileScope {
+  profileId: string;
+  region: AiRegion | string;
+}
+
 export interface WebDavConfigView {
   version: number;
   enabled: boolean;
@@ -54,6 +59,7 @@ export interface WebDavConfigView {
   deviceName: string;
   linkedProfileId: string | null;
   linkedRegion: AiRegion | string | null;
+  linkedScopes?: WebDavProfileScope[];
   wifiOnlyAttachments: boolean;
   scopes: WebDavSyncScopes;
   supportsConditionalWrite: boolean | null;
@@ -76,6 +82,7 @@ export interface SaveWebDavConfigInput {
   deviceName?: string;
   linkedProfileId?: string | null;
   linkedRegion?: string | null;
+  linkedScopes?: WebDavProfileScope[];
   wifiOnlyAttachments?: boolean;
   scopes?: Partial<WebDavSyncScopes>;
   supportsConditionalWrite?: boolean | null;
@@ -122,6 +129,7 @@ export interface WebDavInitOrJoinSpaceInput {
   deviceName: string;
   linkedProfileId?: string | null;
   linkedRegion?: string | null;
+  linkedScopes?: WebDavProfileScope[];
   passphrase?: string | null;
 }
 
@@ -131,6 +139,7 @@ export interface WebDavManifestDevice {
   platform: string;
   linkedProfileId?: string | null;
   linkedRegion?: string | null;
+  linkedScopes?: WebDavProfileScope[];
   lastSeenAt: string;
 }
 

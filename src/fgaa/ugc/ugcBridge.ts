@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import i18n from 'i18next';
 import { isTauri } from '@/utils/paths';
 import type { FgaConfig } from '../battleLibrary';
 import type { ControlledSkillCatalog, ExternalSkillRuntimePackage } from '../ai/skillCatalog';
@@ -75,7 +76,12 @@ export interface UgcBridgeAdapter {
   }): Promise<UgcDeleteDiscussionResult>;
   inspectGitHubRepo(params: {
     url: string;
-    expectedKind: 'party_collection' | 'ai_skill' | 'ai_skill_single' | 'ai_skill_directory';
+    expectedKind:
+      | 'party_collection'
+      | 'ai_skill'
+      | 'ai_skill_single'
+      | 'ai_skill_directory'
+      | 'wiki_localization_repo';
   }): Promise<GitHubRepoInspectResult>;
   fetchGitHubCollection(params: { repoRef: GitHubRepoRef }): Promise<FetchedGitHubCollection>;
   checkGitHubCollectionUpdate(params: {
@@ -126,15 +132,25 @@ const FALLBACK_SKILLS_KEY = 'fgaa.ugc.external-skills.v1';
 
 export const DEFAULT_OFFICIAL_UGC_SOURCE = {
   id: 'official',
-  displayName: 'FGAA 官方社区源',
+  displayName: 'FGAA Official Community Source',
   url: 'https://github.com/Heptagon196/FGAA',
   owner: 'Heptagon196',
   repo: 'FGAA',
   partyCategory: '配队',
   skillCategory: 'AI 技能',
+  localizationCategory: '图鉴汉化',
   enabled: true,
   readonly: true,
 } as const;
+
+export function getOfficialUgcSourceDisplayName(): string {
+  return i18n.isInitialized
+    ? i18n.t('ugc.settings.officialSourceName', {
+        ns: 'fgaa',
+        defaultValue: DEFAULT_OFFICIAL_UGC_SOURCE.displayName,
+      })
+    : DEFAULT_OFFICIAL_UGC_SOURCE.displayName;
+}
 
 export function createDefaultUgcSettings(): UgcSettings {
   return {
@@ -142,7 +158,7 @@ export function createDefaultUgcSettings(): UgcSettings {
     useToken: true,
     proxyOverride: null,
     effectiveProxy: null,
-    sources: [{ ...DEFAULT_OFFICIAL_UGC_SOURCE }],
+    sources: [{ ...DEFAULT_OFFICIAL_UGC_SOURCE, displayName: getOfficialUgcSourceDisplayName() }],
   };
 }
 
@@ -175,7 +191,14 @@ function createTauriUgcAdapter(): UgcBridgeAdapter {
         const raw = safeStorageGet(FALLBACK_SETTINGS_KEY);
         if (raw) {
           try {
-            return JSON.parse(raw) as UgcSettings;
+            const parsed = JSON.parse(raw) as UgcSettings;
+            return {
+              ...parsed,
+              sources: (parsed.sources ?? []).map((src) => ({
+                ...src,
+                localizationCategory: src.localizationCategory || '图鉴汉化',
+              })),
+            };
           } catch {
             // Fall through to default
           }
@@ -186,12 +209,18 @@ function createTauriUgcAdapter(): UgcBridgeAdapter {
     },
     async saveSettings(settings) {
       if (!isTauri()) {
+        const normalizedSources = (
+          settings.sources.some((s) => s.id === 'official')
+            ? settings.sources
+            : [{ ...DEFAULT_OFFICIAL_UGC_SOURCE }, ...settings.sources]
+        ).map((src) => ({
+          ...src,
+          localizationCategory: src.localizationCategory || '图鉴汉化',
+        }));
         const normalized: UgcSettings = {
           ...settings,
           schemaVersion: 1,
-          sources: settings.sources.some((s) => s.id === 'official')
-            ? settings.sources
-            : [{ ...DEFAULT_OFFICIAL_UGC_SOURCE }, ...settings.sources],
+          sources: normalizedSources,
         };
         safeStorageSet(FALLBACK_SETTINGS_KEY, JSON.stringify(normalized));
         return normalized;
@@ -411,12 +440,15 @@ export function toExternalSkillRuntimePackage(
   detail: ExternalSkillDetail,
 ): ExternalSkillRuntimePackage {
   const { record, pkg } = detail;
+  const localImportLabel = i18n.isInitialized
+    ? i18n.t('ugc.skills.localImportSource', { ns: 'fgaa', defaultValue: 'Local Import' })
+    : 'Local Import';
   const sourceLabel =
     record.sourceKind === 'github_repo'
       ? record.repoTracking?.repoRef.canonicalUrl || record.originUrl || 'GitHub Repo'
       : record.sourceKind === 'discussion'
         ? record.originUrl || 'GitHub Discussions'
-        : '本地导入';
+        : localImportLabel;
   const references = pkg.references
     ? Object.entries(pkg.references).map(([path, content]) => ({ path, content }))
     : undefined;

@@ -595,7 +595,15 @@ async fn handle_get_interface(State(state): State<WebState>) -> impl IntoRespons
         _ => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "读取 interface 状态失败" })),
+                Json(serde_json::json!({
+                    "error": crate::app_lang::tr(
+                        "读取 interface 状态失败",
+                        "讀取 interface 狀態失敗",
+                        "Failed to read interface state",
+                        "interface 状態の読み込みに失敗しました",
+                        "interface 상태 읽기 실패",
+                    )
+                })),
             )
                 .into_response();
         }
@@ -614,7 +622,15 @@ async fn handle_get_interface(State(state): State<WebState>) -> impl IntoRespons
         .into_response(),
         None => (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": "interface.json 尚未加载" })),
+            Json(serde_json::json!({
+                "error": crate::app_lang::tr(
+                    "interface.json 尚未加载",
+                    "interface.json 尚未載入",
+                    "interface.json has not been loaded yet",
+                    "interface.json はまだ読み込まれていません",
+                    "interface.json이 아직 로드되지 않았습니다",
+                )
+            })),
         )
             .into_response(),
     }
@@ -628,7 +644,15 @@ async fn handle_get_config(State(state): State<WebState>) -> impl IntoResponse {
         Err(_) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "读取配置状态失败" })),
+                Json(serde_json::json!({
+                    "error": crate::app_lang::tr(
+                        "读取配置状态失败",
+                        "讀取設定狀態失敗",
+                        "Failed to read configuration state",
+                        "設定状態の読み込みに失敗しました",
+                        "설정 상태 읽기 실패",
+                    )
+                })),
             )
                 .into_response();
         }
@@ -680,7 +704,15 @@ async fn handle_get_maa_state(State(state): State<WebState>) -> impl IntoRespons
             log::warn!("Failed to get Maa state snapshot: {err}");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "获取状态锁失败" })),
+                Json(serde_json::json!({
+                    "error": crate::app_lang::tr(
+                        "获取状态锁失败",
+                        "取得狀態鎖失敗",
+                        "Failed to acquire state lock",
+                        "状態ロックの取得に失敗しました",
+                        "상태 잠금 획득 실패",
+                    )
+                })),
             )
                 .into_response()
         }
@@ -695,7 +727,15 @@ async fn handle_get_maa_initialized(State(state): State<WebState>) -> impl IntoR
         Err(_) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "读取 Maa 初始化状态失败" })),
+                Json(serde_json::json!({
+                    "error": crate::app_lang::tr(
+                        "读取 Maa 初始化状态失败",
+                        "讀取 Maa 初始化狀態失敗",
+                        "Failed to read Maa initialization state",
+                        "Maa 初期化状態の読み込みに失敗しました",
+                        "Maa 초기화 상태 읽기 실패",
+                    )
+                })),
             )
                 .into_response();
         }
@@ -1096,7 +1136,15 @@ async fn handle_start_tasks(
             Err(_) => {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": "读取基础路径失败" })),
+                    Json(serde_json::json!({
+                        "error": crate::app_lang::tr(
+                            "读取基础路径失败",
+                            "讀取基礎路徑失敗",
+                            "Failed to read base path",
+                            "ベースパスの読み込みに失敗しました",
+                            "기본 경로 읽기 실패",
+                        )
+                    })),
                 )
                     .into_response();
             }
@@ -1259,7 +1307,15 @@ async fn handle_get_screenshot(
         if std::time::Instant::now() > deadline {
             return (
                 StatusCode::GATEWAY_TIMEOUT,
-                Json(serde_json::json!({ "error": "截图超时" })),
+                Json(serde_json::json!({
+                    "error": crate::app_lang::tr(
+                        "截图超时",
+                        "截圖逾時",
+                        "Screenshot timed out",
+                        "スクリーンショットがタイムアウトしました",
+                        "스크린샷 시간 초과",
+                    )
+                })),
             )
                 .into_response();
         }
@@ -1351,7 +1407,15 @@ async fn handle_get_background_image(State(state): State<WebState>) -> impl Into
         Err(_) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "读取背景图配置失败" })),
+                Json(serde_json::json!({
+                    "error": crate::app_lang::tr(
+                        "读取背景图配置失败",
+                        "讀取背景圖設定失敗",
+                        "Failed to read background image configuration",
+                        "背景画像設定の読み込みに失敗しました",
+                        "배경 이미지 설정 읽기 실패",
+                    )
+                })),
             )
                 .into_response();
         }
@@ -1371,9 +1435,33 @@ async fn handle_get_background_image(State(state): State<WebState>) -> impl Into
                 let content_type = mime_from_extension(ext);
                 (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], data).into_response()
             }
-            Err(e) => (StatusCode::NOT_FOUND, format!("背景图读取失败: {}", e)).into_response(),
+            Err(e) => (
+                StatusCode::NOT_FOUND,
+                format!(
+                    "{}: {}",
+                    crate::app_lang::tr(
+                        "背景图读取失败",
+                        "背景圖讀取失敗",
+                        "Failed to read background image",
+                        "背景画像の読み込みに失敗しました",
+                        "배경 이미지 읽기 실패",
+                    ),
+                    e
+                ),
+            )
+                .into_response(),
         },
-        None => (StatusCode::NOT_FOUND, "未设置背景图片").into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            crate::app_lang::tr(
+                "未设置背景图片",
+                "未設定背景圖片",
+                "No background image configured",
+                "背景画像が設定されていません",
+                "배경 이미지가 설정되지 않았습니다",
+            ),
+        )
+            .into_response(),
     }
 }
 
@@ -1387,7 +1475,19 @@ async fn handle_serve_local_file(
 
     let file_path = match params.get("path") {
         Some(p) if !p.is_empty() => p.as_str(),
-        _ => return (StatusCode::BAD_REQUEST, "缺少 path 参数").into_response(),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                crate::app_lang::tr(
+                    "缺少 path 参数",
+                    "缺少 path 參數",
+                    "Missing path parameter",
+                    "path パラメーターが不足しています",
+                    "path 매개변수가 누락되었습니다",
+                ),
+            )
+                .into_response();
+        }
     };
 
     let resolved = match resolve_local_file_path(file_path) {
@@ -1401,7 +1501,17 @@ async fn handle_serve_local_file(
             let content_type = mime_from_extension(ext);
             (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], data).into_response()
         }
-        Err(_) => (StatusCode::NOT_FOUND, "文件不存在").into_response(),
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            crate::app_lang::tr(
+                "文件不存在",
+                "檔案不存在",
+                "File not found",
+                "ファイルが存在しません",
+                "파일이 존재하지 않습니다",
+            ),
+        )
+            .into_response(),
     }
 }
 
@@ -1568,43 +1678,78 @@ async fn handle_chaldea_index() -> impl IntoResponse {
     }
 }
 
-async fn handle_chaldea_servant_detail(axum::extract::Path(id): axum::extract::Path<i64>) -> impl IntoResponse {
-    match crate::chaldea_data::get_servant_detail_impl(id, "cn") {
+#[derive(serde::Deserialize, Default)]
+struct ChaldeaDetailQuery {
+    #[serde(default)]
+    region: Option<String>,
+    #[serde(default)]
+    lang: Option<String>,
+    #[serde(default, alias = "forceRefresh")]
+    force_refresh: Option<bool>,
+}
+
+async fn handle_chaldea_servant_detail(
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    axum::extract::Query(q): axum::extract::Query<ChaldeaDetailQuery>,
+) -> impl IntoResponse {
+    match crate::chaldea_data::chaldea_get_servant_detail(id, q.region, q.lang) {
         Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
     }
 }
 
-async fn handle_chaldea_servant_lore(axum::extract::Path(id): axum::extract::Path<i64>) -> impl IntoResponse {
-    match crate::chaldea_data::get_servant_lore_impl(id, false).await {
+async fn handle_chaldea_servant_lore(
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    axum::extract::Query(q): axum::extract::Query<ChaldeaDetailQuery>,
+) -> impl IntoResponse {
+    match crate::chaldea_data::get_servant_lore_impl(
+        id,
+        q.force_refresh.unwrap_or(false),
+        q.region.as_deref(),
+        q.lang.as_deref(),
+    )
+    .await
+    {
         Ok(lore) => (StatusCode::OK, Json(serde_json::to_value(lore).unwrap_or_default())).into_response(),
         Err(e) => (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({ "error": e }))).into_response(),
     }
 }
 
-async fn handle_chaldea_ce_detail(axum::extract::Path(id): axum::extract::Path<i64>) -> impl IntoResponse {
-    match crate::chaldea_data::get_ce_detail_impl(id, "cn") {
+async fn handle_chaldea_ce_detail(
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    axum::extract::Query(q): axum::extract::Query<ChaldeaDetailQuery>,
+) -> impl IntoResponse {
+    match crate::chaldea_data::chaldea_get_ce_detail(id, q.region, q.lang) {
         Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
     }
 }
 
-async fn handle_chaldea_item_detail(axum::extract::Path(id): axum::extract::Path<i64>) -> impl IntoResponse {
-    match crate::chaldea_data::get_item_detail_impl(id, "cn") {
+async fn handle_chaldea_item_detail(
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    axum::extract::Query(q): axum::extract::Query<ChaldeaDetailQuery>,
+) -> impl IntoResponse {
+    match crate::chaldea_data::chaldea_get_item_detail(id, q.region, q.lang) {
         Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
     }
 }
 
-async fn handle_chaldea_mc_detail(axum::extract::Path(id): axum::extract::Path<i64>) -> impl IntoResponse {
-    match crate::chaldea_data::get_mystic_code_detail_impl(id, "cn") {
+async fn handle_chaldea_mc_detail(
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    axum::extract::Query(q): axum::extract::Query<ChaldeaDetailQuery>,
+) -> impl IntoResponse {
+    match crate::chaldea_data::chaldea_get_mystic_code_detail(id, q.region, q.lang) {
         Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
     }
 }
 
-async fn handle_chaldea_cc_detail(axum::extract::Path(id): axum::extract::Path<i64>) -> impl IntoResponse {
-    match crate::chaldea_data::get_command_code_detail_impl(id, "cn") {
+async fn handle_chaldea_cc_detail(
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    axum::extract::Query(q): axum::extract::Query<ChaldeaDetailQuery>,
+) -> impl IntoResponse {
+    match crate::chaldea_data::chaldea_get_command_code_detail(id, q.region, q.lang) {
         Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
     }

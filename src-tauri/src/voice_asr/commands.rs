@@ -121,14 +121,31 @@ pub async fn transcribe_line_core(
     input: VoiceTranscribeLineInput,
 ) -> Result<VoiceTranscribeResult, String> {
     let state = load_device_state(data_root);
+    let lang = crate::app_lang::current_app_lang();
     let model_id = input
         .model_id
         .or(state.active_model_id)
-        .ok_or_else(|| "尚未选择或启用语音转写模型，请先下载并选择 Small 或 Kotoba".to_string())?;
+        .ok_or_else(|| {
+            lang.pick(
+                "尚未选择或启用语音转写模型，请先下载并选择 Small 或 Kotoba",
+                "尚未選擇或啟用語音轉寫模型，請先下載並選擇 Small 或 Kotoba",
+                "No speech transcription model selected. Please download and select Small or Kotoba first.",
+                "音声文字起こしモデルが選択されていません。先に Small または Kotoba をダウンロードして選択してください。",
+                "음성 전사 모델이 선택되지 않았습니다. 먼저 Small 또는 Kotoba를 다운로드하여 선택하세요.",
+            )
+            .to_string()
+        })?;
     let spec = model_spec(model_id);
     let model_path = final_model_path(data_root, model_id);
     if !model_path.is_file() {
-        return Err(format!("模型 {} 尚未下载到本地", spec.display_name));
+        let name = spec.localized_display_name();
+        return Err(match lang {
+            crate::app_lang::AppLang::ZhCn => format!("模型 {name} 尚未下载到本地"),
+            crate::app_lang::AppLang::ZhTw => format!("模型 {name} 尚未下載到本機"),
+            crate::app_lang::AppLang::JaJp => format!("モデル {name} はまだダウンロードされていません"),
+            crate::app_lang::AppLang::KoKr => format!("모델 {name}이(가) 아직 다운로드되지 않았습니다"),
+            crate::app_lang::AppLang::EnUs => format!("Model {name} has not been downloaded locally yet"),
+        });
     }
 
     let decoded = prepare_and_decode_voice_audio(
@@ -185,8 +202,26 @@ pub async fn transcribe_line_core(
         let first_err = decoded.info.failed_segments[0]
             .error
             .clone()
-            .unwrap_or_else(|| "音频片段加载失败".to_string());
-        return Err(format!("无法获取可解码的图鉴音频片段: {first_err}"));
+            .unwrap_or_else(|| {
+                lang.pick(
+                    "音频片段加载失败",
+                    "音訊片段載入失敗",
+                    "Failed to load audio segment",
+                    "音声セグメントの読み込みに失敗しました",
+                    "오디오 세그먼트 로드 실패",
+                )
+                .to_string()
+            });
+        return Err(format!(
+            "{}: {first_err}",
+            lang.pick(
+                "无法获取可解码的图鉴音频片段",
+                "無法取得可解碼的圖鑑音訊片段",
+                "Failed to obtain decodable wiki audio segment",
+                "デコード可能な図鑑音声セグメントを取得できませんでした",
+                "디코딩 가능한 도감 오디오 세그먼트를 가져올 수 없습니다",
+            )
+        ));
     }
 
     let initial_prompt = if use_prompt {

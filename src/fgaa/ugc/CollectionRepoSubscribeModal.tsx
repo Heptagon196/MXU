@@ -7,7 +7,7 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
-import { formButtonClass, primaryButtonClass } from '@/components/FormControls';
+import { CheckboxInput, formButtonClass, formInputClass, primaryButtonClass } from '@/components/FormControls';
 import { ConfigSubpage } from '../ConfigSubpage';
 import { useBattleCollectionsStore } from './battleCollectionsStore';
 import { ugcFetchGitHubCollection, ugcInspectGitHubRepo } from './ugcBridge';
@@ -177,7 +177,7 @@ export function CollectionRepoSubscribeModal({
           {error && (
             <div
               role="alert"
-              className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-600 dark:text-rose-300"
+              className="rounded-lg border border-error/30 bg-error/10 p-3 text-xs text-error"
             >
               {error}
             </div>
@@ -186,12 +186,15 @@ export function CollectionRepoSubscribeModal({
           <div className="rounded-xl border border-border bg-bg-secondary p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="space-y-0.5">
               <div className="font-medium text-text-primary">
-                新增 {updatePreview.added.length} · 无冲突更新 {updatePreview.updatedClean.length} ·
-                本地冲突 {updatePreview.updatedConflict.length} · 远端移除{' '}
-                {updatePreview.removedRemote.length}
+                {t('ugc.collections.updateSummary', {
+                  added: updatePreview.added.length,
+                  clean: updatePreview.updatedClean.length,
+                  conflict: updatePreview.updatedConflict.length,
+                  removed: updatePreview.removedRemote.length,
+                })}
               </div>
               <div className="text-text-muted font-mono">
-                commit {updatePreview.commitSha.slice(0, 10)}
+                {t('ugc.collections.commitLabel', { sha: updatePreview.commitSha.slice(0, 10) })}
               </div>
             </div>
             {!updatePreview.hasUpdates && (
@@ -203,10 +206,12 @@ export function CollectionRepoSubscribeModal({
           </div>
 
           {updatePreview.warnings.length > 0 && (
-            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300 space-y-1">
-              {updatePreview.warnings.map((w, idx) => (
-                <div key={idx}>• {w}</div>
-              ))}
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+              <ul className="list-disc pl-4 space-y-1">
+                {updatePreview.warnings.map((w, idx) => (
+                  <li key={idx}>{w}</li>
+                ))}
+              </ul>
             </div>
           )}
 
@@ -214,15 +219,14 @@ export function CollectionRepoSubscribeModal({
           {updatePreview.added.length > 0 && (
             <section className="space-y-1.5">
               <h3 className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                新增配队（{updatePreview.added.length}）
+                {t('ugc.collections.addedSection', { count: updatePreview.added.length })}
               </h3>
               {updatePreview.added.map((item) => (
                 <label
                   key={item.remotePath}
                   className="flex items-start gap-2 rounded-lg border border-border bg-bg-secondary p-2.5 text-xs"
                 >
-                  <input
-                    type="checkbox"
+                  <CheckboxInput
                     checked={selectedAdded.includes(item.remotePath)}
                     onChange={(e) =>
                       setSelectedAdded((prev) =>
@@ -245,15 +249,16 @@ export function CollectionRepoSubscribeModal({
           {updatePreview.updatedClean.length > 0 && (
             <section className="space-y-1.5">
               <h3 className="text-xs font-semibold text-accent">
-                无冲突更新（{updatePreview.updatedClean.length}）
+                {t('ugc.collections.cleanUpdateSection', {
+                  count: updatePreview.updatedClean.length,
+                })}
               </h3>
               {updatePreview.updatedClean.map((item) => (
                 <label
                   key={item.remotePath}
                   className="flex items-start gap-2 rounded-lg border border-border bg-bg-secondary p-2.5 text-xs"
                 >
-                  <input
-                    type="checkbox"
+                  <CheckboxInput
                     checked={selectedClean.includes(item.remotePath)}
                     onChange={(e) =>
                       setSelectedClean((prev) =>
@@ -277,7 +282,11 @@ export function CollectionRepoSubscribeModal({
             <section className="space-y-2">
               <h3 className="text-xs font-semibold text-amber-600 dark:text-amber-300 inline-flex items-center gap-1">
                 <AlertTriangle size={13} />
-                <span>本地已修改冲突（{updatePreview.updatedConflict.length}）</span>
+                <span>
+                  {t('ugc.collections.conflictSection', {
+                    count: updatePreview.updatedConflict.length,
+                  })}
+                </span>
               </h3>
               {updatePreview.updatedConflict.map((item) => (
                 <div
@@ -318,7 +327,7 @@ export function CollectionRepoSubscribeModal({
           {updatePreview.removedRemote.length > 0 && (
             <section className="space-y-2">
               <h3 className="text-xs font-semibold text-text-secondary">
-                远端已移除（{updatePreview.removedRemote.length}）
+                {t('ugc.collections.removedSection', { count: updatePreview.removedRemote.length })}
               </h3>
               {updatePreview.removedRemote.map((item) => (
                 <div
@@ -398,13 +407,14 @@ export function CollectionRepoSubscribeModal({
           <label className="block text-xs font-medium text-text-secondary">
             {t('ugc.collections.repoUrlLabel')}
           </label>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex min-w-0 flex-wrap gap-2">
             <input
               type="url"
+              aria-label={t('ugc.collections.repoUrlLabel')}
               value={repoUrl}
               onChange={(e) => setRepoUrl(e.target.value)}
               placeholder={t('ugc.collections.repoUrlPlaceholder')}
-              className="min-w-[240px] flex-1 rounded-lg border border-border bg-bg-primary px-3 py-2 text-xs text-text-primary"
+              className={`${formInputClass} min-w-0 flex-1 rounded-lg bg-bg-primary py-2 text-xs`}
             />
             <button
               type="button"
@@ -412,14 +422,24 @@ export function CollectionRepoSubscribeModal({
               onClick={() => void handleInspect()}
               className={formButtonClass}
             >
-              {inspecting ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+              {inspecting ? <Loader2 size={14} className="animate-spin text-accent" /> : <RefreshCw size={14} />}
               <span>{t('ugc.collections.inspectRepo')}</span>
             </button>
           </div>
           <p className="text-[11px] text-text-muted">
-            仅 GitHub 仓库或子文件夹支持订阅与增量更新检测（支持显式 fgaa-collection.json 或自动扫描 .fga）。
+            {t('ugc.collections.repoSubscribeHint')}
           </p>
         </div>
+
+        {inspecting && !inspectResult && (
+          <div
+            role="status"
+            className="flex items-center justify-center gap-2 rounded-xl border border-border bg-bg-secondary p-6 text-xs text-text-secondary"
+          >
+            <Loader2 size={16} className="animate-spin text-accent" />
+            <span>{t('ugc.collections.inspectRepo')}</span>
+          </div>
+        )}
 
         {isNotGitHubRepo && (
           <div
@@ -433,7 +453,7 @@ export function CollectionRepoSubscribeModal({
         {error && !isNotGitHubRepo && (
           <div
             role="alert"
-            className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-600 dark:text-rose-300"
+            className="rounded-xl border border-error/30 bg-error/10 p-3 text-xs text-error"
           >
             {error}
           </div>
@@ -448,10 +468,12 @@ export function CollectionRepoSubscribeModal({
               </div>
               <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] text-text-secondary">
                 {inspectResult.collectionSummary.discoveryMode === 'explicit_manifest'
-                  ? '显式清单 fgaa-collection.json'
-                  : '自动扫描 .fga'}
+                  ? t('ugc.collections.discoveryExplicit')
+                  : t('ugc.collections.discoveryAutoScan')}
                 {' · '}
-                {inspectResult.collectionSummary.itemCount} 队
+                {t('ugc.collections.partyCount', {
+                  count: inspectResult.collectionSummary.itemCount,
+                })}
               </span>
             </div>
             {inspectResult.collectionSummary.description && (
@@ -478,12 +500,14 @@ export function CollectionRepoSubscribeModal({
 
             {(inspectResult.warnings.length > 0 ||
               inspectResult.collectionSummary.warnings.length > 0) && (
-              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300 space-y-0.5">
-                {[...inspectResult.warnings, ...inspectResult.collectionSummary.warnings].map(
-                  (w, idx) => (
-                    <div key={idx}>• {w}</div>
-                  ),
-                )}
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300">
+                <ul className="list-disc pl-4 space-y-0.5">
+                  {[...inspectResult.warnings, ...inspectResult.collectionSummary.warnings].map(
+                    (w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ),
+                  )}
+                </ul>
               </div>
             )}
           </div>

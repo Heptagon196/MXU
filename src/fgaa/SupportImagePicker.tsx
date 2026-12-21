@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
+import { CheckboxInput, formInputClass } from '@/components/FormControls';
 import { ConfigSubpage } from './ConfigSubpage';
 import { supportName } from './supportNames';
 
@@ -103,7 +104,7 @@ export function SupportImagePicker({
             placeholder={t('catalog.search')}
             aria-label={t('catalog.search')}
             onChange={(e) => setQuery(e.target.value)}
-            className="min-w-0 flex-1 rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none"
+            className={`${formInputClass} min-w-0 flex-1 rounded-xl bg-bg-primary text-xs`}
           />
           {native && (
             <button
@@ -141,10 +142,8 @@ export function SupportImagePicker({
                     : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
                 }`}
               >
-                <input
-                  type="checkbox"
+                <CheckboxInput
                   checked={checked}
-                  className="shrink-0 accent-[var(--color-accent)]"
                   onChange={(event) =>
                     setDraft(
                       (event.target.checked
@@ -157,7 +156,10 @@ export function SupportImagePicker({
                 <span className="min-w-0 truncate">
                   {supportName(field, name, i18n.language)}
                   {!items.includes(name) && (
-                    <small className="ml-1 opacity-70">{t('settings.supportUnresolved')}</small>
+                    <>
+                      {' '}
+                      <small className="ml-1 opacity-70">{t('settings.supportUnresolved')}</small>
+                    </>
                   )}
                 </span>
               </label>
@@ -172,7 +174,7 @@ export function SupportImagePicker({
             <span>{t(`settings.${field}`)}</span>
             <textarea
               rows={3}
-              className="w-full rounded-lg border border-border bg-bg-secondary p-2 text-xs text-text-primary"
+              className={`${formInputClass} w-full rounded-lg p-2 text-xs`}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
             />
@@ -180,7 +182,7 @@ export function SupportImagePicker({
           <p className="mt-1 text-[11px] text-text-muted">{t('settings.referenceHint')}</p>
         </details>
         {copied !== null && (
-          <p role="status" className="text-xs text-emerald-600">
+          <p role="status" className="text-xs text-emerald-600 dark:text-emerald-400">
             {t('settings.supportExtracted', { count: copied })}
           </p>
         )}

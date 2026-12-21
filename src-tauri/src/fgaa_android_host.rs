@@ -63,8 +63,97 @@ pub(crate) fn native_start_game_direct(payload: &serde_json::Value) -> Result<()
     call_bridge_string_method("nativeStartGameJson", &payload.to_string())
 }
 
+pub(crate) fn native_controller_config_direct(
+) -> Result<crate::fgaa_android_runtime::NativeControllerReady, String> {
+    let bridge = BRIDGE.get().ok_or("FGA Android bridge is not initialized")?;
+    let mut env = bridge.vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let result = (|| -> jni::errors::Result<String> {
+        let ret = env
+            .call_method(
+                bridge.object.as_obj(),
+                "nativeControllerConfigJson",
+                "()Ljava/lang/String;",
+                &[],
+            )?
+            .l()?;
+        if ret.is_null() {
+            return Ok(String::new());
+        }
+        let jstr = JString::from(ret);
+        let value: String = env.get_string(&jstr)?.into();
+        Ok(value)
+    })();
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+    let raw = result.map_err(|e| e.to_string())?;
+    crate::fgaa_android_runtime::parse_native_controller_config_json(&raw)
+}
+
 pub(crate) fn set_maa_library_directory(dir: &std::path::Path) -> Result<(), String> {
     call_bridge_string_method("setMaaLibraryDirectory", &dir.to_string_lossy())
+}
+
+fn call_bridge_json_query(method: &str) -> Result<String, String> {
+    let bridge = BRIDGE.get().ok_or("FGA Android bridge is not initialized")?;
+    let mut env = bridge.vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let result = (|| -> jni::errors::Result<String> {
+        let ret = env
+            .call_method(bridge.object.as_obj(), method, "()Ljava/lang/String;", &[])?
+            .l()?;
+        if ret.is_null() {
+            return Ok(String::new());
+        }
+        let jstr = JString::from(ret);
+        let value: String = env.get_string(&jstr)?.into();
+        Ok(value)
+    })();
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+    result.map_err(|e| e.to_string())
+}
+
+fn call_bridge_json_command(method: &str, payload: &str) -> Result<String, String> {
+    let bridge = BRIDGE.get().ok_or("FGA Android bridge is not initialized")?;
+    let mut env = bridge.vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let result = (|| -> jni::errors::Result<String> {
+        let arg = env.new_string(payload)?;
+        let ret = env
+            .call_method(
+                bridge.object.as_obj(),
+                method,
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&arg)],
+            )?
+            .l()?;
+        if ret.is_null() {
+            return Ok(String::new());
+        }
+        let jstr = JString::from(ret);
+        let value: String = env.get_string(&jstr)?.into();
+        Ok(value)
+    })();
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+    result.map_err(|e| e.to_string())
+}
+
+pub(crate) fn probe_headless_pi_capabilities() -> Result<String, String> {
+    call_bridge_json_query("probeHeadlessPiCapabilitiesJson")
+}
+
+pub(crate) fn headless_pi_recovery_status() -> Result<String, String> {
+    call_bridge_json_query("headlessPiRecoveryStatusJson")
+}
+
+pub(crate) fn headless_pi_trigger_recovery(payload: &str) -> Result<String, String> {
+    call_bridge_json_command("triggerHeadlessPiRecoveryJson", payload)
+}
+
+pub(crate) fn headless_pi_cancel_recovery(reason: &str) -> Result<String, String> {
+    call_bridge_json_command("cancelHeadlessPiRecoveryJson", reason)
 }
 
 pub(crate) fn release_native_touches_direct(generation: i64) -> Result<(), String> {
@@ -93,9 +182,94 @@ pub(crate) fn release_native_touches_direct(generation: i64) -> Result<(), Strin
     if error.is_empty() { Ok(()) } else { Err(error) }
 }
 
+fn maybe_rebind_overlay_local_shizuku(
+    app: &tauri::AppHandle,
+    state: &std::sync::Arc<crate::commands::MaaState>,
+    instance_id: &str,
+) -> Result<(), (&'static str, String)> {
+    let (current_config, has_controller, native_capture_valid) = {
+        let instances = state
+            .instances
+            .lock()
+            .map_err(|e| ("launch_failed", e.to_string()))?;
+        let Some(instance) = instances.get(instance_id) else {
+            return Ok(());
+        };
+        if let Err(error) = instance.ensure_tasker_idle() {
+            return Err(("launch_failed", error));
+        }
+        let has_controller = instance
+            .controller
+            .as_ref()
+            .is_some_and(|controller| controller.connected());
+        let native_capture_valid = instance.validate_native_capture().is_ok();
+        let needs_check = match &instance.controller_config {
+            None => true,
+            Some(crate::commands::types::ControllerConfig::AndroidNative { .. }) => {
+                !has_controller || !native_capture_valid
+            }
+            Some(_) => false,
+        };
+        if !needs_check {
+            return Ok(());
+        }
+        (
+            instance.controller_config.clone(),
+            has_controller,
+            native_capture_valid,
+        )
+    };
+    let Ok(ready) = native_controller_config_direct() else {
+        return Ok(());
+    };
+    let Some(new_config) = crate::fgaa_android_runtime::plan_overlay_local_shizuku_rebind(
+        current_config.as_ref(),
+        has_controller,
+        native_capture_valid,
+        &ready,
+    ) else {
+        return Ok(());
+    };
+    let app_config = app
+        .state::<std::sync::Arc<crate::commands::AppConfigState>>()
+        .inner()
+        .clone();
+    let cb_app = app.clone();
+    let cb_instance = instance_id.to_owned();
+    let conn_id = tauri::async_runtime::block_on(crate::commands::maa_core::connect_controller_impl(
+        state.clone(),
+        app_config,
+        instance_id.to_owned(),
+        new_config,
+        std::sync::Arc::new(move |msg, detail| {
+            crate::commands::utils::emit_callback_event(&cb_app, &cb_instance, msg, detail);
+        }),
+    ))
+    .map_err(|error| ("connection_required", error))?;
+    let controller = {
+        let instances = state
+            .instances
+            .lock()
+            .map_err(|e| ("launch_failed", e.to_string()))?;
+        instances
+            .get(instance_id)
+            .and_then(|instance| instance.controller.clone())
+            .ok_or(("connection_required", "Controller not connected".into()))?
+    };
+    if controller.wait(conn_id) != maa_framework::MaaStatus::SUCCEEDED {
+        return Err((
+            "connection_required",
+            "Could not rebind local Shizuku controller".into(),
+        ));
+    }
+    crate::commands::utils::emit_state_changed(app, instance_id, "connected");
+    Ok(())
+}
+
 fn submit_overlay(preset: crate::fgaa_overlay_launcher::OverlayPreset) -> Result<i64, (&'static str, String)> {
     let app = current_app().ok_or(("connection_required", "FGAA is not initialized".into()))?;
     let state = app.state::<std::sync::Arc<crate::commands::MaaState>>();
+    maybe_rebind_overlay_local_shizuku(&app, state.inner(), &preset.instance_id)?;
     let task = crate::commands::maa_core::run_task_with_policy(&app, &state,
         &preset.instance_id, &preset.entry, &preset.pipeline_override, preset.selected_task_id.as_deref(), true)
         .map_err(|error| ("launch_failed", error))?;
@@ -282,6 +456,106 @@ pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_requestSt
             Err(error) => log::error!("Android notification stop failed: {error}"),
         }
     });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_aiProxyChat(
+    mut env: jni::JNIEnv,
+    _object: JObject,
+    request_json: JString,
+) -> jni::sys::jstring {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let raw: String = env
+            .get_string(&request_json)
+            .map(String::from)
+            .map_err(|e| e.to_string())?;
+        let req: crate::fgaa_ai::AiProxyChatRequest =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid aiProxyChat JSON: {e}"))?;
+        let response = tauri::async_runtime::block_on(crate::fgaa_ai::execute_headless_proxy_chat(req))?;
+        serde_json::to_value(response).map_err(|e| e.to_string())
+    })();
+    let envelope = match result {
+        Ok(data) => serde_json::json!({ "ok": true, "data": data }),
+        Err(error) => serde_json::json!({ "ok": false, "error": error }),
+    };
+    env.new_string(envelope.to_string())
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_aiProxyCancel(
+    mut env: jni::JNIEnv,
+    _object: JObject,
+    request_id: JString,
+) -> jni::sys::jboolean {
+    let cancelled = env
+        .get_string(&request_id)
+        .ok()
+        .map(String::from)
+        .map(|id| crate::fgaa_ai::cancel_in_flight_request(&id))
+        .unwrap_or(false);
+    u8::from(cancelled)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_aiRegisterLoopbackTestProvider(
+    #[allow(unused_mut)] mut env: jni::JNIEnv,
+    _object: JObject,
+    #[allow(unused_variables)] payload_json: JString,
+) -> jni::sys::jstring {
+    #[cfg(not(debug_assertions))]
+    let reply = serde_json::json!({
+        "ok": false,
+        "error": "Loopback verification provider registration is disabled in release builds"
+    });
+
+    #[cfg(debug_assertions)]
+    let reply = {
+        let result = (|| -> Result<serde_json::Value, String> {
+            let raw: String = env
+                .get_string(&payload_json)
+                .map(String::from)
+                .map_err(|e| e.to_string())?;
+            let val: serde_json::Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("Invalid provider payload JSON: {e}"))?;
+            let action = val.get("action").and_then(|v| v.as_str()).unwrap_or("register");
+            let provider_id = val
+                .get("providerId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("local-verify-mock");
+            let base_url = val.get("baseUrl").and_then(|v| v.as_str());
+            let model = val.get("model").and_then(|v| v.as_str());
+            let api_key = val.get("apiKey").and_then(|v| v.as_str());
+            crate::fgaa_ai::manage_loopback_verification_provider(
+                action,
+                provider_id,
+                base_url,
+                model,
+                api_key,
+            )
+        })();
+        match result {
+            Ok(data) => data,
+            Err(error) => serde_json::json!({ "ok": false, "error": error }),
+        }
+    };
+
+    env.new_string(reply.to_string())
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_activeInputGeneration(
+    _env: jni::JNIEnv,
+    _object: JObject,
+    session: jni::sys::jint,
+) -> jni::sys::jlong {
+    crate::fgaa_android_frames::native_snapshot()
+        .filter(|(active_session, _, _, _, _)| *active_session == session)
+        .map(|(_, _, _, generation, _)| generation)
+        .unwrap_or(0)
 }
 
 #[no_mangle]

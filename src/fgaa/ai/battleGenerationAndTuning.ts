@@ -11,6 +11,7 @@ import {
   type StructuredToolOutput,
 } from './toolRegistry';
 import type { AiRegion } from './types';
+import { tai } from './aiLocaleText';
 import type {
   AccountSnapshotData,
   BattleDraftData,
@@ -93,6 +94,8 @@ export function buildPublicTeamRecordFromBattleEntry(
     collectionName?: string;
     author?: string;
     originUrl?: string | null;
+    /** Optional active/collection region used when entry has no explicit server metadata. */
+    fallbackRegion?: string | null;
   },
 ): PublicTeamRecord | null {
   const chaldeaState = readChaldeaConfig(entry.data);
@@ -105,12 +108,14 @@ export function buildPublicTeamRecordFromBattleEntry(
     (typeof entry.data.battle_config_server === 'string'
       ? chaldeaRegionForFga(entry.data.battle_config_server)
       : null) ??
-    'cn';
-  const region = rawRegion.toUpperCase();
+    (meta.fallbackRegion?.trim() || '');
+  const region = rawRegion ? rawRegion.toUpperCase() : '';
   const questId = chaldea.quest?.id ?? 0;
   const phase = chaldea.quest?.phase ?? 1;
   const enemyHash = chaldea.quest?.enemyHash;
-  const title = String(entry.data.autoskill_name ?? '').trim() || `配队 ${entry.id.slice(0, 8)}`;
+  const title =
+    String(entry.data.autoskill_name ?? '').trim() ||
+    tai('ai.tools.gen.defaultPartyTitle', '配队 {{id}}', { id: entry.id.slice(0, 8) });
   const notes = String(entry.data.autoskill_notes ?? '').trim();
   const cmd = String(entry.data.autoskill_cmd ?? '');
   const requiresConditionalCards =
@@ -326,7 +331,7 @@ function toAccountSnapshotData(
 ): AccountSnapshotData {
   const snap = store.getOrCreate({
     profileId: scope.profileId,
-    region: scope.region as 'CN',
+    region: (scope.region || 'CN').toUpperCase() as AiRegion,
   });
   const classBoardSquares: AccountSnapshotData['classBoardSquares'] = {};
   for (const [k, b] of Object.entries(snap.classBoards)) {
@@ -388,7 +393,7 @@ export function registerBattleGenerationAndTuningTools(
 
   registry.register({
     name: 'catalog.resolve',
-    label: '消歧义解析从者与礼装',
+    label: tai('ai.tools.gen.resolveLabel', '消歧义解析从者与礼装'),
     description:
       'Resolve a servant/CE/mystic code/item/quest name or alias against real Chaldea catalog (active region + JP deduped in parallel by default). Returns all ambiguous matches instead of guessing.',
     effect: 'local_read',
@@ -442,8 +447,21 @@ export function registerBattleGenerationAndTuningTools(
           return {
             status: single ? 'ok' : 'incomplete',
             summary: single
-              ? `Chaldea 实库解析：${primaryName} (ID ${first.id})，已核对区服 [${lookup.queriedRegions.join(', ')}]（${statuses.join(' / ')}）`
-              : `名称「${qRaw}」在 Chaldea 中存在 ${lookup.alignedEntities.length} 个候选，请确认精确形态`,
+              ? tai(
+                  'ai.tools.gen.resolveChaldeaOk',
+                  'Chaldea 实库解析：{{name}} (ID {{id}})，已核对区服 [{{regions}}]（{{statuses}}）',
+                  {
+                    name: primaryName,
+                    id: first.id,
+                    regions: lookup.queriedRegions.join(', '),
+                    statuses: statuses.join(' / '),
+                  },
+                )
+              : tai(
+                  'ai.tools.gen.resolveChaldeaAmbiguous',
+                  '名称「{{query}}」在 Chaldea 中存在 {{count}} 个候选，请确认精确形态',
+                  { query: qRaw, count: lookup.alignedEntities.length },
+                ),
             data: {
               source: lookup.source,
               queriedAt: lookup.queriedAt,
@@ -467,14 +485,30 @@ export function registerBattleGenerationAndTuningTools(
         if (!allowFallback || !allUnavailable) {
           const primaryStatus = lookup.byRegion[ctx.scope.region]?.status ?? 'not_found';
           const reasonMap: Record<string, string> = {
-            not_downloaded: 'Chaldea 本地数据尚未下载，请先在 Chaldea 页完成数据同步',
-            service_unavailable: 'Chaldea 数据服务暂未就绪，请稍后重试',
-            not_found: `已在 Chaldea（${lookup.queriedRegions.join('/')}）检索，未找到「${qRaw}」`,
-            stale: `Chaldea 缓存已过期且未查到「${qRaw}」`,
+            not_downloaded: tai(
+              'ai.tools.gen.chaldeaNotDownloaded',
+              'Chaldea 本地数据尚未下载，请先在 Chaldea 页完成数据同步',
+            ),
+            service_unavailable: tai(
+              'ai.tools.gen.chaldeaServiceUnavailable',
+              'Chaldea 数据服务暂未就绪，请稍后重试',
+            ),
+            not_found: tai(
+              'ai.tools.gen.chaldeaNotFound',
+              '已在 Chaldea（{{regions}}）检索，未找到「{{query}}」',
+              { regions: lookup.queriedRegions.join('/'), query: qRaw },
+            ),
+            stale: tai('ai.tools.gen.chaldeaStaleNotFound', 'Chaldea 缓存已过期且未查到「{{query}}」', {
+              query: qRaw,
+            }),
           };
           return {
             status: primaryStatus === 'not_found' ? 'incomplete' : 'failed',
-            summary: reasonMap[primaryStatus] ?? `未在 Chaldea 中找到「${qRaw}」`,
+            summary:
+              reasonMap[primaryStatus] ??
+              tai('ai.tools.gen.chaldeaFallbackNotFound', '未在 Chaldea 中找到「{{query}}」', {
+                query: qRaw,
+              }),
             failureReason: `CHALDEA_${primaryStatus.toUpperCase()}`,
             data: {
               source: lookup.source,
@@ -501,21 +535,30 @@ export function registerBattleGenerationAndTuningTools(
       if (matches.length === 0) {
         return {
           status: 'incomplete',
-          summary: `未在图鉴中找到「${params.query}」`,
+          summary: tai('ai.tools.gen.catalogNotFound', '未在图鉴中找到「{{query}}」', {
+            query: String(params.query),
+          }),
           missingFields: [`catalog:${params.query}`],
         };
       }
       if (matches.length > 1) {
         return {
           status: 'incomplete',
-          summary: `名称「${params.query}」存在 ${matches.length} 个同名或相似候选，请确认精确形态`,
+          summary: tai(
+            'ai.tools.gen.catalogAmbiguous',
+            '名称「{{query}}」存在 {{count}} 个同名或相似候选，请确认精确形态',
+            { query: String(params.query), count: matches.length },
+          ),
           data: { ambiguous: true, candidates: matches },
           missingFields: [`disambiguate:${params.query}`],
         };
       }
       return {
         status: 'ok',
-        summary: `已解析：${matches[0].name} (ID ${matches[0].id})`,
+        summary: tai('ai.tools.gen.catalogResolved', '已解析：{{name}} (ID {{id}})', {
+          name: matches[0].name,
+          id: matches[0].id,
+        }),
         data: { ambiguous: false, entity: matches[0] },
       };
     },
@@ -523,7 +566,7 @@ export function registerBattleGenerationAndTuningTools(
 
   registry.register({
     name: 'catalog.effects',
-    label: '查询实体技能与效果',
+    label: tai('ai.tools.gen.effectsLabel', '查询实体技能与效果'),
     description:
       'Return real Chaldea catalog skills, NP choices, class boards, and region diffs for an entity ID (active region + JP deduped).',
     effect: 'local_read',
@@ -570,7 +613,19 @@ export function registerBattleGenerationAndTuningTools(
           const skillNames = (primary?.entry.skillChoices ?? []).map((s) => `${s.slot}.${s.name}`).join(' / ');
           return {
             status: 'ok',
-            summary: `${primary?.name ?? entityId}（已核对 ${lookup.queriedRegions.join('/')}）：${skillNames || '已加载条目详情'}${aligned.versionDiffNotes.length > 0 ? `；${aligned.versionDiffNotes.join(' ')}` : ''}`,
+            summary: tai(
+              'ai.tools.gen.effectsChaldeaSummary',
+              '{{name}}（已核对 {{regions}}）：{{details}}{{diffNotes}}',
+              {
+                name: primary?.name ?? entityId,
+                regions: lookup.queriedRegions.join('/'),
+                details: skillNames || tai('ai.tools.gen.effectsDetailLoaded', '已加载条目详情'),
+                diffNotes:
+                  aligned.versionDiffNotes.length > 0
+                    ? `；${aligned.versionDiffNotes.join(' ')}`
+                    : '',
+              },
+            ),
             data: {
               source: lookup.source,
               queriedAt: lookup.queriedAt,
@@ -585,7 +640,15 @@ export function registerBattleGenerationAndTuningTools(
           const primaryStatus = lookup.byRegion[ctx.scope.region]?.status ?? 'not_found';
           return {
             status: primaryStatus === 'not_found' ? 'incomplete' : 'failed',
-            summary: `未在 Chaldea（${lookup.queriedRegions.join('/')}）找到实体 ID ${entityId}（状态：${primaryStatus}）`,
+            summary: tai(
+              'ai.tools.gen.effectsChaldeaNotFound',
+              '未在 Chaldea（{{regions}}）找到实体 ID {{entityId}}（状态：{{status}}）',
+              {
+                regions: lookup.queriedRegions.join('/'),
+                entityId,
+                status: primaryStatus,
+              },
+            ),
             failureReason: `CHALDEA_${primaryStatus.toUpperCase()}`,
             data: { regionStatuses: lookup.byRegion, chaldeaStatus: primaryStatus },
           };
@@ -594,7 +657,12 @@ export function registerBattleGenerationAndTuningTools(
 
       const entity = dataset.catalog.find((e) => e.id === entityId);
       if (!entity) {
-        return { status: 'failed', summary: `未找到实体 ID ${params.entityId}` };
+        return {
+          status: 'failed',
+          summary: tai('ai.tools.gen.effectsNotFound', '未找到实体 ID {{entityId}}', {
+            entityId: params.entityId,
+          }),
+        };
       }
       return {
         status: 'ok',
@@ -606,7 +674,7 @@ export function registerBattleGenerationAndTuningTools(
 
   registry.register({
     name: 'guide.extract',
-    label: '提取攻略或编队图实体',
+    label: tai('ai.tools.gen.guideExtractLabel', '提取攻略或编队图实体'),
     description:
       'Extract servants, CEs, and optional turn actions from text or annotated guide image regions. Never fabricates turns when only formation is provided.',
     effect: 'local_compute',
@@ -652,7 +720,11 @@ export function registerBattleGenerationAndTuningTools(
       const evidenceRef = ctx.artifacts.put({
         type: 'SourceEvidence',
         scope: ctx.scope,
-        summary: `攻略提取(${sourceType})：识别 ${resolved.length} 项，歧义 ${ambiguous.length} 项`,
+        summary: tai(
+          'ai.tools.gen.guideExtractArtifact',
+          '攻略提取({{sourceType}})：识别 {{resolved}} 项，歧义 {{ambiguous}} 项',
+          { sourceType, resolved: resolved.length, ambiguous: ambiguous.length },
+        ),
         source: 'guide.extract',
         data: {
           sourceType,
@@ -666,8 +738,15 @@ export function registerBattleGenerationAndTuningTools(
       return {
         status: ambiguous.length > 0 ? 'incomplete' : 'ok',
         summary: formationOnly
-          ? `已提取编队 ${resolved.length} 项；仅有编队图，未编造回合操作`
-          : `已提取 ${resolved.length} 项（歧义 ${ambiguous.length} 项）`,
+          ? tai(
+              'ai.tools.gen.guideFormationOnly',
+              '已提取编队 {{resolved}} 项；仅有编队图，未编造回合操作',
+              { resolved: resolved.length },
+            )
+          : tai('ai.tools.gen.guideExtractSummary', '已提取 {{resolved}} 项（歧义 {{ambiguous}} 项）', {
+              resolved: resolved.length,
+              ambiguous: ambiguous.length,
+            }),
         data: { resolved, ambiguous, formationOnly, fabricatedTurns: false },
         artifactRef: evidenceRef.refId,
         untrustedExternalData: true,
@@ -677,7 +756,7 @@ export function registerBattleGenerationAndTuningTools(
 
   registry.register({
     name: 'teams.search',
-    label: '检索关卡公开与订阅合集队伍',
+    label: tai('ai.tools.gen.teamsSearchLabel', '检索关卡公开与订阅合集队伍'),
     description:
       'Search public teams and subscribed/local collections by questId/phase/region. Prioritizes offline subscribed collections with fgaa_chaldea metadata, optionally queries GitHub Discussions when online, and wraps all external names/notes in UNTRUSTED_REFERENCE.',
     effect: 'network_public_read',
@@ -751,7 +830,11 @@ export function registerBattleGenerationAndTuningTools(
 
       const results = combinedPool
         .filter((team) => {
-          const sameRegion = team.region.toUpperCase() === ctx.scope.region.toUpperCase();
+          const teamRegion = team.region.trim().toUpperCase();
+          const sameRegion =
+            !teamRegion ||
+            teamRegion === 'ALL' ||
+            teamRegion === ctx.scope.region.toUpperCase();
           const exact =
             sameRegion &&
             team.questId === questId &&
@@ -787,7 +870,14 @@ export function registerBattleGenerationAndTuningTools(
 
       return {
         status: 'ok',
-        summary: `检索到 ${results.length} 支队伍（精确匹配 ${results.filter((r) => r.exactQuestMatch).length} 支，含订阅合集/社区来源）`,
+        summary: tai(
+          'ai.tools.gen.teamsSearchSummary',
+          '检索到 {{total}} 支队伍（精确匹配 {{exact}} 支，含订阅合集/社区来源）',
+          {
+            total: results.length,
+            exact: results.filter((r) => r.exactQuestMatch).length,
+          },
+        ),
         data: { teams: results },
         untrustedExternalData: true,
       };
@@ -796,7 +886,7 @@ export function registerBattleGenerationAndTuningTools(
 
   registry.register({
     name: 'teams.get',
-    label: '读取公开队伍详情',
+    label: tai('ai.tools.gen.teamsGetLabel', '读取公开队伍详情'),
     description: 'Fetch full public or community team record by teamId while wrapping untrusted notes.',
     effect: 'network_public_read',
     allowedScopes: ['chat', 'mcp'],
@@ -810,7 +900,14 @@ export function registerBattleGenerationAndTuningTools(
       const id = String(params.teamId);
       const team =
         dataset.publicTeams.find((t) => t.teamId === id) ?? dynamicTeamCache.get(id);
-      if (!team) return { status: 'failed', summary: `未找到公开队伍 ${params.teamId}` };
+      if (!team) {
+        return {
+          status: 'failed',
+          summary: tai('ai.tools.gen.teamsNotFound', '未找到公开队伍 {{teamId}}', {
+            teamId: params.teamId,
+          }),
+        };
+      }
       const sanitizedTeam = {
         ...team,
         title: wrapUntrustedReference(`${team.source}:title`, team.title),
@@ -827,7 +924,10 @@ export function registerBattleGenerationAndTuningTools(
       };
       return {
         status: 'ok',
-        summary: `公开队伍 ${team.teamId}（来源 ${team.source}）`,
+        summary: tai('ai.tools.gen.teamsGetSummary', '公开队伍 {{teamId}}（来源 {{source}}）', {
+          teamId: team.teamId,
+          source: team.source,
+        }),
         data: sanitizedTeam,
         untrustedExternalData: true,
       };
@@ -836,7 +936,7 @@ export function registerBattleGenerationAndTuningTools(
 
   registry.register({
     name: 'teams.match',
-    label: '按当前账号复算并分组公开队伍',
+    label: tai('ai.tools.gen.teamsMatchLabel', '按当前账号复算并分组公开队伍'),
     description:
       'Match candidate public teams locally against actual AccountSnapshot (including classBoardSquares & grandClassBoardSquares), run battle.simulate, and bucket into reproducible / conditional / needs_upgrade / insufficient_data / incompatible.',
     effect: 'local_compute',
@@ -859,7 +959,7 @@ export function registerBattleGenerationAndTuningTools(
         : ctx.artifacts.put({
             type: 'AccountSnapshot',
             scope: ctx.scope,
-            summary: '实时账号快照',
+            summary: tai('ai.tools.gen.liveSnapshotArtifact', '实时账号快照'),
             source: 'teams.match',
             data: toAccountSnapshotData(deps.snapshotStore, ctx.scope),
           }).refId;
@@ -878,8 +978,13 @@ export function registerBattleGenerationAndTuningTools(
 
       const matched: MatchedTeamEntry[] = [];
       for (const team of candidates) {
+        const teamRegion = team.region.trim().toUpperCase();
+        const sameRegion =
+          !teamRegion ||
+          teamRegion === 'ALL' ||
+          teamRegion === questRec.data.region.toUpperCase();
         const exactQuestMatch =
-          team.region === questRec.data.region &&
+          sameRegion &&
           team.questId === questRec.data.questId &&
           team.phase === questRec.data.phase &&
           (!questRec.data.enemyHash || !team.enemyHash || team.enemyHash === questRec.data.enemyHash);
@@ -887,7 +992,10 @@ export function registerBattleGenerationAndTuningTools(
         const draftRef = ctx.artifacts.put<BattleDraftData>({
           type: 'BattleDraft',
           scope: ctx.scope,
-          summary: `${team.title} (来源 ${team.teamId})`,
+          summary: tai('ai.tools.gen.teamDraftArtifact', '{{title}} (来源 {{teamId}})', {
+            title: team.title,
+            teamId: team.teamId,
+          }),
           source: `public_team:${team.teamId}`,
           data: team.draft,
         });
@@ -925,19 +1033,32 @@ export function registerBattleGenerationAndTuningTools(
           bucket = hasUnknownSupportOrCards ? 'conditional_support_or_cards' : 'reproducible';
         } else {
           const hardErrors = report.hardErrors ?? [];
-          const missingServantOrCe = hardErrors.some(
-            (e) => e.includes('缺少自有从者') || e.includes('缺少礼装') || e.includes('禁用玩家助战'),
-          );
+          const hardErrorCodes = report.hardErrorCodes ?? [];
+          const missingServantOrCe =
+            hardErrorCodes.some(
+              (c) => c === 'missing_servant' || c === 'missing_ce' || c === 'support_disabled',
+            ) ||
+            hardErrors.some(
+              (e) => e.includes('缺少自有从者') || e.includes('缺少礼装') || e.includes('禁用玩家助战'),
+            );
           if (missingServantOrCe) {
             bucket = 'incompatible';
             missingItems.push(...hardErrors);
           } else {
             bucket = 'needs_upgrade';
             if (report.boardComparison.missingNodes.length > 0) {
-              upgradeSuggestions.push(`补点星图节点：${report.boardComparison.missingNodes.join(', ')}`);
+              upgradeSuggestions.push(
+                tai('ai.tools.gen.suggestBoardNodes', '补点星图节点：{{nodes}}', {
+                  nodes: report.boardComparison.missingNodes.join(', '),
+                }),
+              );
             }
             if (report.firstFailure) {
-              upgradeSuggestions.push(`补强解决：${report.firstFailure.reason}`);
+              upgradeSuggestions.push(
+                tai('ai.tools.gen.suggestUpgradeFix', '补强解决：{{reason}}', {
+                  reason: report.firstFailure.reason,
+                }),
+              );
             }
           }
         }
@@ -971,7 +1092,18 @@ export function registerBattleGenerationAndTuningTools(
 
       return {
         status: 'ok',
-        summary: `已评估 ${matched.length} 支队伍：可复现 ${matched.filter((m) => m.bucket === 'reproducible').length}，需条件/助战 ${matched.filter((m) => m.bucket === 'conditional_support_or_cards').length}，补强可用 ${matched.filter((m) => m.bucket === 'needs_upgrade').length}，资料不足 ${matched.filter((m) => m.bucket === 'insufficient_data').length}，不兼容 ${matched.filter((m) => m.bucket === 'incompatible').length}`,
+        summary: tai(
+          'ai.tools.gen.teamsMatchSummary',
+          '已评估 {{total}} 支队伍：可复现 {{reproducible}}，需条件/助战 {{conditional}}，补强可用 {{upgrade}}，资料不足 {{insufficient}}，不兼容 {{incompatible}}',
+          {
+            total: matched.length,
+            reproducible: matched.filter((m) => m.bucket === 'reproducible').length,
+            conditional: matched.filter((m) => m.bucket === 'conditional_support_or_cards').length,
+            upgrade: matched.filter((m) => m.bucket === 'needs_upgrade').length,
+            insufficient: matched.filter((m) => m.bucket === 'insufficient_data').length,
+            incompatible: matched.filter((m) => m.bucket === 'incompatible').length,
+          },
+        ),
         data: { matched },
       };
     },
@@ -979,7 +1111,7 @@ export function registerBattleGenerationAndTuningTools(
 
   registry.register({
     name: 'teams.substitute',
-    label: '按作用寻找替代从者',
+    label: tai('ai.tools.gen.substituteLabel', '按作用寻找替代从者'),
     description: 'Find owned servant substitutes matching required functional roles and NP charge.',
     effect: 'local_compute',
     allowedScopes: ['chat', 'mcp'],
@@ -1024,8 +1156,11 @@ export function registerBattleGenerationAndTuningTools(
         status: substitutes.length > 0 ? 'ok' : 'failed',
         summary:
           substitutes.length > 0
-            ? `找到 ${substitutes.length} 位自有替代人选：${substitutes.map((s) => s.name).join('、')}`
-            : '当前自有仓库中未找到满足硬作用要求的替代从者',
+            ? tai('ai.tools.gen.substituteFound', '找到 {{count}} 位自有替代人选：{{names}}', {
+                count: substitutes.length,
+                names: substitutes.map((s) => s.name).join('、'),
+              })
+            : tai('ai.tools.gen.substituteNone', '当前自有仓库中未找到满足硬作用要求的替代从者'),
         data: { missingServantId: Number(params.missingServantId), substitutes },
       };
     },
@@ -1033,7 +1168,7 @@ export function registerBattleGenerationAndTuningTools(
 
   registry.register({
     name: 'support.derive',
-    label: '推导助战筛选硬条件',
+    label: tai('ai.tools.gen.supportDeriveLabel', '推导助战筛选硬条件'),
     description: 'Derive runtime support selection criteria and flag unidentifiable fields from a BattleDraft.',
     effect: 'local_compute',
     allowedScopes: ['chat', 'mcp'],
@@ -1049,17 +1184,26 @@ export function registerBattleGenerationAndTuningTools(
       if (!supportSlot) {
         return {
           status: 'ok',
-          summary: '当前编队未指定玩家助战位',
+          summary: tai('ai.tools.gen.supportNone', '当前编队未指定玩家助战位'),
           data: { hasSupport: false, unidentifiableRequirements: [] },
         };
       }
       const unidentifiable: string[] = [];
       if (supportSlot.unknownSupportNodes) {
-        unidentifiable.push('助战星图具体强化节点（实战列表仅显示星图分值，无法验证单节点）');
+        unidentifiable.push(
+          tai(
+            'ai.tools.gen.supportUnknownNodes',
+            '助战星图具体强化节点（实战列表仅显示星图分值，无法验证单节点）',
+          ),
+        );
       }
       return {
         status: 'ok',
-        summary: `助战硬条件：${supportSlot.name ?? '不限从者'} / 礼装 ${supportSlot.ceId ?? '不限'}${supportSlot.ceMlb ? '(满破)' : ''}`,
+        summary: tai('ai.tools.gen.supportSummary', '助战硬条件：{{servant}} / 礼装 {{ce}}{{mlb}}', {
+          servant: supportSlot.name ?? tai('ai.tools.gen.supportAnyServant', '不限从者'),
+          ce: supportSlot.ceId ?? tai('ai.tools.gen.supportAnyCe', '不限'),
+          mlb: supportSlot.ceMlb ? tai('ai.tools.gen.supportMlbTag', '(满破)') : '',
+        }),
         data: {
           hasSupport: true,
           position: supportSlot.position,
@@ -1076,7 +1220,7 @@ export function registerBattleGenerationAndTuningTools(
 
   registry.register({
     name: 'battle.draft',
-    label: '创建独立战斗草稿',
+    label: tai('ai.tools.gen.draftLabel', '创建独立战斗草稿'),
     description: 'Create an isolated editable BattleDraft artifact without modifying active tasks.',
     effect: 'draft_write',
     allowedScopes: ['chat', 'mcp'],
@@ -1095,13 +1239,19 @@ export function registerBattleGenerationAndTuningTools(
       const ref = ctx.artifacts.put<BattleDraftData>({
         type: 'BattleDraft',
         scope: ctx.scope,
-        summary: `独立草稿：${draft.name ?? draft.draftId}（未改动当前任务）`,
+        summary: tai('ai.tools.gen.draftArtifact', '独立草稿：{{name}}（未改动当前任务）', {
+          name: draft.name ?? draft.draftId,
+        }),
         source: String(params.sourceNote ?? 'battle.draft'),
         data: draft,
       });
       return {
         status: 'ok',
-        summary: `已创建独立草稿 ${ref.refId}（不会修改当前运行中的任务）`,
+        summary: tai(
+          'ai.tools.gen.draftSummary',
+          '已创建独立草稿 {{refId}}（不会修改当前运行中的任务）',
+          { refId: ref.refId },
+        ),
         data: { refId: ref.refId, modifiedLiveTask: false },
         artifactRef: ref.refId,
       };
@@ -1110,7 +1260,7 @@ export function registerBattleGenerationAndTuningTools(
 
   registry.register({
     name: 'battle.patch',
-    label: '局部修改战斗草稿',
+    label: tai('ai.tools.gen.patchLabel', '局部修改战斗草稿'),
     description: 'Apply localized patch edits to a BattleDraft while keeping unspecified fields intact.',
     effect: 'draft_write',
     allowedScopes: ['chat', 'mcp'],
@@ -1146,13 +1296,20 @@ export function registerBattleGenerationAndTuningTools(
         refId: existing.refId,
         type: 'BattleDraft',
         scope: ctx.scope,
-        summary: `局部修改：${next.name} (v${existing.version + 1})`,
+        summary: tai('ai.tools.gen.patchArtifact', '局部修改：{{name}} (v{{version}})', {
+          name: next.name,
+          version: existing.version + 1,
+        }),
         source: 'battle.patch',
         data: next,
       });
       return {
         status: 'ok',
-        summary: `已更新草稿 ${ref.refId} -> v${ref.version}（未指定字段保持不变）`,
+        summary: tai(
+          'ai.tools.gen.patchSummary',
+          '已更新草稿 {{refId}} -> v{{version}}（未指定字段保持不变）',
+          { refId: ref.refId, version: ref.version },
+        ),
         data: { refId: ref.refId, version: ref.version, modifiedLiveTask: false },
         artifactRef: ref.refId,
       };
@@ -1161,7 +1318,7 @@ export function registerBattleGenerationAndTuningTools(
 
   registry.register({
     name: 'battle.optimize',
-    label: '批量搜索与调优战斗方案',
+    label: tai('ai.tools.gen.optimizeLabel', '批量搜索与调优战斗方案'),
     description:
       'Benchmark baseline BattleDraft, search reduced-skill candidates under locked constraints, and compare minimum damage & skill clicks on the exact same scenario set.',
     effect: 'local_compute',
@@ -1213,7 +1370,10 @@ export function registerBattleGenerationAndTuningTools(
         if (wp.skillClicks <= 1) continue;
         const mutated = structuredClone(draftRec.data);
         mutated.draftId = `${draftRec.data.draftId}_opt_w${wp.wave}`;
-        mutated.name = `${draftRec.data.name} (W${wp.wave} 省1次技能)`;
+        mutated.name = tai('ai.tools.gen.optimizeCandidateName', '{{name}} (W{{wave}} 省1次技能)', {
+          name: draftRec.data.name,
+          wave: wp.wave,
+        });
         mutated.wavesPlan[i].skillClicks = wp.skillClicks - 1;
         // Removing one optional buff conservatively trims base NP damage by 10%
         mutated.wavesPlan[i].baseNpDamageAtNp1 = Math.round(wp.baseNpDamageAtNp1 * 0.9);
@@ -1252,8 +1412,12 @@ export function registerBattleGenerationAndTuningTools(
       return {
         status: 'ok',
         summary: best
-          ? `找到更优方案「${best.label}」：比基线少 ${best.savedClicks} 次技能，全部波次最低伤害达标`
-          : '未找到满足全部硬条件的更优方案，保留原基线方案',
+          ? tai(
+              'ai.tools.gen.optimizeFoundBetter',
+              '找到更优方案「{{label}}」：比基线少 {{saved}} 次技能，全部波次最低伤害达标',
+              { label: best.label, saved: best.savedClicks },
+            )
+          : tai('ai.tools.gen.optimizeKeepBaseline', '未找到满足全部硬条件的更优方案，保留原基线方案'),
         data: {
           baseline: {
             draftRef: draftRec.refId,
@@ -1273,7 +1437,7 @@ export function registerBattleGenerationAndTuningTools(
 
   registry.register({
     name: 'growth.breakpoint',
-    label: '计算最低成本补强断点',
+    label: tai('ai.tools.gen.breakpointLabel', '计算最低成本补强断点'),
     description:
       'Compare minimal growth upgrades (skill +1, class board node, or MLB CE) to close a damage/NP deficit.',
     effect: 'local_compute',
@@ -1309,14 +1473,14 @@ export function registerBattleGenerationAndTuningTools(
       const s1Ref = ctx.artifacts.put({
         type: 'AccountSnapshot',
         scope: ctx.scope,
-        summary: '假设技能 +1 快照',
+        summary: tai('ai.tools.gen.bpSkillSnapshot', '假设技能 +1 快照'),
         source: 'growth.breakpoint',
         data: skillUpSnap,
       });
       const r1 = (await registry.invoke('battle.simulate', { questRef, draftRef, snapshotRef: s1Ref.refId }, simCtx))
         .data as ValidationReportData;
       options.push({
-        upgrade: '主输出技能各升 1 级',
+        upgrade: tai('ai.tools.gen.bpSkillUpgrade', '主输出技能各升 1 级'),
         costRank: 1,
         passes: r1.outcome === 'verified_for_scenarios',
         remainingDeficit: r1.firstFailure?.damageDeficit ?? 0,
@@ -1335,14 +1499,14 @@ export function registerBattleGenerationAndTuningTools(
         const s2Ref = ctx.artifacts.put({
           type: 'AccountSnapshot',
           scope: ctx.scope,
-          summary: '假设点亮所需星图节点快照',
+          summary: tai('ai.tools.gen.bpBoardSnapshot', '假设点亮所需星图节点快照'),
           source: 'growth.breakpoint',
           data: boardSnap,
         });
         const r2 = (await registry.invoke('battle.simulate', { questRef, draftRef, snapshotRef: s2Ref.refId }, simCtx))
           .data as ValidationReportData;
         options.push({
-          upgrade: '点亮所需职阶/冠位星图节点',
+          upgrade: tai('ai.tools.gen.bpBoardUpgrade', '点亮所需职阶/冠位星图节点'),
           costRank: 2,
           passes: r2.outcome === 'verified_for_scenarios',
           remainingDeficit: r2.firstFailure?.damageDeficit ?? 0,
@@ -1354,8 +1518,13 @@ export function registerBattleGenerationAndTuningTools(
         status: 'ok',
         summary:
           passing.length > 0
-            ? `最低成本补强建议：${passing[0].upgrade}`
-            : '单步低成本补强仍未达标，需同时提升星图、宝具等级或更换礼装',
+            ? tai('ai.tools.gen.bpRecommended', '最低成本补强建议：{{upgrade}}', {
+                upgrade: passing[0].upgrade,
+              })
+            : tai(
+                'ai.tools.gen.bpNoneEnough',
+                '单步低成本补强仍未达标，需同时提升星图、宝具等级或更换礼装',
+              ),
         data: { recommended: passing[0] ?? null, options },
       };
     },

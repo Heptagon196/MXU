@@ -42,6 +42,7 @@ export function ShuffleSettings({
             <span>{t('cards.shuffleWave')}</span>
             <div className="fga-config-stepper">
               <button
+                type="button"
                 aria-label={t('preferences.decreaseWave')}
                 disabled={!Number.isFinite(wave) || wave <= 1}
                 onClick={() =>
@@ -54,6 +55,7 @@ export function ShuffleSettings({
                 {String(data.shuffle_cards_wave ?? 3)}
               </output>
               <button
+                type="button"
                 aria-label={t('preferences.increaseWave')}
                 disabled={!Number.isFinite(wave) || wave >= 3}
                 onClick={() =>

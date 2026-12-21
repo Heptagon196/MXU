@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Download, FileText } from 'lucide-react';
-import { formButtonClass, formInputClass } from '@/components/FormControls';
+import { Download, FileText, Loader2 } from 'lucide-react';
+import {
+  settingsInputClass,
+  settingsSecondaryButtonClass,
+} from '@/components/settings/SettingsPrimitives';
 
 type NoticeProvenance = {
   action?: string;
@@ -51,6 +54,7 @@ export function OpenSourceNotices() {
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState('');
   const entries = catalog?.entries ?? null;
+
   useEffect(() => {
     if (!open || catalog) return;
     const controller = new AbortController();
@@ -98,83 +102,98 @@ export function OpenSourceNotices() {
   const visible = entries?.filter((entry) =>
     `${entry.name} ${entry.version}`.toLowerCase().includes(query.trim().toLowerCase()),
   );
+
   return (
     <div className="mt-4 space-y-3">
       <div className={`flex flex-wrap items-center gap-2 ${open ? '' : 'justify-center'}`}>
         <button
           type="button"
-          className={formButtonClass}
+          className={settingsSecondaryButtonClass}
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
         >
-          <FileText size={18} />
-          {t('notices.title')}
+          <FileText className="h-4 w-4 shrink-0" />
+          <span>{t('notices.title')}</span>
         </button>
         {open && catalog && (
           <button
             type="button"
-            className={formButtonClass}
+            className={settingsSecondaryButtonClass}
             onClick={handleExportCatalog}
           >
-            <Download size={16} />
-            {t('notices.export')}
+            <Download className="h-4 w-4 shrink-0" />
+            <span>{t('notices.export')}</span>
           </button>
         )}
       </div>
+
       {open && (
-        <section aria-label={t('notices.title')} className="min-w-0 space-y-3">
+        <section
+          aria-label={t('notices.title')}
+          className="min-w-0 space-y-3 rounded-2xl border border-border bg-bg-secondary p-4"
+        >
           {error ? (
-            <div role="alert">
+            <div
+              role="alert"
+              className="space-y-2 rounded-xl border border-error/30 bg-error/10 p-3 text-xs text-error"
+            >
               <p>{t('notices.error')}</p>
               <button
                 type="button"
-                className={formButtonClass}
+                className={settingsSecondaryButtonClass}
                 onClick={() => setAttempt((value) => value + 1)}
               >
                 {t('notices.retry')}
               </button>
             </div>
           ) : !entries ? (
-            <p role="status">{t('notices.loading')}</p>
+            <div role="status" className="flex items-center gap-2 text-xs text-text-secondary">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" />
+              <span>{t('notices.loading')}</span>
+            </div>
           ) : (
             <>
               <input
-                className={`${formInputClass} w-full min-w-0`}
+                className={`${settingsInputClass} min-w-0`}
                 aria-label={t('notices.search')}
                 placeholder={t('notices.search')}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
-              {visible?.length === 0 && <p>{t('notices.empty')}</p>}
+              {visible?.length === 0 && (
+                <p className="text-xs text-text-secondary">{t('notices.empty')}</p>
+              )}
               {visible?.map((entry) => (
                 <details
                   key={`${entry.name}@${entry.version}`}
-                  className="rounded-lg border border-border p-3"
+                  className="rounded-xl border border-border bg-bg-primary p-3"
                 >
-                  <summary className="cursor-pointer break-all text-sm font-medium">
+                  <summary className="cursor-pointer break-all text-sm font-medium text-text-primary">
                     {entry.name} {entry.version}
                   </summary>
                   {entry.declaredLicense && (
-                    <p className="my-2 text-sm text-text-secondary">{entry.declaredLicense}</p>
+                    <p className="my-2 text-xs text-text-secondary">{entry.declaredLicense}</p>
                   )}
                   {entry.source && (
                     <p className="my-1 break-all text-xs text-text-secondary">{entry.source}</p>
                   )}
                   {entry.artifactSha256 && (
                     <p className="my-1 break-all font-mono text-xs text-text-secondary">
-                      SHA-256: {entry.artifactSha256}
+                      {t('noticesExtra.sha256Label', { hash: entry.artifactSha256 })}
                       {entry.provenance?.trimmed && entry.provenance.originalArtifactSha256
-                        ? ` (upstream: ${entry.provenance.originalArtifactSha256})`
+                        ? t('noticesExtra.upstreamSha256', {
+                            hash: entry.provenance.originalArtifactSha256,
+                          })
                         : ''}
                     </p>
                   )}
                   {!entry.texts.length && (
-                    <p className="mt-2 text-sm text-text-secondary">{t('notices.noText')}</p>
+                    <p className="mt-2 text-xs text-text-secondary">{t('notices.noText')}</p>
                   )}
                   {entry.texts.map((text) => (
                     <div key={text.name} className="mt-3">
-                      <h3 className="text-sm font-medium">{text.name}</h3>
-                      <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words text-xs [overflow-wrap:anywhere]">
+                      <h3 className="text-sm font-medium text-text-primary">{text.name}</h3>
+                      <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words text-xs text-text-secondary [overflow-wrap:anywhere]">
                         {text.text}
                       </pre>
                     </div>

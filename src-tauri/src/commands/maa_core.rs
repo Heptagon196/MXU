@@ -1973,19 +1973,45 @@ pub fn load_resource_impl(
     if !ocr_already_present {
         let ocr_overlay = crate::automation_component::resolve_active_ocr_resource_dir().ok_or_else(
             || {
-                "AUTOMATION_COMPONENT_REQUIRED: 缺少已校验的中英文 OCR 模型组件，请先安装或修复自动化组件"
-                    .to_string()
+                let msg = crate::app_lang::current_app_lang().pick(
+                    "AUTOMATION_COMPONENT_REQUIRED: 缺少已校验的中英文 OCR 模型组件，请先安装或修复自动化组件",
+                    "AUTOMATION_COMPONENT_REQUIRED: 缺少已驗證的中英文 OCR 模型元件，請先安裝或修復自動化元件",
+                    "AUTOMATION_COMPONENT_REQUIRED: Verified base OCR models are missing; install or repair the automation component first",
+                    "AUTOMATION_COMPONENT_REQUIRED: 検証済みの基本 OCR モデルが不足しています。先に自動化コンポーネントをインストールまたは修復してください",
+                    "AUTOMATION_COMPONENT_REQUIRED: 검증된 기본 OCR 모델이 없습니다. 먼저 자동화 구성 요소를 설치하거나 복구하세요",
+                );
+                msg.to_string()
             },
         )?;
         let ocr_str = ocr_overlay.to_string_lossy().to_string();
         let job = resource
             .post_bundle(&ocr_str)
-            .map_err(|e| format!("加载自动化组件 OCR 资源失败 ({ocr_str}): {e}"))?;
+            .map_err(|e| format!("Failed to load Automation Component OCR overlay ({ocr_str}): {e}"))?;
         info!(
             "Posted Automation Component OCR overlay bundle: {} -> id: {}",
             ocr_str, job.id
         );
         res_ids.push(job.id);
+    }
+
+    // Layer any installed optional regional OCR models (ja_jp, ko_kr, zh_tw, en_us) on top.
+    if let Some(regional_overlay) = crate::automation_component::resolve_regional_ocr_overlay_dir() {
+        let regional_str = regional_overlay.to_string_lossy().to_string();
+        match resource.post_bundle(&regional_str) {
+            Ok(job) => {
+                info!(
+                    "Posted regional OCR overlay bundle: {} -> id: {}",
+                    regional_str, job.id
+                );
+                res_ids.push(job.id);
+            }
+            Err(e) => {
+                warn!(
+                    "Failed to post optional regional OCR overlay bundle {}: {}",
+                    regional_str, e
+                );
+            }
+        }
     }
 
     Ok(res_ids)

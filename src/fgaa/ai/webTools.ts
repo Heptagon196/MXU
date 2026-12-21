@@ -1,5 +1,6 @@
 import type { HostToolRegistry } from './toolRegistry';
 import type { AiRegion } from './types';
+import { tai } from './aiLocaleText';
 
 export type EngineOutcome =
   | 'success'
@@ -228,7 +229,7 @@ export function registerWebTools(
 
   registry.register({
     name: 'web.search',
-    label: '联网检索公开来源',
+    label: tai('ai.tools.web.searchLabel', '联网检索公开来源'),
     description:
       'Search public web sources via Rust host websearch-rs (auto order: Bing -> Baidu -> Sogou, stopping once relevant evidence is obtained; CAPTCHA pauses only that source with cooldown). Sends only public search terms (no account/inventory/private chat). Summary hits require web.read + web.find to confirm.',
     effect: 'network_public_read',
@@ -278,8 +279,13 @@ export function registerWebTools(
         type: 'SourceEvidence',
         scope: ctx.scope,
         summary: out.offline
-          ? `联网检索已关闭：未查询「${sanitizedQuery}」`
-          : `联网检索「${out.query}」：${out.hits.length} 条去重结果（待核实）`,
+          ? tai('ai.tools.web.searchOfflineArtifact', '联网检索已关闭：未查询「{{query}}」', {
+              query: sanitizedQuery,
+            })
+          : tai('ai.tools.web.searchArtifact', '联网检索「{{query}}」：{{count}} 条去重结果（待核实）', {
+              query: out.query,
+              count: out.hits.length,
+            }),
         source: 'web.search',
         data: {
           ...out,
@@ -291,7 +297,11 @@ export function registerWebTools(
         status: out.offline ? 'incomplete' : 'ok',
         summary: out.offline
           ? out.notice
-          : `检索到 ${out.hits.length} 条去重结果（摘要命中属待核实，请用 web.read 读取原页并引用原址）`,
+          : tai(
+              'ai.tools.web.searchSummary',
+              '检索到 {{count}} 条去重结果（摘要命中属待核实，请用 web.read 读取原页并引用原址）',
+              { count: out.hits.length },
+            ),
         artifactRef: art.refId,
         data: {
           ...out,
@@ -303,7 +313,7 @@ export function registerWebTools(
 
   registry.register({
     name: 'web.read',
-    label: '读取公开网页原文与表格',
+    label: tai('ai.tools.web.readLabel', '读取公开网页原文与表格'),
     description:
       'Fetch and parse a static public webpage (preserving headings, Chinese encoding, tables, and citations) into a cached docId for web.find. Rejects local files, private IPs, and credentials.',
     effect: 'network_public_read',
@@ -323,7 +333,7 @@ export function registerWebTools(
       if (!check.ok) {
         return {
           status: 'denied',
-          summary: check.reason ?? '目标地址不符合公开网页安全规则',
+          summary: check.reason ?? tai('ai.tools.web.urlBlocked', '目标地址不符合公开网页安全规则'),
           failureReason: check.reason,
         };
       }
@@ -331,7 +341,10 @@ export function registerWebTools(
       if (!online) {
         return {
           status: 'incomplete',
-          summary: '联网已关闭，无法拉取新网页；已读取的 docId 仍可用 web.find 本地检索。',
+          summary: tai(
+            'ai.tools.web.offlineRead',
+            '联网已关闭，无法拉取新网页；已读取的 docId 仍可用 web.find 本地检索。',
+          ),
           failureReason: 'OFFLINE_MODE',
         };
       }
@@ -344,7 +357,10 @@ export function registerWebTools(
         const art = ctx.artifacts.put({
           type: 'SourceEvidence',
           scope: ctx.scope,
-          summary: `已读取网页：${doc.title} (${doc.docId})`,
+          summary: tai('ai.tools.web.readArtifact', '已读取网页：{{title}} ({{docId}})', {
+            title: doc.title,
+            docId: doc.docId,
+          }),
           source: 'web.read',
           data: {
             docId: doc.docId,
@@ -360,7 +376,20 @@ export function registerWebTools(
         });
         return {
           status: 'ok',
-          summary: `已读取「${doc.title}」(${doc.paragraphs.length} 段，${doc.tables.length} 表，docId=${doc.docId})${doc.needsDynamicRender ? '；页面疑似动态渲染，可按需启用 browser' : ''}`,
+          summary: `${tai(
+            'ai.tools.web.readSummary',
+            '已读取「{{title}}」({{paragraphs}} 段，{{tables}} 表，docId={{docId}})',
+            {
+              title: doc.title,
+              paragraphs: doc.paragraphs.length,
+              tables: doc.tables.length,
+              docId: doc.docId,
+            },
+          )}${
+            doc.needsDynamicRender
+              ? tai('ai.tools.web.readDynamicHint', '；页面疑似动态渲染，可按需启用 browser')
+              : ''
+          }`,
           artifactRef: art.refId,
           data: {
             docId: doc.docId,
@@ -384,7 +413,7 @@ export function registerWebTools(
         const msg = err instanceof Error ? err.message : String(err);
         return {
           status: 'failed',
-          summary: `读取网页失败：${msg}`,
+          summary: tai('ai.tools.web.readFailed', '读取网页失败：{{error}}', { error: msg }),
           failureReason: msg,
         };
       }
@@ -393,7 +422,7 @@ export function registerWebTools(
 
   registry.register({
     name: 'web.find',
-    label: '本地定位已读网页段落与表格',
+    label: tai('ai.tools.web.findLabel', '本地定位已读网页段落与表格'),
     description:
       'Search locally inside a previously read webpage version (`docId`) by keyword with surrounding context lines and table rows. Does not re-download; works offline.',
     effect: 'local_read',
@@ -425,7 +454,7 @@ export function registerWebTools(
         const msg = err instanceof Error ? err.message : String(err);
         return {
           status: 'failed',
-          summary: `本地定位失败：${msg}`,
+          summary: tai('ai.tools.web.findFailed', '本地定位失败：{{error}}', { error: msg }),
           failureReason: msg,
         };
       }
@@ -434,7 +463,7 @@ export function registerWebTools(
 
   registry.register({
     name: 'browser',
-    label: '隔离公开页面浏览器会话',
+    label: tai('ai.tools.web.browserLabel', '隔离公开页面浏览器会话'),
     description:
       'Isolated public-page browser session (open/view/scroll/follow_link/close) used ONLY when dynamic rendering is required. Has zero Tauri privileges, zero game input, zero personal login state, and forbids arbitrary scripts or background popups.',
     effect: 'network_public_read',
@@ -464,7 +493,7 @@ export function registerWebTools(
         if (!check.ok) {
           return {
             status: 'denied',
-            summary: check.reason ?? '隔离浏览器拒绝非公开地址',
+            summary: check.reason ?? tai('ai.tools.web.browserBlocked', '隔离浏览器拒绝非公开地址'),
             failureReason: check.reason,
           };
         }
@@ -491,7 +520,10 @@ export function registerWebTools(
           const art = ctx.artifacts.put({
             type: 'SourceEvidence',
             scope: ctx.scope,
-            summary: `隔离浏览器已渲染：${res.title ?? res.url} (${res.docId})`,
+            summary: tai('ai.tools.web.browserRendered', '隔离浏览器已渲染：{{title}} ({{docId}})', {
+              title: res.title ?? res.url,
+              docId: res.docId,
+            }),
             source: 'browser',
             data: {
               docId: res.docId,
@@ -512,7 +544,7 @@ export function registerWebTools(
         const msg = err instanceof Error ? err.message : String(err);
         return {
           status: 'failed',
-          summary: `隔离浏览器操作失败：${msg}`,
+          summary: tai('ai.tools.web.browserFailed', '隔离浏览器操作失败：{{error}}', { error: msg }),
           failureReason: msg,
         };
       }

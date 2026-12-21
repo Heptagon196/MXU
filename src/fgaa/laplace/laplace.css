@@ -1,0 +1,153 @@
+.laplace-editor-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+}
+
+.laplace-sticky-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  padding: 0.5rem 0.75rem;
+}
+
+.laplace-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+/* Portrait mobile: stacked vertical; Desktop wide (>=1024px): side-by-side dual-column! */
+.laplace-arena-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+@media (min-width: 1024px) {
+  .laplace-arena-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+}
+
+/* Enemy 3-col right-to-left (matches battle_simulation.dart TextDirection.rtl) */
+.laplace-enemy-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+  direction: rtl;
+}
+
+.laplace-enemy-grid > * {
+  direction: ltr;
+}
+
+.laplace-ally-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.laplace-unit-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  padding: 0.5rem;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.laplace-unit-card[data-targeted='true'] {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-accent) 45%, transparent);
+}
+
+.laplace-unit-card[data-dead='true'] {
+  opacity: 0.48;
+}
+
+.laplace-win-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.75rem;
+  background: color-mix(in srgb, var(--color-bg-primary) 72%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.laplace-sticky-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 30;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.laplace-card-chip[data-card-type='1'] {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.12);
+}
+
+.laplace-card-chip[data-card-type='2'] {
+  border-color: #dc2626;
+  background: rgba(220, 38, 38, 0.12);
+}
+
+.laplace-card-chip[data-card-type='3'] {
+  border-color: #16a34a;
+  background: rgba(22, 163, 74, 0.12);
+}
+
+.laplace-progress-track {
+  height: 0.375rem;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--color-border);
+}
+
+.laplace-hp-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #16a34a, #22c55e);
+}
+
+.laplace-enemy-hp-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #dc2626, #f97316);
+}
+
+.laplace-np-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #0ea5e9, #3b82f6);
+}
+
+.laplace-np-fill[data-ready='true'] {
+  background: linear-gradient(90deg, #f59e0b, #eab308);
+}

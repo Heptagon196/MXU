@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import i18next from 'i18next';
 import {
   buildFormationRoster,
   resolveSkillPlanTimeline,
@@ -549,27 +550,38 @@ export function describeActionVisual(
       tooltip: [svt?.name, sk?.name, targetSvt ? `→ ${targetSvt.name}` : ''].filter(Boolean).join(' · ') || fallbackLabel,
     };
   }
+  const tf = (key: string, defaultValue: string, options?: Record<string, unknown>) =>
+    i18next.isInitialized
+      ? i18next.t(key, { ns: 'fgaa', defaultValue, ...options })
+      : defaultValue;
   if (action.type === 'masterSkill') {
     const idx = 'jkl'.indexOf(action.skill);
     const sk = snapshot.mysticCode.skills[idx];
     const targetSvt = action.target && ['1', '2', '3'].includes(action.target)
       ? snapshot.frontline[Number(action.target) - 1]
       : null;
+    const masterFallback = tf('battleStage.masterSkillFallback', 'Master Skill');
     return {
       actorIcon: snapshot.mysticCode.masterFace,
       skillIcon: sk?.icon ?? null,
       targetIcon: targetSvt?.faceIcon ?? null,
-      tooltip: [snapshot.mysticCode.name || '御主技能', sk?.name, targetSvt ? `→ ${targetSvt.name}` : ''].filter(Boolean).join(' · ') || fallbackLabel,
+      tooltip: [snapshot.mysticCode.name || masterFallback, sk?.name, targetSvt ? `→ ${targetSvt.name}` : ''].filter(Boolean).join(' · ') || fallbackLabel,
     };
   }
   if (action.type === 'orderChange') {
     const frontSvt = snapshot.frontline[Number(action.starting) - 1];
     const backSvt = snapshot.backline[Number(action.sub) - 1];
+    const frontLabel =
+      frontSvt?.name ||
+      tf('battleStage.frontSlot', `Front ${action.starting}`, { slot: action.starting });
+    const backLabel =
+      backSvt?.name ||
+      tf('battleStage.backSlot', `Back ${action.sub}`, { slot: action.sub });
     return {
       actorIcon: frontSvt?.faceIcon ?? null,
       skillIcon: null,
       targetIcon: backSvt?.faceIcon ?? null,
-      tooltip: `${frontSvt?.name || `前${action.starting}`} ⇄ ${backSvt?.name || `后${action.sub}`}`,
+      tooltip: `${frontLabel} ⇄ ${backLabel}`,
     };
   }
   if (action.type === 'enemyTarget') {
@@ -578,7 +590,9 @@ export function describeActionVisual(
       actorIcon: enemy?.icon ?? null,
       skillIcon: null,
       targetIcon: null,
-      tooltip: enemy?.name ? `目标：${enemy.name}` : fallbackLabel,
+      tooltip: enemy?.name
+        ? tf('battleStage.enemyTargetTooltip', `Target: ${enemy.name}`, { name: enemy.name })
+        : fallbackLabel,
     };
   }
   if (action.type === 'commandSpell') {
@@ -589,7 +603,11 @@ export function describeActionVisual(
       actorIcon: null,
       skillIcon: null,
       targetIcon: targetSvt?.faceIcon ?? null,
-      tooltip: targetSvt?.name ? `令咒 → ${targetSvt.name}` : fallbackLabel,
+      tooltip: targetSvt?.name
+        ? tf('battleStage.commandSpellTooltip', `Command Spell → ${targetSvt.name}`, {
+            name: targetSvt.name,
+          })
+        : fallbackLabel,
     };
   }
   return {
@@ -742,4 +760,29 @@ export function useBattleVisualContext({
   );
 
   return { snapshot, entries, questPreview, loading };
+}
+
+export interface TimelineSeparator {
+  kind: 'wave' | 'turn';
+  label: string;
+  number: number;
+}
+
+export function getTimelineSeparator(
+  waveActions: Action[][],
+  waveIndex: number,
+  turnIndex: number,
+): TimelineSeparator | null {
+  if (waveIndex > 0 && turnIndex === 0) {
+    return { kind: 'wave', label: '#', number: waveIndex + 1 };
+  }
+  if (turnIndex > 0 && waveActions[turnIndex - 1]?.some((action) => action.type === 'attack')) {
+    const turnNumber =
+      1 +
+      waveActions
+        .slice(0, turnIndex)
+        .filter((prev) => prev.some((action) => action.type === 'attack')).length;
+    return { kind: 'turn', label: `T${turnNumber}`, number: turnNumber };
+  }
+  return null;
 }

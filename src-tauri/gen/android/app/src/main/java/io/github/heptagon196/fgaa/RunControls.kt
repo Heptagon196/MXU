@@ -11,13 +11,15 @@ import android.widget.ImageButton
 import android.widget.LinearLayout
 import kotlin.math.roundToInt
 
-/** Small accessibility overlay; it neither reads other windows nor takes keyboard focus. */
-class RunControls(private val service: LocalInputService) {
+/** Small floating overlay hosted on either AccessibilityOverlayHost or ServiceOverlayHost. */
+internal class RunControls(private val host: OverlayHost) {
+    private val context = host.context
     private var destroyed = false
-    private val launcher = OverlayLauncher(service) { refresh() }
-    private val windows = service.getSystemService(WindowManager::class.java)
-    private val preferences = service.getSharedPreferences("run-controls", 0)
-    private var panel: View? = null
+    private val launcher = OverlayLauncher(host) { refresh() }
+    private val windows = context.getSystemService(WindowManager::class.java)
+    private val preferences = context.getSharedPreferences("run-controls", 0)
+    @Volatile private var panel: View? = null
+    @Volatile private var panelBounds: OverlayBounds? = null
     private var pauseButton: ImageButton? = null
     private var expanded = false
     private var showingRunning = false
@@ -27,7 +29,14 @@ class RunControls(private val service: LocalInputService) {
     private var pipelineTask: PipelineTask? = null
     private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var inputHidden = false
+    @Volatile private var barrierHidden = false
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    val isShowing: Boolean get() = panel != null
+    val isDetecting: Boolean get() = launcher.isDetecting
+    fun currentScreenBounds(): OverlayBounds? = panelBounds
+    fun displayDensity(): Float = context.resources.displayMetrics.density
+
     private val pollTask = object : Runnable {
         override fun run() {
             if (destroyed) return
@@ -46,6 +55,13 @@ class RunControls(private val service: LocalInputService) {
     }
     init { main.post(pollTask) }
     private val restoreInput = Runnable { inputHidden = false; refresh() }
+
+    /** Called by [RunControlsCoordinator] on the main thread for Shizuku anti-self-tap hiding/restoring. */
+    fun setBarrierHidden(hidden: Boolean) {
+        barrierHidden = hidden
+        if (hidden) hide() else refresh()
+    }
+
     fun prepareInput(gesture: android.accessibilityservice.GestureDescription, action: () -> Unit) {
         main.removeCallbacks(restoreInput)
         val view = panel
@@ -72,20 +88,36 @@ class RunControls(private val service: LocalInputService) {
     }
     private val params = WindowManager.LayoutParams(
         WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        host.windowType,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
         PixelFormat.TRANSLUCENT
     ).apply { gravity = Gravity.TOP or Gravity.LEFT }
 
-    private fun dp(value: Int) = (value * service.resources.displayMetrics.density).roundToInt()
+    private fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
 
-    // Always called on the service's main thread, reading current execution state.
+    private fun updateBoundsSnapshot(view: View?) {
+        if (view == null) {
+            panelBounds = null
+            return
+        }
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        val w = if (view.width > 0) view.width else view.measuredWidth
+        val h = if (view.height > 0) view.height else view.measuredHeight
+        if (w > 0 && h > 0) {
+            panelBounds = OverlayBounds(loc[0], loc[1], loc[0] + w, loc[1] + h)
+        } else {
+            panelBounds = OverlayBounds(params.x, params.y, params.x + w, params.y + h)
+        }
+    }
+
+    // Always called on the main thread, reading current execution state.
     fun refresh() {
-        if (destroyed) return
+        if (destroyed || !host.isAlive()) { hide(); return }
         val detecting = launcher.isDetecting
         val pipelineOnly = !detecting && !NativeFgaBridge.isRunning() && pipelineTask != null
         val running = detecting || NativeFgaBridge.isRunning()
-        if (inputHidden || NativeFgaBridge.isOverlayHidden()) { hide(); return }
+        if (inputHidden || barrierHidden || NativeFgaBridge.isOverlayHidden()) { hide(); return }
         val paused = running && !detecting && NativeFgaBridge.isPaused()
         if (panel != null && (expanded != paused || showingRunning != running || showingDetection != detecting || showingPipeline != pipelineOnly)) hide()
         if (panel != null) { refreshPauseButton(); return }
@@ -93,14 +125,14 @@ class RunControls(private val service: LocalInputService) {
         showingRunning = running
         showingDetection = detecting
         showingPipeline = pipelineOnly
-        val row = LinearLayout(service).apply {
+        val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(2), dp(2), dp(2), dp(2))
         }
-        fun button(label: Int, icon: Int, action: () -> Unit) = ImageButton(service).apply {
+        fun button(label: Int, icon: Int, action: () -> Unit) = ImageButton(context).apply {
             layoutParams = LinearLayout.LayoutParams(dp(56), dp(48))
-            contentDescription = service.getString(label)
+            contentDescription = context.getString(label)
             setImageResource(icon)
             imageTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
             setPadding(dp(16), dp(10), dp(16), dp(10))
@@ -125,7 +157,7 @@ class RunControls(private val service: LocalInputService) {
         refreshPauseButton()
         var originX = 0; var originY = 0; var downX = 0f; var downY = 0f
         var dragging = false
-        val slop = android.view.ViewConfiguration.get(service).scaledTouchSlop
+        val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
         grip.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -140,12 +172,19 @@ class RunControls(private val service: LocalInputService) {
                         params.y = originY + dy.roundToInt()
                         clamp(row)
                         windows.updateViewLayout(row, params)
+                        updateBoundsSnapshot(row)
                     }
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (dragging) savePosition() else if (grip.isEnabled) grip.performClick()
+                    if (dragging) {
+                        savePosition()
+                        updateBoundsSnapshot(row)
+                    } else if (grip.isEnabled) grip.performClick()
                 }
-                MotionEvent.ACTION_CANCEL -> if (dragging) savePosition()
+                MotionEvent.ACTION_CANCEL -> if (dragging) {
+                    savePosition()
+                    updateBoundsSnapshot(row)
+                }
             }
             true
         }
@@ -155,15 +194,25 @@ class RunControls(private val service: LocalInputService) {
         if (paused) {
             row.addView(button(R.string.task_stop, R.drawable.fgaa_stop) { NativeFgaBridge.stopActiveTask() })
         }
+        row.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            if (panel === v) updateBoundsSnapshot(v)
+        }
         params.x = preferences.getInt("x", dp(8)); params.y = preferences.getInt("y", dp(64))
         row.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
         clamp(row)
-        try { windows.addView(row, params); panel = row }
-        catch (error: Exception) { android.util.Log.w("FGAA", "Unable to show run controls", error) }
+        try {
+            windows.addView(row, params)
+            panel = row
+            updateBoundsSnapshot(row)
+        } catch (error: Exception) {
+            panel = null
+            panelBounds = null
+            android.util.Log.w("FGAA", "Unable to show run controls", error)
+        }
     }
 
     private fun clamp(view: View) {
-        val size = service.dimensions()
+        val size = host.dimensions()
         params.x = params.x.coerceIn(0, (size.widthPixels - view.measuredWidth).coerceAtLeast(0))
         // WindowManager applies the actual system-bar bounds. A fixed bottom
         // reserve leaves an unreachable strip even when those bars are hidden.
@@ -174,7 +223,7 @@ class RunControls(private val service: LocalInputService) {
         pauseButton?.apply {
             isEnabled = !NativeFgaBridge.isPausePending()
             alpha = if (isEnabled && NativeFgaBridge.isPaused()) 1f else 0.5f
-            contentDescription = service.getString(if (NativeFgaBridge.isPausePending()) R.string.task_pause_pending
+            contentDescription = context.getString(if (NativeFgaBridge.isPausePending()) R.string.task_pause_pending
                 else if (NativeFgaBridge.isPaused()) R.string.task_resume else R.string.task_pause)
             setImageResource(if (NativeFgaBridge.isPaused()) R.drawable.fgaa_play else R.drawable.fgaa_pause)
         }
@@ -185,6 +234,7 @@ class RunControls(private val service: LocalInputService) {
             runCatching { windows.removeViewImmediate(view) }.onFailure { android.util.Log.w("FGAA", "Unable to remove run controls", it) }
         }
         panel = null
+        panelBounds = null
         pauseButton = null
     }
     fun destroy() { destroyed = true; launcher.destroy(); main.removeCallbacks(pollTask); worker.shutdown(); main.removeCallbacks(restoreInput); hide() }

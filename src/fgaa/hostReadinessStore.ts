@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import i18next from 'i18next';
 import {
   incrementNativeHostLateResponse,
   markStartup,
@@ -382,7 +383,12 @@ export async function startHostReadinessHandshake(
 
   settled = true;
   cleanupGrace();
-  const timeoutErr = '原生服务启动超时，请重试。';
+  const timeoutErr = i18next.isInitialized
+    ? i18next.t('shell.nativeHostTimeout', {
+        ns: 'fgaa',
+        defaultValue: 'Native host startup timed out. Please retry.',
+      })
+    : 'Native host startup timed out. Please retry.';
   useHostReadinessStore.getState().setHandshaking(false);
   useHostReadinessStore.getState().setHostError(timeoutErr);
   recordNativeHostProbeStats({

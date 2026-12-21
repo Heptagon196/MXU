@@ -7,8 +7,22 @@ import android.view.InputDevice
 import android.view.InputEvent
 import android.view.MotionEvent
 
-/** Used only under the virtual display service lock and its shell/root identity. */
-class VirtualInput(context: Context, private val displayId: Int, private val width: Int, private val height: Int) {
+/**
+ * Used only under a Shizuku UserService lock and its shell/root identity.
+ * Independent virtual displays MUST leave [allowDefaultDisplay] = false so display 0 is always rejected.
+ * Default-display Shizuku service passes [allowDefaultDisplay] = true and is strictly pinned to display 0.
+ */
+class VirtualInput(
+    context: Context,
+    private val displayId: Int,
+    private val width: Int,
+    private val height: Int,
+    private val allowDefaultDisplay: Boolean = false,
+) {
+    init {
+        validateDisplayTarget(displayId, allowDefaultDisplay)
+    }
+
     private var points: Map<Int, TouchPoint> = emptyMap()
     private var downTime = 0L
     private var faulted = false
@@ -24,7 +38,7 @@ class VirtualInput(context: Context, private val displayId: Int, private val wid
 
     fun touch(args: LocalTouchArgs) {
         check(!faulted) { "Virtual input is uncertain; release the display before reconnecting" }
-        val plan = VirtualTouchPlan.create(args, width, height, displayId, points)
+        val plan = VirtualTouchPlan.create(args, width, height, displayId, points, allowDefaultDisplay)
         if (points.isEmpty()) downTime = SystemClock.uptimeMillis()
         try {
             // Retain every submitted contact for cancellation even if injection reports failure.
@@ -45,7 +59,7 @@ class VirtualInput(context: Context, private val displayId: Int, private val wid
     }
 
     private fun send(action: Int, contacts: Map<Int, TouchPoint>) {
-        check(displayId > 0) { "Refusing default-display virtual input" }
+        validateDisplayTarget(displayId, allowDefaultDisplay)
         val properties = contacts.keys.map { id -> MotionEvent.PointerProperties().apply {
             this.id = id; toolType = MotionEvent.TOOL_TYPE_FINGER
         } }.toTypedArray()
@@ -65,5 +79,15 @@ class VirtualInput(context: Context, private val displayId: Int, private val wid
             setDisplay.invoke(event, displayId)
             check(inject.invoke(manager, event, 2) == true) { "Android rejected virtual input" }
         } finally { event.recycle() }
+    }
+
+    companion object {
+        internal fun validateDisplayTarget(displayId: Int, allowDefaultDisplay: Boolean) {
+            if (allowDefaultDisplay) {
+                check(displayId == 0) { "Default-display Shizuku input must target display 0" }
+            } else {
+                check(displayId > 0) { "Refusing default-display virtual input" }
+            }
+        }
     }
 }

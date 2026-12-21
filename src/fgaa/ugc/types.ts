@@ -1,4 +1,5 @@
 import type { BattleEntry, FgaConfig } from '../battleLibrary';
+import type { LocalizationModule, LocalizationQuality } from '../chaldea/localization/types';
 
 export type UgcRegion = 'cn' | 'jp' | 'tw' | 'na' | 'kr';
 
@@ -13,7 +14,8 @@ export interface GitHubRepoRef {
 export type UgcExpectedRepoKind =
   | 'party_collection'
   | 'ai_skill_single'
-  | 'ai_skill_directory';
+  | 'ai_skill_directory'
+  | 'wiki_localization_repo';
 
 export type UgcStorageManifest =
   | {
@@ -69,6 +71,7 @@ export interface UgcSourceConfig {
   repo: string;
   partyCategory: string;
   skillCategory: string;
+  localizationCategory?: string;
   enabled: boolean;
   readonly: boolean;
 }
@@ -96,8 +99,60 @@ export interface UgcTestSourceResult {
   categoryFound: boolean;
 }
 
-export type UgcDiscussionKind = 'party' | 'skill';
-export type UgcMarkerKind = 'party' | 'collection' | 'skill';
+export type UgcDiscussionKind = 'party' | 'skill' | 'localization';
+export type UgcMarkerKind =
+  | 'party'
+  | 'collection'
+  | 'skill'
+  | 'servant_localization'
+  | 'localization_repo';
+
+export interface OnlineServantLocalizationMeta {
+  schemaVersion: 1;
+  kind: 'fgaa.onlineServantLocalization';
+  svtId: number;
+  collectionNo: number;
+  nameJp: string;
+  nameCn: string;
+  targetLocale: 'zh-CN' | 'zh-TW';
+  modules: LocalizationModule[];
+  quality: LocalizationQuality;
+  counts: {
+    skillFields: number;
+    loreFields: number;
+    voiceJpLines: number;
+    voiceZhLines: number;
+    hasBondCe: boolean;
+  };
+  translatorModel?: string | null;
+  asrModel?: string | null;
+  chaldeaDataVersion?: string | null;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OnlineLocalizationRepoMeta {
+  schemaVersion: 1;
+  kind: 'fgaa.onlineLocalizationRepo';
+  id: string;
+  displayName: string;
+  description: string;
+  targetLocale: 'zh-CN' | 'zh-TW';
+  servantCount: number;
+  entityCount?: number;
+  moduleCoverage: LocalizationModule[];
+  isRepoSubscription: true;
+  previewServants: Array<{
+    svtId: number;
+    collectionNo?: number;
+    nameCn: string;
+    modules: LocalizationModule[];
+  }>;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface OnlinePartyMeta {
   schemaVersion: 1;
@@ -176,7 +231,13 @@ export interface UgcDiscussionSummary {
   categoryName: string;
   isMine: boolean;
   commentCount: number;
-  itemType: 'party' | 'collection' | 'skill' | 'unknown';
+  itemType:
+    | 'party'
+    | 'collection'
+    | 'skill'
+    | 'servant_localization'
+    | 'localization_repo'
+    | 'unknown';
   region: string | null;
   tags: string[];
   isRepoReference: boolean;
@@ -282,15 +343,44 @@ export interface GitHubRepoSkillInspectItem {
   alreadyInstalled: boolean;
 }
 
+export interface GitHubRepoLocalizationPreviewServant {
+  svtId: number;
+  collectionNo?: number;
+  nameJp?: string;
+  nameCn?: string;
+  modules: LocalizationModule[];
+  quality?: LocalizationQuality;
+}
+
+export interface GitHubRepoLocalizationSummary {
+  discoveryMode: 'explicit_manifest' | 'auto_scan' | string;
+  id: string;
+  name: string;
+  description: string;
+  targetLocale: 'zh-CN' | 'zh-TW' | string;
+  maintainers?: string[];
+  servantCount: number;
+  entityCount?: number;
+  moduleCoverage: LocalizationModule[];
+  previewServants: GitHubRepoLocalizationPreviewServant[];
+  warnings: string[];
+}
+
 export interface GitHubRepoInspectResult {
   repoRef: GitHubRepoRef;
   resolvedRef: string;
   commitSha: string;
   treeSha: string;
   subtreeFingerprint: string;
-  detectedKind: 'party_collection' | 'ai_skill_single' | 'ai_skill_directory' | string;
+  detectedKind:
+    | 'party_collection'
+    | 'ai_skill_single'
+    | 'ai_skill_directory'
+    | 'wiki_localization_repo'
+    | string;
   collectionSummary: GitHubRepoCollectionSummary | null;
   skillItems: GitHubRepoSkillInspectItem[];
+  localizationRepoSummary?: GitHubRepoLocalizationSummary | null;
   warnings: string[];
 }
 

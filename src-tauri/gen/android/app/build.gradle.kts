@@ -119,6 +119,8 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.17.0@aar")
     implementation(files("fgaa-libs/opencv-4.11.0.jar"))
     implementation("androidx.webkit:webkit:1.14.0")
+    implementation("androidx.javascriptengine:javascriptengine:1.0.0")
+    implementation("androidx.concurrent:concurrent-futures:1.2.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")

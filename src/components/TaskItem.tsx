@@ -755,6 +755,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
 
     for (const optionKey of taskDef.option || []) {
       if (previews.length >= maxPreviews) break;
+      if (isFgaTask && optionKey.endsWith('.server')) continue;
 
       // 优先从 projectInterface 查找，MXU 特殊任务从注册表查找
       const isMxuOption = optionKey.startsWith('__MXU_');
@@ -832,6 +833,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     task.optionValues,
     langKey,
     resolveI18nText,
+    isFgaTask,
     isMxuTask,
     t,
   ]);
@@ -1358,6 +1360,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                     'FGAA.PresentBox',
                     'FGAA.CEBomb',
                     'FGAA.ServantLevel',
+                    'FGAA.StartGame',
                   ].includes(task.taskName) ? (
                   <OtherLauncher
                     instanceId={instanceId}

@@ -5,13 +5,13 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.view.ContextThemeWrapper
-import android.view.WindowManager
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /** Native launcher stays interactive while the application's WebView is in the background. */
-class OverlayLauncher(private val service: LocalInputService, changed: () -> Unit) {
-    private val currentPage = CurrentPageLauncher(service, changed)
+internal class OverlayLauncher(private val host: OverlayHost, changed: () -> Unit) {
+    private val context = host.context
+    private val currentPage = CurrentPageLauncher(host, changed)
     val isDetecting get() = currentPage.detecting
     fun cancelDetection() = currentPage.cancelDetection()
     private val main = Handler(Looper.getMainLooper())
@@ -21,22 +21,22 @@ class OverlayLauncher(private val service: LocalInputService, changed: () -> Uni
     private var pending = false
 
     fun show() {
-        if (destroyed || dialog != null || pending || currentPage.active || NativeFgaBridge.isRunning()) return
-        val theme = ContextThemeWrapper(service, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        if (destroyed || !host.isAlive() || dialog != null || pending || currentPage.active || NativeFgaBridge.isRunning()) return
+        val theme = ContextThemeWrapper(context, android.R.style.Theme_DeviceDefault_Dialog_Alert)
         val data = runCatching { JSONObject(NativeFgaBridge.launcherPresets() ?: "{}") }.getOrElse { JSONObject() }
         val view = AlertDialog.Builder(theme).setTitle(R.string.overlay_mode)
-            .setItems(arrayOf(service.getString(R.string.overlay_presets), service.getString(R.string.overlay_current_page))) { _, index ->
+            .setItems(arrayOf(context.getString(R.string.overlay_presets), context.getString(R.string.overlay_current_page))) { _, index ->
                 dialog?.dismiss(); dialog = null
                 if (index == 0) showPresets(data) else currentPage.show(data)
             }.setNegativeButton(android.R.string.cancel, null).create()
-        view.window?.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+        view.window?.setType(host.windowType)
         dialog = view
         view.setOnDismissListener { if (dialog === view) dialog = null }
         runCatching { view.show() }.onFailure { dialog = null; android.util.Log.w("FGAA", "Unable to show modes", it) }
     }
 
     private fun showPresets(data: JSONObject) {
-        val theme = ContextThemeWrapper(service, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val theme = ContextThemeWrapper(context, android.R.style.Theme_DeviceDefault_Dialog_Alert)
         val choices = data.optJSONArray("presets")
         val count = choices?.length() ?: 0
         var selected = if (count > 0) 0 else -1
@@ -45,14 +45,14 @@ class OverlayLauncher(private val service: LocalInputService, changed: () -> Uni
         if (count == 0) builder.setMessage(R.string.overlay_no_presets)
             .setPositiveButton(R.string.overlay_open_app) { _, _ ->
                 runCatching {
-                    service.startActivity(Intent(service, MainActivity::class.java).addFlags(
+                    context.startActivity(Intent(context, MainActivity::class.java).addFlags(
                         Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
                 }.onFailure { android.util.Log.w("FGAA", "Unable to open launcher settings", it) }
             }
         else builder.setSingleChoiceItems(Array(count) { choices!!.getJSONObject(it).getString("label") }, 0) { _, index -> selected = index }
             .setPositiveButton(R.string.overlay_start, null)
         val view = builder.create()
-        view.window?.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+        view.window?.setType(host.windowType)
         view.setOnDismissListener { if (dialog === view) dialog = null }
         dialog = view
         try { view.show() } catch (error: Exception) {
@@ -69,6 +69,9 @@ class OverlayLauncher(private val service: LocalInputService, changed: () -> Uni
             val id = choices!!.getJSONObject(selected).getString("id")
             val revision = data.getLong("revision")
             worker.execute {
+                if (LocalShizukuCapture.active()) {
+                    LocalShizukuCapture.prepareForOverlayLaunch()
+                }
                 val result = runCatching { JSONObject(NativeFgaBridge.launchPreset(revision, id) ?: "{}") }
                 main.post {
                     pending = false
@@ -93,7 +96,7 @@ class OverlayLauncher(private val service: LocalInputService, changed: () -> Uni
                                     dialog = null
                                     show()
                                 }.create()
-                            failure.window?.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+                            failure.window?.setType(host.windowType)
                             dialog = failure
                             failure.setOnDismissListener { if (dialog === failure) dialog = null }
                             runCatching { failure.show() }.onFailure {

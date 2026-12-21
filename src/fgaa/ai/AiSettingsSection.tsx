@@ -7,8 +7,11 @@ import {
   CheckCircle2,
   AlertCircle,
   Cpu,
+  Loader2,
   SlidersHorizontal,
 } from 'lucide-react';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { useSettingsNestedSubpage } from '@/components/SettingsPage';
 import {
   SettingsControlRow,
   SettingsNavRow,
@@ -38,10 +41,10 @@ import {
   type AiRuntimeCapabilities,
 } from './types';
 
-function makeNewProvider(index: number): AiProviderConfig {
+function makeNewProvider(index: number, name: string): AiProviderConfig {
   return {
     id: `provider_${Date.now()}_${index}`,
-    name: `OpenAI 兼容服务 ${index + 1}`,
+    name,
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
     models: ['gpt-4o-mini'],
@@ -54,24 +57,53 @@ function makeNewProvider(index: number): AiProviderConfig {
 }
 
 type AiSubView = 'root' | 'models' | 'advanced';
+type PendingAiConfirm =
+  | { kind: 'deleteProvider'; providerId: string; name: string }
+  | { kind: 'clearKey'; providerId: string; name: string };
 
-export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) {
+export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: boolean }) {
+  void _embedded;
   const { t } = useTranslation('fgaa');
   const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
   const [subView, setSubView] = useState<AiSubView>('root');
+  useSettingsNestedSubpage(subView !== 'root');
   const [config, setConfig] = useState<AiHostConfig>(DEFAULT_AI_HOST_CONFIG);
   const [caps, setCaps] = useState<AiRuntimeCapabilities | null>(null);
   const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
   const [testResults, setTestResults] = useState<Record<string, AiConnectionTestResult>>({});
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [statusError, setStatusError] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingAiConfirm | null>(null);
 
   useEffect(() => {
-    void loadAiHostConfig().then(setConfig).catch(() => {});
-    void getAiRuntimeCapabilities().then(setCaps).catch(() => {});
-  }, []);
+    let alive = true;
+    setLoading(true);
+    setLoadError(null);
+    Promise.all([loadAiHostConfig(), getAiRuntimeCapabilities()])
+      .then(([loadedConfig, loadedCaps]) => {
+        if (!alive) return;
+        setConfig(loadedConfig);
+        setCaps(loadedCaps);
+      })
+      .catch((error) => {
+        if (!alive) return;
+        setLoadError(
+          t('ai.settings.loadFailed', {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [t]);
 
   useEffect(() => {
     if (!statusMessage || statusError || dirty) return;
@@ -142,9 +174,18 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
 
   const handleClearKey = async (providerId: string) => {
     setBusy(true);
+    setStatusMessage(null);
+    setStatusError(false);
     try {
       const updated = await deleteAiProviderSecret(providerId);
       setConfig(updated);
+    } catch (error) {
+      setStatusError(true);
+      setStatusMessage(
+        t('ai.settings.clearKeyFailed', {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
     } finally {
       setBusy(false);
     }
@@ -152,6 +193,8 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
 
   const handleTest = async (provider: AiProviderConfig) => {
     setBusy(true);
+    setStatusMessage(null);
+    setStatusError(false);
     try {
       const res = await testAiConnection({
         providerId: provider.id,
@@ -163,6 +206,13 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
       if (res.ok && res.supportsTools !== null) {
         updateProvider(provider.id, { supportsTools: res.supportsTools });
       }
+    } catch (error) {
+      setStatusError(true);
+      setStatusMessage(
+        t('ai.settings.testFailed', {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
     } finally {
       setBusy(false);
     }
@@ -191,12 +241,12 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
         />
         {config.providers.length === 0 ? (
           <p className="rounded-2xl border border-dashed border-border bg-bg-secondary p-4 text-xs text-text-secondary">
-            请先返回上一页添加至少一个 API 服务。
+            {t('ai.settings.addProviderFirst')}
           </p>
         ) : (
           <SettingsSectionBlock
             title={android ? undefined : t('ai.settings.dualModel')}
-            description="分别为规划思考与具体执行步骤指定默认模型"
+            description={t('ai.settings.dualModelDesc')}
           >
             <SettingsControlRow
               stacked
@@ -263,22 +313,22 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
         <SettingsSubpageHeader
           headerId="settings:ai-sub"
           depth={2}
-          title="高级设置与运行能力"
+          title={t('ai.settings.advancedTitle')}
           backLabel={t('globals.ai')}
           onBack={() => setSubView('root')}
         />
-        <SettingsSectionBlock title="自动上下文压缩">
+        <SettingsSectionBlock title={t('ai.settings.compactionSection')}>
           <SettingsSwitchRow
-            title="启用自动上下文压缩"
-            subtitle="默认开启；本地原文完整保留，优先本地缩减发送内容。"
+            title={t('ai.settings.compactionEnable')}
+            subtitle={t('ai.settings.compactionEnableHint')}
             checked={config.autoCompactionEnabled !== false}
             onChange={(checked) =>
               patchConfig((prev) => ({ ...prev, autoCompactionEnabled: checked }))
             }
           />
           <SettingsControlRow
-            title="保守上下文窗口上限 (tokens)"
-            subtitle="服务商未声明上下文窗口时采用此安全上限。"
+            title={t('ai.settings.contextWindowTitle')}
+            subtitle={t('ai.settings.contextWindowHint')}
             control={
               <input
                 type="number"
@@ -302,20 +352,30 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
           <SettingsSectionBlock title={t('ai.settings.capabilities')}>
             <div className="space-y-2 p-4 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-text-secondary">运行平台</span>
-                <span className="font-mono text-text-primary">{caps.platform}</span>
+                <span className="shrink-0 text-text-secondary">{t('ai.settings.platformLabel')}</span>
+                <span className="min-w-0 truncate text-right font-mono text-text-primary">
+                  {caps.platform}
+                </span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-text-secondary">核心引擎</span>
-                <span className="font-mono text-text-primary">Pi Core {caps.piCoreVersion}</span>
+                <span className="shrink-0 text-text-secondary">{t('ai.settings.engineLabel')}</span>
+                <span className="min-w-0 truncate text-right font-mono text-text-primary">
+                  {t('ai.settings.engineVersion', { version: caps.piCoreVersion })}
+                </span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-text-secondary">凭据存储</span>
-                <span className="font-mono text-text-primary">{caps.credentialBackend}</span>
+                <span className="shrink-0 text-text-secondary">
+                  {t('ai.settings.credentialStoreLabel')}
+                </span>
+                <span className="min-w-0 truncate text-right font-mono text-text-primary">
+                  {caps.credentialBackend}
+                </span>
               </div>
               <p
                 className={`pt-1 ${
-                  caps.backgroundHeadlessPiReady ? 'text-emerald-500' : 'text-amber-500'
+                  caps.backgroundHeadlessPiReady
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-amber-600 dark:text-amber-400'
                 }`}
               >
                 {caps.backgroundHeadlessPiReady
@@ -331,7 +391,25 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
 
   return (
     <SettingsPaneLayout footer={saveBar}>
-      <div className={embedded ? 'space-y-4' : 'space-y-4 max-w-3xl'}>
+      {loading && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-2xl border border-border bg-bg-secondary p-4 text-xs text-text-secondary"
+        >
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" />
+          <span>{t('ai.settings.loading')}</span>
+        </div>
+      )}
+
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-error/30 bg-error/10 p-4 text-xs text-error"
+        >
+          {loadError}
+        </div>
+      )}
+
       {/* Core Enable Toggle */}
       <SettingsSectionBlock title={t('ai.settings.title')}>
         <SettingsSwitchRow
@@ -352,7 +430,10 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
             type="button"
             onClick={() =>
               patchConfig((prev) => {
-                const created = makeNewProvider(prev.providers.length);
+                const created = makeNewProvider(
+                  prev.providers.length,
+                  t('ai.settings.defaultProviderName', { index: prev.providers.length + 1 }),
+                );
                 const firstProvider = prev.providers.length === 0;
                 return {
                   ...prev,
@@ -364,33 +445,34 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
             }
             className={settingsPrimaryButtonClass}
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-4 w-4" />
             <span>{t('ai.settings.addProvider')}</span>
           </button>
         </div>
 
         {config.providers.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-border bg-bg-secondary/60 p-5 text-center text-xs text-text-secondary">
-            尚未添加服务商。点击上方「{t('ai.settings.addProvider')}」接入 OpenAI 兼容接口。
+            {t('ai.settings.noProvidersHint', { action: t('ai.settings.addProvider') })}
           </div>
         ) : (
           <div className="space-y-3">
             {config.providers.map((provider) => {
               const testRes = testResults[provider.id];
+              const providerDisplayName = provider.name || t('ai.settings.unnamedProvider');
               return (
                 <div
                   key={provider.id}
                   className="overflow-hidden rounded-2xl border border-border bg-bg-secondary divide-y divide-border/70"
                 >
                   <div className="flex items-center justify-between gap-2 px-4 py-3">
-                    <span className="truncate text-sm font-semibold text-text-primary">
-                      {provider.name || '未命名服务'}
+                    <span className="min-w-0 flex-1 truncate text-sm font-semibold text-text-primary">
+                      {providerDisplayName}
                     </span>
-                    <div className="flex items-center gap-2">
+                    <div className="flex shrink-0 items-center gap-2">
                       <span
                         className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
                           provider.hasApiKey
-                            ? 'bg-emerald-500/15 text-emerald-500'
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                             : 'bg-bg-tertiary text-text-secondary'
                         }`}
                       >
@@ -401,13 +483,14 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
                       <button
                         type="button"
                         onClick={() =>
-                          patchConfig((prev) => ({
-                            ...prev,
-                            providers: prev.providers.filter((p) => p.id !== provider.id),
-                          }))
+                          setPendingConfirm({
+                            kind: 'deleteProvider',
+                            providerId: provider.id,
+                            name: providerDisplayName,
+                          })
                         }
-                        aria-label="删除服务"
-                        className="rounded-lg p-1.5 text-error hover:bg-error/10 transition-colors"
+                        aria-label={t('ai.settings.deleteProvider')}
+                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-error hover:bg-error/10 transition-colors"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -476,7 +559,13 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void handleClearKey(provider.id)}
+                          onClick={() =>
+                            setPendingConfirm({
+                              kind: 'clearKey',
+                              providerId: provider.id,
+                              name: providerDisplayName,
+                            })
+                          }
                           className={settingsSecondaryButtonClass}
                         >
                           {t('ai.settings.clearKey')}
@@ -493,14 +582,15 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
                     </div>
                     {testRes && (
                       <div
+                        role={testRes.ok ? 'status' : 'alert'}
                         className={`flex items-center gap-1.5 text-xs ${
-                          testRes.ok ? 'text-emerald-500' : 'text-error'
+                          testRes.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-error'
                         }`}
                       >
                         {testRes.ok ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                          <CheckCircle2 className="h-4 w-4 shrink-0" />
                         ) : (
-                          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                          <AlertCircle className="h-4 w-4 shrink-0" />
                         )}
                         <span>
                           {testRes.message} ({testRes.durationMs}ms)
@@ -524,25 +614,67 @@ export function AiSettingsSection({ embedded = false }: { embedded?: boolean }) 
       </section>
 
       {/* Drill-down subpages for secondary/advanced AI settings */}
-      <SettingsSectionBlock title="更多选项">
+      <SettingsSectionBlock title={t('ai.settings.moreOptions')}>
         <SettingsNavRow
           icon={Cpu}
           iconTone="accent"
           title={t('ai.settings.dualModel')}
-          subtitle="分别指定规划模型与执行模型"
-          badge={config.executorModel ? '双模型' : '单模型'}
+          subtitle={t('ai.settings.dualModelSubtitle')}
+          badge={config.executorModel ? t('ai.settings.dualModelBadge') : t('ai.settings.singleModelBadge')}
           onClick={() => setSubView('models')}
         />
         <SettingsNavRow
           icon={SlidersHorizontal}
           iconTone="slate"
-          title="高级设置与运行能力"
-          subtitle="上下文自动压缩、窗口上限与宿主凭据库状态"
-          badge={config.autoCompactionEnabled !== false ? '压缩开启' : '已关闭'}
+          title={t('ai.settings.advancedTitle')}
+          subtitle={t('ai.settings.advancedSubtitle')}
+          badge={
+            config.autoCompactionEnabled !== false
+              ? t('ai.settings.compactionOnBadge')
+              : t('ai.settings.compactionOffBadge')
+          }
           onClick={() => setSubView('advanced')}
         />
       </SettingsSectionBlock>
-      </div>
+
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={
+          pendingConfirm?.kind === 'deleteProvider'
+            ? t('ai.settings.deleteProviderConfirmTitle')
+            : pendingConfirm?.kind === 'clearKey'
+              ? t('ai.settings.clearKeyConfirmTitle')
+              : ''
+        }
+        message={
+          pendingConfirm?.kind === 'deleteProvider'
+            ? t('ai.settings.deleteProviderConfirmDesc', { name: pendingConfirm.name })
+            : pendingConfirm?.kind === 'clearKey'
+              ? t('ai.settings.clearKeyConfirmDesc', { name: pendingConfirm.name })
+              : undefined
+        }
+        confirmText={
+          pendingConfirm?.kind === 'deleteProvider'
+            ? t('ai.settings.deleteProvider')
+            : t('ai.settings.clearKey')
+        }
+        cancelText={t('translation:common.cancel')}
+        destructive
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          const action = pendingConfirm;
+          setPendingConfirm(null);
+          if (!action) return;
+          if (action.kind === 'deleteProvider') {
+            patchConfig((prev) => ({
+              ...prev,
+              providers: prev.providers.filter((p) => p.id !== action.providerId),
+            }));
+          } else if (action.kind === 'clearKey') {
+            void handleClearKey(action.providerId);
+          }
+        }}
+      />
     </SettingsPaneLayout>
   );
 }

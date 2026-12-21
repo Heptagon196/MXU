@@ -14,6 +14,7 @@ import {
   type PlanStep,
 } from './longTermPlanner';
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
+import { tai } from './aiLocaleText';
 
 export interface ScheduleInstanceSummary {
   instanceId: string;
@@ -33,7 +34,7 @@ export interface SchedulePolicyAdapter {
 
 export function createInMemoryScheduleAdapter(): SchedulePolicyAdapter {
   const store = new Map<string, { name: string; policies: SchedulePolicy[] }>([
-    ['default', { name: '默认实例', policies: [] }],
+    ['default', { name: tai('ai.tools.plan.defaultInstance', '默认实例'), policies: [] }],
   ]);
   return {
     listInstances: () =>
@@ -113,7 +114,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'calendar.search',
-    label: '检索区服活动档期',
+    label: tai('ai.tools.plan.calendarLabel', '检索区服活动档期'),
     description: 'Search current and future events for the bound region with explicit confidence labels.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -142,7 +143,10 @@ export function registerPlannerTools(
       });
       return {
         status: 'ok',
-        summary: `检索到 ${events.length} 项区服 ${ctx.scope.region} 档期记录`,
+        summary: tai('ai.tools.plan.calendarSummary', '检索到 {{count}} 项区服 {{region}} 档期记录', {
+          count: events.length,
+          region: ctx.scope.region,
+        }),
         data: { dataVersion: deps.dataset.dataVersion, events },
       };
     },
@@ -150,7 +154,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'sources.search',
-    label: '检索公开活动与公告出处',
+    label: tai('ai.tools.plan.sourcesLabel', '检索公开活动与公告出处'),
     description: 'Return verified source references and confidence notes for events.',
     effect: 'network_public_read',
     allowedScopes: ['chat', 'mcp'],
@@ -176,7 +180,9 @@ export function registerPlannerTools(
         }));
       return {
         status: 'ok',
-        summary: `已核对 ${hits.length} 条档期来源`,
+        summary: tai('ai.tools.plan.sourcesSummary', '已核对 {{count}} 条档期来源', {
+          count: hits.length,
+        }),
         data: { sources: hits },
         untrustedExternalData: true,
       };
@@ -185,7 +191,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'quest.inspect',
-    label: '查看关卡掉落与开放详情',
+    label: tai('ai.tools.plan.questInspectLabel', '查看关卡掉落与开放详情'),
     description: 'Inspect quest AP cost, drop samples, repeatability, and auto-navigation status.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -202,10 +208,26 @@ export function registerPlannerTools(
         ...deps.dataset.events.flatMap((e) => e.farmingQuests),
       ];
       const q = allQuests.find((x) => x.questId === qid);
-      if (!q) return { status: 'failed', summary: `未找到关卡 ${qid}` };
+      if (!q) {
+        return {
+          status: 'failed',
+          summary: tai('ai.tools.plan.questNotFound', '未找到关卡 {{questId}}', { questId: qid }),
+        };
+      }
       return {
         status: 'ok',
-        summary: `${q.name} (${q.apCost} AP, 样本 ${q.sampleCount}, 自动导航=${q.routeSupported ? '已覆盖' : '需手动'})`,
+        summary: tai(
+          'ai.tools.plan.questSummary',
+          '{{name}} ({{apCost}} AP, 样本 {{samples}}, 自动导航={{autoNav}})',
+          {
+            name: q.name,
+            apCost: q.apCost,
+            samples: q.sampleCount,
+            autoNav: q.routeSupported
+              ? tai('ai.tools.plan.autoNavCovered', '已覆盖')
+              : tai('ai.tools.plan.autoNavManual', '需手动'),
+          },
+        ),
         data: q,
       };
     },
@@ -213,7 +235,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'growth.cost',
-    label: '展开从者养成消耗',
+    label: tai('ai.tools.plan.growthCostLabel', '展开从者养成消耗'),
     description:
       'Compute ascension, active skill, append skill, QP, lore, and material costs from servantId/stages using real growth tables, or merge explicit target items without adding unrequested Grail/Append steps.',
     effect: 'local_compute',
@@ -319,7 +341,22 @@ export function registerPlannerTools(
         }
         return {
           status: computed.missingMaterialTable && targets.length === 0 ? 'incomplete' : 'ok',
-          summary: `${resolvedName} 养成计算：总 QP ${computed.totalQp.toLocaleString()}，传承结晶 ${computed.crystallizedLoreCount}，共 ${merged.size} 项需求${computed.missingMaterialTable ? '（缺少细分素材消耗表，已给出准确 QP/结晶/硬币基线）' : ''}`,
+          summary: tai(
+            'ai.tools.plan.growthCostSummary',
+            '{{name}} 养成计算：总 QP {{qp}}，传承结晶 {{lores}}，共 {{count}} 项需求{{missingTableNote}}',
+            {
+              name: resolvedName,
+              qp: computed.totalQp.toLocaleString(),
+              lores: computed.crystallizedLoreCount,
+              count: merged.size,
+              missingTableNote: computed.missingMaterialTable
+                ? tai(
+                    'ai.tools.plan.growthMissingTableNote',
+                    '（缺少细分素材消耗表，已给出准确 QP/结晶/硬币基线）',
+                  )
+                : '',
+            },
+          ),
           data: {
             ...computed,
             items: [...merged.values()],
@@ -332,7 +369,10 @@ export function registerPlannerTools(
 
       return {
         status: 'ok',
-        summary: `${servantName} 养成共涉及 ${merged.size} 种素材`,
+        summary: tai('ai.tools.plan.growthSimpleSummary', '{{name}} 养成共涉及 {{count}} 种素材', {
+          name: servantName,
+          count: merged.size,
+        }),
         data: { items: [...merged.values()] },
       };
     },
@@ -340,7 +380,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'inventory.allocate',
-    label: '按优先级分配库存与算缺口',
+    label: tai('ai.tools.plan.invAllocLabel', '按优先级分配库存与算缺口'),
     description:
       'Allocate owned inventory deducting reserved amounts and other active plan occupancies; separates currentDeficit from projectedDeficit.',
     effect: 'local_compute',
@@ -394,7 +434,10 @@ export function registerPlannerTools(
       const unknownCount = results.filter((r) => r.unknownInventory).length;
       return {
         status: unknownCount > 0 ? 'incomplete' : 'ok',
-        summary: `完成 ${results.length} 项素材分配（未知库存 ${unknownCount} 项）`,
+        summary: tai('ai.tools.plan.invAllocSummary', '完成 {{total}} 项素材分配（未知库存 {{unknown}} 项）', {
+          total: results.length,
+          unknown: unknownCount,
+        }),
         data: { allocations: results },
       };
     },
@@ -402,7 +445,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'plans.conflicts',
-    label: '检查跨计划资源与 AP 冲突',
+    label: tai('ai.tools.plan.conflictsLabel', '检查跨计划资源与 AP 冲突'),
     description: 'Detect shared material/lore/AP contention across active plans.',
     effect: 'local_compute',
     allowedScopes: ['chat', 'mcp'],
@@ -432,7 +475,12 @@ export function registerPlannerTools(
         }));
       return {
         status: 'ok',
-        summary: conflicts.length > 0 ? `发现 ${conflicts.length} 项跨计划库存争抢` : '当前无跨计划资源冲突',
+        summary:
+          conflicts.length > 0
+            ? tai('ai.tools.plan.conflictsFound', '发现 {{count}} 项跨计划库存争抢', {
+                count: conflicts.length,
+              })
+            : tai('ai.tools.plan.conflictsNone', '当前无跨计划资源冲突'),
         data: { conflicts },
       };
     },
@@ -440,7 +488,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'events.exchange',
-    label: '比较活动商店兑换优先级',
+    label: tai('ai.tools.plan.exchangeLabel', '比较活动商店兑换优先级'),
     description: 'Recommend exchange priority for active event shop items without performing any in-game exchange.',
     effect: 'local_compute',
     allowedScopes: ['chat', 'mcp'],
@@ -454,7 +502,14 @@ export function registerPlannerTools(
       const ev = deps.dataset.events.find(
         (e) => e.region === ctx.scope.region && e.eventId === String(params.eventId),
       );
-      if (!ev) return { status: 'failed', summary: `未找到活动 ${params.eventId}` };
+      if (!ev) {
+        return {
+          status: 'failed',
+          summary: tai('ai.tools.plan.eventNotFound', '未找到活动 {{eventId}}', {
+            eventId: params.eventId,
+          }),
+        };
+      }
       const deficits = (params.deficits as Record<string, number> | undefined) ?? {};
       const ranked = ev.shopItems
         .filter((s) => s.claimed !== true)
@@ -468,7 +523,11 @@ export function registerPlannerTools(
         .sort((a, b) => b.planDeficit - a.planDeficit);
       return {
         status: 'ok',
-        summary: `已排序 ${ev.name} 商店 ${ranked.length} 项兑换建议（仅建议，不自动兑换）`,
+        summary: tai(
+          'ai.tools.plan.exchangeSummary',
+          '已排序 {{eventName}} 商店 {{count}} 项兑换建议（仅建议，不自动兑换）',
+          { eventName: ev.name, count: ranked.length },
+        ),
         data: {
           eventId: ev.eventId,
           questEndAt: ev.endAt,
@@ -482,7 +541,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'materials.sources',
-    label: '查询素材常驻与活动来源',
+    label: tai('ai.tools.plan.matSourcesLabel', '查询素材常驻与活动来源'),
     description: 'List permanent quests and event sources for requested itemIds.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -503,7 +562,11 @@ export function registerPlannerTools(
       );
       return {
         status: 'ok',
-        summary: `找到 ${permanent.length} 个常驻本与 ${events.length} 个活动来源`,
+        summary: tai(
+          'ai.tools.plan.matSourcesSummary',
+          '找到 {{permanent}} 个常驻本与 {{events}} 个活动来源',
+          { permanent: permanent.length, events: events.length },
+        ),
         data: { permanent, events },
       };
     },
@@ -525,14 +588,16 @@ export function registerPlannerTools(
     });
     return {
       status: 'ok',
-      summary: `已比较 ${comparison.options.length} 条刷取路线`,
+      summary: tai('ai.tools.plan.farmCompareSummary', '已比较 {{count}} 条刷取路线', {
+        count: comparison.options.length,
+      }),
       data: comparison,
     };
   };
 
   registry.register({
     name: 'farm.optimize',
-    label: '求解多素材联合最优刷取路线',
+    label: tai('ai.tools.plan.farmOptimizeLabel', '求解多素材联合最优刷取路线'),
     description: 'Solve joint-drop farming routes across permanent quests and future events.',
     effect: 'local_compute',
     allowedScopes: ['chat', 'mcp'],
@@ -552,7 +617,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'farm.compare',
-    label: '对照现在刷、等活动与混合路线',
+    label: tai('ai.tools.plan.farmCompareLabel', '对照现在刷、等活动与混合路线'),
     description: 'Compare farm_now vs wait_event vs hybrid strategies with AP savings and deadline risks.',
     effect: 'local_compute',
     allowedScopes: ['chat', 'mcp'],
@@ -572,7 +637,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'plans.list',
-    label: '列出当前档案长期计划',
+    label: tai('ai.tools.plan.plansListLabel', '列出当前档案长期计划'),
     description: 'List long-term plans for current profile/region.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -581,7 +646,9 @@ export function registerPlannerTools(
       const plans = deps.planStore.list(ctx.scope);
       return {
         status: 'ok',
-        summary: `共有 ${plans.length} 份计划`,
+        summary: tai('ai.tools.plan.plansListSummary', '共有 {{count}} 份计划', {
+          count: plans.length,
+        }),
         data: { plans },
       };
     },
@@ -589,7 +656,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'plans.read',
-    label: '读取指定长期计划详情',
+    label: tai('ai.tools.plan.plansReadLabel', '读取指定长期计划详情'),
     description: 'Read a specific plan by planId.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -607,7 +674,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'plans.draft',
-    label: '生成长期计划草稿',
+    label: tai('ai.tools.plan.plansDraftLabel', '生成长期计划草稿'),
     description: 'Create an unconfirmed long-term plan draft (does not occupy inventory or activate reminders).',
     effect: 'draft_write',
     allowedScopes: ['chat', 'mcp'],
@@ -641,13 +708,19 @@ export function registerPlannerTools(
       const ref = ctx.artifacts.put({
         type: 'FarmPlan',
         scope: ctx.scope,
-        summary: `计划草稿：${draft.title}（待玩家确认）`,
+        summary: tai('ai.tools.plan.plansDraftArtifact', '计划草稿：{{title}}（待玩家确认）', {
+          title: draft.title,
+        }),
         source: 'plans.draft',
         data: draft,
       });
       return {
         status: 'ok',
-        summary: `已生成计划草稿 ${draft.planId}（尚未确认，不占用正式库存、不启用提醒）`,
+        summary: tai(
+          'ai.tools.plan.plansDraftSummary',
+          '已生成计划草稿 {{planId}}（尚未确认，不占用正式库存、不启用提醒）',
+          { planId: draft.planId },
+        ),
         data: draft,
         artifactRef: ref.refId,
       };
@@ -656,7 +729,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'reminders.preview',
-    label: '预览计划本地提醒',
+    label: tai('ai.tools.plan.remindersPreviewLabel', '预览计划本地提醒'),
     description: 'Preview reminders that would be scheduled if a plan draft is confirmed.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -670,7 +743,10 @@ export function registerPlannerTools(
       const plan = deps.planStore.get(String(params.planId), ctx.scope);
       return {
         status: 'ok',
-        summary: `计划「${plan.title}」共有 ${plan.reminders.length} 条待确认提醒`,
+        summary: tai('ai.tools.plan.remindersPreviewSummary', '计划「{{title}}」共有 {{count}} 条待确认提醒', {
+          title: plan.title,
+          count: plan.reminders.length,
+        }),
         data: { planId: plan.planId, status: plan.status, reminders: plan.reminders },
       };
     },
@@ -678,7 +754,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'plans.recalculate',
-    label: '按最新快照重算计划缺口',
+    label: tai('ai.tools.plan.recalcLabel', '按最新快照重算计划缺口'),
     description: 'Recalculate deficits for an existing plan excluding its own prior occupancy.',
     effect: 'local_compute',
     allowedScopes: ['chat', 'mcp'],
@@ -705,7 +781,11 @@ export function registerPlannerTools(
       );
       return {
         status: 'ok',
-        summary: `已重算定时计划「${plan.title}」的 ${recalculated.length} 项素材缺口`,
+        summary: tai(
+          'ai.tools.plan.recalcSummary',
+          '已重算定时计划「{{title}}」的 {{count}} 项素材缺口',
+          { title: plan.title, count: recalculated.length },
+        ),
         data: { planId: plan.planId, snapshotVersion: snap.version, recalculated },
       };
     },
@@ -714,7 +794,7 @@ export function registerPlannerTools(
   // Unified Schedule engine tools (exposing MAA SchedulePolicies to AI Assistant)
   registry.register({
     name: 'schedule.list',
-    label: '查看定时执行策略',
+    label: tai('ai.tools.plan.schedListLabel', '查看定时执行策略'),
     description: 'List all configured execution schedules (weekdays, times, enabled state) across instances.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
@@ -728,7 +808,10 @@ export function registerPlannerTools(
       );
       return {
         status: 'ok',
-        summary: `共有 ${total} 条定时策略（已启用 ${enabled} 条）`,
+        summary: tai('ai.tools.plan.schedListSummary', '共有 {{total}} 条定时策略（已启用 {{enabled}} 条）', {
+          total,
+          enabled,
+        }),
         data: { instances, total, enabled },
       };
     },
@@ -736,7 +819,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'schedule.upsert',
-    label: '创建或修改定时任务/定时弹窗提醒',
+    label: tai('ai.tools.plan.schedUpsertLabel', '创建或修改定时任务/定时弹窗提醒'),
     description:
       'Create or update a scheduled policy in the Schedule engine. Supports actionType="run_task" (launch MAA farming) or actionType="notify" (popup + system notification reminder; supports recurring weekdays 0-6 or single oneShotDate YYYY-MM-DD).',
     effect: 'draft_write',
@@ -790,12 +873,17 @@ export function registerPlannerTools(
       if ((rawWeekdays.length === 0 && !oneShotDate) || rawTimes.length === 0) {
         return {
           status: 'failed',
-          summary: '定时策略需要至少一个有效星期 (0-6) 或 oneShotDate (YYYY-MM-DD)，以及至少一个 HH:mm 时间点',
+          summary: tai(
+            'ai.tools.plan.schedInvalidTime',
+            '定时策略需要至少一个有效星期 (0-6) 或 oneShotDate (YYYY-MM-DD)，以及至少一个 HH:mm 时间点',
+          ),
         };
       }
+      const defaultNotifyName = tai('ai.tools.plan.defaultNotifyName', 'AI 定时提醒');
+      const defaultPolicyName = tai('ai.tools.plan.defaultPolicyName', 'AI 定时策略');
       const saved = scheduleAdapter.upsertPolicy(targetInstanceId, {
         id: params.policyId ? String(params.policyId) : undefined,
-        name: String(params.name).trim() || (actionType === 'notify' ? 'AI 定时提醒' : 'AI 定时策略'),
+        name: String(params.name).trim() || (actionType === 'notify' ? defaultNotifyName : defaultPolicyName),
         weekdays: rawWeekdays,
         times: rawTimes,
         enabled: params.enabled !== false,
@@ -804,7 +892,7 @@ export function registerPlannerTools(
           typeof params.notificationTitle === 'string' && params.notificationTitle.trim()
             ? params.notificationTitle.trim()
             : actionType === 'notify'
-              ? String(params.name).trim() || 'AI 定时提醒'
+              ? String(params.name).trim() || defaultNotifyName
               : undefined,
         notificationBody:
           typeof params.notificationBody === 'string' && params.notificationBody.trim()
@@ -816,8 +904,14 @@ export function registerPlannerTools(
         status: 'ok',
         summary:
           actionType === 'notify'
-            ? `已设置定时弹窗提醒「${saved.name}」（${saved.oneShotDate ? `${saved.oneShotDate} ` : ''}${saved.times.join(', ')}）`
-            : `已保存定时执行策略「${saved.name}」（${saved.times.join(', ')}）`,
+            ? tai('ai.tools.plan.schedSavedNotify', '已设置定时弹窗提醒「{{name}}」（{{when}}）', {
+                name: saved.name,
+                when: `${saved.oneShotDate ? `${saved.oneShotDate} ` : ''}${saved.times.join(', ')}`,
+              })
+            : tai('ai.tools.plan.schedSavedPolicy', '已保存定时执行策略「{{name}}」（{{times}}）', {
+                name: saved.name,
+                times: saved.times.join(', '),
+              }),
         data: { instanceId: targetInstanceId, policy: saved },
       };
     },
@@ -825,7 +919,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'schedule.toggle',
-    label: '启停定时执行策略',
+    label: tai('ai.tools.plan.schedToggleLabel', '启停定时执行策略'),
     description: 'Enable or disable an existing scheduled execution policy by policyId.',
     effect: 'draft_write',
     allowedScopes: ['chat'],
@@ -850,11 +944,18 @@ export function registerPlannerTools(
         Boolean(params.enabled),
       );
       if (!updated) {
-        return { status: 'failed', summary: `未找到定时策略 ${params.policyId}` };
+        return {
+          status: 'failed',
+          summary: tai('ai.tools.plan.schedNotFound', '未找到定时策略 {{policyId}}', {
+            policyId: params.policyId,
+          }),
+        };
       }
       return {
         status: 'ok',
-        summary: `已${updated.enabled ? '启用' : '停用'}定时策略「${updated.name}」`,
+        summary: updated.enabled
+          ? tai('ai.tools.plan.schedEnabled', '已启用定时策略「{{name}}」', { name: updated.name })
+          : tai('ai.tools.plan.schedDisabled', '已停用定时策略「{{name}}」', { name: updated.name }),
         data: { instanceId: targetInstanceId, policy: updated },
       };
     },
@@ -862,7 +963,7 @@ export function registerPlannerTools(
 
   registry.register({
     name: 'schedule.delete',
-    label: '删除定时执行策略',
+    label: tai('ai.tools.plan.schedDeleteLabel', '删除定时执行策略'),
     description: 'Delete a scheduled execution policy by policyId.',
     effect: 'draft_write',
     allowedScopes: ['chat'],
@@ -882,8 +983,19 @@ export function registerPlannerTools(
         (params.instanceId ? String(params.instanceId) : instances[0]?.instanceId) || 'default';
       const removed = scheduleAdapter.deletePolicy(targetInstanceId, String(params.policyId));
       return removed
-        ? { status: 'ok', summary: `已删除定时策略 ${params.policyId}`, data: { removed: true } }
-        : { status: 'failed', summary: `未找到定时策略 ${params.policyId}` };
+        ? {
+            status: 'ok',
+            summary: tai('ai.tools.plan.schedDeleted', '已删除定时策略 {{policyId}}', {
+              policyId: params.policyId,
+            }),
+            data: { removed: true },
+          }
+        : {
+            status: 'failed',
+            summary: tai('ai.tools.plan.schedNotFound', '未找到定时策略 {{policyId}}', {
+              policyId: params.policyId,
+            }),
+          };
     },
   });
 }

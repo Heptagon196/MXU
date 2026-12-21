@@ -13,8 +13,8 @@ export function FormationClassBoards({slot,entry,onChange}:{slot:FormationSlot;e
       return <section key={key} aria-label={t(index?'formation.grandBoard':'formation.ordinaryBoard')}>
         <h4>{t(index?'formation.grandBoard':'formation.ordinaryBoard')} · {selected.length}/{known.length}</h4>
         <div className="formation-tools">
-          <button disabled={!board} onClick={()=>onChange({[key]:[...new Set([...selected,...known.map(s=>s.id)])]})}>{t('formation.boardAll')}</button>
-          <button disabled={!selected.length} onClick={()=>onChange({[key]:[]})}>{t('formation.boardClear')}</button>
+          <button type="button" disabled={!board} onClick={()=>onChange({[key]:[...new Set([...selected,...known.map(s=>s.id)])]})}>{t('formation.boardAll')}</button>
+          <button type="button" disabled={!selected.length} onClick={()=>onChange({[key]:[]})}>{t('formation.boardClear')}</button>
         </div>
         {!board&&<p>{t('formation.boardUnavailable')}</p>}
         <div className="formation-board-grid">{[...known,...missing.map(id=>({id,name:`ID ${id}`,level:0}))].map(square=><label key={square.id}>

@@ -1,6 +1,7 @@
 import './skillEditor.css';
-import { SimulationPanel } from './SimulationPanel';
 import { FgoBattleStageEditor, type LiveSimulationHookProps } from './FgoBattleStageEditor';
+import { LaplaceVerticalEditor } from './laplace/LaplaceVerticalEditor';
+import type { BattleEditorViewMode } from './laplace/types';
 import { useEditorPreferences } from './editorPreferences';
 import { useLiveBattleSimulation } from './useLiveBattleSimulation';
 import type { FgaConfig } from './battleLibrary';
@@ -49,15 +50,46 @@ export interface SkillEditorProps {
 }
 
 export function SkillEditor(props: SkillEditorProps) {
-  const [editorPrefs] = useEditorPreferences();
+  const [editorPrefs, updateEditorPrefs] = useEditorPreferences();
   const autoLiveSim = useLiveBattleSimulation({
     configuration: props.configuration,
     onWriteBackCommand: props.onChanged,
   });
-  if (!editorPrefs.classicSkillEditor) {
-    return <FgoBattleStageEditor {...props} liveSim={props.liveSim ?? autoLiveSim} />;
+
+  const activeView: BattleEditorViewMode = editorPrefs.classicSkillEditor
+    ? 'classic'
+    : editorPrefs.battleEditorView ?? 'stage';
+
+  const handleSwitchView = (next: BattleEditorViewMode) => {
+    updateEditorPrefs({
+      battleEditorView: next,
+      classicSkillEditor: next === 'classic',
+    });
+  };
+
+  if (activeView === 'laplace') {
+    return (
+      <LaplaceVerticalEditor
+        asModal
+        name={props.name}
+        configuration={props.configuration}
+        onClose={props.onClose}
+        onSwitchView={handleSwitchView}
+        onWriteBackCommand={props.onChanged}
+        onSaveExtendedDraft={props.onImportSimulation}
+      />
+    );
   }
-  return <ClassicSkillEditor {...props} />;
+  if (activeView === 'stage') {
+    return (
+      <FgoBattleStageEditor
+        {...props}
+        liveSim={props.liveSim ?? autoLiveSim}
+        onSwitchView={handleSwitchView}
+      />
+    );
+  }
+  return <ClassicSkillEditor {...props} onSwitchView={handleSwitchView} />;
 }
 
 function ClassicSkillEditor({
@@ -69,11 +101,9 @@ function ClassicSkillEditor({
   onRedo,
   canUndo,
   canRedo,
-  configuration,
-  onImportSimulation,
-}: SkillEditorProps) {
+  onSwitchView,
+}: SkillEditorProps & { onSwitchView?: (mode: BattleEditorViewMode) => void }) {
   const { t } = useTranslation('fgaa');
-  const [simulating, setSimulating] = useState(false);
   const parsed = useMemo(() => {
     try {
       return { plan: parseCommand(command), error: false };
@@ -180,14 +210,12 @@ function ClassicSkillEditor({
       );
   return (
     <ModalPortal>
-      {simulating && configuration && onImportSimulation && <SimulationPanel configuration={configuration}
-        onClose={()=>setSimulating(false)} onEditConfiguration={()=>{setSimulating(false);onClose();}} onImport={onImportSimulation} />}
       <div
         ref={root}
         role="dialog"
         aria-modal="true"
         aria-label={t('skill.title')}
-        className="fga-skill-editor fixed inset-0 z-50 flex min-h-0 flex-col"
+        className="fga-skill-editor fixed inset-0 z-[1300] flex min-h-0 flex-col"
         data-native-insets={'__FGAA_ANDROID__' in window ? 'true' : undefined}
         onContextMenu={(event) => {
           event.preventDefault();
@@ -197,16 +225,26 @@ function ClassicSkillEditor({
       >
         <div className="fga-rotate-notice">
           <p>{t('skill.landscapeHint')}</p>
-          <button className={button} aria-label={t('skill.done')} onClick={onClose}>
+          <button type="button" className={button} aria-label={t('skill.done')} onClick={onClose}>
             {t('skill.back')}
           </button>
         </div>
         <header inert={resetting} className="fga-editor-header">
-          {configuration && onImportSimulation && <button className="fga-button" onClick={()=>setSimulating(true)}>{t('simulation.title')}</button>}
+          {onSwitchView && (
+            <div className="flex items-center gap-1">
+              <button type="button" className="fga-button" onClick={() => onSwitchView('laplace')}>
+                {t('laplace.view.laplace')}
+              </button>
+              <button type="button" className="fga-button" onClick={() => onSwitchView('stage')}>
+                {t('laplace.view.stage')}
+              </button>
+            </div>
+          )}
           {stage === 'main' && !choice ? (
             <div className="fga-enemies" role="group" aria-label={t('skill.enemyTargets')}>
               {'123'.split('').map((target) => (
                 <button
+                  type="button"
                   key={target}
                   className="fga-enemy"
                   aria-label={t('skill.enemy', { number: target })}
@@ -223,6 +261,7 @@ function ClassicSkillEditor({
           ) : (
             <>
               <button
+                type="button"
                 className="fga-icon-button fga-back"
                 onClick={back}
                 aria-label={t('skill.back')}
@@ -264,6 +303,7 @@ function ClassicSkillEditor({
                           : servantTargets.slice(0, 3)
                     ).map((target, index) => (
                       <button
+                        type="button"
                         key={target}
                         data-stage-focus={target === '1' ? true : undefined}
                         className="fga-button fga-target"
@@ -280,14 +320,15 @@ function ClassicSkillEditor({
                     ))}
                   </div>
                   <div className="flex flex-1 items-center justify-center gap-2">
-                    <button className={button} onClick={() => applyTargets([])}>
+                    <button type="button" className={button} onClick={() => applyTargets([])}>
                       {t('skill.noTarget')}
                     </button>
-                    <button className={button} onClick={() => setChoice(null)}>
+                    <button type="button" className={button} onClick={() => setChoice(null)}>
                       {t('skill.cancel')}
                     </button>
                     {multiple && (
                       <button
+                        type="button"
                         className={primaryButtonClass}
                         disabled={!targets.length}
                         onClick={() => applyTargets(targets)}
@@ -317,6 +358,7 @@ function ClassicSkillEditor({
                     >
                       {targets.map((target, i) => (
                         <button
+                          type="button"
                           key={i}
                           className={button}
                           onClick={() => setTargets(targets.filter((_, index) => index !== i))}
@@ -330,18 +372,21 @@ function ClassicSkillEditor({
                     <p>{t('skill.specialTargets')}</p>
                     <div>
                       <button
+                        type="button"
                         className={button}
                         onClick={() => setSpecial(special === 'two' ? null : 'two')}
                       >
                         {t('skill.twoOptions')}
                       </button>
                       <button
+                        type="button"
                         className={button}
                         onClick={() => setSpecial(special === 'three' ? null : 'three')}
                       >
                         {t('skill.threeOptions')}
                       </button>
                       <button
+                        type="button"
                         className={button}
                         onClick={() => setSpecial(special === 'other' ? null : 'other')}
                       >
@@ -356,6 +401,7 @@ function ClassicSkillEditor({
                   <div className="flex flex-1 items-center justify-center gap-4">
                     {'456'.split('').map((np, i) => (
                       <button
+                        type="button"
                         key={np}
                         data-stage-focus={i === 0 ? true : undefined}
                         className="fga-np"
@@ -387,6 +433,7 @@ function ClassicSkillEditor({
                       <div className="flex gap-2">
                         {[0, 1, 2].map((n) => (
                           <button
+                            type="button"
                             className="fga-card-count"
                             disabled={n + nps.length > 3}
                             key={n}
@@ -400,6 +447,7 @@ function ClassicSkillEditor({
                     </div>
                     <div className="flex gap-2">
                       <button
+                        type="button"
                         className={primaryButtonClass}
                         aria-label={t('skill.nextTurn')}
                         onClick={() => attack(false)}
@@ -407,6 +455,7 @@ function ClassicSkillEditor({
                         {t('skill.nextTurnLabel')}
                       </button>
                       <button
+                        type="button"
                         className={primaryButtonClass}
                         aria-label={t('skill.nextWave')}
                         onClick={() => attack(true)}
@@ -420,6 +469,7 @@ function ClassicSkillEditor({
               ) : stage === 'master' ? (
                 <section className="flex flex-1 items-center justify-evenly gap-4 flex-wrap">
                   <button
+                    type="button"
                     data-stage-focus
                     className="fga-button fga-swap"
                     onClick={() => setStage('swap')}
@@ -429,6 +479,7 @@ function ClassicSkillEditor({
                   <div className="flex gap-3">
                     {'jkl'.split('').map((skill, i) => (
                       <button
+                        type="button"
                         className="fga-skill fga-master-skill"
                         aria-label={t('skill.master', { number: i + 1 })}
                         key={skill}
@@ -450,6 +501,7 @@ function ClassicSkillEditor({
                       <div className="flex justify-evenly gap-3">
                         {[1, 2, 3].map((n) => (
                           <button
+                            type="button"
                             key={n}
                             className={`${largeButton} w-1/4 max-w-52`}
                             aria-pressed={value === String(n)}
@@ -462,6 +514,7 @@ function ClassicSkillEditor({
                     </div>
                   ))}
                   <button
+                    type="button"
                     className={`${primaryButtonClass} self-center`}
                     onClick={() => insert({ type: 'orderChange', starting, sub: reserve })}
                   >
@@ -472,6 +525,7 @@ function ClassicSkillEditor({
                 <section className="flex flex-1 flex-col gap-3" aria-label={t('skill.title')}>
                   <div className="fga-history" aria-label={t('skill.history')}>
                     <button
+                      type="button"
                       className="fga-chip"
                       aria-label={t('skill.start')}
                       aria-pressed={wave === 0 && turn === 0 && cursor === 0}
@@ -488,6 +542,7 @@ function ClassicSkillEditor({
                         ...(w > 0 || tr > 0
                           ? [
                               <button
+                                type="button"
                                 key={`${w}-${tr}-separator`}
                                 className="fga-chip fga-separator"
                                 aria-label={
@@ -508,6 +563,7 @@ function ClassicSkillEditor({
                           : []),
                         ...turnActions.map((action, i) => (
                           <button
+                            type="button"
                             key={`${w}-${tr}-${i}`}
                             className="fga-chip"
                             style={{ backgroundColor: historyColor(action) }}
@@ -527,6 +583,7 @@ function ClassicSkillEditor({
                   </div>
                   <div className="fga-edit-toolbar">
                     <button
+                      type="button"
                       className={button}
                       aria-label={t('skill.delete')}
                       disabled={cursor === 0}
@@ -543,6 +600,7 @@ function ClassicSkillEditor({
                       {t('skill.deleteLabel')}
                     </button>
                     <button
+                      type="button"
                       className={button}
                       disabled={!command}
                       onClick={() => setResetting(true)}
@@ -550,11 +608,12 @@ function ClassicSkillEditor({
                       <RotateCcw size={18} />
                       {t('skill.reset')}
                     </button>
-                    <button className={button} aria-label={t('skill.done')} onClick={onClose}>
+                    <button type="button" className={button} aria-label={t('skill.done')} onClick={onClose}>
                       <Check size={20} />
                       {t('skill.finishLabel')}
                     </button>
                     <button
+                      type="button"
                       className="fga-icon-button"
                       aria-label={t('skill.undo')}
                       disabled={!canUndo}
@@ -563,6 +622,7 @@ function ClassicSkillEditor({
                       <Undo2 size={20} />
                     </button>
                     <button
+                      type="button"
                       className="fga-icon-button"
                       aria-label={t('skill.redo')}
                       disabled={!canRedo}
@@ -572,12 +632,14 @@ function ClassicSkillEditor({
                     </button>
                     <div className="fga-master-actions">
                       <button
+                        type="button"
                         className="fga-button fga-command-spell"
                         onClick={() => chooseSkill({ type: 'commandSpell', skill: 'o' })}
                       >
                         {t('skill.commandSpell')}
                       </button>
                       <button
+                        type="button"
                         className="fga-button fga-master-skill"
                         onClick={() => setStage('master')}
                       >
@@ -587,6 +649,7 @@ function ClassicSkillEditor({
                   </div>
                   <div className="flex flex-1 min-h-12 items-center justify-end">
                     <button
+                      type="button"
                       className="fga-attack"
                       onClick={() => {
                         setNps([]);
@@ -603,6 +666,7 @@ function ClassicSkillEditor({
                         <div className="fga-skill-row">
                           {[0, 1, 2].map((skill) => (
                             <button
+                              type="button"
                               key={skill}
                               className="fga-skill"
                               style={{ backgroundColor: servantColors[servant] }}
@@ -642,10 +706,11 @@ function ClassicSkillEditor({
             <section role="alertdialog" aria-label={t('skill.reset')}>
               <h2>{t('skill.resetQuestion')}</h2>
               <div>
-                <button className={button} onClick={() => setResetting(false)}>
+                <button type="button" className={button} onClick={() => setResetting(false)}>
                   {t('skill.cancel')}
                 </button>
                 <button
+                  type="button"
                   className={button}
                   onClick={() => {
                     onChanged('');

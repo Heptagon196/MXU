@@ -1,5 +1,6 @@
 import type { AiPersistenceAdapter } from './aiPersistence';
 import type { ProfileScope } from './types';
+import { tai } from './aiLocaleText';
 
 export type MemoryCategory =
   | 'hard_limit'
@@ -347,7 +348,11 @@ export class AccountMemoryStore {
           key: req.key,
           hardLimit: hard.value,
           requested: req.value,
-          reason: `硬限制 "${hard.key}=${hard.value}" 不能通过单次请求静默解除，请先明确修改设置`,
+          reason: tai(
+            'ai.rt.mem.hardLimitConflict',
+            '硬限制 "{{key}}={{value}}" 不能通过单次请求静默解除，请先明确修改设置',
+            { key: hard.key, value: hard.value },
+          ),
         });
       } else {
         sessionExceptions.push({

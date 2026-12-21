@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import {
   SettingsCollapsibleCard,
   SettingsSectionBlock,
@@ -54,20 +55,32 @@ export function AndroidRuntimeStatusPanel({
   const [copied, setCopied] = useState(false);
   const [bundlePath, setBundlePath] = useState('');
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [confirmRollback, setConfirmRollback] = useState(false);
   const [busy, setBusy] = useState(false);
   const aliveRef = useRef(true);
 
   const refresh = useCallback(async () => {
+    const errors: string[] = [];
+    const captureErr = (err: unknown) => {
+      errors.push(err instanceof Error ? err.message : String(err));
+      return null;
+    };
     const [cap, ss, ver] = await Promise.all([
-      fetchVirtualCaptureDiagnostics().catch(() => null),
-      fetchScreensaverStatus().catch(() => null),
-      fetchAndroidComponentVersions().catch(() => null),
+      fetchVirtualCaptureDiagnostics().catch(captureErr),
+      fetchScreensaverStatus().catch(captureErr),
+      fetchAndroidComponentVersions().catch(captureErr),
     ]);
     if (!aliveRef.current) return;
     if (cap) setCapture(cap);
     if (ss) setScreensaver(ss);
     if (ver) setVersions(ver);
-  }, []);
+    setLoadError(
+      errors.length > 0
+        ? t('androidRuntimePanel.loadStatusFailed', { error: errors[0] })
+        : null,
+    );
+  }, [t]);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -76,7 +89,15 @@ export function AndroidRuntimeStatusPanel({
       .then((res) => {
         if (aliveRef.current) setUpdateCheck(res);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (aliveRef.current) {
+          setLoadError(
+            t('androidRuntimePanel.loadStatusFailed', {
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        }
+      });
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void refresh();
     }, 3000);
@@ -84,7 +105,7 @@ export function AndroidRuntimeStatusPanel({
       aliveRef.current = false;
       window.clearInterval(timer);
     };
-  }, [refresh]);
+  }, [refresh, t]);
 
   const repairUi = evaluateResourceRepairUiState({
     isAndroid: true,
@@ -205,6 +226,14 @@ export function AndroidRuntimeStatusPanel({
 
   return (
     <div className="space-y-4" aria-label={t('androidRuntimePanel.title')}>
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-error/30 bg-error/10 px-3.5 py-2.5 text-xs text-error"
+        >
+          {loadError}
+        </div>
+      )}
       {showRuntime && (
         <>
           <SettingsSectionBlock title={t('androidRuntimePanel.title')}>
@@ -226,12 +255,15 @@ export function AndroidRuntimeStatusPanel({
                   {t('androidRuntimePanel.captureHealth')}
                 </span>
                 <span className="text-xs font-mono text-text-primary">
-                  {capture?.healthState ?? 'UNKNOWN'}
+                  {capture?.healthState ?? t('androidRuntimePanel.healthUnknown')}
                   {frameAgeText ? ` · ${t('androidRuntimePanel.frameAge', { age: frameAgeText })}` : ''}
                 </span>
               </div>
               {capture?.isStaleOrDisconnected && (
-                <p role="alert" className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-500">
+                <p
+                  role="alert"
+                  className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+                >
                   {t('androidRuntimePanel.recoveryPrompt', { action: capture.recoveryAction })}
                 </p>
               )}
@@ -360,8 +392,17 @@ export function AndroidRuntimeStatusPanel({
                     onClick={() => {
                       void navigator.clipboard
                         ?.writeText(JSON.stringify(diagnostics, null, 2))
-                        .then(() => setCopied(true))
-                        .catch(() => {});
+                        .then(() => {
+                          if (aliveRef.current) {
+                            setCopied(true);
+                            setDiagnosticsError(null);
+                          }
+                        })
+                        .catch((err) => {
+                          if (aliveRef.current) {
+                            setDiagnosticsError(err instanceof Error ? err.message : String(err));
+                          }
+                        });
                     }}
                   >
                     {copied
@@ -413,13 +454,13 @@ export function AndroidRuntimeStatusPanel({
                   type="button"
                   className={settingsSecondaryButtonClass}
                   disabled={busy || !repairUi.canRollback}
-                  onClick={() => void handleRollback()}
+                  onClick={() => setConfirmRollback(true)}
                 >
                   {t('androidRuntimePanel.rollbackResources')}
                 </button>
               </div>
               {repairUi.blockReason === 'task_running_repair_blocked' && (
-                <p role="alert" className="text-xs text-amber-500">
+                <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">
                   {t('androidRuntimePanel.taskRunningRepairBlocked')}
                 </p>
               )}
@@ -432,6 +473,20 @@ export function AndroidRuntimeStatusPanel({
           </SettingsCollapsibleCard>
         </>
       )}
+
+      <ConfirmDialog
+        open={confirmRollback}
+        title={t('androidRuntimePanel.rollbackConfirmTitle')}
+        message={t('androidRuntimePanel.rollbackConfirmDesc')}
+        confirmText={t('androidRuntimePanel.rollbackResources')}
+        cancelText={t('translation:common.cancel')}
+        destructive
+        onCancel={() => setConfirmRollback(false)}
+        onConfirm={() => {
+          setConfirmRollback(false);
+          void handleRollback();
+        }}
+      />
     </div>
   );
 }

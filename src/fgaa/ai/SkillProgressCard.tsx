@@ -15,20 +15,23 @@ function getExternalSourceLabel(stage: SkillStageState): string | undefined {
 }
 
 function StatusBadge({ status }: { status: LongTaskStatus }) {
-  const map: Record<LongTaskStatus, { label: string; cls: string }> = {
-    queued: { label: '排队中', cls: 'text-text-secondary' },
-    running: { label: '运行中', cls: 'text-accent' },
-    pausing: { label: '正在暂停', cls: 'text-amber-500' },
-    awaiting_confirmation: { label: '待确认', cls: 'text-amber-500' },
-    waiting_network: { label: '等待网络', cls: 'text-amber-500' },
-    paused: { label: '已暂停', cls: 'text-amber-500' },
-    completed: { label: '已完成', cls: 'text-emerald-500' },
-    failed: { label: '失败', cls: 'text-red-500' },
-    cancelled: { label: '已取消', cls: 'text-text-secondary' },
+  const { t } = useTranslation('fgaa');
+  const clsMap: Record<LongTaskStatus, string> = {
+    queued: 'text-text-secondary',
+    running: 'text-accent',
+    pausing: 'text-amber-600 dark:text-amber-400',
+    awaiting_confirmation: 'text-amber-600 dark:text-amber-400',
+    waiting_network: 'text-amber-600 dark:text-amber-400',
+    paused: 'text-amber-600 dark:text-amber-400',
+    completed: 'text-emerald-600 dark:text-emerald-400',
+    failed: 'text-error',
+    cancelled: 'text-text-secondary',
   };
-  const info = map[status];
   return (
-    <span className={`inline-flex items-center gap-1 text-xs font-medium ${info.cls}`}>
+    <span
+      role={status === 'failed' ? 'alert' : 'status'}
+      className={`inline-flex items-center gap-1 text-xs font-medium ${clsMap[status]}`}
+    >
       {(status === 'running' || status === 'pausing') && (
         <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
       )}
@@ -38,7 +41,7 @@ function StatusBadge({ status }: { status: LongTaskStatus }) {
         <PauseCircle className="h-3.5 w-3.5" />
       )}
       {status === 'cancelled' && <AlertTriangle className="h-3.5 w-3.5" />}
-      <span>{info.label}</span>
+      <span>{t(`ai.progress.status.${status}`)}</span>
     </span>
   );
 }
@@ -48,6 +51,7 @@ function StatusBadge({ status }: { status: LongTaskStatus }) {
  * with text summaries so results never rely on color alone.
  */
 function StageVisualView({ stage }: { stage: SkillStageState }) {
+  const { t } = useTranslation('fgaa');
   const payload = stage.visualPayload;
   if (!payload) return null;
 
@@ -61,22 +65,33 @@ function StageVisualView({ stage }: { stage: SkillStageState }) {
       passed: boolean;
     }>;
     return (
-      <div className="mt-2 space-y-1.5" aria-label="逐波伤害与 NP 对照">
+      <div className="mt-2 space-y-1.5" aria-label={t('ai.progress.waveBarsAria')}>
         {bars.map((bar) => {
           const pct = bar.targetHp > 0 ? Math.min(130, Math.round((bar.minDamage / bar.targetHp) * 100)) : 100;
           return (
             <div key={bar.wave} className="text-xs">
               <div className="flex justify-between text-text-secondary">
                 <span>
-                  第 {bar.wave} 波 · 目标 {bar.targetHp.toLocaleString()} HP · NP {bar.npAfterBuffs}%
+                  {t('ai.progress.waveRow', {
+                    wave: bar.wave,
+                    hp: bar.targetHp.toLocaleString(),
+                    np: bar.npAfterBuffs,
+                  })}
                 </span>
-                <span className={bar.passed ? 'text-emerald-500' : 'text-red-500'}>
-                  {bar.minDamage.toLocaleString()} ({bar.passed ? '通过' : '不足'})
+                <span className={bar.passed ? 'text-emerald-600 dark:text-emerald-400' : 'text-error'}>
+                  {bar.minDamage.toLocaleString()} (
+                  {bar.passed ? t('ai.progress.passed') : t('ai.progress.insufficient')})
                 </span>
               </div>
-              <div className="h-1.5 w-full rounded bg-bg-tertiary overflow-hidden mt-0.5">
+              <div
+                role="progressbar"
+                aria-valuenow={Math.min(100, pct)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="h-1.5 w-full rounded-full bg-bg-tertiary overflow-hidden mt-0.5"
+              >
                 <div
-                  className={`h-full ${bar.passed ? 'bg-emerald-500' : 'bg-red-500'}`}
+                  className={`h-full ${bar.passed ? 'bg-emerald-500' : 'bg-error'}`}
                   style={{ width: `${Math.min(100, pct)}%` }}
                 />
               </div>
@@ -93,14 +108,20 @@ function StageVisualView({ stage }: { stage: SkillStageState }) {
     return (
       <div className="mt-2 space-y-1 text-xs text-text-secondary">
         <div className="flex flex-wrap gap-3">
-          <span>已核对 {payload.verifiedCount} 项</span>
+          <span>{t('ai.progress.verifiedCount', { count: payload.verifiedCount })}</span>
           {typeof payload.pendingReviewCount === 'number' && (
-            <span>待确认 {payload.pendingReviewCount} 项</span>
+            <span>{t('ai.progress.pendingReviewCount', { count: payload.pendingReviewCount })}</span>
           )}
-          {pos !== null && <span>列表位置约 {pos}%</span>}
+          {pos !== null && <span>{t('ai.progress.listPosition', { pct: pos })}</span>}
         </div>
         {pos !== null && (
-          <div className="h-1.5 w-full rounded bg-bg-tertiary overflow-hidden">
+          <div
+            role="progressbar"
+            aria-valuenow={Math.max(0, Math.min(100, pos))}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            className="h-1.5 w-full rounded-full bg-bg-tertiary overflow-hidden"
+          >
             <div className="h-full bg-accent" style={{ width: `${Math.max(0, Math.min(100, pos))}%` }} />
           </div>
         )}
@@ -115,7 +136,11 @@ function StageVisualView({ stage }: { stage: SkillStageState }) {
     return (
       <div className="mt-2 text-xs text-text-secondary">
         <span>
-          已评估 {best?.evaluated ?? pts.length} 组候选 · 迄今最优：{best?.label ?? '-'} ({best?.bestScore ?? '-'})
+          {t('ai.progress.tuningSummary', {
+            count: best?.evaluated ?? pts.length,
+            label: best?.label ?? '-',
+            score: best?.bestScore ?? '-',
+          })}
         </span>
       </div>
     );
@@ -128,7 +153,7 @@ function StageVisualView({ stage }: { stage: SkillStageState }) {
       <ol className="mt-2 space-y-1 text-xs text-text-secondary list-decimal pl-4">
         {events.map((ev) => (
           <li key={ev.id}>
-            <span className="font-medium text-text-primary">{ev.stage}</span>：{ev.result}
+            <span className="font-medium text-text-primary">{ev.stage}</span>: {ev.result}
           </li>
         ))}
       </ol>
@@ -154,17 +179,17 @@ export function SkillProgressCard({
     card.stages.find((s) => s.stepId === card.activeStepId) ??
     card.stages[card.stages.length - 1];
   const externalStage = card.stages.find(isExternalSkillStage);
-  const externalBadgeLabel = t('ugc.skills.externalBadge', { defaultValue: '外部' });
+  const externalBadgeLabel = t('ugc.skills.externalBadge');
 
   return (
     <section
-      aria-label={`任务进度卡：${card.title}`}
-      className="rounded-lg border border-border bg-bg-secondary p-3 text-sm"
+      aria-label={t('ai.progress.cardAria', { title: card.title })}
+      className="rounded-xl border border-border bg-bg-secondary p-3 text-sm"
     >
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
         >
@@ -177,7 +202,7 @@ export function SkillProgressCard({
           {externalStage && (
             <span
               title={getExternalSourceLabel(externalStage) ?? externalBadgeLabel}
-              className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+              className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
             >
               {externalBadgeLabel}
             </span>
@@ -189,10 +214,10 @@ export function SkillProgressCard({
             <button
               type="button"
               onClick={() => onStop(card.taskId)}
-              className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-xs hover:bg-bg-tertiary"
+              className="inline-flex min-h-[36px] sm:min-h-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-2 py-0.5 text-xs text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               <Square className="h-3 w-3" />
-              <span>停止</span>
+              <span>{t('ai.progress.stop')}</span>
             </button>
           )}
         </div>
@@ -221,16 +246,32 @@ export function SkillProgressCard({
       {/* Compact active / final summary */}
       {!expanded && (activeStage || card.finalSummary || card.errorMessage) && (
         <div className="mt-2 text-xs text-text-secondary">
-          <p>{card.errorMessage ?? card.finalSummary ?? activeStage?.summary}</p>
+          {card.errorMessage ? (
+            <p role="alert" className="text-error">
+              {card.errorMessage}
+            </p>
+          ) : (
+            <p>{card.finalSummary ?? activeStage?.summary}</p>
+          )}
           {activeStage &&
             typeof activeStage.completed === 'number' &&
             typeof activeStage.total === 'number' &&
             activeStage.total > 0 && (
               <div className="mt-1">
                 <span>
-                  已完成 {activeStage.completed} / {activeStage.total} {activeStage.unit ?? ''}
+                  {t('ai.progress.completedOf', {
+                    done: activeStage.completed,
+                    total: activeStage.total,
+                    unit: activeStage.unit ?? '',
+                  }).trim()}
                 </span>
-                <div className="mt-0.5 h-1.5 w-full rounded bg-bg-tertiary overflow-hidden">
+                <div
+                  role="progressbar"
+                  aria-valuenow={Math.min(100, Math.round((activeStage.completed / activeStage.total) * 100))}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  className="mt-0.5 h-1.5 w-full rounded-full bg-bg-tertiary overflow-hidden"
+                >
                   <div
                     className="h-full bg-accent"
                     style={{
@@ -248,14 +289,14 @@ export function SkillProgressCard({
       {expanded && (
         <div className="mt-2.5 space-y-2 border-t border-border pt-2">
           {card.stages.map((stage) => (
-            <div key={stage.stepId} className="rounded bg-bg-primary/60 p-2">
+            <div key={stage.stepId} className="rounded-lg bg-bg-primary/60 p-2">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 font-medium text-text-primary">
                   <span>{stage.title}</span>
                   {isExternalSkillStage(stage) && (
                     <span
                       title={getExternalSourceLabel(stage) ?? externalBadgeLabel}
-                      className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                      className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
                     >
                       {externalBadgeLabel}
                     </span>
@@ -268,7 +309,7 @@ export function SkillProgressCard({
               )}
               {stage.artifactRefs.length > 0 && (
                 <p className="mt-1 text-[11px] text-text-secondary">
-                  产物引用：{stage.artifactRefs.join(', ')}
+                  {t('ai.progress.artifactRefs', { refs: stage.artifactRefs.join(', ') })}
                 </p>
               )}
               <StageVisualView stage={stage} />

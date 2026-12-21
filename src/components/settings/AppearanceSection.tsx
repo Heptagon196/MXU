@@ -143,12 +143,13 @@ export function AppearanceSection({
             {(['system', 'light', 'dark'] as const).map((mode) => (
               <button
                 key={mode}
+                type="button"
                 onClick={() => setTheme(mode)}
                 aria-pressed={theme === mode}
                 className={clsx(
                   'rounded-md px-2.5 py-1.5 text-sm transition-colors',
                   theme === mode
-                    ? 'bg-accent text-white font-semibold shadow-xs'
+                    ? 'accent-action font-semibold shadow-xs'
                     : 'text-text-secondary hover:bg-bg-hover',
                 )}
               >
@@ -249,6 +250,7 @@ export function AppearanceSection({
           <SwitchButton
             value={skinReducedMotion}
             onChange={(checked) => setSkinReducedMotion(checked)}
+            aria-label={t('settings.skinReducedMotion')}
           />
         </div>
         {skinId !== 'default' && (
@@ -295,6 +297,7 @@ export function AppearanceSection({
                 return (
                   <button
                     key={accent.name}
+                    type="button"
                     onClick={() => setAccentColor(accent.name as AccentColor)}
                     className={clsx(
                       'relative flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors bg-bg-tertiary border',
@@ -340,6 +343,7 @@ export function AppearanceSection({
         <div className="space-y-3">
           <div className="flex gap-2">
             <button
+              type="button"
               onClick={async () => {
                 if (!isTauri()) return;
                 try {
@@ -364,6 +368,7 @@ export function AppearanceSection({
             </button>
             {backgroundImage && (
               <button
+                type="button"
                 onClick={() => setBackgroundImage(undefined)}
                 className="px-4 py-2.5 rounded-lg text-sm font-medium bg-bg-tertiary text-text-secondary hover:bg-bg-hover transition-colors"
               >

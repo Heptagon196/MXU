@@ -54,6 +54,9 @@ data class AndroidDiagnosticsInput(
     val includeScreenshot: Boolean = false,
     val screenshot: DiagnosticsScreenshotAttachment? = null,
     val extraMetadata: Map<String, String> = emptyMap(),
+    val localShizukuCaptureTier: String = "NONE",
+    val overlayHostType: String = "NONE",
+    val foregroundAppGuardState: String = "DISABLED",
 )
 
 /**
@@ -172,6 +175,9 @@ object AndroidDiagnosticsExporter {
                 put("androidSdkInt", input.androidSdkInt)
                 put("androidRelease", DiagnosticsSanitizer.sanitizeText(input.androidRelease))
                 put("authorizationMode", DiagnosticsSanitizer.sanitizeText(input.authorizationMode))
+                put("localShizukuCaptureTier", DiagnosticsSanitizer.sanitizeText(input.localShizukuCaptureTier))
+                put("overlayHostType", DiagnosticsSanitizer.sanitizeText(input.overlayHostType))
+                put("foregroundAppGuardState", DiagnosticsSanitizer.sanitizeText(input.foregroundAppGuardState))
                 if (input.focusMode != null) put("focusMode", input.focusMode.name) else put("focusMode", JsonNull)
                 if (input.requestedFocusMode != null) put("requestedFocusMode", input.requestedFocusMode.name) else put("requestedFocusMode", JsonNull)
                 put("focusModeReason", DiagnosticsSanitizer.sanitizeText(input.focusModeReason))
