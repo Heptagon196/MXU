@@ -323,7 +323,7 @@ mod chaldea_audit_tests {
         });
         let ma_rows = mxu_lib::chaldea_data::parse_skill_effects_from_fixture(&mandri_skill, &[m_970404, m_970405], &base_funcs, false);
         assert_eq!(ma_rows[0].trigger.as_ref().unwrap().timing, "攻击后触发");
-        assert_eq!(ma_rows[0].sub_effects[0].trigger.as_ref().unwrap().timing, "延迟发动");
+        assert_eq!(ma_rows[0].sub_effects[0].trigger.as_ref().unwrap().timing, "1回合后发动");
         assert_eq!(ma_rows[0].sub_effects[0].sub_effects[0].func_type, "forceInstantDeath");
         assert_eq!(ma_rows[0].sub_effects[0].sub_effects[0].values, vec!["500%"]);
 
@@ -500,7 +500,7 @@ mod chaldea_audit_tests {
         assert!(mash.overwrite_class_passives[0].passive_ids.contains(&2478350));
         assert!(mash.overwrite_class_passives[0].passive_ids.contains(&2479147));
         let base_form = mash.combat_forms.iter().find(|f| f.id == "base").expect("Mash base form missing");
-        let paladin_form = mash.combat_forms.iter().find(|f| f.id == "costume_2").expect("Mash paladin form missing");
+        let paladin_form = mash.combat_forms.iter().find(|f| f.id == "costume_17").expect("Mash paladin form missing");
         assert_eq!(base_form.class_passive_ids, vec![34550, 88350]);
         assert_eq!(paladin_form.class_passive_ids, vec![34550, 88350, 2478350, 2479147]);
         assert!(!mash.extra_passives_event.is_empty(), "Mash event passives separated");
@@ -613,8 +613,8 @@ mod chaldea_audit_tests {
         let t_cond = t_row.condition.as_deref().unwrap_or("");
         assert!(t_cond.contains("除〔") || t_cond.contains("非〔"), "William Tell negative trait flipped: {t_cond}");
 
-        // No.258 Chen Gong passive 634450: fid 3852 negative trait 1122 (`影`) must render as 除〔影〕外 (never 仅〔影〕),
-        // while ShowState=-1 internal guard 3852 stays hidden in skill effect list and fid 373 emits cleanly.
+        // No.258 Chen Gong passive 634450: fid 3852 (`donotNobleCondMismatch`, ShowState=-1) is a real gameplay guard
+        // whose negative trait 1122 (`影`) must render as 除〔影〕外 (never 仅〔影〕), alongside fid 373.
         let cg_3852_cond = mxu_lib::chaldea_data::parse_func_condition_in_dir(dir, 3852)
             .unwrap()
             .unwrap_or_default();
@@ -624,7 +624,16 @@ mod chaldea_audit_tests {
         );
         let cg_skill = mxu_lib::chaldea_data::parse_skill_by_id_in_dir(dir, 634450).unwrap();
         assert!(cg_skill.iter().any(|r| r.func_id == 373), "Chen Gong 634450 fid 373 missing");
-        assert!(cg_skill.iter().all(|r| r.func_id != 3852), "Chen Gong internal ShowState=-1 fid 3852 should stay hidden");
+        let cg_3852_row = cg_skill
+            .iter()
+            .find(|r| r.func_id == 3852)
+            .expect("Chen Gong real ShowState=-1 guard fid 3852 should be emitted");
+        assert_eq!(cg_3852_row.label, "宝具发动条件限制");
+        let cg_row_cond = cg_3852_row.condition.as_deref().unwrap_or("");
+        assert!(
+            cg_row_cond.contains("除〔影〕外") && !cg_row_cond.contains("仅〔影〕"),
+            "Chen Gong emitted fid 3852 condition wrong: {cg_row_cond}"
+        );
 
         // P0-3: addStateToField in NP 1002101 must format per-mille Value=200..400 as 20%..40%, NOT 200
         let np_1002101 = mxu_lib::chaldea_data::parse_td_by_id_in_dir(dir, 1002101).unwrap();
@@ -679,9 +688,10 @@ mod chaldea_audit_tests {
         let neg_rate_sk = mxu_lib::chaldea_data::parse_skill_by_id_in_dir(dir, 635451).unwrap();
         let neg_rate_row = neg_rate_sk.iter().find(|r| r.func_id == 3862).expect("635451 fid 3862 missing");
         assert!(
-            neg_rate_row.rate.as_deref().map(|s| s.contains("无视耐性")).unwrap_or(false)
+            neg_rate_row.condition.as_deref().map(|s| s.contains("前置效果成功时")).unwrap_or(false)
+                && neg_rate_row.rate.as_deref() == Some("赋予率500%")
                 && neg_rate_row.metrics.iter().any(|m| m.key == "Rate" && m.raw_values.iter().any(|v| matches!(v, Some(x) if *x < 0))),
-            "Negative Rate was silently dropped: {:?}",
+            "Negative Rate was silently dropped or mislabeled: {:?}",
             neg_rate_row
         );
 

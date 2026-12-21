@@ -10612,13 +10612,19 @@ fn build_skill_effects_inner_with_perspective(
         {
             continue;
         }
+        let has_follower_vals = f
+            .get("followerVals")
+            .and_then(|v| v.as_array())
+            .is_some_and(|arr| !arr.is_empty());
         if matches!(
             ft,
             "eventPointUp" | "eventPointRateUp" | "eventDropUp" | "eventDropRateUp"
-        ) && !s1.is_empty()
+        ) && !has_follower_vals
+            && !s1.is_empty()
             && s1.iter().all(|m| {
                 m.get("RateCount").and_then(|x| x.as_i64()).unwrap_or(0) == 0
                     && m.get("AddCount").and_then(|x| x.as_i64()).unwrap_or(0) == 0
+                    && m.get("DropRateCount").and_then(|x| x.as_i64()).unwrap_or(0) == 0
                     && m.get("Value").and_then(|x| x.as_i64()).unwrap_or(0) == 0
             })
         {
@@ -17931,6 +17937,15 @@ pub fn audit_all_entities_with_counts_in_dir(
             .collect::<Vec<_>>()
             .join(" | ");
 
+        let has_avoid_instant_death_in_skill = funcs.iter().any(|f| {
+            f.get("funcId")
+                .and_then(|x| x.as_i64())
+                .and_then(|id| lookup.base_functions.get(&id))
+                .and_then(|bf| bf.pointer("/buffs/0/type"))
+                .and_then(|x| x.as_str())
+                == Some("avoidInstantdeath")
+        });
+
         for f in funcs {
             raw_func_refs += 1;
             let Some(fid) = f.get("funcId").and_then(|x| x.as_i64()) else {
@@ -17945,6 +17960,21 @@ pub fn audit_all_entities_with_counts_in_dir(
             let ft = bf.get("funcType").and_then(|x| x.as_str()).unwrap_or("");
             if ft == "none" {
                 filtered_none += 1;
+                continue;
+            }
+            // Mirror `build_skill_effects_inner` skip for internal companion helper func #1646
+            if has_avoid_instant_death_in_skill
+                && bf.pointer("/buffs/0/type").and_then(|x| x.as_str()) == Some("avoidState")
+                && bf.get("funcPopupText").and_then(|x| x.as_str()) == Some("即死無効")
+                && bf
+                    .pointer("/buffs/0/tvals")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| {
+                        arr.len() == 1 && arr[0].get("id").and_then(|v| v.as_i64()) == Some(2122)
+                    })
+                    .unwrap_or(false)
+            {
+                filtered_hidden_internal += 1;
                 continue;
             }
             let team = f.get("funcTargetTeam").or_else(|| bf.get("funcTargetTeam")).and_then(|x| x.as_str()).unwrap_or("");
@@ -17969,6 +17999,20 @@ pub fn audit_all_entities_with_counts_in_dir(
             if is_hidden || ft == "displayBuffstring" {
                 filtered_hidden_internal += 1;
                 continue;
+            }
+            if ft == "gainStar" {
+                if let Some(svals_arr) = f.get("svals").and_then(|x| x.as_array()) {
+                    let s1 = resolve_sval_series(svals_arr);
+                    if !s1.is_empty()
+                        && s1.iter().all(|m| {
+                            m.get("Value").and_then(|x| x.as_i64()) == Some(0)
+                                && m.get("Value2").and_then(|x| x.as_i64()).unwrap_or(0) == 0
+                        })
+                    {
+                        filtered_hidden_internal += 1;
+                        continue;
+                    }
+                }
             }
             // Per-function completeness check (P1-7: don't let any unrelated ` ×` row mask dropped functions!)
             let has_svals = f.get("svals").and_then(|x| x.as_array()).is_some();
@@ -19143,6 +19187,32 @@ mod tests {
         let mut keys = Vec::new();
         collect_skill_untranslated_keys("skill", &dummy_skill, &mut keys);
         assert_eq!(keys, vec!["skill:777:variant:0:quest", "skill:777:variant:1"]);
+    }
+
+    #[test]
+    fn p0_6_event_drop_rate_up_drop_rate_count_not_skipped() {
+        let mut lookup = empty_test_lookup();
+        lookup.base_functions.insert(
+            8182,
+            json!({
+                "funcId": 8182,
+                "funcType": "eventDropRateUp",
+                "funcTargetType": "self",
+                "funcTargetTeam": "player",
+                "buffs": []
+            }),
+        );
+        let sk = json!({
+            "id": 992947,
+            "functions": [{
+                "funcId": 8182,
+                "svals": [{"Individuality": 20042, "EventId": 0, "DropRateCount": 50}]
+            }]
+        });
+        let rows = build_skill_effects(&sk, &lookup, false);
+        assert_eq!(rows.len(), 1, "eventDropRateUp with non-zero DropRateCount must not be skipped");
+        assert_eq!(rows[0].label, "掉落率提升");
+        assert_eq!(rows[0].values, vec!["+5%"]);
     }
 
     #[test]
