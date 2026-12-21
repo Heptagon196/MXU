@@ -246,6 +246,8 @@ test('production event batches render localized runtime state through MXU WebSoc
   await expect(status.getByText('英雄之证', { exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/fgaa-battle-statistics.png', fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
+  const mobileSkip = page.getByRole('button', { name: '跳过（DEV）', exact: true });
+  if (await mobileSkip.isVisible().catch(() => false)) await mobileSkip.click();
   await expect(statistic('平均回合')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,

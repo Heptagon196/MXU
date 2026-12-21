@@ -16,18 +16,24 @@ test('navigation task uses catalog picker and explicit phase with server isolati
   } }));
   await page.route('**/i18n/zh-CN.json', route => route.fulfill({ json: flatten(zh) }));
   await page.route('**/api/config', route => route.fulfill({ status: 404 }));
-  await page.route('**/chaldea/index.html', route => route.fulfill({ contentType: 'text/html', body: `<html data-fgaa="true"><body><script>
-    addEventListener('message', e => {
-      if(e.source !== parent || e.origin !== location.origin) return;
-      let m; try { m=JSON.parse(e.data); } catch { return; }
-      if(m.type !== 'fgaa.chaldea.catalog') return;
-      const q=m.query, row={id:93000001,name:'宅邸残迹',originalName:'屋敷跡',translated:true,aliases:[],icon:null,phases:[1,2,3]};
-      const entries=(!q.ids || q.ids.includes(row.id)) && (!q.search || row.name.includes(q.search)) ? [row] : [];
-      parent.postMessage(JSON.stringify({type:m.type+'.result',version:1,id:m.id,result:{
-        kind:q.kind,region:q.region,dataVersion:1792854400,entries,total:entries.length,offset:0,nextOffset:null,facets:{},missingIds:[]
-      }}),location.origin);
+  await page.route('**/api/chaldea/catalog', route => {
+    const q = route.request().postDataJSON() as { kind: string; region: string; ids?: number[]; search?: string };
+    const row = { id: 93000001, name: '宅邸残迹', originalName: '屋敷跡', translated: true, aliases: [], icon: null, phases: [1, 2, 3] };
+    const entries = (!q.ids || q.ids.includes(row.id)) && (!q.search || row.name.includes(q.search)) ? [row] : [];
+    return route.fulfill({
+      json: {
+        kind: q.kind,
+        region: q.region,
+        dataVersion: 1792854400,
+        entries,
+        total: entries.length,
+        offset: 0,
+        nextOffset: null,
+        facets: {},
+        missingIds: [],
+      },
     });
-  </script></body></html>` }));
+  });
   await page.addInitScript(() => localStorage.setItem('mxu-language','zh-CN'));
   await page.goto('/');
   await page.getByRole('button',{ name:'跳过（DEV）',exact:true }).click();
@@ -44,7 +50,8 @@ test('navigation task uses catalog picker and explicit phase with server isolati
   await picker.getByRole('button',{ name:'清空',exact:true }).click();
   await page.keyboard.press('Escape');
   await expect(panel.getByLabel('关卡阶段',{ exact:true })).toHaveValue('3');
-  await panel.getByRole('combobox').first().selectOption('Jp');
+  await page.getByRole('button',{ name:'国服',exact:true }).click();
+  await page.getByRole('button',{ name:'日服',exact:true }).click();
   await expect(panel.getByRole('alert')).toContainText('区服');
   await expect(panel.getByLabel('关卡阶段',{ exact:true })).toBeDisabled();
   await panel.getByRole('button',{ name:'选择关卡',exact:true }).click();

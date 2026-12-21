@@ -126,7 +126,7 @@ export function AndroidPrivilegeSettings({ compact = false }: { compact?: boolea
 
   return (
     <SettingsSectionBlock title={t('androidPrivilege.title')}>
-      <div className="space-y-3 p-4" aria-label={t('androidPrivilege.title')}>
+      <div role="region" className="space-y-3 p-4" aria-label={t('androidPrivilege.title')}>
         <div className="flex items-center justify-between gap-2">
           <span className="text-sm font-medium text-text-primary">
             {t('androidPrivilege.title')}

@@ -1066,7 +1066,7 @@ export function ProductShell({
         {pathsReady ? (
           <div className="flex-1 min-h-0 flex flex-col">
             <RuntimeStatus />
-            <div className="flex-1 min-h-0">
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
               {children(page === 'automation', android ? 'automation' : undefined)}
             </div>
           </div>

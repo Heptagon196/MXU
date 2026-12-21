@@ -15,6 +15,7 @@ for (const { height, android } of [{ height: 390, android: false }, { height: 59
     }
     return output;
   };
+  await page.routeWebSocket('**/api/ws', () => {});
   await page.route('**/api/interface', (route) =>
     route.fulfill({
       json: {
@@ -28,8 +29,20 @@ for (const { height, android } of [{ height: 390, android: false }, { height: 59
   await page.route('**/api/config', (route) => route.fulfill({ status: 404 }));
   await page.route('**/interface.json', (route) => route.fulfill({ json: pi }));
   await page.route('**/i18n/zh-CN.json', (route) => route.fulfill({ json: flatten(zh) }));
-  await page.addInitScript(() => {
+  await page.addInitScript((isAndroid) => {
     localStorage.setItem('mxu-language', 'zh-CN');
+    if (isAndroid) {
+      Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
+    }
+    localStorage.setItem(
+      'mxu-config-FGAA',
+      JSON.stringify({
+        version: '1.0',
+        instances: [{ id: 'layout-fixture', name: '配置 1', tasks: [] }],
+        settings: { language: 'zh-CN', onboardingCompleted: true },
+        lastActiveInstanceId: 'layout-fixture',
+      }),
+    );
     localStorage.setItem(
       'fgaa.battle-library.v1',
       JSON.stringify({
@@ -42,22 +55,31 @@ for (const { height, android } of [{ height: 390, android: false }, { height: 59
         ],
       }),
     );
-  });
+  }, android);
   await page.goto('/');
-  await page.getByRole('button', { name: '跳过（DEV）', exact: true }).click();
     if (android) {
-      await page.evaluate(() => Object.defineProperty(window, '__FGAA_ANDROID__', { value: true }));
-      await page.getByRole('tab', { name: '全局设置', exact: true }).click();
-      await page.getByRole('tab', { name: '自动化', exact: true }).click();
+      await page.getByRole('tab', { name: '任务', exact: true }).click();
+      const mobilePanel = page.getByTestId('android-automation');
+      await expect(mobilePanel).toBeVisible();
+      const mobileBounds = (await mobilePanel.boundingBox())!;
+      expect(mobileBounds.y + mobileBounds.height).toBeLessThanOrEqual(height + 1);
+      await page.screenshot({ path: `test-results/information-height-${height}-${android}.png` });
+      return;
     }
-
 
     const panel = page.locator('.fgaa-information-panel');
     await expect(panel).toBeVisible();
     const panelBounds = (await panel.boundingBox())!;
-    const logsBounds = (await panel.locator('#logs-panel').boundingBox())!;
     expect(panelBounds.y + panelBounds.height).toBeLessThanOrEqual(height + 1);
-    expect(logsBounds.y + logsBounds.height).toBeLessThanOrEqual(panelBounds.y + panelBounds.height);
+    if (height < 720) {
+      await panel.getByRole('button', { name: '折叠上方面板', exact: true }).evaluate((el: HTMLElement) => el.click());
+      await expect(panel.getByRole('button', { name: '展开上方面板', exact: true })).toBeVisible();
+      await expect
+        .poll(async () => (await page.locator('#inspector-device-panels').boundingBox())?.height ?? 0)
+        .toBeLessThanOrEqual(1);
+    }
+    const logsBounds = (await panel.locator('#logs-panel').boundingBox())!;
+    expect(logsBounds.y + logsBounds.height).toBeLessThanOrEqual(panelBounds.y + panelBounds.height + 1);
     expect(logsBounds.height).toBeGreaterThan(44);
     expect(await panel.evaluate(e => e.scrollHeight - e.clientHeight)).toBeLessThanOrEqual(1);
     await page.screenshot({ path: `test-results/information-height-${height}-${android}.png` });

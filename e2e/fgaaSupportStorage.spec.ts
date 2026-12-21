@@ -12,7 +12,7 @@ test('support storage imports grouped images, refreshes browsing and preserves d
     Object.defineProperty(window, '__TAURI_INTERNALS__', {
       value: {
         invoke: async (command: string, args: { kind: string; name: string; data: string }) => {
-          if (command === 'fgaa_pending_support_captures') return [];
+          if (command === 'fgaa_pending_support_captures' || command === 'fgaa_list_recordings') return [];
           if (command === 'fgaa_support_storage_info')
             return {
               dataDirectory: '/test/data/fga',
@@ -38,7 +38,7 @@ test('support storage imports grouped images, refreshes browsing and preserves d
       },
     });
   });
-  await page.getByRole('button', { name: '存储', exact: true }).click();
+  await page.getByRole('button', { name: /^存储/ }).click();
   const storage = page.getByRole('region', { name: '存储', exact: true });
   await expect(storage.getByRole('combobox', { name: '已保存图片', exact: true })).toBeDisabled();
   const png = Buffer.from(

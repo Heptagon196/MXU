@@ -25,7 +25,8 @@ test('data directory selection handles cancel, failure, change and default resto
             };
           if (
             command === 'fgaa_pending_support_captures' ||
-            command === 'fgaa_list_support_image_files'
+            command === 'fgaa_list_support_image_files' ||
+            command === 'fgaa_list_recordings'
           )
             return [];
           if (command === 'fgaa_choose_data_directory') {
@@ -44,7 +45,7 @@ test('data directory selection handles cancel, failure, change and default resto
       },
     });
   });
-  await page.getByRole('button', { name: '存储', exact: true }).click();
+  await page.getByRole('button', { name: /^存储/ }).click();
   const storage = page.getByRole('region', { name: '存储', exact: true });
   const choose = storage.getByRole('button', { name: '更换数据目录', exact: true });
   await expect(storage.getByText('/private/data/fga', { exact: true })).toBeVisible();
@@ -58,6 +59,7 @@ test('data directory selection handles cancel, failure, change and default resto
   await expect(storage.getByText('content://test/tree/custom', { exact: true })).toBeVisible();
   await expect(storage.getByText('/private/data/fgaa', { exact: true })).toBeVisible();
   await storage.getByRole('button', { name: '使用应用默认目录', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '使用应用默认目录', exact: true }).click();
   await expect(storage.getByText('/private/data/fga', { exact: true })).toBeVisible();
   await expect(storage.getByRole('alert')).toHaveCount(0);
 });

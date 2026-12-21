@@ -388,6 +388,7 @@ export function GlobalSettingsPage({
                 setDraftBase(null);
                 setDraftOverrides(null);
                 await retry();
+                setResetVersion((v) => v + 1);
                 if (!useFgaaSettingsStore.getState().blocked) {
                   setDirty(false);
                   setStatus('');
@@ -436,6 +437,27 @@ export function GlobalSettingsPage({
     setStatus('');
   };
 
+  const recoveryBanner = recovery ? (
+    <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-text-primary space-y-2">
+      <p>{t('settingsRecoveryHint')}</p>
+      <button
+        type="button"
+        className={settingsSecondaryButtonClass}
+        disabled={blocked || loading || saving}
+        onClick={() => {
+          setDraftBase(recovery.base);
+          setDraftOverrides(recovery.overrides);
+          setRecovery(null);
+          setResetVersion((v) => v + 1);
+          setDirty(true);
+          setStatus('');
+        }}
+      >
+        {t('restoreSettingsDraft')}
+      </button>
+    </div>
+  ) : null;
+
   // Level 4: Fine-tune parameters (29 items grouped by clean pills)
   if (subView === 'fineTune') {
     const activeKeys = (globalGroups[tuningGroup] ?? []) as GlobalKey[];
@@ -465,6 +487,7 @@ export function GlobalSettingsPage({
           }
         />
 
+        {recoveryBanner}
         {serverScopeBar}
 
         <div className="fgaa-no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
@@ -539,6 +562,7 @@ export function GlobalSettingsPage({
           backLabel={t('globals.fga')}
           onBack={() => setSubView('root')}
         />
+        {recoveryBanner}
         {serverScopeBar}
         <SettingsSectionBlock title={t('globals.fineTuneSectionTitle')}>
           <SettingsNavRow
@@ -563,25 +587,7 @@ export function GlobalSettingsPage({
 
   return (
     <SettingsPaneLayout footer={saveBar}>
-      {recovery && (
-        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-text-primary space-y-2">
-          <p>{t('settingsRecoveryHint')}</p>
-          <button
-            type="button"
-            className={settingsSecondaryButtonClass}
-            disabled={blocked || loading || saving}
-            onClick={() => {
-              setDraftBase(recovery.base);
-              setDraftOverrides(recovery.overrides);
-              setRecovery(null);
-              setDirty(true);
-              setStatus('');
-            }}
-          >
-            {t('restoreSettingsDraft')}
-          </button>
-        </div>
-      )}
+      {recoveryBanner}
 
       {serverScopeBar}
 

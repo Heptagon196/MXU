@@ -455,6 +455,16 @@ export function SettingsPage({
   const [selectedCategory, setSelectedCategory] = useState<string | null>(() =>
     isMobile ? null : categories[0]?.id ?? 'appearance',
   );
+  const [mountedExtraIds, setMountedExtraIds] = useState<string[]>(() =>
+    !isMobile && categories[0] && extraSections.some((e) => e.id === categories[0].id)
+      ? [categories[0].id]
+      : [],
+  );
+  useEffect(() => {
+    if (!selectedCategory) return;
+    if (!extraSections.some((e) => e.id === selectedCategory)) return;
+    setMountedExtraIds((prev) => (prev.includes(selectedCategory) ? prev : [...prev, selectedCategory]));
+  }, [selectedCategory, extraSections]);
   const [searchQuery, setSearchQuery] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
@@ -1032,11 +1042,27 @@ export function SettingsPage({
                   </div>
                 </div>
               )}
-              <SettingsNestedSubpageContext.Provider value={registerNestedSubpage}>
-                <div className="min-h-0 flex-1 overflow-hidden">
-                  {selectedCategory && renderCategoryContent(selectedCategory)}
-                </div>
-              </SettingsNestedSubpageContext.Provider>
+              <div className="min-h-0 flex-1 overflow-hidden">
+                {extraSections
+                  .filter((extra) => mountedExtraIds.includes(extra.id))
+                  .map((extra) => {
+                    const visible = selectedCategory === extra.id;
+                    return (
+                      <div key={extra.id} hidden={!visible} className="h-full min-h-0">
+                        <SettingsNestedSubpageContext.Provider
+                          value={visible ? registerNestedSubpage : null}
+                        >
+                          {extra.content}
+                        </SettingsNestedSubpageContext.Provider>
+                      </div>
+                    );
+                  })}
+                {selectedCategory && !extraSections.some((extra) => extra.id === selectedCategory) && (
+                  <SettingsNestedSubpageContext.Provider value={registerNestedSubpage}>
+                    {renderCategoryContent(selectedCategory)}
+                  </SettingsNestedSubpageContext.Provider>
+                )}
+              </div>
             </div>
           )}
         </div>

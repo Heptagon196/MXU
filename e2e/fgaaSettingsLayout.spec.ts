@@ -9,7 +9,7 @@ test('Desktop settings uses structured category rail with instant search', async
   const root = page.locator('#fgaa-page-settings');
   const nav = root.getByRole('navigation', { name: '设置', exact: true });
   await expect(nav).toBeVisible();
-  for (const label of ['FGA', 'AI 助手', 'Chaldea', '外观', '通用', '更新与诊断', '网络与快捷工具', '关于']) {
+  for (const label of ['FGA', 'AI 助手', 'Chaldea', '外观', '通用', '下载与更新', '网络与快捷工具', '关于']) {
     await expect(nav.getByRole('button', { name: label, exact: true })).toBeVisible();
   }
 
@@ -18,7 +18,8 @@ test('Desktop settings uses structured category rail with instant search', async
   await expect(root.getByText('子分类与高级选项')).toBeVisible();
 
   await nav.getByRole('button', { name: 'Chaldea', exact: true }).click();
-  await expect(root.getByText('立即检查 Chaldea 游戏数据')).toBeVisible();
+  await expect(root.getByText('原生图鉴数据缓存')).toBeVisible();
+  await expect(root.getByRole('button', { name: '检查更新', exact: true })).toBeVisible();
 
   await root.locator('#fgaa-settings-search').fill('微调');
   await expect(nav.getByRole('button', { name: /微调/ }).first()).toBeVisible();

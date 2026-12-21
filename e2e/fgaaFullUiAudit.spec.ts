@@ -237,36 +237,22 @@ test('Capture landscape CatalogPicker grid and advanced filter popup at 844x390'
       className: ['Saber', 'Berserker', 'Caster', 'Assassin', 'Pretender', 'Archer'][i % 6],
     };
   });
-  await page.route('**/chaldea/index.html', (route) =>
-    route.fulfill({
-      contentType: 'text/html',
-      body: `<!doctype html><html data-fgaa="true"><body><script>
-        const entries = ${JSON.stringify(servants)};
-        window.addEventListener('message', (e) => {
-          const msg = JSON.parse(e.data);
-          if (msg.type === 'fgaa.chaldea.catalog') {
-            e.source.postMessage(JSON.stringify({
-              type: 'fgaa.chaldea.catalog.result',
-              version: 1,
-              id: msg.id,
-              result: {
-                kind: msg.query.kind,
-                region: msg.query.region,
-                dataVersion: 1792854400,
-                offset: 0,
-                total: entries.length,
-                nextOffset: null,
-                missingIds: [],
-                facets: { class: ['Saber', 'Archer', 'Lancer', 'Rider', 'Caster', 'Assassin', 'Berserker', 'Pretender'] },
-                entries,
-              },
-            }), e.origin);
-          }
-        });
-        window.parent.postMessage(JSON.stringify({ type: 'fgaa.chaldea.ready', version: 1 }), window.location.origin);
-      </script></body></html>`,
-    }),
-  );
+  await page.route('**/api/chaldea/catalog', (route) => {
+    const q = route.request().postDataJSON() as { kind: string; region: string };
+    return route.fulfill({
+      json: {
+        kind: q.kind,
+        region: q.region,
+        dataVersion: 1792854400,
+        offset: 0,
+        total: servants.length,
+        nextOffset: null,
+        missingIds: [],
+        facets: { class: ['Saber', 'Archer', 'Lancer', 'Rider', 'Caster', 'Assassin', 'Berserker', 'Pretender'] },
+        entries: servants,
+      },
+    });
+  });
   await page.addInitScript(() => {
     localStorage.setItem('mxu-language', 'zh-CN');
     Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });

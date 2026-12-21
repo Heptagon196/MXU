@@ -35,9 +35,9 @@ export function FineTuneField({
   useEffect(() => {
     if (lastReset.current !== resetVersion) {
       lastReset.current = resetVersion;
-      setValue(String(defaultValue));
+      setValue(String(initialValue));
     }
-  }, [resetVersion, defaultValue]);
+  }, [resetVersion, initialValue]);
   const numeric = Number(value);
   const custom = value !== '' && (numeric < min || numeric > max || numeric % step !== 0);
 

@@ -27,15 +27,17 @@ test('Mobile visual tour across all redesigned FGAA pages (390x844)', async ({ p
     await page.screenshot({ path: 'test-results/audit-01-chaldea-home.png' });
   }
 
-  // 2. Tasks page (compact connection bar collapsed by default)
+  // 2. Tasks page (compact connection bar with mode switch & capsule)
   await page.getByRole('tab', { name: '任务', exact: true }).click();
-  await expect(page.locator('#fgaa-mode-local')).toBeVisible();
+  await expect(page.locator('#fgaa-bar-mode-local')).toBeVisible();
   await page.screenshot({ path: 'test-results/audit-02-tasks-collapsed.png' });
 
-  // 3. Tasks page with connection details expanded
-  await page.locator('#fgaa-mobile-connection-toggle').click();
+  // 3. Tasks page with unified AndroidConnectionModal opened
+  await page.locator('#fgaa-connection-capsule').click();
+  await expect(page.locator('#fgaa-connection-capsule')).toHaveAttribute('aria-expanded', 'true');
   await page.screenshot({ path: 'test-results/audit-03-tasks-expanded.png' });
-  await page.locator('#fgaa-mobile-connection-toggle').click();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#fgaa-connection-capsule')).toHaveAttribute('aria-expanded', 'false');
 
   // 4. Live screenshot modal
   await page.locator('#fgaa-mobile-screenshot-button').click();
@@ -58,7 +60,7 @@ test('Mobile visual tour across all redesigned FGAA pages (390x844)', async ({ p
   // 7. AI Assistant -> Schedule ("定时") tab
   await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
   await page.locator('#fgaa-ai-tab-plans').click();
-  await expect(page.getByText('定时执行策略')).toBeVisible();
+  await expect(page.getByText('定时策略与弹窗提醒')).toBeVisible();
   await page.waitForTimeout(220);
   await page.screenshot({ path: 'test-results/audit-07-ai-schedule.png' });
 
@@ -98,10 +100,11 @@ test('Mobile visual tour across all redesigned FGAA pages (390x844)', async ({ p
   await page.screenshot({ path: 'test-results/audit-05b-sidebar-on-settings.png' });
   await page.keyboard.press('Escape');
 
-  // Verify AI Assistant tab now immediately shows "AI 助手已就绪" (NO "尚未配置 AI 模型"!)
+  // Verify AI Assistant tab now immediately shows ready state (NO "尚未配置 AI 模型"!)
   await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
   await page.locator('#fgaa-ai-tab-chat').click();
-  await expect(page.getByText(/AI 助手已就绪/)).toBeVisible();
+  await expect(page.getByText(/尚未配置/)).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: /FGO 游戏助手/ })).toBeVisible();
   await page.screenshot({ path: 'test-results/audit-07b-ai-ready.png' });
 
   // 12. Back to Settings -> Search jump -> Level 4 Fine-tune

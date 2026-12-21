@@ -29,7 +29,7 @@ test('desktop window title bar stays above feature navigation across every tab',
     const title = page.getByTestId('window-titlebar');
     await expect(title).toHaveCount(1);
     await expect(title).toBeVisible();
-    const top=(await title.boundingBox())!, nav=(await page.getByRole('tablist').boundingBox())!;
+    const top=(await title.boundingBox())!, nav=(await page.getByRole('tablist', { name: '功能导航' }).boundingBox())!;
     expect(top.y).toBe(0);
     expect(nav.y).toBeGreaterThanOrEqual(top.y+top.height);
     expect(await title.evaluate(el=>el.parentElement?.classList.contains('fgaa-product-shell'))).toBe(true);

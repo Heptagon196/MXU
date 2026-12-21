@@ -21,10 +21,18 @@ test('hiding SQ preserves an existing task selection but excludes it from new se
   await page.route('**/api/config', route => route.fulfill({ status: 404 }));
   await page.addInitScript(({ key, values }) => {
     localStorage.setItem('mxu-language', 'zh-CN');
+    localStorage.setItem(
+      'mxu-config-FGAA',
+      JSON.stringify({
+        version: '1.0',
+        instances: [{ id: 'tasks-sq-fixture', name: '配置 1', tasks: [] }],
+        settings: { language: 'zh-CN', onboardingCompleted: true },
+        lastActiveInstanceId: 'tasks-sq-fixture',
+      }),
+    );
     localStorage.setItem(key, JSON.stringify({ version: 1, values }));
   }, { key: settingsKey, values: { ...globalDefaults, hide_sq_in_ap_resources: false } });
   await page.goto('/');
-  await page.getByRole('button', { name: '跳过（DEV）', exact: true }).click();
   await page.getByRole('button', { name: '刷本', exact: true }).click();
   const panels = page.getByRole('group', { name: '刷本运行参数', exact: true });
   const first = panels.first();

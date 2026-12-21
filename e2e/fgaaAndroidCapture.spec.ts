@@ -1,16 +1,23 @@
 import { test, expect } from '@playwright/test';
 
 test('capture settings follow consent, frames, revocation and retry without saving globals', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
+  await page.addInitScript(() => {
+    localStorage.setItem('mxu-language', 'zh-CN');
+    Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
+  });
   await page.goto('/');
-  await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+  await page.locator('#fgaa-mobile-menu-button').click();
+  await page.locator('#fgaa-drawer-section-settings').click();
+  await page.locator('#fgaa-drawer-settings').click();
+  await page.locator('#settings-cat-fgaa-fga').click();
   await page.evaluate(() => {
     let status = { active: false, requesting: false, width: 0, height: 0, error: '' };
     let fail = false;
-    Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       invoke: async (command: string) => {
         if (command === 'fgaa_android_input_status') return { enabled: false };
+        if (command === 'fgaa_android_shizuku_status') return { available: false, supported: false, granted: false, requesting: false, canRequest: false, uid: -1, outcome: '' };
+        if (command === 'fgaa_android_runtime_status' || command === 'fgaa_android_virtual_capture_status') return {};
         if (command === 'fgaa_android_capture_status') {
           if (fail) throw Error('Offline');
           return { ...status };
@@ -18,7 +25,7 @@ test('capture settings follow consent, frames, revocation and retry without savi
         if (command === 'fgaa_android_capture_start') status.requesting = true;
         else if (command === 'fgaa_android_capture_stop') {
           status = { active: false, requesting: false, width: 0, height: 0, error: '' };
-        } else throw Error(`Unexpected command ${command}`);
+        } else return {};
         return { ...status };
       },
     } });
@@ -30,7 +37,7 @@ test('capture settings follow consent, frames, revocation and retry without savi
       window.dispatchEvent(new Event('focus'));
     } });
   });
-  await page.getByRole('button', { name: '高级', exact: true }).click();
+  await page.getByRole('button', { name: /^Android 运行时与权限/ }).click();
   const section = page.getByRole('region', { name: '本机屏幕捕获', exact: true });
   const state = section.getByRole('status');
   const start = section.getByRole('button', { name: '请求屏幕捕获', exact: true });

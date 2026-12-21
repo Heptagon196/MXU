@@ -15,8 +15,8 @@ test('global settings can reload after a failed save and restore the previous dr
   });
   await page.goto('/');
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
-  await page.getByRole('button', { name: '高级', exact: true }).click();
-  await page.getByRole('button', { name: '微调', exact: true }).click();
+  await page.getByRole('button', { name: /^高级/ }).click();
+  await page.getByRole('button', { name: /^微调/ }).click();
   await page.getByRole('button', { name: '操作与等待', exact: true }).click();
   const delay = page.getByLabel('技能等待（毫秒）', { exact: true });
   await delay.fill('900');

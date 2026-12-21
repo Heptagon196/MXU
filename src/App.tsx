@@ -2153,10 +2153,10 @@ function AppContent({
   return (
     <div
       data-skin-slot="app"
-      className={`h-full flex flex-col bg-bg-primary relative ${backgroundImageDataUrl ? 'has-background-image' : ''}`}
+      className={`h-full min-h-0 flex flex-col overflow-hidden bg-bg-primary relative ${backgroundImageDataUrl ? 'has-background-image' : ''}`}
     >
       <BackgroundOverlay imageDataUrl={backgroundImageDataUrl} opacity={backgroundOpacity} />
-      <div className="relative z-10 h-full flex flex-col">
+      <div className="relative z-10 h-full min-h-0 flex flex-col overflow-hidden">
         {/* WebUI 模式下的连接断开覆盖层 */}
         <ConnectionLostOverlay />
 
@@ -2304,7 +2304,7 @@ function AppContent({
               key="main-view"
               ref={workspaceRef}
               data-skin-slot="workspace"
-              className="fgaa-automation-columns flex-1 min-w-0 flex overflow-hidden"
+              className="fgaa-automation-columns flex-1 min-h-0 min-w-0 flex overflow-hidden"
             >
               {/* 左侧任务列表区 */}
               <div

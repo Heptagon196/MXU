@@ -103,7 +103,7 @@ test('capture completion opens naming, saves selected images and keeps failed ca
   await page.keyboard.press('Escape');
   await page.evaluate(() => Object.defineProperty(window, 'isTauri', { value: true }));
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
-  await page.getByRole('button', { name: '存储', exact: true }).click();
+  await page.getByRole('button', { name: /^存储/ }).click();
   await page.getByRole('button', { name: /第 1 批.*1 张图片/ }).click();
   await expect(dialog.getByRole('checkbox')).toHaveCount(1);
   await expect(dialog.getByRole('img', { name: 'ce_0.png' })).toBeVisible();

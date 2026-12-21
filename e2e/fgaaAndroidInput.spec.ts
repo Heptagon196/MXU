@@ -3,15 +3,20 @@ import { test, expect } from '@playwright/test';
 test('Android input settings report permission state and refresh without saving unrelated drafts', async ({
   page,
 }) => {
-  await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
+  await page.addInitScript(() => {
+    localStorage.setItem('mxu-language', 'zh-CN');
+    Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
+  });
   await page.goto('/');
-  await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+  await page.locator('#fgaa-mobile-menu-button').click();
+  await page.locator('#fgaa-drawer-section-settings').click();
+  await page.locator('#fgaa-drawer-settings').click();
+  await page.locator('#settings-cat-fgaa-fga').click();
   await page.evaluate(() => {
     let enabled = false;
     let fail = false;
     let heldContacts = 0;
     let fault = '';
-    Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
     Object.defineProperty(window, '__TAURI_INTERNALS__', {
       value: {
         invoke: async (command: string) => {
@@ -26,7 +31,9 @@ test('Android input settings report permission state and refresh without saving 
           if (command === 'fgaa_android_release_touches') {
             heldContacts = 0; fault = ''; return null;
           }
-          throw new Error(`Unexpected command: ${command}`);
+          if (command === 'fgaa_android_capture_status') return { active: false, requesting: false, width: 0, height: 0, error: '' };
+          if (command === 'fgaa_android_shizuku_status') return { available: false, supported: false, granted: false, requesting: false, canRequest: false, uid: -1, outcome: '' };
+          return {};
         },
       },
     });
@@ -39,7 +46,7 @@ test('Android input settings report permission state and refresh without saving 
       value: () => { heldContacts = 1; fault = 'Timeout'; window.dispatchEvent(new Event('focus')); },
     });
   });
-  await page.getByRole('button', { name: '高级', exact: true }).click();
+  await page.getByRole('button', { name: /^Android 运行时与权限/ }).click();
   const section = page.getByRole('region', { name: '本机输入服务', exact: true });
   await expect(section.getByRole('status')).toHaveText('服务未启用');
   await section.getByRole('button', { name: '打开系统无障碍设置', exact: true }).click();

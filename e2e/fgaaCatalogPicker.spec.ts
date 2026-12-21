@@ -3,42 +3,57 @@ import { test, expect, type Page } from '@playwright/test';
 // Deterministic iframe transport fixture. Real GameData projection is covered by
 // Chaldea's host_catalog_data_test; this suite exercises the production host UI.
 async function openConfig(page: Page) {
-  await page.route('**/chaldea/index.html', route => route.fulfill({
-    contentType: 'text/html',
-    body: `<html data-fgaa="true"><body><script>
-      const rows = {
-        servant: [{id:504500,name:'阿尔托莉雅·卡斯特',classId:5,allowedExtraSkills:[{id:940382,name:'活动选项一',eventId:80514,eventName:'测试活动',groupId:1},{id:940383,name:'活动选项二',eventId:80514,eventName:'测试活动',groupId:1}],extraPassives:[{id:940474,name:'活动被动测试',events:['活动测试'],minBond:0,hidden:false},{id:960502,name:'历史隐藏技能',events:[],minBond:5,hidden:true}],classBoards:[{id:5,name:'Caster',grand:false,squares:[{id:1,name:'刻痕技能测试',level:1},{id:2,name:'刻痕技能测试二',level:1}]},{id:10005,name:'Grand Caster',grand:true,squares:[{id:3,name:'冠位刻痕测试',level:1}]}],skillChoices:[{id:111,slot:1,name:'技能版本测试',strengthStatus:0}],npChoices:[{id:222,slot:1,name:'宝具版本测试',strengthStatus:0}]},
-          {id:505600,name:'变身原始测试',transformId:505700,skillChoices:[{id:333,slot:1,name:'原始技能',strengthStatus:0}],npChoices:[{id:444,slot:1,name:'原始宝具',strengthStatus:0}]},
-          {id:505700,name:'变身目标测试',transformId:505600,skillChoices:[{id:555,slot:1,name:'变身技能',strengthStatus:0}],npChoices:[{id:666,slot:1,name:'变身宝具',strengthStatus:0}]}],
-        craftEssence: [{id:9400340,name:'万华镜'}],
-        commandCode: [{id:8400001,name:'纹章测试',rarity:3}],
-        skill: [{id:5150,name:'自定义攻击力测试',maxLevel:10,skillType:'active'}],
-        mysticCode: [{id:1,name:'魔术礼装·迦勒底'}],
-        item: [{id:6516,name:'凶骨',category:'skill'},{id:6503,name:'英雄之证',category:'ascension'}],
-        quest: [{id:93050101,name:'测试关卡',phases:[1,3],phasesWithEnemies:[3]}]
-      };
-      addEventListener('message', e => {
-        if(e.source !== parent || e.origin !== location.origin) return;
-        let m; try { m=JSON.parse(e.data); } catch { return; }
-        if(m.type === 'fgaa.chaldea.simulation' && m.operation === 'questVariants') {
-          parent.postMessage(JSON.stringify({type:m.type+'.result',version:1,id:m.id,result:{
-            questId:m.questId,phase:m.phase,region:m.region,enemyHashes:['variant-one','variant-two']
-          }}),location.origin); return;
-        }
-        if(m.type !== 'fgaa.chaldea.catalog') return;
-        const q=m.query, all=rows[q.kind] || [];
-        const entries=all.filter(r => (!q.ids || q.ids.includes(r.id)) &&
-          (!q.search || (r.name+' '+r.id).includes(q.search)) &&
-          Object.entries(q.filters || {}).every(([k,v]) => r[k]===v))
-          .map(r => ({originalName:r.name,translated:true,aliases:[],icon:null,...r}));
-        parent.postMessage(JSON.stringify({type:m.type+'.result',version:1,id:m.id,result:{
-          kind:q.kind,region:q.region,dataVersion:1792854400,entries,total:entries.length,
-          offset:0,nextOffset:null,facets:q.kind==='skill'?{skillType:['active']}:q.kind==='item'?{category:['skill','ascension']}:q.kind==='commandCode'?{rarity:[3]}:{},
-          missingIds:(q.ids || []).filter(id => !all.some(r => r.id===id))
-        }}),location.origin);
-      });
-    </script></body></html>`,
-  }));
+  const rows: Record<string, Record<string, unknown>[]> = {
+    servant: [
+      {
+        id: 504500,
+        name: '阿尔托莉雅·卡斯特',
+        classId: 5,
+        allowedExtraSkills: [
+          { id: 940382, name: '活动选项一', eventId: 80514, eventName: '测试活动', groupId: 1 },
+          { id: 940383, name: '活动选项二', eventId: 80514, eventName: '测试活动', groupId: 1 },
+        ],
+        extraPassives: [
+          { id: 940474, name: '活动被动测试', events: ['活动测试'], minBond: 0, hidden: false },
+          { id: 960502, name: '历史隐藏技能', events: [], minBond: 5, hidden: true },
+        ],
+        classBoards: [
+          { id: 5, name: 'Caster', grand: false, squares: [{ id: 1, name: '刻痕技能测试', level: 1 }, { id: 2, name: '刻痕技能测试二', level: 1 }] },
+          { id: 10005, name: 'Grand Caster', grand: true, squares: [{ id: 3, name: '冠位刻痕测试', level: 1 }] },
+        ],
+        skillChoices: [{ id: 111, slot: 1, name: '技能版本测试', strengthStatus: 0 }],
+        npChoices: [{ id: 222, slot: 1, name: '宝具版本测试', strengthStatus: 0 }],
+      },
+      { id: 505600, name: '变身原始测试', transformId: 505700, skillChoices: [{ id: 333, slot: 1, name: '原始技能', strengthStatus: 0 }], npChoices: [{ id: 444, slot: 1, name: '原始宝具', strengthStatus: 0 }] },
+      { id: 505700, name: '变身目标测试', transformId: 505600, skillChoices: [{ id: 555, slot: 1, name: '变身技能', strengthStatus: 0 }], npChoices: [{ id: 666, slot: 1, name: '变身宝具', strengthStatus: 0 }] },
+    ],
+    craftEssence: [{ id: 9400340, name: '万华镜' }],
+    commandCode: [{ id: 8400001, name: '纹章测试', rarity: 3 }],
+    skill: [{ id: 5150, name: '自定义攻击力测试', maxLevel: 10, skillType: 'active' }],
+    mysticCode: [{ id: 1, name: '魔术礼装·迦勒底' }],
+    item: [{ id: 6516, name: '凶骨', category: 'skill' }, { id: 6503, name: '英雄之证', category: 'ascension' }],
+    quest: [{ id: 93050101, name: '测试关卡', phases: [1, 3], phasesWithEnemies: [3] }],
+  };
+  await page.route('**/api/chaldea/catalog', (route) => {
+    const q = route.request().postDataJSON() as { kind: string; region: string; ids?: number[]; search?: string; filters?: Record<string, unknown> };
+    const all = rows[q.kind] || [];
+    const entries = all
+      .filter((r) => (!q.ids || q.ids.includes(r.id as number)) && (!q.search || (String(r.name) + ' ' + r.id).includes(q.search)) && Object.entries(q.filters || {}).every(([k, v]) => r[k] === v))
+      .map((r) => ({ originalName: r.name, translated: true, aliases: [], icon: null, ...r }));
+    return route.fulfill({
+      json: {
+        kind: q.kind,
+        region: q.region,
+        dataVersion: 1792854400,
+        entries,
+        total: entries.length,
+        offset: 0,
+        nextOffset: null,
+        facets: q.kind === 'skill' ? { skillType: ['active'] } : q.kind === 'item' ? { category: ['skill', 'ascension'] } : q.kind === 'commandCode' ? { rarity: [3] } : {},
+        missingIds: (q.ids || []).filter((id) => !all.some((r) => r.id === id)),
+      },
+    });
+  });
   await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
   await page.goto('/');
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
@@ -221,12 +236,29 @@ test('mobile quest selection requires an explicit phase and right click cancels 
   await dialog.click({ button: 'right' });
   await expect(dialog).toHaveCount(0);
   expect((await saved(page)).fgaa_chaldea.quest).toEqual({ id: 93050101, phase: 3 });
+  const installQuestVariantMock = () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      configurable: true,
+      value: {
+        invoke: async (cmd: string, args?: Record<string, unknown>) => {
+          if (cmd === 'chaldea_fetch_quest_phase') return { enemyHashes: ['variant-one', 'variant-two'] };
+          if (cmd === 'chaldea_query_catalog') {
+            const resp = await fetch('/api/chaldea/catalog', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(args?.query ?? {}) });
+            return resp.json();
+          }
+          return null;
+        },
+      },
+    });
+  };
+  await page.evaluate(installQuestVariantMock);
   await page.getByRole('button', { name: '读取敌人版本', exact: true }).click();
   await expect(page.getByLabel('敌人版本', { exact: true })).toHaveValue('');
   await page.getByLabel('敌人版本', { exact: true }).selectOption('variant-two');
   expect((await saved(page)).fgaa_chaldea.quest.enemyHash).toBe('variant-two');
   await page.reload();
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
+  await page.evaluate(installQuestVariantMock);
   await expect(page.getByLabel('敌人版本', { exact: true })).toHaveValue('variant-two');
   await page.getByLabel('关卡阶段', { exact: true }).selectOption('1');
   expect((await saved(page)).fgaa_chaldea.quest.enemyHash).toBeUndefined();

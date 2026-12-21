@@ -93,7 +93,7 @@ export function AndroidCaptureSettings() {
 
   return (
     <SettingsSectionBlock title={t('androidCapture.title')}>
-      <div className="space-y-3 p-4" aria-label={t('androidCapture.title')}>
+      <div role="region" className="space-y-3 p-4" aria-label={t('androidCapture.title')}>
         <div className="flex items-center justify-between gap-2">
           <span className="text-sm font-medium text-text-primary">{t('androidCapture.title')}</span>
           <span

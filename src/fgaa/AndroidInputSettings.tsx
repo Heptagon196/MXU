@@ -69,7 +69,7 @@ export function AndroidInputSettings() {
 
   return (
     <SettingsSectionBlock title={t('androidInput.title')}>
-      <div className="space-y-3 p-4" aria-label={t('androidInput.title')}>
+      <div role="region" className="space-y-3 p-4" aria-label={t('androidInput.title')}>
         <div className="flex items-center justify-between gap-2">
           <span className="text-sm font-medium text-text-primary">{t('androidInput.title')}</span>
           <span

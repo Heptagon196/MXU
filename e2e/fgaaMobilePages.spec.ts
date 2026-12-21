@@ -29,12 +29,12 @@ for (const viewport of [
       'true',
     );
 
-    // Tasks page: compact connection bar above TaskList + screenshot modal
+    // Tasks page: compact connection bar above TaskList + connection modal + screenshot modal
     await page.getByRole('tab', { name: '任务', exact: true }).click();
     await expect(page.getByTestId('android-automation')).toBeVisible();
-    await expect(page.locator('#fgaa-mode-local')).toBeVisible();
-    await expect(page.locator('#fgaa-mode-virtual')).toBeVisible();
-    await expect(page.locator('#fgaa-mobile-connection-toggle')).toHaveAttribute(
+    await expect(page.locator('#fgaa-bar-mode-local')).toBeVisible();
+    await expect(page.locator('#fgaa-bar-mode-virtual')).toBeVisible();
+    await expect(page.locator('#fgaa-connection-capsule')).toHaveAttribute(
       'aria-expanded',
       'false',
     );
@@ -66,7 +66,7 @@ for (const viewport of [
     // AI Assistant Schedule ("定时") engine via bottom bar
     await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
     await page.locator('#fgaa-ai-tab-plans').click();
-    await expect(page.getByText('定时执行策略')).toBeVisible();
+    await expect(page.getByText('定时策略与弹窗提醒')).toBeVisible();
 
     await page.screenshot({ path: `test-results/android-pages-${viewport.width}.png` });
   });
