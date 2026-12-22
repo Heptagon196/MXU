@@ -72,6 +72,7 @@ const fixedSemanticColors = {
 /** 当前主题状态 */
 let currentMode: ThemeMode = 'light';
 let currentAccent: AccentColor = 'deepsea';
+let appliedThemeOnce = false;
 
 /**
  * 将主题配置应用到 CSS 变量
@@ -143,12 +144,20 @@ export function applyTheme(mode: ThemeMode, accent: AccentColor): void {
 
   currentMode = mode;
   currentAccent = accent;
+  appliedThemeOnce = true;
 
   // 切换 dark class
   document.documentElement.classList.toggle('dark', mode === 'dark');
 
   // 应用 CSS 变量
   applyCSSVariables(modeTheme, accentTheme, mode === 'dark');
+}
+
+/**
+ * 是否已经至少应用过一次有效主题
+ */
+export function hasAppliedTheme(): boolean {
+  return appliedThemeOnce;
 }
 
 /**
@@ -253,6 +262,7 @@ export function resolveThemeMode(theme: ThemeMode | 'system'): ThemeMode {
 // 默认导出便于使用
 export default {
   applyTheme,
+  hasAppliedTheme,
   getCurrentMode,
   getCurrentAccent,
   getAvailableModes,

@@ -297,7 +297,16 @@ interface AutomationComponentStoreState {
 }
 
 let progressUnlisten: UnlistenFn | null = null;
+let inFlightBoot: Promise<void> | null = null;
 let inFlightInstall: Promise<ComponentActionResult | null> | null = null;
+
+function isPreHostReadyError(message: string | null | undefined): boolean {
+  if (!message) return false;
+  return (
+    message.includes('Mobile paths not initialized') ||
+    message.includes('IPC_TIMEOUT')
+  );
+}
 
 function syncHostReadinessFromComponent(status: AutomationComponentStatus) {
   const readiness = useHostReadinessStore.getState();
@@ -399,74 +408,104 @@ export const useAutomationComponentStore = create<AutomationComponentStoreState>
   bootError: null,
 
   initAtAppBoot: async () => {
+    if (inFlightBoot) return inFlightBoot;
     if (get().bootStarted) return;
     set({ bootStarted: true });
 
-    if (!isTauriRuntime()) {
-      set({ bootPhase: 'ready', bootGateActive: false, bootError: null });
-      return;
-    }
+    const run = (async () => {
+      if (!isTauriRuntime()) {
+        set({ bootPhase: 'ready', bootGateActive: false, bootError: null });
+        return;
+      }
 
-    if (get().bootSkipped) return;
-    set({ bootPhase: 'checking', bootError: null });
+      if (get().bootSkipped) return;
+      set({ bootPhase: 'checking', bootError: null });
 
-    const status = await get().refreshStatus();
-    if (get().bootSkipped) return;
+      const status = await get().refreshStatus();
+      if (get().bootSkipped) return;
 
-    if (!status) {
-      set({
-        bootPhase: 'error',
-        bootError:
-          get().lastMessage ||
-          tf(
-            'automationComponent.errors.statusCheckFailed',
-            'Unable to check automation component status. Retry or skip to enter the app.',
-          ),
-        bootGateActive: true,
-      });
-      return;
-    }
+      if (!status) {
+        const lastMsg = get().lastMessage;
+        // On Android cold start, init_mobile_paths may still be extracting embedded assets.
+        // Defer cleanly instead of getting stuck in an error state so ProductShell retries once pathsReady flips true.
+        if (!useHostReadinessStore.getState().pathsReady) {
+          set({ bootStarted: false, bootPhase: 'checking', bootError: null });
+          return;
+        }
+        set({
+          bootPhase: 'error',
+          bootError:
+            lastMsg ||
+            tf(
+              'automationComponent.errors.statusCheckFailed',
+              'Unable to check automation component status. Retry or skip to enter the app.',
+            ),
+          bootGateActive: true,
+        });
+        return;
+      }
 
-    if (isAutomationComponentReadyForBoot(status)) {
-      set({ bootPhase: 'ready', bootGateActive: false, bootError: null });
-      return;
-    }
+      if (isAutomationComponentReadyForBoot(status)) {
+        set({ bootPhase: 'ready', bootGateActive: false, bootError: null });
+        return;
+      }
 
-    // Missing, needs_repair, or previous error: download right on the startup screen.
-    set({ bootPhase: 'downloading', bootError: null, bootGateActive: true });
+      // Missing, needs_repair, or previous error: download right on the startup screen.
+      set({ bootPhase: 'downloading', bootError: null, bootGateActive: true });
+      await ensureProgressListener();
 
-    // If an install was already running in Rust (e.g. Android Activity recreation), wait for it to finish
-    // instead of scheduling a duplicate install after the lock releases.
-    if (
-      status.state === 'downloading' ||
-      status.state === 'verifying' ||
-      status.state === 'loading'
-    ) {
-      return;
-    }
+      // If an install was already running in Rust (e.g. Android Activity recreation), wait for it to finish
+      // instead of scheduling a duplicate install after the lock releases.
+      if (
+        status.state === 'downloading' ||
+        status.state === 'verifying' ||
+        status.state === 'loading'
+      ) {
+        return;
+      }
 
-    const result = await get().startInstall();
-    if (get().bootSkipped) return;
+      const result = await get().startInstall();
+      if (get().bootSkipped) return;
 
-    if (result?.ok || isAutomationComponentReadyForBoot(get().status)) {
-      set({ bootPhase: 'ready', bootGateActive: false, bootError: null });
-      return;
-    }
+      if (result?.ok || isAutomationComponentReadyForBoot(get().status)) {
+        set({ bootPhase: 'ready', bootGateActive: false, bootError: null });
+        return;
+      }
 
-    const errMsg =
-      result?.message ||
-      get().lastMessage ||
-      get().status?.lastError ||
-      tf(
-        'automationComponent.errors.downloadRetryHint',
-        'Automation component download failed. Check network, switch accelerator, or skip to enter the app.',
-      );
-    set({ bootPhase: 'error', bootError: errMsg, bootGateActive: true });
+      const errMsg =
+        result?.message ||
+        get().lastMessage ||
+        get().status?.lastError ||
+        tf(
+          'automationComponent.errors.downloadRetryHint',
+          'Automation component download failed. Check network, switch accelerator, or skip to enter the app.',
+        );
+      set({ bootPhase: 'error', bootError: errMsg, bootGateActive: true });
+    })().finally(() => {
+      inFlightBoot = null;
+    });
+
+    inFlightBoot = run;
+    return run;
   },
 
   retryBootInstall: async () => {
     if (!isTauriRuntime()) return;
-    set({ bootSkipped: false, bootPhase: 'downloading', bootError: null, bootGateActive: true });
+    set({
+      bootStarted: true,
+      bootSkipped: false,
+      bootPhase: 'downloading',
+      bootError: null,
+      bootGateActive: true,
+    });
+    if (inFlightInstall) {
+      await inFlightInstall.catch(() => null);
+    }
+    if (get().bootSkipped) return;
+    if (isAutomationComponentReadyForBoot(get().status)) {
+      set({ bootPhase: 'ready', bootGateActive: false, bootError: null });
+      return;
+    }
     const result = await get().startInstall();
     if (get().bootSkipped) return;
 
@@ -523,7 +562,6 @@ export const useAutomationComponentStore = create<AutomationComponentStoreState>
     if (!isTauriRuntime()) return null;
     set({ loading: true });
     try {
-      await ensureProgressListener();
       let status: AutomationComponentStatus | null = null;
       let lastErr: unknown = null;
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -551,6 +589,10 @@ export const useAutomationComponentStore = create<AutomationComponentStoreState>
           break;
         } catch (err) {
           lastErr = err;
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if (!useHostReadinessStore.getState().pathsReady && isPreHostReadyError(errMsg)) {
+            break;
+          }
           if (attempt < 2) {
             await new Promise((r) => setTimeout(r, 150));
           }
@@ -571,6 +613,13 @@ export const useAutomationComponentStore = create<AutomationComponentStoreState>
       }
       syncHostReadinessFromComponent(status);
       set({ status, loading: false });
+      if (
+        status.state === 'downloading' ||
+        status.state === 'verifying' ||
+        status.state === 'loading'
+      ) {
+        await ensureProgressListener();
+      }
       return status;
     } catch (error) {
       set({
@@ -700,6 +749,7 @@ export const useAutomationComponentStore = create<AutomationComponentStoreState>
   openPrompt: (reason) => set({ promptOpen: true, promptReason: reason ?? null }),
   closePrompt: () => set({ promptOpen: false, promptReason: null }),
   resetForTests: (overrides) => {
+    inFlightBoot = null;
     inFlightInstall = null;
     const unlisten = progressUnlisten;
     progressUnlisten = null;

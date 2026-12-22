@@ -8,11 +8,7 @@ import {
   useChaldeaDataStore,
   type ChaldeaDataStatus,
 } from '../chaldea/chaldeaDataStore';
-import {
-  applyRuntimeModelsDevCatalog,
-  getModelsDevCatalog,
-  type AiModelsDevCatalog,
-} from '../ai/modelCatalog';
+import type { AiModelsDevCatalog } from '../ai/modelCatalog';
 import { getWikiLocConfig, syncLocalizationRepo } from '../chaldea/localization/wikiLocBridge';
 import type { LocalizationRepoSyncResult } from '../chaldea/localization/types';
 import type {
@@ -214,7 +210,8 @@ function createAutomationComponentProvider(): BackgroundUpdateProvider {
         st &&
           ((st.installedVersion && st.targetVersion && st.installedVersion !== st.targetVersion) ||
             st.state === 'missing' ||
-            st.state === 'needs_repair'),
+            st.state === 'needs_repair' ||
+            st.state === 'error'),
       );
 
       return {
@@ -286,6 +283,7 @@ function createModelsDevProvider(): BackgroundUpdateProvider {
     group: 'extension',
     cooldownMs: PROVIDER_COOLDOWN_MS.models_dev,
     async check(): Promise<BackgroundUpdateCheckResult> {
+      const { getModelsDevCatalog } = await import('../ai/modelCatalog');
       const currentVersion = getModelsDevCatalog().generatedAt || null;
       if (!isTauri()) {
         return { hasUpdate: false, currentVersion };
@@ -302,6 +300,9 @@ function createModelsDevProvider(): BackgroundUpdateProvider {
       };
     },
     async apply(onProgress): Promise<BackgroundUpdateApplyResult> {
+      const { applyRuntimeModelsDevCatalog, getModelsDevCatalog } = await import(
+        '../ai/modelCatalog'
+      );
       if (!isTauri()) {
         return { updated: false, currentVersion: getModelsDevCatalog().generatedAt || null };
       }

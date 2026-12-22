@@ -1,11 +1,15 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { resolveAtlasAssetUrl } from './chaldea/atlasAssetUrl';
+import { useChaldeaDataStore } from './chaldea/chaldeaDataStore';
 
 const failedUrls = new Set<string>();
 const preloadedUrls = new Set<string>();
 
 export function preloadFgoAssets(urls: (string | null | undefined)[]): void {
   if (typeof Image === 'undefined') return;
-  for (const url of urls) {
+  const atlasMirrorCn = useChaldeaDataStore.getState().status.atlasMirrorCn;
+  for (const rawUrl of urls) {
+    const url = resolveAtlasAssetUrl(rawUrl, atlasMirrorCn);
     if (!url || preloadedUrls.has(url) || failedUrls.has(url)) continue;
     preloadedUrls.add(url);
     const img = new Image();
@@ -37,14 +41,21 @@ export function FgoAssetImage({
   fallback?: ReactNode;
   draggable?: boolean;
 }) {
-  const candidates = [src, fallbackSrc].filter(
-    (url): url is string => typeof url === 'string' && url.length > 0 && !failedUrls.has(url),
+  const atlasMirrorCn = useChaldeaDataStore((s) => s.status.atlasMirrorCn);
+  const resolvedSrc = resolveAtlasAssetUrl(src, atlasMirrorCn);
+  const resolvedFallbackSrc = resolveAtlasAssetUrl(fallbackSrc, atlasMirrorCn);
+  const candidates = Array.from(
+    new Set(
+      [resolvedSrc, resolvedFallbackSrc].filter(
+        (url): url is string => typeof url === 'string' && url.length > 0 && !failedUrls.has(url),
+      ),
+    ),
   );
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     setAttempt(0);
-  }, [src, fallbackSrc]);
+  }, [resolvedSrc, resolvedFallbackSrc]);
 
   const activeUrl = candidates[attempt] ?? null;
 

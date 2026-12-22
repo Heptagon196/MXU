@@ -256,6 +256,10 @@ pub fn run() {
                 return Ok(());
             }
 
+            // Paths are ready — immediately pre-warm native Rust Chaldea binary index + core
+            // section in parallel with webview version lookup, interface/config loading, etc.
+            chaldea_data::prewarm_async(app.handle().clone());
+
             let webview_ms = BUILD_DONE_AT
                 .get()
                 .map_or(0, |at| at.elapsed().as_millis()) as u64;
@@ -312,10 +316,13 @@ pub fn run() {
                         );
 
                         // 确定自启动计划任务名并迁移旧版自启动配置（依赖 interface 中的项目名）
+                        // 在后台线程执行，避免 schtasks / 注册表检查阻塞 setup() 返回到 WebView
                         #[cfg(windows)]
                         {
                             let project_name = app_config.project_name.lock().unwrap().clone();
-                            commands::system::migrate_legacy_autostart(project_name.as_deref());
+                            std::thread::spawn(move || {
+                                commands::system::migrate_legacy_autostart(project_name.as_deref());
+                            });
                         }
                     }
                     Err(e) => {
@@ -339,20 +346,19 @@ pub fn run() {
                     }
                 }
 
-                // 尽早初始化遥测，使后续启动流程中的崩溃也能上报
-                let telemetry_start = Instant::now();
-                commands::telemetry::init_at_startup(&app_config);
-                startup_metrics::record_span(
-                    "telemetry_init",
-                    telemetry_start.elapsed().as_millis() as u64,
-                    None,
-                );
+                // 在后台线程初始化遥测，避免 machine_id 探测 / SDK 初始化阻塞 setup() 返回到 WebView
+                let telemetry_cfg = app_config.clone();
+                std::thread::spawn(move || {
+                    let telemetry_start = Instant::now();
+                    commands::telemetry::init_at_startup(&telemetry_cfg);
+                    startup_metrics::record_span(
+                        "telemetry_init",
+                        telemetry_start.elapsed().as_millis() as u64,
+                        None,
+                    );
+                });
             }
             host_readiness::mark_config_ready(Some(app.handle()));
-
-            // Pre-warm native Rust Chaldea Wiki index from disk (~10-20ms) on a background thread
-            // so it is already ready before the WebView's first IPC call.
-            chaldea_data::prewarm_async(app.handle().clone());
 
             // 先注册共享状态，再启动依赖这些状态的后台任务，避免启动竞态
             app.manage(ws_broadcast.clone());
@@ -829,6 +835,7 @@ pub fn run() {
             chaldea_data::chaldea_get_settings,
             chaldea_data::chaldea_save_settings,
             chaldea_data::chaldea_get_wiki_index,
+            chaldea_data::chaldea_get_wiki_section,
             chaldea_data::chaldea_get_servant_detail,
             chaldea_data::chaldea_get_ce_detail,
             chaldea_data::chaldea_get_item_detail,

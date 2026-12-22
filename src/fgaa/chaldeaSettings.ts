@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { notifySyncDirty } from './sync/syncCoordinator';
+import { notifySyncDirty } from './sync/syncDirtyBus';
 import {
   CHALDEA_SUB_ROUTES,
   useShellNavigationStore,

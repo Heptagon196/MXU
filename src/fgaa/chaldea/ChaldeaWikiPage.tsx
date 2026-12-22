@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowDownUp,
@@ -10,6 +10,7 @@ import {
   Grid2x2,
   Layers,
   List,
+  Loader2,
   Package,
   RefreshCw,
   Search,
@@ -29,20 +30,12 @@ import {
   type WikiCeSummary,
   type WikiCommandCodeSummary,
   type WikiDataRegion,
+  type WikiIndexSection,
   type WikiItemSummary,
   type WikiMysticCodeSummary,
   type WikiServantSummary,
 } from './chaldeaDataStore';
-import {
-  CeDetailView,
-  CommandCodeDetailView,
-  ItemDetailView,
-  MysticCodeDetailView,
-  ServantDetailView,
-  WikiTraitJumpProvider,
-  type WikiDetailTarget,
-} from './WikiDetailViews';
-import { WikiTraitFilterView } from './WikiTraitFilterView';
+import type { WikiDetailTarget } from './WikiDetailViews';
 import {
   MAIN_CLASS_FILTER_ORDER,
   MOONCELL_ATTRIBUTE_OPTIONS,
@@ -66,19 +59,87 @@ import {
 import { useShellNavigationStore, type ChaldeaSubRoute } from '../shellNavigationStore';
 import { markStartup } from '../startupMetrics';
 import { useBattleStore } from '../battleStore';
-import { ChaldeaTeamsSearchPage } from '../laplace/ChaldeaTeamsSearchPage';
-import { LaplaceVerticalEditor } from '../laplace/LaplaceVerticalEditor';
-import { WikiLocalizationDrawer } from './localization/WikiLocalizationDrawer';
 import { useWikiLocalizationStore } from './localization/useWikiLocalizationStore';
 import {
   scheduleStartupLocalizationSync,
   triggerPostChaldeaSyncLocalizationCheck,
 } from './localization/wikiLocBridge';
 
+const loadWikiDetailViews = () => import('./WikiDetailViews');
+const loadWikiTraitFilterView = () =>
+  import('./WikiTraitFilterView').then((m) => ({ default: m.WikiTraitFilterView }));
+const loadLaplaceVerticalEditor = () =>
+  import('../laplace/LaplaceVerticalEditor').then((m) => ({ default: m.LaplaceVerticalEditor }));
+const loadChaldeaTeamsSearchPage = () =>
+  import('../laplace/ChaldeaTeamsSearchPage').then((m) => ({ default: m.ChaldeaTeamsSearchPage }));
+const loadWikiLocalizationDrawer = () =>
+  import('./localization/WikiLocalizationDrawer').then((m) => ({
+    default: m.WikiLocalizationDrawer,
+  }));
+
+let wikiDetailViewsPrewarmed = false;
+function prewarmWikiDetailViews(): void {
+  if (wikiDetailViewsPrewarmed) return;
+  wikiDetailViewsPrewarmed = true;
+  void loadWikiDetailViews().catch(() => {
+    wikiDetailViewsPrewarmed = false;
+  });
+}
+
+const LazyWikiTraitJumpProvider = lazy(() =>
+  loadWikiDetailViews().then((m) => ({ default: m.WikiTraitJumpProvider })),
+);
+const LazyServantDetailView = lazy(() =>
+  loadWikiDetailViews().then((m) => ({ default: m.ServantDetailView })),
+);
+const LazyCeDetailView = lazy(() =>
+  loadWikiDetailViews().then((m) => ({ default: m.CeDetailView })),
+);
+const LazyItemDetailView = lazy(() =>
+  loadWikiDetailViews().then((m) => ({ default: m.ItemDetailView })),
+);
+const LazyMysticCodeDetailView = lazy(() =>
+  loadWikiDetailViews().then((m) => ({ default: m.MysticCodeDetailView })),
+);
+const LazyCommandCodeDetailView = lazy(() =>
+  loadWikiDetailViews().then((m) => ({ default: m.CommandCodeDetailView })),
+);
+const LazyWikiTraitFilterView = lazy(loadWikiTraitFilterView);
+const LazyLaplaceVerticalEditor = lazy(loadLaplaceVerticalEditor);
+const LazyChaldeaTeamsSearchPage = lazy(loadChaldeaTeamsSearchPage);
+const LazyWikiLocalizationDrawer = lazy(loadWikiLocalizationDrawer);
+
+function WikiLazyFallback() {
+  return (
+    <div
+      role="status"
+      className="flex h-full min-h-[160px] items-center justify-center p-6 text-text-secondary"
+    >
+      <Loader2 className="h-5 w-5 animate-spin text-accent" aria-hidden="true" />
+    </div>
+  );
+}
+
 type WikiTab = ChaldeaSubRoute;
 type SortKey = 'no' | 'rarity' | 'atk' | 'hp';
 
 const PAGE_STEP = 48;
+
+function wikiSectionForTab(tab: WikiTab): WikiIndexSection | null {
+  switch (tab) {
+    case 'servants':
+      return 'core';
+    case 'craftEssences':
+      return 'craftEssences';
+    case 'items':
+      return 'items';
+    case 'mysticCodes':
+    case 'commandCodes':
+      return 'misc';
+    default:
+      return null;
+  }
+}
 
 export function ChaldeaWikiPage({
   active,
@@ -98,6 +159,9 @@ export function ChaldeaWikiPage({
 
   const status = useChaldeaDataStore((s) => s.status);
   const wikiIndex = useChaldeaDataStore((s) => s.wikiIndex);
+  const loadedSections = useChaldeaDataStore((s) => s.loadedSections);
+  const loadingSections = useChaldeaDataStore((s) => s.loadingSections);
+  const ensureSection = useChaldeaDataStore((s) => s.ensureSection);
   const wikiRegion = useChaldeaDataStore((s) => s.wikiRegion);
   const setWikiRegion = useChaldeaDataStore((s) => s.setWikiRegion);
   const syncData = useChaldeaDataStore((s) => s.syncData);
@@ -207,6 +271,31 @@ export function ChaldeaWikiPage({
     setTab(chaldeaRoute);
     setDetailStack([]);
   }, [chaldeaRoute]);
+
+  const activeTabSection = wikiSectionForTab(tab);
+  // Lazily fetch domain section chunks (craftEssences / items / misc) on demand when switching tabs.
+  useEffect(() => {
+    if (!activeTabSection) return;
+    if (!status.ready && !wikiIndex) return;
+    if (loadedSections[activeTabSection]) return;
+    void ensureSection(activeTabSection);
+  }, [activeTabSection, status.ready, wikiIndex, loadedSections, ensureSection]);
+
+  // Ensure cross-linked detail jumps (e.g. Servant -> Bond CE / Material) hydrate their section for header titles.
+  useEffect(() => {
+    if (!activeDetail || (!status.ready && !wikiIndex)) return;
+    const needed: WikiIndexSection | null =
+      activeDetail.kind === 'craftEssence'
+        ? 'craftEssences'
+        : activeDetail.kind === 'item'
+          ? 'items'
+          : activeDetail.kind === 'mysticCode' || activeDetail.kind === 'commandCode'
+            ? 'misc'
+            : null;
+    if (needed && !loadedSections[needed]) {
+      void ensureSection(needed);
+    }
+  }, [activeDetail, status.ready, wikiIndex, loadedSections, ensureSection]);
 
   const handleSwitchTab = (next: WikiTab) => {
     setTab(next);
@@ -662,6 +751,17 @@ export function ChaldeaWikiPage({
     );
   }
 
+  const handleTraitJump = useCallback(
+    (link: { expr: TraitExprNode; title: string }) => {
+      openDetail({
+        kind: 'traitFilter',
+        expr: link.expr,
+        title: link.title,
+      });
+    },
+    [openDetail],
+  );
+
   // Render the full detail stack mounted so returning from Material / CE / Servant preserves exact tab & scroll position
   const renderDetailEntry = (entry: WikiDetailTarget, isTop: boolean) => {
     const common = {
@@ -672,20 +772,10 @@ export function ChaldeaWikiPage({
       onHeaderActionChange: setDetailRightAction,
       onHeaderTitleChange: setDetailTitleOverride,
     };
-    switch (entry.kind) {
-      case 'servant':
-        return <ServantDetailView id={entry.id} {...common} />;
-      case 'craftEssence':
-        return <CeDetailView id={entry.id} {...common} />;
-      case 'item':
-        return <ItemDetailView id={entry.id} {...common} />;
-      case 'mysticCode':
-        return <MysticCodeDetailView id={entry.id} {...common} />;
-      case 'commandCode':
-        return <CommandCodeDetailView id={entry.id} {...common} />;
-      case 'traitFilter':
-        return (
-          <WikiTraitFilterView
+    if (entry.kind === 'traitFilter') {
+      return (
+        <Suspense fallback={<WikiLazyFallback />}>
+          <LazyWikiTraitFilterView
             initialExpr={entry.expr}
             initialTitle={entry.title}
             onOpenServant={(id) => openDetail({ kind: 'servant', id })}
@@ -693,8 +783,34 @@ export function ChaldeaWikiPage({
             showDesktopBack={!android}
             onHeaderTitleChange={isTop ? setDetailTitleOverride : undefined}
           />
-        );
+        </Suspense>
+      );
     }
+    let detailNode: React.ReactNode;
+    switch (entry.kind) {
+      case 'servant':
+        detailNode = <LazyServantDetailView id={entry.id} {...common} />;
+        break;
+      case 'craftEssence':
+        detailNode = <LazyCeDetailView id={entry.id} {...common} />;
+        break;
+      case 'item':
+        detailNode = <LazyItemDetailView id={entry.id} {...common} />;
+        break;
+      case 'mysticCode':
+        detailNode = <LazyMysticCodeDetailView id={entry.id} {...common} />;
+        break;
+      case 'commandCode':
+        detailNode = <LazyCommandCodeDetailView id={entry.id} {...common} />;
+        break;
+    }
+    return (
+      <Suspense fallback={<WikiLazyFallback />}>
+        <LazyWikiTraitJumpProvider onJump={handleTraitJump}>
+          {detailNode}
+        </LazyWikiTraitJumpProvider>
+      </Suspense>
+    );
   };
 
   return (
@@ -773,8 +889,8 @@ export function ChaldeaWikiPage({
               <div className="font-mono">
                 {t('wiki.indexStats', {
                   defaultValue: '从者 {{servants}} · 礼装 {{ces}}',
-                  servants: wikiIndex.servants.length,
-                  ces: wikiIndex.craftEssences.length,
+                  servants: status.servantCount || wikiIndex.servants.length,
+                  ces: status.ceCount || wikiIndex.craftEssences.length,
                 })}
               </div>
               {status.cacheSizeBytes > 0 && (
@@ -791,15 +907,6 @@ export function ChaldeaWikiPage({
       )}
 
       {/* Main Content Area */}
-      <WikiTraitJumpProvider
-        onJump={(link) =>
-          openDetail({
-            kind: 'traitFilter',
-            expr: link.expr,
-            title: link.title,
-          })
-        }
-      >
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {detailStack.map((entry, idx) => {
           const isTop = idx === detailStack.length - 1;
@@ -864,22 +971,24 @@ export function ChaldeaWikiPage({
               </button>
             </div>
             <div className="min-h-0 flex-1 overflow-hidden">
-              {laplaceSubTab === 'search' ? (
-                <ChaldeaTeamsSearchPage
-                  region={wikiRegion}
-                  onReplayTeamInVerticalEditor={() => setLaplaceSubTab('sandbox')}
-                  onImportDraftToLibrary={(draft) => {
-                    addBattleEntry(draft);
-                  }}
-                />
-              ) : (
-                <LaplaceVerticalEditor
-                  onSaveExtendedDraft={(draft) => {
-                    addBattleEntry(draft);
-                    setPage('battle');
-                  }}
-                />
-              )}
+              <Suspense fallback={<WikiLazyFallback />}>
+                {laplaceSubTab === 'search' ? (
+                  <LazyChaldeaTeamsSearchPage
+                    region={wikiRegion}
+                    onReplayTeamInVerticalEditor={() => setLaplaceSubTab('sandbox')}
+                    onImportDraftToLibrary={(draft) => {
+                      addBattleEntry(draft);
+                    }}
+                  />
+                ) : (
+                  <LazyLaplaceVerticalEditor
+                    onSaveExtendedDraft={(draft) => {
+                      addBattleEntry(draft);
+                      setPage('battle');
+                    }}
+                  />
+                )}
+              </Suspense>
             </div>
           </div>
         ) : (
@@ -1617,6 +1726,7 @@ export function ChaldeaWikiPage({
                         <button
                           key={s.id}
                           type="button"
+                          onPointerEnter={prewarmWikiDetailViews}
                           onClick={() => openDetail({ kind: 'servant', id: s.id })}
                           className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover active:scale-[0.995]"
                         >
@@ -1714,6 +1824,7 @@ export function ChaldeaWikiPage({
                       <button
                         key={s.id}
                         type="button"
+                        onPointerEnter={prewarmWikiDetailViews}
                         onClick={() => openDetail({ kind: 'servant', id: s.id })}
                         className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-1.5 text-center transition hover:border-accent/60 active:scale-95"
                       >
@@ -1763,6 +1874,7 @@ export function ChaldeaWikiPage({
                       <button
                         key={c.id}
                         type="button"
+                        onPointerEnter={prewarmWikiDetailViews}
                         onClick={() => openDetail({ kind: 'craftEssence', id: c.id })}
                         className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover"
                       >
@@ -1800,6 +1912,7 @@ export function ChaldeaWikiPage({
                       <button
                         key={c.id}
                         type="button"
+                        onPointerEnter={prewarmWikiDetailViews}
                         onClick={() => openDetail({ kind: 'craftEssence', id: c.id })}
                         className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-1.5 text-center hover:border-accent/60"
                       >
@@ -1829,6 +1942,7 @@ export function ChaldeaWikiPage({
                       <button
                         key={i.id}
                         type="button"
+                        onPointerEnter={prewarmWikiDetailViews}
                         onClick={() => openDetail({ kind: 'item', id: i.id })}
                         className="flex items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover"
                       >
@@ -1858,6 +1972,7 @@ export function ChaldeaWikiPage({
                       <button
                         key={i.id}
                         type="button"
+                        onPointerEnter={prewarmWikiDetailViews}
                         onClick={() => openDetail({ kind: 'item', id: i.id })}
                         className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-2 text-center hover:border-accent/60"
                       >
@@ -1886,6 +2001,7 @@ export function ChaldeaWikiPage({
                     <button
                       key={m.id}
                       type="button"
+                      onPointerEnter={prewarmWikiDetailViews}
                       onClick={() => openDetail({ kind: 'mysticCode', id: m.id })}
                       className="flex items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 p-3 text-left transition hover:border-accent/50 hover:bg-bg-hover"
                     >
@@ -1926,6 +2042,7 @@ export function ChaldeaWikiPage({
                     <button
                       key={c.id}
                       type="button"
+                      onPointerEnter={prewarmWikiDetailViews}
                       onClick={() => openDetail({ kind: 'commandCode', id: c.id })}
                       className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover"
                     >
@@ -1954,11 +2071,20 @@ export function ChaldeaWikiPage({
                 </div>
               )}
 
-              {activeTotalCount === 0 && (
-                <div className="py-12 text-center text-xs text-text-muted">
-                  {t('wiki.emptySearch', '没有找到匹配的条目，试试放宽搜索或筛选条件')}
-                </div>
-              )}
+              {activeTotalCount === 0 &&
+                (activeTabSection &&
+                (loadingSections[activeTabSection] || !loadedSections[activeTabSection]) ? (
+                  <div
+                    role="status"
+                    className="flex items-center justify-center py-12 text-text-secondary"
+                  >
+                    <Loader2 className="h-5 w-5 animate-spin text-accent" aria-hidden="true" />
+                  </div>
+                ) : (
+                  <div className="py-12 text-center text-xs text-text-muted">
+                    {t('wiki.emptySearch', '没有找到匹配的条目，试试放宽搜索或筛选条件')}
+                  </div>
+                ))}
 
               {visibleCount < activeTotalCount && (
                 <div ref={sentinelRef} className="py-4 text-center text-xs text-text-muted">
@@ -1974,11 +2100,14 @@ export function ChaldeaWikiPage({
         )}
         </div>
       </div>
-      </WikiTraitJumpProvider>
-      <WikiLocalizationDrawer
-        open={locDrawerOpen}
-        onClose={() => setLocDrawerOpen(false)}
-      />
+      {locDrawerOpen && (
+        <Suspense fallback={null}>
+          <LazyWikiLocalizationDrawer
+            open={locDrawerOpen}
+            onClose={() => setLocDrawerOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

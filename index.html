@@ -12,7 +12,7 @@
         --fgaa-boot-border: #d8dee6;
         --fgaa-boot-fg: #1b2532;
         --fgaa-boot-muted: #566374;
-        --fgaa-boot-accent: #2563eb;
+        --fgaa-boot-accent: #1a4a8e;
         --color-bg-primary: #f6f7f9;
         --color-bg-secondary: #ffffff;
         --color-bg-tertiary: #edf0f5;
@@ -21,12 +21,12 @@
         --color-text-primary: #1b2532;
         --color-text-secondary: #566374;
         --color-text-muted: #7b8794;
-        --color-accent: #2563eb;
-        --color-accent-text: #2563eb;
+        --color-accent: #1a4a8e;
+        --color-accent-text: #1a4a8e;
         --color-error: #dc2626;
       }
       @media (prefers-color-scheme: dark) {
-        :root {
+        :root:not([data-boot-theme='light']) {
           --fgaa-boot-bg: #191c21;
           --fgaa-boot-surface: #24282f;
           --fgaa-boot-border: #3a414b;
@@ -45,6 +45,25 @@
           --color-accent-text: #60a5fa;
           --color-error: #f87171;
         }
+      }
+      :root.dark {
+        --fgaa-boot-bg: #191c21;
+        --fgaa-boot-surface: #24282f;
+        --fgaa-boot-border: #3a414b;
+        --fgaa-boot-fg: #f1f3f6;
+        --fgaa-boot-muted: #a6b1bf;
+        --fgaa-boot-accent: #60a5fa;
+        --color-bg-primary: #191c21;
+        --color-bg-secondary: #24282f;
+        --color-bg-tertiary: #2d333c;
+        --color-bg-hover: #323944;
+        --color-border: #3a414b;
+        --color-text-primary: #f1f3f6;
+        --color-text-secondary: #a6b1bf;
+        --color-text-muted: #7f8b99;
+        --color-accent: #60a5fa;
+        --color-accent-text: #60a5fa;
+        --color-error: #f87171;
       }
       html, body, #root {
         height: 100%;
@@ -100,6 +119,8 @@
         background: var(--fgaa-boot-border);
         overflow: hidden;
         margin-top: 8px;
+        opacity: 0;
+        animation: fgaa-boot-reveal 180ms ease-out 280ms forwards;
       }
       .fgaa-boot-bar {
         width: 45%;
@@ -112,6 +133,12 @@
         margin: 0;
         font-size: 12px;
         color: var(--fgaa-boot-muted);
+        opacity: 0;
+        animation: fgaa-boot-reveal 180ms ease-out 280ms forwards;
+      }
+      .fgaa-boot-screen.is-error .fgaa-boot-status {
+        opacity: 1;
+        animation: none;
       }
       .fgaa-boot-error {
         display: none;
@@ -136,11 +163,41 @@
         font-weight: 500;
         cursor: pointer;
       }
+      @keyframes fgaa-boot-reveal {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
       @keyframes fgaa-boot-slide {
         0% { transform: translateX(-100%); }
         100% { transform: translateX(260%); }
       }
     </style>
+    <script>
+      (function () {
+        try {
+          var isTauri = '__TAURI_INTERNALS__' in window;
+          var raw = (!isTauri && localStorage.getItem('mxu-webui-appearance')) || localStorage.getItem('fgaa-theme-boot-cache');
+          if (!raw) return;
+          var parsed = JSON.parse(raw);
+          if (!parsed || typeof parsed !== 'object') return;
+          var pref = parsed.theme;
+          var dark = pref === 'dark' || (pref !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var root = document.documentElement;
+          root.classList.toggle('dark', dark);
+          root.dataset.bootTheme = dark ? 'dark' : 'light';
+          var presets = {
+            emerald: '#008B45', lava: '#D84315', titanium: '#546E7A',
+            celadon: '#2E7D73', rosegold: '#B85D6E', danxia: '#C64A32',
+            deepsea: '#1A4A8E', cambrian: '#6B5B95', pearl: '#94A3B8'
+          };
+          var accentHex = (parsed.customAccent && parsed.customAccent.colors && parsed.customAccent.colors.default)
+            || presets[parsed.accentColor];
+          if (typeof accentHex === 'string' && accentHex) {
+            root.style.setProperty('--fgaa-boot-accent', accentHex);
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
 
   <body>

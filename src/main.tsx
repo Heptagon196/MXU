@@ -5,6 +5,7 @@ import {
   type HostReadinessPayload,
 } from './fgaa/hostReadinessStore';
 import { useChaldeaDataStore } from './fgaa/chaldea/chaldeaDataStore';
+import { useAutomationComponentStore } from './fgaa/automationComponent';
 import { markStartup } from './fgaa/startupMetrics';
 import './index.css';
 
@@ -74,12 +75,14 @@ function setBootStatus(text: string) {
 }
 
 function showBootError(messageText: string) {
+  const screenEl = document.getElementById('fgaa-boot-screen');
   const trackEl = document.getElementById('fgaa-boot-track');
   const statusEl = document.getElementById('fgaa-boot-status');
   const errorBox = document.getElementById('fgaa-boot-error');
   const errorText = document.getElementById('fgaa-boot-error-text');
   const retryBtn = document.getElementById('fgaa-boot-retry');
   if (errorBox && errorText && retryBtn) {
+    if (screenEl) screenEl.classList.add('is-error');
     if (trackEl) trackEl.style.display = 'none';
     if (statusEl) statusEl.textContent = preBootText.bootIncomplete;
     errorText.textContent = messageText;
@@ -104,7 +107,8 @@ async function start() {
     // On Tauri (Android + Desktop), start phased host readiness handshake (subscribe-first + bounded query)
     // in parallel with mounting the shell so navigation, Chaldea, and read-only views open at t=0ms.
     const isTauriEnv = '__TAURI_INTERNALS__' in window;
-    const isAndroidTauri = '__FGAA_ANDROID__' in window && isTauriEnv;
+    const isAndroid = '__FGAA_ANDROID__' in window;
+    const isAndroidTauri = isAndroid && isTauriEnv;
     const hostReadyPromise = isTauriEnv
       ? startHostReadinessHandshake({
           subscribe: async (handler) =>
@@ -120,18 +124,39 @@ async function start() {
       : undefined;
     // Errors are surfaced locally inside host-dependent panels via useHostReadinessStore.
     void hostReadyPromise?.catch(() => {});
-    // Start native Rust Chaldea disk-index check / initial sync right at App boot in parallel
-    // with bundle import so cached launches enter the Wiki already populated (~10-20ms).
+    // 3-way parallel boot: Chaldea disk-index check, Automation component status check,
+    // and main bundle import run concurrently so cached launches land straight in the shell.
     const chaldeaBootPromise = useChaldeaDataStore.getState().initAtAppBoot();
     void chaldeaBootPromise.catch(() => {});
+    const automationBootPromise =
+      isAndroidTauri && hostReadyPromise
+        ? hostReadyPromise
+            .then(() => useAutomationComponentStore.getState().initAtAppBoot())
+            .catch(() => {})
+        : useAutomationComponentStore
+            .getState()
+            .initAtAppBoot()
+            .catch(() => {});
+    // On Android, Chaldea Wiki is the default landing page: prewarm its lazy chunk right
+    // alongside mountApp so there is zero extra RTT after shell mount.
+    if (isAndroid) {
+      void import('./fgaa/ChaldeaPage').catch(() => {});
+    }
     setBootStatus(preBootText.loadingWorkspace);
     const importStart = performance.now();
     const { mountApp } = await import('./mountApp');
     markStartup('mount_app_import_done', { durationMs: performance.now() - importStart, once: true });
-    // If local cache is hot, wait up to 80ms so the very first React render lands straight on the populated Wiki
-    // without flashing the boot gate. If cache is missing (downloading), mount AppBootScreen immediately!
-    if (isTauriEnv && useChaldeaDataStore.getState().bootGateActive) {
-      await Promise.race([chaldeaBootPromise, new Promise((r) => setTimeout(r, 80))]);
+    // If local caches are hot, wait up to 120ms for BOTH boot gates so the very first React
+    // render lands straight on the main shell without flashing AppBootScreen.
+    if (
+      isTauriEnv &&
+      (useChaldeaDataStore.getState().bootGateActive ||
+        useAutomationComponentStore.getState().bootGateActive)
+    ) {
+      await Promise.race([
+        Promise.all([chaldeaBootPromise, automationBootPromise]),
+        new Promise((r) => setTimeout(r, 120)),
+      ]);
     }
     markStartup('react_mount_call', { once: true });
     mountApp(hostReadyPromise);

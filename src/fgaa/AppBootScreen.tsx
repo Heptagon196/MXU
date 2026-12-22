@@ -6,6 +6,7 @@ import {
   BookOpen,
   CheckCircle2,
   Cpu,
+  Download,
   Globe,
   RefreshCw,
   SkipForward,
@@ -83,12 +84,18 @@ export function AppBootScreen() {
 
   const pathsReady = useHostReadinessStore((s) => s.pathsReady);
   const [slowCheckElapsed, setSlowCheckElapsed] = useState(false);
+  // Brief guard after switching from compact splash to dual cards to prevent accidental skip taps
+  // caused by vertical layout expansion on touch screens.
+  const [skipButtonsArmed, setSkipButtonsArmed] = useState(false);
 
   useEffect(() => {
     if (showDetailedCards) {
       setSlowCheckElapsed(false);
-      return;
+      setSkipButtonsArmed(false);
+      const armTimer = window.setTimeout(() => setSkipButtonsArmed(true), 450);
+      return () => window.clearTimeout(armTimer);
     }
+    setSkipButtonsArmed(false);
     const timer = window.setTimeout(() => setSlowCheckElapsed(true), 3500);
     return () => window.clearTimeout(timer);
   }, [showDetailedCards]);
@@ -270,9 +277,9 @@ export function AppBootScreen() {
                                 : t('boot.chaldeaPhaseChecking'))}
                         </span>
                       </div>
-                      {chaldeaIsDownloading && chaldeaStatus.currentFile && (
-                        <p className="truncate font-mono text-[10px] text-text-muted">
-                          {chaldeaStatus.currentFile}
+                      {chaldeaIsDownloading && (
+                        <p className="min-h-[15px] truncate font-mono text-[10px] text-text-muted">
+                          {chaldeaStatus.currentFile || '\u00A0'}
                         </p>
                       )}
                     </>
@@ -318,8 +325,9 @@ export function AppBootScreen() {
                     <button
                       type="button"
                       id="fgaa-boot-skip-chaldea"
+                      disabled={!skipButtonsArmed}
                       onClick={() => skipChaldeaBoot()}
-                      className="ml-auto inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                      className="ml-auto inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {remainingBlockingCount === 1 ? (
                         <>
@@ -454,8 +462,9 @@ export function AppBootScreen() {
                     <button
                       type="button"
                       id="fgaa-boot-skip-automation"
+                      disabled={!skipButtonsArmed}
                       onClick={skipAutoBoot}
-                      className="ml-auto inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                      className="ml-auto inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {remainingBlockingCount === 1 ? (
                         <>
@@ -470,6 +479,23 @@ export function AppBootScreen() {
                       )}
                     </button>
                   </div>
+                </div>
+              )}
+
+              {autoSkipped && (
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-0 flex-1 text-[11px] text-text-secondary">
+                    {t('boot.autoSkippedHint')}
+                  </span>
+                  <button
+                    type="button"
+                    id="fgaa-boot-resume-automation"
+                    onClick={() => void retryAutoBoot()}
+                    className="inline-flex min-h-[40px] sm:min-h-0 shrink-0 items-center gap-1 rounded-lg accent-action px-2.5 py-1.5 text-[11px] font-semibold"
+                  >
+                    <Download size={12} />
+                    <span>{t('boot.resumeDownload')}</span>
+                  </button>
                 </div>
               )}
             </section>

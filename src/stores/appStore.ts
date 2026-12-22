@@ -11,6 +11,7 @@ import {
   resolveThemeMode,
   unregisterCustomAccent,
 } from '@/themes';
+import { saveThemeBootCache } from '@/themes/bootCache';
 import type {
   LegacyActionConfig,
   MxuConfig,
@@ -310,15 +311,18 @@ export const useAppStore = create<AppState>()(
     customAccents: [],
     setTheme: (theme) => {
       set({ theme });
+      const { accentColor, customAccents } = get();
       const mode = resolveThemeMode(theme);
-      applyTheme(mode, get().accentColor);
+      applyTheme(mode, accentColor);
+      saveThemeBootCache({ theme, accentColor, customAccents });
       if (!isTauri()) patchWebUIAppearance({ theme });
     },
     setAccentColor: (accent) => {
       set({ accentColor: accent });
-      const { theme } = get();
+      const { theme, customAccents } = get();
       const mode = resolveThemeMode(theme);
       applyTheme(mode, accent);
+      saveThemeBootCache({ theme, accentColor: accent, customAccents });
       if (!isTauri()) patchWebUIAppearance({ accentColor: accent });
     },
     setSkinId: (skinId) => {
@@ -374,12 +378,13 @@ export const useAppStore = create<AppState>()(
         customAccents: [...state.customAccents, accent],
       }));
       registerCustomAccent(accent);
-      const { theme, accentColor } = get();
+      const { theme, accentColor, customAccents } = get();
       if (accentColor === accent.name) {
         const mode = resolveThemeMode(theme);
         applyTheme(mode, accent.name);
+        saveThemeBootCache({ theme, accentColor: accent.name, customAccents });
       }
-      if (!isTauri()) patchWebUIAppearance({ customAccents: get().customAccents });
+      if (!isTauri()) patchWebUIAppearance({ customAccents });
     },
     updateCustomAccent: (id, accent) => {
       const oldAccent = get().customAccents.find((a) => a.id === id);
@@ -390,12 +395,13 @@ export const useAppStore = create<AppState>()(
         unregisterCustomAccent(oldAccent.name);
       }
       registerCustomAccent(accent);
-      const { theme, accentColor } = get();
+      const { theme, accentColor, customAccents } = get();
       if (accentColor === accent.name) {
         const mode = resolveThemeMode(theme);
         applyTheme(mode, accent.name);
+        saveThemeBootCache({ theme, accentColor: accent.name, customAccents });
       }
-      if (!isTauri()) patchWebUIAppearance({ customAccents: get().customAccents });
+      if (!isTauri()) patchWebUIAppearance({ customAccents });
     },
     removeCustomAccent: (id) => {
       const accent = get().customAccents.find((a) => a.id === id);
@@ -404,15 +410,16 @@ export const useAppStore = create<AppState>()(
         set((state) => ({
           customAccents: state.customAccents.filter((a) => a.id !== id),
         }));
-        const { theme, accentColor } = get();
+        const { theme, accentColor, customAccents } = get();
         if (accentColor === accent.name) {
           const defaultAccent: AccentColor = 'emerald';
           set({ accentColor: defaultAccent });
           const mode = resolveThemeMode(theme);
           applyTheme(mode, defaultAccent);
+          saveThemeBootCache({ theme, accentColor: defaultAccent, customAccents });
           if (!isTauri()) patchWebUIAppearance({ accentColor: defaultAccent });
         }
-        if (!isTauri()) patchWebUIAppearance({ customAccents: get().customAccents });
+        if (!isTauri()) patchWebUIAppearance({ customAccents });
       }
     },
     reorderCustomAccents: (oldIndex, newIndex) => {
@@ -1808,9 +1815,14 @@ export const useAppStore = create<AppState>()(
         })(),
       });
 
-      // 应用主题（包括强调色）
+      // 应用主题（包括强调色）并刷新启动缓存，避免下次冷启动或延迟挂载闪烁
       const mode = resolveThemeMode(effectiveTheme);
       applyTheme(mode, effectiveAccentColor);
+      saveThemeBootCache({
+        theme: effectiveTheme,
+        accentColor: effectiveAccentColor,
+        customAccents: effectiveCustomAccents,
+      });
       setI18nLanguage(effectiveLanguage);
       if (isTauri()) {
         void import('@tauri-apps/api/core')
@@ -2850,6 +2862,34 @@ function debouncedSaveConfig() {
   }, 500);
 }
 
+function arePersistedConfigSlicesEqual(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): boolean {
+  if (a === b) return true;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const key = keysA[i];
+    const valA = a[key];
+    const valB = b[key];
+    if (Object.is(valA, valB)) continue;
+    if (
+      typeof valA !== 'object' ||
+      valA === null ||
+      typeof valB !== 'object' ||
+      valB === null
+    ) {
+      return false;
+    }
+    if (JSON.stringify(valA) !== JSON.stringify(valB)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // 订阅需要保存的状态变化
 // WebUI 模式下外观 & 布局字段已独立存 localStorage，不参与 config 保存订阅
 useAppStore.subscribe(
@@ -2903,7 +2943,7 @@ useAppStore.subscribe(
   () => {
     debouncedSaveConfig();
   },
-  { equalityFn: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  { equalityFn: arePersistedConfigSlicesEqual },
 );
 
 /**

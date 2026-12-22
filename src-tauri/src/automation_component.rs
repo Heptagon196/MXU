@@ -2688,7 +2688,12 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
     let dl_root = downloads_dir(&data_dir);
     let client = build_public_http_client(None)?;
 
-    let run_result: Result<(PathBuf, String), String> = async {
+    enum InstallRunError {
+        Cancelled,
+        Failed(String),
+    }
+
+    let run_result: Result<(PathBuf, String), InstallRunError> = async {
         let mut completed_bytes = 0u64;
         let mut completed_files = 0usize;
         let mut failures: Vec<ComponentFailureItem> = Vec::new();
@@ -2740,14 +2745,7 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
                 completed_files += 1;
             }
             Err(err) if err == "CANCELLED" => {
-                return Err(crate::app_lang::tr(
-                    "已取消下载（已校验分块已保留）",
-                    "已取消下載（已校驗分塊已保留）",
-                    "Download cancelled (verified chunks retained)",
-                    "ダウンロードをキャンセルしました（検証済みチャンクは保持）",
-                    "다운로드 취소됨(검증된 청크 유지됨)",
-                )
-                .into())
+                return Err(InstallRunError::Cancelled);
             }
             Err(err) => {
                 failures.push(ComponentFailureItem {
@@ -2763,14 +2761,7 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
         let mut ocr_sources: BTreeMap<String, PathBuf> = BTreeMap::new();
         for ocr in PINNED_OCR_FILES {
             if COORDINATOR.cancel_requested.load(Ordering::SeqCst) {
-                return Err(crate::app_lang::tr(
-                    "已取消下载（已校验分块已保留）",
-                    "已取消下載（已校驗分塊已保留）",
-                    "Download cancelled (verified chunks retained)",
-                    "ダウンロードをキャンセルしました（検証済みチャンクは保持）",
-                    "다운로드 취소됨(검증된 청크 유지됨)",
-                )
-                .into());
+                return Err(InstallRunError::Cancelled);
             }
             if let Some(reused) = find_reusable_local_ocr(&data_dir, ocr) {
                 ocr_sources.insert(ocr.id.into(), reused);
@@ -2798,14 +2789,7 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
                     completed_files += 1;
                 }
                 Err(err) if err == "CANCELLED" => {
-                    return Err(crate::app_lang::tr(
-                        "已取消下载（已校验分块已保留）",
-                        "已取消下載（已校驗分塊已保留）",
-                        "Download cancelled (verified chunks retained)",
-                        "ダウンロードをキャンセルしました（検証済みチャンクは保持）",
-                        "다운로드 취소됨(검증된 청크 유지됨)",
-                    )
-                    .into());
+                    return Err(InstallRunError::Cancelled);
                 }
                 Err(err) => {
                     failures.push(ComponentFailureItem {
@@ -2822,7 +2806,7 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
             if let Ok(mut f) = COORDINATOR.last_failures.lock() {
                 *f = failures.clone();
             }
-            return Err(format_install_failures_summary(&failures));
+            return Err(InstallRunError::Failed(format_install_failures_summary(&failures)));
         }
 
         // 3. Extract, verify digests, and atomically activate.
@@ -2869,7 +2853,8 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
             stage_and_activate_component(&data_dir_clone, &maa_dest_clone, &ocr_sources, "online")
         })
         .await
-        .map_err(|e| e.to_string())??;
+        .map_err(|e| InstallRunError::Failed(e.to_string()))?
+        .map_err(InstallRunError::Failed)?;
         if already_loaded_before_install {
             COORDINATOR.requires_restart.store(true, Ordering::SeqCst);
         }
@@ -2911,7 +2896,9 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
             },
         );
 
-        let loaded_ver = run_post_install_self_check(&app, &installed_dir).await?;
+        let loaded_ver = run_post_install_self_check(&app, &installed_dir)
+            .await
+            .map_err(InstallRunError::Failed)?;
         Ok((installed_dir, loaded_ver))
     }
     .await;
@@ -2962,7 +2949,47 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
                 status,
             })
         }
-        Err(err) => {
+        Err(InstallRunError::Cancelled) => {
+            // Explicit user cancellation is NOT an error: keep `last_error = None` so status
+            // remains `missing` (or its actual installed/needs_repair state) instead of flipping
+            // to `error` and hiding the missing component from background update checks.
+            if let Ok(mut e) = COORDINATOR.last_error.lock() {
+                *e = None;
+            }
+            let cancelled_msg: String = crate::app_lang::tr(
+                "已取消下载（已校验分块已保留）",
+                "已取消下載（已校驗分塊已保留）",
+                "Download cancelled (verified chunks retained)",
+                "ダウンロードをキャンセルしました（検証済みチャンクは保持）",
+                "다운로드 취소됨(검증된 청크 유지됨)",
+            )
+            .into();
+            let status = build_status_snapshot(&data_dir);
+            emit_progress(
+                Some(&app),
+                AutomationComponentProgress {
+                    state: status.state.clone(),
+                    phase: "cancelled".into(),
+                    current_file_id: None,
+                    current_file_label: None,
+                    current_route: None,
+                    current_route_third_party: false,
+                    downloaded_bytes: 0,
+                    total_bytes,
+                    speed_bytes_per_sec: 0,
+                    completed_files: 0,
+                    total_files,
+                    message: Some(cancelled_msg.clone()),
+                },
+            );
+            Ok(ComponentActionResult {
+                ok: false,
+                requires_restart: false,
+                message: cancelled_msg,
+                status,
+            })
+        }
+        Err(InstallRunError::Failed(err)) => {
             if let Ok(mut e) = COORDINATOR.last_error.lock() {
                 *e = Some(err.clone());
             }

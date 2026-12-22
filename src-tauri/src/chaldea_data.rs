@@ -2,7 +2,7 @@
 //!
 //! Replaces the slow Flutter Web / Hive IndexedDB / dart2js pipeline with:
 //! 1. Native parallel HTTP+gzip download & atomic disk cache (`<data_dir>/chaldea-data/`).
-//! 2. Pre-compiled compact Wiki index (`index.v1.json`) loaded in ~10-20ms during app startup.
+//! 2. Pre-compiled binary Wiki index (`index.v8.bin`) + 5 pre-serialized domain JSON sections (`wiki-*.v8.json`) for fast startup & zero-re-serialize IPC.
 //! 3. On-demand structured detail builders (Servants, CEs, Items, Mystic Codes, Command Codes).
 //! 4. 100% compatible `query_chaldea_catalog` RPC for Battle Config & AI Assistant (< 15ms).
 //! 5. Native persisted `ChaldeaSettings`.
@@ -28,7 +28,54 @@ const ATLAS_ASSET_GLOBAL: &str = "https://static.atlasacademy.io";
 const ATLAS_ASSET_CN: &str = "https://static.atlas.chaldea.center";
 pub(crate) const ATLAS_API_GLOBAL: &str = "https://api.atlasacademy.io";
 pub(crate) const ATLAS_API_CN: &str = "https://api.atlas.chaldea.center";
-const INDEX_SCHEMA_VERSION: u32 = 7;
+const INDEX_SCHEMA_VERSION: u32 = 8;
+const INDEX_BIN_FILENAME: &str = "index.v8.bin";
+const LEGACY_INDEX_JSON_FILENAME: &str = "index.v1.json";
+const WIKI_SECTION_CORE_FILENAME: &str = "wiki-core.v8.json";
+const WIKI_SECTION_CES_FILENAME: &str = "wiki-ces.v8.json";
+const WIKI_SECTION_ITEMS_FILENAME: &str = "wiki-items.v8.json";
+const WIKI_SECTION_MISC_FILENAME: &str = "wiki-misc.v8.json";
+const WIKI_SECTION_ENEMIES_FILENAME: &str = "wiki-enemies.v8.json";
+const ALL_WIKI_SECTION_FILENAMES: &[&str] = &[
+    WIKI_SECTION_CORE_FILENAME,
+    WIKI_SECTION_CES_FILENAME,
+    WIKI_SECTION_ITEMS_FILENAME,
+    WIKI_SECTION_MISC_FILENAME,
+    WIKI_SECTION_ENEMIES_FILENAME,
+];
+
+fn wiki_section_filename(section: &str) -> Result<&'static str, String> {
+    match section {
+        "core" => Ok(WIKI_SECTION_CORE_FILENAME),
+        "craftEssences" => Ok(WIKI_SECTION_CES_FILENAME),
+        "items" => Ok(WIKI_SECTION_ITEMS_FILENAME),
+        "misc" => Ok(WIKI_SECTION_MISC_FILENAME),
+        "enemies" => Ok(WIKI_SECTION_ENEMIES_FILENAME),
+        other => Err(format!("invalid_section: {other}")),
+    }
+}
+
+fn all_wiki_sections_exist(root: &Path) -> bool {
+    ALL_WIKI_SECTION_FILENAMES
+        .iter()
+        .all(|name| root.join(name).is_file())
+}
+
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("artifact");
+    let tmp_path = path.with_file_name(format!("{file_name}.tmp"));
+    fs::write(&tmp_path, bytes)
+        .map_err(|e| format!("Write {} temp failed: {e}", path.display()))?;
+    if fs::rename(&tmp_path, path).is_err() {
+        fs::copy(&tmp_path, path)
+            .map_err(|e| format!("Commit {} failed: {e}", path.display()))?;
+        let _ = fs::remove_file(&tmp_path);
+    }
+    Ok(())
+}
 
 thread_local! {
     static WIKI_LANG_OVERRIDE: std::cell::Cell<Option<crate::app_lang::AppLang>> =
@@ -327,9 +374,9 @@ pub struct WikiServantSummary {
     pub attribute: String,
     #[serde(default)]
     pub trait_ids: Vec<i64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub field_create_ids: Vec<i64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub field_effect_ids: Vec<i64>,
     pub icon: Option<String>,
     pub class_icon: Option<String>,
@@ -469,7 +516,7 @@ pub struct WikiEnemySummary {
     pub trait_ids: Vec<i64>,
     pub icon: Option<String>,
     pub class_icon: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default)]
     pub has_detail: bool,
 }
 
@@ -558,6 +605,114 @@ pub struct WikiIndexPayload {
     pub mystic_codes: Vec<WikiMysticCodeSummary>,
     pub command_codes: Vec<WikiCommandCodeSummary>,
     pub class_names: BTreeMap<i64, String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiCoreSection<'a> {
+    schema_version: u32,
+    data_version: i64,
+    updated_utc: &'a str,
+    servants: &'a [WikiServantSummary],
+    trait_catalog: &'a [WikiTraitCatalogEntry],
+    class_names: &'a BTreeMap<i64, String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiCesSection<'a> {
+    data_version: i64,
+    craft_essences: &'a [WikiCeSummary],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiItemsSection<'a> {
+    data_version: i64,
+    items: &'a [WikiItemSummary],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiMiscSection<'a> {
+    data_version: i64,
+    mystic_codes: &'a [WikiMysticCodeSummary],
+    command_codes: &'a [WikiCommandCodeSummary],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiEnemiesSection<'a> {
+    data_version: i64,
+    enemies: &'a [WikiEnemySummary],
+}
+
+fn serialize_wiki_section_from_index(
+    compiled: &CompiledWikiIndex,
+    section: &str,
+) -> Result<Vec<u8>, String> {
+    match section {
+        "core" => serde_json::to_vec(&WikiCoreSection {
+            schema_version: compiled.schema_version,
+            data_version: compiled.data_version,
+            updated_utc: &compiled.updated_utc,
+            servants: &compiled.servants,
+            trait_catalog: &compiled.trait_catalog,
+            class_names: &compiled.class_names,
+        })
+        .map_err(|e| format!("Serialize wiki core section failed: {e}")),
+        "craftEssences" => serde_json::to_vec(&WikiCesSection {
+            data_version: compiled.data_version,
+            craft_essences: &compiled.craft_essences,
+        })
+        .map_err(|e| format!("Serialize wiki craftEssences section failed: {e}")),
+        "items" => serde_json::to_vec(&WikiItemsSection {
+            data_version: compiled.data_version,
+            items: &compiled.items,
+        })
+        .map_err(|e| format!("Serialize wiki items section failed: {e}")),
+        "misc" => serde_json::to_vec(&WikiMiscSection {
+            data_version: compiled.data_version,
+            mystic_codes: &compiled.mystic_codes,
+            command_codes: &compiled.command_codes,
+        })
+        .map_err(|e| format!("Serialize wiki misc section failed: {e}")),
+        "enemies" => serde_json::to_vec(&WikiEnemiesSection {
+            data_version: compiled.data_version,
+            enemies: &compiled.enemies,
+        })
+        .map_err(|e| format!("Serialize wiki enemies section failed: {e}")),
+        other => Err(format!("invalid_section: {other}")),
+    }
+}
+
+fn persist_compiled_index_artifacts(
+    root: &Path,
+    compiled: &CompiledWikiIndex,
+) -> Result<Vec<u8>, String> {
+    let core_bytes = serialize_wiki_section_from_index(compiled, "core")?;
+    let ces_bytes = serialize_wiki_section_from_index(compiled, "craftEssences")?;
+    let items_bytes = serialize_wiki_section_from_index(compiled, "items")?;
+    let misc_bytes = serialize_wiki_section_from_index(compiled, "misc")?;
+    let enemies_bytes = serialize_wiki_section_from_index(compiled, "enemies")?;
+    let bin_bytes =
+        bincode::serialize(compiled).map_err(|e| format!("Serialize binary index failed: {e}"))?;
+
+    write_file_atomic(&root.join(WIKI_SECTION_CORE_FILENAME), &core_bytes)?;
+    write_file_atomic(&root.join(WIKI_SECTION_CES_FILENAME), &ces_bytes)?;
+    write_file_atomic(&root.join(WIKI_SECTION_ITEMS_FILENAME), &items_bytes)?;
+    write_file_atomic(&root.join(WIKI_SECTION_MISC_FILENAME), &misc_bytes)?;
+    write_file_atomic(&root.join(WIKI_SECTION_ENEMIES_FILENAME), &enemies_bytes)?;
+    // Commit binary index last so presence of index.v8.bin + all 5 sections is consistent.
+    write_file_atomic(&root.join(INDEX_BIN_FILENAME), &bin_bytes)?;
+
+    // Clean up obsolete monolithic v1 JSON index if present.
+    let legacy_path = root.join(LEGACY_INDEX_JSON_FILENAME);
+    if legacy_path.is_file() {
+        let _ = fs::remove_file(&legacy_path);
+    }
+
+    Ok(core_bytes)
 }
 
 // ============================================================================
@@ -1201,6 +1356,7 @@ pub(crate) struct RawLookupCache {
 
 static STATUS_STORE: OnceLock<RwLock<ChaldeaDataStatus>> = OnceLock::new();
 static INDEX_STORE: OnceLock<RwLock<Option<Arc<CompiledWikiIndex>>>> = OnceLock::new();
+static CORE_SECTION_BYTES_STORE: OnceLock<RwLock<Option<Arc<Vec<u8>>>>> = OnceLock::new();
 static LOOKUP_STORE: OnceLock<RwLock<Option<Arc<RawLookupCache>>>> = OnceLock::new();
 static SETTINGS_STORE: OnceLock<RwLock<Option<ChaldeaSettings>>> = OnceLock::new();
 
@@ -1314,6 +1470,10 @@ fn index_lock() -> &'static RwLock<Option<Arc<CompiledWikiIndex>>> {
     INDEX_STORE.get_or_init(|| RwLock::new(None))
 }
 
+fn core_section_bytes_lock() -> &'static RwLock<Option<Arc<Vec<u8>>>> {
+    CORE_SECTION_BYTES_STORE.get_or_init(|| RwLock::new(None))
+}
+
 fn lookup_lock() -> &'static RwLock<Option<Arc<RawLookupCache>>> {
     LOOKUP_STORE.get_or_init(|| RwLock::new(None))
 }
@@ -1421,12 +1581,31 @@ fn dir_size_bytes(path: &Path) -> u64 {
     total
 }
 
+fn spawn_async_cache_size_refresh(app: Option<AppHandle>, root: PathBuf) {
+    std::thread::spawn(move || {
+        let size = dir_size_bytes(&root);
+        let updated = {
+            let mut guard = status_lock().write().unwrap_or_else(|e| e.into_inner());
+            if guard.ready && guard.cache_size_bytes != size {
+                guard.cache_size_bytes = size;
+                Some(guard.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(next) = updated {
+            emit_status(app.as_ref(), &next);
+        }
+    });
+}
+
 // ============================================================================
-// Startup Pre-Warm (~10-20ms on local cache)
+// Startup Pre-Warm (~3-5ms on binary local cache)
 // ============================================================================
 
-/// Synchronously tries to load `index.v1.json` from native disk cache into memory.
-/// Called during Tauri `setup()` in a background thread so it is hot before the first JS IPC call.
+/// Synchronously tries to load `index.v8.bin` + pre-serialized `wiki-core.v8.json` from native
+/// disk cache into memory. Called during Tauri `setup()` in a background thread so it is hot
+/// before the first JS IPC call.
 pub fn prewarm_from_disk(app: Option<&AppHandle>) -> ChaldeaDataStatus {
     prewarm_from_disk_with_root(app, None)
 }
@@ -1476,12 +1655,7 @@ fn prewarm_from_disk_with_root(
         if is_sync_in_progress() {
             return get_status_snapshot();
         }
-        let size = root_override
-            .clone()
-            .or_else(|| chaldea_root_dir().ok())
-            .map(|d| dir_size_bytes(&d))
-            .unwrap_or(0);
-        return update_status(app, |st| {
+        let status = update_status(app, |st| {
             st.phase = "ready".to_string();
             st.ready = true;
             st.has_cache = true;
@@ -1497,8 +1671,11 @@ fn prewarm_from_disk_with_root(
             st.item_count = existing.items.len();
             st.mc_count = existing.mystic_codes.len();
             st.cc_count = existing.command_codes.len();
-            st.cache_size_bytes = size;
         });
+        if let Some(dir) = root_override.or_else(|| chaldea_root_dir().ok()) {
+            spawn_async_cache_size_refresh(app.cloned(), dir);
+        }
+        return status;
     }
 
     let root = match root_override {
@@ -1536,75 +1713,85 @@ fn prewarm_from_disk_with_root(
         },
     };
 
-    let index_path = root.join("index.v1.json");
+    let index_bin_path = root.join(INDEX_BIN_FILENAME);
     let version_path = root.join("version.json");
 
-    if index_path.exists() {
-        if let Ok(raw) = fs::read(&index_path) {
-            if let Ok(compiled) = serde_json::from_slice::<CompiledWikiIndex>(&raw) {
+    if index_bin_path.is_file() && all_wiki_sections_exist(&root) {
+        if let Ok(raw) = fs::read(&index_bin_path) {
+            if let Ok(compiled) = bincode::deserialize::<CompiledWikiIndex>(&raw) {
                 if compiled.schema_version == INDEX_SCHEMA_VERSION
                     && !compiled.servants.is_empty()
                     && !compiled.items.is_empty()
                 {
-                    if is_sync_in_progress() {
-                        return get_status_snapshot();
+                    if let Ok(core_bytes) = fs::read(root.join(WIKI_SECTION_CORE_FILENAME)) {
+                        if is_sync_in_progress() {
+                            return get_status_snapshot();
+                        }
+                        let core_len = core_bytes.len();
+                        let arc = Arc::new(compiled);
+                        *index_lock().write().unwrap_or_else(|e| e.into_inner()) =
+                            Some(arc.clone());
+                        *core_section_bytes_lock()
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(core_bytes));
+                        let dur_ms = start.elapsed().as_millis() as u64;
+                        crate::startup_metrics::record_span(
+                            "chaldea_native_index_loaded",
+                            dur_ms,
+                            Some(format!(
+                                "format=bin servants={} ces={} items={} binBytes={} coreBytes={}",
+                                arc.servants.len(),
+                                arc.craft_essences.len(),
+                                arc.items.len(),
+                                raw.len(),
+                                core_len
+                            )),
+                        );
+                        let status = update_status(app, |st| {
+                            st.phase = "ready".to_string();
+                            st.ready = true;
+                            st.has_cache = true;
+                            st.data_version = arc.data_version;
+                            st.updated_utc = arc.updated_utc.clone();
+                            st.progress = 1.0;
+                            st.detail = String::new();
+                            st.error = None;
+                            st.mirror_cn = settings.data;
+                            st.atlas_mirror_cn = settings.atlas_asset;
+                            st.servant_count = arc.servants.len();
+                            st.ce_count = arc.craft_essences.len();
+                            st.item_count = arc.items.len();
+                            st.mc_count = arc.mystic_codes.len();
+                            st.cc_count = arc.command_codes.len();
+                        });
+                        spawn_async_cache_size_refresh(app.cloned(), root);
+                        return status;
                     }
-                    let arc = Arc::new(compiled);
-                    *index_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(arc.clone());
-                    let dur_ms = start.elapsed().as_millis() as u64;
-                    crate::startup_metrics::record_span(
-                        "chaldea_native_index_loaded",
-                        dur_ms,
-                        Some(format!(
-                            "servants={} ces={} items={} bytes={}",
-                            arc.servants.len(),
-                            arc.craft_essences.len(),
-                            arc.items.len(),
-                            raw.len()
-                        )),
-                    );
-                    let cache_size = dir_size_bytes(&root);
-                    return update_status(app, |st| {
-                        st.phase = "ready".to_string();
-                        st.ready = true;
-                        st.has_cache = true;
-                        st.data_version = arc.data_version;
-                        st.updated_utc = arc.updated_utc.clone();
-                        st.progress = 1.0;
-                        st.detail = String::new();
-                        st.error = None;
-                        st.mirror_cn = settings.data;
-                        st.atlas_mirror_cn = settings.atlas_asset;
-                        st.servant_count = arc.servants.len();
-                        st.ce_count = arc.craft_essences.len();
-                        st.item_count = arc.items.len();
-                        st.mc_count = arc.mystic_codes.len();
-                        st.cc_count = arc.command_codes.len();
-                        st.cache_size_bytes = cache_size;
-                    });
                 }
             }
         }
     }
 
-    // If raw files + version.json exist (e.g. schema upgraded), recompile cleanly from disk.
+    // If raw files + version.json exist (e.g. schema upgraded or missing section/bin), recompile cleanly from disk.
     if version_path.exists() && root.join("raw").exists() {
         if let Ok(vtext) = fs::read_to_string(&version_path) {
             if let Ok(manifest) = serde_json::from_str::<VersionManifest>(&vtext) {
-                if let Ok(compiled) = compile_index_from_raw(&root, &manifest) {
+                if let Ok((compiled, core_bytes)) = compile_index_from_raw_with_core(&root, &manifest) {
                     if is_sync_in_progress() {
                         return get_status_snapshot();
                     }
                     let arc = Arc::new(compiled);
                     *index_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(arc.clone());
+                    *core_section_bytes_lock()
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(core_bytes));
                     let dur_ms = start.elapsed().as_millis() as u64;
                     crate::startup_metrics::record_span(
                         "chaldea_native_index_rebuilt",
                         dur_ms,
                         Some(format!("servants={}", arc.servants.len())),
                     );
-                    let cache_size = dir_size_bytes(&root);
-                    return update_status(app, |st| {
+                    let status = update_status(app, |st| {
                         st.phase = "ready".to_string();
                         st.ready = true;
                         st.has_cache = true;
@@ -1620,8 +1807,9 @@ fn prewarm_from_disk_with_root(
                         st.item_count = arc.items.len();
                         st.mc_count = arc.mystic_codes.len();
                         st.cc_count = arc.command_codes.len();
-                        st.cache_size_bytes = cache_size;
                     });
+                    spawn_async_cache_size_refresh(app.cloned(), root);
+                    return status;
                 }
             }
         }
@@ -1682,7 +1870,8 @@ fn build_check_http_client() -> Result<reqwest::Client, String> {
 
 fn read_local_chaldea_state(root: &Path) -> (bool, i64) {
     let version_path = root.join("version.json");
-    let index_path = root.join("index.v1.json");
+    let index_bin_path = root.join(INDEX_BIN_FILENAME);
+    let legacy_index_path = root.join(LEGACY_INDEX_JSON_FILENAME);
     let raw_dir = root.join("raw");
 
     let version_ts = fs::read_to_string(&version_path)
@@ -1692,12 +1881,25 @@ fn read_local_chaldea_state(root: &Path) -> (bool, i64) {
         .filter(|&ts| ts > 0);
 
     if let Some(ts) = version_ts {
-        let has_local = index_path.is_file() || raw_dir.is_dir();
+        let has_local = index_bin_path.is_file() || legacy_index_path.is_file() || raw_dir.is_dir();
         return (has_local, ts);
     }
 
-    if index_path.is_file() {
-        if let Ok(raw) = fs::read(&index_path) {
+    if index_bin_path.is_file() {
+        if let Ok(raw) = fs::read(&index_bin_path) {
+            if let Ok(compiled) = bincode::deserialize::<CompiledWikiIndex>(&raw) {
+                if compiled.data_version > 0
+                    && !compiled.servants.is_empty()
+                    && !compiled.items.is_empty()
+                {
+                    return (true, compiled.data_version);
+                }
+            }
+        }
+    }
+
+    if legacy_index_path.is_file() {
+        if let Ok(raw) = fs::read(&legacy_index_path) {
             if let Ok(compiled) = serde_json::from_slice::<CompiledWikiIndex>(&raw) {
                 if compiled.data_version > 0
                     && !compiled.servants.is_empty()
@@ -2480,7 +2682,7 @@ async fn sync_data_with_hosts(
     update_status_for_run(run_id, &token, app.as_ref(), false, |st| {
         st.phase = "compiling".to_string();
         st.progress = 0.93;
-        st.current_file = "index.v1.json".to_string();
+        st.current_file = INDEX_BIN_FILENAME.to_string();
         st.detail = crate::app_lang::tr(
             "正在构建本地高速图鉴索引…",
             "正在建構本機高速圖鑑索引…",
@@ -2493,12 +2695,12 @@ async fn sync_data_with_hosts(
 
     let root_for_compile = root.clone();
     let manifest_for_compile = manifest.clone();
-    let compiled = match tokio::task::spawn_blocking(move || {
+    let (compiled, core_bytes) = match tokio::task::spawn_blocking(move || {
         #[cfg(test)]
         if let Some(hook) = tests::take_compile_hook() {
             hook();
         }
-        compile_index_from_raw(&root_for_compile, &manifest_for_compile)
+        compile_index_from_raw_with_core(&root_for_compile, &manifest_for_compile)
     })
     .await
     {
@@ -2523,6 +2725,9 @@ async fn sync_data_with_hosts(
 
     let arc = Arc::new(compiled);
     *index_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(arc.clone());
+    *core_section_bytes_lock()
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(core_bytes));
     // Clear stale raw lookup cache so next detail query reads updated data.
     *lookup_lock().write().unwrap_or_else(|e| e.into_inner()) = None;
     // Purge JP-only lore cache entries when a newer dataset arrives so CN official lore is picked up automatically.
@@ -2587,13 +2792,27 @@ pub fn clear_cache_impl(app: Option<&AppHandle>) -> Result<ChaldeaDataStatus, St
             let _ = fs::remove_dir_all(&p);
         }
     }
-    for f in ["index.v1.json", "item-usage.v1.json", "quests.v1.json", "version.json"] {
+    for f in [
+        INDEX_BIN_FILENAME,
+        LEGACY_INDEX_JSON_FILENAME,
+        WIKI_SECTION_CORE_FILENAME,
+        WIKI_SECTION_CES_FILENAME,
+        WIKI_SECTION_ITEMS_FILENAME,
+        WIKI_SECTION_MISC_FILENAME,
+        WIKI_SECTION_ENEMIES_FILENAME,
+        "item-usage.v1.json",
+        "quests.v1.json",
+        "version.json",
+    ] {
         let p = root.join(f);
         if p.exists() {
             let _ = fs::remove_file(&p);
         }
     }
     *index_lock().write().unwrap_or_else(|e| e.into_inner()) = None;
+    *core_section_bytes_lock()
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = None;
     *lookup_lock().write().unwrap_or_else(|e| e.into_inner()) = None;
     let settings = load_settings();
     Ok(update_status(app, |st| {
@@ -3081,10 +3300,10 @@ pub(crate) fn collect_shard_files(raw_dir: &Path, prefix: &str) -> Vec<(String, 
     out
 }
 
-fn compile_index_from_raw(
+fn compile_index_from_raw_with_core(
     root: &Path,
     manifest: &VersionManifest,
-) -> Result<CompiledWikiIndex, String> {
+) -> Result<(CompiledWikiIndex, Vec<u8>), String> {
     let raw_dir = root.join("raw");
     let mappings = load_mappings(&raw_dir);
     let const_data = read_json_file(&raw_dir.join("constData.json")).unwrap_or(Value::Null);
@@ -3746,17 +3965,10 @@ fn compile_index_from_raw(
         item_usage: HashMap::new(),
     };
 
-    // Persist compact startup index atomically
-    let tmp_path = root.join("index.v1.json.tmp");
-    let final_path = root.join("index.v1.json");
-    let bytes = serde_json::to_vec(&compiled_slim).map_err(|e| format!("Serialize index failed: {e}"))?;
-    fs::write(&tmp_path, &bytes).map_err(|e| format!("Write index temp failed: {e}"))?;
-    if fs::rename(&tmp_path, &final_path).is_err() {
-        fs::copy(&tmp_path, &final_path).map_err(|e| format!("Commit index failed: {e}"))?;
-        let _ = fs::remove_file(&tmp_path);
-    }
+    // Persist binary index (`index.v8.bin`) + 5 pre-serialized domain JSON sections atomically
+    let core_bytes = persist_compiled_index_artifacts(root, &compiled_slim)?;
 
-    Ok(compiled_slim)
+    Ok((compiled_slim, core_bytes))
 }
 
 // ============================================================================
@@ -13028,6 +13240,95 @@ fn build_skill_detail_with_ref_and_costumes(
 // Rich Detail Query Implementations
 // ============================================================================
 
+fn get_wiki_section_bytes_in_root(
+    root: &Path,
+    section: &str,
+    use_core_cache: bool,
+) -> Result<Vec<u8>, String> {
+    let filename = wiki_section_filename(section)?;
+
+    if use_core_cache && section == "core" {
+        if let Some(cached) = core_section_bytes_lock()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Ok((*cached).clone());
+        }
+    }
+
+    let section_path = root.join(filename);
+    if section_path.is_file() {
+        let bytes = fs::read(&section_path)
+            .map_err(|e| format!("Failed to read wiki section '{section}': {e}"))?;
+        if use_core_cache && section == "core" {
+            *core_section_bytes_lock()
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(bytes.clone()));
+        }
+        return Ok(bytes);
+    }
+
+    // Section missing on disk — rebuild cleanly if raw/*.json + version.json exist.
+    let version_path = root.join("version.json");
+    if version_path.is_file() && root.join("raw").is_dir() {
+        let vtext = fs::read_to_string(&version_path)
+            .map_err(|e| format!("Failed to read version.json: {e}"))?;
+        let manifest: VersionManifest =
+            serde_json::from_str(&vtext).map_err(|e| format!("Invalid version.json: {e}"))?;
+        let (compiled, core_bytes) = compile_index_from_raw_with_core(root, &manifest)?;
+        if use_core_cache {
+            *index_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(compiled));
+            *core_section_bytes_lock()
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(core_bytes.clone()));
+        }
+        if section == "core" {
+            return Ok(core_bytes);
+        }
+        if section_path.is_file() {
+            return fs::read(&section_path)
+                .map_err(|e| format!("Failed to read rebuilt wiki section '{section}': {e}"));
+        }
+    }
+
+    // Fallback: if compiled index is already in memory (e.g. section file removed after prewarm),
+    // serialize the requested domain section directly without cloning the index.
+    if use_core_cache {
+        if let Some(idx) = index_lock()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            let bytes = serialize_wiki_section_from_index(&idx, section)?;
+            let _ = write_file_atomic(&section_path, &bytes);
+            if section == "core" {
+                *core_section_bytes_lock()
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(bytes.clone()));
+            }
+            return Ok(bytes);
+        }
+    }
+
+    Err("data_unavailable".to_string())
+}
+
+pub fn get_wiki_section_bytes(section: &str) -> Result<Vec<u8>, String> {
+    let _ = wiki_section_filename(section)?;
+    if section == "core" {
+        if let Some(cached) = core_section_bytes_lock()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Ok((*cached).clone());
+        }
+    }
+    let root = chaldea_root_dir()?;
+    get_wiki_section_bytes_in_root(&root, section, true)
+}
+
 pub fn get_wiki_index_impl() -> Result<WikiIndexPayload, String> {
     let idx = ensure_index()?;
     let settings = load_settings();
@@ -19486,6 +19787,16 @@ pub fn chaldea_get_wiki_index() -> Result<WikiIndexPayload, String> {
 }
 
 #[tauri::command]
+pub fn chaldea_get_wiki_section(section: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = get_wiki_section_bytes(&section)?;
+    let raw_json = String::from_utf8(bytes)
+        .map_err(|e| format!("Invalid UTF-8 in wiki section '{section}': {e}"))?;
+    Ok(tauri::ipc::Response::new(
+        tauri::ipc::InvokeResponseBody::Json(raw_json),
+    ))
+}
+
+#[tauri::command]
 pub fn chaldea_get_servant_detail(
     id: i64,
     region: Option<String>,
@@ -20633,8 +20944,23 @@ pub struct ChaldeaLocalReadiness {
 /// Inspect a specific `chaldea-data` root directory on disk without mutating global state.
 pub fn probe_local_readiness_in_dir(root: &Path) -> ChaldeaLocalReadiness {
     let data_dir = Some(root.to_string_lossy().to_string());
-    let idx_path = root.join("index.v1.json");
-    if let Ok(bytes) = fs::read(&idx_path) {
+    let bin_path = root.join(INDEX_BIN_FILENAME);
+    if let Ok(bytes) = fs::read(&bin_path) {
+        if let Ok(idx) = bincode::deserialize::<CompiledWikiIndex>(&bytes) {
+            if idx.schema_version == INDEX_SCHEMA_VERSION && !idx.servants.is_empty() {
+                return ChaldeaLocalReadiness {
+                    ready: true,
+                    data_dir,
+                    servant_count: idx.servants.len(),
+                    ce_count: idx.craft_essences.len(),
+                    item_count: idx.items.len(),
+                    version: Some(format!("chaldea-{}", idx.data_version.max(1))),
+                };
+            }
+        }
+    }
+    let legacy_idx_path = root.join(LEGACY_INDEX_JSON_FILENAME);
+    if let Ok(bytes) = fs::read(&legacy_idx_path) {
         if let Ok(idx) = serde_json::from_slice::<CompiledWikiIndex>(&bytes) {
             if idx.schema_version == INDEX_SCHEMA_VERSION && !idx.servants.is_empty() {
                 return ChaldeaLocalReadiness {
@@ -24020,6 +24346,9 @@ mod tests {
     fn reset_sync_test_globals(mirror_cn: bool) {
         *active_sync_lock().lock().unwrap_or_else(|e| e.into_inner()) = None;
         *index_lock().write().unwrap_or_else(|e| e.into_inner()) = None;
+        *core_section_bytes_lock()
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         *lookup_lock().write().unwrap_or_else(|e| e.into_inner()) = None;
         let mut settings = ChaldeaSettings::default();
         settings.data = mirror_cn;
@@ -26810,5 +27139,453 @@ mod tests {
             merged.pointer("/td_priority/100100/NA/1002").and_then(|v| v.as_i64()),
             Some(2)
         );
+    }
+
+    fn write_minimal_raw_chaldea_fixture(root: &Path, timestamp: i64) -> VersionManifest {
+        let raw_dir = root.join("raw");
+        fs::create_dir_all(&raw_dir).unwrap();
+
+        let servants_json = json!([
+            {
+                "id": 100100,
+                "collectionNo": 2,
+                "name": "アルトリア・ペンドラゴン",
+                "classId": 1,
+                "rarity": 5,
+                "cost": 16,
+                "cards": [1, 1, 2, 2, 3],
+                "atkMax": 11221,
+                "hpMax": 15150,
+                "gender": "female",
+                "attribute": "earth",
+                "type": "normal",
+                "traits": [{"id": 1000, "name": "humanoid"}],
+                "extraAssets": {
+                    "faces": {
+                        "ascension": {
+                            "1": "https://static.atlasacademy.io/JP/Faces/f_1001000.png"
+                        }
+                    }
+                },
+                "noblePhantasms": [{"id": 100101, "card": 2, "functions": []}]
+            },
+            {
+                "id": 990001,
+                "collectionNo": 0,
+                "name": "スケルトン",
+                "classId": 1,
+                "rarity": 1,
+                "cost": 0,
+                "cards": [2, 2, 2, 2, 2],
+                "atkMax": 1000,
+                "hpMax": 5000,
+                "gender": "unknown",
+                "attribute": "earth",
+                "type": "enemyCollectionDetail",
+                "traits": [{"id": 1000, "name": "humanoid"}],
+                "extraAssets": {
+                    "faces": {
+                        "ascension": {
+                            "1": "https://static.atlasacademy.io/JP/Faces/f_9900010.png"
+                        }
+                    }
+                }
+            }
+        ]);
+        let ces_json = json!([
+            {
+                "id": 9400010,
+                "collectionNo": 1,
+                "name": "カレイドスコープ",
+                "rarity": 5,
+                "cost": 12,
+                "atkMax": 2000,
+                "hpMax": 0,
+                "extraAssets": {
+                    "faces": {
+                        "equip": {
+                            "9400010": "https://static.atlasacademy.io/JP/Faces/f_9400010.png"
+                        }
+                    },
+                    "equipFace": {
+                        "equip": {
+                            "9400010": "https://static.atlasacademy.io/JP/EquipFaces/f_9400010.png"
+                        }
+                    }
+                },
+                "skills": []
+            }
+        ]);
+        let items_json = json!([
+            {
+                "id": 6501,
+                "name": "英雄の証",
+                "background": "bronze",
+                "type": "tdPoint",
+                "icon": "https://static.atlasacademy.io/JP/Items/6501.png",
+                "detail": "test item",
+                "priority": 1
+            }
+        ]);
+        let mcs_json = json!([
+            {
+                "id": 100,
+                "name": "魔術礼装・カルデア",
+                "extraAssets": {
+                    "item": {
+                        "male": "https://static.atlasacademy.io/JP/Items/mc_100.png"
+                    },
+                    "masterFace": {
+                        "male": "https://static.atlasacademy.io/JP/MasterFace/m_100.png",
+                        "female": "https://static.atlasacademy.io/JP/MasterFace/f_100.png"
+                    }
+                },
+                "skills": []
+            }
+        ]);
+        let ccs_json = json!([
+            {
+                "id": 840001,
+                "collectionNo": 1,
+                "name": "恋のおまじない",
+                "rarity": 3,
+                "extraAssets": {
+                    "charaGraph": {
+                        "cc": {
+                            "840001": "https://static.atlasacademy.io/JP/CommandCodes/c_840001.png"
+                        }
+                    }
+                },
+                "skills": []
+            }
+        ]);
+
+        let write_raw = |name: &str, v: &Value| {
+            let bytes = serde_json::to_vec(v).unwrap();
+            fs::write(raw_dir.join(name), &bytes).unwrap();
+            bytes.len() as u64
+        };
+        let s_sz = write_raw("servants.0.json", &servants_json);
+        let ce_sz = write_raw("craftEssences.0.json", &ces_json);
+        let i_sz = write_raw("items.json", &items_json);
+        let mc_sz = write_raw("mysticCodes.json", &mcs_json);
+        let cc_sz = write_raw("commandCodes.json", &ccs_json);
+
+        let manifest = VersionManifest {
+            timestamp,
+            utc: "2026-12-22T00:00:00Z".to_string(),
+            files: vec![
+                VersionFileEntry {
+                    filename: "servants.0.json".into(),
+                    key: "servants.0".into(),
+                    size: s_sz,
+                    min_size: 0,
+                    hash: String::new(),
+                    min_hash: String::new(),
+                },
+                VersionFileEntry {
+                    filename: "craftEssences.0.json".into(),
+                    key: "craftEssences.0".into(),
+                    size: ce_sz,
+                    min_size: 0,
+                    hash: String::new(),
+                    min_hash: String::new(),
+                },
+                VersionFileEntry {
+                    filename: "items.json".into(),
+                    key: "items".into(),
+                    size: i_sz,
+                    min_size: 0,
+                    hash: String::new(),
+                    min_hash: String::new(),
+                },
+                VersionFileEntry {
+                    filename: "mysticCodes.json".into(),
+                    key: "mysticCodes".into(),
+                    size: mc_sz,
+                    min_size: 0,
+                    hash: String::new(),
+                    min_hash: String::new(),
+                },
+                VersionFileEntry {
+                    filename: "commandCodes.json".into(),
+                    key: "commandCodes".into(),
+                    size: cc_sz,
+                    min_size: 0,
+                    hash: String::new(),
+                    min_hash: String::new(),
+                },
+            ],
+        };
+        fs::write(
+            root.join("version.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        manifest
+    }
+
+    #[test]
+    fn binary_index_roundtrip_and_five_pre_serialized_sections_are_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = write_minimal_raw_chaldea_fixture(dir.path(), 1766361600);
+
+        let (compiled, core_bytes) =
+            compile_index_from_raw_with_core(dir.path(), &manifest).expect("compile must succeed");
+
+        assert_eq!(compiled.schema_version, INDEX_SCHEMA_VERSION);
+        assert_eq!(INDEX_SCHEMA_VERSION, 8);
+
+        // 1. Verify index.v8.bin exists and bincode roundtrip matches CompiledWikiIndex faithfully
+        let bin_path = dir.path().join(INDEX_BIN_FILENAME);
+        assert!(bin_path.is_file(), "index.v8.bin must be written");
+        let bin_raw = fs::read(&bin_path).unwrap();
+        let decoded: CompiledWikiIndex =
+            bincode::deserialize(&bin_raw).expect("bincode roundtrip must succeed");
+        assert_eq!(decoded.schema_version, compiled.schema_version);
+        assert_eq!(decoded.data_version, compiled.data_version);
+        assert_eq!(decoded.updated_utc, compiled.updated_utc);
+        assert_eq!(decoded.servants.len(), compiled.servants.len());
+        assert_eq!(decoded.craft_essences.len(), compiled.craft_essences.len());
+        assert_eq!(decoded.items.len(), compiled.items.len());
+        assert_eq!(decoded.mystic_codes.len(), compiled.mystic_codes.len());
+        assert_eq!(decoded.command_codes.len(), compiled.command_codes.len());
+        assert_eq!(decoded.enemies.len(), compiled.enemies.len());
+        assert_eq!(decoded.trait_catalog.len(), compiled.trait_catalog.len());
+        assert_eq!(decoded.class_names, compiled.class_names);
+        let artoria_pos = decoded
+            .servants
+            .iter()
+            .position(|s| s.id == 100100)
+            .expect("Artoria servant 100100 must exist");
+        assert_eq!(
+            decoded.servants[artoria_pos].field_create_ids,
+            compiled.servants[artoria_pos].field_create_ids
+        );
+        assert_eq!(
+            decoded.servants[artoria_pos].field_effect_ids,
+            compiled.servants[artoria_pos].field_effect_ids
+        );
+
+        // Also check roundtrip when field_create_ids/field_effect_ids are empty & non-empty and has_detail is false & true
+        let mut custom = decoded.clone();
+        custom.servants[artoria_pos].field_create_ids = vec![2039];
+        custom.servants[artoria_pos].field_effect_ids = vec![];
+        custom.enemies.push(WikiEnemySummary {
+            id: 990002,
+            name_cn: "测试敌人".into(),
+            name_jp: "テスト".into(),
+            name_en: "Test".into(),
+            class_id: 1,
+            class_name: "Saber".into(),
+            rarity: 1,
+            attribute: "earth".into(),
+            gender: "unknown".into(),
+            svt_type: "enemyCollection".into(),
+            trait_ids: vec![1000],
+            icon: None,
+            class_icon: None,
+            has_detail: false,
+        });
+        let custom_bin = bincode::serialize(&custom).unwrap();
+        let custom_back: CompiledWikiIndex = bincode::deserialize(&custom_bin).unwrap();
+        assert_eq!(custom_back.servants[artoria_pos].field_create_ids, vec![2039]);
+        assert!(custom_back.servants[artoria_pos].field_effect_ids.is_empty());
+        assert!(!custom_back.enemies.last().unwrap().has_detail);
+
+        // 2. Verify all 5 section files exist, match get_wiki_section_bytes_in_root, parse as valid JSON,
+        // and preserve canonical ATLAS_ASSET_GLOBAL URLs (zero CN mirror baking).
+        assert!(all_wiki_sections_exist(dir.path()));
+
+        let core_disk = get_wiki_section_bytes_in_root(dir.path(), "core", false).unwrap();
+        assert_eq!(core_disk, core_bytes);
+        let core_val: Value = serde_json::from_slice(&core_disk).unwrap();
+        assert_eq!(core_val["schemaVersion"].as_u64(), Some(8));
+        assert_eq!(core_val["dataVersion"].as_i64(), Some(1766361600));
+        assert_eq!(
+            core_val["updatedUtc"].as_str(),
+            Some("2026-12-22T00:00:00Z")
+        );
+        assert!(core_val["servants"].is_array());
+        assert!(core_val["traitCatalog"].is_array());
+        assert!(core_val["classNames"].is_object());
+        assert!(core_val.get("craftEssences").is_none());
+        let svt_icon = core_val["servants"][0]["icon"].as_str().unwrap();
+        assert!(
+            svt_icon.starts_with(ATLAS_ASSET_GLOBAL),
+            "core section must keep canonical ATLAS_ASSET_GLOBAL URL, got {svt_icon}"
+        );
+        assert!(!svt_icon.contains(ATLAS_ASSET_CN));
+
+        let ces_val: Value = serde_json::from_slice(
+            &get_wiki_section_bytes_in_root(dir.path(), "craftEssences", false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ces_val["dataVersion"].as_i64(), Some(1766361600));
+        assert_eq!(ces_val["craftEssences"].as_array().unwrap().len(), 1);
+        assert!(ces_val["craftEssences"][0]["equipFace"]
+            .as_str()
+            .unwrap()
+            .starts_with(ATLAS_ASSET_GLOBAL));
+
+        let items_val: Value = serde_json::from_slice(
+            &get_wiki_section_bytes_in_root(dir.path(), "items", false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(items_val["dataVersion"].as_i64(), Some(1766361600));
+        assert_eq!(items_val["items"].as_array().unwrap().len(), 1);
+        assert!(items_val["items"][0]["icon"]
+            .as_str()
+            .unwrap()
+            .starts_with(ATLAS_ASSET_GLOBAL));
+
+        let misc_val: Value = serde_json::from_slice(
+            &get_wiki_section_bytes_in_root(dir.path(), "misc", false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(misc_val["dataVersion"].as_i64(), Some(1766361600));
+        assert_eq!(misc_val["mysticCodes"].as_array().unwrap().len(), 1);
+        assert_eq!(misc_val["commandCodes"].as_array().unwrap().len(), 1);
+
+        let enemies_val: Value = serde_json::from_slice(
+            &get_wiki_section_bytes_in_root(dir.path(), "enemies", false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(enemies_val["dataVersion"].as_i64(), Some(1766361600));
+        assert!(!enemies_val["enemies"].as_array().unwrap().is_empty());
+
+        // 3. Invalid section returns clear error
+        let err = get_wiki_section_bytes_in_root(dir.path(), "unknownSection", false).unwrap_err();
+        assert!(
+            err.starts_with("invalid_section:"),
+            "unexpected invalid section error: {err}"
+        );
+
+        // 4. probe_local_readiness_in_dir reads index.v8.bin
+        let probe = probe_local_readiness_in_dir(dir.path());
+        assert!(probe.ready);
+        assert_eq!(probe.servant_count, compiled.servants.len());
+        assert_eq!(probe.ce_count, 1);
+        assert_eq!(probe.item_count, 1);
+    }
+
+    #[tokio::test]
+    async fn prewarm_rebuilds_from_raw_when_bin_missing_or_old_schema_or_section_missing() {
+        let _guard = SYNC_TEST_SERIALIZER
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let _manifest = write_minimal_raw_chaldea_fixture(dir.path(), 1766361601);
+
+        // Case A: Legacy upgrade — only legacy index.v1.json + raw/ + version.json exist (no index.v8.bin)
+        fs::write(
+            dir.path().join(LEGACY_INDEX_JSON_FILENAME),
+            br#"{"schemaVersion":7,"dataVersion":1766361601,"updatedUtc":"2026-12-22T00:00:00Z","servants":[],"craftEssences":[],"items":[],"mysticCodes":[],"commandCodes":[],"classNames":{}}"#,
+        )
+        .unwrap();
+        reset_sync_test_globals(true);
+        let st_a = prewarm_from_disk_with_root(None, Some(dir.path().to_path_buf()));
+        assert!(st_a.ready, "prewarm must rebuild from raw/ cleanly");
+        assert_eq!(st_a.phase, "ready");
+        assert!(dir.path().join(INDEX_BIN_FILENAME).is_file());
+        assert!(all_wiki_sections_exist(dir.path()));
+        assert!(
+            !dir.path().join(LEGACY_INDEX_JSON_FILENAME).exists(),
+            "legacy index.v1.json should be cleaned up after v8 build"
+        );
+        assert!(
+            core_section_bytes_lock()
+                .read()
+                .unwrap()
+                .is_some(),
+            "core section raw bytes must be cached in memory"
+        );
+
+        // Case B: Old schema_version inside index.v8.bin triggers automatic rebuild
+        let mut stale: CompiledWikiIndex =
+            bincode::deserialize(&fs::read(dir.path().join(INDEX_BIN_FILENAME)).unwrap()).unwrap();
+        stale.schema_version = 7;
+        fs::write(
+            dir.path().join(INDEX_BIN_FILENAME),
+            bincode::serialize(&stale).unwrap(),
+        )
+        .unwrap();
+        reset_sync_test_globals(true);
+        let st_b = prewarm_from_disk_with_root(None, Some(dir.path().to_path_buf()));
+        assert!(st_b.ready);
+        let rebuilt: CompiledWikiIndex =
+            bincode::deserialize(&fs::read(dir.path().join(INDEX_BIN_FILENAME)).unwrap()).unwrap();
+        assert_eq!(rebuilt.schema_version, INDEX_SCHEMA_VERSION);
+
+        // Case C: Missing one section file (wiki-enemies.v8.json) triggers automatic rebuild
+        fs::remove_file(dir.path().join(WIKI_SECTION_ENEMIES_FILENAME)).unwrap();
+        assert!(!all_wiki_sections_exist(dir.path()));
+        reset_sync_test_globals(true);
+        let st_c = prewarm_from_disk_with_root(None, Some(dir.path().to_path_buf()));
+        assert!(st_c.ready);
+        assert!(all_wiki_sections_exist(dir.path()));
+
+        // Case D: Hot binary load when index.v8.bin + all 5 sections exist
+        reset_sync_test_globals(true);
+        let st_d = prewarm_from_disk_with_root(None, Some(dir.path().to_path_buf()));
+        assert!(st_d.ready);
+        assert_eq!(st_d.data_version, 1766361601);
+        assert!(core_section_bytes_lock().read().unwrap().is_some());
+    }
+
+    #[test]
+    #[ignore]
+    fn measure_live_v8_section_sizes_and_bincode_speed() {
+        let live_root = Path::new(r"c:\Users\hepta\Documents\Codex\FGAA\dist\FGAA-windows-x64-slim\chaldea-data");
+        assert!(live_root.join("version.json").is_file(), "live chaldea-data missing");
+        let tmp = tempfile::tempdir().unwrap();
+        let raw_dst = tmp.path().join("raw");
+        fs::create_dir_all(&raw_dst).unwrap();
+        for entry in fs::read_dir(live_root.join("raw")).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                fs::copy(&p, raw_dst.join(entry.file_name())).unwrap();
+            }
+        }
+        let vtext = fs::read_to_string(live_root.join("version.json")).unwrap();
+        fs::write(tmp.path().join("version.json"), &vtext).unwrap();
+        let manifest: VersionManifest = serde_json::from_str(&vtext).unwrap();
+
+        let t_compile = Instant::now();
+        let (compiled, _core) = compile_index_from_raw_with_core(tmp.path(), &manifest).unwrap();
+        let compile_ms = t_compile.elapsed().as_millis();
+
+        let bin_bytes = fs::read(tmp.path().join(INDEX_BIN_FILENAME)).unwrap();
+        let legacy_json_bytes = serde_json::to_vec(&compiled).unwrap();
+
+        let t_bin = Instant::now();
+        let bin_decoded: CompiledWikiIndex = bincode::deserialize(&bin_bytes).unwrap();
+        let bin_ms = t_bin.elapsed().as_secs_f64() * 1000.0;
+
+        let t_json = Instant::now();
+        let json_decoded: CompiledWikiIndex = serde_json::from_slice(&legacy_json_bytes).unwrap();
+        let json_ms = t_json.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(bin_decoded.servants.len(), json_decoded.servants.len());
+        assert_eq!(bin_decoded.craft_essences.len(), json_decoded.craft_essences.len());
+        assert_eq!(bin_decoded.items.len(), json_decoded.items.len());
+        assert_eq!(bin_decoded.enemies.len(), json_decoded.enemies.len());
+
+        println!("=== LIVE V8 BENCHMARK ===");
+        println!("compile_ms={compile_ms}");
+        println!("servants={} ces={} items={} mcs={} ccs={} enemies={} traits={}",
+            compiled.servants.len(), compiled.craft_essences.len(), compiled.items.len(),
+            compiled.mystic_codes.len(), compiled.command_codes.len(), compiled.enemies.len(),
+            compiled.trait_catalog.len());
+        println!("monolithic_json_bytes={} ({:.1} KB) serde_json_decode_ms={:.2}",
+            legacy_json_bytes.len(), legacy_json_bytes.len() as f64 / 1024.0, json_ms);
+        println!("index.v8.bin={} ({:.1} KB) bincode_decode_ms={:.2}",
+            bin_bytes.len(), bin_bytes.len() as f64 / 1024.0, bin_ms);
+        for name in ALL_WIKI_SECTION_FILENAMES {
+            let sz = fs::metadata(tmp.path().join(name)).unwrap().len();
+            println!("{name}={sz} ({:.1} KB)", sz as f64 / 1024.0);
+        }
     }
 }

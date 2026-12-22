@@ -9,6 +9,11 @@ import {
   type TurnEvaluationResult,
 } from '../conditionalBattle';
 import {
+  catalogCardsToDeck,
+  DEFAULT_FIVE_CARD_DECK,
+  remapHandAfterOrderChange,
+} from '../handProbability';
+import {
   createMedusaPresetHand,
   type HandTesterConfig,
 } from '../conditionalBattleEditor';
@@ -245,6 +250,8 @@ export async function runConditionalPlanOnKernel(params: {
   environment?: Partial<BattleEnvironmentConfig>;
   initialHandOverride?: ObservedCard[];
   postSwapDeckMode?: HandTesterConfig['postSwapDeckMode'];
+  /** Optional 5-card decks keyed by instanceId (e.g. 'slot-1'..'slot-6'); falls back to bundle servant cards. */
+  servantDecks?: Record<string, readonly CardColor[]>;
   client?: LaplaceWorkerClient;
   signal?: AbortSignal;
 }): Promise<ConditionalKernelRunResult> {
@@ -285,29 +292,53 @@ export async function runConditionalPlanOnKernel(params: {
     overrideHand: params.initialHandOverride,
   });
 
-  if (params.postSwapDeckMode) {
-    observation.onAfterOrderChange = ({ swappedOut, swappedIn }) => {
-      if (!observation.cards) return;
-      const medusaColors: CardColor[] = ['quick', 'quick', 'quick', 'arts', 'buster'];
-      let medusaIdx = 0;
-      const updated = observation.cards.map((c) => {
-        if (c.ownerInstanceId !== swappedOut.instanceId) return c;
-        const nextColor =
-          params.postSwapDeckMode === 'medusa_3q1a1b'
-            ? medusaColors[medusaIdx++ % medusaColors.length]
-            : c.color;
-        return {
-          ...c,
-          ownerInstanceId: swappedIn.instanceId,
-          color: nextColor,
-        };
-      });
+  // FGO Order Change preserves the exact card count held by the swapped frontline slot this turn,
+  // remapping those card slots onto the incoming servant's own 5-card deck.
+  const resolveBundleDeck = (svtId: number | null): readonly CardColor[] | null => {
+    if (svtId === null) return null;
+    const rawServants = params.bundle.servants as Record<string, unknown> | undefined;
+    const raw = rawServants?.[String(svtId)] as { cards?: unknown } | undefined;
+    if (!raw || !Array.isArray(raw.cards)) return null;
+    const nums = raw.cards.map((c) => {
+      if (typeof c === 'number') return c;
+      const s = String(c).toLowerCase();
+      if (s === 'arts' || s === '1') return 1;
+      if (s === 'buster' || s === '2') return 2;
+      if (s === 'quick' || s === '3') return 3;
+      return 0;
+    });
+    return nums.length >= 5 ? catalogCardsToDeck(nums) : null;
+  };
+
+  observation.onAfterOrderChange = ({ swappedOut, swappedIn }) => {
+    if (!observation.cards) return;
+    if (params.postSwapDeckMode === 'keep_colors') {
+      const updated = observation.cards.map((c) =>
+        c.ownerInstanceId === swappedOut.instanceId
+          ? { ...c, ownerInstanceId: swappedIn.instanceId }
+          : { ...c },
+      );
       return {
         cards: updated,
         npUsable: { ...observation.npUsable, [swappedIn.instanceId]: true },
       };
+    }
+    const swappedInDeck =
+      params.servantDecks?.[swappedIn.instanceId] ??
+      (params.postSwapDeckMode === 'medusa_3q1a1b'
+        ? (['quick', 'quick', 'quick', 'arts', 'buster'] as const)
+        : resolveBundleDeck(swappedIn.svtId) ?? DEFAULT_FIVE_CARD_DECK);
+    const updated = remapHandAfterOrderChange({
+      cards: observation.cards,
+      swappedOutInstanceId: swappedOut.instanceId,
+      swappedInInstanceId: swappedIn.instanceId,
+      swappedInDeck,
+    });
+    return {
+      cards: updated,
+      npUsable: { ...observation.npUsable, [swappedIn.instanceId]: true },
     };
-  }
+  };
 
   // Evaluate conditional IR deterministically against current hand/roster/NP state
   const evaluation = evaluateConditionalTurn(params.plan, turnIdx, observation);

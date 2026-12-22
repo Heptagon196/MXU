@@ -30,8 +30,6 @@ import {
 } from 'lucide-react';
 import './i18n';
 import './productShell.css';
-import { triggerHostAiRecovery } from './ai/aiHostBridge';
-import { getSharedSyncCoordinator } from './sync/syncCoordinator';
 import { resolveActiveProfileScope } from './ai/profileScopeResolver';
 import { FGAA_REMINDER_POPUP_EVENT, type ReminderPopupPayload } from './ai/reminderNotifier';
 import { useBattleStore } from './battleStore';
@@ -40,12 +38,12 @@ import { useAndroidServerStore } from '@/stores/androidServerStore';
 import { useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
 import { maaService } from '@/services';
 import { RuntimeStatus } from './RuntimeStatus';
-import { ChaldeaPage } from './ChaldeaPage';
 import { AppBootScreen } from './AppBootScreen';
 import { useChaldeaDataStore } from './chaldea/chaldeaDataStore';
 import { TitleBar } from '@/components/TitleBar';
 import { ModalDialog } from '@/components/ui/Modal';
 import { resolveThemeMode } from '@/themes';
+import { showWindow } from '@/utils/windowUtils';
 import { NavigationDrawer } from './NavigationDrawer';
 import { withBattleChoices, taskOptionKey, refillResources } from './taskInterface';
 import {
@@ -60,28 +58,98 @@ import {
   useHostReadinessStore,
 } from './hostReadinessStore';
 import { markStartup } from './startupMetrics';
-import { AutomationComponentPromptModal } from './AutomationComponentPromptModal';
 import {
   resolveUnifiedBootGate,
   useAutomationComponentStore,
 } from './automationComponent';
-import { hydrateModelsDevCatalogFromHost } from './ai/modelCatalog';
 import { useBackgroundUpdateStore } from './updates/backgroundUpdateStore';
 import { BackgroundUpdateTopBarButton } from './updates/BackgroundUpdateTopBarButton';
-import { BackgroundUpdateCenterModal } from './updates/BackgroundUpdateCenterModal';
 
-const LazyBattleLibraryPage = lazy(() =>
-  import('./BattleLibraryPage').then((m) => ({ default: m.BattleLibraryPage })),
-);
-const LazyProductSettingsPage = lazy(() =>
-  import('./ProductSettingsPage').then((m) => ({ default: m.ProductSettingsPage })),
-);
-const LazyAiAssistantPage = lazy(() =>
-  import('./ai/AiAssistantPage').then((m) => ({ default: m.AiAssistantPage })),
-);
-const LazyLogsPanel = lazy(() =>
-  import('@/components/LogsPanel').then((m) => ({ default: m.LogsPanel })),
-);
+const loadChaldeaPage = () =>
+  import('./ChaldeaPage').then((m) => ({ default: m.ChaldeaPage }));
+const loadBattleLibraryPage = () =>
+  import('./BattleLibraryPage').then((m) => ({ default: m.BattleLibraryPage }));
+const loadProductSettingsPage = () =>
+  import('./ProductSettingsPage').then((m) => ({ default: m.ProductSettingsPage }));
+const loadAiAssistantPage = () =>
+  import('./ai/AiAssistantPage').then((m) => ({ default: m.AiAssistantPage }));
+const loadLogsPanel = () =>
+  import('@/components/LogsPanel').then((m) => ({ default: m.LogsPanel }));
+const loadAutomationComponentPromptModal = () =>
+  import('./AutomationComponentPromptModal').then((m) => ({
+    default: m.AutomationComponentPromptModal,
+  }));
+const loadBackgroundUpdateCenterModal = () =>
+  import('./updates/BackgroundUpdateCenterModal').then((m) => ({
+    default: m.BackgroundUpdateCenterModal,
+  }));
+
+const LazyChaldeaPage = lazy(loadChaldeaPage);
+const LazyBattleLibraryPage = lazy(loadBattleLibraryPage);
+const LazyProductSettingsPage = lazy(loadProductSettingsPage);
+const LazyAiAssistantPage = lazy(loadAiAssistantPage);
+const LazyLogsPanel = lazy(loadLogsPanel);
+const LazyAutomationComponentPromptModal = lazy(loadAutomationComponentPromptModal);
+const LazyBackgroundUpdateCenterModal = lazy(loadBackgroundUpdateCenterModal);
+
+const prefetchedPageChunks = new Set<ProductPage>();
+function preloadPageChunk(target: ProductPage): void {
+  if (prefetchedPageChunks.has(target)) return;
+  prefetchedPageChunks.add(target);
+  switch (target) {
+    case 'chaldea':
+      void loadChaldeaPage().catch(() => {
+        prefetchedPageChunks.delete(target);
+      });
+      break;
+    case 'battle':
+      void loadBattleLibraryPage().catch(() => {
+        prefetchedPageChunks.delete(target);
+      });
+      break;
+    case 'settings':
+      void loadProductSettingsPage().catch(() => {
+        prefetchedPageChunks.delete(target);
+      });
+      break;
+    case 'assistant':
+      void loadAiAssistantPage().catch(() => {
+        prefetchedPageChunks.delete(target);
+      });
+      break;
+    case 'logs':
+      void loadLogsPanel().catch(() => {
+        prefetchedPageChunks.delete(target);
+      });
+      break;
+    default:
+      break;
+  }
+}
+
+function scheduleDeferredIdleWork(delayMs: number, task: () => void): () => void {
+  let idleId: number | null = null;
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  const timer = window.setTimeout(() => {
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(() => {
+        idleId = null;
+        task();
+      }, { timeout: 2000 });
+    } else {
+      task();
+    }
+  }, delayMs);
+  return () => {
+    window.clearTimeout(timer);
+    if (idleId !== null) {
+      win.cancelIdleCallback?.(idleId);
+    }
+  };
+}
 
 function HostCapabilityBanner({
   slowConnecting,
@@ -272,8 +340,9 @@ export function ProductShell({
   const openScheduleTab = useShellNavigationStore((state) => state.openScheduleTab);
   const [activeReminderPopup, setActiveReminderPopup] = useState<ReminderPopupPayload | null>(null);
 
-  // Track which lazy pages have been mounted so non-active pages don't block first frame,
-  // then prefetch them during idle after first interactive render (and immediately on click).
+  // Track which pages have been mounted so non-active pages NEVER block startup or the user's
+  // first click with simultaneous hidden mounts/IPCs. Instead, warm JS chunks one-by-one after
+  // idle and mount React trees strictly on demand (or when Android drawer opens its portals).
   const [mountedPages, setMountedPages] = useState<Record<ProductPage, boolean>>(() => ({
     chaldea: page === 'chaldea',
     automation: page === 'automation',
@@ -287,26 +356,33 @@ export function ProductShell({
     setMountedPages((prev) => (prev[page] ? prev : { ...prev, [page]: true }));
   }, [page]);
 
+  // On Android, the slide-out drawer hosts Battle & Settings portal slots: mount them only once
+  // the user actually opens the drawer instead of blocking startup at 250ms.
+  const drawerOpen = useShellNavigationStore((state) => state.drawerOpen);
   useEffect(() => {
-    const prefetch = () => {
-      setMountedPages((prev) => ({
-        ...prev,
-        battle: true,
-        settings: true,
-        assistant: true,
-        ...(android ? { logs: true } : {}),
-      }));
+    if (!android || !drawerOpen) return;
+    setMountedPages((prev) =>
+      prev.battle && prev.settings ? prev : { ...prev, battle: true, settings: true },
+    );
+  }, [android, drawerOpen]);
+
+  // Quietly warm lazy JS module caches one chunk at a time after the first-interaction window
+  // without mounting hidden React trees or running their mount effects.
+  useEffect(() => {
+    const queue: ProductPage[] = android
+      ? ['battle', 'settings', 'assistant', 'logs']
+      : ['chaldea', 'battle', 'settings', 'assistant'];
+    const cleanups: Array<() => void> = [];
+    queue.forEach((target, idx) => {
+      cleanups.push(
+        scheduleDeferredIdleWork(1800 + idx * 700, () => {
+          preloadPageChunk(target);
+        }),
+      );
+    });
+    return () => {
+      for (const cancel of cleanups) cancel();
     };
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof win.requestIdleCallback === 'function') {
-      const id = win.requestIdleCallback(prefetch, { timeout: 600 });
-      return () => win.cancelIdleCallback?.(id);
-    }
-    const timer = setTimeout(prefetch, 250);
-    return () => clearTimeout(timer);
   }, [android]);
 
   const instances = useAppStore((state) => state.instances);
@@ -327,15 +403,24 @@ export function ProductShell({
   const activeAiProfileId = activeAiScope.profileId;
   const activeAiRegion = activeAiScope.region;
 
-  // Unified AI recovery trigger across app startup (only once pathsReady and whenever active profile/region resolves or switches),
+  // Unified AI recovery trigger across app startup (deferred out of the initial first-click
+  // window once pathsReady and whenever active profile/region resolves or switches),
   // network reconnect, and foreground return.
   useEffect(() => {
     if (!pathsReady) return;
+    let cancelled = false;
     const scope = { profileId: activeAiProfileId, region: activeAiRegion };
     const runRecovery = (trigger: 'startup' | 'network_online' | 'foreground') => {
-      void triggerHostAiRecovery(scope, trigger).catch(() => {});
+      void import('./ai/aiHostBridge')
+        .then(({ triggerHostAiRecovery }) => {
+          if (cancelled) return;
+          return triggerHostAiRecovery(scope, trigger);
+        })
+        .catch(() => {});
     };
-    runRecovery('startup');
+    const cancelDeferredStartup = scheduleDeferredIdleWork(1200, () => {
+      runRecovery('startup');
+    });
     const onOnline = () => runRecovery('network_online');
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
@@ -345,19 +430,34 @@ export function ProductShell({
     window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      cancelled = true;
+      cancelDeferredStartup();
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [pathsReady, activeAiProfileId, activeAiRegion]);
 
-  // Start WebDAV sync coordinator once host paths are ready (handles startup/foreground pull,
-  // debounced local-change upload, offline queue reconnect flush, and deviceId alignment).
+  // Start WebDAV sync coordinator once host paths are ready (deferred slightly so startup pull
+  // doesn't contend with the user's first click; still handles foreground/local-change sync).
   useEffect(() => {
     if (!pathsReady) return;
-    const coordinator = getSharedSyncCoordinator();
-    coordinator.start();
+    let cancelled = false;
+    let coordinator: { start: () => void; stop: () => void } | null = null;
+    const cancelDeferredStart = scheduleDeferredIdleWork(1500, () => {
+      void import('./sync/syncCoordinator')
+        .then(({ getSharedSyncCoordinator }) => {
+          if (cancelled) return;
+          coordinator = getSharedSyncCoordinator();
+          coordinator.start();
+        })
+        .catch(() => {});
+    });
     return () => {
-      coordinator.stop();
+      cancelled = true;
+      cancelDeferredStart();
+      if (coordinator) {
+        coordinator.stop();
+      }
     };
   }, [pathsReady]);
 
@@ -373,11 +473,12 @@ export function ProductShell({
   const chaldeaRoute = useShellNavigationStore((state) => state.chaldeaRoute);
   const chaldeaBootGateActive = useChaldeaDataStore((state) => state.bootGateActive);
   const automationBootGateActive = useAutomationComponentStore((state) => state.bootGateActive);
+  const automationPromptOpen = useAutomationComponentStore((state) => state.promptOpen);
+  const backgroundUpdateModalOpen = useBackgroundUpdateStore((state) => state.modalOpen);
   const bootGateActive = resolveUnifiedBootGate({
     chaldeaGateActive: chaldeaBootGateActive,
     automationGateActive: automationBootGateActive,
   });
-  const drawerOpen = useShellNavigationStore((state) => state.drawerOpen);
   const setDrawerOpen = useShellNavigationStore((state) => state.setDrawerOpen);
   const closeDrawer = useShellNavigationStore((state) => state.closeDrawer);
   const setBattleDrawerSlot = useShellNavigationStore((state) => state.setBattleDrawerSlot);
@@ -465,13 +566,14 @@ export function ProductShell({
 
   const dirty = useBattleStore((state) => state.dirty);
   const recoveryDraft = useBattleStore((state) => state.recoveryDraft);
-  const library = useBattleStore((state) => state.library);
+  const libraryVersion = useBattleStore((state) => state.library.version);
+  const libraryEntries = useBattleStore((state) => state.library.entries);
   const hideSQ = useFgaaSettingsStore((state) => state.values.hide_sq_in_ap_resources);
   const pi = useAppStore((state) => state.projectInterface);
 
   useEffect(() => {
     if (!pi || pi.name !== 'FGAA') return;
-    const next = withBattleChoices(pi, library);
+    const next = withBattleChoices(pi, { version: libraryVersion, entries: libraryEntries });
     const key = taskOptionKey('Battle', 'refill_resource');
     const refill = next.option?.[key];
     if (refill && (refill.type === 'select' || refill.type === undefined)) {
@@ -487,7 +589,7 @@ export function ProductShell({
     }
     if (JSON.stringify(next.option) !== JSON.stringify(pi.option))
       useAppStore.getState().setProjectInterface(next);
-  }, [pi, library, hideSQ]);
+  }, [pi, libraryVersion, libraryEntries, hideSQ]);
 
   useEffect(() => {
     const preventLoss = (event: BeforeUnloadEvent) => {
@@ -519,15 +621,17 @@ export function ProductShell({
     }
   })();
 
+  const chaldeaBootPhase = useChaldeaDataStore((state) => state.status.phase);
+
   useEffect(() => {
     void useChaldeaDataStore.getState().initAtAppBoot();
   }, []);
 
   useEffect(() => {
-    if (!pathsReady) return;
+    if (!pathsReady && chaldeaBootPhase === 'checking') return;
     void useChaldeaDataStore.getState().initAtAppBoot();
     void useAutomationComponentStore.getState().initAtAppBoot();
-  }, [pathsReady]);
+  }, [pathsReady, chaldeaBootPhase]);
 
   useEffect(() => {
     if (hostError && !pathsReady) {
@@ -538,9 +642,47 @@ export function ProductShell({
   // Hydrate runtime models.dev cache and schedule unified post-boot background update check once past boot gate.
   useEffect(() => {
     if (bootGateActive) return;
-    void hydrateModelsDevCatalogFromHost();
     useBackgroundUpdateStore.getState().schedulePostBootCheck();
+    let cancelled = false;
+    const cancelDeferred = scheduleDeferredIdleWork(1500, () => {
+      void import('./ai/modelCatalog')
+        .then(({ hydrateModelsDevCatalogFromHost }) => {
+          if (!cancelled) {
+            return hydrateModelsDevCatalogFromHost();
+          }
+        })
+        .catch(() => {});
+    });
+    return () => {
+      cancelled = true;
+      cancelDeferred();
+    };
   }, [bootGateActive, pathsReady]);
+
+  // Desktop Tauri starts with `visible: false`; if the unified boot gate is active
+  // (e.g. initial Chaldea or Maa component download), show the window immediately unless
+  // launched via OS autostart so users see download progress and skip actions.
+  useEffect(() => {
+    if (!bootGateActive || android || !('__TAURI_INTERNALS__' in window)) return;
+    let cancelled = false;
+    void (async () => {
+      let isAutoStart = false;
+      try {
+        isAutoStart = await invoke<boolean>('is_autostart');
+        if (isAutoStart) {
+          useAppStore.getState().setIsAutoStartMode(true);
+        }
+      } catch {
+        // Treat failure as manual launch so the user is never stuck with a hidden window.
+      }
+      if (!cancelled && !isAutoStart) {
+        void showWindow();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [bootGateActive, android]);
 
   const handleSelectChaldeaRoute = (route: ChaldeaSubRoute) => {
     navigateChaldeaRoute(route);
@@ -855,7 +997,7 @@ export function ProductShell({
                     <Swords size={15} className="text-amber-600 dark:text-amber-400" />
                     <span>{t('mobileShell.contextBattleList')}</span>
                     <span className="rounded-full bg-bg-tertiary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary">
-                      {library.entries.length}
+                      {libraryEntries.length}
                     </span>
                   </span>
                   {expandedSections.battle ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
@@ -986,6 +1128,8 @@ export function ProductShell({
                   aria-selected={page === id}
                   aria-controls={`fgaa-page-${id}`}
                   tabIndex={page === id ? 0 : -1}
+                  onPointerEnter={() => preloadPageChunk(id)}
+                  onFocus={() => preloadPageChunk(id)}
                   onClick={() => setPage(id)}
                   onKeyDown={(event) => {
                     const next =
@@ -1197,7 +1341,20 @@ export function ProductShell({
         hidden={page !== 'chaldea'}
         className="flex-1 min-h-0 overflow-hidden"
       >
-        <ChaldeaPage active={page === 'chaldea'} />
+        {mountedPages.chaldea && (
+          <Suspense
+            fallback={
+              <div
+                role="status"
+                className="flex h-full items-center justify-center gap-2 p-6 text-sm text-text-secondary"
+              >
+                <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+              </div>
+            }
+          >
+            <LazyChaldeaPage active={page === 'chaldea'} />
+          </Suspense>
+        )}
       </div>
 
       <div
@@ -1237,13 +1394,21 @@ export function ProductShell({
           )}
         </div>
       </div>
-      <AutomationComponentPromptModal
-        onOpenSettings={() => {
-          useAppStore.getState().setSettingsTargetSection('maintenance');
-          setPage('settings');
-        }}
-      />
-      <BackgroundUpdateCenterModal />
+      {automationPromptOpen && (
+        <Suspense fallback={null}>
+          <LazyAutomationComponentPromptModal
+            onOpenSettings={() => {
+              useAppStore.getState().setSettingsTargetSection('maintenance');
+              setPage('settings');
+            }}
+          />
+        </Suspense>
+      )}
+      {backgroundUpdateModalOpen && (
+        <Suspense fallback={null}>
+          <LazyBackgroundUpdateCenterModal />
+        </Suspense>
+      )}
       <Toaster
         theme={resolveThemeMode(theme)}
         position="top-center"

@@ -4,6 +4,17 @@ import { ensureAccountSnapshotArtifact } from './accountTools';
 import type { ArtifactRecord } from './types';
 import { tai } from './aiLocaleText';
 import type { Formation } from '../formation';
+import { buildFormationRoster } from '../actionRoster';
+import type { CardColor, ConditionalBattlePlan } from '../conditionalBattle';
+import {
+  computeDamageRollKillRate,
+  computeNpDeficitWithFgoRounding,
+  estimateHighFromLowDamage,
+  evaluateConditionalPlanSuccessRate,
+  isCritGuaranteed,
+  type ConditionalHandEnumerationReport,
+  type OrderChangeColorMode,
+} from '../handProbability';
 import { runLinearPlanOnKernel } from '../laplace/battleIrDriver';
 import {
   chaldeaBuildBattleBundle,
@@ -11,7 +22,17 @@ import {
   type LaplaceWorkerClient,
 } from '../laplace/laplaceWorkerClient';
 import { useBattleSessionStore } from '../laplace/useBattleSessionStore';
-import type { BattleInputBundle } from '../laplace/types';
+import {
+  rankCardOrdersAnalytical,
+  rankCardOrdersOnKernel,
+  type AnalyticalCardInput,
+  type AnalyticalServantProfile,
+  type CardOrderCritMode,
+  type CardOrderObjective,
+  type CardOrderRankingReport,
+  type KernelCardCandidate,
+} from '../cardOrderOptimizer';
+import type { BattleInputBundle, BattleStepAction } from '../laplace/types';
 
 export interface ClassBoardNodeState {
   nodeId: string;
@@ -91,6 +112,10 @@ export interface BattleDraftData {
     requiresOrderChange?: boolean;
     usesUnsupportedMechanic?: string;
     conditionalBranch?: boolean;
+    /** Optional crit stars available before attack (>= 50 guarantees 100% crit on all 5 face cards). */
+    starsAvailable?: number;
+    /** Optional product of non-100% buff/skill success probabilities on this wave (0..1, default 1). */
+    buffSuccessRate?: number;
   }>;
   fgaExpressible?: boolean;
   liveRecognizable?: boolean;
@@ -103,6 +128,34 @@ export interface BattleDraftData {
   formation?: Formation;
   autoskillCmd?: string;
   battleBundle?: BattleInputBundle;
+  /** Optional conditional battle plan & per-slot 5-card decks for exact C(15,5) Order-Change-aware success-rate evaluation. */
+  conditionalBattle?: ConditionalBattlePlan;
+  servantDecks?: Record<string, readonly CardColor[]>;
+  /** Optional Order Change color-mapping assumption ('index_map' default vs 'uniform_subset' sensitivity bound; see backlog MECH-1). */
+  orderChangeColorMode?: OrderChangeColorMode;
+  /** Optional banished servant instanceIds (`donotSelectCommandcard`, e.g. Ciel S3 / Ruler Artoria S2). */
+  banishedInstanceIds?: readonly string[];
+  /** Optional incapacitated servant instanceIds (Stun/Charm: cards dealt as usable=false). */
+  incapacitatedInstanceIds?: readonly string[];
+}
+
+export interface ValidationProbabilitySummary {
+  /** Combined expected success rate (0..1) = damageRollKillRate * conditionalHandCoverageRate * buffStabilityRate. */
+  overallSuccessRate: number;
+  /** Combined uniform [0.9, 1.1) damage-roll kill probability across all waves (0..1). */
+  damageRollKillRate: number;
+  /** Exact C(15,5)=3003 hand coverage rate for conditional plans (with FGO Order Change slot card-count preservation); 1.0 when non-conditional. */
+  conditionalHandCoverageRate: number;
+  /** True when conditional enumeration modeled FGO's Order Change slot card-count preservation. */
+  orderChangePreservedCardCount: boolean;
+  /** Order Change color mapping mode used when conditional enumeration ran ('index_map' vs 'uniform_subset'). */
+  orderChangeColorMode?: OrderChangeColorMode;
+  /** Combined probability of non-100% buff/skill triggers across all waves (0..1). */
+  buffStabilityRate: number;
+  /** True when all waves with specified star counts reach the >= 50 stars guaranteed-crit threshold. */
+  critGuaranteedAllWaves: boolean | null;
+  /** Detailed C(15,5) branch & path distribution when a conditional plan was evaluated. */
+  conditionalReport?: ConditionalHandEnumerationReport;
 }
 
 export interface ValidationReportData {
@@ -131,6 +184,9 @@ export interface ValidationReportData {
     wave: number;
     targetHp: number;
     minDamage: number;
+    maxDamage?: number;
+    damageRollKillRate?: number;
+    critGuaranteed?: boolean;
     damageDeficit: number;
     npAfterBuffs: number;
     npDeficit: number;
@@ -143,6 +199,7 @@ export interface ValidationReportData {
     damageDeficit: number;
     npDeficit: number;
   };
+  probabilitySummary?: ValidationProbabilitySummary;
   unverifiedAssumptions: string[];
 }
 
@@ -541,7 +598,7 @@ export function registerVerifyBattleTools(
 
       // Prefer real headless Laplace kernel execution when formation + command (or prebuilt bundle) are provided.
       let kernelSummaries:
-        | Array<{ wave: number; lowDamage: number; npGain: number }>
+        | Array<{ wave: number; lowDamage: number; highDamage?: number; npGain: number; starsGain?: number }>
         | null = null;
       if (draftRec.data.formation && draftRec.data.autoskillCmd) {
         try {
@@ -567,7 +624,9 @@ export function registerVerifyBattleTools(
           kernelSummaries = kernelRes.waveSummaries.map((w) => ({
             wave: w.wave,
             lowDamage: w.lowDamage,
+            highDamage: w.highDamage,
             npGain: w.npGain,
+            starsGain: w.starsGain,
           }));
           useBattleSessionStore.getState().hydrateExternalSnapshot({
             sessionId: kernelRes.sessionId,
@@ -599,9 +658,14 @@ export function registerVerifyBattleTools(
 
         const kernelWave = kernelSummaries?.find((k) => k.wave === wp.wave);
         let minDamage: number;
+        let maxDamage: number;
         let npAfterBuffs: number;
         if (kernelWave) {
           minDamage = kernelWave.lowDamage;
+          maxDamage =
+            typeof kernelWave.highDamage === 'number' && kernelWave.highDamage > 0
+              ? kernelWave.highDamage
+              : estimateHighFromLowDamage(minDamage);
           npAfterBuffs = kernelWave.npGain > 0 ? kernelWave.npGain : wp.npGainPercent;
         } else {
           const attackerSlot = draftRec.data.slots.find((s) => s.position === wp.attackerPosition);
@@ -626,14 +690,25 @@ export function registerVerifyBattleTools(
           const skillFactor = 0.75 + 0.025 * avgSkill;
           const boardFactor = 1 + boardData.effectiveDamageBonusPercent / 100;
           const minRollFactor = 0.9;
+          const maxRollFactor = 1.1;
 
           minDamage = Math.round(
             wp.baseNpDamageAtNp1 * npScale * skillFactor * boardFactor * minRollFactor,
           );
+          maxDamage = Math.round(
+            wp.baseNpDamageAtNp1 * npScale * skillFactor * boardFactor * maxRollFactor,
+          );
           npAfterBuffs = wp.npGainPercent;
         }
+        const damageRollKillRate = computeDamageRollKillRate(minDamage, maxDamage, targetHp);
+        const critGuaranteed =
+          typeof wp.starsAvailable === 'number'
+            ? isCritGuaranteed(wp.starsAvailable)
+            : typeof kernelWave?.starsGain === 'number' && kernelWave.starsGain > 0
+              ? isCritGuaranteed(kernelWave.starsGain)
+              : undefined;
         const damageDeficit = Math.max(0, targetHp - minDamage);
-        const npDeficit = Math.max(0, 100 - npAfterBuffs);
+        const npDeficit = computeNpDeficitWithFgoRounding(npAfterBuffs);
         const passed = damageDeficit === 0 && npDeficit === 0 && !wp.usesUnsupportedMechanic;
 
         if (!passed && !firstFailure) {
@@ -665,6 +740,9 @@ export function registerVerifyBattleTools(
           wave: wp.wave,
           targetHp,
           minDamage,
+          maxDamage,
+          damageRollKillRate: Number(damageRollKillRate.toFixed(4)),
+          ...(critGuaranteed !== undefined ? { critGuaranteed } : {}),
           damageDeficit,
           npAfterBuffs,
           npDeficit,
@@ -672,6 +750,105 @@ export function registerVerifyBattleTools(
           note: wp.usesUnsupportedMechanic,
         });
       }
+
+      // Compute exact combined probability summary:
+      // - Uniform [0.9, 1.1) damage-roll kill rate across waves
+      // - Exact C(15,5) conditional hand coverage WITH FGO Order Change slot card-count preservation
+      // - Non-100% buff stability rate & >=50-star guaranteed crit check
+      const combinedDamageRollKillRate = waveResults.reduce(
+        (acc, w) => acc * (w.damageRollKillRate ?? (w.passed ? 1 : 0)),
+        1,
+      );
+      const buffStabilityRate = draftRec.data.wavesPlan.reduce(
+        (acc, w) =>
+          acc *
+          (typeof w.buffSuccessRate === 'number' && Number.isFinite(w.buffSuccessRate)
+            ? Math.max(0, Math.min(1, w.buffSuccessRate))
+            : 1),
+        1,
+      );
+      const starCheckedWaves = waveResults.filter((w) => w.critGuaranteed !== undefined);
+      const critGuaranteedAllWaves =
+        starCheckedWaves.length > 0 ? starCheckedWaves.every((w) => w.critGuaranteed === true) : null;
+
+      let conditionalReport: ConditionalHandEnumerationReport | undefined;
+      if (draftRec.data.conditionalBattle && draftRec.data.conditionalBattle.turns.length > 0) {
+        const roster = draftRec.data.formation
+          ? buildFormationRoster(draftRec.data.formation)
+          : {
+              frontline: [0, 1, 2].map((idx) => {
+                const s = draftRec.data.slots.find((sl) => sl.position === idx + 1);
+                return s
+                  ? {
+                      instanceId: s.instanceId ?? `slot-${idx + 1}`,
+                      svtId: s.servantId ?? null,
+                      memberType: (s.role === 'support' ? 'player_support' : s.role === 'npc' ? 'story_npc' : 'own') as
+                        | 'own'
+                        | 'player_support'
+                        | 'story_npc',
+                      isSupport: s.role === 'support' || s.role === 'npc',
+                      identityKnown: typeof s.servantId === 'number',
+                      isOccupied: true,
+                      initialSlot: idx,
+                    }
+                  : null;
+              }),
+              backline: [3, 4, 5].map((idx) => {
+                const s = draftRec.data.slots.find((sl) => sl.position === idx + 1);
+                return s
+                  ? {
+                      instanceId: s.instanceId ?? `slot-${idx + 1}`,
+                      svtId: s.servantId ?? null,
+                      memberType: (s.role === 'support' ? 'player_support' : s.role === 'npc' ? 'story_npc' : 'own') as
+                        | 'own'
+                        | 'player_support'
+                        | 'story_npc',
+                      isSupport: s.role === 'support' || s.role === 'npc',
+                      identityKnown: typeof s.servantId === 'number',
+                      isOccupied: true,
+                      initialSlot: idx,
+                    }
+                  : null;
+              }),
+              retreated: [],
+            };
+        conditionalReport = evaluateConditionalPlanSuccessRate({
+          plan: draftRec.data.conditionalBattle,
+          turnIndex: 0,
+          roster,
+          servantDecks: draftRec.data.servantDecks,
+          orderChangeColorMode: draftRec.data.orderChangeColorMode,
+          banishedInstanceIds: draftRec.data.banishedInstanceIds,
+          incapacitatedInstanceIds: draftRec.data.incapacitatedInstanceIds,
+          starsAvailable: draftRec.data.wavesPlan[0]?.starsAvailable,
+          baseKillProbability: combinedDamageRollKillRate,
+          baseBuffSuccessRate: buffStabilityRate,
+        });
+        if (conditionalReport.usedOrderChange && conditionalReport.orderChangeColorMode === 'index_map') {
+          unverifiedAssumptions.push(
+            tai(
+              'ai.tools.battle.assumeOrderChangeColorIndex',
+              '换人后换入从者卡色暂按 Q→A→B 索引 0..4 一一对应估算（客户端实机复核待补项 MECH-1）',
+            ),
+          );
+        }
+      }
+
+      const conditionalHandCoverageRate = conditionalReport ? conditionalReport.handCoverageRate : 1;
+      const overallSuccessRate = conditionalReport
+        ? conditionalReport.overallSuccessRate
+        : combinedDamageRollKillRate * buffStabilityRate;
+
+      const probabilitySummary: ValidationProbabilitySummary = {
+        overallSuccessRate: Number(overallSuccessRate.toFixed(4)),
+        damageRollKillRate: Number(combinedDamageRollKillRate.toFixed(4)),
+        conditionalHandCoverageRate: Number(conditionalHandCoverageRate.toFixed(4)),
+        orderChangePreservedCardCount: Boolean(conditionalReport?.orderChangePreservedCardCount),
+        ...(conditionalReport ? { orderChangeColorMode: conditionalReport.orderChangeColorMode } : {}),
+        buffStabilityRate: Number(buffStabilityRate.toFixed(4)),
+        critGuaranteedAllWaves,
+        ...(conditionalReport ? { conditionalReport } : {}),
+      };
 
       let outcome: ValidationReportData['outcome'];
       if (!validateData.capabilityMatrix.simulationSupported) {
@@ -696,6 +873,7 @@ export function registerVerifyBattleTools(
         boardComparison: boardData,
         waveResults,
         firstFailure,
+        probabilitySummary,
         unverifiedAssumptions,
       };
 
@@ -803,6 +981,21 @@ export function registerVerifyBattleTools(
           }),
         );
       }
+      if (r.probabilitySummary) {
+        const ps = r.probabilitySummary;
+        lines.push(
+          tai(
+            'ai.tools.battle.explainProbability',
+            '成功率估算: 综合={{overall}}%（乱数击杀={{kill}}% / 条件手牌覆盖={{hand}}% / 强化稳定={{buff}}%）',
+            {
+              overall: (ps.overallSuccessRate * 100).toFixed(1),
+              kill: (ps.damageRollKillRate * 100).toFixed(1),
+              hand: (ps.conditionalHandCoverageRate * 100).toFixed(1),
+              buff: (ps.buffStabilityRate * 100).toFixed(1),
+            },
+          ),
+        );
+      }
       if (r.missingFields.length > 0) {
         lines.push(
           tai('ai.tools.battle.explainMissing', '缺项: {{fields}}', {
@@ -830,6 +1023,208 @@ export function registerVerifyBattleTools(
         },
         artifactRef: reportRec.refId,
         evidence: [reportRec.refId],
+      };
+    },
+  });
+
+  registry.register({
+    name: 'battle.rankCardOrders',
+    label: tai('ai.tools.battle.rankCardsLabel', '求解最优 3 卡出卡顺序（最高伤害/回收）'),
+    description:
+      'Exhaustively rank all ordered 3-card permutations P(M, 3) for a dealt hand + usable NPs to find the highest 0.9x floor damage, expected average damage (with crit), or NP/star refund order. Prefers the real headless Laplace kernel when a BattleDraft+QuestRef bundle or active Laplace session is available; otherwise uses the exact Chaldea-aligned FGO analytical formula.',
+    effect: 'local_compute',
+    allowedScopes: ['chat', 'mcp'],
+    parameters: {
+      type: 'object',
+      properties: {
+        questRef: { type: 'string', description: 'Optional ArtifactRef for QuestRef when running on Laplace kernel' },
+        draftRef: { type: 'string', description: 'Optional ArtifactRef for BattleDraft containing formation/battleBundle' },
+        useActiveLaplaceSession: {
+          type: 'boolean',
+          description: 'If true, rank cards against the currently active BattleSessionStore Laplace session snapshot',
+        },
+        preAttackActions: {
+          type: 'array',
+          description: 'Optional BattleStepAction[] executed on Laplace kernel before enumerating attack cards',
+          items: { type: 'object' },
+        },
+        dealtFaceCards: {
+          type: 'array',
+          description: 'Optional explicit 5 dealt face cards for Laplace kernel mode ({actor, card, cardType, critRate?, actorName?})',
+          items: { type: 'object' },
+        },
+        usableNpActors: {
+          type: 'array',
+          description: 'Optional frontline actor indices (0..2) whose NP is ready in kernel mode',
+          items: { type: 'number' },
+        },
+        targetEnemy: { type: 'number', description: 'Optional enemy slot (0..5) to target in kernel mode' },
+        servants: {
+          type: 'array',
+          description: 'Servant stat/buff profiles for direct offline analytical formula mode (supports grandClass: saber|archer|lancer|rider|caster|assassin|berserker|extra1|extra2)',
+          items: { type: 'object' },
+        },
+        grandBattle: {
+          type: 'boolean',
+          description: 'Enable Grand Class Score (冠位星图) chain & per-attack stacking passives in analytical mode (auto-enabled if any servant specifies grandClass)',
+        },
+        cards: {
+          type: 'array',
+          description: 'Available face cards and NPs for direct offline analytical formula mode ({actor, card, color, critRate?})',
+          items: { type: 'object' },
+        },
+        targetHp: { type: 'number', description: 'Target enemy HP for [0.9, 1.1) kill probability calculation' },
+        starsAvailable: { type: 'number', description: 'Available crit stars (>= 50 guarantees 100% crit on all face cards)' },
+        objective: {
+          type: 'string',
+          enum: ['max_min_damage', 'max_avg_damage', 'max_kill_prob_then_np', 'max_np_gain', 'max_stars_gain'],
+        },
+        critMode: {
+          type: 'string',
+          enum: ['guaranteed_only', 'expected_crit', 'all_crit', 'none'],
+        },
+        minNpCount: { type: 'number', description: 'Require at least this many NPs in each ranked 3-card order (default 0)' },
+        topK: { type: 'number', description: 'How many top sequences to return (default 5)' },
+      },
+      additionalProperties: false,
+    },
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const objective = (params.objective as CardOrderObjective | undefined) ?? 'max_min_damage';
+      const critMode = (params.critMode as CardOrderCritMode | undefined) ?? 'expected_crit';
+      const topK = typeof params.topK === 'number' && params.topK > 0 ? Math.min(20, Math.floor(params.topK)) : 5;
+      const minNpCount = typeof params.minNpCount === 'number' && params.minNpCount >= 0 ? Math.floor(params.minNpCount) : 0;
+      const starsAvailable = typeof params.starsAvailable === 'number' ? params.starsAvailable : undefined;
+      const targetEnemy = typeof params.targetEnemy === 'number' ? params.targetEnemy : undefined;
+
+      let report: CardOrderRankingReport | null = null;
+      const evidence: string[] = [];
+
+      // Mode 1: Active Laplace session in store
+      if (params.useActiveLaplaceSession) {
+        const storeState = useBattleSessionStore.getState();
+        if (storeState.sessionId && storeState.snapshot) {
+          try {
+            report = await rankCardOrdersOnKernel({
+              sessionId: storeState.sessionId,
+              snapshot: storeState.snapshot,
+              dealtFaceCards: Array.isArray(params.dealtFaceCards)
+                ? (params.dealtFaceCards as KernelCardCandidate[])
+                : undefined,
+              usableNpActors: Array.isArray(params.usableNpActors)
+                ? (params.usableNpActors as number[])
+                : undefined,
+              targetEnemy,
+              starsAvailable,
+              objective,
+              critMode,
+              minNpCount,
+              topK,
+              client: kernelOptions?.client ?? getLaplaceWorkerClient(),
+            });
+            evidence.push(`laplace_session:${storeState.sessionId}`);
+          } catch {
+            report = null;
+          }
+        }
+      }
+
+      // Mode 2: Draft + Quest bundle on headless Laplace kernel
+      if (!report && params.draftRef && params.questRef) {
+        const draftRec = ctx.artifacts.get<BattleDraftData>(String(params.draftRef), ctx.scope);
+        const questRec = ctx.artifacts.get<QuestRefData>(String(params.questRef), ctx.scope);
+        evidence.push(`draft:${draftRec.refId}@v${draftRec.version}`, `quest:${questRec.refId}@v${questRec.version}`);
+        if (draftRec.data.formation) {
+          try {
+            const bundle =
+              draftRec.data.battleBundle ??
+              (await chaldeaBuildBattleBundle({
+                region: questRec.data.region.toLowerCase(),
+                formation: draftRec.data.formation,
+                questRef: {
+                  questId: questRec.data.questId,
+                  phase: questRec.data.phase,
+                  enemyHash: questRec.data.enemyHash ?? null,
+                  questName: questRec.data.name,
+                },
+              }));
+            report = await rankCardOrdersOnKernel({
+              bundle,
+              formation: draftRec.data.formation,
+              preAttackActions: Array.isArray(params.preAttackActions)
+                ? (params.preAttackActions as BattleStepAction[])
+                : undefined,
+              dealtFaceCards: Array.isArray(params.dealtFaceCards)
+                ? (params.dealtFaceCards as KernelCardCandidate[])
+                : undefined,
+              usableNpActors: Array.isArray(params.usableNpActors)
+                ? (params.usableNpActors as number[])
+                : undefined,
+              targetEnemy,
+              starsAvailable,
+              objective,
+              critMode,
+              minNpCount,
+              topK,
+              client: kernelOptions?.client ?? getLaplaceWorkerClient(),
+            });
+          } catch {
+            report = null;
+          }
+        }
+      }
+
+      // Mode 3: Direct analytical FGO formula solver (zero-worker, instant)
+      if (!report) {
+        const rawCards = Array.isArray(params.cards) ? (params.cards as AnalyticalCardInput[]) : [];
+        const rawServants = Array.isArray(params.servants) ? (params.servants as AnalyticalServantProfile[]) : [];
+        if (rawCards.length < 3) {
+          return {
+            status: 'incomplete',
+            summary: tai(
+              'ai.tools.battle.rankCardsIncomplete',
+              '缺少可用 Laplace 对局或至少 3 张指令卡输入，无法求解最优出卡顺序',
+            ),
+            missingFields: ['cards (at least 3) or active Laplace session / draftRef+questRef'],
+            evidence,
+          };
+        }
+        report = rankCardOrdersAnalytical({
+          servants: rawServants,
+          cards: rawCards,
+          targetHp: typeof params.targetHp === 'number' ? params.targetHp : 0,
+          starsAvailable,
+          grandBattle: typeof params.grandBattle === 'boolean' ? params.grandBattle : undefined,
+          objective,
+          critMode,
+          minNpCount,
+          topK,
+        });
+      }
+
+      const top1 = report.topOrders[0];
+      const summary = top1
+        ? tai(
+            'ai.tools.battle.rankCardsSummary',
+            '最优出卡({{engine}}, 共评估 {{evaluated}}/{{total}} 组): {{label}} — 0.9×保底 {{low}} / 期望均伤 {{avg}} / 峰值 {{high}} (NP {{np}} / 星 {{stars}})',
+            {
+              engine: report.engine === 'laplace_kernel' ? 'Laplace 真核' : 'FGO 解析公式',
+              evaluated: report.evaluatedPermutations,
+              total: report.totalPermutations,
+              label: top1.label,
+              low: top1.lowDamage.toLocaleString(),
+              avg: top1.avgDamage.toLocaleString(),
+              high: top1.highDamage.toLocaleString(),
+              np: top1.npGain,
+              stars: top1.starsGain,
+            },
+          )
+        : tai('ai.tools.battle.rankCardsEmpty', '未找到满足条件的 3 卡出卡组合');
+
+      return {
+        status: top1 ? 'ok' : 'failed',
+        summary,
+        data: report,
+        evidence,
       };
     },
   });

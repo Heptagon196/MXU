@@ -1045,3 +1045,51 @@ test('boot gate passes immediately on local Chaldea cache hit without blind 4.5s
   );
   assert.equal(isAutomationComponentReadyForBoot({ state: 'needs_repair' }), false);
 });
+
+test('automation_component provider detects error state with missing install as pending update instead of up_to_date', async () => {
+  let installCalls = 0;
+
+  await withMockTauriHost(
+    (cmd) => {
+      if (cmd === 'automation_component_status') {
+        return makeMockAutoStatus({
+          state: 'error',
+          installedVersion: null,
+          targetVersion: 'v6.1.0-rc.1-ocr-dabcd468',
+          downloadTotalBytes: 80_000_000,
+          lastError: 'Previous download failed',
+        });
+      }
+      if (cmd === 'automation_component_install') {
+        installCalls += 1;
+        return {
+          ok: true,
+          requiresRestart: false,
+          message: '安装成功',
+          status: makeMockAutoStatus({
+            state: 'ready',
+            installedVersion: 'v6.1.0-rc.1-ocr-dabcd468',
+            targetVersion: 'v6.1.0-rc.1-ocr-dabcd468',
+            maaLoaded: true,
+          }),
+        } satisfies ComponentActionResult;
+      }
+      return undefined;
+    },
+    async () => {
+      const autoProvider = createDefaultBackgroundUpdateProviders().find(
+        (p) => p.id === 'automation_component',
+      )!;
+
+      // On cellular, must surface awaiting_confirm rather than falsely marking up_to_date
+      await useBackgroundUpdateStore.getState().checkAll({
+        providers: [autoProvider],
+        detectNetwork: async () => CELLULAR_NETWORK,
+      });
+      assert.equal(installCalls, 0);
+      const item = useBackgroundUpdateStore.getState().items.automation_component;
+      assert.equal(item.status, 'awaiting_confirm');
+      assert.equal(item.availableVersion, 'v6.1.0-rc.1-ocr-dabcd468');
+    },
+  );
+});

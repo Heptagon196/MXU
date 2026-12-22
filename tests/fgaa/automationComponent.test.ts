@@ -17,6 +17,7 @@ import {
   type GitHubAcceleratorConfig,
 } from '../../src/fgaa/automationComponent.ts';
 import { useChaldeaDataStore } from '../../src/fgaa/chaldea/chaldeaDataStore.ts';
+import { useHostReadinessStore } from '../../src/fgaa/hostReadinessStore.ts';
 
 test('validateCustomProxyUrl enforces HTTPS, rejects credentials/query, and appends trailing slash', () => {
   assert.deepEqual(validateCustomProxyUrl('https://gh-proxy.com'), {
@@ -169,6 +170,8 @@ test('initAtAppBoot skips download immediately when component is already install
       assert.equal(st.bootGateActive, false);
       assert.equal(st.bootPhase, 'ready');
       assert.equal(called.includes('automation_component_install'), false);
+      // Ready fast-path must NOT wait on progress event listener registration.
+      assert.equal(called.includes('plugin:event|listen'), false);
     },
   );
 });
@@ -361,4 +364,129 @@ test('status watchdog uses >=5000ms safety margin and summarizeComponentErrorMes
   assert(condensed.length <= 280, `condensed length (${condensed.length}) must fit within 280 chars`);
   assert(condensed.includes('(+8)'), 'must report remaining failed file count (+8)');
   assert(condensed.includes('文件1'), 'must retain first failed item label');
+});
+
+test('initAtAppBoot defers cleanly before Android pathsReady and retries once pathsReady flips true', async () => {
+  let pathsInitialized = false;
+  let installCalls = 0;
+
+  await withMockTauriInvoke(
+    (cmd) => {
+      if (cmd === 'automation_component_status') {
+        if (!pathsInitialized) {
+          throw new Error('Mobile paths not initialized');
+        }
+        return makeMockStatus({ state: 'missing' });
+      }
+      if (cmd === 'automation_component_install') {
+        installCalls += 1;
+        return {
+          ok: true,
+          requiresRestart: false,
+          message: '安装成功',
+          status: makeMockStatus({
+            state: 'ready',
+            maaLoaded: true,
+            installedVersion: 'v6.1.0-rc.1-ocr-dabcd468',
+          }),
+        } satisfies ComponentActionResult;
+      }
+      return null;
+    },
+    async () => {
+      useHostReadinessStore.getState().resetForTests({ pathsReady: false });
+      useAutomationComponentStore.getState().resetForTests();
+
+      await useAutomationComponentStore.getState().initAtAppBoot();
+      assert.equal(useAutomationComponentStore.getState().bootStarted, false);
+      assert.equal(useAutomationComponentStore.getState().bootPhase, 'checking');
+      assert.equal(useAutomationComponentStore.getState().bootError, null);
+      assert.equal(installCalls, 0);
+
+      pathsInitialized = true;
+      useHostReadinessStore.getState().applySnapshot({
+        generation: 1,
+        ipcReady: true,
+        pathsReady: true,
+        configReady: true,
+        maaState: 'missing',
+      });
+      await useAutomationComponentStore.getState().initAtAppBoot();
+      assert.equal(installCalls, 1);
+      assert.equal(useAutomationComponentStore.getState().bootPhase, 'ready');
+      assert.equal(useAutomationComponentStore.getState().bootGateActive, false);
+      useHostReadinessStore.getState().resetForTests();
+    },
+  );
+});
+
+test('resuming automation download right after skip waits for cancelling install and starts a fresh download', async () => {
+  let installAttempt = 0;
+  let resolveFirstInstall: ((r: ComponentActionResult) => void) | null = null;
+  let cancelCalled = 0;
+
+  await withMockTauriInvoke(
+    (cmd) => {
+      if (cmd === 'automation_component_status') {
+        return makeMockStatus({ state: 'missing' });
+      }
+      if (cmd === 'automation_component_cancel') {
+        cancelCalled += 1;
+        return true;
+      }
+      if (cmd === 'automation_component_install') {
+        installAttempt += 1;
+        if (installAttempt === 1) {
+          return new Promise<ComponentActionResult>((resolve) => {
+            resolveFirstInstall = resolve;
+          });
+        }
+        return {
+          ok: true,
+          requiresRestart: false,
+          message: '安装成功',
+          status: makeMockStatus({
+            state: 'ready',
+            maaLoaded: true,
+            installedVersion: 'v6.1.0-rc.1-ocr-dabcd468',
+          }),
+        } satisfies ComponentActionResult;
+      }
+      return null;
+    },
+    async () => {
+      useHostReadinessStore.getState().resetForTests({ pathsReady: true });
+      useAutomationComponentStore.getState().resetForTests();
+
+      const firstBoot = useAutomationComponentStore.getState().initAtAppBoot();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(installAttempt, 1);
+
+      // User skips Maa while first install is still winding down.
+      useAutomationComponentStore.getState().skipBootDownload();
+      assert.equal(cancelCalled, 1);
+      assert.equal(useAutomationComponentStore.getState().bootSkipped, true);
+      assert.equal(useAutomationComponentStore.getState().bootGateActive, false);
+
+      // User immediately clicks "Download Now" on the skipped card before the cancelled IPC resolves.
+      const resumePromise = useAutomationComponentStore.getState().retryBootInstall();
+      assert.equal(useAutomationComponentStore.getState().bootSkipped, false);
+      assert.equal(useAutomationComponentStore.getState().bootGateActive, true);
+      assert.equal(useAutomationComponentStore.getState().bootPhase, 'downloading');
+
+      // First cancelled install settles after resume was requested; resume must launch attempt #2 cleanly.
+      resolveFirstInstall?.({
+        ok: false,
+        requiresRestart: false,
+        message: '已取消下载（已校验分块已保留）',
+        status: makeMockStatus({ state: 'missing', hasResumableCache: true }),
+      });
+
+      await Promise.all([firstBoot, resumePromise]);
+      assert.equal(installAttempt, 2, 'resume after skip must start a fresh install after cancel settles');
+      assert.equal(useAutomationComponentStore.getState().bootPhase, 'ready');
+      assert.equal(useAutomationComponentStore.getState().bootGateActive, false);
+      useHostReadinessStore.getState().resetForTests();
+    },
+  );
 });

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { nativeDocument, nativeStorage } from './nativeStorage';
-import { notifySyncDirty } from './sync/syncCoordinator';
+import { notifySyncDirty } from './sync/syncDirtyBus';
 import {
   loadLibrary,
   saveLibrary,

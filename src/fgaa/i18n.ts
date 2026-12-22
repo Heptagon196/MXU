@@ -1,150 +1,88 @@
-import i18n from '@/i18n';
-import zhCN from '@/i18n/locales/fgaa-zh-CN';
-import zhTW from '@/i18n/locales/fgaa-zh-TW';
-import enUS from '@/i18n/locales/fgaa-en-US';
-import jaJP from '@/i18n/locales/fgaa-ja-JP';
-import koKR from '@/i18n/locales/fgaa-ko-KR';
-import {
-  partyEditorZhCN,
-  partyEditorZhTW,
-  partyEditorEnUS,
-  partyEditorJaJP,
-  partyEditorKoKR,
-} from './partyEditorI18n';
-import {
-  conditionalBattleZhCN,
-  conditionalBattleZhTW,
-  conditionalBattleEnUS,
-  conditionalBattleJaJP,
-  conditionalBattleKoKR,
-} from './conditionalBattleI18n';
-import { aiZhCN, aiZhTW, aiEnUS, aiJaJP, aiKoKR } from './ai/aiI18n';
-import {
-  aiRuntimeZhCN,
-  aiRuntimeZhTW,
-  aiRuntimeEnUS,
-  aiRuntimeJaJP,
-  aiRuntimeKoKR,
-} from './ai/aiRuntimeI18n';
-import {
-  aiToolsZhCN,
-  aiToolsZhTW,
-  aiToolsEnUS,
-  aiToolsJaJP,
-  aiToolsKoKR,
-} from './ai/aiToolsI18n';
-import { syncZhCN, syncZhTW, syncEnUS, syncJaJP, syncKoKR } from './sync/syncI18n';
-import { ugcZhCN, ugcZhTW, ugcEnUS, ugcJaJP, ugcKoKR } from './ugc/ugcI18n';
-import { voiceZhCN, voiceZhTW, voiceEnUS, voiceJaJP, voiceKoKR } from './chaldea/voice/voiceI18n';
-import { wikiZhCN, wikiZhTW, wikiEnUS, wikiJaJP, wikiKoKR } from './chaldea/wikiI18n';
-import {
-  wikiLocZhCN,
-  wikiLocZhTW,
-  wikiLocEnUS,
-  wikiLocJaJP,
-  wikiLocKoKR,
-} from './chaldea/localization/wikiLocI18n';
-import {
-  laplaceZhCN,
-  laplaceZhTW,
-  laplaceEnUS,
-  laplaceJaJP,
-  laplaceKoKR,
-} from './laplace/laplaceI18n';
-import { coreUiZhCN, coreUiZhTW, coreUiEnUS, coreUiJaJP, coreUiKoKR } from './coreUiI18n';
-import {
-  updatesZhCN,
-  updatesZhTW,
-  updatesEnUS,
-  updatesJaJP,
-  updatesKoKR,
-} from './updates/updatesI18n';
+import i18n, {
+  normalizeSupportedLanguage,
+  registerLocaleLoader,
+  type SupportedLanguage,
+} from '@/i18n';
 
-const fgaaBundles = {
-  'zh-CN': [
-    zhCN,
-    partyEditorZhCN,
-    conditionalBattleZhCN,
-    aiZhCN,
-    aiRuntimeZhCN,
-    aiToolsZhCN,
-    syncZhCN,
-    ugcZhCN,
-    voiceZhCN,
-    wikiZhCN,
-    wikiLocZhCN,
-    laplaceZhCN,
-    coreUiZhCN,
-    updatesZhCN,
-  ],
-  'zh-TW': [
-    zhTW,
-    partyEditorZhTW,
-    conditionalBattleZhTW,
-    aiZhTW,
-    aiRuntimeZhTW,
-    aiToolsZhTW,
-    syncZhTW,
-    ugcZhTW,
-    voiceZhTW,
-    wikiZhTW,
-    wikiLocZhTW,
-    laplaceZhTW,
-    coreUiZhTW,
-    updatesZhTW,
-  ],
-  'en-US': [
-    enUS,
-    partyEditorEnUS,
-    conditionalBattleEnUS,
-    aiEnUS,
-    aiRuntimeEnUS,
-    aiToolsEnUS,
-    syncEnUS,
-    ugcEnUS,
-    voiceEnUS,
-    wikiEnUS,
-    wikiLocEnUS,
-    laplaceEnUS,
-    coreUiEnUS,
-    updatesEnUS,
-  ],
-  'ja-JP': [
-    jaJP,
-    partyEditorJaJP,
-    conditionalBattleJaJP,
-    aiJaJP,
-    aiRuntimeJaJP,
-    aiToolsJaJP,
-    syncJaJP,
-    ugcJaJP,
-    voiceJaJP,
-    wikiJaJP,
-    wikiLocJaJP,
-    laplaceJaJP,
-    coreUiJaJP,
-    updatesJaJP,
-  ],
-  'ko-KR': [
-    koKR,
-    partyEditorKoKR,
-    conditionalBattleKoKR,
-    aiKoKR,
-    aiRuntimeKoKR,
-    aiToolsKoKR,
-    syncKoKR,
-    ugcKoKR,
-    voiceKoKR,
-    wikiKoKR,
-    wikiLocKoKR,
-    laplaceKoKR,
-    coreUiKoKR,
-    updatesKoKR,
-  ],
-} as const;
+export type FgaaLocaleBundleModule = {
+  default: readonly Record<string, unknown>[];
+};
 
-for (const [locale, modules] of Object.entries(fgaaBundles)) {
-  modules.forEach((bundle, index) => {
-    i18n.addResourceBundle(locale, 'fgaa', bundle, index > 0, true);
-  });
+const FGAA_LOCALE_LOADERS: Record<SupportedLanguage, () => Promise<FgaaLocaleBundleModule>> = {
+  'zh-CN': () => import('./locales/zh-CN'),
+  'zh-TW': () => import('./locales/zh-TW'),
+  'en-US': () => import('./locales/en-US'),
+  'ja-JP': () => import('./locales/ja-JP'),
+  'ko-KR': () => import('./locales/ko-KR'),
+};
+
+const loadedFgaaLocales = new Set<SupportedLanguage>();
+const loadingFgaaLocales = new Map<SupportedLanguage, Promise<void>>();
+let fallbackPreloadScheduled = false;
+
+export function normalizeFgaaLocale(lang?: string | null): SupportedLanguage {
+  return normalizeSupportedLanguage(lang) ?? normalizeSupportedLanguage(i18n.language) ?? 'en-US';
 }
+
+export function isFgaaLocaleLoaded(lang: SupportedLanguage): boolean {
+  return loadedFgaaLocales.has(lang) && i18n.hasResourceBundle(lang, 'fgaa');
+}
+
+/**
+ * 按需加载指定语言的 FGAA 全量词条包（幂等 + 并发去重）。
+ * 若前一次加载失败，会自动清理 in-flight 记录以允许重试。
+ */
+export function ensureFgaaLocaleLoaded(lang?: string | null): Promise<void> {
+  const locale = normalizeFgaaLocale(lang);
+  if (isFgaaLocaleLoaded(locale)) {
+    return Promise.resolve();
+  }
+  const existing = loadingFgaaLocales.get(locale);
+  if (existing) {
+    return existing;
+  }
+
+  const loader = FGAA_LOCALE_LOADERS[locale];
+  const pending = loader()
+    .then((mod) => {
+      const bundles = mod.default;
+      bundles.forEach((bundle, index) => {
+        i18n.addResourceBundle(locale, 'fgaa', bundle, index > 0, true);
+      });
+      loadedFgaaLocales.add(locale);
+    })
+    .finally(() => {
+      loadingFgaaLocales.delete(locale);
+    });
+
+  loadingFgaaLocales.set(locale, pending);
+  return pending;
+}
+
+/**
+ * 当前语言非 en-US 时，在首屏渲染完成后空闲延后预加载 en-US 作为兜底词条，不阻塞启动。
+ */
+export function scheduleFgaaFallbackLocalePreload(
+  activeLang: SupportedLanguage,
+  delayMs = 2000,
+): void {
+  if (fallbackPreloadScheduled || activeLang === 'en-US' || isFgaaLocaleLoaded('en-US')) {
+    return;
+  }
+  fallbackPreloadScheduled = true;
+  if (typeof globalThis.setTimeout !== 'function') return;
+  const trigger = () => {
+    void ensureFgaaLocaleLoaded('en-US').catch(() => {});
+  };
+  globalThis.setTimeout(() => {
+    const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void })
+      .requestIdleCallback;
+    if (typeof ric === 'function') {
+      ric(trigger, { timeout: 2000 });
+    } else {
+      trigger();
+    }
+  }, delayMs);
+}
+
+registerLocaleLoader(ensureFgaaLocaleLoaded);

@@ -207,6 +207,7 @@ pub async fn start_web_server(
         .route("/startup-metrics", get(handle_get_startup_metrics))
         .route("/chaldea/status", get(handle_chaldea_status))
         .route("/chaldea/index", get(handle_chaldea_index))
+        .route("/chaldea/index/:section", get(handle_chaldea_index_section))
         .route("/chaldea/servant/:id", get(handle_chaldea_servant_detail))
         .route("/chaldea/servant/:id/lore", get(handle_chaldea_servant_lore))
         .route("/chaldea/ce/:id", get(handle_chaldea_ce_detail))
@@ -1675,6 +1676,29 @@ async fn handle_chaldea_index() -> impl IntoResponse {
     match crate::chaldea_data::get_wiki_index_impl() {
         Ok(payload) => (StatusCode::OK, Json(serde_json::to_value(payload).unwrap_or_default())).into_response(),
         Err(e) => (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn handle_chaldea_index_section(
+    axum::extract::Path(section): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match crate::chaldea_data::get_wiki_section_bytes(&section) {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            bytes,
+        )
+            .into_response(),
+        Err(e) if e.starts_with("invalid_section:") => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
     }
 }
 

@@ -6,6 +6,7 @@ import {
   ArrowLeftRight,
   Check,
   ChevronDown,
+  Crown,
   FastForward,
   GitBranch,
   GitMerge,
@@ -19,6 +20,7 @@ import {
   Trash2,
   Undo2,
   X,
+  Zap,
 } from 'lucide-react';
 import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
 import { CheckboxInput } from '@/components/FormControls';
@@ -27,6 +29,7 @@ import { BranchConvergeModal } from './BranchConvergeModal';
 import { BranchRouterModal } from './BranchRouterModal';
 import { CardPickEditorPanel } from './CardPickEditorPanel';
 import { CardPickProgramModal } from './CardPickProgramModal';
+import { buildMaxDamageCardPickForStage } from './cardOrderOptimizer';
 import { readChaldeaConfig, type ChaldeaRegion } from './chaldeaConfig';
 import {
   CONDITIONAL_BATTLE_VERSION,
@@ -247,6 +250,9 @@ export function FgoBattleStageEditor({
     buildDefaultPickProgram(),
   );
   const [cardPickModalOpen, setCardPickModalOpen] = useState(false);
+  const [forceGrandScore, setForceGrandScore] = useState(false);
+  const forceGrandTouchedRef = useRef(false);
+  const [autoOptimizeNote, setAutoOptimizeNote] = useState<string | null>(null);
   const [editingPickTarget, setEditingPickTarget] = useState<{
     segments: TreeBranchSegment[];
     index: number;
@@ -268,6 +274,15 @@ export function FgoBattleStageEditor({
     [configuration],
   );
   const formation = chaldeaState.kind === 'ready' ? (chaldeaState.value.formation ?? null) : null;
+  const hasGrandFormationSlot = useMemo(
+    () => Boolean(formation?.slots.some((s) => s.grandSvt)),
+    [formation],
+  );
+  useEffect(() => {
+    if (!forceGrandTouchedRef.current) {
+      setForceGrandScore(hasGrandFormationSlot);
+    }
+  }, [hasGrandFormationSlot]);
   const region: ChaldeaRegion =
     chaldeaState.kind === 'ready' && chaldeaState.value.region ? chaldeaState.value.region : 'cn';
   const partyState = useMemo(
@@ -820,6 +835,75 @@ export function FgoBattleStageEditor({
 
   const liveNormalCardsNeeded = Math.max(0, 3 - nps.length);
 
+  const handleAutoMaxDamageCards = () => {
+    const frontlineInput = ([0, 1, 2] as const).map((slotIndex) => {
+      const svt = snapshot.frontline[slotIndex];
+      if (!svt) return null;
+      const isGrand = Boolean(formation?.slots[svt.initialSlot]?.grandSvt);
+      return {
+        slotIndex,
+        name: svt.name || t('skill.servant', { number: slotIndex + 1 }),
+        classId: svt.classId,
+        npCardType: svt.npInfo?.card ?? null,
+        cards: svt.cards,
+        isGrand,
+      };
+    });
+    const classAdvantageBySlot = ([0, 1, 2] as const).map((slotIndex) => {
+      const svt = snapshot.frontline[slotIndex];
+      const aff = getClassAffinity(svt?.classId, activeEnemyClassId);
+      return aff === 'advantage' ? 2.0 : aff === 'disadvantage' ? 0.5 : 1.0;
+    });
+    const liveCards =
+      liveSim?.active && liveSim.state
+        ? liveSim.state.cards
+            .filter((c): c is typeof c & { card: number } => c.card !== 'np')
+            .slice(0, 5)
+            .map((c) => ({
+              actor: c.actor,
+              card: c.card,
+              cardType: c.cardType,
+              available: c.available,
+            }))
+        : undefined;
+
+    const result = buildMaxDamageCardPickForStage({
+      frontline: frontlineInput,
+      selectedNps: nps,
+      forceGrandScore,
+      liveCards,
+      classAdvantageBySlot,
+      instructionId: attackPickProgram.id,
+      expectedNextWave: attackPickProgram.expectedNextWave,
+    });
+
+    setNps(result.selectedNps);
+    setCards(result.cardsBeforeNp);
+    if (result.liveSelectedCards) {
+      setSimSelectedCards(result.liveSelectedCards);
+    }
+    setAttackPickProgram(result.program);
+    if (result.ruleCount > 0) {
+      setAttackAdvancedOpen(true);
+    }
+
+    const modeTag = result.grandClassApplied
+      ? t('conditionalBattle.attackAdvanced.autoMaxDamageGrandTag')
+      : t('conditionalBattle.attackAdvanced.autoMaxDamageNormalTag');
+    const summaryText = result.liveSelectedCards
+      ? t('conditionalBattle.attackAdvanced.autoMaxDamageAppliedLive', {
+          mode: modeTag,
+          summary: result.summaryLabel,
+        })
+      : t('conditionalBattle.attackAdvanced.autoMaxDamageApplied', {
+          mode: modeTag,
+          summary: result.summaryLabel,
+          count: result.ruleCount,
+        });
+    setAutoOptimizeNote(`${modeTag} · ${result.summaryLabel}`);
+    toast.success(summaryText);
+  };
+
   return (
     <>
       <ModalPortal>
@@ -1190,6 +1274,37 @@ export function FgoBattleStageEditor({
                         </div>
                       </div>
                     )}
+
+                  <div className="fgo-attack-optimize-bar">
+                    <div className="fgo-attack-optimize-actions">
+                      <button
+                        type="button"
+                        data-testid="stage-auto-max-damage-btn"
+                        className="fgo-tool-btn accent-action fgo-attack-optimize-btn"
+                        onClick={handleAutoMaxDamageCards}
+                      >
+                        <Zap size={13} className="shrink-0" />
+                        <span>{t('conditionalBattle.attackAdvanced.autoMaxDamage')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="stage-force-grand-score-toggle"
+                        className="fgo-attack-grand-toggle"
+                        aria-pressed={forceGrandScore}
+                        title={t('conditionalBattle.attackAdvanced.forceGrandScoreHint')}
+                        onClick={() => {
+                          forceGrandTouchedRef.current = true;
+                          setForceGrandScore((prev) => !prev);
+                        }}
+                      >
+                        <Crown size={13} className="shrink-0" />
+                        <span>{t('conditionalBattle.attackAdvanced.forceGrandScore')}</span>
+                      </button>
+                    </div>
+                    <span className="fgo-attack-optimize-hint">
+                      {autoOptimizeNote || t('conditionalBattle.attackAdvanced.forceGrandScoreHint')}
+                    </span>
+                  </div>
 
                   <div className="fgo-attack-advanced-box">
                     <button

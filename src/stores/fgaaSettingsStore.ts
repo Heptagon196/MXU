@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { nativeDocument, nativeStorage } from '@/fgaa/nativeStorage';
-import { notifySyncDirty } from '@/fgaa/sync/syncCoordinator';
+import { notifySyncDirty } from '@/fgaa/sync/syncDirtyBus';
 import {
   globalDefaults,
   loadGlobalsDocument,

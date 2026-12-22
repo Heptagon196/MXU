@@ -84,7 +84,14 @@ import { getApiBase } from '@/utils/backendApi';
 import { getAllLogsFromBackend } from '@/utils/logStdout';
 import { useMaaCallbackLogger, useMaaAgentLogger } from '@/utils/useMaaCallbackLogger';
 import i18n, { getInterfaceLangKey } from '@/i18n';
-import { applyTheme, resolveThemeMode, registerCustomAccent, clearCustomAccents } from '@/themes';
+import {
+  applyTheme,
+  hasAppliedTheme,
+  resolveThemeMode,
+  registerCustomAccent,
+  clearCustomAccents,
+} from '@/themes';
+import { hydrateInitialTheme } from '@/themes/bootCache';
 import { Toaster, toast } from 'sonner';
 import { loadWebUIAppearance, loadWebUILayout } from '@/services/appearanceStorage';
 import { mergeRuntimeLogs, removeLegacyPersistedRuntimeLogs } from '@/utils/runtimeLogMerge';
@@ -806,7 +813,13 @@ function AppContent({
   }, [projectInterface, language, interfaceTranslations, basePath]);
 
   // 加载 interface.json 和配置文件
-  const loadInterface = async () => {
+  interface StartupPrefetch {
+    interfacePromise: ReturnType<typeof autoLoadInterface>;
+    recoveryPromise: Promise<ConfigRecoveryNotice | null>;
+    autoStartPromise: Promise<boolean>;
+  }
+
+  const loadInterface = async (prefetched?: StartupPrefetch) => {
     // 加载期间先禁止自动持久化，避免空状态误写回配置文件
     setConfigPersistenceReady(false);
     setLoadingState('loading');
@@ -814,7 +827,24 @@ function AppContent({
 
     try {
       log.info('加载 interface.json...');
-      const result = await autoLoadInterface();
+      const recoveryPromise =
+        prefetched?.recoveryPromise ??
+        (isTauri()
+          ? invoke<ConfigRecoveryNotice | null>('take_config_recovery_notice').catch((err) => {
+              log.debug('获取后端配置自愈通知失败:', err);
+              return null;
+            })
+          : Promise.resolve(null));
+      const autoStartPromise =
+        prefetched?.autoStartPromise ??
+        (isTauri()
+          ? invoke<boolean>('is_autostart').catch((err) => {
+              log.warn('检查开机自启动状态失败:', err);
+              return false;
+            })
+          : Promise.resolve(false));
+
+      const result = await (prefetched ? prefetched.interfacePromise : autoLoadInterface());
       setProjectInterface(result.interface);
       // 资源目录可能被换掉：先失效图标 data URL 缓存，避免复用旧资源包的图标
       clearIconDataUrlCache();
@@ -828,9 +858,13 @@ function AppContent({
         setInterfaceTranslations(lang, trans);
       }
 
-      // 加载用户配置（mxu-{项目名}.json）- 从数据目录加载
+      // 加载用户配置（mxu-{项目名}.json）- 从数据目录加载，同时回收并行的后端自愈通知
       const projectName = result.interface.name;
-      let config = await loadConfig(result.dataPath, projectName);
+      const [loadedConfig, backendRecovery] = await Promise.all([
+        loadConfig(result.dataPath, projectName),
+        recoveryPromise,
+      ]);
+      let config = loadedConfig;
       for (const draft of getUnsavedConfigDrafts(projectName)) {
         toast.warning(t('config.unsavedDraft'), {
           duration: Infinity,
@@ -852,16 +886,6 @@ function AppContent({
       }
 
       // 配置读写统一由后端负责，自愈提示也从后端取走一次。
-      let backendRecovery: ConfigRecoveryNotice | null = null;
-      if (isTauri()) {
-        try {
-          backendRecovery = await invoke<ConfigRecoveryNotice | null>(
-            'take_config_recovery_notice',
-          );
-        } catch (err) {
-          log.debug('获取后端配置自愈通知失败:', err);
-        }
-      }
       const recovery = backendRecovery;
       if (recovery?.kind === 'restored') {
         toast.warning(t('config.recoveredFromBackup', { time: recovery.backupTime ?? '' }));
@@ -937,17 +961,10 @@ function AppContent({
         }
       }
 
-      // 主题已应用、窗口已定位，检查是否为自启动；自启动时默认保持隐藏
-      let isAutoStart = false;
-      if (isTauri()) {
-        try {
-          isAutoStart = await invoke<boolean>('is_autostart');
-          if (isAutoStart) {
-            useAppStore.getState().setIsAutoStartMode(true);
-          }
-        } catch (err) {
-          log.warn('检查开机自启动状态失败:', err);
-        }
+      // 主题已应用、窗口已定位，取用并行查询的自启动状态；自启动时默认保持隐藏
+      const isAutoStart = await autoStartPromise;
+      if (isAutoStart) {
+        useAppStore.getState().setIsAutoStartMode(true);
       }
 
       if (!isAutoStart) {
@@ -1068,7 +1085,6 @@ function AppContent({
       let isAutoRunOnLaunchMode = false;
       if (isTauri()) {
         try {
-          const isAutoStart = await invoke<boolean>('is_autostart');
           if (isAutoStart) {
             useAppStore.getState().setIsAutoStartMode(true);
           }
@@ -1300,6 +1316,7 @@ function AppContent({
           backgroundOpacity: localAppearance.backgroundOpacity,
           customAccents: localAppearance.customAccents || [],
         });
+        applyTheme(resolveThemeMode(localAppearance.theme), localAppearance.accentColor);
       }
       const localLayout = loadWebUILayout();
       if (localLayout) {
@@ -1317,30 +1334,54 @@ function AppContent({
         });
       }
     }
-    const { theme: initialTheme, accentColor: initialAccent } = useAppStore.getState();
-    const mode = resolveThemeMode(initialTheme);
-    applyTheme(mode, initialAccent);
+    // 仅在尚未应用过主题（如脱离 mountApp 单独挂载 App）时补做一次启动水合；
+    // 绝不用尚未 loadConfig 的 store 初始占位值（light/emerald）覆盖已生效的主题。
+    if (!hasAppliedTheme()) {
+      hydrateInitialTheme({
+        applyStore: ({ theme, accentColor }) => {
+          useAppStore.setState({ theme, accentColor });
+        },
+      });
+    }
 
-    // 先检查程序路径，有问题就弹窗不继续加载
+    // 并行拉起互不依赖的启动 IPC（路径校验、interface 加载、配置自愈通知、自启动标记），
+    // 显著提前桌面端 showWindow()，同时保留 BadPathModal 拦截与 isAutoStart 隐藏行为。
     const initApp = async () => {
       if (isTauri()) {
-        try {
-          const pathIssue = await invoke<string | null>('check_exe_path');
-          if (pathIssue) {
-            log.warn('检测到程序路径问题:', pathIssue);
-            setBadPathType(pathIssue as BadPathType);
-            setShowBadPathModal(true);
-            // 路径有问题就不继续加载了，但仍需显示窗口以呈现错误界面
-            showWindow();
-            return;
-          }
-        } catch (err) {
+        const pathCheckPromise = invoke<string | null>('check_exe_path').catch((err) => {
           log.warn('检查程序路径失败:', err);
+          return null;
+        });
+        const interfacePromise = autoLoadInterface();
+        void interfacePromise.catch(() => {});
+        const recoveryPromise = invoke<ConfigRecoveryNotice | null>(
+          'take_config_recovery_notice',
+        ).catch((err) => {
+          log.debug('获取后端配置自愈通知失败:', err);
+          return null;
+        });
+        const autoStartPromise = invoke<boolean>('is_autostart').catch((err) => {
+          log.warn('检查开机自启动状态失败:', err);
+          return false;
+        });
+
+        const pathIssue = await pathCheckPromise;
+        if (pathIssue) {
+          log.warn('检测到程序路径问题:', pathIssue);
+          setBadPathType(pathIssue as BadPathType);
+          setShowBadPathModal(true);
+          // 路径有问题就不继续加载了，但仍需显示窗口以呈现错误界面
+          showWindow();
+          return;
         }
+
+        // 路径没问题，复用已并行拉起的启动 IPC 继续加载 interface
+        void loadInterface({ interfacePromise, recoveryPromise, autoStartPromise });
+        return;
       }
 
-      // 路径没问题，继续加载 interface
-      loadInterface();
+      // 浏览器模式直接加载 interface
+      void loadInterface();
     };
 
     initApp();
@@ -2152,7 +2193,7 @@ function AppContent({
         badPathType={badPathType}
         displayTitle={displayTitle}
         displaySubtitle={displaySubtitle}
-        onRetry={loadInterface}
+        onRetry={() => void loadInterface()}
       />
     );
   }

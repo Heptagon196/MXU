@@ -226,6 +226,38 @@ export interface WikiTraitLink {
   expr: TraitExprNode;
 }
 
+export type WikiIndexSection = 'core' | 'craftEssences' | 'items' | 'misc' | 'enemies';
+
+export const ALL_WIKI_INDEX_SECTIONS: readonly WikiIndexSection[] = [
+  'core',
+  'craftEssences',
+  'items',
+  'misc',
+  'enemies',
+] as const;
+
+export type WikiSectionStateMap = Record<WikiIndexSection, boolean>;
+
+function createEmptySectionMap(): WikiSectionStateMap {
+  return {
+    core: false,
+    craftEssences: false,
+    items: false,
+    misc: false,
+    enemies: false,
+  };
+}
+
+function createAllLoadedSectionMap(): WikiSectionStateMap {
+  return {
+    core: true,
+    craftEssences: true,
+    items: true,
+    misc: true,
+    enemies: true,
+  };
+}
+
 export interface WikiIndexPayload {
   dataVersion: number;
   updatedUtc: string;
@@ -782,6 +814,226 @@ async function fetchIndexBackend(): Promise<WikiIndexPayload> {
   return (await resp.json()) as WikiIndexPayload;
 }
 
+type SectionFetchResult =
+  | { kind: 'section'; payload: Record<string, unknown> }
+  | { kind: 'legacyFull'; payload: WikiIndexPayload };
+
+function decodeSectionResponse(raw: unknown): Record<string, unknown> | null {
+  if (raw === null || raw === undefined) return null;
+  if (raw instanceof ArrayBuffer) {
+    const text = new TextDecoder().decode(new Uint8Array(raw));
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  }
+  if (ArrayBuffer.isView(raw)) {
+    const text = new TextDecoder().decode(
+      new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
+    );
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const parsed = JSON.parse(trimmed) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  return null;
+}
+
+function isValidLegacyWikiIndex(raw: unknown): raw is WikiIndexPayload {
+  return Boolean(
+    raw &&
+      typeof raw === 'object' &&
+      !Array.isArray(raw) &&
+      Array.isArray((raw as WikiIndexPayload).servants),
+  );
+}
+
+async function invokeWithTimeoutOnlyRetry<T>(
+  fn: () => Promise<T>,
+  timeoutMs: number,
+  maxAttempts: number,
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const p = fn();
+      void p.catch(() => {});
+      return await Promise.race([
+        p,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('IPC_TIMEOUT')), timeoutMs);
+        }),
+      ]);
+    } catch (err) {
+      lastError = err;
+      const isTimeout = err instanceof Error && err.message === 'IPC_TIMEOUT';
+      if (!isTimeout || attempt + 1 >= maxAttempts) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError ?? 'IPC_TIMEOUT'));
+}
+
+async function fetchWikiSectionBackend(section: WikiIndexSection): Promise<SectionFetchResult> {
+  if (isTauriRuntime()) {
+    let sectionErr: unknown = null;
+    try {
+      const raw = await invokeWithTimeoutOnlyRetry(
+        () => invoke<unknown>('chaldea_get_wiki_section', { section }),
+        6000,
+        2,
+      );
+      const decoded = decodeSectionResponse(raw);
+      if (decoded) {
+        return { kind: 'section', payload: decoded };
+      }
+    } catch (err) {
+      sectionErr = err;
+    }
+
+    // Backward-compatible fallback for legacy mocks or hosts that only implement `chaldea_get_wiki_index`.
+    try {
+      const legacy = await fetchIndexBackend();
+      if (isValidLegacyWikiIndex(legacy)) {
+        return { kind: 'legacyFull', payload: legacy };
+      }
+    } catch (legacyErr) {
+      throw sectionErr ?? legacyErr;
+    }
+
+    throw sectionErr ?? new Error(`Empty response for wiki section "${section}"`);
+  }
+
+  const resp = await fetch(`/api/chaldea/index/${encodeURIComponent(section)}`);
+  if (resp.ok) {
+    const raw = (await resp.json()) as unknown;
+    const decoded = decodeSectionResponse(raw);
+    if (decoded) {
+      return { kind: 'section', payload: decoded };
+    }
+  }
+  if (resp.status === 404 || resp.status === 405) {
+    const legacy = await fetchIndexBackend();
+    if (isValidLegacyWikiIndex(legacy)) {
+      return { kind: 'legacyFull', payload: legacy };
+    }
+  }
+  throw new Error(`HTTP ${resp.status}`);
+}
+
+function createBaseWikiIndex(
+  meta: {
+    dataVersion?: number;
+    updatedUtc?: string;
+    atlasMirrorCn?: boolean;
+  },
+  fallbackStatus: ChaldeaDataStatus,
+): WikiIndexPayload {
+  return {
+    dataVersion: meta.dataVersion ?? fallbackStatus.dataVersion ?? 0,
+    updatedUtc: meta.updatedUtc ?? fallbackStatus.updatedUtc ?? '',
+    atlasMirrorCn: meta.atlasMirrorCn ?? fallbackStatus.atlasMirrorCn,
+    servants: [],
+    enemies: [],
+    traitCatalog: [],
+    craftEssences: [],
+    items: [],
+    mysticCodes: [],
+    commandCodes: [],
+    classNames: {},
+  };
+}
+
+function mergeSectionIntoWikiIndex(
+  prev: WikiIndexPayload | null,
+  section: WikiIndexSection,
+  raw: Record<string, unknown>,
+  status: ChaldeaDataStatus,
+): WikiIndexPayload {
+  const incomingVersion = typeof raw.dataVersion === 'number' ? raw.dataVersion : undefined;
+  const incomingUpdatedUtc = typeof raw.updatedUtc === 'string' ? raw.updatedUtc : undefined;
+  const incomingAtlasMirrorCn =
+    typeof raw.atlasMirrorCn === 'boolean' ? raw.atlasMirrorCn : undefined;
+
+  const base: WikiIndexPayload = prev
+    ? {
+        ...prev,
+        ...(incomingVersion !== undefined ? { dataVersion: incomingVersion } : {}),
+        ...(incomingUpdatedUtc !== undefined ? { updatedUtc: incomingUpdatedUtc } : {}),
+        ...(incomingAtlasMirrorCn !== undefined ? { atlasMirrorCn: incomingAtlasMirrorCn } : {}),
+      }
+    : createBaseWikiIndex(
+        {
+          dataVersion: incomingVersion,
+          updatedUtc: incomingUpdatedUtc,
+          atlasMirrorCn: incomingAtlasMirrorCn,
+        },
+        status,
+      );
+
+  switch (section) {
+    case 'core':
+      return {
+        ...base,
+        servants: Array.isArray(raw.servants)
+          ? (raw.servants as WikiServantSummary[])
+          : base.servants,
+        traitCatalog: Array.isArray(raw.traitCatalog)
+          ? (raw.traitCatalog as WikiTraitCatalogEntry[])
+          : (base.traitCatalog ?? []),
+        classNames:
+          raw.classNames && typeof raw.classNames === 'object' && !Array.isArray(raw.classNames)
+            ? (raw.classNames as Record<string, string>)
+            : base.classNames,
+      };
+    case 'craftEssences':
+      return {
+        ...base,
+        craftEssences: Array.isArray(raw.craftEssences)
+          ? (raw.craftEssences as WikiCeSummary[])
+          : base.craftEssences,
+      };
+    case 'items':
+      return {
+        ...base,
+        items: Array.isArray(raw.items) ? (raw.items as WikiItemSummary[]) : base.items,
+      };
+    case 'misc':
+      return {
+        ...base,
+        mysticCodes: Array.isArray(raw.mysticCodes)
+          ? (raw.mysticCodes as WikiMysticCodeSummary[])
+          : base.mysticCodes,
+        commandCodes: Array.isArray(raw.commandCodes)
+          ? (raw.commandCodes as WikiCommandCodeSummary[])
+          : base.commandCodes,
+      };
+    case 'enemies':
+      return {
+        ...base,
+        enemies: Array.isArray(raw.enemies)
+          ? (raw.enemies as WikiEnemySummary[])
+          : (base.enemies ?? []),
+      };
+  }
+}
+
 const servantDetailCache = new Map<string, WikiServantDetail>();
 const skillDetailCache = new Map<string, WikiSkillDetail>();
 const ceDetailCache = new Map<string, WikiCeDetail>();
@@ -1060,6 +1312,8 @@ export async function fetchCommandCodeDetail(
 interface ChaldeaDataStore {
   status: ChaldeaDataStatus;
   wikiIndex: WikiIndexPayload | null;
+  loadedSections: WikiSectionStateMap;
+  loadingSections: WikiSectionStateMap;
   /** Active Wiki game server / data region for inspecting CN vs JP/NA/TW/KR release & buff data. */
   wikiRegion: WikiDataRegion;
   setWikiRegion: (region: WikiDataRegion) => void;
@@ -1072,6 +1326,7 @@ interface ChaldeaDataStore {
   backgroundUpdating: boolean;
   initAtAppBoot: () => Promise<void>;
   refreshIndex: () => Promise<WikiIndexPayload | null>;
+  ensureSection: (section: WikiIndexSection) => Promise<void>;
   syncData: (opts?: { force?: boolean; mirrorCn?: boolean; background?: boolean }) => Promise<void>;
   cancelSync: () => Promise<void>;
   clearCache: () => Promise<void>;
@@ -1083,6 +1338,8 @@ let statusUnlisten: UnlistenFn | null = null;
 let statusListenerPending: Promise<void> | null = null;
 let inFlightBoot: Promise<void> | null = null;
 let inFlightIndexRefresh: Promise<WikiIndexPayload | null> | null = null;
+const inFlightSections = new Map<WikiIndexSection, Promise<void>>();
+let indexGeneration = 0;
 let activeForegroundSyncSeq = 0;
 let userCancelledSync = false;
 
@@ -1154,6 +1411,8 @@ async function ensureStatusListener(): Promise<void> {
 export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
   status: DEFAULT_STATUS,
   wikiIndex: null,
+  loadedSections: createEmptySectionMap(),
+  loadingSections: createEmptySectionMap(),
   wikiRegion: readStoredWikiRegion(),
   setWikiRegion: (region) => {
     writeStoredWikiRegion(region);
@@ -1166,12 +1425,35 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
 
   refreshIndex: async () => {
     if (inFlightIndexRefresh) return inFlightIndexRefresh;
-    inFlightIndexRefresh = (async () => {
+    const gen = ++indexGeneration;
+    inFlightSections.clear();
+    set({
+      loadedSections: createEmptySectionMap(),
+      loadingSections: { ...createEmptySectionMap(), core: true },
+    });
+
+    let refreshTask!: Promise<WikiIndexPayload | null>;
+    refreshTask = (async () => {
       try {
         const t0 = performance.now();
-        const idx = await fetchIndexBackend();
+        const res = await fetchWikiSectionBackend('core');
+        if (gen !== indexGeneration) {
+          return get().wikiIndex;
+        }
         clearChaldeaDetailCaches();
-        set({ wikiIndex: idx });
+        const idx =
+          res.kind === 'legacyFull'
+            ? res.payload
+            : mergeSectionIntoWikiIndex(null, 'core', res.payload, get().status);
+        const loaded =
+          res.kind === 'legacyFull'
+            ? createAllLoadedSectionMap()
+            : { ...createEmptySectionMap(), core: true };
+        set({
+          wikiIndex: idx,
+          loadedSections: loaded,
+          loadingSections: createEmptySectionMap(),
+        });
         markStartup('chaldea_index_ready', {
           once: true,
           durationMs: performance.now() - t0,
@@ -1179,17 +1461,82 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
             servants: idx.servants.length,
             craftEssences: idx.craftEssences.length,
             items: idx.items.length,
+            sectionMode: res.kind === 'section' ? 'core' : 'legacyFull',
             nativeRust: true,
           },
         });
         return idx;
       } catch {
+        if (gen === indexGeneration) {
+          set((prev) => ({
+            loadingSections: { ...prev.loadingSections, core: false },
+          }));
+        }
         return null;
       } finally {
-        inFlightIndexRefresh = null;
+        if (inFlightIndexRefresh === refreshTask) {
+          inFlightIndexRefresh = null;
+        }
       }
     })();
-    return inFlightIndexRefresh;
+
+    inFlightIndexRefresh = refreshTask;
+    return refreshTask;
+  },
+
+  ensureSection: async (section) => {
+    if (section === 'core') {
+      if (get().loadedSections.core && get().wikiIndex) return;
+      await get().refreshIndex();
+      return;
+    }
+
+    if (inFlightIndexRefresh) {
+      await inFlightIndexRefresh;
+    }
+
+    if (get().loadedSections[section] && get().wikiIndex) return;
+    const existing = inFlightSections.get(section);
+    if (existing) return existing;
+
+    const gen = indexGeneration;
+    set((prev) => ({
+      loadingSections: { ...prev.loadingSections, [section]: true },
+    }));
+
+    let sectionTask!: Promise<void>;
+    sectionTask = (async () => {
+      try {
+        const res = await fetchWikiSectionBackend(section);
+        if (gen !== indexGeneration) return;
+        if (res.kind === 'legacyFull') {
+          set({
+            wikiIndex: res.payload,
+            loadedSections: createAllLoadedSectionMap(),
+            loadingSections: createEmptySectionMap(),
+          });
+          return;
+        }
+        set((prev) => ({
+          wikiIndex: mergeSectionIntoWikiIndex(prev.wikiIndex, section, res.payload, prev.status),
+          loadedSections: { ...prev.loadedSections, [section]: true },
+          loadingSections: { ...prev.loadingSections, [section]: false },
+        }));
+      } catch {
+        if (gen === indexGeneration) {
+          set((prev) => ({
+            loadingSections: { ...prev.loadingSections, [section]: false },
+          }));
+        }
+      } finally {
+        if (inFlightSections.get(section) === sectionTask) {
+          inFlightSections.delete(section);
+        }
+      }
+    })();
+
+    inFlightSections.set(section, sectionTask);
+    return sectionTask;
   },
 
   initAtAppBoot: async () => {
@@ -1370,8 +1717,15 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
   clearCache: async () => {
     if (isTauriRuntime()) {
       const next = await invoke<ChaldeaDataStatus>('chaldea_clear_cache');
+      indexGeneration += 1;
+      inFlightSections.clear();
       clearChaldeaDetailCaches();
-      set({ status: next, wikiIndex: null });
+      set({
+        status: next,
+        wikiIndex: null,
+        loadedSections: createEmptySectionMap(),
+        loadingSections: createEmptySectionMap(),
+      });
     }
   },
 
@@ -1386,6 +1740,8 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
   resetForTests: (overrides) => {
     inFlightBoot = null;
     inFlightIndexRefresh = null;
+    inFlightSections.clear();
+    indexGeneration += 1;
     statusListenerPending = null;
     activeForegroundSyncSeq = 0;
     userCancelledSync = false;
@@ -1402,6 +1758,8 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
     set({
       status: { ...DEFAULT_STATUS },
       wikiIndex: null,
+      loadedSections: createEmptySectionMap(),
+      loadingSections: createEmptySectionMap(),
       bootGateActive: isTauriRuntime(),
       bootSkipped: false,
       bootStarted: false,

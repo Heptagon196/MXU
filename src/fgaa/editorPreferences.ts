@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { notifySyncDirty } from './sync/syncCoordinator';
+import { notifySyncDirty } from './sync/syncDirtyBus';
 
 export const editorPreferencesStorageKey = 'fgaa.editor-preferences.v1';
 

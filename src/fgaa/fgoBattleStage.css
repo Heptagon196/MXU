@@ -825,6 +825,77 @@
   background: var(--color-accent-light);
 }
 
+/* Attack Overlay One-Click Auto Max-Damage Bar */
+.fgo-attack-optimize-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  flex-shrink: 0;
+}
+
+.fgo-attack-optimize-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fgo-attack-optimize-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.fgo-attack-grand-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.fgo-attack-grand-toggle:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.fgo-attack-grand-toggle[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--color-accent) 60%, var(--color-border));
+  background: var(--color-accent-light);
+  color: var(--color-accent-text, var(--color-accent));
+}
+
+.fgo-attack-optimize-hint {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Attack Overlay Embedded Advanced Card Selection */
 .fgo-attack-advanced-box {
   display: flex;
@@ -1920,6 +1991,17 @@
   }
   .fgo-attack-body {
     gap: 6px;
+  }
+  .fgo-attack-optimize-bar {
+    padding: 4px 8px;
+    gap: 6px;
+    border-radius: 10px;
+  }
+  .fgo-attack-optimize-btn,
+  .fgo-attack-grand-toggle {
+    min-height: 26px;
+    padding: 0 8px;
+    font-size: 11px;
   }
   .fgo-attack-advanced-toggle {
     min-height: 30px;

@@ -190,6 +190,16 @@ export function WikiTraitFilterView({
   const wikiIndex = useChaldeaDataStore((s) => s.wikiIndex);
   const syncData = useChaldeaDataStore((s) => s.syncData);
   const status = useChaldeaDataStore((s) => s.status);
+  const ensureSection = useChaldeaDataStore((s) => s.ensureSection);
+  const enemiesLoaded = useChaldeaDataStore((s) => s.loadedSections.enemies);
+  const enemiesLoading = useChaldeaDataStore((s) => s.loadingSections.enemies);
+
+  // Lazy-load the enemies section (~349 KB) on demand when Trait Filter mounts or refreshes.
+  useEffect(() => {
+    if ((status.ready || wikiIndex) && !enemiesLoaded) {
+      void ensureSection('enemies');
+    }
+  }, [status.ready, wikiIndex, enemiesLoaded, ensureSection]);
 
   const [tokens, setTokens] = useState<TraitExprToken[]>(() => exprToTokens(initialExpr));
   const [cursor, setCursor] = useState<number>(() => exprToTokens(initialExpr).length);
@@ -311,7 +321,11 @@ export function WikiTraitFilterView({
 
   const allEnemies = useMemo<WikiEnemySummary[]>(() => wikiIndex?.enemies ?? [], [wikiIndex]);
   const needsEnemySync =
-    allEnemies.length <= 20 && status.phase !== 'downloading' && status.phase !== 'compiling';
+    enemiesLoaded &&
+    !enemiesLoading &&
+    allEnemies.length <= 20 &&
+    status.phase !== 'downloading' &&
+    status.phase !== 'compiling';
 
   const fieldRoleCounts = useMemo(() => {
     if (!hasFieldFilter) return { all: 0, create: 0, effect: 0 };

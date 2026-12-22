@@ -22,7 +22,7 @@ import {
   getLocalTimezone,
   transferScheduleExecutor,
 } from '@/services/scheduleService';
-import { notifySyncDirty } from '@/fgaa/sync/syncCoordinator';
+import { notifySyncDirty } from '@/fgaa/sync/syncDirtyBus';
 import clsx from 'clsx';
 import { ConfirmDialog } from './ConfirmDialog';
 
