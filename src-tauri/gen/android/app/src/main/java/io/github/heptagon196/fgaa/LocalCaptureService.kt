@@ -118,6 +118,8 @@ class LocalCaptureService : Service() {
             lastError = null
             lastHealthState = CaptureHealthState.WAITING_FIRST_FRAME
             lastRecoveryAction = CaptureRecoveryAction.NONE
+            RunControlsCoordinator.resetForegroundState()
+            RunControlsCoordinator.updateLocalAccessibilityOverlayState(true)
         } catch (error: Exception) {
             stopCapture(
                 error = error.message ?: "Unable to start screen capture",
@@ -363,6 +365,9 @@ class LocalCaptureService : Service() {
         )
         if (instance === this) instance = null
         if (sessionRequestId == requestId) requested = false
+        if (ownedCapture || instance == null) {
+            RunControlsCoordinator.updateLocalAccessibilityOverlayState(false)
+        }
     }
 
     fun stopCapture(
@@ -468,6 +473,7 @@ class LocalCaptureService : Service() {
             requestId++
             requested = false
             instance?.stopCapture(null)
+            RunControlsCoordinator.updateLocalAccessibilityOverlayState(false)
         }
 
         fun latestFrame(): Frame = frame ?: error("No screen capture frame available")

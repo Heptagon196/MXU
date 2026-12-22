@@ -814,6 +814,10 @@ struct InstalledComponentManifest {
     installed_at_epoch_ms: u64,
     source_mode: String,
     files: BTreeMap<String, String>,
+    /// Optional expected file sizes recorded on install/import for `<5ms` startup metadata checks.
+    /// Defaults to empty when loading manifests written by older builds (backwards-compatible).
+    #[serde(default)]
+    file_sizes: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -905,6 +909,10 @@ struct RuntimeCoordinator {
     last_route: Mutex<Option<(String, bool)>>,
     last_error: Mutex<Option<String>>,
     last_failures: Mutex<Vec<ComponentFailureItem>>,
+    /// Remembers `(active_version, missing, corrupt)` if a full SHA-256 verification detected
+    /// same-size disk tampering, so subsequent fast status polls keep reporting `NeedsRepair`
+    /// until repaired/reinstalled/rolled back.
+    last_tamper_report: Mutex<Option<(String, Vec<String>, Vec<String>)>>,
     /// Single-flight guard so concurrent connect/run/settings install calls share one operation.
     op_lock: tokio::sync::Mutex<()>,
 }
@@ -917,6 +925,7 @@ static COORDINATOR: LazyLock<RuntimeCoordinator> = LazyLock::new(|| RuntimeCoord
     last_route: Mutex::new(None),
     last_error: Mutex::new(None),
     last_failures: Mutex::new(Vec::new()),
+    last_tamper_report: Mutex::new(None),
     op_lock: tokio::sync::Mutex::const_new(()),
 });
 
@@ -1080,6 +1089,118 @@ fn dir_disk_bytes(root: &Path) -> u64 {
     total
 }
 
+fn core_maa_lib_rel_path() -> &'static str {
+    #[cfg(target_os = "android")]
+    {
+        "maafw/libMaaFramework.so"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "maafw/MaaFramework.dll"
+    }
+    #[cfg(not(any(target_os = "android", target_os = "windows")))]
+    {
+        "maafw/libMaaFramework.so"
+    }
+}
+
+fn read_installed_manifest_version(version_dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(version_dir.join("installed-manifest.json")).ok()?;
+    let manifest = serde_json::from_str::<InstalledComponentManifest>(&text).ok()?;
+    let ver = manifest.version.trim();
+    if ver.is_empty() {
+        None
+    } else {
+        Some(ver.to_string())
+    }
+}
+
+/// Fast structural & metadata verification (`<5ms`, zero file hashing) used on cold startup
+/// (`tauri::setup()` -> `resolve_active_maafw_dir()`) and status polling (`automation_component_status()`).
+/// Checks manifest JSON, safe relative paths, file existence, non-empty size, exact manifest
+/// `file_sizes` (when recorded), exact built-in `PINNED_OCR_FILES` byte sizes (when manifest
+/// matches the current OCR revision/version), and core Maa lib.
+fn verify_version_dir_fast(version_dir: &Path) -> (bool, Vec<String>, Vec<String>) {
+    let manifest_path = version_dir.join("installed-manifest.json");
+    let Ok(text) = fs::read_to_string(&manifest_path) else {
+        return (false, vec!["installed-manifest.json".into()], vec![]);
+    };
+    let Ok(manifest) = serde_json::from_str::<InstalledComponentManifest>(&text) else {
+        return (false, vec![], vec!["installed-manifest.json".into()]);
+    };
+    let mut missing = Vec::new();
+    let mut corrupt = Vec::new();
+    let enforce_current_pinned_ocr =
+        manifest.version == COMPONENT_VERSION || manifest.ocr_revision == OCR_REVISION;
+
+    for rel in manifest.files.keys() {
+        if validate_safe_rel_path(rel).is_err() {
+            corrupt.push(rel.clone());
+            continue;
+        }
+        let path = version_dir.join(rel);
+        let Ok(meta) = fs::metadata(&path) else {
+            missing.push(rel.clone());
+            continue;
+        };
+        if !meta.is_file() {
+            missing.push(rel.clone());
+            continue;
+        }
+        let actual_len = meta.len();
+        if let Some(&expected_len) = manifest.file_sizes.get(rel) {
+            if actual_len != expected_len {
+                corrupt.push(rel.clone());
+            }
+        } else if actual_len == 0 {
+            corrupt.push(rel.clone());
+        }
+    }
+
+    for ocr in PINNED_OCR_FILES {
+        let path = version_dir.join(ocr.relative_dest);
+        match fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                let len = meta.len();
+                let size_bad = if enforce_current_pinned_ocr {
+                    (ocr.size > 0 && len != ocr.size) || len == 0
+                } else {
+                    len == 0
+                };
+                if size_bad && !corrupt.iter().any(|c| c == ocr.relative_dest) {
+                    corrupt.push(ocr.relative_dest.to_string());
+                }
+            }
+            _ => {
+                if !missing.iter().any(|m| m == ocr.relative_dest) {
+                    missing.push(ocr.relative_dest.to_string());
+                }
+            }
+        }
+    }
+
+    let core_lib = core_maa_lib_rel_path();
+    match fs::metadata(version_dir.join(core_lib)) {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => {}
+        Ok(meta) if meta.is_file() => {
+            if !corrupt.iter().any(|c| c == core_lib) {
+                corrupt.push(core_lib.to_string());
+            }
+        }
+        _ => {
+            if !missing.iter().any(|m| m == core_lib) {
+                missing.push(core_lib.to_string());
+            }
+        }
+    }
+
+    let ok = missing.is_empty() && corrupt.is_empty();
+    (ok, missing, corrupt)
+}
+
+/// Full cryptographic SHA-256 integrity check of every file in `version_dir`.
+/// Used during `automation_component_verify`, `automation_component_install`,
+/// `automation_component_import_offline`, and `automation_component_rollback`.
 fn verify_version_dir(version_dir: &Path) -> (bool, Vec<String>, Vec<String>) {
     let manifest_path = version_dir.join("installed-manifest.json");
     let Ok(text) = fs::read_to_string(&manifest_path) else {
@@ -1108,14 +1229,22 @@ fn verify_version_dir(version_dir: &Path) -> (bool, Vec<String>, Vec<String>) {
         }
     }
 
-    // Ensure all pinned OCR files are present and match current built-in pinned digests.
+    // Ensure all pinned OCR files are present and match built-in digests when on current revision.
+    let enforce_current_pinned_ocr =
+        manifest.version == COMPONENT_VERSION || manifest.ocr_revision == OCR_REVISION;
     for ocr in PINNED_OCR_FILES {
         let path = version_dir.join(ocr.relative_dest);
         if !path.is_file() {
             if !missing.iter().any(|m| m == ocr.relative_dest) {
                 missing.push(ocr.relative_dest.to_string());
             }
-        } else if sha256_file(&path).ok().as_deref() != Some(ocr.sha256)
+        } else if enforce_current_pinned_ocr
+            && sha256_file(&path).ok().as_deref() != Some(ocr.sha256)
+            && !corrupt.iter().any(|c| c == ocr.relative_dest)
+        {
+            corrupt.push(ocr.relative_dest.to_string());
+        } else if !enforce_current_pinned_ocr
+            && !manifest.files.contains_key(ocr.relative_dest)
             && !corrupt.iter().any(|c| c == ocr.relative_dest)
         {
             corrupt.push(ocr.relative_dest.to_string());
@@ -1123,12 +1252,7 @@ fn verify_version_dir(version_dir: &Path) -> (bool, Vec<String>, Vec<String>) {
     }
 
     // Ensure the core platform Maa library exists.
-    #[cfg(target_os = "android")]
-    let core_lib = "maafw/libMaaFramework.so";
-    #[cfg(target_os = "windows")]
-    let core_lib = "maafw/MaaFramework.dll";
-    #[cfg(not(any(target_os = "android", target_os = "windows")))]
-    let core_lib = "maafw/libMaaFramework.so";
+    let core_lib = core_maa_lib_rel_path();
 
     if !version_dir.join(core_lib).is_file() && !missing.iter().any(|m| m == core_lib) {
         missing.push(core_lib.to_string());
@@ -1138,12 +1262,13 @@ fn verify_version_dir(version_dir: &Path) -> (bool, Vec<String>, Vec<String>) {
     (ok, missing, corrupt)
 }
 
-/// Resolve the active, verified Automation Component's `maafw` library directory if installed.
+/// Resolve the active Automation Component's `maafw` library directory using fast `<5ms`
+/// structural/size checks (safe for `tauri::setup()` main-thread startup path).
 pub fn resolve_active_maafw_dir() -> Option<PathBuf> {
     let data_dir = crate::commands::utils::get_app_data_dir().ok()?;
     let pointer = read_active_pointer(&data_dir)?;
     let version_dir = versions_dir(&data_dir).join(&pointer.active_version);
-    let (ok, _, _) = verify_version_dir(&version_dir);
+    let (ok, _, _) = verify_version_dir_fast(&version_dir);
     if ok {
         let dir = version_dir.join("maafw");
         if dir.is_dir() {
@@ -1153,13 +1278,13 @@ pub fn resolve_active_maafw_dir() -> Option<PathBuf> {
     None
 }
 
-/// Resolve the active, verified Automation Component's `resource` overlay directory
-/// (containing `model/ocr/...`) if installed and valid.
+/// Resolve the active Automation Component's `resource` overlay directory
+/// (containing `model/ocr/...`) using fast `<5ms` structural/size checks.
 pub fn resolve_active_ocr_resource_dir() -> Option<PathBuf> {
     let data_dir = crate::commands::utils::get_app_data_dir().ok()?;
     let pointer = read_active_pointer(&data_dir)?;
     let version_dir = versions_dir(&data_dir).join(&pointer.active_version);
-    let (ok, _, _) = verify_version_dir(&version_dir);
+    let (ok, _, _) = verify_version_dir_fast(&version_dir);
     if ok {
         let dir = version_dir.join("resource");
         if dir.join("model/ocr/det.onnx").is_file()
@@ -1204,7 +1329,7 @@ pub fn resolve_regional_ocr_overlay_dir() -> Option<PathBuf> {
 }
 
 /// Check whether a given base resource directory already contains valid pinned OCR models
-/// (for example in dev/debug workspaces).
+/// (full SHA-256 verification).
 pub fn resource_dir_has_valid_ocr(resource_dir: &Path) -> bool {
     PINNED_OCR_FILES.iter().all(|ocr| {
         let rel = ocr
@@ -1213,6 +1338,19 @@ pub fn resource_dir_has_valid_ocr(resource_dir: &Path) -> bool {
             .unwrap_or(ocr.relative_dest);
         let candidate = resource_dir.join(rel);
         candidate.is_file() && sha256_file(&candidate).ok().as_deref() == Some(ocr.sha256)
+    })
+}
+
+/// Fast `<1ms` metadata/size check for pinned OCR models in a dev/debug local workspace.
+fn resource_dir_has_valid_ocr_fast(resource_dir: &Path) -> bool {
+    PINNED_OCR_FILES.iter().all(|ocr| {
+        let rel = ocr
+            .relative_dest
+            .strip_prefix("resource/")
+            .unwrap_or(ocr.relative_dest);
+        let candidate = resource_dir.join(rel);
+        fs::metadata(&candidate)
+            .is_ok_and(|m| m.is_file() && ((ocr.size > 0 && m.len() == ocr.size) || (ocr.size == 0 && m.len() > 0)))
     })
 }
 
@@ -1795,6 +1933,7 @@ fn extract_verified_maa_archive(
     staging_root: &Path,
     platform: &str,
     recorded_files: &mut BTreeMap<String, String>,
+    recorded_sizes: &mut BTreeMap<String, u64>,
 ) -> Result<(), String> {
     use crate::app_lang::{current_app_lang, tr, AppLang};
     let file = File::open(archive_path).map_err(|e| {
@@ -1898,6 +2037,7 @@ fn extract_verified_maa_archive(
             let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(0o444));
         }
 
+        recorded_sizes.insert(target_rel.clone(), bytes.len() as u64);
         recorded_files.insert(target_rel, sha256_bytes(&bytes));
         extracted_count += 1;
     }
@@ -1957,8 +2097,15 @@ fn stage_and_activate_component(
     })?;
 
     let mut recorded_files = BTreeMap::new();
+    let mut recorded_sizes = BTreeMap::new();
     let stage_result: Result<(), String> = (|| {
-        extract_verified_maa_archive(maa_zip_path, &staging, platform, &mut recorded_files)?;
+        extract_verified_maa_archive(
+            maa_zip_path,
+            &staging,
+            platform,
+            &mut recorded_files,
+            &mut recorded_sizes,
+        )?;
 
         for ocr in PINNED_OCR_FILES {
             let src = ocr_sources.get(ocr.id).ok_or_else(|| {
@@ -1999,6 +2146,7 @@ fn stage_and_activate_component(
                     dest.display()
                 )
             })?;
+            recorded_sizes.insert(ocr.relative_dest.to_string(), bytes.len() as u64);
             recorded_files.insert(ocr.relative_dest.to_string(), actual);
         }
 
@@ -2013,6 +2161,7 @@ fn stage_and_activate_component(
             installed_at_epoch_ms: nonce,
             source_mode: source_mode.to_string(),
             files: recorded_files,
+            file_sizes: recorded_sizes,
         };
         let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
         fs::write(staging.join("installed-manifest.json"), manifest_bytes).map_err(|e| {
@@ -2067,6 +2216,9 @@ fn stage_and_activate_component(
         updated_at_epoch_ms: now_epoch_ms(),
     };
     write_active_pointer(data_dir, &new_pointer)?;
+    if let Ok(mut tamper) = COORDINATOR.last_tamper_report.lock() {
+        *tamper = None;
+    }
     Ok(final_dir)
 }
 
@@ -2183,6 +2335,13 @@ fn has_running_maa_tasks(app: &AppHandle) -> bool {
 }
 
 pub fn build_status_snapshot(data_dir: &Path) -> AutomationComponentStatus {
+    build_status_snapshot_with_mode(data_dir, false)
+}
+
+fn build_status_snapshot_with_mode(
+    data_dir: &Path,
+    full_hash_verify: bool,
+) -> AutomationComponentStatus {
     let (platform, arch) = current_platform_arch();
     let accelerator = load_accelerator_config(data_dir);
     let pointer = read_active_pointer(data_dir);
@@ -2217,7 +2376,19 @@ pub fn build_status_snapshot(data_dir: &Path) -> AutomationComponentStatus {
     let mut missing_files = Vec::new();
     let mut corrupt_files = Vec::new();
 
+    let verify_fn: fn(&Path) -> (bool, Vec<String>, Vec<String>) = if full_hash_verify {
+        verify_version_dir
+    } else {
+        verify_version_dir_fast
+    };
+
     let mut state = if COORDINATOR.busy.load(Ordering::SeqCst) {
+        if let Some(ptr) = pointer {
+            let active_dir = versions_dir(data_dir).join(&ptr.active_version);
+            installed_version = Some(
+                read_installed_manifest_version(&active_dir).unwrap_or(ptr.active_version),
+            );
+        }
         COORDINATOR
             .progress
             .lock()
@@ -2226,19 +2397,44 @@ pub fn build_status_snapshot(data_dir: &Path) -> AutomationComponentStatus {
             .unwrap_or(ComponentLifecycleState::Downloading)
     } else if let Some(ptr) = pointer {
         let active_dir = versions_dir(data_dir).join(&ptr.active_version);
+        let resolved_installed_version =
+            read_installed_manifest_version(&active_dir).unwrap_or_else(|| ptr.active_version.clone());
         if let Some(prev) = &ptr.previous_version {
             let prev_dir = versions_dir(data_dir).join(prev);
-            let (prev_ok, _, _) = verify_version_dir(&prev_dir);
+            // Status snapshot always uses fast check for previous_version availability;
+            // rollback itself performs full SHA-256 verification before activating.
+            let (prev_ok, _, _) = verify_version_dir_fast(&prev_dir);
             if prev_ok {
-                previous_version = Some(prev.clone());
+                previous_version = Some(
+                    read_installed_manifest_version(&prev_dir).unwrap_or_else(|| prev.clone()),
+                );
                 can_rollback = true;
             }
         }
-        let (ok, missing, corrupt) = verify_version_dir(&active_dir);
+        let (mut ok, mut missing, mut corrupt) = verify_fn(&active_dir);
+        if full_hash_verify {
+            if let Ok(mut slot) = COORDINATOR.last_tamper_report.lock() {
+                if ok {
+                    *slot = None;
+                } else {
+                    *slot = Some((ptr.active_version.clone(), missing.clone(), corrupt.clone()));
+                }
+            }
+        } else if ok {
+            if let Ok(slot) = COORDINATOR.last_tamper_report.lock() {
+                if let Some((ver, prev_missing, prev_corrupt)) = slot.as_ref() {
+                    if ver == &ptr.active_version && (!prev_missing.is_empty() || !prev_corrupt.is_empty()) {
+                        ok = false;
+                        missing = prev_missing.clone();
+                        corrupt = prev_corrupt.clone();
+                    }
+                }
+            }
+        }
         missing_files = missing;
         corrupt_files = corrupt;
         if ok {
-            installed_version = Some(ptr.active_version);
+            installed_version = Some(resolved_installed_version);
             maa_dir = Some(active_dir.join("maafw").to_string_lossy().to_string());
             ocr_resource_dir = Some(active_dir.join("resource").to_string_lossy().to_string());
             installed_disk_bytes = dir_disk_bytes(&active_dir);
@@ -2248,7 +2444,7 @@ pub fn build_status_snapshot(data_dir: &Path) -> AutomationComponentStatus {
                 ComponentLifecycleState::Installed
             }
         } else {
-            installed_version = Some(ptr.active_version);
+            installed_version = Some(resolved_installed_version);
             ComponentLifecycleState::NeedsRepair
         }
     } else {
@@ -2259,7 +2455,13 @@ pub fn build_status_snapshot(data_dir: &Path) -> AutomationComponentStatus {
         let dev_res = crate::commands::utils::get_exe_directory()
             .ok()
             .map(|d| d.join("resource"))
-            .filter(|p| resource_dir_has_valid_ocr(p));
+            .filter(|p| {
+                if full_hash_verify {
+                    resource_dir_has_valid_ocr(p)
+                } else {
+                    resource_dir_has_valid_ocr_fast(p)
+                }
+            });
         if let (Some(m), Some(r)) = (dev_maafw, dev_res) {
             maa_dir = Some(m.to_string_lossy().to_string());
             ocr_resource_dir = Some(r.to_string_lossy().to_string());
@@ -2620,19 +2822,7 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
             if let Ok(mut f) = COORDINATOR.last_failures.lock() {
                 *f = failures.clone();
             }
-            let sep = crate::app_lang::tr("；", "；", "; ", "；", "; ");
-            let summary = failures
-                .iter()
-                .map(|x| format!("{}: {}", x.label, x.reason))
-                .collect::<Vec<_>>()
-                .join(sep);
-            return Err(match crate::app_lang::current_app_lang() {
-                crate::app_lang::AppLang::ZhCn => format!("部分组件文件下载失败：{summary}"),
-                crate::app_lang::AppLang::ZhTw => format!("部分元件檔案下載失敗：{summary}"),
-                crate::app_lang::AppLang::EnUs => format!("Some component files failed to download: {summary}"),
-                crate::app_lang::AppLang::JaJp => format!("一部のコンポーネントファイルのダウンロードに失敗：{summary}"),
-                crate::app_lang::AppLang::KoKr => format!("일부 구성 요소 파일 다운로드 실패: {summary}"),
-            });
+            return Err(format_install_failures_summary(&failures));
         }
 
         // 3. Extract, verify digests, and atomically activate.
@@ -2672,6 +2862,7 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
             },
         );
 
+        let already_loaded_before_install = maa_framework::sys::loaded_library().is_some();
         let data_dir_clone = data_dir.clone();
         let maa_dest_clone = maa_dest.clone();
         let installed_dir = tokio::task::spawn_blocking(move || {
@@ -2679,6 +2870,9 @@ pub async fn automation_component_install(app: AppHandle) -> Result<ComponentAct
         })
         .await
         .map_err(|e| e.to_string())??;
+        if already_loaded_before_install {
+            COORDINATOR.requires_restart.store(true, Ordering::SeqCst);
+        }
 
         // 4. Load library & self-check resource + OCR models before marking usable.
         emit_progress(
@@ -2977,6 +3171,7 @@ pub async fn automation_component_import_offline(
         ocr_sources.insert(ocr.id.to_string(), found);
     }
 
+    let already_loaded_before_import = maa_framework::sys::loaded_library().is_some();
     COORDINATOR.busy.store(true, Ordering::SeqCst);
     let data_dir_clone = data_dir.clone();
     let stage_res = tokio::task::spawn_blocking(move || {
@@ -2986,15 +3181,20 @@ pub async fn automation_component_import_offline(
     .map_err(|e| e.to_string())?;
 
     let final_res = match stage_res {
-        Ok(installed_dir) => run_post_install_self_check(&app, &installed_dir)
-            .await
-            .map(|ver| match crate::app_lang::current_app_lang() {
-                crate::app_lang::AppLang::ZhCn => format!("离线导入并自检通过（MaaFramework {ver}）"),
-                crate::app_lang::AppLang::ZhTw => format!("離線匯入並自檢通過（MaaFramework {ver}）"),
-                crate::app_lang::AppLang::EnUs => format!("Offline import and self-check passed (MaaFramework {ver})"),
-                crate::app_lang::AppLang::JaJp => format!("オフラインインポートとセルフチェック完了（MaaFramework {ver}）"),
-                crate::app_lang::AppLang::KoKr => format!("오프라인 가져오기 및 자가 점검 완료 (MaaFramework {ver})"),
-            }),
+        Ok(installed_dir) => {
+            if already_loaded_before_import {
+                COORDINATOR.requires_restart.store(true, Ordering::SeqCst);
+            }
+            run_post_install_self_check(&app, &installed_dir)
+                .await
+                .map(|ver| match crate::app_lang::current_app_lang() {
+                    crate::app_lang::AppLang::ZhCn => format!("离线导入并自检通过（MaaFramework {ver}）"),
+                    crate::app_lang::AppLang::ZhTw => format!("離線匯入並自檢通過（MaaFramework {ver}）"),
+                    crate::app_lang::AppLang::EnUs => format!("Offline import and self-check passed (MaaFramework {ver})"),
+                    crate::app_lang::AppLang::JaJp => format!("オフラインインポートとセルフチェック完了（MaaFramework {ver}）"),
+                    crate::app_lang::AppLang::KoKr => format!("오프라인 가져오기 및 자가 점검 완료 (MaaFramework {ver})"),
+                })
+        }
         Err(e) => Err(e),
     };
     COORDINATOR.busy.store(false, Ordering::SeqCst);
@@ -3035,7 +3235,7 @@ pub async fn automation_component_verify(app: AppHandle) -> Result<ComponentActi
     let _op_guard = COORDINATOR.op_lock.lock().await;
     let data_dir = crate::commands::utils::get_app_data_dir()?;
     let Some(pointer) = read_active_pointer(&data_dir) else {
-        let status = build_status_snapshot(&data_dir);
+        let status = build_status_snapshot_with_mode(&data_dir, true);
         return Ok(ComponentActionResult {
             ok: matches!(
                 status.state,
@@ -3073,7 +3273,7 @@ pub async fn automation_component_verify(app: AppHandle) -> Result<ComponentActi
             if let Ok(mut e) = COORDINATOR.last_error.lock() {
                 *e = None;
             }
-            let status = build_status_snapshot(&data_dir);
+            let status = build_status_snapshot_with_mode(&data_dir, true);
             Ok(ComponentActionResult {
                 ok: true,
                 requires_restart: false,
@@ -3091,7 +3291,7 @@ pub async fn automation_component_verify(app: AppHandle) -> Result<ComponentActi
             if let Ok(mut e) = COORDINATOR.last_error.lock() {
                 *e = Some(err.clone());
             }
-            let status = build_status_snapshot(&data_dir);
+            let status = build_status_snapshot_with_mode(&data_dir, true);
             Ok(ComponentActionResult {
                 ok: false,
                 requires_restart: false,
@@ -3157,6 +3357,9 @@ pub async fn automation_component_rollback(app: AppHandle) -> Result<ComponentAc
         updated_at_epoch_ms: now_epoch_ms(),
     };
     write_active_pointer(&data_dir, &next_pointer)?;
+    if let Ok(mut tamper) = COORDINATOR.last_tamper_report.lock() {
+        *tamper = None;
+    }
 
     let already_loaded = maa_framework::sys::loaded_library().is_some();
     if already_loaded {
@@ -3185,6 +3388,94 @@ pub async fn automation_component_rollback(app: AppHandle) -> Result<ComponentAc
         },
         status,
     })
+}
+
+/// Strip raw `http(s)://...` URLs and clamp a single failure reason to a concise hint
+/// so multi-file download failures never produce an unreadable multi-URL wall on the splash screen.
+fn compact_failure_reason(raw: &str) -> String {
+    let mut out = String::new();
+    let mut rest = raw.trim();
+    while let Some(idx) = rest.find("http://").or_else(|| rest.find("https://")) {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx..];
+        let url_end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '}' | '"' | '\'' | ',' | ';'))
+            .unwrap_or(after.len());
+        rest = &after[url_end..];
+    }
+    out.push_str(rest);
+    let cleaned = out
+        .replace("for url ()", "")
+        .replace("()", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = cleaned.trim_end_matches([':', '：', ',', '，', ';', '；']).trim();
+    let mut clipped: String = trimmed.chars().take(110).collect();
+    if trimmed.chars().count() > 110 {
+        clipped.push('…');
+    }
+    clipped
+}
+
+/// Format a concise multi-file install failure summary showing the total failure count,
+/// the first 2 failed file names, and a compact reason hint (full per-file details remain
+/// structured in `status.failures`).
+fn format_install_failures_summary(failures: &[ComponentFailureItem]) -> String {
+    let count = failures.len();
+    let list_sep = crate::app_lang::tr("、", "、", ", ", "・", ", ");
+    let first_two = failures
+        .iter()
+        .take(2)
+        .map(|f| f.label.as_str())
+        .collect::<Vec<_>>()
+        .join(list_sep);
+    let reason_hint = failures
+        .first()
+        .map(|f| compact_failure_reason(&f.reason))
+        .unwrap_or_default();
+    let lang = crate::app_lang::current_app_lang();
+
+    if count <= 2 {
+        let base = match lang {
+            crate::app_lang::AppLang::ZhCn => format!("{count} 个组件文件下载失败（{first_two}）"),
+            crate::app_lang::AppLang::ZhTw => format!("{count} 個元件檔案下載失敗（{first_two}）"),
+            crate::app_lang::AppLang::EnUs => format!("{count} component file(s) failed to download ({first_two})"),
+            crate::app_lang::AppLang::JaJp => format!("{count} 件のコンポーネントファイルのダウンロードに失敗（{first_two}）"),
+            crate::app_lang::AppLang::KoKr => format!("구성 요소 파일 {count}개 다운로드 실패 ({first_two})"),
+        };
+        if reason_hint.is_empty() {
+            base
+        } else {
+            let colon = crate::app_lang::tr("：", "：", ": ", "：", ": ");
+            format!("{base}{colon}{reason_hint}")
+        }
+    } else {
+        let remaining = count - 2;
+        let base = match lang {
+            crate::app_lang::AppLang::ZhCn => {
+                format!("共 {count} 个组件文件下载失败（{first_two} 等，另 {remaining} 项）")
+            }
+            crate::app_lang::AppLang::ZhTw => {
+                format!("共 {count} 個元件檔案下載失敗（{first_two} 等，另 {remaining} 項）")
+            }
+            crate::app_lang::AppLang::EnUs => {
+                format!("{count} component files failed to download ({first_two}, and {remaining} more)")
+            }
+            crate::app_lang::AppLang::JaJp => {
+                format!("計 {count} 件のコンポーネントファイルのダウンロードに失敗（{first_two} ほか {remaining} 件）")
+            }
+            crate::app_lang::AppLang::KoKr => {
+                format!("총 {count}개 구성 요소 파일 다운로드 실패 ({first_two} 외 {remaining}개)")
+            }
+        };
+        if reason_hint.is_empty() {
+            base
+        } else {
+            let colon = crate::app_lang::tr("：", "：", ": ", "：", ": ");
+            format!("{base}{colon}{reason_hint}")
+        }
+    }
 }
 
 // ============================================================================
@@ -3272,5 +3563,243 @@ mod tests {
         let ocr_total: u64 = PINNED_OCR_FILES.iter().map(|f| f.size).sum();
         assert_eq!(ocr_total, 23_234_629);
         assert_eq!(PINNED_OCR_FILES.len(), 9);
+    }
+
+    #[test]
+    fn fast_verify_checks_structure_and_sizes_while_full_verify_catches_same_size_tamper() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        let version_name = "v-test-1";
+        let ver_dir = versions_dir(data_dir).join(version_name);
+        fs::create_dir_all(ver_dir.join("maafw")).unwrap();
+
+        let core_rel = core_maa_lib_rel_path();
+        let core_bytes = b"MZfake-maa-framework-binary-payload-1234567890";
+        fs::write(ver_dir.join(core_rel), core_bytes).unwrap();
+
+        let mut files = BTreeMap::new();
+        let mut file_sizes = BTreeMap::new();
+        files.insert(core_rel.to_string(), sha256_bytes(core_bytes));
+        file_sizes.insert(core_rel.to_string(), core_bytes.len() as u64);
+
+        // Create all 9 pinned OCR files with exact pinned byte lengths.
+        for ocr in PINNED_OCR_FILES {
+            let dest = ver_dir.join(ocr.relative_dest);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            let payload = vec![0x41u8; ocr.size as usize];
+            fs::write(&dest, &payload).unwrap();
+            files.insert(ocr.relative_dest.to_string(), sha256_bytes(&payload));
+            file_sizes.insert(ocr.relative_dest.to_string(), ocr.size);
+        }
+
+        let manifest = InstalledComponentManifest {
+            schema_version: 1,
+            component_id: COMPONENT_ID.into(),
+            version: COMPONENT_VERSION.into(),
+            maa_version: MAA_VERSION.into(),
+            ocr_revision: OCR_REVISION.into(),
+            platform: current_platform_arch().0.into(),
+            arch: current_platform_arch().1.into(),
+            installed_at_epoch_ms: 1,
+            source_mode: "test".into(),
+            files: files.clone(),
+            file_sizes: file_sizes.clone(),
+        };
+        fs::write(
+            ver_dir.join("installed-manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        write_active_pointer(
+            data_dir,
+            &ActiveComponentPointer {
+                schema_version: 1,
+                active_version: version_name.into(),
+                previous_version: None,
+                updated_at_epoch_ms: 1,
+            },
+        )
+        .unwrap();
+
+        // 1. Fast metadata check succeeds rapidly even though synthetic OCR payloads differ from real SHA-256.
+        let started = Instant::now();
+        let (fast_ok, fast_missing, fast_corrupt) = verify_version_dir_fast(&ver_dir);
+        let fast_ms = started.elapsed().as_millis();
+        assert!(fast_ok, "expected fast verify ok, missing={fast_missing:?}, corrupt={fast_corrupt:?}");
+        assert!(fast_ms < 500, "fast verify should be metadata-only (<500ms even on slow CI), took {fast_ms}ms");
+
+        // 2. Full SHA-256 verification catches same-size content tamper on OCR files (C3 guarantee).
+        let (full_ok, _, full_corrupt) = verify_version_dir(&ver_dir);
+        assert!(!full_ok);
+        assert!(
+            full_corrupt.iter().any(|c| c == "resource/model/ocr/det.onnx"),
+            "full SHA-256 verify must catch same-size tampered det.onnx: {full_corrupt:?}"
+        );
+
+        // 3. `build_status_snapshot_with_mode(..., true)` surfaces NeedsRepair + corrupt_files on tamper,
+        //    and subsequent fast `build_status_snapshot` remembers the tamper until cleared!
+        let full_status = build_status_snapshot_with_mode(data_dir, true);
+        assert_eq!(full_status.state, ComponentLifecycleState::NeedsRepair);
+        assert!(full_status.corrupt_files.iter().any(|c| c == "resource/model/ocr/det.onnx"));
+        let fast_after_tamper = build_status_snapshot(data_dir);
+        assert_eq!(fast_after_tamper.state, ComponentLifecycleState::NeedsRepair);
+        if let Ok(mut slot) = COORDINATOR.last_tamper_report.lock() {
+            *slot = None;
+        }
+
+        // 4. Size mismatch on core library is caught immediately even by fast check.
+        fs::write(ver_dir.join(core_rel), b"MZshort").unwrap();
+        let (size_ok, _, size_corrupt) = verify_version_dir_fast(&ver_dir);
+        assert!(!size_ok);
+        assert!(size_corrupt.iter().any(|c| c == core_rel));
+
+        // 5. Missing file is caught immediately by fast check.
+        fs::remove_file(ver_dir.join(core_rel)).unwrap();
+        let (miss_ok, miss_list, _) = verify_version_dir_fast(&ver_dir);
+        assert!(!miss_ok);
+        assert!(miss_list.iter().any(|m| m == core_rel));
+
+        // 6. Legacy manifest without `fileSizes` remains backwards-compatible.
+        fs::write(ver_dir.join(core_rel), core_bytes).unwrap();
+        let legacy_manifest = InstalledComponentManifest {
+            file_sizes: BTreeMap::new(),
+            ..manifest
+        };
+        fs::write(
+            ver_dir.join("installed-manifest.json"),
+            serde_json::to_vec_pretty(&legacy_manifest).unwrap(),
+        )
+        .unwrap();
+        let (legacy_ok, legacy_missing, legacy_corrupt) = verify_version_dir_fast(&ver_dir);
+        assert!(
+            legacy_ok,
+            "legacy manifest without fileSizes must pass fast check: missing={legacy_missing:?}, corrupt={legacy_corrupt:?}"
+        );
+    }
+
+    #[test]
+    fn install_failure_summary_is_concise_and_strips_url_wall() {
+        let failures: Vec<ComponentFailureItem> = (0..10)
+            .map(|i| ComponentFailureItem {
+                file_id: format!("file-{i}"),
+                label: format!("Component File #{i}"),
+                upstream_url: format!("https://github.com/MaaXYZ/example/releases/download/v1/file-{i}.bin"),
+                reason: format!(
+                    "[GitHub 直连] 网络请求失败: error sending request for url (https://github.com/MaaXYZ/example/releases/download/v1/file-{i}.bin)"
+                ),
+            })
+            .collect();
+
+        let msg = format_install_failures_summary(&failures);
+        assert!(msg.contains("10"), "must include total failure count: {msg}");
+        assert!(msg.contains("Component File #0"), "must include 1st failed file: {msg}");
+        assert!(msg.contains("Component File #1"), "must include 2nd failed file: {msg}");
+        assert!(!msg.contains("Component File #2"), "must NOT list all 10 files: {msg}");
+        assert!(!msg.contains("https://"), "must strip raw URL wall: {msg}");
+        assert!(msg.chars().count() < 260, "summary must stay concise, got {} chars: {msg}", msg.chars().count());
+    }
+
+    #[test]
+    fn status_snapshot_reports_manifest_version_for_current_and_older_valid_installs() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+
+        // Helper to seed a synthetic valid version directory with a nonce-suffixed folder name.
+        let seed_version = |folder_name: &str, logical_version: &str, ocr_rev: &str, ocr_len_override: Option<usize>| {
+            let ver_dir = versions_dir(data_dir).join(folder_name);
+            fs::create_dir_all(ver_dir.join("maafw")).unwrap();
+            let core_rel = core_maa_lib_rel_path();
+            let core_bytes = b"MZfake-maa-framework-binary-payload-9876543210";
+            fs::write(ver_dir.join(core_rel), core_bytes).unwrap();
+
+            let mut files = BTreeMap::new();
+            let mut file_sizes = BTreeMap::new();
+            files.insert(core_rel.to_string(), sha256_bytes(core_bytes));
+            file_sizes.insert(core_rel.to_string(), core_bytes.len() as u64);
+
+            for ocr in PINNED_OCR_FILES {
+                let dest = ver_dir.join(ocr.relative_dest);
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent).unwrap();
+                }
+                let payload_len = ocr_len_override.unwrap_or(ocr.size as usize);
+                let payload = vec![0x42u8; payload_len];
+                fs::write(&dest, &payload).unwrap();
+                files.insert(ocr.relative_dest.to_string(), sha256_bytes(&payload));
+                file_sizes.insert(ocr.relative_dest.to_string(), payload.len() as u64);
+            }
+
+            let manifest = InstalledComponentManifest {
+                schema_version: 1,
+                component_id: COMPONENT_ID.into(),
+                version: logical_version.into(),
+                maa_version: MAA_VERSION.into(),
+                ocr_revision: ocr_rev.into(),
+                platform: current_platform_arch().0.into(),
+                arch: current_platform_arch().1.into(),
+                installed_at_epoch_ms: 1,
+                source_mode: "test".into(),
+                files,
+                file_sizes,
+            };
+            fs::write(
+                ver_dir.join("installed-manifest.json"),
+                serde_json::to_vec_pretty(&manifest).unwrap(),
+            )
+            .unwrap();
+        };
+
+        // 1. Current version installed in nonce-suffixed folder matches target_version cleanly.
+        let current_folder = format!("{COMPONENT_VERSION}-1734739200000");
+        seed_version(&current_folder, COMPONENT_VERSION, OCR_REVISION, None);
+        write_active_pointer(
+            data_dir,
+            &ActiveComponentPointer {
+                schema_version: 1,
+                active_version: current_folder.clone(),
+                previous_version: None,
+                updated_at_epoch_ms: 1,
+            },
+        )
+        .unwrap();
+
+        let current_status = build_status_snapshot(data_dir);
+        assert_eq!(current_status.state, ComponentLifecycleState::Installed);
+        assert_eq!(
+            current_status.installed_version.as_deref(),
+            Some(COMPONENT_VERSION)
+        );
+        assert_eq!(current_status.target_version, COMPONENT_VERSION);
+        assert!(current_status.download_total_bytes > 0);
+
+        // 2. Older valid version (different version + different OCR revision/sizes) stays runnable
+        //    (Installed, not Missing/NeedsRepair) while exposing installed_version != target_version.
+        let older_version = "v6.0.0-ocr-00000000";
+        let older_folder = format!("{older_version}-1700000000000");
+        seed_version(&older_folder, older_version, "0000000000000000000000000000000000000000", Some(128));
+        write_active_pointer(
+            data_dir,
+            &ActiveComponentPointer {
+                schema_version: 1,
+                active_version: older_folder,
+                previous_version: Some(current_folder),
+                updated_at_epoch_ms: 2,
+            },
+        )
+        .unwrap();
+
+        let older_status = build_status_snapshot(data_dir);
+        assert_eq!(older_status.state, ComponentLifecycleState::Installed);
+        assert_eq!(older_status.installed_version.as_deref(), Some(older_version));
+        assert_eq!(older_status.target_version, COMPONENT_VERSION);
+        assert_ne!(
+            older_status.installed_version.as_deref(),
+            Some(older_status.target_version.as_str())
+        );
+        assert_eq!(older_status.previous_version.as_deref(), Some(COMPONENT_VERSION));
+        assert!(older_status.can_rollback);
+        assert!(older_status.download_total_bytes > 0);
     }
 }

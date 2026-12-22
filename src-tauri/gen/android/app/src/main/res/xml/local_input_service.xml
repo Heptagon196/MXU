@@ -1,5 +1,6 @@
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/local_input_description"
+    android:accessibilityEventTypes="typeWindowStateChanged"
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="false"
     android:notificationTimeout="100" />

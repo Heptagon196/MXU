@@ -1691,7 +1691,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     <div
       data-skin-slot="toolbar"
       className={clsx(
-        'fgaa-task-toolbar flex items-center justify-between px-3 py-2 bg-bg-secondary border-t border-border',
+        'fgaa-task-toolbar shrink-0 flex items-center justify-between px-3 py-2 bg-bg-secondary border-t border-border',
         className,
       )}
     >

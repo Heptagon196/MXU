@@ -102,7 +102,10 @@ export function AutomationComponentPromptModal({
         )}
 
         {lastMessage && (
-          <p role="status" className="rounded-lg bg-bg-primary px-3 py-2 text-xs text-text-secondary">
+          <p
+            role="status"
+            className="max-h-28 overflow-y-auto rounded-lg bg-bg-primary px-3 py-2 text-xs text-text-secondary [overflow-wrap:anywhere]"
+          >
             {lastMessage}
           </p>
         )}

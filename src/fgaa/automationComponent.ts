@@ -108,6 +108,34 @@ export const DEFAULT_ACCELERATOR_CONFIG: GitHubAcceleratorConfig = {
 const isTauriRuntime = () =>
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
+export const AUTOMATION_STATUS_TIMEOUT_MS = 5000;
+
+/**
+ * Condenses verbose multi-file component error strings (such as 10-URL offline walls)
+ * so startup splash cards and status banners remain readable without pushing action
+ * buttons off-screen.
+ */
+export function summarizeComponentErrorMessage(
+  raw: string | null | undefined,
+  maxChars = 280,
+): string {
+  const normalized = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  if (normalized.length <= maxChars) return normalized;
+
+  const segments = normalized
+    .split(/[;；]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (segments.length > 2) {
+    const head = segments.slice(0, 2).join('; ');
+    const suffix = ` (+${segments.length - 2})`;
+    const budget = Math.max(40, maxChars - suffix.length - 1);
+    return head.length > budget ? `${head.slice(0, budget).trimEnd()}…${suffix}` : `${head}${suffix}`;
+  }
+  return `${normalized.slice(0, Math.max(40, maxChars - 1)).trimEnd()}…`;
+}
+
 export function formatBytesMiB(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MiB';
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
@@ -158,9 +186,16 @@ export type ComponentGateOutcome = 'ready' | 'prompt_install' | 'defer_pending';
 export type AutomationBootPhase = 'checking' | 'downloading' | 'ready' | 'error' | 'skipped';
 
 export function isAutomationComponentReadyForBoot(
-  status: Pick<AutomationComponentStatus, 'state'> | null,
+  status:
+    | (Pick<AutomationComponentStatus, 'state'> &
+        Partial<Pick<AutomationComponentStatus, 'installedVersion'>>)
+    | null,
 ): boolean {
-  return status !== null && (status.state === 'ready' || status.state === 'installed');
+  if (!status) return false;
+  if (status.state === 'ready' || status.state === 'installed') {
+    return true;
+  }
+  return Boolean(status.installedVersion) && status.state !== 'missing';
 }
 
 export function resolveUnifiedBootGate(input: {
@@ -509,7 +544,7 @@ export const useAutomationComponentStore = create<AutomationComponentStoreState>
                       ),
                     ),
                   ),
-                2500,
+                AUTOMATION_STATUS_TIMEOUT_MS,
               );
             }),
           ]);

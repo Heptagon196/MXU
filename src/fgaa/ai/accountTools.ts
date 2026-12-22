@@ -1,7 +1,84 @@
 import type { AccountMemoryStore } from './accountMemory';
 import type { AccountSnapshotStore } from './accountSnapshot';
+import type { ArtifactStore } from './artifactStore';
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
+import type { ArtifactRef, ProfileScope } from './types';
+import type { AccountSnapshotData } from './verifyBattleTools';
 import { tai } from './aiLocaleText';
+
+/**
+ * Converts a live ProfileAccountSnapshot into the structured AccountSnapshotData
+ * format consumed by battle verification, matching, and optimization tools.
+ */
+export function buildAccountSnapshotData(
+  store: AccountSnapshotStore,
+  scope: ProfileScope,
+): AccountSnapshotData {
+  const snap = store.getOrCreate(scope);
+  const classBoardSquares: AccountSnapshotData['classBoardSquares'] = {};
+  for (const [k, b] of Object.entries(snap.classBoards)) {
+    classBoardSquares[k] = b.nodes;
+  }
+  const grandClassBoardSquares: AccountSnapshotData['grandClassBoardSquares'] = {};
+  for (const [k, b] of Object.entries(snap.grandClassBoards)) {
+    grandClassBoardSquares[k] = b.nodes;
+  }
+  return {
+    profileId: snap.profileId,
+    region: snap.region,
+    snapshotVersion: snap.version,
+    servants: Object.values(snap.servants).map((s) => ({
+      instanceId: s.instanceId,
+      servantId: s.servantId,
+      name: s.name,
+      level: s.level ?? 1,
+      npLevel: s.npLevel ?? 1,
+      skills: s.skills,
+      appendSkills: s.appendSkills,
+      skillUpgrades: s.skillUpgrades,
+      npUpgraded: s.npUpgraded,
+    })),
+    craftEssences: Object.values(snap.craftEssences).map((c) => ({
+      ceId: c.ceId,
+      name: c.name,
+      mlb: c.mlb === true,
+      count: c.count,
+      level: c.level ?? undefined,
+    })),
+    classBoardSquares,
+    grandClassBoardSquares,
+  };
+}
+
+/**
+ * Ensures an up-to-date `AccountSnapshot` artifact exists in ArtifactStore for the
+ * active profile/region, reusing the latest non-stale artifact when snapshotVersion matches.
+ */
+export function ensureAccountSnapshotArtifact(
+  store: AccountSnapshotStore,
+  artifacts: ArtifactStore,
+  scope: ProfileScope,
+  source: string,
+): ArtifactRef {
+  const data = buildAccountSnapshotData(store, scope);
+  const latest = artifacts.latestByType<AccountSnapshotData>(scope, 'AccountSnapshot');
+  if (
+    latest &&
+    !latest.stale &&
+    latest.data.snapshotVersion === data.snapshotVersion &&
+    latest.data.servants.length === data.servants.length &&
+    latest.data.craftEssences.length === data.craftEssences.length
+  ) {
+    return latest;
+  }
+  return artifacts.put<AccountSnapshotData>({
+    type: 'AccountSnapshot',
+    scope,
+    summary: `账号快照 v${data.snapshotVersion}（从者 ${data.servants.length}，礼装 ${data.craftEssences.length}）`,
+    source,
+    data,
+  });
+}
 
 /**
  * Registers all AI-2 host tools:
@@ -175,6 +252,12 @@ export function registerAccountAndMemoryTools(
         }
       }
       const pendingReviews = snap.reviewQueue.filter((r) => !r.resolved);
+      const snapRef = ensureAccountSnapshotArtifact(
+        deps.snapshotStore,
+        ctx.artifacts,
+        ctx.scope,
+        'account.coverage',
+      );
       return {
         status: missingFields.length > 0 || pendingReviews.length > 0 ? 'incomplete' : 'ok',
         summary: tai(
@@ -187,6 +270,7 @@ export function registerAccountAndMemoryTools(
           },
         ),
         data: {
+          snapshotRef: snapRef.refId,
           version: snap.version,
           updatedAt: snap.updatedAt,
           coverageByDomain: snap.coverageByDomain,
@@ -194,6 +278,7 @@ export function registerAccountAndMemoryTools(
           servantCopyCount: Object.keys(snap.servants).length,
           inventoryItemCount: Object.keys(snap.inventory).length,
         },
+        artifactRef: snapRef.refId,
         missingFields,
       };
     },
@@ -225,15 +310,23 @@ export function registerAccountAndMemoryTools(
           return true;
         })
         .slice(0, limit);
+      const snapRef = ensureAccountSnapshotArtifact(
+        deps.snapshotStore,
+        ctx.artifacts,
+        ctx.scope,
+        'roster.search',
+      );
       return {
         status: 'ok',
         summary: tai('ai.tools.acct.rosterSummary', '匹配到 {{count}} 份从者副本', {
           count: matched.length,
         }),
         data: {
+          snapshotRef: snapRef.refId,
           snapshotVersion: snap.version,
           copies: matched,
         },
+        artifactRef: snapRef.refId,
       };
     },
   });
@@ -268,13 +361,20 @@ export function registerAccountAndMemoryTools(
         );
       });
       const unknownIds = items.filter((i) => i.quantity === null).map((i) => i.itemId);
+      const snapRef = ensureAccountSnapshotArtifact(
+        deps.snapshotStore,
+        ctx.artifacts,
+        ctx.scope,
+        'inventory.items',
+      );
       return {
         status: unknownIds.length > 0 ? 'incomplete' : 'ok',
         summary: tai('ai.tools.acct.inventorySummary', '已查询 {{total}} 项素材（未知 {{unknown}} 项）', {
           total: items.length,
           unknown: unknownIds.length,
         }),
-        data: { snapshotVersion: snap.version, items },
+        data: { snapshotRef: snapRef.refId, snapshotVersion: snap.version, items },
+        artifactRef: snapRef.refId,
         missingFields: unknownIds.map((id) => `inventory:${id}`),
       };
     },
@@ -301,6 +401,12 @@ export function registerAccountAndMemoryTools(
         if (params.requireMlb && ce.mlb !== true) return false;
         return true;
       });
+      const snapRef = ensureAccountSnapshotArtifact(
+        deps.snapshotStore,
+        ctx.artifacts,
+        ctx.scope,
+        'equipment.search',
+      );
       return {
         status: 'ok',
         summary: tai(
@@ -309,10 +415,12 @@ export function registerAccountAndMemoryTools(
           { ces: ces.length, mcs: Object.keys(snap.mysticCodes).length },
         ),
         data: {
+          snapshotRef: snapRef.refId,
           snapshotVersion: snap.version,
           craftEssences: ces,
           mysticCodes: Object.values(snap.mysticCodes),
         },
+        artifactRef: snapRef.refId,
       };
     },
   });
@@ -334,6 +442,12 @@ export function registerAccountAndMemoryTools(
     },
     execute: (params, ctx): StructuredToolOutput => {
       const snap = deps.snapshotStore.getOrCreate(ctx.scope);
+      const snapRef = ensureAccountSnapshotArtifact(
+        deps.snapshotStore,
+        ctx.artifacts,
+        ctx.scope,
+        'boards.inspect',
+      );
       const kind = params.boardKind === 'grand' ? 'grand' : 'class';
       const key = String(params.boardKey);
       const board = kind === 'grand' ? snap.grandClassBoards[key] : snap.classBoards[key];
@@ -341,6 +455,8 @@ export function registerAccountAndMemoryTools(
         return {
           status: 'incomplete',
           summary: tai('ai.tools.acct.boardsUnscanned', '尚未扫描 {{kind}} 星图 {{key}}', { kind, key }),
+          data: { snapshotRef: snapRef.refId },
+          artifactRef: snapRef.refId,
           missingFields: [`board:${kind}:${key}`],
         };
       }
@@ -359,7 +475,8 @@ export function registerAccountAndMemoryTools(
             score: board.visibleTotalScore ?? tai('ai.tools.acct.unknownValue', '未知'),
           },
         ),
-        data: board,
+        data: { ...board, snapshotRef: snapRef.refId },
+        artifactRef: snapRef.refId,
         missingFields: unknown.map((n) => `board_node:${kind}:${key}:${n.nodeId}`),
       };
     },

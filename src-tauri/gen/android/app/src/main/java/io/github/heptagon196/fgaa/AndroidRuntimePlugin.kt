@@ -309,9 +309,10 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
     fun localShizukuStatus(invoke: Invoke) {
         try {
             val granted = LocalShizukuCapture.isOverlayPermissionGranted(activity.applicationContext)
-            if (LocalShizukuCapture.active()) {
-                RunControlsCoordinator.updateLocalShizukuOverlayState(active = true, overlayGranted = granted)
-            }
+            RunControlsCoordinator.updateLocalShizukuOverlayState(
+                active = LocalShizukuCapture.active(),
+                overlayGranted = granted,
+            )
             invoke.resolve(LocalShizukuCapture.status(activity.applicationContext))
         } catch (error: Exception) {
             invoke.reject(error.message ?: "Unable to read local Shizuku status")
@@ -360,9 +361,10 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
     fun overlayPermissionStatus(invoke: Invoke) {
         try {
             val granted = LocalShizukuCapture.isOverlayPermissionGranted(activity.applicationContext)
-            if (LocalShizukuCapture.active()) {
-                RunControlsCoordinator.updateLocalShizukuOverlayState(active = true, overlayGranted = granted)
-            }
+            RunControlsCoordinator.updateLocalShizukuOverlayState(
+                active = LocalShizukuCapture.active(),
+                overlayGranted = granted,
+            )
             invoke.resolve(
                 JSObject()
                     .put("granted", granted)
@@ -968,6 +970,68 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(JSObject(res.toString()))
         } catch (error: Exception) {
             invoke.reject(error.message ?: "Unable to cancel Android headless Pi recovery")
+        }
+    }
+
+    @Command
+    fun networkStatus(invoke: Invoke) {
+        try {
+            val cm = activity.applicationContext.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+                as? android.net.ConnectivityManager
+            if (cm == null) {
+                invoke.resolve(
+                    JSObject()
+                        .put("online", true)
+                        .put("metered", false)
+                        .put("transport", "unknown")
+                        .put("source", "android_native"),
+                )
+                return
+            }
+
+            val online: Boolean
+            val transport: String
+            if (android.os.Build.VERSION.SDK_INT >= 23) {
+                val active = cm.activeNetwork
+                val caps = if (active != null) cm.getNetworkCapabilities(active) else null
+                online = caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                transport = when {
+                    caps == null -> "unknown"
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                    else -> "unknown"
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val info = cm.activeNetworkInfo
+                @Suppress("DEPRECATION")
+                online = info?.isConnected == true
+                @Suppress("DEPRECATION")
+                transport = when (info?.type) {
+                    android.net.ConnectivityManager.TYPE_WIFI -> "wifi"
+                    android.net.ConnectivityManager.TYPE_MOBILE -> "cellular"
+                    android.net.ConnectivityManager.TYPE_ETHERNET -> "ethernet"
+                    else -> "unknown"
+                }
+            }
+
+            val metered = online && (cm.isActiveNetworkMetered || transport == "cellular")
+            invoke.resolve(
+                JSObject()
+                    .put("online", online)
+                    .put("metered", metered)
+                    .put("transport", transport)
+                    .put("source", "android_native"),
+            )
+        } catch (_: Throwable) {
+            invoke.resolve(
+                JSObject()
+                    .put("online", true)
+                    .put("metered", false)
+                    .put("transport", "unknown")
+                    .put("source", "android_native"),
+            )
         }
     }
 

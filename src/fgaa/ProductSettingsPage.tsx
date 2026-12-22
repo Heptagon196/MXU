@@ -9,6 +9,7 @@ import { WebDavSyncSettingsPage } from './sync/WebDavSyncSettingsPage';
 import { UgcSettingsSection } from './ugc/UgcSettingsSection';
 import { AndroidRuntimeStatusPanel } from './AndroidRuntimeStatusPanel';
 import { AutomationComponentPanel } from './AutomationComponentPanel';
+import { NavigationOtaSettingsSection } from './NavigationOtaSettingsSection';
 
 export function ProductSettingsPage({ active, onClose }: { active: boolean; onClose(): void }) {
   const { t } = useTranslation('fgaa');
@@ -85,6 +86,7 @@ export function ProductSettingsPage({ active, onClose }: { active: boolean; onCl
         maintenanceExtra={
           <>
             <AutomationComponentPanel />
+            <NavigationOtaSettingsSection />
             {android ? <AndroidRuntimeStatusPanel mode="maintenance" /> : null}
           </>
         }

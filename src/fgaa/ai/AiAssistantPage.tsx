@@ -60,19 +60,31 @@ import { useShellNavigationStore, type AssistantSubTab } from '../shellNavigatio
 import {
   getCachedAiHostConfig,
   getSharedAiRuntime,
+  invalidateLiveAiPlannerDatasetCache,
   loadAiHostConfig,
+  loadLiveAiPlannerDataset,
   saveAiHostConfig,
+  sharedAccountScanReviewStore,
+  sharedArtifactStore,
   sharedChatSessionStore,
   sharedInteractionManager,
   sharedLongTaskCenter,
   sharedPlanStore,
+  sharedSandboxManager,
   subscribeAiHostConfig,
+  triggerLiveAccountScan,
 } from './aiHostBridge';
+import { AccountScanReviewCard } from './AccountScanReviewCard';
+import { SandboxWorkspacePanel } from './SandboxWorkspacePanel';
 import type { ChatAttachmentItem, ChatBranchNode, ChatSessionRecord } from './chatSessionStore';
 import { HostInteractionCard } from './HostInteractionCard';
 import { createTauriProxyTransport } from './hostProxyStream';
 import type { UserInteractionAnswer } from './interactionTools';
-import { generateLocalChatRecommendations, type LongTermPlanRecord } from './longTermPlanner';
+import {
+  generateLocalChatRecommendations,
+  type EventScheduleItem,
+  type LongTermPlanRecord,
+} from './longTermPlanner';
 import {
   ALL_GAME_REGIONS,
   formatLocalDateTimeWithSeconds,
@@ -205,6 +217,8 @@ export function AiAssistantPage() {
   const [config, setConfig] = useState<AiHostConfig>(() => getCachedAiHostConfig());
   const [tasks, setTasks] = useState<LongTaskRecord[]>(() => sharedLongTaskCenter.listAll());
   const [plans, setPlans] = useState<LongTermPlanRecord[]>(() => sharedPlanStore.list(activeScope));
+  const [liveEvents, setLiveEvents] = useState<EventScheduleItem[]>([]);
+  const [livePlannerCheckedAt, setLivePlannerCheckedAt] = useState<string | undefined>(undefined);
   const [pendingInteractions, setPendingInteractions] = useState<PendingUserInteraction[]>(() =>
     sharedInteractionManager.listPending(),
   );
@@ -222,6 +236,10 @@ export function AiAssistantPage() {
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [sandboxCard, setSandboxCard] = useState<SkillProgressCardModel | null>(null);
+  const [sandboxOpen, setSandboxOpen] = useState(false);
+  const [sandboxCount, setSandboxCount] = useState(
+    () => sharedSandboxManager.listWorkspaces(activeScope).length,
+  );
   const [externalSkillCount, setExternalSkillCount] = useState(
     () => getSharedAiRuntime().orchestrator.catalog.listExternalPackages().length,
   );
@@ -272,14 +290,22 @@ export function AiAssistantPage() {
     const unsubCatalog = getSharedAiRuntime().orchestrator.catalog.subscribe(() => {
       setExternalSkillCount(getSharedAiRuntime().orchestrator.catalog.listExternalPackages().length);
     });
+    const unsubSandbox = sharedSandboxManager.subscribe(() => {
+      const nextCount = sharedSandboxManager.listWorkspaces(activeScope).length;
+      setSandboxCount((prev) => {
+        if (prev === 0 && nextCount > 0) setSandboxOpen(true);
+        return nextCount;
+      });
+    });
     return () => {
       unsubCfg();
       unsubTasks();
       unsubSessions();
       unsubInt();
       unsubCatalog();
+      unsubSandbox();
     };
-  }, []);
+  }, [activeScope]);
 
   useEffect(() => {
     setPlans(sharedPlanStore.list(activeScope));
@@ -344,17 +370,38 @@ export function AiAssistantPage() {
     [instances],
   );
 
+  useEffect(() => {
+    let cancelled = false;
+    if (chaldeaData.phase === 'ready') {
+      invalidateLiveAiPlannerDatasetCache();
+    }
+    void loadLiveAiPlannerDataset(activeScope.region).then((loaded) => {
+      if (cancelled) return;
+      if (loaded) {
+        setLiveEvents(loaded.dataset.events);
+        setLivePlannerCheckedAt(loaded.checkedAt);
+      } else {
+        setLiveEvents([]);
+        setLivePlannerCheckedAt(undefined);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeScope.region, chaldeaData.phase, chaldeaData.readyOnce]);
+
   const recommendations = useMemo(
     () =>
       generateLocalChatRecommendations({
         scope: activeScope,
         nowIso: new Date().toISOString(),
-        events: [],
+        events: liveEvents,
         plans,
+        dataUpdatedAt: livePlannerCheckedAt,
         offset: recOffset,
         maxCount: 4,
       }),
-    [activeScope, plans, recOffset],
+    [activeScope, liveEvents, livePlannerCheckedAt, plans, recOffset],
   );
 
   // Active provider resolution
@@ -502,10 +549,19 @@ export function AiAssistantPage() {
           content: node.content,
           timestamp: Date.parse(node.createdAt) || Date.now(),
         });
-      } else if (node.role === 'assistant' && node.content.trim()) {
+      } else if (node.role === 'assistant' && (node.content.trim() || node.reasoningContent?.trim())) {
+        const contentBlocks: Array<
+          { type: 'thinking'; thinking: string } | { type: 'text'; text: string }
+        > = [];
+        if (node.reasoningContent?.trim()) {
+          contentBlocks.push({ type: 'thinking', thinking: node.reasoningContent });
+        }
+        if (node.content.trim()) {
+          contentBlocks.push({ type: 'text', text: node.content });
+        }
         out.push({
           role: 'assistant',
-          content: [{ type: 'text', text: node.content }],
+          content: contentBlocks,
           api: 'openai-completions',
           provider: activeProvider?.id ?? 'default',
           model: activeProvider?.model ?? 'default',
@@ -584,8 +640,8 @@ export function AiAssistantPage() {
         const fullPrompt = `${params.userNode.content}${sentTextAtts}`;
 
         const dataAvail = [
-          `Chaldea=${chaldeaData.readyOnce || chaldeaData.phase === 'ready' ? '已就绪' : '未同步'}`,
-          `联网=${typeof navigator !== 'undefined' && navigator.onLine === false ? '离线' : '在线(Bing→百度→搜狗)'}`,
+          `Chaldea=${livePlannerCheckedAt || chaldeaData.readyOnce || chaldeaData.phase === 'ready' ? '已就绪' : '未同步'}`,
+          `联网=${typeof navigator !== 'undefined' && navigator.onLine === false ? '离线' : '在线(百度→Bing→搜狗)'}`,
           `已注册工具=${grantedTools.length}`,
         ].join(' · ');
 
@@ -617,6 +673,14 @@ export function AiAssistantPage() {
           onEvent: (evt: AgentEvent) => {
             if (evt.type === 'message_update' && evt.assistantMessageEvent?.type === 'text_delta') {
               sharedChatSessionStore.routeStreamDelta(
+                params.runId,
+                evt.assistantMessageEvent.delta,
+              );
+            } else if (
+              evt.type === 'message_update' &&
+              evt.assistantMessageEvent?.type === 'thinking_delta'
+            ) {
+              sharedChatSessionStore.routeReasoningDelta(
                 params.runId,
                 evt.assistantMessageEvent.delta,
               );
@@ -661,6 +725,7 @@ export function AiAssistantPage() {
 
         sharedChatSessionStore.updateMessage(params.sessionId, params.assistantNodeId, {
           content: displayText,
+          ...(res.reasoningContent ? { reasoningContent: res.reasoningContent } : {}),
           status: statusMap[res.status],
           jobId: res.jobId,
           progressCard: res.progressCard,
@@ -675,10 +740,27 @@ export function AiAssistantPage() {
         setPlans(sharedPlanStore.list(activeScope));
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        const existingNode = sharedChatSessionStore
+          .getActiveThread(params.sessionId)
+          .find((item) => item.node.id === params.assistantNodeId)?.node;
+        const failedCard: SkillProgressCardModel | undefined = existingNode?.progressCard
+          ? {
+              ...existingNode.progressCard,
+              status: 'failed',
+              errorMessage: msg,
+              updatedAt: new Date().toISOString(),
+              stages: existingNode.progressCard.stages.map((stage) =>
+                stage.status === 'running' || stage.status === 'pausing'
+                  ? { ...stage, status: 'failed' as const, updatedAt: new Date().toISOString() }
+                  : stage,
+              ),
+            }
+          : undefined;
         sharedChatSessionStore.updateMessage(params.sessionId, params.assistantNodeId, {
           content: t('ai.chat.requestError', { error: msg }),
           status: 'failed',
           errorMessage: msg,
+          ...(failedCard ? { progressCard: failedCard } : {}),
         });
       } finally {
         abortControllerRef.current = null;
@@ -686,7 +768,7 @@ export function AiAssistantPage() {
         setLiveProgressCard(null);
       }
     },
-    [activeScope, chaldeaData.phase, chaldeaData.readyOnce, config, t],
+    [activeScope, chaldeaData.phase, chaldeaData.readyOnce, config, livePlannerCheckedAt, t],
   );
 
   const handleSendText = useCallback(
@@ -1081,6 +1163,7 @@ export function AiAssistantPage() {
                 onClick={() => {
                   startNewChat();
                   setSandboxCard(null);
+                  setSandboxOpen(false);
                 }}
                 className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2 text-xs font-medium text-accent hover:bg-accent/15 transition-colors"
               >
@@ -1341,6 +1424,20 @@ export function AiAssistantPage() {
                 )}
 
                 {/* Pending host interactions banner if any */}
+                {sandboxCount > 0 && !sandboxOpen && (
+                  <div className="mx-auto w-full max-w-3xl px-4 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => setSandboxOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/15"
+                    >
+                      <span>{t('ai.sandbox.workspaceHeader')}</span>
+                      <span className="rounded-full bg-bg-primary px-1.5 py-0.5 text-[10px]">
+                        {sandboxCount}
+                      </span>
+                    </button>
+                  </div>
+                )}
                 {pendingInteractions.length > 0 && activeThread.length === 0 && (
                   <div className="mx-auto w-full max-w-3xl px-4 pt-3">
                     <div
@@ -1477,7 +1574,10 @@ export function AiAssistantPage() {
                                           />
                                           <button
                                             type="button"
-                                            onClick={() => setSandboxCard(cardToRender)}
+                                            onClick={() => {
+                                              setSandboxCard(cardToRender);
+                                              setSandboxOpen(true);
+                                            }}
                                             className="text-[11px] text-accent hover:underline"
                                           >
                                             {android
@@ -1485,6 +1585,17 @@ export function AiAssistantPage() {
                                               : t('ai.chat.openSandboxDesktop')}
                                           </button>
                                         </div>
+                                      )}
+
+                                      {node.reasoningContent && (
+                                        <details className="rounded-lg border border-border/70 bg-bg-primary/60 px-2.5 py-1.5 text-xs">
+                                          <summary className="cursor-pointer font-medium text-text-secondary select-none">
+                                            {t('ai.reasoning.summary')}
+                                          </summary>
+                                          <div className="mt-1.5 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-text-secondary">
+                                            {node.reasoningContent}
+                                          </div>
+                                        </details>
                                       )}
 
                                       {node.status === 'streaming' && !node.content ? (
@@ -1763,9 +1874,9 @@ export function AiAssistantPage() {
               </div>
 
               {/* PC right-side sandbox / details drawer */}
-              {sandboxCard && !android && (
-                <div className="w-80 shrink-0 border-l border-border bg-bg-secondary/60 p-3 overflow-y-auto">
-                  <div className="mb-3 flex items-center justify-between">
+              {(sandboxOpen || Boolean(sandboxCard)) && !android && (
+                <div className="w-80 shrink-0 border-l border-border bg-bg-secondary/60 p-3 overflow-y-auto space-y-3">
+                  <div className="flex items-center justify-between">
                     <h3 className="text-xs font-semibold text-text-primary">
                       {t('ai.chat.sandboxTitle')}
                     </h3>
@@ -1773,21 +1884,28 @@ export function AiAssistantPage() {
                       type="button"
                       aria-label={t('ai.chat.closeSandboxAria')}
                       title={t('ai.chat.closeSandboxAria')}
-                      onClick={() => setSandboxCard(null)}
+                      onClick={() => {
+                        setSandboxCard(null);
+                        setSandboxOpen(false);
+                      }}
                       className="rounded-lg p-1 text-text-secondary hover:bg-bg-hover"
                     >
                       <X className="h-4 w-4" />
                     </button>
                   </div>
-                  <SkillProgressCard card={{ ...sandboxCard, expanded: true }} />
+                  <SandboxWorkspacePanel manager={sharedSandboxManager} scope={activeScope} />
+                  {sandboxCard && <SkillProgressCard card={{ ...sandboxCard, expanded: true }} />}
                 </div>
               )}
 
               {/* Android fullscreen sandbox overlay via ModalDialog */}
               {android && (
                 <ModalDialog
-                  open={Boolean(sandboxCard)}
-                  onClose={() => setSandboxCard(null)}
+                  open={sandboxOpen || Boolean(sandboxCard)}
+                  onClose={() => {
+                    setSandboxCard(null);
+                    setSandboxOpen(false);
+                  }}
                   zIndexClass="z-50"
                   ariaLabel={t('ai.chat.sandboxTitle')}
                   backdropClassName="items-stretch p-0"
@@ -1801,13 +1919,17 @@ export function AiAssistantPage() {
                       type="button"
                       aria-label={t('ai.chat.closeSandboxAria')}
                       title={t('ai.chat.closeSandboxAria')}
-                      onClick={() => setSandboxCard(null)}
+                      onClick={() => {
+                        setSandboxCard(null);
+                        setSandboxOpen(false);
+                      }}
                       className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-text-secondary hover:bg-bg-hover"
                     >
                       <X className="h-4 w-4" />
                     </button>
                   </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto">
+                  <div className="min-h-0 flex-1 overflow-y-auto space-y-3">
+                    <SandboxWorkspacePanel manager={sharedSandboxManager} scope={activeScope} />
                     {sandboxCard && <SkillProgressCard card={{ ...sandboxCard, expanded: true }} />}
                   </div>
                 </ModalDialog>
@@ -2188,6 +2310,20 @@ export function AiAssistantPage() {
                   <h2 className="text-base font-semibold">{t('ai.tabs.tasks')}</h2>
                   <p className="text-xs text-text-secondary">{t('ai.tasks.subtitle')}</p>
                 </div>
+
+                <AccountScanReviewCard
+                  reviewStore={sharedAccountScanReviewStore}
+                  snapshotStore={getSharedAiRuntime().snapshotStore}
+                  artifacts={sharedArtifactStore}
+                  scope={activeScope}
+                  onTriggerScan={(scanScope) =>
+                    triggerLiveAccountScan({
+                      scope: scanScope,
+                      region: activeScope.region,
+                      instanceId: activeInstanceId ?? undefined,
+                    })
+                  }
+                />
 
                 {groupedTasks.needsAttention.length === 0 &&
                 groupedTasks.inProgress.length === 0 &&

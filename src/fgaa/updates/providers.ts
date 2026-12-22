@@ -1,0 +1,813 @@
+import { invoke } from '@tauri-apps/api/core';
+import { isTauri } from '@/utils/paths';
+import {
+  useAutomationComponentStore,
+  type AutomationComponentProgress,
+} from '../automationComponent';
+import {
+  useChaldeaDataStore,
+  type ChaldeaDataStatus,
+} from '../chaldea/chaldeaDataStore';
+import {
+  applyRuntimeModelsDevCatalog,
+  getModelsDevCatalog,
+  type AiModelsDevCatalog,
+} from '../ai/modelCatalog';
+import { getWikiLocConfig, syncLocalizationRepo } from '../chaldea/localization/wikiLocBridge';
+import type { LocalizationRepoSyncResult } from '../chaldea/localization/types';
+import type {
+  CollectionSyncApplyPlan,
+  CollectionUpdateCheckResult,
+  ExternalSkillDetail,
+  SkillUpdateCheckResult,
+} from '../ugc/types';
+import {
+  ugcApplyExternalSkillUpdate,
+  ugcCheckGitHubSkillUpdate,
+  ugcListExternalSkills,
+} from '../ugc/ugcBridge';
+import type {
+  BackgroundUpdateApplyResult,
+  BackgroundUpdateCheckResult,
+  BackgroundUpdateProvider,
+  BackgroundUpdateProviderId,
+} from './types';
+
+const isTauriRuntime = () =>
+  isTauri() || (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window);
+
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+export const PROVIDER_COOLDOWN_MS: Record<BackgroundUpdateProviderId, number> = {
+  chaldea_data: 30 * MINUTE_MS,
+  automation_component: 60 * MINUTE_MS,
+  models_dev: 24 * HOUR_MS,
+  ugc_collections: 30 * MINUTE_MS,
+  ugc_skills: 30 * MINUTE_MS,
+  wiki_localization: 30 * MINUTE_MS,
+  navigation_ota: 6 * HOUR_MS,
+};
+
+interface ChaldeaUpdateCheckResponse {
+  ok?: boolean;
+  hasUpdate: boolean;
+  hasLocalData: boolean;
+  localVersion: number;
+  remoteVersion: number;
+  updatedUtc?: string | null;
+  pendingFiles: number;
+  estimatedBytes: number;
+  mirrorCn: boolean;
+  message?: string | null;
+}
+
+interface ModelsCatalogCheckResponse {
+  ok: boolean;
+  hasUpdate: boolean;
+  statusCode?: number | null;
+  localEtag?: string | null;
+  remoteEtag?: string | null;
+  estimatedBytes?: number | null;
+  message?: string | null;
+}
+
+interface ModelsCatalogUpdateResponse {
+  ok: boolean;
+  updated: boolean;
+  etag?: string | null;
+  providerCount?: number;
+  modelCount?: number;
+  catalog?: AiModelsDevCatalog | null;
+  message?: string | null;
+}
+
+interface NavigationOtaCheckOnlyResponse {
+  configured: boolean;
+  hasUpdate: boolean;
+  currentVersion: string | null;
+  availableVersion: string | null;
+  fileCount: number;
+  estimatedBytes: number | null;
+  manifestUrl: string | null;
+  reason: string | null;
+  message: string;
+}
+
+interface NavigationOtaStatusResponse {
+  activeVersion: string | null;
+  manifestUrl: string | null;
+}
+
+interface NavigationOtaInstallResponse {
+  status: 'installed' | 'up_to_date' | 'rejected';
+  activeVersion: string | null;
+  previousVersion: string | null;
+  reason: string | null;
+  message: string;
+}
+
+function createChaldeaDataProvider(): BackgroundUpdateProvider {
+  return {
+    id: 'chaldea_data',
+    group: 'core',
+    cooldownMs: PROVIDER_COOLDOWN_MS.chaldea_data,
+    async check(): Promise<BackgroundUpdateCheckResult> {
+      const currentStatus = useChaldeaDataStore.getState().status;
+      const fallbackCurrentVersion =
+        currentStatus.dataVersion > 0 ? `v${currentStatus.dataVersion}` : undefined;
+      if (!isTauriRuntime()) {
+        return { hasUpdate: false, currentVersion: fallbackCurrentVersion };
+      }
+
+      const res = await invoke<ChaldeaUpdateCheckResponse>('chaldea_check_update', {
+        mirrorCn: currentStatus.mirrorCn,
+      });
+      if (res.ok === false) {
+        throw new Error(res.message || 'Failed to check Chaldea data update');
+      }
+
+      return {
+        hasUpdate: Boolean(res.hasUpdate),
+        currentVersion: res.localVersion > 0 ? `v${res.localVersion}` : undefined,
+        availableVersion: res.remoteVersion > 0 ? `v${res.remoteVersion}` : undefined,
+        estimatedBytes: res.estimatedBytes > 0 ? res.estimatedBytes : undefined,
+        summary: res.pendingFiles > 0 ? `${res.pendingFiles} files` : undefined,
+      };
+    },
+    async apply(onProgress): Promise<BackgroundUpdateApplyResult> {
+      if (!isTauriRuntime()) {
+        const localVer = useChaldeaDataStore.getState().status.dataVersion;
+        return {
+          updated: false,
+          currentVersion: localVer > 0 ? `v${localVer}` : undefined,
+        };
+      }
+
+      const forwardProgress = (st: ChaldeaDataStatus) => {
+        const raw = typeof st.progress === 'number' && Number.isFinite(st.progress) ? st.progress : 0;
+        const pct = raw <= 1 ? Math.round(Math.max(0, raw) * 100) : Math.round(Math.min(100, raw));
+        onProgress({
+          progress: pct,
+          detail: st.detail || st.currentFile || undefined,
+        });
+      };
+
+      const unsubscribe = useChaldeaDataStore.subscribe((state, prevState) => {
+        if (
+          state.status.progress !== prevState.status.progress ||
+          state.status.detail !== prevState.status.detail ||
+          state.status.currentFile !== prevState.status.currentFile ||
+          state.status.phase !== prevState.status.phase
+        ) {
+          forwardProgress(state.status);
+        }
+      });
+
+      try {
+        await useChaldeaDataStore.getState().syncData({ force: false, background: true });
+        const finalStatus = useChaldeaDataStore.getState().status;
+        if (finalStatus.phase === 'error' || finalStatus.error) {
+          throw new Error(
+            finalStatus.error || finalStatus.detail || 'Failed to update Chaldea data',
+          );
+        }
+        onProgress({
+          progress: 100,
+          detail: finalStatus.detail || undefined,
+        });
+        return {
+          updated: true,
+          currentVersion: finalStatus.dataVersion > 0 ? `v${finalStatus.dataVersion}` : undefined,
+          summary: finalStatus.updatedUtc || undefined,
+        };
+      } finally {
+        unsubscribe();
+      }
+    },
+  };
+}
+
+function createAutomationComponentProvider(): BackgroundUpdateProvider {
+  return {
+    id: 'automation_component',
+    group: 'core',
+    cooldownMs: PROVIDER_COOLDOWN_MS.automation_component,
+    async check(): Promise<BackgroundUpdateCheckResult> {
+      if (!isTauriRuntime()) {
+        const st = useAutomationComponentStore.getState().status;
+        return {
+          hasUpdate: false,
+          currentVersion: st?.installedVersion ?? undefined,
+        };
+      }
+
+      const st = await useAutomationComponentStore.getState().refreshStatus();
+      if (!st) {
+        throw new Error(
+          useAutomationComponentStore.getState().lastMessage ||
+            'Failed to check automation component status',
+        );
+      }
+
+      const needsUpdate = Boolean(
+        st &&
+          ((st.installedVersion && st.targetVersion && st.installedVersion !== st.targetVersion) ||
+            st.state === 'missing' ||
+            st.state === 'needs_repair'),
+      );
+
+      return {
+        hasUpdate: needsUpdate,
+        currentVersion: st.installedVersion ?? undefined,
+        availableVersion: st.targetVersion || undefined,
+        estimatedBytes: st.downloadTotalBytes || undefined,
+      };
+    },
+    async apply(onProgress): Promise<BackgroundUpdateApplyResult> {
+      if (!isTauriRuntime()) {
+        const st = useAutomationComponentStore.getState().status;
+        return {
+          updated: false,
+          currentVersion: st?.installedVersion ?? undefined,
+        };
+      }
+
+      const forwardProgress = (progress: AutomationComponentProgress | null) => {
+        if (!progress) return;
+        const pct =
+          progress.totalBytes > 0
+            ? Math.round(
+                Math.max(0, Math.min(1, progress.downloadedBytes / progress.totalBytes)) * 100,
+              )
+            : undefined;
+        onProgress({
+          progress: pct,
+          detail: progress.currentFileLabel || progress.message || undefined,
+        });
+      };
+
+      const unsubscribe = useAutomationComponentStore.subscribe((state, prevState) => {
+        if (state.progress !== prevState.progress) {
+          forwardProgress(state.progress);
+        }
+      });
+
+      try {
+        const result = await useAutomationComponentStore.getState().startInstall();
+        if (!result?.ok) {
+          const storeState = useAutomationComponentStore.getState();
+          throw new Error(
+            result?.message ||
+              storeState.lastMessage ||
+              storeState.status?.lastError ||
+              'Failed to update automation component',
+          );
+        }
+        const latestStatus = result.status ?? useAutomationComponentStore.getState().status;
+        const requiresRestart = Boolean(result.requiresRestart || latestStatus?.requiresRestart);
+        onProgress({ progress: 100, detail: result.message || undefined });
+        return {
+          updated: true,
+          currentVersion: latestStatus?.installedVersion ?? latestStatus?.targetVersion ?? undefined,
+          summary: result.message || undefined,
+          requiresRestart,
+        };
+      } finally {
+        unsubscribe();
+      }
+    },
+  };
+}
+
+function createModelsDevProvider(): BackgroundUpdateProvider {
+  return {
+    id: 'models_dev',
+    group: 'extension',
+    cooldownMs: PROVIDER_COOLDOWN_MS.models_dev,
+    async check(): Promise<BackgroundUpdateCheckResult> {
+      const currentVersion = getModelsDevCatalog().generatedAt || null;
+      if (!isTauri()) {
+        return { hasUpdate: false, currentVersion };
+      }
+      const res = await invoke<ModelsCatalogCheckResponse>('fgaa_ai_check_models_catalog');
+      if (!res.ok) {
+        throw new Error(res.message || 'Failed to check models.dev catalog');
+      }
+      return {
+        hasUpdate: Boolean(res.hasUpdate),
+        currentVersion,
+        estimatedBytes: res.estimatedBytes ?? null,
+        summary: res.message || null,
+      };
+    },
+    async apply(onProgress): Promise<BackgroundUpdateApplyResult> {
+      if (!isTauri()) {
+        return { updated: false, currentVersion: getModelsDevCatalog().generatedAt || null };
+      }
+      onProgress({ progress: 15 });
+      const res = await invoke<ModelsCatalogUpdateResponse>('fgaa_ai_update_models_catalog');
+      if (!res.ok) {
+        throw new Error(res.message || 'Failed to update models.dev catalog');
+      }
+      onProgress({ progress: 85 });
+      if (res.catalog) {
+        applyRuntimeModelsDevCatalog(res.catalog);
+      }
+      onProgress({ progress: 100 });
+      const currentVersion = res.catalog?.generatedAt ?? getModelsDevCatalog().generatedAt ?? null;
+      const summary =
+        typeof res.providerCount === 'number' && typeof res.modelCount === 'number'
+          ? `${res.providerCount} / ${res.modelCount}`
+          : (res.message ?? null);
+      return {
+        updated: Boolean(res.updated || res.catalog),
+        currentVersion,
+        summary,
+      };
+    },
+  };
+}
+
+function createUgcCollectionsProvider(): BackgroundUpdateProvider {
+  let lastPendingResults: CollectionUpdateCheckResult[] = [];
+
+  return {
+    id: 'ugc_collections',
+    group: 'extension',
+    cooldownMs: PROVIDER_COOLDOWN_MS.ugc_collections,
+    async check(): Promise<BackgroundUpdateCheckResult> {
+      if (!isTauri()) {
+        lastPendingResults = [];
+        return { hasUpdate: false };
+      }
+
+      const { useBattleCollectionsStore } = await import('../ugc/battleCollectionsStore');
+      const store = useBattleCollectionsStore.getState();
+      if (!store.loaded) {
+        await store.load();
+      }
+      const subscribed = useBattleCollectionsStore
+        .getState()
+        .collections.filter((col) => col.kind === 'github_repo_subscription' && Boolean(col.subscription));
+
+      if (subscribed.length === 0) {
+        lastPendingResults = [];
+        return { hasUpdate: false };
+      }
+
+      const results: CollectionUpdateCheckResult[] = [];
+      let firstError: unknown = null;
+      for (const col of subscribed) {
+        try {
+          const res = await useBattleCollectionsStore.getState().checkCollectionUpdate(col.id);
+          results.push(res);
+        } catch (err) {
+          if (firstError === null) firstError = err;
+        }
+      }
+
+      if (results.length === 0 && firstError !== null) {
+        throw firstError instanceof Error ? firstError : new Error(String(firstError));
+      }
+
+      const pending = results.filter((r) => r.hasUpdates);
+      lastPendingResults = pending;
+
+      if (pending.length === 0) {
+        return { hasUpdate: false };
+      }
+
+      const hasConflicts = pending.some((r) => r.updatedConflict.length > 0);
+      const totalChanges = pending.reduce(
+        (sum, r) =>
+          sum +
+          r.added.length +
+          r.updatedClean.length +
+          r.updatedConflict.length +
+          r.removedRemote.length,
+        0,
+      );
+
+      return {
+        hasUpdate: true,
+        requiresManualReview: hasConflicts,
+        itemCount: pending.length,
+        summary: `${pending.length} (${totalChanges})`,
+        reviewReason: hasConflicts ? 'collection_conflicts' : null,
+      };
+    },
+    async apply(onProgress): Promise<BackgroundUpdateApplyResult> {
+      if (!isTauri()) {
+        return { updated: false };
+      }
+
+      const { useBattleCollectionsStore } = await import('../ugc/battleCollectionsStore');
+      const store = useBattleCollectionsStore.getState();
+      const sourcePreviews =
+        lastPendingResults.length > 0
+          ? lastPendingResults
+          : Object.values(store.updatePreviews).filter((p) => p.hasUpdates);
+
+      const safeTargets = sourcePreviews.filter(
+        (preview) => preview.hasUpdates && preview.updatedConflict.length === 0,
+      );
+
+      if (safeTargets.length === 0) {
+        return { updated: false };
+      }
+
+      const colNameById = new Map(store.collections.map((c) => [c.id, c.name]));
+      let appliedCount = 0;
+
+      for (let i = 0; i < safeTargets.length; i += 1) {
+        const preview = safeTargets[i];
+        const colName = colNameById.get(preview.collectionId) ?? preview.collectionId;
+        onProgress({
+          progress: Math.round(((i + 0.2) / safeTargets.length) * 100),
+          detail: colName,
+        });
+
+        const removedResolutions: CollectionSyncApplyPlan['removedResolutions'] = {};
+        for (const rem of preview.removedRemote) {
+          removedResolutions[rem.remotePath] = 'remove_from_collection_keep_local';
+        }
+
+        const plan: CollectionSyncApplyPlan = {
+          applyAddedPaths: preview.added.map((item) => item.remotePath),
+          applyUpdatedCleanPaths: preview.updatedClean.map((item) => item.remotePath),
+          conflictResolutions: {},
+          removedResolutions,
+        };
+
+        await useBattleCollectionsStore.getState().applyCollectionUpdate(preview.collectionId, plan);
+        appliedCount += 1;
+
+        onProgress({
+          progress: Math.round(((i + 1) / safeTargets.length) * 100),
+          detail: colName,
+        });
+      }
+
+      lastPendingResults = lastPendingResults.filter(
+        (p) => !safeTargets.some((t) => t.collectionId === p.collectionId),
+      );
+
+      return {
+        updated: appliedCount > 0,
+        summary: `${appliedCount}`,
+      };
+    },
+  };
+}
+
+function skillRequiresManualReview(result: SkillUpdateCheckResult): boolean {
+  if (result.requiresPermissionReapproval) return true;
+  const preview = result.preview;
+  if (!preview) return false;
+  return (
+    preview.addedTools.length > 0 ||
+    preview.addedEffects.length > 0 ||
+    preview.unsupportedTools.length > 0
+  );
+}
+
+function createUgcSkillsProvider(): BackgroundUpdateProvider {
+  let lastSkillUpdates: SkillUpdateCheckResult[] = [];
+
+  return {
+    id: 'ugc_skills',
+    group: 'extension',
+    cooldownMs: PROVIDER_COOLDOWN_MS.ugc_skills,
+    async check(): Promise<BackgroundUpdateCheckResult> {
+      if (!isTauri()) {
+        lastSkillUpdates = [];
+        return { hasUpdate: false };
+      }
+
+      const installed = await ugcListExternalSkills();
+      const repoSkillIds = installed
+        .filter((s) => s.record.sourceKind === 'github_repo')
+        .map((s) => s.record.qualifiedId);
+
+      if (repoSkillIds.length === 0) {
+        lastSkillUpdates = [];
+        return { hasUpdate: false };
+      }
+
+      const results = await ugcCheckGitHubSkillUpdate({ qualifiedIds: repoSkillIds });
+      const pending = results.filter((r) => r.hasUpdate && Boolean(r.preview));
+      lastSkillUpdates = pending;
+
+      if (pending.length === 0) {
+        if (results.length > 0 && results.every((r) => r.status === 'error')) {
+          throw new Error(results[0].errorMessage || 'Failed to check external skill updates');
+        }
+        return { hasUpdate: false };
+      }
+
+      const requiresReview = pending.some(skillRequiresManualReview);
+      return {
+        hasUpdate: true,
+        requiresManualReview: requiresReview,
+        itemCount: pending.length,
+        summary: `${pending.length}`,
+        reviewReason: requiresReview ? 'skill_permission_reapproval' : null,
+      };
+    },
+    async apply(onProgress): Promise<BackgroundUpdateApplyResult> {
+      if (!isTauri()) {
+        return { updated: false };
+      }
+
+      // Strictly refuse to apply any skill that requires permission reapproval / privilege expansion.
+      const safeTargets = lastSkillUpdates.filter(
+        (item) => item.hasUpdate && Boolean(item.preview) && !skillRequiresManualReview(item),
+      );
+
+      if (safeTargets.length === 0) {
+        return { updated: false };
+      }
+
+      const installed = await ugcListExternalSkills();
+      const detailById = new Map<string, ExternalSkillDetail>(
+        installed.map((item) => [item.record.qualifiedId, item]),
+      );
+
+      let appliedCount = 0;
+      for (let i = 0; i < safeTargets.length; i += 1) {
+        const item = safeTargets[i];
+        const preview = item.preview!;
+        const existing = detailById.get(item.qualifiedId);
+        const manifestTools = new Set(preview.newPackage.manifest.tools ?? []);
+        const manifestEffects = new Set(preview.newPackage.manifest.effects ?? []);
+        const approvedTools = (existing?.record.approvedTools ?? []).filter((tool) =>
+          manifestTools.has(tool),
+        );
+        const approvedEffects = (existing?.record.approvedEffects ?? []).filter((effect) =>
+          manifestEffects.has(effect),
+        );
+
+        onProgress({
+          progress: Math.round(((i + 0.2) / safeTargets.length) * 100),
+          detail: item.qualifiedId,
+        });
+
+        await ugcApplyExternalSkillUpdate({
+          qualifiedId: item.qualifiedId,
+          approvedTools,
+          approvedEffects,
+          confirmPrivilegeExpansion: false,
+        });
+        appliedCount += 1;
+
+        onProgress({
+          progress: Math.round(((i + 1) / safeTargets.length) * 100),
+          detail: item.qualifiedId,
+        });
+      }
+
+      const { refreshSharedExternalSkills } = await import('../ai/aiHostBridge');
+      await refreshSharedExternalSkills();
+      lastSkillUpdates = lastSkillUpdates.filter(
+        (item) => !safeTargets.some((t) => t.qualifiedId === item.qualifiedId),
+      );
+
+      return {
+        updated: appliedCount > 0,
+        summary: `${appliedCount}`,
+      };
+    },
+  };
+}
+
+function createWikiLocalizationProvider(): BackgroundUpdateProvider {
+  let pendingRepoIds: Array<{ id: string; name: string }> = [];
+
+  return {
+    id: 'wiki_localization',
+    group: 'extension',
+    cooldownMs: PROVIDER_COOLDOWN_MS.wiki_localization,
+    async check(context): Promise<BackgroundUpdateCheckResult> {
+      if (!isTauri()) {
+        pendingRepoIds = [];
+        return { hasUpdate: false };
+      }
+
+      const cfg = await getWikiLocConfig();
+      if (!cfg.globalAutoUpdate.enabled) {
+        pendingRepoIds = [];
+        return { hasUpdate: false };
+      }
+
+      const eligible = cfg.subscriptions.filter(
+        (sub) => sub.enabled && sub.autoUpdatePolicy !== 'manual_only',
+      );
+      if (eligible.length === 0) {
+        pendingRepoIds = [];
+        return { hasUpdate: false };
+      }
+
+      const results: LocalizationRepoSyncResult[] = [];
+      let firstError: unknown = null;
+
+      for (const sub of eligible) {
+        try {
+          // Use notify_only for check-only pass so no remote servant JSON payloads are downloaded yet.
+          const res = await syncLocalizationRepo({
+            subId: sub.id,
+            force: Boolean(context?.force),
+            applyMode: 'notify_only',
+          });
+          results.push(res);
+        } catch (err) {
+          if (firstError === null) firstError = err;
+        }
+      }
+
+      if (results.length === 0 && firstError !== null) {
+        throw firstError instanceof Error ? firstError : new Error(String(firstError));
+      }
+
+      const pending = results.filter((r) => r.hasUpdates);
+      pendingRepoIds = pending.map((r) => ({
+        id: r.subscription.id,
+        name: r.subscription.name,
+      }));
+
+      if (pending.length === 0) {
+        return { hasUpdate: false };
+      }
+
+      const hasNotifyOnly = pending.some(
+        (r) => r.subscription.autoUpdatePolicy === 'notify_only',
+      );
+      const changedServants = pending.reduce(
+        (sum, r) =>
+          sum + r.addedServantIds.length + r.updatedServantIds.length + r.removedServantIds.length,
+        0,
+      );
+
+      return {
+        hasUpdate: true,
+        requiresManualReview: hasNotifyOnly,
+        itemCount: pending.length,
+        summary: changedServants > 0 ? `${pending.length} (${changedServants})` : `${pending.length}`,
+        reviewReason: hasNotifyOnly ? 'wiki_loc_notify_only' : null,
+      };
+    },
+    async apply(onProgress): Promise<BackgroundUpdateApplyResult> {
+      if (!isTauri()) {
+        return { updated: false };
+      }
+
+      let targets = [...pendingRepoIds];
+      if (targets.length === 0) {
+        const cfg = await getWikiLocConfig();
+        targets = cfg.subscriptions
+          .filter((sub) => sub.enabled && sub.autoUpdatePolicy === 'auto_apply_safe')
+          .map((sub) => ({ id: sub.id, name: sub.name }));
+      }
+
+      if (targets.length === 0) {
+        return { updated: false };
+      }
+
+      let updatedCount = 0;
+      for (let i = 0; i < targets.length; i += 1) {
+        const target = targets[i];
+        onProgress({
+          progress: Math.round(((i + 0.2) / targets.length) * 100),
+          detail: target.name,
+        });
+        const res = await syncLocalizationRepo({
+          subId: target.id,
+          force: true,
+          applyMode: 'auto_apply_safe',
+        });
+        if (!res.notModified || res.fetchedFiles > 0) {
+          updatedCount += 1;
+        }
+        onProgress({
+          progress: Math.round(((i + 1) / targets.length) * 100),
+          detail: target.name,
+        });
+      }
+
+      pendingRepoIds = [];
+
+      const { useWikiLocalizationStore } = await import(
+        '../chaldea/localization/useWikiLocalizationStore'
+      );
+      const locStore = useWikiLocalizationStore.getState();
+      locStore.invalidateAllResolved();
+      await Promise.all([
+        locStore.loadConfig().catch(() => {}),
+        locStore.loadMergedIndex().catch(() => {}),
+      ]);
+
+      return {
+        updated: updatedCount > 0,
+        summary: `${updatedCount}`,
+      };
+    },
+  };
+}
+
+function createNavigationOtaProvider(): BackgroundUpdateProvider {
+  let cachedManifestUrl: string | null = null;
+
+  return {
+    id: 'navigation_ota',
+    group: 'extension',
+    cooldownMs: PROVIDER_COOLDOWN_MS.navigation_ota,
+    async check(): Promise<BackgroundUpdateCheckResult> {
+      if (!isTauri()) {
+        return { hasUpdate: false };
+      }
+
+      const res = await invoke<NavigationOtaCheckOnlyResponse>('navigation_ota_check_only', {
+        manifestUrl: null,
+      });
+
+      if (!res.configured) {
+        cachedManifestUrl = null;
+        return {
+          hasUpdate: false,
+          currentVersion: res.currentVersion,
+        };
+      }
+
+      cachedManifestUrl = res.manifestUrl;
+
+      if (!res.hasUpdate && res.reason) {
+        throw new Error(res.message || res.reason);
+      }
+
+      if (!res.hasUpdate) {
+        return {
+          hasUpdate: false,
+          currentVersion: res.currentVersion,
+        };
+      }
+
+      return {
+        hasUpdate: true,
+        currentVersion: res.currentVersion,
+        availableVersion: res.availableVersion,
+        itemCount: res.fileCount > 0 ? res.fileCount : null,
+        estimatedBytes: res.estimatedBytes,
+        summary: res.availableVersion ?? res.message ?? null,
+      };
+    },
+    async apply(onProgress): Promise<BackgroundUpdateApplyResult> {
+      if (!isTauri()) {
+        return { updated: false };
+      }
+
+      let manifestUrl = cachedManifestUrl;
+      if (!manifestUrl) {
+        const status = await invoke<NavigationOtaStatusResponse>('navigation_ota_status');
+        manifestUrl = status.manifestUrl;
+      }
+      if (!manifestUrl) {
+        throw new Error('Navigation OTA manifest URL is not configured');
+      }
+
+      onProgress({ progress: 20 });
+      const res = await invoke<NavigationOtaInstallResponse>('navigation_ota_check_and_install', {
+        manifestUrl,
+      });
+      if (res.status === 'rejected') {
+        throw new Error(res.message || res.reason || 'Navigation OTA update rejected');
+      }
+      onProgress({ progress: 100 });
+      return {
+        updated: res.status === 'installed',
+        currentVersion: res.activeVersion,
+        summary: res.activeVersion ?? res.message,
+      };
+    },
+  };
+}
+
+let defaultProvidersSingleton: BackgroundUpdateProvider[] | null = null;
+
+export function createDefaultBackgroundUpdateProviders(): BackgroundUpdateProvider[] {
+  return [
+    createChaldeaDataProvider(),
+    createAutomationComponentProvider(),
+    createModelsDevProvider(),
+    createUgcCollectionsProvider(),
+    createUgcSkillsProvider(),
+    createWikiLocalizationProvider(),
+    createNavigationOtaProvider(),
+  ];
+}
+
+export function getDefaultBackgroundUpdateProviders(): BackgroundUpdateProvider[] {
+  if (!defaultProvidersSingleton) {
+    defaultProvidersSingleton = createDefaultBackgroundUpdateProviders();
+  }
+  return defaultProvidersSingleton;
+}

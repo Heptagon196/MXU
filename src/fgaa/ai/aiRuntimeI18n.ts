@@ -21,6 +21,7 @@ export const aiRuntimeZhCN = {
         currentInstance: '当前实例',
         busyFarming: '{{name}} 刷本中',
         hostRequiredTest: '请通过桌面或 Android 宿主代理测试连接（密钥不会留在浏览器中）',
+        hostRequiredListModels: '请通过桌面或 Android 宿主代理拉取模型列表（密钥不会留在浏览器中）',
       },
       task: {
         queued: '排队中',
@@ -229,6 +230,7 @@ export const aiRuntimeEnUS = {
         currentInstance: 'Current instance',
         busyFarming: '{{name}} farming',
         hostRequiredTest: 'Please test the connection through the desktop or Android host proxy (keys never remain in the browser).',
+        hostRequiredListModels: 'Please fetch model lists through the desktop or Android host proxy (keys never remain in the browser).',
       },
       task: {
         queued: 'Queued',
@@ -437,6 +439,7 @@ export const aiRuntimeZhTW = {
         currentInstance: '目前實例',
         busyFarming: '{{name}} 周回中',
         hostRequiredTest: '請透過桌面或 Android 宿主代理測試連線（金鑰不會留在瀏覽器中）',
+        hostRequiredListModels: '請透過桌面或 Android 宿主代理拉取模型清單（金鑰不會留在瀏覽器中）',
       },
       task: {
         queued: '排隊中',
@@ -645,6 +648,7 @@ export const aiRuntimeJaJP = {
         currentInstance: '現在のインスタンス',
         busyFarming: '{{name}} 周回中',
         hostRequiredTest: 'デスクトップまたは Android のホストプロキシ経由で接続テストを行ってください（キーはブラウザに保存されません）',
+        hostRequiredListModels: 'デスクトップまたは Android のホストプロキシ経由でモデル一覧を取得してください（キーはブラウザに保存されません）',
       },
       task: {
         queued: '待機中',
@@ -853,6 +857,7 @@ export const aiRuntimeKoKR = {
         currentInstance: '현재 인스턴스',
         busyFarming: '{{name}} 주회 중',
         hostRequiredTest: '데스크톱 또는 Android 호스트 프록시를 통해 연결을 테스트하세요 (키는 브라우저에 남지 않습니다)',
+        hostRequiredListModels: '데스크톱 또는 Android 호스트 프록시를 통해 모델 목록을 불러오세요 (키는 브라우저에 남지 않습니다)',
       },
       task: {
         queued: '대기 중',

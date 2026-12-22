@@ -22,6 +22,7 @@ export interface AiModelSelection {
 export interface AiProviderConfig {
   id: string;
   name: string;
+  presetId?: string | null;
   baseUrl: string;
   model: string;
   models: string[];
@@ -61,7 +62,23 @@ export interface AiConnectionTestResult {
   statusCode: number;
   durationMs: number;
   supportsTools: boolean | null;
+  supportsVision?: boolean | null;
   modelEcho: string | null;
+  errorCode: string | null;
+  message: string;
+}
+
+export interface AiRemoteModelInfo {
+  id: string;
+  ownedBy?: string | null;
+  created?: number | null;
+}
+
+export interface AiListModelsResult {
+  ok: boolean;
+  statusCode: number;
+  durationMs: number;
+  models: AiRemoteModelInfo[];
   errorCode: string | null;
   message: string;
 }

@@ -761,17 +761,25 @@ function AppContent({
     if (!iconPath) return;
 
     if (isTauri()) {
-      // Tauri 环境：设置窗口图标和托盘图标
-      const fullIconPath = `${basePath}/${iconPath}`;
+      // Tauri 环境：设置窗口图标和托盘图标（basePath 为空时不要拼出前导斜杠）
+      const normalizedBase = basePath.replace(/[\\/]+$/, '');
+      const normalizedIcon = iconPath.replace(/^[\\/]+/, '');
+      const fullIconPath = normalizedBase ? `${normalizedBase}/${normalizedIcon}` : normalizedIcon;
 
       const setIcon = async () => {
         try {
-          const { getCurrentWindow } = await import('@tauri-apps/api/window');
-          const currentWindow = getCurrentWindow();
-          await currentWindow.setIcon(fullIconPath);
+          await invoke('update_window_icon', { iconPath: fullIconPath });
           log.info('窗口图标已设置:', fullIconPath);
         } catch (err) {
-          log.warn('设置窗口图标失败:', err);
+          log.warn('通过 update_window_icon 设置窗口图标失败，回退 setIcon:', err);
+          try {
+            const { getCurrentWindow } = await import('@tauri-apps/api/window');
+            const currentWindow = getCurrentWindow();
+            await currentWindow.setIcon(fullIconPath);
+            log.info('窗口图标已通过回退路径设置:', fullIconPath);
+          } catch (fallbackErr) {
+            log.warn('设置窗口图标失败:', fallbackErr);
+          }
         }
 
         try {

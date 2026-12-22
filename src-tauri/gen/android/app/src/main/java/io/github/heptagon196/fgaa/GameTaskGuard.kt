@@ -9,6 +9,8 @@ data class ObservedTask(
     val topPackage: String?,
     val topClass: String?,
     val numActivities: Int,
+    val isVisible: Boolean? = null,
+    val windowingMode: Int = 0,
 )
 
 /** Classification of a task relative to the registered target game package. */

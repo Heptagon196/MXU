@@ -2,7 +2,7 @@ export const wikiZhCN = {
   wiki: {
     brandTitle: 'FGO 图鉴 Wiki',
     serverDataRegion: '数据区服',
-    localFastIndex: '本地高速索引',
+    localFastIndex: '本地索引',
     checkDataUpdate: '检查图鉴数据更新',
     indexStats: '从者 {{servants}} · 礼装 {{ces}}',
     cacheSize: '缓存 {{size}}',
@@ -582,7 +582,7 @@ export const wikiEnUS = {
   wiki: {
     brandTitle: 'FGO Wiki',
     serverDataRegion: 'Data Server',
-    localFastIndex: 'Local Fast Index',
+    localFastIndex: 'Local Index',
     checkDataUpdate: 'Check Wiki Data Updates',
     indexStats: 'Servants {{servants}} · CEs {{ces}}',
     cacheSize: 'Cache {{size}}',
@@ -1162,7 +1162,7 @@ export const wikiZhTW = {
   wiki: {
     brandTitle: 'FGO 圖鑑 Wiki',
     serverDataRegion: '資料區服',
-    localFastIndex: '本機高速索引',
+    localFastIndex: '本機索引',
     checkDataUpdate: '檢查圖鑑資料更新',
     indexStats: '從者 {{servants}} · 禮裝 {{ces}}',
     cacheSize: '快取 {{size}}',
@@ -1742,7 +1742,7 @@ export const wikiJaJP = {
   wiki: {
     brandTitle: 'FGO 図鑑 Wiki',
     serverDataRegion: 'データサーバー',
-    localFastIndex: 'ローカル高速索引',
+    localFastIndex: 'ローカル索引',
     checkDataUpdate: '図鑑データの更新を確認',
     indexStats: 'サーヴァント {{servants}} · 礼装 {{ces}}',
     cacheSize: 'キャッシュ {{size}}',
@@ -2322,7 +2322,7 @@ export const wikiKoKR = {
   wiki: {
     brandTitle: 'FGO 도감 Wiki',
     serverDataRegion: '데이터 서버',
-    localFastIndex: '로컬 고속 인덱스',
+    localFastIndex: '로컬 인덱스',
     checkDataUpdate: '도감 데이터 업데이트 확인',
     indexStats: '서번트 {{servants}} · 예장 {{ces}}',
     cacheSize: '캐시 {{size}}',

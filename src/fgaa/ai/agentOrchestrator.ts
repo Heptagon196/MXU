@@ -1,5 +1,5 @@
 import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from '@earendil-works/pi-agent-core';
-import { isContextOverflow, type AssistantMessage } from '@earendil-works/pi-ai';
+import { isContextOverflow, normalizeContext, type AssistantMessage, type Message } from '@earendil-works/pi-ai';
 import i18n from 'i18next';
 import { ArtifactStore } from './artifactStore';
 import { tai } from './aiLocaleText';
@@ -172,6 +172,8 @@ export interface OrchestratorRunResult {
     | 'paused_context_overflow'
     | 'awaiting_user_input';
   finalText: string;
+  /** Optional accumulated reasoning_content from reasoning-capable models (e.g. deepseek-reasoner). */
+  reasoningContent?: string;
   usedModels: Array<{ role: 'single' | 'planner' | 'executor'; providerId: string; model: string }>;
   openedSkills: string[];
   executedTools: Array<{ name: string; status: string; artifactRef?: string }>;
@@ -335,7 +337,7 @@ export class FgaaAiOrchestrator {
       }
       runProgressCard.taskId = attachedJobId ?? runId;
       runProgressCard.status = status;
-      runProgressCard.activeStepId = status === 'running' ? stepId : runProgressCard.activeStepId;
+      runProgressCard.activeStepId = status === 'running' ? stepId : stepId;
       runProgressCard.updatedAt = nowIso;
       if (status === 'completed' || status === 'failed' || status === 'cancelled') {
         runProgressCard.finalSummary = summary;
@@ -355,6 +357,16 @@ export class FgaaAiOrchestrator {
           summary,
           artifactRefs: [...artifactRefs],
         });
+      }
+    };
+
+    const finalizeRunningStages = (terminalStatus: 'completed' | 'failed' | 'cancelled') => {
+      const nowIso = nowProvider().toISOString();
+      for (const stage of runProgressCard.stages) {
+        if (stage.status === 'running' || stage.status === 'pausing') {
+          stage.status = terminalStatus;
+          stage.updatedAt = nowIso;
+        }
       }
     };
 
@@ -702,6 +714,7 @@ export class FgaaAiOrchestrator {
       const systemPrompt = buildLiveSystemPrompt(turnStartDate);
 
       let rounds = 0;
+      let toolRoundLimitReached = false;
       let lastFailureSignature = '';
       let repeatedFailureCount = 0;
       const compactor = new ContextCompactor(input.initialCompactionCheckpoint);
@@ -818,6 +831,7 @@ export class FgaaAiOrchestrator {
             return { block: true, reason: 'AI_CANCELLED', terminate: true };
           }
           if (rounds >= input.config.maxToolRounds) {
+            toolRoundLimitReached = true;
             const reason = `TOOL_ROUND_LIMIT_REACHED: max ${input.config.maxToolRounds}`;
             blockedTools.push({ name: toolCall.name, reason });
             return { block: true, reason, terminate: true };
@@ -961,14 +975,79 @@ export class FgaaAiOrchestrator {
         }
       }
 
-      const rawHistoryCount = agent.state.messages.filter((m) => m.role !== 'system').length;
-      const finalText =
-        lastAssistant?.content
+      const extractAssistantText = (msg?: AssistantMessage): string =>
+        msg?.content
           .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
           .map((b) => b.text)
           .join('') ?? '';
 
+      const extractAssistantReasoning = (msg?: AssistantMessage): string | undefined => {
+        const joined =
+          msg?.content
+            .filter((b): b is Extract<typeof b, { type: 'thinking' }> => b.type === 'thinking')
+            .map((b) => b.thinking)
+            .join('') ?? '';
+        return joined.trim() ? joined : undefined;
+      };
+
+      let finalText = extractAssistantText(lastAssistant);
+      let reasoningContent = extractAssistantReasoning(lastAssistant);
+      const lastMsg = agent.state.messages[agent.state.messages.length - 1];
+      const needsFinalSynthesis =
+        toolRoundLimitReached &&
+        !controller.signal.aborted &&
+        !pendingInteraction &&
+        !compactionError &&
+        lastAssistant?.stopReason !== 'error' &&
+        lastAssistant?.stopReason !== 'aborted' &&
+        (!finalText.trim() ||
+          lastMsg?.role === 'toolResult' ||
+          lastAssistant?.stopReason === 'toolUse');
+
+      // When maxToolRounds is exhausted without a post-tool final reply, execute ONE bounded
+      // no-tools synthesis call directly through dynamicStreamFn (bypassing the multi-turn tool loop
+      // so even a model that hallucinates tool calls cannot loop) so the player gets a concrete
+      // summary of collected findings, remaining gaps, and actionable next steps.
+      if (needsFinalSynthesis) {
+        const synthNudge: Message = {
+          role: 'user',
+          content:
+            '工具调用轮次已达上限，当前不再提供工具。请仅基于上方已收集的工具结果，直接向玩家汇总：1) 已核实的结论与关键数据；2) 仍缺失的资料或受限原因；3) 玩家可执行的最简下一步建议。严禁编造未查到的数据或假称已执行未调用的工具。',
+          timestamp: Date.now(),
+        };
+        const nonSystemHistory = agent.state.messages.filter((m): m is Message => m.role !== 'system');
+        const normalizedSynth = normalizeContext({
+          systemPrompt: buildLiveSystemPrompt(nowProvider()),
+          messages: [...nonSystemHistory, synthNudge],
+          tools: [],
+        });
+        const compactedSynth = await transformContextHook(normalizedSynth.messages, controller.signal);
+        const synthModel = buildPiModel(activeProvider.id, activeModelId, activeProvider.baseUrl);
+        const synthStream = await dynamicStreamFn(
+          synthModel,
+          { ...normalizedSynth, messages: compactedSynth as Message[] },
+          { signal: controller.signal },
+        );
+        for await (const evt of synthStream) {
+          if (evt.type === 'text_delta' || evt.type === 'thinking_delta') {
+            input.onEvent?.({
+              type: 'message_update',
+              message: evt.partial,
+              assistantMessageEvent: evt,
+            });
+          }
+        }
+        const synthAssistant = await synthStream.result();
+        agent.state.messages = [...agent.state.messages, synthNudge, synthAssistant];
+        lastAssistant = synthAssistant;
+        finalText = extractAssistantText(lastAssistant);
+        reasoningContent = extractAssistantReasoning(lastAssistant) ?? reasoningContent;
+      }
+
+      const rawHistoryCount = agent.state.messages.filter((m) => m.role !== 'system').length;
+
       if (pendingInteraction) {
+        finalizeRunningStages('completed');
         emitStage(
           'interaction',
           tai('ai.rt.orch.stageAwaitConfirm', '等待玩家确认'),
@@ -998,8 +1077,9 @@ export class FgaaAiOrchestrator {
       }
 
       if (compactionError instanceof ContextOverflowPausedError) {
+        finalizeRunningStages('failed');
         emitStage(
-          'plan',
+          'overflow_paused',
           tai('ai.rt.orch.stageOverflowPaused', '上下文超限已暂停'),
           'failed',
           compactionError.message,
@@ -1027,8 +1107,9 @@ export class FgaaAiOrchestrator {
       }
 
       if (controller.signal.aborted || lastAssistant?.stopReason === 'aborted') {
+        finalizeRunningStages('cancelled');
         emitStage(
-          'plan',
+          'cancelled',
           tai('ai.rt.orch.stageCancelledTitle', '任务已取消'),
           'cancelled',
           tai('ai.rt.orch.stageCancelledSummary', '请求已被取消'),
@@ -1060,7 +1141,8 @@ export class FgaaAiOrchestrator {
           compactionError?.message ??
           lastAssistant?.errorMessage ??
           tai('ai.rt.orch.unknownError', '未知错误');
-        emitStage('plan', tai('ai.rt.orch.modelReqFailed', '模型请求失败'), 'failed', errText);
+        finalizeRunningStages('failed');
+        emitStage('error', tai('ai.rt.orch.modelReqFailed', '模型请求失败'), 'failed', errText);
         return {
           runId,
           jobId: attachedJobId,
@@ -1084,8 +1166,9 @@ export class FgaaAiOrchestrator {
       }
 
       const hasIncomplete = executedTools.some((t) => t.status === 'incomplete');
+      finalizeRunningStages('completed');
       emitStage(
-        'plan',
+        'complete',
         tai('ai.rt.orch.stageDoneTitle', '完成'),
         'completed',
         finalText.slice(0, 140) ||
@@ -1100,6 +1183,7 @@ export class FgaaAiOrchestrator {
         turnTimestamp: turnTimestampContext,
         status: hasIncomplete ? 'incomplete' : 'completed',
         finalText,
+        ...(reasoningContent ? { reasoningContent } : {}),
         usedModels,
         openedSkills,
         executedTools,

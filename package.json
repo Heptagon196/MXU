@@ -25,6 +25,7 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@earendil-works/pi-agent-core": "1.10.0",
     "@earendil-works/pi-ai": "1.10.0",
+    "@lobehub/icons": "^6.21.0",
     "@radix-ui/react-tooltip": "^1.2.8",
     "@tailwindcss/vite": "^4.1.18",
     "@tauri-apps/api": "^2",

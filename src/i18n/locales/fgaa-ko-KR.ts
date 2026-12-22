@@ -1067,7 +1067,7 @@ export default {
     shizukuNotGranted: '권한 없음',
     shizukuDenied: '권한 거부됨',
     grantAction: '권한 허용',
-    overlayLabel: '오버레이 권한 (1회만 필요)',
+    overlayLabel: '오버레이 권한',
     overlayReady: '준비됨',
     overlayOptionalHint: '플로팅 버튼 표시에 필요하며, 미허용 시에도 알림 제어 가능',
     overlaySettingsAction: '설정 열기',

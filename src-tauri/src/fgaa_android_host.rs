@@ -28,6 +28,20 @@ pub(crate) fn has_active_background_session() -> bool {
     result.unwrap_or(false)
 }
 
+pub(crate) fn nudge_local_shizuku_preview(duration_ms: i64) {
+    let Some(bridge) = BRIDGE.get() else { return; };
+    let Ok(mut env) = bridge.vm.attach_current_thread() else { return; };
+    let res = env.call_method(
+        bridge.object.as_obj(),
+        "bumpLocalShizukuPreview",
+        "(J)V",
+        &[JValue::Long(duration_ms)],
+    );
+    if res.is_err() {
+        let _ = env.exception_clear();
+    }
+}
+
 fn call_bridge_string_method(method: &str, payload: &str) -> Result<(), String> {
     let bridge = BRIDGE.get().ok_or("FGA Android bridge is not initialized")?;
     let mut env = bridge.vm.attach_current_thread().map_err(|e| e.to_string())?;
@@ -154,6 +168,10 @@ pub(crate) fn headless_pi_trigger_recovery(payload: &str) -> Result<String, Stri
 
 pub(crate) fn headless_pi_cancel_recovery(reason: &str) -> Result<String, String> {
     call_bridge_json_command("cancelHeadlessPiRecoveryJson", reason)
+}
+
+pub(crate) fn fetch_isolated_webview_json(payload: &str) -> Result<String, String> {
+    call_bridge_json_command("fetchIsolatedWebViewJson", payload)
 }
 
 pub(crate) fn release_native_touches_direct(generation: i64) -> Result<(), String> {

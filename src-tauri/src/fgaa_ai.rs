@@ -66,6 +66,8 @@ pub struct AiModelSelection {
 pub struct AiProviderConfig {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub preset_id: Option<String>,
     pub base_url: String,
     pub model: String,
     #[serde(default)]
@@ -201,6 +203,8 @@ pub struct AiProxyChatResponse {
     pub provider_id: String,
     pub model: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
     pub tool_calls: Vec<AiProxyToolCall>,
     pub finish_reason: String,
     pub usage: AiProxyUsage,
@@ -215,7 +219,29 @@ pub struct AiConnectionTestResult {
     pub status_code: u16,
     pub duration_ms: u64,
     pub supports_tools: Option<bool>,
+    pub supports_vision: Option<bool>,
     pub model_echo: Option<String>,
+    pub error_code: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiRemoteModelInfo {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiListModelsResult {
+    pub ok: bool,
+    pub status_code: u16,
+    pub duration_ms: u64,
+    pub models: Vec<AiRemoteModelInfo>,
     pub error_code: Option<String>,
     pub message: String,
 }
@@ -259,14 +285,43 @@ fn validate_base_url(url: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+fn has_openai_compat_version_suffix(clean: &str) -> bool {
+    let lower = clean.to_ascii_lowercase();
+    if lower.ends_with("/openai") || lower.ends_with("/v1beta") {
+        return true;
+    }
+    if let Some(last) = lower.rsplit('/').next() {
+        let mut chars = last.chars();
+        if chars.next() == Some('v') {
+            let rest: String = chars.collect();
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn build_chat_completions_url(base_url: &str) -> String {
     let clean = base_url.trim().trim_end_matches('/');
     if clean.ends_with("/chat/completions") {
         clean.to_string()
-    } else if clean.ends_with("/v1") {
+    } else if has_openai_compat_version_suffix(clean) {
         format!("{clean}/chat/completions")
     } else {
         format!("{clean}/v1/chat/completions")
+    }
+}
+
+fn build_models_url(base_url: &str) -> String {
+    let clean = base_url.trim().trim_end_matches('/');
+    let stripped = clean.strip_suffix("/chat/completions").unwrap_or(clean);
+    if stripped.ends_with("/models") {
+        stripped.to_string()
+    } else if has_openai_compat_version_suffix(stripped) {
+        format!("{stripped}/models")
+    } else {
+        format!("{stripped}/v1/models")
     }
 }
 
@@ -519,7 +574,25 @@ fn save_config_to(root: &Path, mut cfg: AiHostConfig) -> Result<AiHostConfig, St
         }
         provider.base_url = validate_base_url(&provider.base_url)?;
         provider.name = provider.name.trim().to_string();
+        provider.preset_id = provider
+            .preset_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
         provider.model = provider.model.trim().to_string();
+        let mut dedup_models: Vec<String> = Vec::new();
+        let mut seen_models = std::collections::HashSet::new();
+        for item in &provider.models {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() && seen_models.insert(trimmed.to_string()) {
+                dedup_models.push(trimmed.to_string());
+            }
+        }
+        if !provider.model.is_empty() && seen_models.insert(provider.model.clone()) {
+            dedup_models.insert(0, provider.model.clone());
+        }
+        provider.models = dedup_models;
         // Never persist secret material or stale key flags into JSON config.
         provider.has_api_key = false;
         provider.api_key_hint = None;
@@ -656,9 +729,10 @@ where
         .map_err(|e| format!("AI_NETWORK_ERROR: {e}"))?;
 
     let want_stream = request.stream.unwrap_or(true);
+    let outbound_messages = normalize_outbound_messages(&request.messages);
     let mut body = json!({
         "model": model,
-        "messages": request.messages,
+        "messages": outbound_messages,
         "stream": want_stream,
     });
     if want_stream {
@@ -823,8 +897,9 @@ where
     }
 
     let mut byte_stream = response.bytes_stream();
-    let mut line_buf = String::new();
+    let mut line_buf: Vec<u8> = Vec::new();
     let mut acc_content = String::new();
+    let mut acc_reasoning = String::new();
     let mut acc_model = model.clone();
     let mut finish_reason: Option<String> = None;
     let mut usage = AiProxyUsage {
@@ -860,6 +935,59 @@ where
         };
 
         let Some(chunk_res) = next_chunk else {
+            if let Some(raw_line) = flush_sse_remaining_line(&mut line_buf) {
+                let trimmed = raw_line.trim();
+                if let Some(data_part) = trimmed.strip_prefix("data:") {
+                    let payload = data_part.trim();
+                    if payload != "[DONE]" {
+                        if let Ok(chunk_json) = serde_json::from_str::<Value>(payload) {
+                            if let Some(choice) = chunk_json
+                                .get("choices")
+                                .and_then(|v| v.as_array())
+                                .and_then(|arr| arr.first())
+                            {
+                                if let Some(reasoning) = choice
+                                    .get("delta")
+                                    .and_then(|d| {
+                                        d.get("reasoning_content")
+                                            .or_else(|| d.get("reasoning"))
+                                    })
+                                    .and_then(|v| v.as_str())
+                                {
+                                    if !reasoning.is_empty() {
+                                        acc_reasoning.push_str(reasoning);
+                                        on_event(AiProxyStreamEvent {
+                                            request_id: request.request_id.clone(),
+                                            kind: "reasoning_delta".into(),
+                                            text: Some(reasoning.to_string()),
+                                            stage_label: None,
+                                            finish_reason: None,
+                                            error_message: None,
+                                        });
+                                    }
+                                }
+                                if let Some(text) = choice
+                                    .get("delta")
+                                    .and_then(|d| d.get("content"))
+                                    .and_then(|v| v.as_str())
+                                {
+                                    if !text.is_empty() {
+                                        acc_content.push_str(text);
+                                        on_event(AiProxyStreamEvent {
+                                            request_id: request.request_id.clone(),
+                                            kind: "text_delta".into(),
+                                            text: Some(text.to_string()),
+                                            stage_label: None,
+                                            finish_reason: None,
+                                            error_message: None,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             break;
         };
         let bytes = match chunk_res {
@@ -871,11 +999,8 @@ where
                 return Err(format!("AI_NETWORK_ERROR: {safe}"));
             }
         };
-        line_buf.push_str(&String::from_utf8_lossy(&bytes));
 
-        while let Some(pos) = line_buf.find('\n') {
-            let raw_line = line_buf[..pos].trim_end_matches('\r').to_string();
-            line_buf.drain(..=pos);
+        for raw_line in push_sse_bytes_and_drain_lines(&mut line_buf, &bytes) {
 
             let trimmed = raw_line.trim();
             if trimmed.is_empty() || trimmed.starts_with(':') {
@@ -918,6 +1043,23 @@ where
                     }
                 }
                 if let Some(delta) = choice.get("delta") {
+                    if let Some(reasoning) = delta
+                        .get("reasoning_content")
+                        .or_else(|| delta.get("reasoning"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if !reasoning.is_empty() {
+                            acc_reasoning.push_str(reasoning);
+                            on_event(AiProxyStreamEvent {
+                                request_id: request.request_id.clone(),
+                                kind: "reasoning_delta".into(),
+                                text: Some(reasoning.to_string()),
+                                stage_label: None,
+                                finish_reason: None,
+                                error_message: None,
+                            });
+                        }
+                    }
                     if let Some(text) = delta.get("content").and_then(|v| v.as_str()) {
                         if !text.is_empty() {
                             acc_content.push_str(text);
@@ -994,6 +1136,7 @@ where
         provider_id: request.provider_id,
         model: acc_model,
         content: acc_content,
+        reasoning_content: (!acc_reasoning.is_empty()).then_some(acc_reasoning),
         tool_calls,
         finish_reason: final_finish,
         usage,
@@ -1028,6 +1171,12 @@ fn parse_full_chat_json(
             .join(""),
         _ => String::new(),
     };
+    let reasoning_content = message
+        .get("reasoning_content")
+        .or_else(|| message.get("reasoning"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let mut tool_calls = Vec::new();
     if let Some(calls) = message.get("tool_calls").and_then(|v| v.as_array()) {
@@ -1106,6 +1255,7 @@ fn parse_full_chat_json(
         provider_id: request.provider_id.clone(),
         model: echoed_model,
         content,
+        reasoning_content,
         tool_calls,
         finish_reason,
         usage,
@@ -1122,6 +1272,55 @@ async fn execute_proxy_chat(
     execute_proxy_chat_stream(root, request, |_| {}).await
 }
 
+/// Valid 1x1 RGB PNG (67 bytes) used strictly for lightweight OpenAI-compatible vision capability detection.
+const VISION_PROBE_1X1_PNG_BASE64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+async fn probe_vision_capability(
+    client: &reqwest::Client,
+    endpoint: &str,
+    model: &str,
+    api_key: Option<&str>,
+) -> Option<bool> {
+    let vision_body = json!({
+        "model": model.trim(),
+        "messages": [{
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "ping" },
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": format!("data:image/png;base64,{VISION_PROBE_1X1_PNG_BASE64}")
+                    }
+                }
+            ]
+        }],
+        "max_tokens": 8,
+        "stream": false
+    });
+    let mut req = client
+        .post(endpoint)
+        .timeout(Duration::from_secs(12))
+        .header("Content-Type", "application/json");
+    if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+    match req.json(&vision_body).send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            if (200..300).contains(&status) {
+                Some(true)
+            } else if status == 400 || status == 422 {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    }
+}
+
 async fn execute_test_connection(
     base_url: &str,
     model: &str,
@@ -1136,6 +1335,7 @@ async fn execute_test_connection(
                 status_code: 0,
                 duration_ms: 0,
                 supports_tools: None,
+                supports_vision: None,
                 model_echo: None,
                 error_code: Some("INVALID_URL".into()),
                 message: msg,
@@ -1153,6 +1353,7 @@ async fn execute_test_connection(
                 status_code: 0,
                 duration_ms: started.elapsed().as_millis() as u64,
                 supports_tools: None,
+                supports_vision: None,
                 model_echo: None,
                 error_code: Some("NETWORK_ERROR".into()),
                 message: e.to_string(),
@@ -1191,23 +1392,32 @@ async fn execute_test_connection(
         Ok(resp) => {
             let status = resp.status().as_u16();
             let text = resp.text().await.unwrap_or_default();
-            let elapsed = started.elapsed().as_millis() as u64;
             if (200..300).contains(&status) {
                 let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
                 let model_echo = parsed
                     .get("model")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
+                let supports_vision =
+                    probe_vision_capability(&client, &endpoint, model, api_key).await;
+                let elapsed = started.elapsed().as_millis() as u64;
+                let message = match supports_vision {
+                    Some(true) => "Connected (tools & vision supported)".into(),
+                    Some(false) => "Connected (tools supported; vision unsupported)".into(),
+                    None => "Connected (tools supported)".into(),
+                };
                 return AiConnectionTestResult {
                     ok: true,
                     status_code: status,
                     duration_ms: elapsed,
                     supports_tools: Some(true),
+                    supports_vision,
                     model_echo,
                     error_code: None,
-                    message: "Connected (tools supported)".into(),
+                    message,
                 };
             }
+            let elapsed = started.elapsed().as_millis() as u64;
             // Retry without tools when provider rejects tool schema (400/422)
             if status == 400 || status == 422 {
                 let plain_body = json!({
@@ -1225,20 +1435,29 @@ async fn execute_test_connection(
                 if let Ok(r2) = retry.json(&plain_body).send().await {
                     let s2 = r2.status().as_u16();
                     let t2 = r2.text().await.unwrap_or_default();
-                    let e2 = started.elapsed().as_millis() as u64;
                     if (200..300).contains(&s2) {
                         let parsed: Value = serde_json::from_str(&t2).unwrap_or(Value::Null);
+                        let supports_vision =
+                            probe_vision_capability(&client, &endpoint, model, api_key).await;
+                        let e2 = started.elapsed().as_millis() as u64;
+                        let message = match supports_vision {
+                            Some(true) => {
+                                "Connected (vision supported; tool calling unsupported)".into()
+                            }
+                            _ => "Connected (text-only; tool calling unsupported)".into(),
+                        };
                         return AiConnectionTestResult {
                             ok: true,
                             status_code: s2,
                             duration_ms: e2,
                             supports_tools: Some(false),
+                            supports_vision,
                             model_echo: parsed
                                 .get("model")
                                 .and_then(|v| v.as_str())
                                 .map(|s| s.to_string()),
                             error_code: None,
-                            message: "Connected (text-only; tool calling unsupported)".into(),
+                            message,
                         };
                     }
                 }
@@ -1248,6 +1467,7 @@ async fn execute_test_connection(
                 status_code: status,
                 duration_ms: elapsed,
                 supports_tools: None,
+                supports_vision: None,
                 model_echo: None,
                 error_code: Some(if status == 401 || status == 403 {
                     "AUTH_ERROR".into()
@@ -1264,7 +1484,149 @@ async fn execute_test_connection(
             status_code: 0,
             duration_ms: started.elapsed().as_millis() as u64,
             supports_tools: None,
+            supports_vision: None,
             model_echo: None,
+            error_code: Some("NETWORK_ERROR".into()),
+            message: redact_secret_from_text(&err.to_string(), api_key),
+        },
+    }
+}
+
+fn parse_remote_models_payload(parsed: &Value) -> Vec<AiRemoteModelInfo> {
+    let items: Option<&Vec<Value>> = parsed
+        .get("data")
+        .and_then(|v| v.as_array())
+        .or_else(|| parsed.get("models").and_then(|v| v.as_array()))
+        .or_else(|| parsed.as_array());
+
+    let Some(arr) = items else {
+        return Vec::new();
+    };
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in arr {
+        let id = item
+            .get("id")
+            .or_else(|| item.get("name"))
+            .and_then(|v| v.as_str())
+            .or_else(|| item.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(id) = id else {
+            continue;
+        };
+        if !seen.insert(id.to_string()) {
+            continue;
+        }
+        let owned_by = item
+            .get("owned_by")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let created = item.get("created").and_then(|v| v.as_u64());
+        out.push(AiRemoteModelInfo {
+            id: id.to_string(),
+            owned_by,
+            created,
+        });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+pub async fn execute_list_models(base_url: &str, api_key: Option<&str>) -> AiListModelsResult {
+    let started = Instant::now();
+    let validated_url = match validate_base_url(base_url) {
+        Ok(u) => u,
+        Err(msg) => {
+            return AiListModelsResult {
+                ok: false,
+                status_code: 0,
+                duration_ms: 0,
+                models: Vec::new(),
+                error_code: Some("INVALID_URL".into()),
+                message: msg,
+            };
+        }
+    };
+
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return AiListModelsResult {
+                ok: false,
+                status_code: 0,
+                duration_ms: started.elapsed().as_millis() as u64,
+                models: Vec::new(),
+                error_code: Some("NETWORK_ERROR".into()),
+                message: e.to_string(),
+            };
+        }
+    };
+
+    let endpoint = build_models_url(&validated_url);
+    let mut req = client.get(&endpoint).header("Accept", "application/json");
+    if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let elapsed = started.elapsed().as_millis() as u64;
+            let text = resp.text().await.unwrap_or_default();
+            if (200..300).contains(&status) {
+                match serde_json::from_str::<Value>(&text) {
+                    Ok(parsed) => {
+                        let models = parse_remote_models_payload(&parsed);
+                        let count = models.len();
+                        AiListModelsResult {
+                            ok: true,
+                            status_code: status,
+                            duration_ms: elapsed,
+                            models,
+                            error_code: None,
+                            message: format!("Fetched {count} models"),
+                        }
+                    }
+                    Err(_) => AiListModelsResult {
+                        ok: false,
+                        status_code: status,
+                        duration_ms: elapsed,
+                        models: Vec::new(),
+                        error_code: Some("PARSE_ERROR".into()),
+                        message: "Invalid JSON response from /models endpoint".into(),
+                    },
+                }
+            } else {
+                AiListModelsResult {
+                    ok: false,
+                    status_code: status,
+                    duration_ms: elapsed,
+                    models: Vec::new(),
+                    error_code: Some(if status == 401 || status == 403 {
+                        "AUTH_ERROR".into()
+                    } else if status == 404 {
+                        "NOT_FOUND".into()
+                    } else if status == 429 {
+                        "RATE_LIMIT".into()
+                    } else {
+                        format!("HTTP_{status}")
+                    }),
+                    message: classify_http_error(status, &text, api_key),
+                }
+            }
+        }
+        Err(err) => AiListModelsResult {
+            ok: false,
+            status_code: 0,
+            duration_ms: started.elapsed().as_millis() as u64,
+            models: Vec::new(),
             error_code: Some("NETWORK_ERROR".into()),
             message: redact_secret_from_text(&err.to_string(), api_key),
         },
@@ -1353,6 +1715,29 @@ pub async fn fgaa_ai_test_connection(
 }
 
 #[tauri::command]
+pub async fn fgaa_ai_list_models(
+    provider_id: Option<String>,
+    base_url: String,
+    ephemeral_api_key: Option<String>,
+) -> Result<AiListModelsResult, String> {
+    let secret = if let Some(key) = ephemeral_api_key.filter(|s| !s.trim().is_empty()) {
+        Some(key)
+    } else if let Some(pid) = provider_id.filter(|s| !s.trim().is_empty()) {
+        validate_provider_id(&pid)?;
+        tokio::task::spawn_blocking(move || {
+            let root = storage_root()?;
+            secret_store::read_secret(&root, &pid)
+        })
+        .await
+        .map_err(|e| e.to_string())??
+    } else {
+        None
+    };
+
+    Ok(execute_list_models(&base_url, secret.as_deref()).await)
+}
+
+#[tauri::command]
 pub async fn fgaa_ai_proxy_chat(request: AiProxyChatRequest) -> Result<AiProxyChatResponse, String> {
     let root = tokio::task::spawn_blocking(storage_root)
         .await
@@ -1437,6 +1822,7 @@ pub(crate) fn manage_loopback_verification_provider_at(
             let entry = AiProviderConfig {
                 id: provider_id.to_string(),
                 name: format!("Local Verify ({provider_id})"),
+                preset_id: None,
                 base_url: validated_url,
                 model: resolved_model.clone(),
                 models: vec![resolved_model.clone()],
@@ -1592,6 +1978,7 @@ mod tests {
             providers: vec![AiProviderConfig {
                 id: "openai-main".into(),
                 name: "OpenAI Compatible".into(),
+                preset_id: Some("openai".into()),
                 base_url: "https://api.example.com/v1".into(),
                 model: "gpt-4o-mini".into(),
                 models: vec!["gpt-4o-mini".into()],
@@ -1719,6 +2106,7 @@ mod tests {
             providers: vec![AiProviderConfig {
                 id: "mock-local".into(),
                 name: "Mock Local".into(),
+                preset_id: None,
                 base_url: format!("http://127.0.0.1:{}", addr.port()),
                 model: "mock-gpt".into(),
                 models: vec!["mock-gpt".into()],
@@ -1914,4 +2302,551 @@ mod tests {
             .unwrap()
             .is_none());
     }
+
+    #[test]
+    fn sse_byte_buffer_decodes_split_multibyte_chinese_chunks_without_replacement_char() {
+        let sse_payload = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"没有回传我们期待的结果，在原文中确实存在活动排期。\"}}]}\r\n",
+            "\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"在当前活动中美杜莎〔Saber〕表现优秀🎉\"}}]}\n",
+            "data: [DONE]\n"
+        );
+        let raw_bytes = sse_payload.as_bytes();
+
+        // 1. Worst-case split: 1 byte per TCP chunk (splits every 3-byte CJK & 4-byte emoji char!)
+        let mut buf = Vec::new();
+        let mut decoded_lines = Vec::new();
+        for b in raw_bytes {
+            decoded_lines.extend(push_sse_bytes_and_drain_lines(&mut buf, &[*b]));
+        }
+        if let Some(tail) = flush_sse_remaining_line(&mut buf) {
+            decoded_lines.push(tail);
+        }
+
+        let mut combined = String::new();
+        for line in &decoded_lines {
+            assert!(
+                !line.contains('\u{FFFD}'),
+                "split UTF-8 SSE chunk must never produce U+FFFD: {line}"
+            );
+            if let Some(data) = line.trim().strip_prefix("data:") {
+                let payload = data.trim();
+                if payload == "[DONE]" {
+                    break;
+                }
+                let val: Value = serde_json::from_str(payload).unwrap();
+                if let Some(text) = val["choices"][0]["delta"]["content"].as_str() {
+                    combined.push_str(text);
+                }
+            }
+        }
+        assert_eq!(
+            combined,
+            "没有回传我们期待的结果，在原文中确实存在活动排期。在当前活动中美杜莎〔Saber〕表现优秀🎉"
+        );
+
+        // 2. Arbitrary 5-byte chunks (misaligned with 3-byte UTF-8 CJK sequences)
+        let mut buf2 = Vec::new();
+        let mut lines2 = Vec::new();
+        for chunk in raw_bytes.chunks(5) {
+            lines2.extend(push_sse_bytes_and_drain_lines(&mut buf2, chunk));
+        }
+        assert_eq!(lines2, decoded_lines);
+    }
+
+    #[tokio::test]
+    async fn reasoning_content_passthrough_streaming_non_streaming_and_multi_turn_wire() {
+        use axum::{
+            extract::State,
+            http::header,
+            response::IntoResponse,
+            routing::post,
+            Json, Router,
+        };
+        use std::sync::Arc;
+
+        let dir = tempdir().unwrap();
+        let captured_wire = Arc::new(Mutex::new(Vec::<Value>::new()));
+
+        async fn handler(
+            State(captured): State<Arc<Mutex<Vec<Value>>>>,
+            Json(body): Json<Value>,
+        ) -> impl IntoResponse {
+            captured.lock().unwrap().push(body.clone());
+            let want_stream = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
+            if want_stream {
+                let sse = concat!(
+                    "data: {\"model\":\"deepseek-reasoner\",\"choices\":[{\"delta\":{\"reasoning_content\":\"先检查技能组\"}}]}\n\n",
+                    "data: {\"model\":\"deepseek-reasoner\",\"choices\":[{\"delta\":{\"reasoning_content\":\"与宝具倍率\"}}]}\n\n",
+                    "data: {\"model\":\"deepseek-reasoner\",\"choices\":[{\"delta\":{\"content\":\"最终结论：推荐蓝卡队\"}}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")],
+                    sse,
+                )
+                    .into_response()
+            } else {
+                Json(json!({
+                    "model": "deepseek-reasoner",
+                    "choices": [{
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "reasoning_content": "先调用 catalog.resolve 确认 ID",
+                            "tool_calls": [{
+                                "id": "call_r1",
+                                "type": "function",
+                                "function": {"name": "catalog__resolve", "arguments": "{\"query\":\"美杜莎\"}"}
+                            }]
+                        }
+                    }],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 20, "total_tokens": 32}
+                }))
+                .into_response()
+            }
+        }
+
+        let app = Router::new()
+            .route("/v1/chat/completions", post(handler))
+            .with_state(captured_wire.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        save_config_to(
+            dir.path(),
+            AiHostConfig {
+                version: 1,
+                enabled: true,
+                providers: vec![AiProviderConfig {
+                    id: "mock-reasoner".into(),
+                    name: "Mock Reasoner".into(),
+                    preset_id: Some("deepseek".into()),
+                    base_url: format!("http://127.0.0.1:{}", addr.port()),
+                    model: "deepseek-reasoner".into(),
+                    models: vec!["deepseek-reasoner".into()],
+                    allow_account_summary: false,
+                    supports_tools: Some(true),
+                    supports_vision: None,
+                    context_window_tokens: None,
+                    has_api_key: false,
+                    api_key_hint: None,
+                }],
+                ..AiHostConfig::default()
+            },
+        )
+        .unwrap();
+        secret_store::write_secret(dir.path(), "mock-reasoner", "sk-reasoner-1234").unwrap();
+
+        // 1. Non-streaming preserves message.reasoning_content
+        let non_stream = execute_proxy_chat(
+            dir.path(),
+            AiProxyChatRequest {
+                request_id: "req-r-1".into(),
+                provider_id: "mock-reasoner".into(),
+                model: None,
+                messages: vec![json!({"role":"user","content":"查美杜莎"})],
+                tools: None,
+                tool_choice: None,
+                temperature: None,
+                max_tokens: None,
+                timeout_ms: Some(5000),
+                stream: Some(false),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            non_stream.reasoning_content.as_deref(),
+            Some("先调用 catalog.resolve 确认 ID")
+        );
+
+        // 2. Streaming emits reasoning_delta + accumulates reasoning_content AND forwards assistant reasoningContent -> reasoning_content
+        let mut events = Vec::new();
+        let streamed = execute_proxy_chat_stream(
+            dir.path(),
+            AiProxyChatRequest {
+                request_id: "req-r-2".into(),
+                provider_id: "mock-reasoner".into(),
+                model: None,
+                messages: vec![
+                    json!({"role":"user","content":"查美杜莎"}),
+                    json!({
+                        "role":"assistant",
+                        "content":"",
+                        "reasoningContent":"先调用 catalog.resolve 确认 ID",
+                        "tool_calls":[{"id":"call_r1","type":"function","function":{"name":"catalog__resolve","arguments":"{}"}}]
+                    }),
+                    json!({"role":"tool","tool_call_id":"call_r1","content":"{\"id\":105600}"}),
+                ],
+                tools: None,
+                tool_choice: None,
+                temperature: None,
+                max_tokens: None,
+                timeout_ms: Some(5000),
+                stream: Some(true),
+            },
+            |ev| events.push(ev),
+        )
+        .await
+        .unwrap();
+
+        let reasoning_events: Vec<&str> = events
+            .iter()
+            .filter(|e| e.kind == "reasoning_delta")
+            .filter_map(|e| e.text.as_deref())
+            .collect();
+        assert_eq!(reasoning_events, vec!["先检查技能组", "与宝具倍率"]);
+        assert_eq!(
+            streamed.reasoning_content.as_deref(),
+            Some("先检查技能组与宝具倍率")
+        );
+        assert_eq!(streamed.content, "最终结论：推荐蓝卡队");
+
+        // Verify outbound multi-turn assistant message mapped camelCase reasoningContent -> snake_case reasoning_content
+        let sent = captured_wire.lock().unwrap();
+        let second_msgs = sent[1]["messages"].as_array().unwrap();
+        assert_eq!(
+            second_msgs[1].get("reasoning_content").and_then(|v| v.as_str()),
+            Some("先调用 catalog.resolve 确认 ID")
+        );
+        assert!(second_msgs[1].get("reasoningContent").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_connection_probes_vision_capability_and_proxy_forwards_multimodal_image_url() {
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let captured_clone = captured.clone();
+
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let captured = captured_clone.clone();
+                async move {
+                    captured.lock().unwrap().push(body.clone());
+                    let model = body["model"].as_str().unwrap_or("");
+                    let has_image = body["messages"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|m| {
+                            m.get("content")
+                                .and_then(|c| c.as_array())
+                                .into_iter()
+                                .flatten()
+                                .any(|p| p.get("type").and_then(|t| t.as_str()) == Some("image_url"))
+                        });
+                    if has_image && model == "text-only-model" {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({ "error": { "message": "image_url not supported" } })),
+                        );
+                    }
+                    if has_image && model == "transient-503-vision" {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({ "error": { "message": "temporary upstream overload" } })),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": "chatcmpl-mm",
+                            "model": model,
+                            "choices": [{
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": if has_image { "saw-image" } else { "pong" }
+                                },
+                                "finish_reason": "stop"
+                            }]
+                        })),
+                    )
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base_url = format!("http://127.0.0.1:{}/v1", addr.port());
+
+        // 1. Vision-capable model -> ok: true, supports_vision: Some(true)
+        let res_vision = execute_test_connection(&base_url, "vision-model", None).await;
+        assert!(res_vision.ok);
+        assert_eq!(res_vision.supports_tools, Some(true));
+        assert_eq!(res_vision.supports_vision, Some(true));
+
+        // 2. Text-only model rejecting image_url with 400 -> ok: true, supports_vision: Some(false)
+        let res_text = execute_test_connection(&base_url, "text-only-model", None).await;
+        assert!(res_text.ok);
+        assert_eq!(res_text.supports_tools, Some(true));
+        assert_eq!(res_text.supports_vision, Some(false));
+
+        // 3. Transient 503 on vision probe -> ok: true, supports_vision: None
+        let res_transient = execute_test_connection(&base_url, "transient-503-vision", None).await;
+        assert!(res_transient.ok);
+        assert_eq!(res_transient.supports_tools, Some(true));
+        assert_eq!(res_transient.supports_vision, None);
+
+        // 4. Both execute_proxy_chat and execute_proxy_chat_stream forward multimodal image_url intact
+        let dir = tempdir().unwrap();
+        let cfg = AiHostConfig {
+            version: 1,
+            enabled: true,
+            providers: vec![AiProviderConfig {
+                id: "mock-mm".into(),
+                name: "Mock Multimodal".into(),
+                preset_id: None,
+                base_url: base_url.clone(),
+                model: "vision-model".into(),
+                models: vec!["vision-model".into()],
+                allow_account_summary: false,
+                supports_tools: Some(true),
+                supports_vision: Some(true),
+                context_window_tokens: Some(16384),
+                has_api_key: false,
+                api_key_hint: None,
+            }],
+            planner_model: None,
+            executor_model: None,
+            max_tool_rounds: 6,
+            max_simulations_per_request: 100,
+            auto_compaction_enabled: true,
+            default_context_window_tokens: 16384,
+            enable_external_mcp: false,
+        };
+        save_config_to(dir.path(), cfg).unwrap();
+
+        let data_url = format!("data:image/png;base64,{VISION_PROBE_1X1_PNG_BASE64}");
+        let mm_messages = vec![
+            json!({"role": "user", "content": "看下当前游戏界面"}),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "call_cap1", "type": "function", "function": {"name": "game__capture", "arguments": "{}"}}]
+            }),
+            json!({"role": "tool", "tool_call_id": "call_cap1", "content": "{\"ok\":true,\"note\":\"image attached below\"}"}),
+            json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "[Tool screenshot attachment from game.capture]" },
+                    { "type": "image_url", "image_url": { "url": data_url } }
+                ]
+            }),
+        ];
+
+        let non_stream = execute_proxy_chat(
+            dir.path(),
+            AiProxyChatRequest {
+                request_id: "req-mm-1".into(),
+                provider_id: "mock-mm".into(),
+                model: None,
+                messages: mm_messages.clone(),
+                tools: None,
+                tool_choice: None,
+                temperature: None,
+                max_tokens: Some(32),
+                timeout_ms: Some(5000),
+                stream: Some(false),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(non_stream.content, "saw-image");
+
+        let streamed = execute_proxy_chat_stream(
+            dir.path(),
+            AiProxyChatRequest {
+                request_id: "req-mm-2".into(),
+                provider_id: "mock-mm".into(),
+                model: None,
+                messages: mm_messages,
+                tools: None,
+                tool_choice: None,
+                temperature: None,
+                max_tokens: Some(32),
+                timeout_ms: Some(5000),
+                stream: Some(true),
+            },
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(streamed.content, "saw-image");
+
+        // Verify the last 2 captured requests preserved exact multimodal content parts & image_url
+        let sent = captured.lock().unwrap();
+        let len = sent.len();
+        for req_body in &sent[len - 2..] {
+            let msgs = req_body["messages"].as_array().unwrap();
+            assert_eq!(msgs.len(), 4);
+            let parts = msgs[3]["content"].as_array().unwrap();
+            assert_eq!(parts.len(), 2);
+            assert_eq!(parts[0]["type"].as_str(), Some("text"));
+            assert_eq!(parts[1]["type"].as_str(), Some("image_url"));
+            assert_eq!(
+                parts[1]["image_url"]["url"].as_str(),
+                Some(data_url.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn url_builders_handle_versioned_and_openai_compat_paths() {
+        assert_eq!(
+            build_chat_completions_url("https://api.openai.com/v1"),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
+            build_chat_completions_url("https://api.deepseek.com"),
+            "https://api.deepseek.com/v1/chat/completions"
+        );
+        assert_eq!(
+            build_chat_completions_url("https://open.bigmodel.cn/api/paas/v4"),
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+        );
+        assert_eq!(
+            build_chat_completions_url("https://ark.cn-beijing.volces.com/api/v3"),
+            "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+        );
+        assert_eq!(
+            build_chat_completions_url("https://generativelanguage.googleapis.com/v1beta/openai"),
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        );
+        assert_eq!(
+            build_models_url("https://api.openai.com/v1"),
+            "https://api.openai.com/v1/models"
+        );
+        assert_eq!(
+            build_models_url("https://api.deepseek.com"),
+            "https://api.deepseek.com/v1/models"
+        );
+        assert_eq!(
+            build_models_url("https://open.bigmodel.cn/api/paas/v4/chat/completions"),
+            "https://open.bigmodel.cn/api/paas/v4/models"
+        );
+        assert_eq!(
+            build_models_url("https://generativelanguage.googleapis.com/v1beta/openai"),
+            "https://generativelanguage.googleapis.com/v1beta/openai/models"
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_list_models_fetches_deduplicates_and_handles_auth() {
+        use axum::routing::get;
+
+        async fn models_handler(headers: HeaderMap) -> (StatusCode, Json<Value>) {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if auth != "Bearer sk-list-ok" {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": { "message": format!("bad key {auth}") } })),
+                );
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "object": "list",
+                    "data": [
+                        { "id": "gpt-4o-mini", "owned_by": "openai", "created": 1720000000 },
+                        { "id": "deepseek-chat", "owned_by": "deepseek" },
+                        { "id": "gpt-4o-mini", "owned_by": "openai" }
+                    ]
+                })),
+            )
+        }
+
+        let app = Router::new().route("/v1/models", get(models_handler));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let bad = execute_list_models(&base_url, Some("sk-wrong-key-9999")).await;
+        assert!(!bad.ok);
+        assert_eq!(bad.status_code, 401);
+        assert!(!bad.message.contains("sk-wrong-key-9999"));
+
+        let ok = execute_list_models(&base_url, Some("sk-list-ok")).await;
+        assert!(ok.ok);
+        assert_eq!(ok.status_code, 200);
+        let ids: Vec<&str> = ok.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["deepseek-chat", "gpt-4o-mini"]);
+    }
+}
+
+/// Normalize outbound OpenAI-compatible messages so camelCase `reasoningContent` passed
+/// from frontend assistant turns is forwarded as wire-standard `reasoning_content`
+/// (required by `deepseek-reasoner` and similar thinking models during multi-turn tool loops).
+fn normalize_outbound_messages(messages: &[Value]) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|msg| {
+            let Some(obj) = msg.as_object() else {
+                return msg.clone();
+            };
+            let is_assistant = obj
+                .get("role")
+                .and_then(|v| v.as_str())
+                .is_some_and(|r| r == "assistant");
+            if !is_assistant {
+                return msg.clone();
+            }
+            let mut next = obj.clone();
+            if let Some(camel_val) = next.remove("reasoningContent") {
+                if !next.contains_key("reasoning_content") && !camel_val.is_null() {
+                    next.insert("reasoning_content".to_string(), camel_val);
+                }
+            }
+            Value::Object(next)
+        })
+        .collect()
+}
+
+/// Append raw TCP/HTTP bytes to `buf` and extract all complete `\n`-delimited lines,
+/// decoding UTF-8 ONLY after splitting on `b'\n'` so multi-byte characters split across
+/// chunk boundaries never corrupt into `\u{FFFD}`.
+fn push_sse_bytes_and_drain_lines(buf: &mut Vec<u8>, chunk: &[u8]) -> Vec<String> {
+    buf.extend_from_slice(chunk);
+    let mut lines = Vec::new();
+    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+        let mut line_bytes: Vec<u8> = buf.drain(..=pos).collect();
+        if line_bytes.last() == Some(&b'\n') {
+            line_bytes.pop();
+        }
+        if line_bytes.last() == Some(&b'\r') {
+            line_bytes.pop();
+        }
+        let line = String::from_utf8(line_bytes)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        lines.push(line);
+    }
+    lines
+}
+
+fn flush_sse_remaining_line(buf: &mut Vec<u8>) -> Option<String> {
+    if buf.is_empty() {
+        return None;
+    }
+    let mut line_bytes = std::mem::take(buf);
+    if line_bytes.last() == Some(&b'\r') {
+        line_bytes.pop();
+    }
+    Some(
+        String::from_utf8(line_bytes)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+    )
 }

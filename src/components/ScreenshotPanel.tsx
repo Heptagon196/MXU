@@ -43,6 +43,17 @@ const withTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T> => {
 const MAX_CONSECUTIVE_FAILURES = 20;
 const API_TIMEOUT = 30000;
 
+export function handleScreenshotModalKeyDown(
+  e: Pick<KeyboardEvent, 'key' | 'preventDefault' | 'stopPropagation'>,
+  onCloseModal?: () => void,
+): boolean {
+  if (e.key !== 'Escape') return false;
+  e.preventDefault();
+  e.stopPropagation();
+  onCloseModal?.();
+  return true;
+}
+
 export function ScreenshotPanel({
   modalMode = false,
   modalOpen = false,
@@ -380,11 +391,11 @@ export function ScreenshotPanel({
     ],
   );
 
-  // ESC 关闭弹窗
+  // ESC 关闭弹窗（必须 preventDefault，避免 Android MainActivity 误判为未消费返回键而退出应用）
   useEffect(() => {
     if (!modalMode || !modalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCloseModal?.();
+      handleScreenshotModalKeyDown(e, onCloseModal);
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);

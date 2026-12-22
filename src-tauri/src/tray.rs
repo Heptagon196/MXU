@@ -160,18 +160,39 @@ pub fn handle_close_requested(app: &AppHandle) -> bool {
     }
 }
 
-/// 更新托盘图标
-/// icon_path: 图标文件的相对路径（相对于 exe 目录）
-pub fn update_tray_icon(icon_path: &str) -> Result<(), String> {
-    // 路径安全校验：禁止路径遍历
-    if icon_path.contains("..") {
+/// 将相对于应用目录（或位于应用目录内的绝对）图标路径解析为规范化的安全路径
+pub(crate) fn resolve_icon_path_in_dir(
+    icon_path: &str,
+    exe_dir: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let trimmed = icon_path.trim();
+    if trimmed.is_empty() {
+        return Err("Invalid icon path: empty path".to_string());
+    }
+    if trimmed.contains("..") {
         return Err("Invalid icon path: path traversal not allowed".to_string());
     }
 
-    // 获取运行时项目目录（macOS `.app` 下为应用包所在目录）
-    let exe_dir = crate::commands::utils::get_exe_directory()?;
-
-    let full_path = exe_dir.join(icon_path);
+    let raw_path = std::path::Path::new(trimmed);
+    let full_path = if raw_path.is_absolute() {
+        if raw_path.exists() {
+            raw_path.to_path_buf()
+        } else {
+            // 兼容 Unix 下 `basePath === ""` 拼出的 `/resource/...` 相对路径
+            let rel = trimmed.trim_start_matches(['/', '\\']);
+            if rel.is_empty() {
+                return Err("Invalid icon path: empty path".to_string());
+            }
+            exe_dir.join(rel)
+        }
+    } else {
+        // 清理前导斜杠（避免 Windows 下 `exe_dir.join("/resource/...")` 覆盖盘符与目录）
+        let rel = trimmed.trim_start_matches(['/', '\\']);
+        if rel.is_empty() {
+            return Err("Invalid icon path: empty path".to_string());
+        }
+        exe_dir.join(rel)
+    };
 
     // 校验最终路径是否在 exe 目录内
     let canonical_path = full_path
@@ -191,6 +212,21 @@ pub fn update_tray_icon(icon_path: &str) -> Result<(), String> {
     if !allowed {
         return Err("Invalid icon path: must be within application directory".to_string());
     }
+
+    Ok(canonical_path)
+}
+
+/// 将相对于应用目录的图标路径解析为规范化的安全路径
+pub(crate) fn resolve_icon_path(icon_path: &str) -> Result<std::path::PathBuf, String> {
+    // 获取运行时项目目录（macOS `.app` 下为应用包所在目录）
+    let exe_dir = crate::commands::utils::get_exe_directory()?;
+    resolve_icon_path_in_dir(icon_path, &exe_dir)
+}
+
+/// 更新托盘图标
+/// icon_path: 图标文件的相对路径（相对于 exe 目录）
+pub fn update_tray_icon(icon_path: &str) -> Result<(), String> {
+    let canonical_path = resolve_icon_path(icon_path)?;
 
     // 读取图标文件
     let icon_data = std::fs::read(&canonical_path)
@@ -243,5 +279,88 @@ mod tests {
         assert_eq!(tray_menu_labels(AppLang::EnUs).0, "Show Main Window");
         assert_eq!(tray_menu_labels(AppLang::JaJp).0, "メインウィンドウを表示");
         assert_eq!(tray_menu_labels(AppLang::KoKr).0, "메인 창 표시");
+    }
+
+    #[test]
+    fn resolve_icon_path_in_dir_handles_relative_leading_slash_and_in_dir_absolute() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let icon_file = tmp.path().join("resource/image/FGAA/icon.png");
+        std::fs::create_dir_all(icon_file.parent().unwrap()).expect("mkdir");
+        std::fs::write(&icon_file, b"png").expect("write");
+        let expected = icon_file.canonicalize().expect("canonicalize");
+
+        assert_eq!(
+            resolve_icon_path_in_dir("resource/image/FGAA/icon.png", tmp.path()).unwrap(),
+            expected
+        );
+        assert_eq!(
+            resolve_icon_path_in_dir("/resource/image/FGAA/icon.png", tmp.path()).unwrap(),
+            expected
+        );
+        assert_eq!(
+            resolve_icon_path_in_dir("\\resource\\image\\FGAA\\icon.png", tmp.path()).unwrap(),
+            expected
+        );
+        let abs_inside = format!("{}/resource/image/FGAA/icon.png", tmp.path().display());
+        assert_eq!(
+            resolve_icon_path_in_dir(&abs_inside, tmp.path()).unwrap(),
+            expected
+        );
+
+        assert!(resolve_icon_path_in_dir("", tmp.path()).is_err());
+        assert!(resolve_icon_path_in_dir("///", tmp.path()).is_err());
+        assert!(resolve_icon_path_in_dir("../secret.png", tmp.path()).is_err());
+        assert!(resolve_icon_path_in_dir("resource/../secret.png", tmp.path()).is_err());
+
+        // Outside exe_dir must be rejected even if the file exists
+        let outside = tempfile::tempdir().expect("outside tempdir");
+        let outside_file = outside.path().join("outside.png");
+        std::fs::write(&outside_file, b"png").expect("write outside");
+        assert!(resolve_icon_path_in_dir(outside_file.to_str().unwrap(), tmp.path()).is_err());
+    }
+
+    #[test]
+    fn bundled_icon_ico_has_256px_first_entry_and_nine_dpi_frames() {
+        let data = include_bytes!("../icons/icon.ico");
+        assert!(data.len() >= 6 + 16 * 9);
+        let reserved = u16::from_le_bytes([data[0], data[1]]);
+        let icon_type = u16::from_le_bytes([data[2], data[3]]);
+        let count = u16::from_le_bytes([data[4], data[5]]);
+        assert_eq!(reserved, 0);
+        assert_eq!(icon_type, 1);
+        assert_eq!(count, 9);
+
+        let mut dims = Vec::with_capacity(9);
+        for i in 0..9usize {
+            let base = 6 + i * 16;
+            let w = if data[base] == 0 { 256u32 } else { data[base] as u32 };
+            let h = if data[base + 1] == 0 { 256u32 } else { data[base + 1] as u32 };
+            let offset = u32::from_le_bytes([
+                data[base + 12],
+                data[base + 13],
+                data[base + 14],
+                data[base + 15],
+            ]) as usize;
+            assert_eq!(w, h);
+            if i == 0 {
+                assert_eq!(&data[offset..offset + 4], b"\x89PNG");
+            } else {
+                let dib_hdr_size = u32::from_le_bytes([
+                    data[offset],
+                    data[offset + 1],
+                    data[offset + 2],
+                    data[offset + 3],
+                ]);
+                assert_eq!(dib_hdr_size, 40);
+            }
+            dims.push(w);
+        }
+        assert_eq!(dims, vec![256, 128, 64, 48, 40, 32, 24, 20, 16]);
+
+        // tauri::image::Image::from_bytes (backed by the same ico crate used by tauri-codegen)
+        // picks entry[0], so it must decode as 256x256 rather than 16x16.
+        let parsed = Image::from_bytes(data).expect("icon.ico must parse via tauri::image::Image");
+        assert_eq!(parsed.width(), 256);
+        assert_eq!(parsed.height(), 256);
     }
 }

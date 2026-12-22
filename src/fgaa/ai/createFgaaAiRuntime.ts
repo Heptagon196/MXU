@@ -21,7 +21,12 @@ import {
   type DeviceCapabilityContext,
 } from './interactionTools';
 import { LongTermPlanStore } from './longTermPlanner';
-import { registerPlannerTools, type PlannerDataset, type SchedulePolicyAdapter } from './plannerTools';
+import {
+  registerPlannerTools,
+  type PlannerDataset,
+  type PlannerDatasetProvider,
+  type SchedulePolicyAdapter,
+} from './plannerTools';
 import { SandboxWorkspaceManager } from './sandboxWorkspace';
 import {
   registerRecoveryAndTraceTools,
@@ -76,6 +81,7 @@ import type { LongTaskCenter } from './longTaskCenter';
 export function createFgaaAiRuntime(options?: {
   battleDataset?: BattleToolDataset;
   plannerDataset?: PlannerDataset;
+  plannerDatasetProvider?: PlannerDatasetProvider;
   chaldeaProvider?: ChaldeaDataProvider;
   allowTestDatasetFallback?: boolean;
   gameController?: RecordingGameController;
@@ -83,6 +89,7 @@ export function createFgaaAiRuntime(options?: {
   artifacts?: ArtifactStore;
   taskCenter?: LongTaskCenter;
   planStore?: LongTermPlanStore;
+  sandboxManager?: SandboxWorkspaceManager;
   incidentRecorder?: IncidentRecorder;
   interactionManager?: HostInteractionManager;
   persistence?: AiPersistenceAdapter | null;
@@ -103,18 +110,24 @@ export function createFgaaAiRuntime(options?: {
   const snapshotStore = new AccountSnapshotStore();
   const planStore = options?.planStore ?? new LongTermPlanStore();
   const dailyManager = new DailyAutomationManager();
+  dailyManager.registerMappedRoutes();
+  if (options?.plannerDataset) {
+    for (const region of ['CN', 'JP', 'NA', 'TW', 'KR'] as const) {
+      dailyManager.registerRoutesFromPlannerDataset(options.plannerDataset, region);
+    }
+  }
   const incidentRecorder = options?.incidentRecorder ?? new IncidentRecorder();
   const recoveryController = new SmartRecoveryController(
     options?.gameController ?? NOOP_GAME_CONTROLLER,
     incidentRecorder,
   );
-  const sandboxManager = new SandboxWorkspaceManager();
+  const sandboxManager = options?.sandboxManager ?? new SandboxWorkspaceManager();
   const interactionManager =
     options?.interactionManager ??
     new HostInteractionManager({ persistence: options?.persistence ?? null });
   const scheduler = new ResumableJobScheduler(orchestrator.taskCenter);
 
-  registerVerifyBattleTools(orchestrator.registry);
+  registerVerifyBattleTools(orchestrator.registry, { snapshotStore });
   registerAccountAndMemoryTools(orchestrator.registry, { memoryStore, snapshotStore });
   registerInteractionTools(orchestrator.registry, {
     interactionManager,
@@ -134,6 +147,7 @@ export function createFgaaAiRuntime(options?: {
       permanentQuests: [],
       dataVersion: '2026.12',
     },
+    plannerDatasetProvider: options?.plannerDatasetProvider,
     scheduleAdapter: options?.scheduleAdapter,
     chaldeaProvider: options?.chaldeaProvider,
   });

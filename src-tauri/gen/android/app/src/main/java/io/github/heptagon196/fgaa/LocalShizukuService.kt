@@ -453,8 +453,23 @@ class LocalShizukuService(private val context: Context) : ILocalShizukuService.S
     private fun cancelActiveTouchesLocked() {
         val identity = Binder.clearCallingIdentity()
         try {
-            runCatching { input?.cancel() }
-                .onFailure { android.util.Log.w("FGAA", "Local Shizuku touch cancellation failed", it) }
+            when (input?.cancel()) {
+                VirtualTouchCancelOutcome.LIFTED_FALLBACK -> {
+                    android.util.Log.i(
+                        "FGAA",
+                        "Local Shizuku active touches released via ACTION_UP fallback",
+                    )
+                }
+                VirtualTouchCancelOutcome.ALREADY_ENDED -> {
+                    android.util.Log.d(
+                        "FGAA",
+                        "Local Shizuku touch stream already ended on display 0; cleared tracked contacts",
+                    )
+                }
+                else -> Unit
+            }
+        } catch (failure: Exception) {
+            android.util.Log.w("FGAA", "Local Shizuku touch cancellation failed", failure)
         } finally {
             Binder.restoreCallingIdentity(identity)
         }
@@ -470,11 +485,7 @@ class LocalShizukuService(private val context: Context) : ILocalShizukuService.S
 
     private fun topForegroundPackageLocked(): String = runCatching {
         val tasks = VirtualGameLauncher.inspectRunningTasks(context)
-        val defaultTask = tasks.firstOrNull {
-            (Build.VERSION.SDK_INT < 29 || it.displayId == Display.DEFAULT_DISPLAY || it.displayId < 0) &&
-                it.numActivities > 0
-        }
-        defaultTask?.topPackage ?: defaultTask?.basePackage ?: ""
+        OverlayVisibilityPolicy.selectDefaultDisplayForegroundPackage(tasks)
     }.getOrDefault("")
 
     private fun describeLocked(): String {

@@ -723,7 +723,10 @@ export function AddTaskPanel() {
   }
 
   return (
-    <div data-skin-slot="add-tasks" className="border-t border-border bg-bg-tertiary">
+    <div
+      data-skin-slot="add-tasks"
+      className="flex min-h-0 max-h-[70%] shrink flex-col border-t border-border bg-bg-tertiary"
+    >
       {/* 拖拽调整高度的把手 */}
       <div
         role="separator"
@@ -735,13 +738,13 @@ export function AddTaskPanel() {
         aria-label={t('addTaskPanel.resizeHandleAriaLabel')}
         onMouseDown={handleResizeStart}
         onKeyDown={handleResizeKeyDown}
-        className="flex items-center justify-center h-2 cursor-ns-resize group hover:bg-accent/10 transition-colors"
+        className="flex shrink-0 items-center justify-center h-2 cursor-ns-resize group hover:bg-accent/10 transition-colors"
       >
         <GripHorizontal className="w-4 h-3 text-text-muted/40 group-hover:text-accent/60 transition-colors" />
       </div>
 
       {/* 搜索框 */}
-      <div className="px-2 pb-2 border-b border-border">
+      <div className="shrink-0 px-2 pb-2 border-b border-border">
         <div className="flex items-center gap-1.5">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted" />
@@ -781,7 +784,7 @@ export function AddTaskPanel() {
       {/* 任务列表（包含特殊任务） */}
       <div
         data-skin-slot="add-tasks-scroll"
-        className="overflow-y-auto"
+        className="min-h-0 flex-1 overflow-y-auto"
         style={{
           maxHeight: `min(${addTaskPanelHeight}px, var(--skin-picker-max-height, ${addTaskPanelHeight}px))`,
         }}

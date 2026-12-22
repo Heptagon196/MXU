@@ -1,7 +1,9 @@
 import type { BattleEntry } from '../battleLibrary';
+import type { CatalogEntry } from '../chaldeaCatalog';
 import { chaldeaRegionForFga, readChaldeaConfig } from '../chaldeaConfig';
 import type { AccountSnapshotStore } from './accountSnapshot';
 import {
+  aiRegionToChaldeaRegion,
   queryChaldeaDualRegion,
   type ChaldeaDataProvider,
 } from './chaldeaDataAdapter';
@@ -12,12 +14,96 @@ import {
 } from './toolRegistry';
 import type { AiRegion } from './types';
 import { tai } from './aiLocaleText';
-import type {
-  AccountSnapshotData,
-  BattleDraftData,
-  QuestRefData,
-  ValidationReportData,
+import {
+  resolveAccountSnapshotRecord,
+  type BattleDraftData,
+  type QuestRefData,
+  type ValidationReportData,
 } from './verifyBattleTools';
+
+const FGO_CLASS_NAMES_BY_ID: Record<number, string> = {
+  1: 'Saber',
+  2: 'Archer',
+  3: 'Lancer',
+  4: 'Rider',
+  5: 'Caster',
+  6: 'Assassin',
+  7: 'Berserker',
+  8: 'Shielder',
+  9: 'Ruler',
+  10: 'AlterEgo',
+  11: 'Avenger',
+  23: 'MoonCancer',
+  25: 'Foreigner',
+  28: 'Pretender',
+  33: 'Beast',
+};
+
+/**
+ * Normalizes CJK / fullwidth brackets (`〔...〕`, `（...）`, `【...】`, `［...］`) to ASCII
+ * parentheses `(...)` and collapses fullwidth whitespace for defense-in-depth Chaldea search.
+ */
+export function normalizeCatalogQuery(raw: string): string {
+  return raw
+    .replace(/[〔（【［]/g, '(')
+    .replace(/[〕）】］]/g, ')')
+    .replace(/\u3000/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function inferServantCapabilities(entry: CatalogEntry): {
+  npChargePercent: number;
+  roles: string[];
+  effectsSummary: string;
+} {
+  const details = [
+    ...(entry.skillChoices ?? []).map((s) => `${s.name}: ${s.detail ?? ''}`),
+    ...(entry.npChoices ?? []).map((n) => `${n.name}: ${n.detail ?? ''}`),
+  ].join('\n');
+  const roles = new Set<string>();
+  let maxSingleOrPartyCharge = 0;
+
+  // Match common CN/JP/EN NP charge descriptions (e.g., "NP增加50%", "NPを50%増やす", "Charge NP by 50%")
+  const npPatterns = [
+    /NP(?:量)?(?:增加|充能|提升|回复|获得)[^\d%]{0,12}(\d{1,3})%/gi,
+    /NPを[^\d%]{0,12}(\d{1,3})%増/gi,
+    /(?:charge|gain)\s+NP[^\d%]{0,12}(\d{1,3})%/gi,
+    /(\d{1,3})%\s*NP/gi,
+  ];
+  for (const re of npPatterns) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(details)) !== null) {
+      const val = Number(m[1]);
+      if (Number.isFinite(val) && val > 0 && val <= 200) {
+        maxSingleOrPartyCharge = Math.max(maxSingleOrPartyCharge, val);
+      }
+    }
+  }
+  if (maxSingleOrPartyCharge >= 50) roles.add('np_charger_50');
+  else if (maxSingleOrPartyCharge >= 30) roles.add('np_charger_30');
+  else if (maxSingleOrPartyCharge >= 20) roles.add('np_charger_20');
+
+  if (/(Arts|蓝卡|蓝魔放|アーツ)/i.test(details)) roles.add('arts_support');
+  if (/(Buster|红卡|红魔放|バスター)/i.test(details)) roles.add('buster_support');
+  if (/(Quick|绿卡|绿魔放|クイック)/i.test(details)) roles.add('quick_support');
+  if (/(攻击力提升|攻撃力アップ|ATK Up)/i.test(details)) roles.add('attack_buff');
+  if (/(宝具威力|宝具威力アップ|NP Damage)/i.test(details)) roles.add('np_damage_boost');
+  if (/(己方全体|味方全体|all allies|己方单体|味方単体|one ally)/i.test(details) && maxSingleOrPartyCharge >= 20) {
+    roles.add('support');
+    if (maxSingleOrPartyCharge >= 50) roles.add('universal_support');
+  }
+
+  const skillSummary = (entry.skillChoices ?? [])
+    .slice(0, 3)
+    .map((s) => s.name)
+    .join(' / ');
+  return {
+    npChargePercent: maxSingleOrPartyCharge,
+    roles: [...roles],
+    effectsSummary: skillSummary || entry.name,
+  };
+}
 
 export interface CatalogEntity {
   id: number;
@@ -68,6 +154,8 @@ export interface CommunityTeamsSearchParams {
 export interface CommunityTeamsProvider {
   /** Offline-first lookup over local & GitHub-subscribed battle collections. */
   searchLocalCollections: (params: CommunityTeamsSearchParams) => PublicTeamRecord[];
+  /** Optional online lookup over Chaldea public teams via Rust `chaldea_search_teams`. */
+  searchChaldeaPublic?: (params: CommunityTeamsSearchParams) => Promise<PublicTeamRecord[]>;
   /** Optional online lookup over GitHub Discussions when public network read is allowed. */
   searchDiscussions?: (params: CommunityTeamsSearchParams) => Promise<PublicTeamRecord[]>;
 }
@@ -265,7 +353,7 @@ export const DEFAULT_BATTLE_DATASET: BattleToolDataset = {
       effectsSummary: '光炮蓝卡剑阶',
     },
     {
-      id: 104400,
+      id: 105500,
       kind: 'servant',
       name: '山南敬助',
       aliases: ['山南'],
@@ -325,49 +413,6 @@ export const DEFAULT_BATTLE_DATASET: BattleToolDataset = {
   publicTeams: [],
 };
 
-function toAccountSnapshotData(
-  store: AccountSnapshotStore,
-  scope: { profileId: string; region: string },
-): AccountSnapshotData {
-  const snap = store.getOrCreate({
-    profileId: scope.profileId,
-    region: (scope.region || 'CN').toUpperCase() as AiRegion,
-  });
-  const classBoardSquares: AccountSnapshotData['classBoardSquares'] = {};
-  for (const [k, b] of Object.entries(snap.classBoards)) {
-    classBoardSquares[k] = b.nodes;
-  }
-  const grandClassBoardSquares: AccountSnapshotData['grandClassBoardSquares'] = {};
-  for (const [k, b] of Object.entries(snap.grandClassBoards)) {
-    grandClassBoardSquares[k] = b.nodes;
-  }
-  return {
-    profileId: snap.profileId,
-    region: snap.region,
-    snapshotVersion: snap.version,
-    servants: Object.values(snap.servants).map((s) => ({
-      instanceId: s.instanceId,
-      servantId: s.servantId,
-      name: s.name,
-      level: s.level ?? 1,
-      npLevel: s.npLevel ?? 1,
-      skills: s.skills,
-      appendSkills: s.appendSkills,
-      skillUpgrades: s.skillUpgrades,
-      npUpgraded: s.npUpgraded,
-    })),
-    craftEssences: Object.values(snap.craftEssences).map((c) => ({
-      ceId: c.ceId,
-      name: c.name,
-      mlb: c.mlb === true,
-      count: c.count,
-      level: c.level ?? undefined,
-    })),
-    classBoardSquares,
-    grandClassBoardSquares,
-  };
-}
-
 /**
  * Registers AI-3 tools:
  * - guide.extract, catalog.resolve, catalog.effects
@@ -410,7 +455,8 @@ export function registerBattleGenerationAndTuningTools(
     },
     execute: async (params, ctx): Promise<StructuredToolOutput> => {
       const qRaw = String(params.query).trim();
-      const q = qRaw.toLowerCase();
+      const qNormalized = normalizeCatalogQuery(qRaw);
+      const q = qNormalized.toLowerCase();
       const kindRaw = params.kind ? String(params.kind) : undefined;
       const chaldeaKind =
         kindRaw === 'ce'
@@ -425,25 +471,137 @@ export function registerBattleGenerationAndTuningTools(
         : undefined;
 
       if (deps.chaldeaProvider) {
-        const lookup = await queryChaldeaDualRegion(deps.chaldeaProvider, {
+        let lookup = await queryChaldeaDualRegion(deps.chaldeaProvider, {
           kind: chaldeaKind,
           activeRegion: ctx.scope.region,
           explicitRegions,
-          search: qRaw,
+          search: qNormalized,
           limit: 20,
           includeDetails: true,
           signal: ctx.signal,
         });
+        // If bracket-normalized query didn't match and raw differs, also try original raw string
+        if (lookup.alignedEntities.length === 0 && qNormalized !== qRaw) {
+          lookup = await queryChaldeaDualRegion(deps.chaldeaProvider, {
+            kind: chaldeaKind,
+            activeRegion: ctx.scope.region,
+            explicitRegions,
+            search: qRaw,
+            limit: 20,
+            includeDetails: true,
+            signal: ctx.signal,
+          });
+        }
 
         const statuses = lookup.queriedRegions.map((r) => `${r}:${lookup.byRegion[r]?.status ?? 'unknown'}`);
         if (lookup.alignedEntities.length > 0) {
           const single = lookup.alignedEntities.length === 1;
           const first = lookup.alignedEntities[0];
-          const primaryName =
-            first.regions[ctx.scope.region]?.name ??
-            first.regions.JP?.name ??
-            Object.values(first.regions)[0]?.name ??
-            qRaw;
+          const primaryReg =
+            first.regions[ctx.scope.region] ??
+            first.regions.JP ??
+            Object.values(first.regions)[0];
+          const primaryName = primaryReg?.name ?? qRaw;
+
+          let questArtifactRef: string | undefined;
+          if (chaldeaKind === 'quest' && single) {
+            const phases = primaryReg?.entry.phasesWithEnemies?.length
+              ? primaryReg.entry.phasesWithEnemies
+              : primaryReg?.entry.phases ?? [];
+            const phase = phases.length > 0 ? phases[phases.length - 1] : 1;
+            let waves: QuestRefData['waves'] = [];
+            if (deps.chaldeaProvider.queryQuestPreview) {
+              try {
+                const preview = await deps.chaldeaProvider.queryQuestPreview({
+                  region: aiRegionToChaldeaRegion(ctx.scope.region),
+                  questId: first.id,
+                  phase,
+                });
+                if (Array.isArray(preview?.stages) && preview.stages.length > 0) {
+                  waves = preview.stages.map((w, idx) => ({
+                    wave: typeof w.wave === 'number' ? w.wave : idx + 1,
+                    enemies: Array.isArray(w.enemies)
+                      ? w.enemies.map((e) => ({
+                          name: String(e.name ?? 'Enemy'),
+                          hp: Number(e.hp ?? 0),
+                          className: String(e.classId ?? 'Unknown'),
+                        }))
+                      : [],
+                  }));
+                }
+              } catch {
+                // Keep basic wave entry if preview unavailable
+              }
+            }
+            if (waves.length === 0) {
+              waves = [{ wave: 1, enemies: [{ name: primaryName, hp: 0, className: 'Unknown' }] }];
+            }
+            const stored = ctx.artifacts.put<QuestRefData>({
+              type: 'QuestRef',
+              scope: ctx.scope,
+              summary: `${primaryName} (${first.id} P${phase})`,
+              source: 'catalog.resolve',
+              data: {
+                region: ctx.scope.region,
+                questId: first.id,
+                phase,
+                name: primaryName,
+                waves,
+                routeSupported: false,
+              },
+            });
+            questArtifactRef = stored.refId;
+          }
+
+          const compactRegionStatuses = Object.fromEntries(
+            Object.entries(lookup.byRegion).map(([r, info]) => [
+              r,
+              info
+                ? {
+                    region: info.region,
+                    status: info.status,
+                    dataVersion: info.dataVersion,
+                    queriedAt: info.queriedAt,
+                    entryCount: info.entries.length,
+                    ...(info.errorMessage ? { errorMessage: info.errorMessage } : {}),
+                  }
+                : info,
+            ]),
+          );
+
+          const compactCandidates = single
+            ? lookup.alignedEntities
+            : lookup.alignedEntities.slice(0, 20).map((aligned) => {
+                const reg =
+                  aligned.regions[ctx.scope.region] ??
+                  aligned.regions.JP ??
+                  Object.values(aligned.regions)[0];
+                const aliases = [
+                  ...new Set(
+                    Object.values(aligned.regions)
+                      .flatMap((r) => [r?.name, r?.originalName])
+                      .filter((s): s is string => Boolean(s && s !== reg?.name)),
+                  ),
+                ];
+                const rawClassName =
+                  typeof (reg?.entry as { className?: unknown } | undefined)?.className === 'string'
+                    ? (reg?.entry as { className?: string }).className
+                    : reg?.classId !== undefined
+                      ? (FGO_CLASS_NAMES_BY_ID[reg.classId] ?? String(reg.classId))
+                      : undefined;
+                return {
+                  id: aligned.id,
+                  kind: aligned.kind,
+                  name: reg?.name ?? String(aligned.id),
+                  ...(reg?.classId !== undefined ? { classId: reg.classId } : {}),
+                  ...(rawClassName ? { className: rawClassName } : {}),
+                  ...(reg?.rarity !== undefined ? { rarity: reg.rarity } : {}),
+                  aliases,
+                  regions: Object.keys(aligned.regions),
+                  jpOnlyRelease: aligned.jpOnlyRelease,
+                };
+              });
+
           return {
             status: single ? 'ok' : 'incomplete',
             summary: single
@@ -467,12 +625,17 @@ export function registerBattleGenerationAndTuningTools(
               queriedAt: lookup.queriedAt,
               queriedRegions: lookup.queriedRegions,
               deduped: lookup.deduped,
-              regionStatuses: lookup.byRegion,
+              regionStatuses: compactRegionStatuses,
               ambiguous: !single,
+              ...(questArtifactRef ? { questRef: questArtifactRef } : {}),
               ...(single
-                ? { entity: first, candidates: lookup.alignedEntities }
-                : { candidates: lookup.alignedEntities }),
+                ? { entity: first, candidates: compactCandidates }
+                : {
+                    totalCandidates: lookup.alignedEntities.length,
+                    candidates: compactCandidates,
+                  }),
             },
+            ...(questArtifactRef ? { artifactRef: questArtifactRef } : {}),
             ...(single ? {} : { missingFields: [`disambiguate:${qRaw}`] }),
           };
         }
@@ -526,10 +689,14 @@ export function registerBattleGenerationAndTuningTools(
       const localKind = kindRaw === 'craftEssence' ? 'ce' : kindRaw === 'mysticCode' ? 'mystic_code' : kindRaw;
       const matches = dataset.catalog.filter((e) => {
         if (localKind && e.kind !== localKind) return false;
+        const normName = normalizeCatalogQuery(e.name).toLowerCase();
         return (
-          e.name.toLowerCase().includes(q) ||
+          normName.includes(q) ||
           String(e.id) === q ||
-          e.aliases.some((a) => a.toLowerCase().includes(q) || q.includes(a.toLowerCase()))
+          e.aliases.some((a) => {
+            const normAlias = normalizeCatalogQuery(a).toLowerCase();
+            return normAlias.includes(q) || q.includes(normAlias);
+          })
         );
       });
       if (matches.length === 0) {
@@ -542,6 +709,13 @@ export function registerBattleGenerationAndTuningTools(
         };
       }
       if (matches.length > 1) {
+        const compactLocal = matches.slice(0, 20).map((m) => ({
+          id: m.id,
+          kind: m.kind,
+          name: m.name,
+          ...(m.className ? { className: m.className } : {}),
+          aliases: m.aliases,
+        }));
         return {
           status: 'incomplete',
           summary: tai(
@@ -549,7 +723,7 @@ export function registerBattleGenerationAndTuningTools(
             '名称「{{query}}」存在 {{count}} 个同名或相似候选，请确认精确形态',
             { query: String(params.query), count: matches.length },
           ),
-          data: { ambiguous: true, candidates: matches },
+          data: { ambiguous: true, totalCandidates: matches.length, candidates: compactLocal },
           missingFields: [`disambiguate:${params.query}`],
         };
       }
@@ -690,30 +864,107 @@ export function registerBattleGenerationAndTuningTools(
       required: ['sourceType'],
       additionalProperties: false,
     },
-    execute: (params, ctx): StructuredToolOutput => {
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
       const sourceType = String(params.sourceType);
       const rawText = String(params.text ?? '');
-      const names = Array.isArray(params.detectedNames)
-        ? (params.detectedNames as string[])
-        : dataset.catalog
-            .filter(
-              (e) =>
-                rawText.includes(e.name) ||
-                e.aliases.some((a) => rawText.toLowerCase().includes(a.toLowerCase())),
-            )
-            .map((e) => e.name);
+      const normalizedRawText = normalizeCatalogQuery(rawText);
+      const names: string[] = Array.isArray(params.detectedNames)
+        ? (params.detectedNames as string[]).map((s) => String(s).trim()).filter(Boolean)
+        : rawText.trim().length > 0
+          ? (() => {
+              const matchedLocal = dataset.catalog
+                .filter(
+                  (e) =>
+                    normalizedRawText.includes(normalizeCatalogQuery(e.name)) ||
+                    e.aliases.some((a) =>
+                      normalizedRawText.toLowerCase().includes(normalizeCatalogQuery(a).toLowerCase()),
+                    ),
+                )
+                .map((e) => e.name);
+              if (deps.chaldeaProvider) {
+                const splitTokens = rawText
+                  .split(/[,，、/|+＋\n\t：:;；\s]+/)
+                  .map((s) => s.trim())
+                  .filter((s) => s.length >= 2 && s.length <= 24);
+                return [...new Set([...splitTokens, ...matchedLocal])].slice(0, 16);
+              }
+              return matchedLocal;
+            })()
+          : [];
 
       const resolved: CatalogEntity[] = [];
+      const seenResolved = new Set<string>();
       const ambiguous: Array<{ query: string; candidates: CatalogEntity[] }> = [];
-      for (const name of names) {
-        const hits = dataset.catalog.filter(
-          (e) =>
-            e.name === name ||
-            e.aliases.some((a) => a.toLowerCase() === name.toLowerCase()) ||
-            e.name.includes(name),
-        );
-        if (hits.length === 1) resolved.push(hits[0]);
-        else if (hits.length > 1) ambiguous.push({ query: name, candidates: hits });
+
+      const pushResolved = (entity: CatalogEntity) => {
+        const key = `${entity.kind}:${entity.id}`;
+        if (!seenResolved.has(key)) {
+          seenResolved.add(key);
+          resolved.push(entity);
+        }
+      };
+
+      for (const rawName of names) {
+        const normQuery = normalizeCatalogQuery(rawName);
+        const normLower = normQuery.toLowerCase();
+
+        if (deps.chaldeaProvider) {
+          let handledByChaldea = false;
+          for (const kindPair of [
+            { chaldeaKind: 'servant' as const, entityKind: 'servant' as const },
+            { chaldeaKind: 'craftEssence' as const, entityKind: 'ce' as const },
+            { chaldeaKind: 'mysticCode' as const, entityKind: 'mystic_code' as const },
+          ]) {
+            const lookup = await queryChaldeaDualRegion(deps.chaldeaProvider, {
+              kind: kindPair.chaldeaKind,
+              activeRegion: ctx.scope.region,
+              search: normQuery,
+              limit: 8,
+              includeDetails: false,
+              signal: ctx.signal,
+            });
+            if (lookup.alignedEntities.length === 0) continue;
+            handledByChaldea = true;
+            const mapped: CatalogEntity[] = lookup.alignedEntities.map((aligned) => {
+              const primary =
+                aligned.regions[ctx.scope.region] ??
+                aligned.regions.JP ??
+                Object.values(aligned.regions)[0];
+              return {
+                id: aligned.id,
+                kind: kindPair.entityKind,
+                name: primary?.name ?? String(aligned.id),
+                aliases: primary?.entry.aliases ?? [],
+                cost: primary?.cost,
+                effectsSummary: primary?.originalName ?? primary?.name ?? '',
+              };
+            });
+            if (mapped.length === 1) {
+              pushResolved(mapped[0]);
+            } else {
+              const exact = mapped.filter(
+                (m) =>
+                  normalizeCatalogQuery(m.name).toLowerCase() === normLower ||
+                  m.aliases.some((a) => normalizeCatalogQuery(a).toLowerCase() === normLower),
+              );
+              if (exact.length === 1) pushResolved(exact[0]);
+              else ambiguous.push({ query: rawName, candidates: mapped });
+            }
+            break;
+          }
+          if (handledByChaldea || !allowFallback) continue;
+        }
+
+        const hits = dataset.catalog.filter((e) => {
+          const normName = normalizeCatalogQuery(e.name).toLowerCase();
+          return (
+            normName === normLower ||
+            e.aliases.some((a) => normalizeCatalogQuery(a).toLowerCase() === normLower) ||
+            normName.includes(normLower)
+          );
+        });
+        if (hits.length === 1) pushResolved(hits[0]);
+        else if (hits.length > 1) ambiguous.push({ query: rawName, candidates: hits });
       }
 
       const formationOnly = sourceType === 'formation_image' && !params.hasTurnSteps;
@@ -806,7 +1057,29 @@ export function registerBattleGenerationAndTuningTools(
         }
       }
 
-      // 2. Optional online GitHub Discussions public read
+      // 2. Optional online Chaldea public teams via Rust `chaldea_search_teams`
+      if (provider?.searchChaldeaPublic) {
+        try {
+          const chaldeaTeams = await provider.searchChaldeaPublic({
+            region: ctx.scope.region,
+            questId,
+            phase,
+            enemyHash,
+            includeSimilar,
+          });
+          for (const team of chaldeaTeams) {
+            if (!seenIds.has(team.teamId)) {
+              seenIds.add(team.teamId);
+              combinedPool.push(team);
+              dynamicTeamCache.set(team.teamId, team);
+            }
+          }
+        } catch {
+          // Offline / unavailable resilient: keep local collections & discussions
+        }
+      }
+
+      // 3. Optional online GitHub Discussions public read
       if (includeDiscussions && provider?.searchDiscussions) {
         try {
           const remoteTeams = await provider.searchDiscussions({
@@ -954,15 +1227,13 @@ export function registerBattleGenerationAndTuningTools(
     },
     execute: async (params, ctx): Promise<StructuredToolOutput> => {
       const questRec = ctx.artifacts.get<QuestRefData>(String(params.questRef), ctx.scope);
-      const snapshotRefId = params.snapshotRef
-        ? String(params.snapshotRef)
-        : ctx.artifacts.put({
-            type: 'AccountSnapshot',
-            scope: ctx.scope,
-            summary: tai('ai.tools.gen.liveSnapshotArtifact', '实时账号快照'),
-            source: 'teams.match',
-            data: toAccountSnapshotData(deps.snapshotStore, ctx.scope),
-          }).refId;
+      const snapshotRec = resolveAccountSnapshotRecord(
+        params.snapshotRef,
+        ctx,
+        deps.snapshotStore,
+        'teams.match',
+      );
+      const snapshotRefId = snapshotRec.refId;
 
       const teamIds = Array.isArray(params.teamIds) ? (params.teamIds as string[]) : null;
       const minBonusCe = Number(params.minBonusCe ?? 0);
@@ -1125,32 +1396,112 @@ export function registerBattleGenerationAndTuningTools(
       required: ['missingServantId'],
       additionalProperties: false,
     },
-    execute: (params, ctx): StructuredToolOutput => {
-      const missing = dataset.catalog.find((e) => e.id === Number(params.missingServantId));
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const missingId = Number(params.missingServantId);
+      const missingLocal = dataset.catalog.find((e) => e.id === missingId);
+      let inferredMissingCaps: { npChargePercent: number; roles: string[] } | null = null;
+      if (deps.chaldeaProvider && !missingLocal) {
+        try {
+          const missingLookup = await queryChaldeaDualRegion(deps.chaldeaProvider, {
+            kind: 'servant',
+            activeRegion: ctx.scope.region,
+            ids: [missingId],
+            limit: 1,
+            includeDetails: true,
+            signal: ctx.signal,
+          });
+          const entry =
+            missingLookup.alignedEntities[0]?.regions[ctx.scope.region]?.entry ??
+            missingLookup.alignedEntities[0]?.regions.JP?.entry;
+          if (entry) {
+            const caps = inferServantCapabilities(entry);
+            inferredMissingCaps = { npChargePercent: caps.npChargePercent, roles: caps.roles };
+          }
+        } catch {
+          // Ignore lookup error and use explicit parameters
+        }
+      }
+
       const roles =
         Array.isArray(params.requiredRoles) && params.requiredRoles.length > 0
           ? (params.requiredRoles as string[])
-          : (missing?.roles ?? []);
-      const minCharge = Number(params.minNpCharge ?? missing?.npChargePercent ?? 0);
+          : (missingLocal?.roles ?? inferredMissingCaps?.roles ?? []);
+      const minCharge = Number(
+        params.minNpCharge ?? missingLocal?.npChargePercent ?? inferredMissingCaps?.npChargePercent ?? 0,
+      );
       const snap = deps.snapshotStore.getOrCreate(ctx.scope);
       const ownedIds = new Set(Object.values(snap.servants).map((s) => s.servantId));
 
-      const substitutes = dataset.catalog
-        .filter(
-          (e) =>
+      const substituteMap = new Map<
+        number,
+        {
+          servantId: number;
+          name: string;
+          npChargePercent: number;
+          matchedRoles: string[];
+          effectsSummary: string;
+        }
+      >();
+
+      if (deps.chaldeaProvider && ownedIds.size > 0) {
+        const candidateIds = [...ownedIds].filter((id) => id !== missingId).slice(0, 60);
+        if (candidateIds.length > 0) {
+          try {
+            const res = await deps.chaldeaProvider.queryCatalog(
+              {
+                kind: 'servant',
+                region: aiRegionToChaldeaRegion(ctx.scope.region),
+                ids: candidateIds,
+                limit: candidateIds.length,
+              },
+              ctx.signal,
+            );
+            for (const entry of res.entries) {
+              const caps = inferServantCapabilities(entry);
+              const matchedRoles = caps.roles.filter((r) => roles.includes(r));
+              if (
+                caps.npChargePercent >= minCharge &&
+                (roles.length === 0 || matchedRoles.length > 0)
+              ) {
+                substituteMap.set(entry.id, {
+                  servantId: entry.id,
+                  name: entry.name,
+                  npChargePercent: caps.npChargePercent,
+                  matchedRoles,
+                  effectsSummary: caps.effectsSummary,
+                });
+              }
+            }
+          } catch {
+            // Fall through to local catalog fallback if allowed
+          }
+        }
+      }
+
+      if (allowFallback || substituteMap.size === 0) {
+        for (const e of dataset.catalog) {
+          if (
             e.kind === 'servant' &&
-            e.id !== Number(params.missingServantId) &&
+            e.id !== missingId &&
             ownedIds.has(e.id) &&
+            !substituteMap.has(e.id) &&
             (e.npChargePercent ?? 0) >= minCharge &&
-            (roles.length === 0 || roles.some((r) => e.roles?.includes(r))),
-        )
-        .map((e) => ({
-          servantId: e.id,
-          name: e.name,
-          npChargePercent: e.npChargePercent ?? 0,
-          matchedRoles: (e.roles ?? []).filter((r) => roles.includes(r)),
-          effectsSummary: e.effectsSummary,
-        }));
+            (roles.length === 0 || roles.some((r) => e.roles?.includes(r)))
+          ) {
+            substituteMap.set(e.id, {
+              servantId: e.id,
+              name: e.name,
+              npChargePercent: e.npChargePercent ?? 0,
+              matchedRoles: (e.roles ?? []).filter((r) => roles.includes(r)),
+              effectsSummary: e.effectsSummary,
+            });
+          }
+        }
+      }
+
+      const substitutes = [...substituteMap.values()].sort(
+        (a, b) => b.matchedRoles.length - a.matchedRoles.length || b.npChargePercent - a.npChargePercent,
+      );
 
       return {
         status: substitutes.length > 0 ? 'ok' : 'failed',
@@ -1161,7 +1512,7 @@ export function registerBattleGenerationAndTuningTools(
                 names: substitutes.map((s) => s.name).join('、'),
               })
             : tai('ai.tools.gen.substituteNone', '当前自有仓库中未找到满足硬作用要求的替代从者'),
-        data: { missingServantId: Number(params.missingServantId), substitutes },
+        data: { missingServantId: missingId, substitutes },
       };
     },
   });
@@ -1228,7 +1579,71 @@ export function registerBattleGenerationAndTuningTools(
     parameters: {
       type: 'object',
       properties: {
-        draft: { type: 'object' },
+        draft: {
+          type: 'object',
+          description: 'Structured BattleDraft payload',
+          properties: {
+            draftId: { type: 'string', description: 'Unique draft identifier' },
+            name: { type: 'string', description: 'Human-readable battle plan name' },
+            slots: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  position: { type: 'number', description: 'Party position (1..6)' },
+                  role: { type: 'string', enum: ['own', 'support', 'npc'] },
+                  servantId: { type: 'number' },
+                  name: { type: 'string' },
+                  instanceId: { type: 'string' },
+                  ceId: { type: 'number' },
+                  ceMlb: { type: 'boolean' },
+                  requireSkills: { type: 'array', items: { type: ['number', 'null'] } },
+                  requireNpLevel: { type: 'number' },
+                  unknownSupportNodes: { type: 'boolean' },
+                },
+                required: ['position', 'role'],
+                additionalProperties: false,
+              },
+            },
+            mysticCodeId: { type: 'number' },
+            wavesPlan: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  wave: { type: 'number' },
+                  attackerPosition: { type: 'number' },
+                  baseNpDamageAtNp1: { type: 'number' },
+                  npGainPercent: { type: 'number' },
+                  skillClicks: { type: 'number' },
+                  requiresOrderChange: { type: 'boolean' },
+                  usesUnsupportedMechanic: { type: 'string' },
+                  conditionalBranch: { type: 'boolean' },
+                },
+                required: ['wave', 'attackerPosition', 'baseNpDamageAtNp1', 'npGainPercent', 'skillClicks'],
+                additionalProperties: false,
+              },
+            },
+            fgaExpressible: { type: 'boolean' },
+            liveRecognizable: { type: 'boolean' },
+            requiredClassBoardNodes: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  boardKey: { type: 'string' },
+                  boardKind: { type: 'string', enum: ['class', 'grand'] },
+                  nodeId: { type: 'string' },
+                },
+                required: ['boardKey', 'boardKind', 'nodeId'],
+                additionalProperties: false,
+              },
+            },
+            autoskillCmd: { type: 'string' },
+          },
+          required: ['draftId', 'name', 'slots', 'wavesPlan'],
+          additionalProperties: true,
+        },
         sourceNote: { type: 'string' },
       },
       required: ['draft'],
@@ -1268,10 +1683,48 @@ export function registerBattleGenerationAndTuningTools(
     parameters: {
       type: 'object',
       properties: {
-        draftRef: { type: 'string' },
-        patchName: { type: 'string' },
-        waveUpdates: { type: 'array', items: { type: 'object' } },
-        slotUpdates: { type: 'array', items: { type: 'object' } },
+        draftRef: { type: 'string', description: 'ArtifactRef for existing BattleDraft' },
+        patchName: { type: 'string', description: 'Optional updated draft name' },
+        waveUpdates: {
+          type: 'array',
+          description: 'Partial per-wave updates keyed by wave number',
+          items: {
+            type: 'object',
+            properties: {
+              wave: { type: 'number' },
+              attackerPosition: { type: 'number' },
+              baseNpDamageAtNp1: { type: 'number' },
+              npGainPercent: { type: 'number' },
+              skillClicks: { type: 'number' },
+              requiresOrderChange: { type: 'boolean' },
+              usesUnsupportedMechanic: { type: 'string' },
+              conditionalBranch: { type: 'boolean' },
+            },
+            required: ['wave'],
+            additionalProperties: false,
+          },
+        },
+        slotUpdates: {
+          type: 'array',
+          description: 'Partial per-slot updates keyed by position (1..6)',
+          items: {
+            type: 'object',
+            properties: {
+              position: { type: 'number' },
+              role: { type: 'string', enum: ['own', 'support', 'npc'] },
+              servantId: { type: 'number' },
+              name: { type: 'string' },
+              instanceId: { type: 'string' },
+              ceId: { type: 'number' },
+              ceMlb: { type: 'boolean' },
+              requireSkills: { type: 'array', items: { type: ['number', 'null'] } },
+              requireNpLevel: { type: 'number' },
+              unknownSupportNodes: { type: 'boolean' },
+            },
+            required: ['position'],
+            additionalProperties: false,
+          },
+        },
       },
       required: ['draftRef'],
       additionalProperties: false,
@@ -1328,16 +1781,25 @@ export function registerBattleGenerationAndTuningTools(
       properties: {
         questRef: { type: 'string' },
         draftRef: { type: 'string' },
-        snapshotRef: { type: 'string' },
+        snapshotRef: {
+          type: 'string',
+          description: 'Optional ArtifactRef for AccountSnapshot (defaults to active profile latest snapshot)',
+        },
         goal: { type: 'string', enum: ['min_clicks', 'max_min_damage'] },
       },
-      required: ['questRef', 'draftRef', 'snapshotRef'],
+      required: ['questRef', 'draftRef'],
       additionalProperties: false,
     },
     execute: async (params, ctx): Promise<StructuredToolOutput> => {
       const questRef = String(params.questRef);
       const draftRec = ctx.artifacts.get<BattleDraftData>(String(params.draftRef), ctx.scope);
-      const snapshotRef = String(params.snapshotRef);
+      const snapshotRec = resolveAccountSnapshotRecord(
+        params.snapshotRef,
+        ctx,
+        deps.snapshotStore,
+        'battle.optimize',
+      );
+      const snapshotRef = snapshotRec.refId;
 
       const simCtx = {
         ...ctx,
@@ -1447,15 +1909,23 @@ export function registerBattleGenerationAndTuningTools(
       properties: {
         questRef: { type: 'string' },
         draftRef: { type: 'string' },
-        snapshotRef: { type: 'string' },
+        snapshotRef: {
+          type: 'string',
+          description: 'Optional ArtifactRef for AccountSnapshot (defaults to active profile latest snapshot)',
+        },
       },
-      required: ['questRef', 'draftRef', 'snapshotRef'],
+      required: ['questRef', 'draftRef'],
       additionalProperties: false,
     },
     execute: async (params, ctx): Promise<StructuredToolOutput> => {
       const questRef = String(params.questRef);
       const draftRef = String(params.draftRef);
-      const snapshotRec = ctx.artifacts.get<AccountSnapshotData>(String(params.snapshotRef), ctx.scope);
+      const snapshotRec = resolveAccountSnapshotRecord(
+        params.snapshotRef,
+        ctx,
+        deps.snapshotStore,
+        'growth.breakpoint',
+      );
       const draftRec = ctx.artifacts.get<BattleDraftData>(draftRef, ctx.scope);
       const simCtx = {
         ...ctx,

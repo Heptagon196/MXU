@@ -118,6 +118,7 @@ internal class RunControls(private val host: OverlayHost) {
         val pipelineOnly = !detecting && !NativeFgaBridge.isRunning() && pipelineTask != null
         val running = detecting || NativeFgaBridge.isRunning()
         if (inputHidden || barrierHidden || NativeFgaBridge.isOverlayHidden()) { hide(); return }
+        if (!RunControlsCoordinator.shouldShowForForeground()) { hide(); return }
         val paused = running && !detecting && NativeFgaBridge.isPaused()
         if (panel != null && (expanded != paused || showingRunning != running || showingDetection != detecting || showingPipeline != pipelineOnly)) hide()
         if (panel != null) { refreshPauseButton(); return }

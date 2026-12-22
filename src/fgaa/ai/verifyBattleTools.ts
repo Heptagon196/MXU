@@ -1,4 +1,7 @@
-import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
+import type { HostToolRegistry, StructuredToolOutput, ToolExecutionContext } from './toolRegistry';
+import type { AccountSnapshotStore } from './accountSnapshot';
+import { ensureAccountSnapshotArtifact } from './accountTools';
+import type { ArtifactRecord } from './types';
 import { tai } from './aiLocaleText';
 import type { Formation } from '../formation';
 import { runLinearPlanOnKernel } from '../laplace/battleIrDriver';
@@ -154,6 +157,32 @@ function getAllNodes(
 
 export interface VerifyBattleKernelOptions {
   client?: LaplaceWorkerClient;
+  snapshotStore?: AccountSnapshotStore;
+}
+
+/**
+ * Resolves an AccountSnapshot artifact either from an explicit `snapshotRef` or,
+ * when omitted, from the active profile's latest AccountSnapshot in ArtifactStore / snapshotStore.
+ */
+export function resolveAccountSnapshotRecord(
+  rawSnapshotRef: unknown,
+  ctx: ToolExecutionContext,
+  snapshotStore: AccountSnapshotStore | undefined,
+  source: string,
+): ArtifactRecord<AccountSnapshotData> {
+  const explicitRef = typeof rawSnapshotRef === 'string' ? rawSnapshotRef.trim() : '';
+  if (explicitRef) {
+    return ctx.artifacts.get<AccountSnapshotData>(explicitRef, ctx.scope);
+  }
+  const latest = ctx.artifacts.latestByType<AccountSnapshotData>(ctx.scope, 'AccountSnapshot');
+  if (latest) {
+    return latest;
+  }
+  if (snapshotStore) {
+    const created = ensureAccountSnapshotArtifact(snapshotStore, ctx.artifacts, ctx.scope, source);
+    return ctx.artifacts.get<AccountSnapshotData>(created.refId, ctx.scope);
+  }
+  throw new Error('ARTIFACT_NOT_FOUND: No AccountSnapshot artifact found for current profile');
 }
 
 /**
@@ -178,14 +207,22 @@ export function registerVerifyBattleTools(
     parameters: {
       type: 'object',
       properties: {
-        snapshotRef: { type: 'string', description: 'ArtifactRef for AccountSnapshot' },
+        snapshotRef: {
+          type: 'string',
+          description: 'Optional ArtifactRef for AccountSnapshot (defaults to active profile latest snapshot)',
+        },
         draftRef: { type: 'string', description: 'ArtifactRef for BattleDraft' },
       },
-      required: ['snapshotRef', 'draftRef'],
+      required: ['draftRef'],
       additionalProperties: false,
     },
     execute: (params, ctx): StructuredToolOutput => {
-      const snapshotRec = ctx.artifacts.get<AccountSnapshotData>(String(params.snapshotRef), ctx.scope);
+      const snapshotRec = resolveAccountSnapshotRecord(
+        params.snapshotRef,
+        ctx,
+        kernelOptions?.snapshotStore,
+        'boards.compare',
+      );
       const draftRec = ctx.artifacts.get<BattleDraftData>(String(params.draftRef), ctx.scope);
       const required = draftRec.data.requiredClassBoardNodes ?? [];
 
@@ -249,17 +286,25 @@ export function registerVerifyBattleTools(
     parameters: {
       type: 'object',
       properties: {
-        questRef: { type: 'string' },
-        draftRef: { type: 'string' },
-        snapshotRef: { type: 'string' },
+        questRef: { type: 'string', description: 'ArtifactRef for QuestRef (produced by quest.inspect or catalog.resolve)' },
+        draftRef: { type: 'string', description: 'ArtifactRef for BattleDraft' },
+        snapshotRef: {
+          type: 'string',
+          description: 'Optional ArtifactRef for AccountSnapshot (defaults to active profile latest snapshot)',
+        },
       },
-      required: ['questRef', 'draftRef', 'snapshotRef'],
+      required: ['questRef', 'draftRef'],
       additionalProperties: false,
     },
     execute: (params, ctx): StructuredToolOutput => {
       const questRec = ctx.artifacts.get<QuestRefData>(String(params.questRef), ctx.scope);
       const draftRec = ctx.artifacts.get<BattleDraftData>(String(params.draftRef), ctx.scope);
-      const snapshotRec = ctx.artifacts.get<AccountSnapshotData>(String(params.snapshotRef), ctx.scope);
+      const snapshotRec = resolveAccountSnapshotRecord(
+        params.snapshotRef,
+        ctx,
+        kernelOptions?.snapshotStore,
+        'battle.validate',
+      );
 
       const missingFields: string[] = [...(snapshotRec.data.missingFields ?? [])];
       const errors: string[] = [];
@@ -418,27 +463,35 @@ export function registerVerifyBattleTools(
     parameters: {
       type: 'object',
       properties: {
-        questRef: { type: 'string' },
-        draftRef: { type: 'string' },
-        snapshotRef: { type: 'string' },
+        questRef: { type: 'string', description: 'ArtifactRef for QuestRef (produced by quest.inspect or catalog.resolve)' },
+        draftRef: { type: 'string', description: 'ArtifactRef for BattleDraft' },
+        snapshotRef: {
+          type: 'string',
+          description: 'Optional ArtifactRef for AccountSnapshot (defaults to active profile latest snapshot)',
+        },
       },
-      required: ['questRef', 'draftRef', 'snapshotRef'],
+      required: ['questRef', 'draftRef'],
       additionalProperties: false,
     },
     execute: async (params, ctx): Promise<StructuredToolOutput> => {
       const questRec = ctx.artifacts.get<QuestRefData>(String(params.questRef), ctx.scope);
       const draftRec = ctx.artifacts.get<BattleDraftData>(String(params.draftRef), ctx.scope);
-      const snapshotRec = ctx.artifacts.get<AccountSnapshotData>(String(params.snapshotRef), ctx.scope);
+      const snapshotRec = resolveAccountSnapshotRecord(
+        params.snapshotRef,
+        ctx,
+        kernelOptions?.snapshotStore,
+        'battle.simulate',
+      );
 
       const subCtx = { ...ctx, idempotencyKey: undefined };
       const boardRes = await registry.invoke(
         'boards.compare',
-        { snapshotRef: params.snapshotRef, draftRef: params.draftRef },
+        { snapshotRef: snapshotRec.refId, draftRef: params.draftRef },
         subCtx,
       );
       const validateRes = await registry.invoke(
         'battle.validate',
-        { questRef: params.questRef, draftRef: params.draftRef, snapshotRef: params.snapshotRef },
+        { questRef: params.questRef, draftRef: params.draftRef, snapshotRef: snapshotRec.refId },
         subCtx,
       );
 

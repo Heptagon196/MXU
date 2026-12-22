@@ -1,15 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Plus,
-  Trash2,
-  KeyRound,
-  CheckCircle2,
   AlertCircle,
+  Brain,
+  CheckCircle2,
+  ChevronRight,
   Cpu,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Layers,
   Loader2,
+  Plus,
+  RefreshCw,
   SlidersHorizontal,
+  Sparkles,
+  Star,
+  Trash2,
+  Wrench,
 } from 'lucide-react';
+import clsx from 'clsx';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useSettingsNestedSubpage } from '@/components/SettingsPage';
 import {
@@ -25,52 +35,84 @@ import {
   settingsSecondaryButtonClass,
   settingsSelectClass,
 } from '@/components/settings/SettingsPrimitives';
+import { AiModelBadgeIcon, AiProviderBadgeIcon } from './AiBrandIcon';
+import { AiModelPickerModal } from './AiModelPickerModal';
+import { AiProviderPresetModal } from './AiProviderPresetModal';
 import {
+  applyConnectionTestResultToConfig,
   deleteAiProviderSecret,
   getAiRuntimeCapabilities,
+  listAiProviderModels,
   loadAiHostConfig,
   saveAiHostConfig,
   setAiProviderSecret,
   testAiConnection,
 } from './aiHostBridge';
 import {
+  CUSTOM_PROVIDER_PRESET_ID,
+  createProviderFromPreset,
+  formatContextWindow,
+  getProviderEnabledModels,
+  inferProviderIconKey,
+  inferProviderPreset,
+  lookupModelMetadata,
+  resolveChatCompletionsUrl,
+  useModelsDevCatalog,
+  type AiProviderPreset,
+} from './modelCatalog';
+import {
   DEFAULT_AI_HOST_CONFIG,
   type AiConnectionTestResult,
   type AiHostConfig,
+  type AiListModelsResult,
+  type AiModelSelection,
   type AiProviderConfig,
   type AiRuntimeCapabilities,
 } from './types';
 
-function makeNewProvider(index: number, name: string): AiProviderConfig {
-  return {
-    id: `provider_${Date.now()}_${index}`,
-    name,
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    models: ['gpt-4o-mini'],
-    allowAccountSummary: false,
-    supportsTools: null,
-    supportsVision: null,
-    hasApiKey: false,
-    apiKeyHint: null,
-  };
-}
-
-type AiSubView = 'root' | 'models' | 'advanced';
+type AiSubView = 'root' | 'provider' | 'models' | 'advanced';
 type PendingAiConfirm =
   | { kind: 'deleteProvider'; providerId: string; name: string }
   | { kind: 'clearKey'; providerId: string; name: string };
 
+const SELECTION_SEP = '\u0000';
+
+function encodeModelSelection(sel: AiModelSelection | null): string {
+  if (!sel) return '';
+  return `${sel.providerId}${SELECTION_SEP}${sel.model}`;
+}
+
+function decodeModelSelection(raw: string): AiModelSelection | null {
+  const idx = raw.indexOf(SELECTION_SEP);
+  if (idx <= 0) return null;
+  const providerId = raw.slice(0, idx);
+  const model = raw.slice(idx + SELECTION_SEP.length);
+  if (!providerId || !model) return null;
+  return { providerId, model };
+}
+
 export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: boolean }) {
   void _embedded;
   const { t } = useTranslation('fgaa');
+  useModelsDevCatalog();
   const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
   const [subView, setSubView] = useState<AiSubView>('root');
+  const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
   useSettingsNestedSubpage(subView !== 'root');
+
   const [config, setConfig] = useState<AiHostConfig>(DEFAULT_AI_HOST_CONFIG);
   const [caps, setCaps] = useState<AiRuntimeCapabilities | null>(null);
   const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
+  const [revealSecret, setRevealSecret] = useState<Record<string, boolean>>({});
   const [testResults, setTestResults] = useState<Record<string, AiConnectionTestResult>>({});
+  const [remoteModelsByProvider, setRemoteModelsByProvider] = useState<
+    Record<string, AiListModelsResult>
+  >({});
+  const [fetchingModelsFor, setFetchingModelsFor] = useState<string | null>(null);
+
+  const [presetModalMode, setPresetModalMode] = useState<'add' | 'switch' | null>(null);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -111,6 +153,18 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
     return () => window.clearTimeout(timer);
   }, [statusMessage, statusError, dirty]);
 
+  const activeProvider = useMemo(
+    () => config.providers.find((p) => p.id === selectedProviderId) ?? null,
+    [config.providers, selectedProviderId],
+  );
+
+  useEffect(() => {
+    if (subView === 'provider' && !activeProvider) {
+      setSubView('root');
+      setModelPickerOpen(false);
+    }
+  }, [subView, activeProvider]);
+
   const patchConfig = (updater: (prev: AiHostConfig) => AiHostConfig) => {
     setConfig(updater);
     setDirty(true);
@@ -119,18 +173,113 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
   };
 
   const updateProvider = (id: string, patch: Partial<AiProviderConfig>) => {
-    patchConfig((prev) => ({
-      ...prev,
-      providers: prev.providers.map((p) => (p.id === id ? { ...p, ...patch } : p)),
-      plannerModel:
-        patch.model !== undefined && prev.plannerModel?.providerId === id
-          ? { ...prev.plannerModel, model: patch.model }
-          : prev.plannerModel,
-      executorModel:
-        patch.model !== undefined && prev.executorModel?.providerId === id
-          ? { ...prev.executorModel, model: patch.model }
-          : prev.executorModel,
-    }));
+    patchConfig((prev) => {
+      const target = prev.providers.find((p) => p.id === id);
+      const prevDefaultModel = target?.model ?? '';
+      const nextProviders = prev.providers.map((p) => (p.id === id ? { ...p, ...patch } : p));
+      const updated = nextProviders.find((p) => p.id === id);
+      const updatedEnabled = updated ? getProviderEnabledModels(updated) : [];
+
+      const reconcileSelection = (sel: AiModelSelection | null): AiModelSelection | null => {
+        if (!sel || sel.providerId !== id) return sel;
+        if (patch.model !== undefined && sel.model === prevDefaultModel) {
+          return { ...sel, model: patch.model };
+        }
+        if (updatedEnabled.length > 0 && !updatedEnabled.includes(sel.model)) {
+          return { ...sel, model: updated?.model ?? updatedEnabled[0] };
+        }
+        return sel;
+      };
+
+      return {
+        ...prev,
+        providers: nextProviders,
+        plannerModel: reconcileSelection(prev.plannerModel),
+        executorModel: reconcileSelection(prev.executorModel),
+      };
+    });
+  };
+
+  const applyDefaultModel = (provider: AiProviderConfig, modelId: string) => {
+    const trimmed = modelId.trim();
+    if (!trimmed) return;
+    const currentList = getProviderEnabledModels(provider);
+    const nextModels = currentList.includes(trimmed) ? currentList : [trimmed, ...currentList];
+    const meta = lookupModelMetadata(trimmed, provider.presetId);
+    updateProvider(provider.id, {
+      model: trimmed,
+      models: nextModels,
+      ...(meta
+        ? {
+            contextWindowTokens: meta.contextWindow ?? provider.contextWindowTokens ?? null,
+            supportsVision: meta.vision,
+            supportsTools: meta.toolCall,
+          }
+        : {}),
+    });
+  };
+
+  const toggleEnabledModel = (provider: AiProviderConfig, modelId: string) => {
+    const trimmed = modelId.trim();
+    if (!trimmed) return;
+    const current = getProviderEnabledModels(provider);
+    if (current.includes(trimmed)) {
+      if (current.length <= 1) return; // Always keep at least 1 enabled model
+      const remaining = current.filter((m) => m !== trimmed);
+      if (provider.model.trim() === trimmed) {
+        const nextPrimary = remaining[0];
+        const meta = lookupModelMetadata(nextPrimary, provider.presetId);
+        updateProvider(provider.id, {
+          model: nextPrimary,
+          models: remaining,
+          ...(meta?.contextWindow ? { contextWindowTokens: meta.contextWindow } : {}),
+        });
+      } else {
+        updateProvider(provider.id, { models: remaining });
+      }
+    } else {
+      updateProvider(provider.id, { models: [...current, trimmed] });
+    }
+  };
+
+  const handleSelectPreset = (preset: AiProviderPreset | null) => {
+    const mode = presetModalMode;
+    setPresetModalMode(null);
+    if (mode === 'switch' && activeProvider) {
+      if (!preset) {
+        updateProvider(activeProvider.id, { presetId: CUSTOM_PROVIDER_PRESET_ID });
+        return;
+      }
+      const template = createProviderFromPreset(preset, 0, activeProvider.name);
+      updateProvider(activeProvider.id, {
+        presetId: preset.id,
+        name: preset.name,
+        baseUrl: preset.baseUrl,
+        model: template.model,
+        models: template.models,
+        contextWindowTokens: template.contextWindowTokens,
+        supportsVision: template.supportsVision,
+        supportsTools: template.supportsTools,
+      });
+      return;
+    }
+
+    const created = createProviderFromPreset(
+      preset,
+      config.providers.length,
+      t('ai.settings.defaultProviderName', { index: config.providers.length + 1 }),
+    );
+    patchConfig((prev) => {
+      const firstProvider = prev.providers.length === 0;
+      return {
+        ...prev,
+        enabled: firstProvider ? true : prev.enabled,
+        providers: [...prev.providers, created],
+        plannerModel: prev.plannerModel ?? { providerId: created.id, model: created.model },
+      };
+    });
+    setSelectedProviderId(created.id);
+    setSubView('provider');
   };
 
   const handleSave = async () => {
@@ -203,8 +352,14 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
         ephemeralApiKey: secretInputs[provider.id]?.trim() || undefined,
       });
       setTestResults((prev) => ({ ...prev, [provider.id]: res }));
-      if (res.ok && res.supportsTools !== null) {
-        updateProvider(provider.id, { supportsTools: res.supportsTools });
+      const { nextConfig, changed } = applyConnectionTestResultToConfig(config, provider.id, res);
+      if (changed) {
+        if (!dirty) {
+          const saved = await saveAiHostConfig(nextConfig);
+          setConfig(saved);
+        } else {
+          setConfig(nextConfig);
+        }
       }
     } catch (error) {
       setStatusError(true);
@@ -215,6 +370,32 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
       );
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleFetchRemoteModels = async (provider: AiProviderConfig) => {
+    setFetchingModelsFor(provider.id);
+    try {
+      const res = await listAiProviderModels({
+        providerId: provider.id,
+        baseUrl: provider.baseUrl,
+        ephemeralApiKey: secretInputs[provider.id]?.trim() || undefined,
+      });
+      setRemoteModelsByProvider((prev) => ({ ...prev, [provider.id]: res }));
+    } catch (error) {
+      setRemoteModelsByProvider((prev) => ({
+        ...prev,
+        [provider.id]: {
+          ok: false,
+          statusCode: 0,
+          durationMs: 0,
+          models: [],
+          errorCode: 'FETCH_ERROR',
+          message: error instanceof Error ? error.message : String(error),
+        },
+      }));
+    } finally {
+      setFetchingModelsFor(null);
     }
   };
 
@@ -229,7 +410,481 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
     />
   );
 
+  const confirmDialog = (
+    <ConfirmDialog
+      open={pendingConfirm !== null}
+      title={
+        pendingConfirm?.kind === 'deleteProvider'
+          ? t('ai.settings.deleteProviderConfirmTitle')
+          : pendingConfirm?.kind === 'clearKey'
+            ? t('ai.settings.clearKeyConfirmTitle')
+            : ''
+      }
+      message={
+        pendingConfirm?.kind === 'deleteProvider'
+          ? t('ai.settings.deleteProviderConfirmDesc', { name: pendingConfirm.name })
+          : pendingConfirm?.kind === 'clearKey'
+            ? t('ai.settings.clearKeyConfirmDesc', { name: pendingConfirm.name })
+            : undefined
+      }
+      confirmText={
+        pendingConfirm?.kind === 'deleteProvider'
+          ? t('ai.settings.deleteProvider')
+          : t('ai.settings.clearKey')
+      }
+      cancelText={t('translation:common.cancel')}
+      destructive
+      onCancel={() => setPendingConfirm(null)}
+      onConfirm={() => {
+        const action = pendingConfirm;
+        setPendingConfirm(null);
+        if (!action) return;
+        if (action.kind === 'deleteProvider') {
+          patchConfig((prev) => {
+            const remaining = prev.providers.filter((p) => p.id !== action.providerId);
+            const fallback = remaining[0] ?? null;
+            return {
+              ...prev,
+              providers: remaining,
+              plannerModel:
+                prev.plannerModel?.providerId === action.providerId
+                  ? fallback
+                    ? { providerId: fallback.id, model: fallback.model }
+                    : null
+                  : prev.plannerModel,
+              executorModel:
+                prev.executorModel?.providerId === action.providerId ? null : prev.executorModel,
+            };
+          });
+          if (selectedProviderId === action.providerId) {
+            setSelectedProviderId(null);
+            setSubView('root');
+          }
+        } else if (action.kind === 'clearKey') {
+          void handleClearKey(action.providerId);
+        }
+      }}
+    />
+  );
+
+  // ---------- Subview: Provider Detail Editor ----------
+  if (subView === 'provider' && activeProvider) {
+    const provider = activeProvider;
+    const providerDisplayName = provider.name || t('ai.settings.unnamedProvider');
+    const preset = inferProviderPreset(provider);
+    const providerIcon = inferProviderIconKey(provider);
+    const enabledModels = getProviderEnabledModels(provider);
+    const resolvedEndpoint = resolveChatCompletionsUrl(provider.baseUrl);
+    const testRes = testResults[provider.id];
+    const remoteRes = remoteModelsByProvider[provider.id] ?? null;
+    const isFetching = fetchingModelsFor === provider.id;
+    const keyVisible = Boolean(revealSecret[provider.id]);
+    const defaultMeta = lookupModelMetadata(provider.model, preset?.id ?? provider.presetId);
+    const effectiveCtx = provider.contextWindowTokens ?? defaultMeta?.contextWindow ?? null;
+
+    return (
+      <SettingsPaneLayout footer={saveBar}>
+        <SettingsSubpageHeader
+          headerId="settings:ai-provider"
+          depth={2}
+          title={providerDisplayName}
+          backLabel={t('globals.ai')}
+          onBack={() => {
+            setModelPickerOpen(false);
+            setSubView('root');
+          }}
+        />
+
+        {/* Identity & Endpoint */}
+        <SettingsSectionBlock title={t('ai.settings.providerBasicSection')}>
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <AiProviderBadgeIcon provider={provider} size="md" />
+              <div className="min-w-0">
+                <div className="truncate text-sm font-semibold text-text-primary">
+                  {providerDisplayName}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-text-secondary">
+                  <span>
+                    {preset
+                      ? t('ai.settings.presetSourceLabel', { name: preset.name })
+                      : t('ai.settings.customProviderTitle')}
+                  </span>
+                  {preset && !preset.requiresApiKey && (
+                    <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                      {t('ai.settings.localNoKeyTag')}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPresetModalMode('switch')}
+                className={settingsSecondaryButtonClass}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>{t('ai.settings.switchPreset')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setPendingConfirm({
+                    kind: 'deleteProvider',
+                    providerId: provider.id,
+                    name: providerDisplayName,
+                  })
+                }
+                aria-label={t('ai.settings.deleteProvider')}
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border text-error hover:bg-error/10 transition-colors"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2">
+            <label className="space-y-1 text-xs">
+              <span className="text-text-secondary">{t('ai.settings.providerName')}</span>
+              <input
+                className={settingsInputClass}
+                value={provider.name}
+                onChange={(e) => updateProvider(provider.id, { name: e.target.value })}
+              />
+            </label>
+            <label className="space-y-1 text-xs">
+              <span className="text-text-secondary">{t('ai.settings.baseUrl')}</span>
+              <input
+                className={`${settingsInputClass} font-mono text-xs`}
+                value={provider.baseUrl}
+                placeholder="https://api.openai.com/v1"
+                onChange={(e) => updateProvider(provider.id, { baseUrl: e.target.value })}
+              />
+              {resolvedEndpoint && (
+                <span className="block truncate font-mono text-[11px] text-text-muted">
+                  POST {resolvedEndpoint}
+                </span>
+              )}
+            </label>
+          </div>
+        </SettingsSectionBlock>
+
+        {/* API Key & Connection Test */}
+        <SettingsSectionBlock title={t('ai.settings.credentialSection')}>
+          <div className="space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs text-text-secondary">
+                <KeyRound className="h-3.5 w-3.5" />
+                <span>{t('ai.settings.apiKey')}</span>
+              </span>
+              <span
+                className={clsx(
+                  'rounded-full px-2 py-0.5 text-[11px] font-medium',
+                  provider.hasApiKey
+                    ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                    : preset && !preset.requiresApiKey
+                      ? 'bg-bg-tertiary text-text-secondary'
+                      : 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
+                )}
+              >
+                {provider.hasApiKey
+                  ? provider.apiKeyHint ?? t('ai.settings.apiKeySaved')
+                  : preset && !preset.requiresApiKey
+                    ? t('ai.settings.apiKeyOptional')
+                    : t('ai.settings.apiKeyMissing')}
+              </span>
+            </div>
+
+            <div className="relative">
+              <input
+                type={keyVisible ? 'text' : 'password'}
+                autoComplete="off"
+                placeholder={preset && !preset.requiresApiKey ? t('ai.settings.apiKeyOptionalPlaceholder') : 'sk-...'}
+                className={`${settingsInputClass} pr-11 font-mono text-xs`}
+                value={secretInputs[provider.id] ?? ''}
+                onChange={(e) =>
+                  setSecretInputs((prev) => ({ ...prev, [provider.id]: e.target.value }))
+                }
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  setRevealSecret((prev) => ({ ...prev, [provider.id]: !prev[provider.id] }))
+                }
+                aria-label={keyVisible ? t('ai.settings.hideApiKey') : t('ai.settings.showApiKey')}
+                className="absolute right-1.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors"
+              >
+                {keyVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={busy || !secretInputs[provider.id]?.trim()}
+                onClick={() => void handleSaveKey(provider.id)}
+                className={settingsPrimaryButtonClass}
+              >
+                {t('ai.settings.saveKey')}
+              </button>
+              {provider.hasApiKey && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    setPendingConfirm({
+                      kind: 'clearKey',
+                      providerId: provider.id,
+                      name: providerDisplayName,
+                    })
+                  }
+                  className={settingsSecondaryButtonClass}
+                >
+                  {t('ai.settings.clearKey')}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleTest(provider)}
+                className={settingsSecondaryButtonClass}
+              >
+                {t('ai.settings.testConnection')}
+              </button>
+            </div>
+
+            {testRes && (
+              <div
+                role={testRes.ok ? 'status' : 'alert'}
+                className={clsx(
+                  'flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs',
+                  testRes.ok
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                    : 'border-error/30 bg-error/10 text-error',
+                )}
+              >
+                {testRes.ok ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                )}
+                <span className="min-w-0 break-words">
+                  {testRes.message} ({testRes.durationMs}ms)
+                  {testRes.ok &&
+                  testRes.supportsVision !== null &&
+                  testRes.supportsVision !== undefined
+                    ? ` · ${
+                        testRes.supportsVision
+                          ? t('ai.settings.visionSupported')
+                          : t('ai.settings.visionUnsupported')
+                      }`
+                    : ''}
+                </span>
+              </div>
+            )}
+          </div>
+        </SettingsSectionBlock>
+
+        {/* Models Management */}
+        <SettingsSectionBlock
+          title={t('ai.settings.modelsSectionTitle')}
+          description={t('ai.settings.modelsSectionDesc')}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-text-primary">
+                {t('ai.settings.enabledModelCount', { count: enabledModels.length })}
+              </div>
+              <p className="mt-0.5 text-xs text-text-secondary">
+                {t('ai.settings.defaultModelSummary', { model: provider.model || '-' })}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isFetching}
+                onClick={() => {
+                  setModelPickerOpen(true);
+                  void handleFetchRemoteModels(provider);
+                }}
+                className={settingsSecondaryButtonClass}
+              >
+                {isFetching ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                <span>{t('ai.settings.fetchModels')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setModelPickerOpen(true)}
+                className={settingsPrimaryButtonClass}
+                data-testid="ai-open-model-picker"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                <span>{t('ai.settings.manageModelsAction')}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Enabled Models List */}
+          <div className="divide-y divide-border/60">
+            {enabledModels.map((modelId) => {
+              const isDefault = provider.model.trim() === modelId;
+              const meta = lookupModelMetadata(modelId, preset?.id ?? provider.presetId);
+              const ctxBadge = formatContextWindow(
+                isDefault ? effectiveCtx : meta?.contextWindow ?? null,
+              );
+              const showVision = isDefault
+                ? (provider.supportsVision ?? meta?.vision ?? false)
+                : Boolean(meta?.vision);
+              const showTools = isDefault
+                ? (provider.supportsTools ?? meta?.toolCall ?? false)
+                : Boolean(meta?.toolCall);
+              return (
+                <div
+                  key={modelId}
+                  className="flex min-h-[54px] items-center gap-2.5 px-4 py-2.5"
+                >
+                  <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-bg-tertiary/70">
+                    <AiModelBadgeIcon modelId={modelId} fallbackIcon={providerIcon} size={16} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-sm font-medium text-text-primary">
+                        {meta?.name ?? modelId}
+                      </span>
+                      {ctxBadge && (
+                        <span className="rounded-full bg-bg-tertiary px-1.5 py-0.5 font-mono text-[11px] font-medium text-text-secondary">
+                          {ctxBadge}
+                        </span>
+                      )}
+                      {showVision && (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-accent/12 px-1.5 py-0.5 text-[11px] font-medium text-accent">
+                          <Eye className="h-3 w-3" />
+                          <span className="hidden sm:inline">{t('ai.settings.capVision')}</span>
+                        </span>
+                      )}
+                      {meta?.reasoning && (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/12 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                          <Brain className="h-3 w-3" />
+                          <span className="hidden sm:inline">{t('ai.settings.capReasoning')}</span>
+                        </span>
+                      )}
+                      {showTools && (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                          <Wrench className="h-3 w-3" />
+                          <span className="hidden sm:inline">{t('ai.settings.capTools')}</span>
+                        </span>
+                      )}
+                    </div>
+                    {meta && meta.name !== modelId && (
+                      <p className="mt-0.5 truncate font-mono text-[11px] text-text-muted">
+                        {modelId}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => applyDefaultModel(provider, modelId)}
+                      aria-pressed={isDefault}
+                      className={clsx(
+                        'inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+                        isDefault
+                          ? 'accent-action'
+                          : 'border border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+                      )}
+                    >
+                      <Star className={clsx('h-3.5 w-3.5', isDefault && 'fill-current')} />
+                      <span>
+                        {isDefault ? t('ai.settings.defaultBadge') : t('ai.settings.setDefaultShort')}
+                      </span>
+                    </button>
+                    {enabledModels.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => toggleEnabledModel(provider, modelId)}
+                        aria-label={t('ai.settings.removeModelAria', { model: modelId })}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-text-muted hover:bg-error/10 hover:text-error transition-colors"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <SettingsControlRow
+            title={t('ai.settings.providerContextWindowTitle')}
+            subtitle={t('ai.settings.providerContextWindowHint')}
+            control={
+              <input
+                type="number"
+                min={0}
+                max={2000000}
+                step={1024}
+                placeholder={String(defaultMeta?.contextWindow ?? config.defaultContextWindowTokens ?? 16384)}
+                className={`${settingsInputClass} !w-32 text-right font-mono`}
+                value={provider.contextWindowTokens ?? ''}
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  const parsed = raw ? Math.max(1024, Number(raw) || 0) : null;
+                  updateProvider(provider.id, { contextWindowTokens: parsed });
+                }}
+              />
+            }
+          />
+        </SettingsSectionBlock>
+
+        {/* Privacy */}
+        <SettingsSectionBlock title={t('ai.settings.privacySection')}>
+          <SettingsSwitchRow
+            title={t('ai.settings.allowAccountSummary')}
+            checked={provider.allowAccountSummary}
+            onChange={(checked) =>
+              updateProvider(provider.id, { allowAccountSummary: checked })
+            }
+          />
+        </SettingsSectionBlock>
+
+        <AiProviderPresetModal
+          open={presetModalMode !== null}
+          mode={presetModalMode ?? 'switch'}
+          currentPresetId={preset?.id ?? provider.presetId}
+          onClose={() => setPresetModalMode(null)}
+          onSelectPreset={handleSelectPreset}
+        />
+
+        <AiModelPickerModal
+          open={modelPickerOpen}
+          provider={provider}
+          remoteResult={remoteRes}
+          fetchingRemote={isFetching}
+          onFetchRemote={() => void handleFetchRemoteModels(provider)}
+          onToggleModel={(modelId) => toggleEnabledModel(provider, modelId)}
+          onSetDefaultModel={(modelId) => applyDefaultModel(provider, modelId)}
+          onAddCustomModel={(modelId) => applyDefaultModel(provider, modelId)}
+          onClose={() => setModelPickerOpen(false)}
+        />
+
+        {confirmDialog}
+      </SettingsPaneLayout>
+    );
+  }
+
+  // ---------- Subview: Dual-Model Routing ----------
   if (subView === 'models') {
+    const defaultSelection: AiModelSelection | null =
+      config.plannerModel ??
+      (config.providers[0]
+        ? { providerId: config.providers[0].id, model: config.providers[0].model }
+        : null);
+
     return (
       <SettingsPaneLayout footer={saveBar}>
         <SettingsSubpageHeader
@@ -253,21 +908,26 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
               title={t('ai.settings.plannerModel')}
               control={
                 <select
+                  aria-label={t('ai.settings.plannerModel')}
                   className={`${settingsSelectClass} w-full`}
-                  value={config.plannerModel?.providerId ?? config.providers[0]?.id ?? ''}
+                  value={encodeModelSelection(defaultSelection)}
                   onChange={(e) => {
-                    const p = config.providers.find((x) => x.id === e.target.value);
-                    if (!p) return;
+                    const decoded = decodeModelSelection(e.target.value);
+                    if (!decoded) return;
                     patchConfig((prev) => ({
                       ...prev,
-                      plannerModel: { providerId: p.id, model: p.model },
+                      plannerModel: decoded,
                     }));
                   }}
                 >
                   {config.providers.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.model})
-                    </option>
+                    <optgroup key={p.id} label={p.name || t('ai.settings.unnamedProvider')}>
+                      {getProviderEnabledModels(p).map((m) => (
+                        <option key={`${p.id}:${m}`} value={encodeModelSelection({ providerId: p.id, model: m })}>
+                          {p.name || t('ai.settings.unnamedProvider')} · {m}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               }
@@ -277,26 +937,31 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
               title={t('ai.settings.executorModel')}
               control={
                 <select
+                  aria-label={t('ai.settings.executorModel')}
                   className={`${settingsSelectClass} w-full`}
-                  value={config.executorModel?.providerId ?? '__follow__'}
+                  value={config.executorModel ? encodeModelSelection(config.executorModel) : '__follow__'}
                   onChange={(e) => {
                     if (e.target.value === '__follow__') {
                       patchConfig((prev) => ({ ...prev, executorModel: null }));
                       return;
                     }
-                    const p = config.providers.find((x) => x.id === e.target.value);
-                    if (!p) return;
+                    const decoded = decodeModelSelection(e.target.value);
+                    if (!decoded) return;
                     patchConfig((prev) => ({
                       ...prev,
-                      executorModel: { providerId: p.id, model: p.model },
+                      executorModel: decoded,
                     }));
                   }}
                 >
                   <option value="__follow__">{t('ai.settings.followPlanner')}</option>
                   {config.providers.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.model})
-                    </option>
+                    <optgroup key={p.id} label={p.name || t('ai.settings.unnamedProvider')}>
+                      {getProviderEnabledModels(p).map((m) => (
+                        <option key={`${p.id}:${m}`} value={encodeModelSelection({ providerId: p.id, model: m })}>
+                          {p.name || t('ai.settings.unnamedProvider')} · {m}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               }
@@ -307,6 +972,7 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
     );
   }
 
+  // ---------- Subview: Advanced & Capabilities ----------
   if (subView === 'advanced') {
     return (
       <SettingsPaneLayout footer={saveBar}>
@@ -335,7 +1001,7 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
                 min={2048}
                 max={1000000}
                 step={1024}
-                className={`${settingsInputClass} !w-28 text-right`}
+                className={`${settingsInputClass} !w-28 text-right font-mono`}
                 value={config.defaultContextWindowTokens ?? 16384}
                 onChange={(e) =>
                   patchConfig((prev) => ({
@@ -372,11 +1038,12 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
                 </span>
               </div>
               <p
-                className={`pt-1 ${
+                className={clsx(
+                  'pt-1',
                   caps.backgroundHeadlessPiReady
                     ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-amber-600 dark:text-amber-400'
-                }`}
+                    : 'text-amber-600 dark:text-amber-400',
+                )}
               >
                 {caps.backgroundHeadlessPiReady
                   ? t('ai.settings.bgReady')
@@ -389,6 +1056,7 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
     );
   }
 
+  // ---------- Root View ----------
   return (
     <SettingsPaneLayout footer={saveBar}>
       {loading && (
@@ -422,28 +1090,15 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
 
       {/* Providers List */}
       <section className="space-y-2.5">
-        <div className="flex items-center justify-between px-1">
+        <div className="flex items-center justify-between gap-2 px-1">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
             {t('ai.settings.providers')}
           </h3>
           <button
             type="button"
-            onClick={() =>
-              patchConfig((prev) => {
-                const created = makeNewProvider(
-                  prev.providers.length,
-                  t('ai.settings.defaultProviderName', { index: prev.providers.length + 1 }),
-                );
-                const firstProvider = prev.providers.length === 0;
-                return {
-                  ...prev,
-                  enabled: firstProvider ? true : prev.enabled,
-                  providers: [...prev.providers, created],
-                  plannerModel: prev.plannerModel ?? { providerId: created.id, model: created.model },
-                };
-              })
-            }
+            onClick={() => setPresetModalMode('add')}
             className={settingsPrimaryButtonClass}
+            data-testid="ai-add-provider-btn"
           >
             <Plus className="h-4 w-4" />
             <span>{t('ai.settings.addProvider')}</span>
@@ -451,162 +1106,102 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
         </div>
 
         {config.providers.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-border bg-bg-secondary/60 p-5 text-center text-xs text-text-secondary">
-            {t('ai.settings.noProvidersHint', { action: t('ai.settings.addProvider') })}
+          <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-border bg-bg-secondary/60 px-5 py-7 text-center">
+            <span className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-accent/12 text-accent">
+              <Sparkles className="h-5 w-5" />
+            </span>
+            <p className="max-w-md text-xs text-text-secondary">
+              {t('ai.settings.noProvidersHint', { action: t('ai.settings.addProvider') })}
+            </p>
+            <button
+              type="button"
+              onClick={() => setPresetModalMode('add')}
+              className={settingsSecondaryButtonClass}
+            >
+              <Plus className="h-4 w-4" />
+              <span>{t('ai.settings.addProviderFromPreset')}</span>
+            </button>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="overflow-hidden rounded-2xl border border-border bg-bg-secondary divide-y divide-border/70">
             {config.providers.map((provider) => {
-              const testRes = testResults[provider.id];
+              const preset = inferProviderPreset(provider);
               const providerDisplayName = provider.name || t('ai.settings.unnamedProvider');
+              const enabledModels = getProviderEnabledModels(provider);
+              const meta = lookupModelMetadata(provider.model, preset?.id ?? provider.presetId);
+              const ctxBadge = formatContextWindow(
+                provider.contextWindowTokens ?? meta?.contextWindow ?? null,
+              );
+              const visionOk = provider.supportsVision ?? meta?.vision ?? null;
+
               return (
-                <div
+                <button
                   key={provider.id}
-                  className="overflow-hidden rounded-2xl border border-border bg-bg-secondary divide-y divide-border/70"
+                  type="button"
+                  onClick={() => {
+                    setSelectedProviderId(provider.id);
+                    setSubView('provider');
+                  }}
+                  className="flex min-h-[68px] w-full items-center gap-3 px-4 py-3 text-left hover:bg-bg-hover/70 active:bg-bg-active/60 transition-colors"
                 >
-                  <div className="flex items-center justify-between gap-2 px-4 py-3">
-                    <span className="min-w-0 flex-1 truncate text-sm font-semibold text-text-primary">
-                      {providerDisplayName}
-                    </span>
-                    <div className="flex shrink-0 items-center gap-2">
+                  <AiProviderBadgeIcon provider={provider} size="md" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-sm font-semibold text-text-primary">
+                        {providerDisplayName}
+                      </span>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                        className={clsx(
+                          'rounded-full px-2 py-0.5 text-[11px] font-medium',
                           provider.hasApiKey
-                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                            : 'bg-bg-tertiary text-text-secondary'
-                        }`}
+                            ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                            : preset && !preset.requiresApiKey
+                              ? 'bg-bg-tertiary text-text-secondary'
+                              : 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
+                        )}
                       >
                         {provider.hasApiKey
                           ? provider.apiKeyHint ?? t('ai.settings.apiKeySaved')
-                          : t('ai.settings.apiKeyMissing')}
+                          : preset && !preset.requiresApiKey
+                            ? t('ai.settings.localNoKeyTag')
+                            : t('ai.settings.apiKeyMissing')}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPendingConfirm({
-                            kind: 'deleteProvider',
-                            providerId: provider.id,
-                            name: providerDisplayName,
-                          })
-                        }
-                        aria-label={t('ai.settings.deleteProvider')}
-                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-error hover:bg-error/10 transition-colors"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
                     </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-4">
-                    <label className="space-y-1 text-xs">
-                      <span className="text-text-secondary">{t('ai.settings.providerName')}</span>
-                      <input
-                        className={settingsInputClass}
-                        value={provider.name}
-                        onChange={(e) => updateProvider(provider.id, { name: e.target.value })}
-                      />
-                    </label>
-                    <label className="space-y-1 text-xs">
-                      <span className="text-text-secondary">{t('ai.settings.baseUrl')}</span>
-                      <input
-                        className={settingsInputClass}
-                        value={provider.baseUrl}
-                        onChange={(e) => updateProvider(provider.id, { baseUrl: e.target.value })}
-                      />
-                    </label>
-                    <label className="space-y-1 text-xs">
-                      <span className="text-text-secondary">{t('ai.settings.model')}</span>
-                      <input
-                        className={settingsInputClass}
-                        value={provider.model}
-                        onChange={(e) =>
-                          updateProvider(provider.id, {
-                            model: e.target.value,
-                            models: e.target.value.trim() ? [e.target.value.trim()] : [],
-                          })
-                        }
-                      />
-                    </label>
-                  </div>
-
-                  <div className="space-y-2.5 p-4">
-                    <label className="block space-y-1 text-xs">
-                      <span className="flex items-center gap-1 text-text-secondary">
-                        <KeyRound className="h-3.5 w-3.5" />
-                        {t('ai.settings.apiKey')}
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-text-secondary">
+                      <span className="max-w-[220px] truncate font-mono text-text-primary/90">
+                        {provider.model || '-'}
                       </span>
-                      <input
-                        type="password"
-                        autoComplete="off"
-                        placeholder="sk-..."
-                        className={settingsInputClass}
-                        value={secretInputs[provider.id] ?? ''}
-                        onChange={(e) =>
-                          setSecretInputs((prev) => ({ ...prev, [provider.id]: e.target.value }))
-                        }
-                      />
-                    </label>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        disabled={busy || !secretInputs[provider.id]?.trim()}
-                        onClick={() => void handleSaveKey(provider.id)}
-                        className={settingsPrimaryButtonClass}
-                      >
-                        {t('ai.settings.saveKey')}
-                      </button>
-                      {provider.hasApiKey && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            setPendingConfirm({
-                              kind: 'clearKey',
-                              providerId: provider.id,
-                              name: providerDisplayName,
-                            })
-                          }
-                          className={settingsSecondaryButtonClass}
-                        >
-                          {t('ai.settings.clearKey')}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleTest(provider)}
-                        className={settingsSecondaryButtonClass}
-                      >
-                        {t('ai.settings.testConnection')}
-                      </button>
-                    </div>
-                    {testRes && (
-                      <div
-                        role={testRes.ok ? 'status' : 'alert'}
-                        className={`flex items-center gap-1.5 text-xs ${
-                          testRes.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-error'
-                        }`}
-                      >
-                        {testRes.ok ? (
-                          <CheckCircle2 className="h-4 w-4 shrink-0" />
-                        ) : (
-                          <AlertCircle className="h-4 w-4 shrink-0" />
-                        )}
-                        <span>
-                          {testRes.message} ({testRes.durationMs}ms)
+                      {enabledModels.length > 1 && (
+                        <span className="rounded-full bg-bg-tertiary px-1.5 py-0.5 text-[11px] font-medium text-text-secondary">
+                          +{enabledModels.length - 1}
                         </span>
-                      </div>
-                    )}
+                      )}
+                      {ctxBadge && (
+                        <span className="rounded-full bg-bg-tertiary px-1.5 py-0.5 font-mono text-[11px] font-medium text-text-secondary">
+                          {ctxBadge}
+                        </span>
+                      )}
+                      {visionOk !== null && (
+                        <span
+                          className={clsx(
+                            'inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-medium',
+                            visionOk
+                              ? 'bg-accent/12 text-accent'
+                              : 'bg-bg-tertiary text-text-secondary',
+                          )}
+                        >
+                          {visionOk ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                          <span className="hidden sm:inline">
+                            {visionOk
+                              ? t('ai.settings.visionSupported')
+                              : t('ai.settings.visionUnsupported')}
+                          </span>
+                        </span>
+                      )}
+                    </div>
                   </div>
-
-                  <SettingsSwitchRow
-                    title={t('ai.settings.allowAccountSummary')}
-                    checked={provider.allowAccountSummary}
-                    onChange={(checked) =>
-                      updateProvider(provider.id, { allowAccountSummary: checked })
-                    }
-                  />
-                </div>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-text-muted" />
+                </button>
               );
             })}
           </div>
@@ -620,7 +1215,9 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
           iconTone="accent"
           title={t('ai.settings.dualModel')}
           subtitle={t('ai.settings.dualModelSubtitle')}
-          badge={config.executorModel ? t('ai.settings.dualModelBadge') : t('ai.settings.singleModelBadge')}
+          badge={
+            config.executorModel ? t('ai.settings.dualModelBadge') : t('ai.settings.singleModelBadge')
+          }
           onClick={() => setSubView('models')}
         />
         <SettingsNavRow
@@ -637,44 +1234,14 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
         />
       </SettingsSectionBlock>
 
-      <ConfirmDialog
-        open={pendingConfirm !== null}
-        title={
-          pendingConfirm?.kind === 'deleteProvider'
-            ? t('ai.settings.deleteProviderConfirmTitle')
-            : pendingConfirm?.kind === 'clearKey'
-              ? t('ai.settings.clearKeyConfirmTitle')
-              : ''
-        }
-        message={
-          pendingConfirm?.kind === 'deleteProvider'
-            ? t('ai.settings.deleteProviderConfirmDesc', { name: pendingConfirm.name })
-            : pendingConfirm?.kind === 'clearKey'
-              ? t('ai.settings.clearKeyConfirmDesc', { name: pendingConfirm.name })
-              : undefined
-        }
-        confirmText={
-          pendingConfirm?.kind === 'deleteProvider'
-            ? t('ai.settings.deleteProvider')
-            : t('ai.settings.clearKey')
-        }
-        cancelText={t('translation:common.cancel')}
-        destructive
-        onCancel={() => setPendingConfirm(null)}
-        onConfirm={() => {
-          const action = pendingConfirm;
-          setPendingConfirm(null);
-          if (!action) return;
-          if (action.kind === 'deleteProvider') {
-            patchConfig((prev) => ({
-              ...prev,
-              providers: prev.providers.filter((p) => p.id !== action.providerId),
-            }));
-          } else if (action.kind === 'clearKey') {
-            void handleClearKey(action.providerId);
-          }
-        }}
+      <AiProviderPresetModal
+        open={presetModalMode !== null}
+        mode={presetModalMode ?? 'add'}
+        onClose={() => setPresetModalMode(null)}
+        onSelectPreset={handleSelectPreset}
       />
+
+      {confirmDialog}
     </SettingsPaneLayout>
   );
 }

@@ -452,6 +452,19 @@ export function isAndroidRuntime(): boolean {
 const STARTUP_SYNC_DELAY_MS = 15_000;
 let startupTimer: ReturnType<typeof setTimeout> | null = null;
 let startupScheduled = false;
+let startupManagedExternally = false;
+
+export function setLocalizationStartupSyncManagedExternally(managed: boolean): void {
+  startupManagedExternally = managed;
+  if (managed && startupTimer !== null) {
+    clearTimeout(startupTimer);
+    startupTimer = null;
+  }
+}
+
+export function isLocalizationStartupSyncManagedExternally(): boolean {
+  return startupManagedExternally;
+}
 
 export function resetLocalizationSyncSchedulersForTests(): void {
   if (startupTimer !== null) {
@@ -459,6 +472,7 @@ export function resetLocalizationSyncSchedulersForTests(): void {
     startupTimer = null;
   }
   startupScheduled = false;
+  startupManagedExternally = false;
 }
 
 export function scheduleStartupLocalizationSync(options?: {
@@ -467,7 +481,7 @@ export function scheduleStartupLocalizationSync(options?: {
   isMeteredOrCellular?: boolean;
   isAndroid?: boolean;
 }): boolean {
-  if (startupScheduled) return false;
+  if (startupManagedExternally || startupScheduled) return false;
   startupScheduled = true;
   const delayMs = options?.delayMs ?? STARTUP_SYNC_DELAY_MS;
   startupTimer = setTimeout(() => {

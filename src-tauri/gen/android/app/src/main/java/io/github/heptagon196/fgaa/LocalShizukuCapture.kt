@@ -5,6 +5,9 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import app.tauri.plugin.JSObject
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import org.json.JSONObject
 
 /** Foreground app & lockscreen guard state for LOCAL_SHIZUKU default-display automation. */
@@ -23,7 +26,7 @@ enum class ForegroundAppGuardState {
  */
 internal class ForegroundAppGuard(
     private val ownerPackage: String,
-    private val knownGamePackages: Set<String> = io.github.fate_grand_automata.scripts.enums.GameServers.packageNames.keys,
+    private val knownGamePackages: Set<String> = OverlayVisibilityPolicy.KNOWN_FGO_PACKAGES,
     private val systemWhitelist: Set<String> = DEFAULT_SYSTEM_WHITELIST,
 ) {
     @Volatile var enabled: Boolean = true
@@ -82,12 +85,109 @@ internal class ForegroundAppGuard(
 }
 
 /**
+ * Returns true when a frame-transfer failure from [LocalShizukuService] is a transient artifact
+ * of an in-flight display rotation / geometry rebuild (rather than Binder death, permission loss,
+ * or explicit session shutdown) and the session should recover instead of tearing down.
+ */
+internal fun isRecoverableRotationFrameError(message: String?): Boolean {
+    val text = message?.trim().orEmpty()
+    if (text.isEmpty()) return false
+    return text.contains("geometry changed", ignoreCase = true) ||
+        text.contains("orientation changed", ignoreCase = true) ||
+        text.contains("dimensions changed", ignoreCase = true) ||
+        text.contains("has no frame yet", ignoreCase = true)
+}
+
+/**
+ * Pure JVM-testable adaptive pump cadence tracker for [LocalShizukuCapture].
+ * Separates local preview bumps (`latestFrame` / `prepareForOverlayLaunch`) from external Rust
+ * live-screenshot subscriptions (`bumpPreviewWindow`), so unsubscribing from `实时截图 • LIVE`
+ * (`durationMs <= 0`) returns to lightweight 500ms idle polling immediately without cancelling
+ * an in-flight local overlay refresh.
+ */
+internal class LocalShizukuPreviewCadence {
+    @Volatile private var localPreviewUntilMonoMs = 0L
+    @Volatile private var externalPreviewUntilMonoMs = 0L
+
+    /** Extends local preview window. Returns true when transitioning from idle to preview-active. */
+    @Synchronized
+    fun bumpLocal(nowMonoMs: Long, durationMs: Long = DEFAULT_PREVIEW_WINDOW_MS): Boolean {
+        val clamped = durationMs.coerceIn(MIN_PREVIEW_WINDOW_MS, MAX_PREVIEW_WINDOW_MS)
+        val wasActive = isPreviewActiveLocked(nowMonoMs)
+        val nextDeadline = nowMonoMs + clamped
+        if (nextDeadline > localPreviewUntilMonoMs) {
+            localPreviewUntilMonoMs = nextDeadline
+        }
+        return !wasActive
+    }
+
+    /**
+     * Updates the external (Rust `screenshot_service` / `maa_core`) live-preview window.
+     * - `durationMs > 0`: extends deadline (clamped to [MIN_PREVIEW_WINDOW_MS..MAX_PREVIEW_WINDOW_MS])
+     *   and returns true when transitioning from idle to preview-active so the pump wakes immediately.
+     * - `durationMs <= 0`: clears external preview immediately so idle cadence resumes without delay.
+     */
+    @Synchronized
+    fun setExternalWindow(nowMonoMs: Long, durationMs: Long): Boolean {
+        if (durationMs <= 0L) {
+            externalPreviewUntilMonoMs = 0L
+            return false
+        }
+        val clamped = durationMs.coerceIn(MIN_PREVIEW_WINDOW_MS, MAX_PREVIEW_WINDOW_MS)
+        val wasActive = isPreviewActiveLocked(nowMonoMs)
+        val nextDeadline = nowMonoMs + clamped
+        if (nextDeadline > externalPreviewUntilMonoMs) {
+            externalPreviewUntilMonoMs = nextDeadline
+        }
+        return !wasActive
+    }
+
+    @Synchronized
+    fun isPreviewActive(nowMonoMs: Long): Boolean = isPreviewActiveLocked(nowMonoMs)
+
+    @Synchronized
+    fun isHighCadence(
+        taskRunning: Boolean,
+        detecting: Boolean,
+        nowMonoMs: Long,
+    ): Boolean = taskRunning || detecting || isPreviewActiveLocked(nowMonoMs)
+
+    @Synchronized
+    fun pollIntervalMs(
+        taskRunning: Boolean,
+        detecting: Boolean,
+        nowMonoMs: Long,
+    ): Long = if (isHighCadence(taskRunning, detecting, nowMonoMs)) {
+        ACTIVE_POLL_INTERVAL_MS
+    } else {
+        IDLE_POLL_INTERVAL_MS
+    }
+
+    @Synchronized
+    fun reset() {
+        localPreviewUntilMonoMs = 0L
+        externalPreviewUntilMonoMs = 0L
+    }
+
+    private fun isPreviewActiveLocked(nowMonoMs: Long): Boolean =
+        nowMonoMs < localPreviewUntilMonoMs || nowMonoMs < externalPreviewUntilMonoMs
+
+    companion object {
+        const val ACTIVE_POLL_INTERVAL_MS = 100L
+        const val IDLE_POLL_INTERVAL_MS = 500L
+        const val DEFAULT_PREVIEW_WINDOW_MS = 5_000L
+        const val MIN_PREVIEW_WINDOW_MS = 1_000L
+        const val MAX_PREVIEW_WINDOW_MS = 15_000L
+    }
+}
+
+/**
  * Exclusive default-display Shizuku capture/input producer feeding [NativeFrameBridge].
  * - Zero MediaProjection consent dialogs, zero AccessibilityService dependency.
  * - Survives portrait -> landscape rotations by rebuilding geometry & session cleanly while
  *   strictly canceling held touches and stopping any mid-flight task.
- * - Adaptive polling: 100ms while a task/detection/preview is active; lightweight 1000ms status
- *   heartbeat (0 screencap work) when idle on Tier 2/3.
+ * - Adaptive polling: 100ms while a task/detection/preview is active; lightweight 500ms status
+ *   heartbeat (0 frame-pipe work) when idle across all tiers.
  * - Enforces anti-self-tap barrier via [RunControlsCoordinator] before injecting display-0 touches.
  */
 object LocalShizukuCapture {
@@ -101,6 +201,9 @@ object LocalShizukuCapture {
 
     private val lock = Any()
     private val inputLock = Any()
+    private val pumpWakeLock = ReentrantLock()
+    private val pumpWakeCondition = pumpWakeLock.newCondition()
+    private var pumpWakeEpoch = 0L
 
     @Volatile private var appContext: Context? = null
     @Volatile private var producer: Producer? = null
@@ -118,7 +221,12 @@ object LocalShizukuCapture {
     @Volatile private var screenLocked = false
     @Volatile private var foregroundPkg = ""
     @Volatile private var guardState = ForegroundAppGuardState.DISABLED
-    @Volatile private var previewUntilMonoMs = 0L
+    private val previewCadence = LocalShizukuPreviewCadence()
+    private var overlayForegroundInitialized = false
+    private var lastOverlayForegroundPkg = ""
+    private var lastOverlayInteractive = true
+    private var lastOverlayLocked = false
+    private var lastOverlayTargetPkg = ""
 
     private val geometryGuard = CaptureGeometryGuard()
     private val healthTracker = CaptureHealthTracker()
@@ -157,8 +265,38 @@ object LocalShizukuCapture {
             guardState != ForegroundAppGuardState.PAUSED_FOREIGN_APP
     }
 
+    private fun wakePump() {
+        pumpWakeLock.withLock {
+            pumpWakeEpoch++
+            pumpWakeCondition.signalAll()
+        }
+    }
+
+    /** Wakes the idle frame pump immediately when a task starts while LOCAL_SHIZUKU is active. */
+    fun wakePumpIfActive() {
+        if (producer != null) {
+            wakePump()
+        }
+    }
+
+    /**
+     * Called from Rust (`screenshot_service` / `maa_core` via [NativeFgaBridge.bumpLocalShizukuPreview])
+     * whenever the live screenshot modal subscribes, ticks, or refreshes in idle state.
+     * - `durationMs > 0`: keeps the adaptive pump at 100ms cadence and wakes it immediately from idle sleep.
+     * - `durationMs <= 0`: ends external preview immediately so idle 500ms heartbeat resumes with 0 frame IPC.
+     */
+    fun bumpPreviewWindow(durationMs: Long) {
+        if (producer == null) return
+        val shouldWake = previewCadence.setExternalWindow(SystemClock.elapsedRealtime(), durationMs)
+        if (shouldWake) {
+            wakePump()
+        }
+    }
+
     fun latestFrame(): LocalCaptureService.Frame {
-        previewUntilMonoMs = SystemClock.elapsedRealtime() + 5_000L
+        if (previewCadence.bumpLocal(SystemClock.elapsedRealtime())) {
+            wakePump()
+        }
         return latestFrameSnapshot ?: error("No local Shizuku frame available")
     }
 
@@ -168,14 +306,16 @@ object LocalShizukuCapture {
      * the adaptive pump to active cadence.
      */
     fun prepareForOverlayLaunch() {
-        previewUntilMonoMs = SystemClock.elapsedRealtime() + 5_000L
+        if (previewCadence.bumpLocal(SystemClock.elapsedRealtime())) {
+            wakePump()
+        }
         val current = producer ?: return
         runCatching {
             val snap = LocalShizukuSession.status()
             val obsW = snap.optInt("width", current.key.width)
             val obsH = snap.optInt("height", current.key.height)
             val obsRot = snap.optInt("rotation", current.key.orientation)
-            val frame = LocalShizukuSession.frame(current.generation)
+            val frame = fetchFrameWithRotationRetry(current.generation)
             synchronized(lock) {
                 if (producer !== current) return@synchronized
                 if (frame.width != current.key.width ||
@@ -221,16 +361,22 @@ object LocalShizukuCapture {
                 configure(enabled = foregroundAppGuardEnabled, targetPackage = targetPackage)
             }
             guardState = if (foregroundAppGuardEnabled) ForegroundAppGuardState.MATCHED else ForegroundAppGuardState.DISABLED
+            overlayForegroundInitialized = false
+            lastOverlayForegroundPkg = ""
+            lastOverlayInteractive = true
+            lastOverlayLocked = false
+            lastOverlayTargetPkg = ""
             ++revision
         }
 
+        RunControlsCoordinator.resetForegroundState()
         val serviceToken = synchronized(lock) { ++serviceTokenCounter }
         try {
             LocalShizukuSessionService.start(ctx, serviceToken)
             LocalShizukuSession.connectAndWait(ctx)
             val startedStatus = LocalShizukuSession.startCapture(preferredTier)
             val generation = startedStatus.getLong("generation")
-            val firstFrame = LocalShizukuSession.frame(generation)
+            val firstFrame = fetchFrameWithRotationRetry(generation)
             val freshStatus = LocalShizukuSession.status()
             val rotation = freshStatus.optInt("rotation", startedStatus.optInt("rotation", 0))
             val tier = runCatching {
@@ -298,17 +444,54 @@ object LocalShizukuCapture {
         }
     }
 
+    private fun fetchFrameWithRotationRetry(generation: Long): VirtualFrame {
+        var lastFailure: Exception? = null
+        repeat(3) { attempt ->
+            try {
+                return LocalShizukuSession.frame(generation)
+            } catch (error: Exception) {
+                if (attempt < 2 &&
+                    isRecoverableRotationFrameError(error.message) &&
+                    LocalShizukuSession.isConnected()
+                ) {
+                    android.util.Log.i(
+                        "FGAA",
+                        "LocalShizukuCapture frame interrupted by display rotation (${error.message}); retrying (${attempt + 1}/2)",
+                    )
+                    lastFailure = error
+                    runCatching { Thread.sleep(150L) }
+                } else {
+                    throw error
+                }
+            }
+        }
+        throw lastFailure ?: IllegalStateException("Unable to acquire local Shizuku frame")
+    }
+
     private fun startFramePump(owner: Producer) {
         Thread({
             try {
                 while (producer === owner) {
-                    val nowMono = SystemClock.elapsedRealtime()
-                    val highCadence = owner.tier == LocalShizukuCaptureTier.MIRROR_SURFACE ||
-                        NativeFgaBridge.isRunning() ||
-                        RunControlsCoordinator.isDetecting() ||
-                        nowMono < previewUntilMonoMs
-                    Thread.sleep(if (highCadence) 100L else 1000L)
+                    val observedWakeEpoch = pumpWakeLock.withLock { pumpWakeEpoch }
+                    val waitMs = previewCadence.pollIntervalMs(
+                        taskRunning = NativeFgaBridge.isRunning(),
+                        detecting = RunControlsCoordinator.isDetecting(),
+                        nowMonoMs = SystemClock.elapsedRealtime(),
+                    )
+                    pumpWakeLock.withLock {
+                        if (producer === owner && pumpWakeEpoch == observedWakeEpoch) {
+                            runCatching { pumpWakeCondition.await(waitMs, TimeUnit.MILLISECONDS) }
+                        }
+                    }
                     if (producer !== owner) break
+
+                    // Re-evaluate cadence AFTER waking so an immediate wake from bumpPreviewWindow()
+                    // grabs and publishes a fresh frame on this exact iteration instead of waiting another cycle.
+                    val highCadence = previewCadence.isHighCadence(
+                        taskRunning = NativeFgaBridge.isRunning(),
+                        detecting = RunControlsCoordinator.isDetecting(),
+                        nowMonoMs = SystemClock.elapsedRealtime(),
+                    )
 
                     val snapshot = LocalShizukuSession.status()
                     val obsW = snapshot.optInt("width", owner.key.width)
@@ -356,6 +539,41 @@ object LocalShizukuCapture {
                                 }
                                 continue
                             }
+                            if (isRecoverableRotationFrameError(msg) && LocalShizukuSession.isConnected()) {
+                                android.util.Log.i(
+                                    "FGAA",
+                                    "LocalShizukuCapture frame interrupted by display rotation ($msg); recovering",
+                                )
+                                val freshSnap = runCatching { LocalShizukuSession.status() }.getOrNull()
+                                if (freshSnap != null && freshSnap.optBoolean("active", false)) {
+                                    val recW = freshSnap.optInt("width", owner.key.width)
+                                    val recH = freshSnap.optInt("height", owner.key.height)
+                                    val recRot = freshSnap.optInt("rotation", owner.key.orientation)
+                                    val recTier = runCatching {
+                                        LocalShizukuCaptureTier.valueOf(freshSnap.optString("tier", owner.tier.name))
+                                    }.getOrDefault(owner.tier)
+                                    owner.tier = recTier
+                                    val freshFrame = runCatching { LocalShizukuSession.frame(owner.generation) }.getOrNull()
+                                    synchronized(lock) {
+                                        if (producer === owner) {
+                                            if (freshFrame != null) {
+                                                if (freshFrame.width != owner.key.width ||
+                                                    freshFrame.height != owner.key.height ||
+                                                    recRot != owner.key.orientation
+                                                ) {
+                                                    handleRotationLocked(owner, freshFrame, recRot)
+                                                } else {
+                                                    publishFrameLocked(owner, freshFrame, freshSnap)
+                                                }
+                                            } else if (recW > 0 && recH > 0) {
+                                                invalidateSessionForRotationLocked(owner, recW, recH, recRot)
+                                            }
+                                            updateGuardFromSnapshotLocked(freshSnap)
+                                        }
+                                    }
+                                }
+                                continue
+                            }
                             throw error
                         }
                         val frameMs = (System.nanoTime() - frameStartNs) / 1_000_000.0
@@ -384,8 +602,26 @@ object LocalShizukuCapture {
                             }
                         }
                     } else {
+                        val needsPostRotationFrame = latestFrameSnapshot == null &&
+                            !snapshot.optBoolean("secureBlocked", false) &&
+                            snapshot.optBoolean("active", false)
+                        val recoveredFrame = if (needsPostRotationFrame) {
+                            runCatching { LocalShizukuSession.frame(owner.generation) }.getOrNull()
+                        } else {
+                            null
+                        }
                         synchronized(lock) {
                             if (producer === owner) {
+                                if (recoveredFrame != null) {
+                                    if (recoveredFrame.width != owner.key.width ||
+                                        recoveredFrame.height != owner.key.height ||
+                                        obsRot != owner.key.orientation
+                                    ) {
+                                        handleRotationLocked(owner, recoveredFrame, obsRot)
+                                    } else {
+                                        publishFrameLocked(owner, recoveredFrame, snapshot)
+                                    }
+                                }
                                 updateGuardFromSnapshotLocked(snapshot)
                             }
                         }
@@ -490,10 +726,42 @@ object LocalShizukuCapture {
     private fun updateGuardFromSnapshotLocked(snapshot: JSONObject) {
         val interactive = snapshot.optBoolean("screenInteractive", true)
         val locked = snapshot.optBoolean("screenLocked", false)
-        val fg = snapshot.optString("foregroundPkg", "")
+        val fg = snapshot.optString("foregroundPkg", "").trim()
+        val targetPkg = foregroundGuard.targetPackage
         screenInteractive = interactive
         screenLocked = locked
         foregroundPkg = fg
+        val overlayStateChanged = !overlayForegroundInitialized ||
+            lastOverlayForegroundPkg != fg ||
+            lastOverlayInteractive != interactive ||
+            lastOverlayLocked != locked ||
+            lastOverlayTargetPkg != targetPkg
+        if (overlayStateChanged) {
+            overlayForegroundInitialized = true
+            lastOverlayForegroundPkg = fg
+            lastOverlayInteractive = interactive
+            lastOverlayLocked = locked
+            lastOverlayTargetPkg = targetPkg
+            RunControlsCoordinator.updateForegroundState(
+                packageName = fg,
+                screenInteractive = interactive,
+                screenLocked = locked,
+                targetPackage = targetPkg,
+            )
+            val showOverlay = OverlayVisibilityPolicy.shouldShowOverlay(
+                foregroundPackage = fg,
+                screenInteractive = interactive,
+                screenLocked = locked,
+                inputHidden = false,
+                barrierHidden = false,
+                bridgeOverlayHidden = NativeFgaBridge.isOverlayHidden(),
+                targetPackage = targetPkg,
+            )
+            android.util.Log.i(
+                "FGAA",
+                "LocalShizuku foreground=$fg showOverlay=$showOverlay interactive=$interactive locked=$locked",
+            )
+        }
         val running = NativeFgaBridge.isRunning()
         val nextGuard = foregroundGuard.evaluate(
             screenInteractive = interactive,
@@ -554,6 +822,8 @@ object LocalShizukuCapture {
         starting = false
         val previous = producer
         producer = null
+        previewCadence.reset()
+        wakePump()
         lastPublishedSequence = 0L
         latestFrameSnapshot = null
         geometryGuard.stop()
@@ -570,6 +840,11 @@ object LocalShizukuCapture {
             )
         }
         guardState = if (foregroundGuard.enabled) ForegroundAppGuardState.MATCHED else ForegroundAppGuardState.DISABLED
+        overlayForegroundInitialized = false
+        lastOverlayForegroundPkg = ""
+        lastOverlayInteractive = true
+        lastOverlayLocked = false
+        lastOverlayTargetPkg = ""
         val overlayGranted = appContext?.let { isOverlayPermissionGranted(it) } ?: false
         RunControlsCoordinator.onShizukuTouchesCancelled()
         RunControlsCoordinator.updateLocalShizukuOverlayState(active = false, overlayGranted = overlayGranted)

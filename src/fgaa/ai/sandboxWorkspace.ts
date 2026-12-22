@@ -49,7 +49,35 @@ function setPathValue(target: Record<string, unknown>, path: string, value: unkn
 
 export class SandboxWorkspaceManager<T extends Record<string, unknown> = Record<string, unknown>> {
   private readonly workspaces = new Map<string, SandboxWorkspace<T>>();
+  private readonly listeners = new Set<() => void>();
   private seq = 0;
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {
+        // Ignore subscriber errors.
+      }
+    }
+  }
+
+  listWorkspaces(scope: ProfileScope): SandboxWorkspace<T>[] {
+    const out: SandboxWorkspace<T>[] = [];
+    for (const ws of this.workspaces.values()) {
+      if (ws.profileId === scope.profileId && ws.region === scope.region) {
+        out.push(structuredClone(ws));
+      }
+    }
+    return out;
+  }
 
   create(params: {
     scope: ProfileScope;
@@ -78,6 +106,7 @@ export class SandboxWorkspaceManager<T extends Record<string, unknown> = Record<
       ],
     };
     this.workspaces.set(workspaceId, workspace);
+    this.emit();
     return structuredClone(workspace);
   }
 
@@ -113,6 +142,7 @@ export class SandboxWorkspaceManager<T extends Record<string, unknown> = Record<
       sourceNote: input.sourceNote,
     };
     ws.candidates.push(candidate);
+    this.emit();
     return structuredClone(candidate);
   }
 
@@ -203,6 +233,7 @@ export class SandboxWorkspaceManager<T extends Record<string, unknown> = Record<
         note: `Applied ${selected.length} change(s) from ${candidate.label}`,
         snapshot: structuredClone(nextDraft),
       });
+      this.emit();
     }
 
     return {
@@ -218,7 +249,9 @@ export class SandboxWorkspaceManager<T extends Record<string, unknown> = Record<
     const ws = this.requireWorkspace(workspaceId, scope);
     const before = ws.candidates.length;
     ws.candidates = ws.candidates.filter((c) => c.candidateId !== candidateId);
-    return ws.candidates.length < before;
+    const removed = ws.candidates.length < before;
+    if (removed) this.emit();
+    return removed;
   }
 
   restoreHistoryVersion(
@@ -245,6 +278,7 @@ export class SandboxWorkspaceManager<T extends Record<string, unknown> = Record<
       note: `Restored from version ${version}`,
       snapshot: structuredClone(restored),
     });
+    this.emit();
     return {
       ok: true,
       appliedOpIds: [],

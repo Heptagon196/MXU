@@ -8,6 +8,8 @@ pub mod chaldea_teams;
 pub mod commands;
 pub mod early_log;
 pub mod host_readiness;
+pub mod models_dev_catalog;
+pub mod navigation_ota;
 pub mod pinned_downloader;
 pub mod startup_metrics;
 #[cfg(windows)]
@@ -380,12 +382,13 @@ pub fn run() {
                 }
             }
 
-            // Windows 下移除系统标题栏（使用自定义标题栏）
+            // Windows 下移除系统标题栏（使用自定义标题栏），并显式绑定大/小窗口图标
             // macOS/Linux 保留完整的原生标题栏
             #[cfg(target_os = "windows")]
             {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.set_decorations(false);
+                    commands::tray::apply_default_win32_window_icons(&window);
                 }
             }
 
@@ -575,11 +578,15 @@ pub fn run() {
             fgaa_ai::fgaa_ai_set_provider_secret,
             fgaa_ai::fgaa_ai_delete_provider_secret,
             fgaa_ai::fgaa_ai_test_connection,
+            fgaa_ai::fgaa_ai_list_models,
             fgaa_ai::fgaa_ai_proxy_chat,
             fgaa_ai::fgaa_ai_proxy_chat_stream,
             fgaa_ai::fgaa_ai_proxy_cancel,
             fgaa_ai::fgaa_ai_usage_stats,
             fgaa_ai::fgaa_ai_runtime_capabilities,
+            models_dev_catalog::fgaa_ai_load_models_catalog_cache,
+            models_dev_catalog::fgaa_ai_check_models_catalog,
+            models_dev_catalog::fgaa_ai_update_models_catalog,
             fgaa_ai_store::fgaa_ai_store_load,
             fgaa_ai_store::fgaa_ai_store_save,
             fgaa_ai_store::fgaa_ai_store_commit_job,
@@ -644,6 +651,7 @@ pub fn run() {
             fgaa_android_runtime::fgaa_android_pi_recovery_status,
             fgaa_android_runtime::fgaa_android_pi_trigger_recovery,
             fgaa_android_runtime::fgaa_android_pi_cancel_recovery,
+            fgaa_android_runtime::fgaa_network_status,
             commands::maa_core::maa_init,
             commands::maa_core::maa_set_resource_dir,
             commands::maa_core::maa_get_version,
@@ -749,6 +757,7 @@ pub fn run() {
             commands::tray::set_minimize_to_tray,
             commands::tray::get_minimize_to_tray,
             commands::tray::update_tray_icon,
+            commands::tray::update_window_icon,
             commands::tray::update_tray_tooltip,
             commands::tray::set_app_language,
             // 配置同步命令（WebUI 实时同步）
@@ -771,8 +780,14 @@ pub fn run() {
             automation_component::github_accelerator_get_config,
             automation_component::github_accelerator_set_config,
             automation_component::github_accelerator_test,
+            // Phase 3 M5 Independent Navigation Resource OTA commands
+            navigation_ota::navigation_ota_status,
+            navigation_ota::navigation_ota_check_only,
+            navigation_ota::navigation_ota_check_and_install,
+            navigation_ota::navigation_ota_rollback,
             // Native Rust Chaldea Wiki & Data Engine commands
             chaldea_data::chaldea_data_status,
+            chaldea_data::chaldea_check_update,
             chaldea_data::chaldea_sync_data,
             chaldea_data::chaldea_cancel_sync,
             chaldea_data::chaldea_clear_cache,
@@ -786,6 +801,8 @@ pub fn run() {
             chaldea_data::chaldea_get_command_code_detail,
             chaldea_data::chaldea_get_skill_detail,
             chaldea_data::chaldea_query_catalog,
+            chaldea_data::chaldea_get_ai_planner_dataset,
+            chaldea_data::chaldea_get_local_readiness,
             chaldea_data::chaldea_get_servant_lore,
             chaldea_data::chaldea_get_ai_translation,
             chaldea_data::chaldea_save_ai_translation,

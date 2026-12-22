@@ -18,6 +18,7 @@ import {
   formatSpeed,
   isAutomationComponentReadyForBoot,
   nextBootAcceleratorConfig,
+  summarizeComponentErrorMessage,
   useAutomationComponentStore,
 } from './automationComponent';
 
@@ -113,10 +114,16 @@ export function AppBootScreen() {
     void switchAutoAccel(nextConfig);
   };
 
-  const autoErrorMessage =
+  const autoErrorMessage = summarizeComponentErrorMessage(
     autoBootError ||
-    autoStatus?.lastError ||
-    t('boot.autoNetworkErrorFallback');
+      autoStatus?.lastError ||
+      t('boot.autoNetworkErrorFallback'),
+  );
+  const chaldeaErrorMessage = summarizeComponentErrorMessage(
+    chaldeaStatus.error ||
+      chaldeaStatus.detail ||
+      t('boot.chaldeaNetworkErrorFallback'),
+  );
 
   const autoPhaseLabel = (() => {
     if (autoProgress?.currentFileLabel) return autoProgress.currentFileLabel;
@@ -138,10 +145,10 @@ export function AppBootScreen() {
       id="fgaa-app-boot-gate"
       role="status"
       aria-live="polite"
-      className="flex min-h-full w-full flex-col items-center justify-center bg-bg-primary px-5 py-8 text-text-primary"
+      className="flex h-full min-h-0 w-full flex-col items-center overflow-y-auto bg-bg-primary px-4 py-6 sm:px-5 sm:py-8 text-text-primary"
     >
       <div
-        className={`flex w-full flex-col items-center text-center ${
+        className={`my-auto flex w-full flex-col items-center text-center ${
           showDetailedCards ? 'max-w-[420px]' : 'max-w-[340px]'
         }`}
       >
@@ -274,14 +281,12 @@ export function AppBootScreen() {
                   {chaldeaIsError && (
                     <div
                       role="alert"
-                      className="rounded-xl border border-error/30 bg-error/10 px-3 py-2 text-[11px] text-error"
+                      className="max-h-28 overflow-y-auto rounded-xl border border-error/30 bg-error/10 px-3 py-2 text-[11px] text-error"
                     >
                       <div className="flex items-start gap-1.5">
                         <AlertCircle size={13} className="mt-0.5 shrink-0" />
-                        <p className="min-w-0 flex-1 break-words">
-                          {chaldeaStatus.error ||
-                            chaldeaStatus.detail ||
-                            t('boot.chaldeaNetworkErrorFallback')}
+                        <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                          {chaldeaErrorMessage}
                         </p>
                       </div>
                     </div>
@@ -416,11 +421,11 @@ export function AppBootScreen() {
                   {autoIsError && (
                     <div
                       role="alert"
-                      className="rounded-xl border border-error/30 bg-error/10 px-3 py-2 text-[11px] text-error"
+                      className="max-h-28 overflow-y-auto rounded-xl border border-error/30 bg-error/10 px-3 py-2 text-[11px] text-error"
                     >
                       <div className="flex items-start gap-1.5">
                         <AlertCircle size={13} className="mt-0.5 shrink-0" />
-                        <p className="min-w-0 flex-1 break-words">{autoErrorMessage}</p>
+                        <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">{autoErrorMessage}</p>
                       </div>
                     </div>
                   )}

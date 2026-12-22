@@ -20,6 +20,20 @@ object VirtualGameLauncher {
             } else {
                 0
             }
+            val taskVisible = if (Build.VERSION.SDK_INT >= 29) {
+                runCatching { info.javaClass.getField("isVisible").getBoolean(info) }.getOrNull()
+            } else {
+                null
+            }
+            val taskWindowingMode = if (Build.VERSION.SDK_INT >= 29) {
+                runCatching {
+                    val config = info.javaClass.getField("configuration").get(info)
+                    val winConfig = config?.javaClass?.getField("windowConfiguration")?.get(config)
+                    winConfig?.javaClass?.getMethod("getWindowingMode")?.invoke(winConfig) as? Int ?: 0
+                }.getOrDefault(0)
+            } else {
+                0
+            }
             ObservedTask(
                 taskId = info.id,
                 displayId = taskDisplayId,
@@ -28,6 +42,8 @@ object VirtualGameLauncher {
                 topPackage = info.topActivity?.packageName,
                 topClass = info.topActivity?.className,
                 numActivities = info.numActivities,
+                isVisible = taskVisible,
+                windowingMode = taskWindowingMode,
             )
         }
     }

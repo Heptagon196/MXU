@@ -563,3 +563,73 @@ body {
     backdrop-filter: none;
   }
 }
+
+/*
+ * WebView <=110 fallback: Tailwind v4 emits opaque var(--color-*) before
+ * `@supports (color: color-mix(in lab, red, red))`, making translucent accent
+ * and status badges unreadable on Chromium <=110 (e.g. MuMu WebView 110).
+ */
+@layer utilities {
+  @supports not (color: color-mix(in lab, red, red)) {
+    .bg-accent\/5,
+    .bg-accent\/6,
+    .bg-accent\/8,
+    .bg-accent\/10,
+    .bg-accent\/12,
+    .bg-accent\/15,
+    .bg-accent\/18,
+    .bg-accent\/20,
+    .bg-accent\/25,
+    .bg-success\/10,
+    .bg-success\/15,
+    .bg-success\/20,
+    .bg-info\/10 {
+      background-color: var(--color-accent-light);
+    }
+
+    .hover\:bg-accent\/10:hover,
+    .hover\:bg-accent\/12:hover,
+    .hover\:bg-accent\/15:hover,
+    .hover\:bg-accent\/16:hover,
+    .hover\:bg-accent\/18:hover,
+    .hover\:bg-accent\/20:hover,
+    .hover\:bg-accent\/25:hover,
+    .hover\:bg-success\/10:hover {
+      background-color: var(--color-accent-light);
+    }
+
+    .bg-error\/5,
+    .bg-error\/10,
+    .bg-error\/15,
+    .hover\:bg-error\/10:hover,
+    .hover\:bg-error\/15:hover,
+    .hover\:bg-error\/20:hover {
+      background-color: rgba(239, 68, 68, 0.14);
+    }
+
+    .bg-warning\/10,
+    .bg-warning\/15,
+    .bg-warning\/20 {
+      background-color: rgba(245, 158, 11, 0.16);
+    }
+
+    .border-accent\/25,
+    .border-accent\/30,
+    .border-accent\/35,
+    .border-accent\/40,
+    .border-accent\/45 {
+      border-color: var(--color-border-strong);
+    }
+
+    .border-error\/30,
+    .border-error\/40,
+    .border-error\/50 {
+      border-color: rgba(239, 68, 68, 0.4);
+    }
+
+    .border-warning\/30,
+    .border-warning\/50 {
+      border-color: rgba(245, 158, 11, 0.45);
+    }
+  }
+}

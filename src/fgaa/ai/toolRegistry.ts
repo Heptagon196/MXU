@@ -32,10 +32,17 @@ export interface ToolExecutionContext {
   allowedTools: ReadonlySet<string>;
 }
 
+export interface ToolImageAttachment {
+  mimeType: string;
+  data: string;
+}
+
 export interface StructuredToolOutput {
   status: 'ok' | 'incomplete' | 'failed' | 'unsupported' | 'denied';
   summary: string;
   data?: unknown;
+  /** Optional sanitized image attachments (e.g. game.capture screenshots) delivered as multimodal blocks. */
+  images?: ToolImageAttachment[];
   evidence?: string[];
   missingFields?: string[];
   failureReason?: string;
@@ -388,11 +395,24 @@ export class HostToolRegistry {
             ...baseCtx,
             signal: signal ?? baseCtx.signal,
           });
+          const { images, ...jsonResult } = result;
           const payload = result.untrustedExternalData
-            ? wrapUntrustedReference(spec.name, JSON.stringify(result))
-            : JSON.stringify(result);
+            ? wrapUntrustedReference(spec.name, JSON.stringify(jsonResult))
+            : JSON.stringify(jsonResult);
+          const content: AgentToolResult<StructuredToolOutput>['content'] = [
+            { type: 'text', text: payload },
+            ...(Array.isArray(images)
+              ? images
+                  .filter((img) => Boolean(img?.mimeType && img?.data))
+                  .map((img) => ({
+                    type: 'image' as const,
+                    mimeType: img.mimeType,
+                    data: img.data,
+                  }))
+              : []),
+          ];
           return {
-            content: [{ type: 'text', text: payload }],
+            content,
             details: result,
             isError: result.status === 'failed' || result.status === 'denied',
           };

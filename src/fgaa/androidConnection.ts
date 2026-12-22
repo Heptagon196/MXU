@@ -214,8 +214,8 @@ export function chooseDefaultLocalBackend(
   shizuku: ShizukuAccess | null | undefined,
   savedPreference: LocalAndroidBackend | null | undefined,
 ): LocalAndroidBackend {
-  if (savedPreference === 'shizuku' || savedPreference === 'accessibility') {
-    return savedPreference;
+  if (savedPreference === 'accessibility') {
+    return 'accessibility';
   }
   return isShizukuUsable(shizuku) ? 'shizuku' : 'accessibility';
 }

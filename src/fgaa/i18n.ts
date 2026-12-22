@@ -45,6 +45,13 @@ import {
   laplaceKoKR,
 } from './laplace/laplaceI18n';
 import { coreUiZhCN, coreUiZhTW, coreUiEnUS, coreUiJaJP, coreUiKoKR } from './coreUiI18n';
+import {
+  updatesZhCN,
+  updatesZhTW,
+  updatesEnUS,
+  updatesJaJP,
+  updatesKoKR,
+} from './updates/updatesI18n';
 
 const fgaaBundles = {
   'zh-CN': [
@@ -60,6 +67,7 @@ const fgaaBundles = {
     wikiLocZhCN,
     laplaceZhCN,
     coreUiZhCN,
+    updatesZhCN,
   ],
   'zh-TW': [
     zhTW,
@@ -74,6 +82,7 @@ const fgaaBundles = {
     wikiLocZhTW,
     laplaceZhTW,
     coreUiZhTW,
+    updatesZhTW,
   ],
   'en-US': [
     enUS,
@@ -88,6 +97,7 @@ const fgaaBundles = {
     wikiLocEnUS,
     laplaceEnUS,
     coreUiEnUS,
+    updatesEnUS,
   ],
   'ja-JP': [
     jaJP,
@@ -102,6 +112,7 @@ const fgaaBundles = {
     wikiLocJaJP,
     laplaceJaJP,
     coreUiJaJP,
+    updatesJaJP,
   ],
   'ko-KR': [
     koKR,
@@ -116,6 +127,7 @@ const fgaaBundles = {
     wikiLocKoKR,
     laplaceKoKR,
     coreUiKoKR,
+    updatesKoKR,
   ],
 } as const;
 

@@ -88,6 +88,7 @@ export function AndroidNativeConnection({
     const raw = localStorage.getItem(LOCAL_BACKEND_STORAGE_KEY);
     return raw === 'shizuku' || raw === 'accessibility' ? raw : null;
   });
+  const [sessionLocalBackend, setSessionLocalBackend] = useState<LocalAndroidBackend | null>(null);
 
   const [resolution, setResolution] = useState(() => {
     const saved = localStorage.getItem(DISPLAY_MODE_STORAGE_KEY);
@@ -117,6 +118,7 @@ export function AndroidNativeConnection({
   const autoCloseTimer = useRef<number | null>(null);
   const capsuleRef = useRef<HTMLButtonElement>(null);
   const prevModalOpen = useRef(false);
+  const autoOverlayGrantAttemptedRef = useRef(false);
 
   const clearAutoClose = useCallback(() => {
     if (autoCloseTimer.current !== null) {
@@ -135,6 +137,7 @@ export function AndroidNativeConnection({
 
   useEffect(() => {
     if (prevModalOpen.current && !modalOpen) {
+      setSessionLocalBackend(null);
       setHighlightError(false);
       setJustSucceeded(false);
       clearAutoClose();
@@ -228,6 +231,46 @@ export function AndroidNativeConnection({
     };
   }, [refreshStatus]);
 
+  const shizukuGrantedReady = Boolean(shizuku?.available && shizuku?.supported && shizuku?.granted);
+  const overlayChecked = overlay !== null;
+  const overlayGranted = Boolean(overlay?.granted || localShizuku?.overlayGranted);
+
+  // When Shizuku is granted and overlay permission is missing, silently grant once via Shizuku
+  // without blocking UI or polluting the main-screen error banner.
+  useEffect(() => {
+    if (!shizukuGrantedReady) {
+      autoOverlayGrantAttemptedRef.current = false;
+      return;
+    }
+    if (
+      !overlayChecked ||
+      overlayGranted ||
+      running ||
+      busy ||
+      operation.current ||
+      autoOverlayGrantAttemptedRef.current
+    ) {
+      return;
+    }
+
+    autoOverlayGrantAttemptedRef.current = true;
+    void grantOverlayViaShizuku()
+      .then((result) => {
+        if (!alive.current) return;
+        if (result.granted) {
+          setOverlayFallbackRequired(false);
+          void refreshStatus(true);
+        } else {
+          setOverlayFallbackRequired(true);
+        }
+      })
+      .catch(() => {
+        if (alive.current) {
+          setOverlayFallbackRequired(true);
+        }
+      });
+  }, [shizukuGrantedReady, overlayChecked, overlayGranted, running, busy, refreshStatus]);
+
   const handleRefreshAll = useCallback(() => {
     void refreshStatus(true);
     void useAndroidServerStore.getState().refreshInstalledGames();
@@ -237,7 +280,7 @@ export function AndroidNativeConnection({
     ? 'shizuku'
     : capture?.active && !localShizuku?.active
       ? 'accessibility'
-      : chooseDefaultLocalBackend(shizuku, savedLocalBackend);
+      : (sessionLocalBackend ?? chooseDefaultLocalBackend(shizuku, savedLocalBackend));
 
   const perform = async (
     action: () => Promise<unknown>,
@@ -431,6 +474,7 @@ export function AndroidNativeConnection({
 
   const handleSelectLocalBackend = (next: LocalAndroidBackend) => {
     if (modeDisabled) return;
+    setSessionLocalBackend(next);
     setSavedLocalBackend(next);
     setError('');
     localStorage.setItem(LOCAL_BACKEND_STORAGE_KEY, next);

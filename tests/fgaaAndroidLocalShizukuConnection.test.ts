@@ -265,9 +265,11 @@ test('smart default backend selection & readiness helpers', () => {
   };
 
   assert.equal(chooseDefaultLocalBackend(usable, null), 'shizuku');
+  assert.equal(chooseDefaultLocalBackend(usable, 'shizuku'), 'shizuku');
   assert.equal(chooseDefaultLocalBackend(unavailable, null), 'accessibility');
   assert.equal(chooseDefaultLocalBackend(usable, 'accessibility'), 'accessibility');
-  assert.equal(chooseDefaultLocalBackend(unavailable, 'shizuku'), 'shizuku');
+  assert.equal(chooseDefaultLocalBackend(unavailable, 'shizuku'), 'accessibility');
+  assert.equal(chooseDefaultLocalBackend(null, 'shizuku'), 'accessibility');
 
   assert.equal(isLocalShizukuReady(readyLocalShizuku()), true);
   assert.equal(isLocalShizukuReady(readyLocalShizuku({ display_id: 2 })), false);

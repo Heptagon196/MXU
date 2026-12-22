@@ -533,7 +533,7 @@ export function TaskList() {
         <TaskQueueHeading tasks={tasks} />
         <div
           data-skin-slot="task-list"
-          className="flex-1 flex items-center justify-center text-text-muted"
+          className="min-h-0 flex-1 flex items-center justify-center text-text-muted"
         >
           {t('taskList.noTasks')}
         </div>
@@ -560,7 +560,10 @@ export function TaskList() {
         <TaskQueueHeading tasks={tasks} />
         <div
           data-skin-slot="task-list"
-          className={clsx('flex-1 overflow-y-auto', showPreActions && 'flex flex-col p-3 gap-2')}
+          className={clsx(
+            'min-h-0 flex-1 overflow-y-auto',
+            showPreActions && 'flex flex-col p-3 gap-2',
+          )}
           onContextMenu={handleListContextMenu}
         >
           {showPreActions && (

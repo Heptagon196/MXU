@@ -1,6 +1,7 @@
 import type { SchedulePolicy } from '@/types/interface';
 import type { AccountSnapshotStore } from './accountSnapshot';
 import {
+  aiRegionToChaldeaRegion,
   computeServantGrowthCost,
   queryChaldeaDualRegion,
   type ChaldeaDataProvider,
@@ -14,6 +15,8 @@ import {
   type PlanStep,
 } from './longTermPlanner';
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
+import type { AiRegion } from './types';
+import type { QuestRefData } from './verifyBattleTools';
 import { tai } from './aiLocaleText';
 
 export interface ScheduleInstanceSummary {
@@ -92,6 +95,8 @@ export interface PlannerDataset {
   nowIso?: () => string;
 }
 
+export type PlannerDatasetProvider = (region: AiRegion) => Promise<PlannerDataset | null>;
+
 /**
  * Registers AI-4 tools:
  * - sources.search, calendar.search, quest.inspect
@@ -105,49 +110,150 @@ export function registerPlannerTools(
     snapshotStore: AccountSnapshotStore;
     planStore: LongTermPlanStore;
     dataset: PlannerDataset;
+    plannerDatasetProvider?: PlannerDatasetProvider;
     scheduleAdapter?: SchedulePolicyAdapter;
     chaldeaProvider?: ChaldeaDataProvider;
   },
 ): void {
+  const resolveDataset = async (region: AiRegion): Promise<PlannerDataset> => {
+    if (!deps.plannerDatasetProvider) return deps.dataset;
+    try {
+      const live = await deps.plannerDatasetProvider(region);
+      if (!live) return deps.dataset;
+      return {
+        events: deps.dataset.events.length > 0 ? deps.dataset.events : live.events,
+        permanentQuests:
+          deps.dataset.permanentQuests.length > 0 ? deps.dataset.permanentQuests : live.permanentQuests,
+        servantGrowthTables:
+          deps.dataset.servantGrowthTables && Object.keys(deps.dataset.servantGrowthTables).length > 0
+            ? { ...(live.servantGrowthTables ?? {}), ...deps.dataset.servantGrowthTables }
+            : live.servantGrowthTables,
+        dataVersion: live.dataVersion || deps.dataset.dataVersion,
+        nowIso: deps.dataset.nowIso ?? live.nowIso,
+      };
+    } catch {
+      return deps.dataset;
+    }
+  };
   const nowIso = () => deps.dataset.nowIso?.() ?? new Date().toISOString();
   const scheduleAdapter = deps.scheduleAdapter ?? createInMemoryScheduleAdapter();
 
   registry.register({
     name: 'calendar.search',
     label: tai('ai.tools.plan.calendarLabel', '检索区服活动档期'),
-    description: 'Search current and future events for the bound region with explicit confidence labels.',
+    description:
+      'Search current and future events for the bound region with explicit confidence labels. Returns concise summaries by default (limit 15) to avoid context bloat; pass fromDate/toDate, itemId, or includeDetails=true when needed.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
     parameters: {
       type: 'object',
       properties: {
-        itemId: { type: 'string' },
-        onlyToday: { type: 'boolean' },
+        itemId: { type: 'string', description: 'Optional material item ID to filter matching events' },
+        onlyToday: { type: 'boolean', description: 'Only include events active today' },
+        limit: { type: 'number', description: 'Max events returned (1..50, default 15)' },
+        fromDate: { type: 'string', description: 'Optional inclusive lower bound date (YYYY-MM-DD or ISO)' },
+        toDate: { type: 'string', description: 'Optional inclusive upper bound date (YYYY-MM-DD or ISO)' },
+        includeDetails: {
+          type: 'boolean',
+          description: 'When true, include full shopItems and farmingQuests arrays (default false: compact summary)',
+        },
       },
       additionalProperties: false,
     },
-    execute: (params, ctx): StructuredToolOutput => {
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const dataset = await resolveDataset(ctx.scope.region);
       const nowMs = Date.parse(nowIso());
-      const events = deps.dataset.events.filter((e) => {
+      const fromMs =
+        typeof params.fromDate === 'string' && params.fromDate.trim()
+          ? Date.parse(params.fromDate.trim())
+          : Number.NaN;
+      const toMs =
+        typeof params.toDate === 'string' && params.toDate.trim()
+          ? Date.parse(
+              params.toDate.trim().length === 10
+                ? `${params.toDate.trim()}T23:59:59.999Z`
+                : params.toDate.trim(),
+            )
+          : Number.NaN;
+      const limit = Math.max(
+        1,
+        Math.min(50, Math.floor(typeof params.limit === 'number' && Number.isFinite(params.limit) ? params.limit : 15)),
+      );
+      const includeDetails = params.includeDetails === true;
+      const itemIdFilter = params.itemId ? String(params.itemId).trim() : '';
+
+      const matched = dataset.events.filter((e) => {
         if (e.region !== ctx.scope.region) return false;
-        if (e.endAt && Date.parse(e.endAt) < nowMs) return false;
-        if (params.onlyToday && e.startAt && Date.parse(e.startAt) > nowMs) return false;
-        if (params.itemId) {
-          const id = String(params.itemId);
+        const startMs = e.startAt ? Date.parse(e.startAt) : Number.NaN;
+        const endMs = e.endAt ? Date.parse(e.endAt) : Number.NaN;
+        if (Number.isFinite(endMs) && endMs < nowMs) return false;
+        if (params.onlyToday && Number.isFinite(startMs) && startMs > nowMs) return false;
+        if (Number.isFinite(fromMs)) {
+          const refMs = Number.isFinite(endMs) ? endMs : startMs;
+          if (Number.isFinite(refMs) && refMs < fromMs) return false;
+        }
+        if (Number.isFinite(toMs) && Number.isFinite(startMs) && startMs > toMs) return false;
+        if (itemIdFilter) {
           return (
-            e.shopItems.some((s) => s.itemId === id) ||
-            e.farmingQuests.some((q) => (q.dropsPerRun[id] ?? 0) > 0)
+            e.shopItems.some((s) => s.itemId === itemIdFilter) ||
+            e.farmingQuests.some((q) => (q.dropsPerRun[itemIdFilter] ?? 0) > 0)
           );
         }
         return true;
       });
+
+      const sliced = matched.slice(0, limit);
+      const projected = includeDetails
+        ? sliced
+        : sliced.map((e) => {
+            const relevantShop = itemIdFilter
+              ? e.shopItems.filter((s) => s.itemId === itemIdFilter)
+              : e.shopItems.slice(0, 5);
+            const relevantQuests = itemIdFilter
+              ? e.farmingQuests.filter((q) => (q.dropsPerRun[itemIdFilter] ?? 0) > 0)
+              : e.farmingQuests.slice(0, 3);
+            return {
+              eventId: e.eventId,
+              region: e.region,
+              name: e.name,
+              startAt: e.startAt,
+              endAt: e.endAt,
+              ...(e.exchangeEndAt !== undefined ? { exchangeEndAt: e.exchangeEndAt } : {}),
+              confidence: e.confidence,
+              sourceRef: e.sourceRef,
+              dataVersion: e.dataVersion,
+              checkedAt: e.checkedAt,
+              ...(e.inferenceNote ? { inferenceNote: e.inferenceNote } : {}),
+              shopItemCount: e.shopItems.length,
+              farmingQuestCount: e.farmingQuests.length,
+              shopPreview: relevantShop.map((s) => ({
+                itemId: s.itemId,
+                name: s.name,
+                quantity: s.quantity,
+              })),
+              questPreview: relevantQuests.map((q) => ({
+                questId: q.questId,
+                phase: q.phase,
+                name: q.name,
+                apCost: q.apCost,
+                routeSupported: q.routeSupported,
+              })),
+            };
+          });
+
       return {
         status: 'ok',
         summary: tai('ai.tools.plan.calendarSummary', '检索到 {{count}} 项区服 {{region}} 档期记录', {
-          count: events.length,
+          count: matched.length,
           region: ctx.scope.region,
         }),
-        data: { dataVersion: deps.dataset.dataVersion, events },
+        data: {
+          dataVersion: dataset.dataVersion,
+          totalMatched: matched.length,
+          returnedCount: projected.length,
+          truncated: matched.length > projected.length,
+          events: projected,
+        },
       };
     },
   });
@@ -163,8 +269,9 @@ export function registerPlannerTools(
       properties: { eventId: { type: 'string' } },
       additionalProperties: false,
     },
-    execute: (params, ctx): StructuredToolOutput => {
-      const hits = deps.dataset.events
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const dataset = await resolveDataset(ctx.scope.region);
+      const hits = dataset.events
         .filter(
           (e) =>
             e.region === ctx.scope.region &&
@@ -192,26 +299,135 @@ export function registerPlannerTools(
   registry.register({
     name: 'quest.inspect',
     label: tai('ai.tools.plan.questInspectLabel', '查看关卡掉落与开放详情'),
-    description: 'Inspect quest AP cost, drop samples, repeatability, and auto-navigation status.',
+    description:
+      'Inspect quest AP cost, drop samples, repeatability, enemy waves, and auto-navigation status, and store a QuestRef artifact for downstream team/battle verification.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
     parameters: {
       type: 'object',
-      properties: { questId: { type: 'number' } },
+      properties: {
+        questId: { type: 'number', description: 'Numeric FGO quest ID' },
+        phase: { type: 'number', description: 'Optional quest phase (defaults to quest primary phase)' },
+      },
       required: ['questId'],
       additionalProperties: false,
     },
-    execute: (params): StructuredToolOutput => {
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const dataset = await resolveDataset(ctx.scope.region);
       const qid = Number(params.questId);
       const allQuests = [
-        ...deps.dataset.permanentQuests,
-        ...deps.dataset.events.flatMap((e) => e.farmingQuests),
+        ...dataset.permanentQuests,
+        ...dataset.events.flatMap((e) => e.farmingQuests),
       ];
       const q = allQuests.find((x) => x.questId === qid);
-      if (!q) {
+
+      let questName = q?.name ?? '';
+      let questPhase =
+        typeof params.phase === 'number' && params.phase > 0 ? params.phase : (q?.phase ?? 1);
+      let routeSupported = q?.routeSupported ?? false;
+      let waves: QuestRefData['waves'] = [];
+
+      if (!q && deps.chaldeaProvider) {
+        const lookup = await queryChaldeaDualRegion(deps.chaldeaProvider, {
+          kind: 'quest',
+          activeRegion: ctx.scope.region,
+          ids: [qid],
+          limit: 5,
+          signal: ctx.signal,
+        });
+        const first = lookup.alignedEntities.find((e) => e.id === qid) ?? lookup.alignedEntities[0];
+        const primary =
+          first?.regions[ctx.scope.region] ??
+          first?.regions.JP ??
+          (first ? Object.values(first.regions)[0] : undefined);
+        if (first && primary) {
+          questName = primary.name || `Quest ${qid}`;
+          const phases = primary.entry.phasesWithEnemies?.length
+            ? primary.entry.phasesWithEnemies
+            : primary.entry.phases ?? [];
+          if (!params.phase && phases.length > 0) {
+            questPhase = phases[phases.length - 1];
+          }
+        }
+      }
+
+      if (!q && !questName) {
         return {
           status: 'failed',
           summary: tai('ai.tools.plan.questNotFound', '未找到关卡 {{questId}}', { questId: qid }),
+        };
+      }
+
+      if (Array.isArray(q?.waves) && q.waves.length > 0) {
+        waves = q.waves.map((w, idx) => ({
+          wave: typeof w.wave === 'number' ? w.wave : idx + 1,
+          enemies: Array.isArray(w.enemies)
+            ? w.enemies.map((e) => ({
+                name: String(e.name ?? 'Enemy'),
+                hp: Number(e.hp ?? 0),
+                className: String(e.className ?? 'Unknown'),
+                ...(Array.isArray(e.traits) && e.traits.length > 0 ? { traits: e.traits } : {}),
+              }))
+            : [],
+        }));
+      }
+
+      if (waves.length === 0 && deps.chaldeaProvider?.queryQuestPreview) {
+        try {
+          const preview = await deps.chaldeaProvider.queryQuestPreview({
+            region: aiRegionToChaldeaRegion(ctx.scope.region),
+            questId: qid,
+            phase: questPhase,
+          });
+          if (Array.isArray(preview?.stages) && preview.stages.length > 0) {
+            waves = preview.stages.map((w, idx) => ({
+              wave: typeof w.wave === 'number' ? w.wave : idx + 1,
+              enemies: Array.isArray(w.enemies)
+                ? w.enemies.map((e) => ({
+                    name: String(e.name ?? 'Enemy'),
+                    hp: Number(e.hp ?? 0),
+                    className: String(e.classId ?? 'Unknown'),
+                  }))
+                : [],
+            }));
+          }
+        } catch {
+          // Offline / unavailable preview falls back cleanly to basic QuestRef waves
+        }
+      }
+      if (waves.length === 0) {
+        waves = [{ wave: 1, enemies: [{ name: questName, hp: 0, className: 'Unknown' }] }];
+      }
+
+      const questRefData: QuestRefData = {
+        region: ctx.scope.region,
+        questId: qid,
+        phase: questPhase,
+        name: questName,
+        waves,
+        routeSupported,
+      };
+      const questArt = ctx.artifacts.put<QuestRefData>({
+        type: 'QuestRef',
+        scope: ctx.scope,
+        summary: `${questName} (${qid} P${questPhase})`,
+        source: 'quest.inspect',
+        data: questRefData,
+      });
+
+      if (!q) {
+        return {
+          status: 'ok',
+          summary: `${questName} (ID ${qid}, Phase ${questPhase}, QuestRef ${questArt.refId})`,
+          data: {
+            questId: qid,
+            phase: questPhase,
+            name: questName,
+            routeSupported,
+            waves,
+            questRef: questArt.refId,
+          },
+          artifactRef: questArt.refId,
         };
       }
       return {
@@ -228,7 +444,8 @@ export function registerPlannerTools(
               : tai('ai.tools.plan.autoNavManual', '需手动'),
           },
         ),
-        data: q,
+        data: { ...q, waves, questRef: questArt.refId },
+        artifactRef: questArt.refId,
       };
     },
   });
@@ -243,21 +460,35 @@ export function registerPlannerTools(
     parameters: {
       type: 'object',
       properties: {
-        servantName: { type: 'string' },
-        servantId: { type: 'number' },
-        rarity: { type: 'number' },
-        currentAscension: { type: 'number' },
-        targetAscension: { type: 'number' },
-        currentSkills: { type: 'array', items: { type: 'number' } },
-        targetSkills: { type: 'array', items: { type: 'number' } },
+        servantName: { type: 'string', description: 'Servant display name' },
+        servantId: { type: 'number', description: 'Optional numeric Chaldea servant ID' },
+        rarity: { type: 'number', description: 'Optional servant rarity (0..5)' },
+        currentAscension: { type: 'number', description: 'Current ascension stage (0..4)' },
+        targetAscension: { type: 'number', description: 'Target ascension stage (0..4)' },
+        currentSkills: { type: 'array', description: 'Current [s1, s2, s3] levels (1..10)', items: { type: 'number' } },
+        targetSkills: { type: 'array', description: 'Target [s1, s2, s3] levels (1..10)', items: { type: 'number' } },
         currentAppendSkills: { type: 'array', items: { type: 'number' } },
         targetAppendSkills: { type: 'array', items: { type: 'number' } },
-        targets: { type: 'array', items: { type: 'object' } },
+        targets: {
+          type: 'array',
+          description: 'Optional explicit target materials to merge',
+          items: {
+            type: 'object',
+            properties: {
+              itemId: { type: 'string', description: 'Material item ID (e.g. "6505")' },
+              name: { type: 'string', description: 'Material display name' },
+              required: { type: 'number', description: 'Required quantity' },
+            },
+            required: ['itemId', 'name', 'required'],
+            additionalProperties: false,
+          },
+        },
       },
       required: ['servantName'],
       additionalProperties: false,
     },
     execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const dataset = await resolveDataset(ctx.scope.region);
       const servantName = String(params.servantName ?? '').trim();
       const targets = Array.isArray(params.targets)
         ? (params.targets as Array<{ itemId: string; name: string; required: number }>)
@@ -302,7 +533,7 @@ export function registerPlannerTools(
           }
         }
 
-        const table = servantId > 0 ? deps.dataset.servantGrowthTables?.[servantId] : undefined;
+        const table = servantId > 0 ? dataset.servantGrowthTables?.[servantId] : undefined;
         const computed = computeServantGrowthCost({
           servantId,
           name: resolvedName,
@@ -494,12 +725,20 @@ export function registerPlannerTools(
     allowedScopes: ['chat', 'mcp'],
     parameters: {
       type: 'object',
-      properties: { eventId: { type: 'string' }, deficits: { type: 'object' } },
+      properties: {
+        eventId: { type: 'string', description: 'Event identifier from calendar.search' },
+        deficits: {
+          type: 'object',
+          description: 'Map of itemId -> remaining deficit count (e.g. { "6505": 20 })',
+          additionalProperties: { type: 'number' },
+        },
+      },
       required: ['eventId'],
       additionalProperties: false,
     },
-    execute: (params, ctx): StructuredToolOutput => {
-      const ev = deps.dataset.events.find(
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const dataset = await resolveDataset(ctx.scope.region);
+      const ev = dataset.events.find(
         (e) => e.region === ctx.scope.region && e.eventId === String(params.eventId),
       );
       if (!ev) {
@@ -547,14 +786,15 @@ export function registerPlannerTools(
     allowedScopes: ['chat', 'mcp'],
     parameters: {
       type: 'object',
-      properties: { itemId: { type: 'string' } },
+      properties: { itemId: { type: 'string', description: 'Material item ID (e.g. "6505")' } },
       required: ['itemId'],
       additionalProperties: false,
     },
-    execute: (params, ctx): StructuredToolOutput => {
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const dataset = await resolveDataset(ctx.scope.region);
       const id = String(params.itemId);
-      const permanent = deps.dataset.permanentQuests.filter((q) => (q.dropsPerRun[id] ?? 0) > 0);
-      const events = deps.dataset.events.filter(
+      const permanent = dataset.permanentQuests.filter((q) => (q.dropsPerRun[id] ?? 0) > 0);
+      const events = dataset.events.filter(
         (e) =>
           e.region === ctx.scope.region &&
           (e.shopItems.some((s) => s.itemId === id) ||
@@ -572,15 +812,31 @@ export function registerPlannerTools(
     },
   });
 
-  const farmCompareHandler = (
+  const farmDemandsSchema = {
+    type: 'array',
+    description: 'Target materials with positive deficit to farm',
+    items: {
+      type: 'object',
+      properties: {
+        itemId: { type: 'string', description: 'Material item ID (e.g. "6505")' },
+        name: { type: 'string', description: 'Material display name (e.g. "凶骨")' },
+        deficit: { type: 'number', description: 'Remaining quantity needed (> 0)' },
+      },
+      required: ['itemId', 'name', 'deficit'],
+      additionalProperties: false,
+    },
+  };
+
+  const farmCompareHandler = async (
     params: Record<string, unknown>,
-    ctx: { scope: { profileId: string; region: string } },
-  ): StructuredToolOutput => {
+    ctx: { scope: { profileId: string; region: AiRegion } },
+  ): Promise<StructuredToolOutput> => {
+    const dataset = await resolveDataset(ctx.scope.region);
     const demands = (params.demands as Array<{ itemId: string; name: string; deficit: number }>) ?? [];
     const comparison = compareFarmingRoutes({
       demands,
-      permanentQuests: deps.dataset.permanentQuests,
-      events: deps.dataset.events.filter((e) => e.region === ctx.scope.region),
+      permanentQuests: dataset.permanentQuests,
+      events: dataset.events.filter((e) => e.region === ctx.scope.region),
       nowIso: nowIso(),
       deadlineIso: params.deadlineIso ? String(params.deadlineIso) : null,
       onlyToday: Boolean(params.onlyToday),
@@ -604,7 +860,7 @@ export function registerPlannerTools(
     parameters: {
       type: 'object',
       properties: {
-        demands: { type: 'array', items: { type: 'object' } },
+        demands: farmDemandsSchema,
         deadlineIso: { type: 'string' },
         onlyToday: { type: 'boolean' },
         dailyApBudget: { type: 'number' },
@@ -624,7 +880,7 @@ export function registerPlannerTools(
     parameters: {
       type: 'object',
       properties: {
-        demands: { type: 'array', items: { type: 'object' } },
+        demands: farmDemandsSchema,
         deadlineIso: { type: 'string' },
         onlyToday: { type: 'boolean' },
         dailyApBudget: { type: 'number' },
@@ -685,14 +941,59 @@ export function registerPlannerTools(
         title: { type: 'string' },
         goals: { type: 'array', items: { type: 'string' } },
         markdownBody: { type: 'string' },
-        steps: { type: 'array', items: { type: 'object' } },
-        reservedAllocations: { type: 'object' },
+        steps: {
+          type: 'array',
+          description: 'Ordered plan steps with material demands',
+          items: {
+            type: 'object',
+            properties: {
+              stepId: { type: 'string' },
+              group: { type: 'string', enum: ['do_now', 'wait_event', 'decide_later'] },
+              title: { type: 'string' },
+              prerequisiteStepIds: { type: 'array', items: { type: 'string' } },
+              questId: { type: 'number' },
+              phase: { type: 'number' },
+              eventId: { type: 'string' },
+              windowStart: { type: 'string' },
+              windowEnd: { type: 'string' },
+              confidence: {
+                type: 'string',
+                enum: ['confirmed_region', 'tentative_region', 'inferred_other_region', 'date_unknown'],
+              },
+              demands: {
+                type: 'array',
+                description: 'Material demands for this step (use [] if none)',
+                items: {
+                  type: 'object',
+                  properties: {
+                    itemId: { type: 'string' },
+                    name: { type: 'string' },
+                    required: { type: 'number' },
+                    confirmedFutureReward: { type: 'number' },
+                  },
+                  required: ['itemId', 'name', 'required'],
+                  additionalProperties: false,
+                },
+              },
+              suggestedRuns: { type: 'number' },
+              fallbackRoute: { type: 'string' },
+            },
+            required: ['stepId', 'group', 'title', 'confidence', 'demands', 'suggestedRuns'],
+            additionalProperties: true,
+          },
+        },
+        reservedAllocations: {
+          type: 'object',
+          description: 'Map of itemId -> reserved count',
+          additionalProperties: { type: 'number' },
+        },
         deadline: { type: 'string' },
       },
       required: ['title', 'goals', 'steps'],
       additionalProperties: false,
     },
-    execute: (params, ctx): StructuredToolOutput => {
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const dataset = await resolveDataset(ctx.scope.region);
       const snap = deps.snapshotStore.getOrCreate(ctx.scope);
       const draft = deps.planStore.createDraft({
         scope: ctx.scope,
@@ -700,7 +1001,7 @@ export function registerPlannerTools(
         goals: (params.goals as string[]) ?? [],
         deadline: params.deadline ? String(params.deadline) : null,
         snapshotVersion: snap.version,
-        dataVersion: deps.dataset.dataVersion,
+        dataVersion: dataset.dataVersion,
         markdownBody: String(params.markdownBody ?? ''),
         steps: (params.steps as PlanStep[]) ?? [],
         reservedAllocations: (params.reservedAllocations as Record<string, number>) ?? {},
@@ -767,7 +1068,7 @@ export function registerPlannerTools(
     execute: (params, ctx): StructuredToolOutput => {
       const plan = deps.planStore.get(String(params.planId), ctx.scope);
       const snap = deps.snapshotStore.getOrCreate(ctx.scope);
-      const allDemands = plan.steps.flatMap((s) => s.demands);
+      const allDemands = (plan.steps ?? []).flatMap((s) => (Array.isArray(s.demands) ? s.demands : []));
       const recalculated = allocateInventory(
         allDemands.map((d) => ({
           itemId: d.itemId,

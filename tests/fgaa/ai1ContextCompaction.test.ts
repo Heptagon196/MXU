@@ -608,3 +608,209 @@ test('AI-1 compaction: switching to small-window executor model, image removal/r
     await server.close();
   }
 });
+
+test('AI-1 compaction regression: never strip unread active tool results (catalog.resolve / web.find) before the model reads them, while still compacting historical tool results', async () => {
+  const scope: ProfileScope = { profileId: 'acc_compact_active_tool', region: 'CN' };
+  const orchestrator = new FgaaAiOrchestrator();
+  const compactor = new ContextCompactor();
+  const provider = makeProvider('p_mid', 'http://127.0.0.1:1/v1', 'mid-4k', 4096);
+
+  const oldDump = JSON.stringify({
+    status: 'ok',
+    summary: '旧模拟结果 200 行',
+    data: { rows: Array.from({ length: 200 }, (_, i) => ({ idx: i, dmg: 100000 + i })) },
+  });
+  const activeCatalogPayload = JSON.stringify({
+    status: 'incomplete',
+    summary: '名称「尼禄」在 Chaldea 中存在 3 个候选',
+    data: {
+      ambiguous: true,
+      candidates: [
+        { id: 100500, name: '尼禄·克劳狄乌斯', note: '红尼禄'.repeat(90) },
+        { id: 100600, name: '尼禄〔花嫁〕', note: '花嫁尼禄'.repeat(90) },
+        { id: 503200, name: '尼禄〔Caster〕', note: '水尼禄'.repeat(90) },
+      ],
+    },
+  });
+  const activeWebFindPayload = JSON.stringify({
+    status: 'ok',
+    summary: '在已读网页中找到 2 处匹配',
+    data: {
+      paragraphMatches: [
+        { locationRef: 'doc1#p12', matchedText: '活动兑换截止：2026年5月17日 13:59 ' + '正文细节'.repeat(120) },
+      ],
+    },
+  });
+
+  const conversation: AgentMessage[] = [
+    { role: 'system', content: 'sys', timestamp: 0 },
+    { role: 'user', content: '先查一下旧模拟，再帮我消歧义尼禄和查兑换截止日期', timestamp: 1 },
+    {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc_old_sim', name: 'battle.simulate', arguments: {} }],
+      api: 'openai-completions',
+      provider: 'p_mid',
+      model: 'mid-4k',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'toolUse',
+      timestamp: 2,
+    },
+    {
+      role: 'toolResult',
+      toolCallId: 'tc_old_sim',
+      toolName: 'battle.simulate',
+      content: [{ type: 'text', text: oldDump }],
+      isError: false,
+      timestamp: 3,
+    },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'toolCall', id: 'tc_cat', name: 'catalog.resolve', arguments: { query: '尼禄' } },
+        { type: 'toolCall', id: 'tc_find', name: 'web.find', arguments: { docId: 'doc1', keyword: '兑换截止' } },
+      ],
+      api: 'openai-completions',
+      provider: 'p_mid',
+      model: 'mid-4k',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'toolUse',
+      timestamp: 4,
+    },
+    {
+      role: 'toolResult',
+      toolCallId: 'tc_cat',
+      toolName: 'catalog.resolve',
+      content: [{ type: 'text', text: activeCatalogPayload }],
+      isError: false,
+      timestamp: 5,
+    },
+    {
+      role: 'toolResult',
+      toolCallId: 'tc_find',
+      toolName: 'web.find',
+      content: [{ type: 'text', text: activeWebFindPayload }],
+      isError: false,
+      timestamp: 6,
+    },
+  ];
+
+  const transformed = await compactor.transform(conversation, {
+    enabled: true,
+    scope,
+    provider,
+    modelId: 'mid-4k',
+    defaultContextWindowTokens: 4096,
+    allowImages: false,
+    artifacts: orchestrator.artifacts,
+    transport: {
+      chat: async () => {
+        throw new Error('should not need summary call when historical dump reduction suffices');
+      },
+    },
+  });
+
+  const serialized = JSON.stringify(transformed);
+  assert(!serialized.includes('"idx":199'), 'historical already-read oversized toolResult must still be compacted');
+  assert(serialized.includes('尼禄〔花嫁〕'), 'unread active catalog.resolve candidate list must remain intact for the model');
+  assert(serialized.includes('2026年5月17日 13:59'), 'unread active web.find matched snippet must remain intact for the model');
+});
+
+test('AI-1 compaction regression: empty summarizer response never commits empty summaryText checkpoint, and corrupted empty initial checkpoint is ignored', async () => {
+  const scope: ProfileScope = { profileId: 'acc_compact_empty_sum', region: 'CN' };
+  const orchestrator = new FgaaAiOrchestrator();
+  const provider = makeProvider('p_tiny', 'http://127.0.0.1:1/v1', 'tiny-1200', 1200);
+
+  const longMsgs: AgentMessage[] = [{ role: 'system', content: 'sys', timestamp: 0 }];
+  for (let i = 0; i < 6; i += 1) {
+    longMsgs.push({
+      role: 'user',
+      content: `第 ${i + 1} 轮目标：规划凶骨刷取与日程，绝不吃苹果。` + '详细要求'.repeat(30),
+      timestamp: i * 10 + 1,
+    });
+    longMsgs.push({
+      role: 'assistant',
+      content: [{ type: 'text', text: `第 ${i + 1} 轮已完成 plans.draft 和 schedule.upsert。` + '记录'.repeat(25) }],
+      api: 'openai-completions',
+      provider: 'p_tiny',
+      model: 'tiny-1200',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop',
+      timestamp: i * 10 + 2,
+    });
+  }
+
+  // Case 1: Summarizer returns empty/whitespace content -> deterministic fallback keeps summaryText non-empty
+  const compactor = new ContextCompactor();
+  const out = await compactor.transform(longMsgs, {
+    enabled: true,
+    scope,
+    provider,
+    modelId: 'tiny-1200',
+    defaultContextWindowTokens: 1200,
+    keepRecentGroups: 2,
+    allowImages: false,
+    artifacts: orchestrator.artifacts,
+    transport: {
+      chat: async (payload) => ({
+        requestId: payload.requestId,
+        providerId: payload.providerId,
+        model: payload.model,
+        content: '   \n  ',
+        toolCalls: [],
+        finishReason: 'stop',
+        usage: { promptTokens: 100, completionTokens: 0, totalTokens: 100, known: true },
+        durationMs: 10,
+        statusCode: 200,
+      }),
+    },
+  });
+
+  const cp = compactor.getCheckpoint();
+  assert(cp !== null, 'checkpoint should be created with deterministic fallback summary');
+  assert(cp.summaryText.trim().length > 0, 'checkpoint summaryText must NEVER be empty string');
+  assert(
+    cp.summaryText.includes('plans.draft') || cp.summaryText.includes('凶骨'),
+    'deterministic fallback summary must preserve concrete prior steps',
+  );
+  assert(JSON.stringify(out).includes('不吃苹果'), 'protected constraint must survive fallback compaction');
+
+  // Case 2: Corrupted persisted checkpoint with summaryText="" must NOT slice away raw messages!
+  const corruptedCompactor = new ContextCompactor({
+    version: 1,
+    summaryText: '',
+    coveredUntilGroupIndex: 4,
+    coveredMessageCount: 8,
+    protectedConstraints: [],
+    completedActions: [],
+    keyArtifactRefs: [],
+    updatedAt: '2026-12-22T00:00:00Z',
+    providerId: 'p_tiny',
+    model: 'tiny-1200',
+  });
+  const shortMsgs: AgentMessage[] = [
+    { role: 'system', content: 'sys', timestamp: 0 },
+    ...Array.from({ length: 10 }, (_, idx) => ({
+      role: 'user' as const,
+      content: `重要历史消息_${idx}`,
+      timestamp: idx + 1,
+    })),
+  ];
+  const recoveredOut = await corruptedCompactor.transform(shortMsgs, {
+    enabled: true,
+    scope,
+    provider: makeProvider('p_big', 'http://127.0.0.1:1/v1', 'big-16k', 16384),
+    modelId: 'big-16k',
+    defaultContextWindowTokens: 16384,
+    allowImages: false,
+    artifacts: orchestrator.artifacts,
+    transport: {
+      chat: async () => {
+        throw new Error('should not call summarizer');
+      },
+    },
+  });
+  assert(
+    JSON.stringify(recoveredOut).includes('重要历史消息_0'),
+    'corrupted empty-summary checkpoint must be ignored so earlier raw messages are preserved',
+  );
+});

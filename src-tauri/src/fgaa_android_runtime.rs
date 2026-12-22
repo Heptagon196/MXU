@@ -676,6 +676,41 @@ pub async fn fgaa_android_pi_cancel_recovery(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkStatusPayload {
+    pub online: bool,
+    pub metered: bool,
+    pub transport: String,
+    pub source: String,
+}
+
+impl NetworkStatusPayload {
+    pub fn desktop() -> Self {
+        Self {
+            online: true,
+            metered: false,
+            transport: "desktop".to_string(),
+            source: "desktop".to_string(),
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn fgaa_network_status(app: tauri::AppHandle) -> Result<NetworkStatusPayload, String> {
+    #[cfg(target_os = "android")]
+    {
+        let raw = invoke_input(&app, "networkStatus", serde_json::json!({})).await?;
+        serde_json::from_value::<NetworkStatusPayload>(raw)
+            .map_err(|error| format!("Invalid Android network status payload: {error}"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(NetworkStatusPayload::desktop())
+    }
+}
+
 #[cfg(target_os = "android")]
 pub(crate) async fn open_recording(app: &tauri::AppHandle, name: &str) -> Result<(), String> {
     invoke_input(app, "openRecording", serde_json::json!({ "name": name })).await.map(|_| ())
@@ -991,5 +1026,31 @@ mod tests {
             plan_overlay_local_shizuku_rebind(Some(&external), false, false, &local_shizuku_ready),
             None
         );
+    }
+
+    #[test]
+    fn network_status_payload_serializes_desktop_and_parses_android_native() {
+        let desktop = serde_json::to_value(NetworkStatusPayload::desktop()).unwrap();
+        assert_eq!(
+            desktop,
+            serde_json::json!({
+                "online": true,
+                "metered": false,
+                "transport": "desktop",
+                "source": "desktop",
+            })
+        );
+
+        let android_cellular: NetworkStatusPayload = serde_json::from_value(serde_json::json!({
+            "online": true,
+            "metered": true,
+            "transport": "cellular",
+            "source": "android_native",
+        }))
+        .unwrap();
+        assert!(android_cellular.online);
+        assert!(android_cellular.metered);
+        assert_eq!(android_cellular.transport, "cellular");
+        assert_eq!(android_cellular.source, "android_native");
     }
 }

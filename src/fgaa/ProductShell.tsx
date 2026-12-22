@@ -65,6 +65,10 @@ import {
   resolveUnifiedBootGate,
   useAutomationComponentStore,
 } from './automationComponent';
+import { hydrateModelsDevCatalogFromHost } from './ai/modelCatalog';
+import { useBackgroundUpdateStore } from './updates/backgroundUpdateStore';
+import { BackgroundUpdateTopBarButton } from './updates/BackgroundUpdateTopBarButton';
+import { BackgroundUpdateCenterModal } from './updates/BackgroundUpdateCenterModal';
 
 const LazyBattleLibraryPage = lazy(() =>
   import('./BattleLibraryPage').then((m) => ({ default: m.BattleLibraryPage })),
@@ -373,7 +377,6 @@ export function ProductShell({
     chaldeaGateActive: chaldeaBootGateActive,
     automationGateActive: automationBootGateActive,
   });
-  const chaldeaBackgroundUpdating = useChaldeaDataStore((state) => state.backgroundUpdating);
   const drawerOpen = useShellNavigationStore((state) => state.drawerOpen);
   const setDrawerOpen = useShellNavigationStore((state) => state.setDrawerOpen);
   const closeDrawer = useShellNavigationStore((state) => state.closeDrawer);
@@ -532,6 +535,13 @@ export function ProductShell({
     }
   }, [hostError, pathsReady]);
 
+  // Hydrate runtime models.dev cache and schedule unified post-boot background update check once past boot gate.
+  useEffect(() => {
+    if (bootGateActive) return;
+    void hydrateModelsDevCatalogFromHost();
+    useBackgroundUpdateStore.getState().schedulePostBootCheck();
+  }, [bootGateActive, pathsReady]);
+
   const handleSelectChaldeaRoute = (route: ChaldeaSubRoute) => {
     navigateChaldeaRoute(route);
     setPage('chaldea');
@@ -650,14 +660,11 @@ export function ProductShell({
               <span className="whitespace-nowrap">{t('connectionBar.liveScreenshot')}</span>
             </button>
           )}
-          {!activeSubHeader && chaldeaBackgroundUpdating && (
-            <span
-              title={t('shell.backgroundChaldeaSyncTitle')}
-              className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent"
-            >
-              <RefreshCw size={11} className="animate-spin" />
-              <span>{t('shell.syncingShort')}</span>
-            </span>
+          {!activeSubHeader && (
+            <BackgroundUpdateTopBarButton
+              compact
+              alwaysVisible={page === 'chaldea' && !activeSubHeader}
+            />
           )}
         </header>
       )}
@@ -905,62 +912,115 @@ export function ProductShell({
       )}
 
       {/* Primary navigation: Desktop top bar / Mobile 4-tab bottom bar (Chaldea, Tasks, Battle, AI) */}
-      <nav
-        role="tablist"
-        aria-label={t('navigation')}
-        className={`fgaa-product-navigation fgaa-no-scrollbar flex shrink-0 overflow-x-auto gap-1 border-b border-border bg-bg-secondary px-3 py-2 ${android ? 'fgaa-product-navigation-bottom' : ''}`}
-      >
-        {navPages.map(({ id, icon: Icon }, index) => {
-          const ariaLabel =
-            id === 'settings'
-              ? t('globalSettingsTab')
-              : id === 'assistant'
-                ? t('aiTab')
-                : android
-                  ? t(`mobileTabs.${id}`)
-                  : t(id);
-          return (
-            <button
-              key={id}
-              type="button"
-              id={`fgaa-tab-${id}`}
-              role="tab"
-              aria-label={ariaLabel}
-              aria-selected={page === id}
-              aria-controls={`fgaa-page-${id}`}
-              tabIndex={page === id ? 0 : -1}
-              onClick={() => setPage(id)}
-              onKeyDown={(event) => {
-                const next =
-                  event.key === 'ArrowRight'
-                    ? (index + 1) % navPages.length
-                    : event.key === 'ArrowLeft'
-                      ? (index - 1 + navPages.length) % navPages.length
-                      : event.key === 'Home'
-                        ? 0
-                        : event.key === 'End'
-                          ? navPages.length - 1
-                          : null;
-                if (next === null) return;
-                event.preventDefault();
-                setPage(navPages[next].id);
-                document.getElementById(`fgaa-tab-${navPages[next].id}`)?.focus();
-              }}
-              className={`inline-flex shrink-0 whitespace-nowrap items-center gap-2 rounded-md px-4 py-2 text-sm transition-colors ${
-                page === id ? 'bg-bg-active text-accent font-medium' : 'text-text-secondary hover:bg-bg-hover'
-              }`}
-            >
-              <Icon size={android ? 20 : 16} />
-              <span className="fgaa-navigation-label">{ariaLabel}</span>
-              {id === 'battle' && dirty && (
-                <span className="fgaa-navigation-dirty" aria-label={t('unsaved')}>
-                  •
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </nav>
+      {android ? (
+        <nav
+          role="tablist"
+          aria-label={t('navigation')}
+          className="fgaa-product-navigation fgaa-no-scrollbar flex shrink-0 overflow-x-auto gap-1 border-b border-border bg-bg-secondary px-3 py-2 fgaa-product-navigation-bottom"
+        >
+          {navPages.map(({ id, icon: Icon }, index) => {
+            const ariaLabel = t(`mobileTabs.${id}`);
+            return (
+              <button
+                key={id}
+                type="button"
+                id={`fgaa-tab-${id}`}
+                role="tab"
+                aria-label={ariaLabel}
+                aria-selected={page === id}
+                aria-controls={`fgaa-page-${id}`}
+                tabIndex={page === id ? 0 : -1}
+                onClick={() => setPage(id)}
+                onKeyDown={(event) => {
+                  const next =
+                    event.key === 'ArrowRight'
+                      ? (index + 1) % navPages.length
+                      : event.key === 'ArrowLeft'
+                        ? (index - 1 + navPages.length) % navPages.length
+                        : event.key === 'Home'
+                          ? 0
+                          : event.key === 'End'
+                            ? navPages.length - 1
+                            : null;
+                  if (next === null) return;
+                  event.preventDefault();
+                  setPage(navPages[next].id);
+                  document.getElementById(`fgaa-tab-${navPages[next].id}`)?.focus();
+                }}
+                className={`inline-flex shrink-0 whitespace-nowrap items-center gap-2 rounded-md px-4 py-2 text-sm transition-colors ${
+                  page === id ? 'bg-bg-active text-accent font-medium' : 'text-text-secondary hover:bg-bg-hover'
+                }`}
+              >
+                <Icon size={20} />
+                <span className="fgaa-navigation-label">{ariaLabel}</span>
+                {id === 'battle' && dirty && (
+                  <span className="fgaa-navigation-dirty" aria-label={t('unsaved')}>
+                    •
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      ) : (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-bg-secondary px-3 py-2">
+          <nav
+            role="tablist"
+            aria-label={t('navigation')}
+            className="fgaa-product-navigation fgaa-no-scrollbar flex min-w-0 flex-1 overflow-x-auto gap-1"
+          >
+            {navPages.map(({ id, icon: Icon }, index) => {
+              const ariaLabel =
+                id === 'settings'
+                  ? t('globalSettingsTab')
+                  : id === 'assistant'
+                    ? t('aiTab')
+                    : t(id);
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  id={`fgaa-tab-${id}`}
+                  role="tab"
+                  aria-label={ariaLabel}
+                  aria-selected={page === id}
+                  aria-controls={`fgaa-page-${id}`}
+                  tabIndex={page === id ? 0 : -1}
+                  onClick={() => setPage(id)}
+                  onKeyDown={(event) => {
+                    const next =
+                      event.key === 'ArrowRight'
+                        ? (index + 1) % navPages.length
+                        : event.key === 'ArrowLeft'
+                          ? (index - 1 + navPages.length) % navPages.length
+                          : event.key === 'Home'
+                            ? 0
+                            : event.key === 'End'
+                              ? navPages.length - 1
+                              : null;
+                    if (next === null) return;
+                    event.preventDefault();
+                    setPage(navPages[next].id);
+                    document.getElementById(`fgaa-tab-${navPages[next].id}`)?.focus();
+                  }}
+                  className={`inline-flex shrink-0 whitespace-nowrap items-center gap-2 rounded-md px-4 py-2 text-sm transition-colors ${
+                    page === id ? 'bg-bg-active text-accent font-medium' : 'text-text-secondary hover:bg-bg-hover'
+                  }`}
+                >
+                  <Icon size={16} />
+                  <span className="fgaa-navigation-label">{ariaLabel}</span>
+                  {id === 'battle' && dirty && (
+                    <span className="fgaa-navigation-dirty" aria-label={t('unsaved')}>
+                      •
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+          <BackgroundUpdateTopBarButton alwaysVisible={page === 'chaldea'} />
+        </div>
+      )}
 
       {/* Settings page: categories, search, and static info open immediately; host-backed writes unlock when pathsReady */}
       <div
@@ -1183,6 +1243,7 @@ export function ProductShell({
           setPage('settings');
         }}
       />
+      <BackgroundUpdateCenterModal />
       <Toaster
         theme={resolveThemeMode(theme)}
         position="top-center"

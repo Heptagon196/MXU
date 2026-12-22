@@ -1235,14 +1235,10 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
 
         if (st.ready) {
           // Local cache HIT: load compact index (~10ms) and enter App immediately with ZERO inner loader!
+          // Subsequent Chaldea updates are checked & downloaded via the Unified Background Update Center
+          // so cellular/metered network policies are always respected.
           await get().refreshIndex();
           set({ bootGateActive: false });
-          // Schedule silent background version check after user is comfortably browsing.
-          if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
-            window.setTimeout(() => {
-              void get().syncData({ force: false, background: true });
-            }, 4500);
-          }
           return;
         }
 
@@ -1290,7 +1286,13 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
     const background = opts?.background === true;
     let mySeq = activeForegroundSyncSeq;
     if (background) {
-      set({ backgroundUpdating: true });
+      set((prev) => ({
+        backgroundUpdating: true,
+        status: {
+          ...prev.status,
+          error: null,
+        },
+      }));
     } else {
       userCancelledSync = false;
       mySeq = ++activeForegroundSyncSeq;
@@ -1330,6 +1332,16 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
           set({ bootStarted: false });
           return;
         }
+        set((prev) => ({
+          status: {
+            ...prev.status,
+            phase: prev.status.hasCache ? 'ready' : 'error',
+            error: msg,
+            detail: msg,
+          },
+        }));
+      } else if (background) {
+        const msg = err instanceof Error ? err.message : String(err);
         set((prev) => ({
           status: {
             ...prev.status,

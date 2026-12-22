@@ -28,7 +28,8 @@ export interface HostProxyChatPayload {
 
 export interface HostProxyStreamChunk {
   requestId: string;
-  kind: 'stage' | 'text_delta' | 'tool_call_delta' | 'done' | 'error';
+  kind?: 'stage' | 'text_delta' | 'reasoning_delta' | 'tool_call_delta' | 'done' | 'error';
+  type?: 'stage' | 'text_delta' | 'reasoning_delta' | 'tool_call_delta' | 'done' | 'error';
   text?: string;
   stageLabel?: string;
   finishReason?: string;
@@ -40,6 +41,8 @@ export interface HostProxyChatResponseWire {
   providerId: string;
   model: string;
   content: string;
+  reasoningContent?: string | null;
+  reasoning_content?: string | null;
   toolCalls: Array<{
     id: string;
     name: string;
@@ -59,6 +62,7 @@ export interface HostProxyChatResponseWire {
 export interface OpenAiWireMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>;
+  reasoning_content?: string;
   tool_call_id?: string;
   name?: string;
   tool_calls?: Array<{
@@ -146,19 +150,42 @@ export function encodeWireToolName(internalName: string): string {
   return internalName.replace(/[^a-zA-Z0-9_-]/g, '__');
 }
 
-function toWireMessages(
+export function buildWireMessages(
   systemText: string,
   conversation: Message[],
   allowImages: boolean,
 ): { messages: OpenAiWireMessage[]; hasImages: boolean } {
   const wire: OpenAiWireMessage[] = [];
   let hasImages = false;
+  const pendingToolImages: Array<{ toolName: string; mimeType: string; data: string }> = [];
+
+  const flushPendingToolImages = () => {
+    if (pendingToolImages.length === 0) return;
+    const parts: Array<
+      { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+    > = [];
+    for (const img of pendingToolImages) {
+      parts.push({
+        type: 'text',
+        text: `[Tool screenshot attachment from ${img.toolName}]`,
+      });
+      parts.push({
+        type: 'image_url',
+        image_url: { url: `data:${img.mimeType};base64,${img.data}` },
+      });
+    }
+    wire.push({ role: 'user', content: parts });
+    pendingToolImages.length = 0;
+  };
 
   if (systemText.trim()) {
     wire.push({ role: 'system', content: systemText });
   }
 
   for (const msg of conversation) {
+    if (msg.role !== 'toolResult') {
+      flushPendingToolImages();
+    }
     if (msg.role === 'user') {
       if (typeof msg.content === 'string') {
         wire.push({ role: 'user', content: msg.content });
@@ -182,10 +209,13 @@ function toWireMessages(
       }
     } else if (msg.role === 'assistant') {
       const textParts: string[] = [];
+      const thinkingParts: string[] = [];
       const toolCalls: NonNullable<OpenAiWireMessage['tool_calls']> = [];
       for (const block of msg.content) {
         if (block.type === 'text') {
           textParts.push(block.text);
+        } else if (block.type === 'thinking' && block.thinking) {
+          thinkingParts.push(block.thinking);
         } else if (block.type === 'toolCall') {
           toolCalls.push({
             id: block.id,
@@ -197,9 +227,15 @@ function toWireMessages(
           });
         }
       }
+      const reasoningFallback =
+        typeof (msg as { reasoningContent?: unknown }).reasoningContent === 'string'
+          ? (msg as { reasoningContent?: string }).reasoningContent
+          : undefined;
+      const reasoningContent = thinkingParts.join('') || reasoningFallback || undefined;
       wire.push({
         role: 'assistant',
         content: textParts.join(''),
+        ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
         ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
       });
     } else if (msg.role === 'toolResult') {
@@ -211,10 +247,16 @@ function toWireMessages(
               throw new Error('PRIVACY_BLOCKED: Tool result image upload is not permitted');
             }
             hasImages = true;
-            return '[image omitted in text tool result]';
+            pendingToolImages.push({
+              toolName: msg.toolName,
+              mimeType: c.mimeType,
+              data: c.data,
+            });
+            return `[Image attachment from ${msg.toolName} attached in following user message]`;
           }
           return '';
         })
+        .filter(Boolean)
         .join('\n');
       wire.push({
         role: 'tool',
@@ -225,8 +267,11 @@ function toWireMessages(
     }
   }
 
+  flushPendingToolImages();
   return { messages: wire, hasImages };
 }
+
+const toWireMessages = buildWireMessages;
 
 function assertPrivacyCompliance(
   payload: HostProxyChatPayload,
@@ -356,29 +401,61 @@ export function createHostProxyStreamFn(options: HostStreamOptions): StreamFn {
         };
 
         let streamedStarted = false;
-        let streamedTextStarted = false;
+        let streamedThinkingIndex = -1;
+        let streamedTextIndex = -1;
+        let streamedReasoningAccum = '';
         let streamedTextAccum = '';
 
         const emitIncrementalChunk = (chunk: HostProxyStreamChunk) => {
           if (streamOpts?.signal?.aborted) return;
-          if (chunk.kind === 'text_delta' && chunk.text) {
+          const chunkKind = chunk.kind ?? chunk.type;
+          if (chunkKind === 'reasoning_delta' && chunk.text) {
             if (!streamedStarted) {
               streamedStarted = true;
               stream.push({ type: 'start', partial: partialMessage });
             }
-            if (!streamedTextStarted) {
-              streamedTextStarted = true;
+            if (streamedThinkingIndex < 0) {
+              streamedThinkingIndex = partialMessage.content.length;
+              partialMessage.content.push({ type: 'thinking', thinking: '' });
+              stream.push({
+                type: 'thinking_start',
+                contentIndex: streamedThinkingIndex,
+                partial: partialMessage,
+              });
+            }
+            streamedReasoningAccum += chunk.text;
+            const thinkingBlock = partialMessage.content[streamedThinkingIndex];
+            if (thinkingBlock && thinkingBlock.type === 'thinking') {
+              thinkingBlock.thinking = streamedReasoningAccum;
+            }
+            stream.push({
+              type: 'thinking_delta',
+              contentIndex: streamedThinkingIndex,
+              delta: chunk.text,
+              partial: partialMessage,
+            });
+          } else if (chunkKind === 'text_delta' && chunk.text) {
+            if (!streamedStarted) {
+              streamedStarted = true;
+              stream.push({ type: 'start', partial: partialMessage });
+            }
+            if (streamedTextIndex < 0) {
+              streamedTextIndex = partialMessage.content.length;
               partialMessage.content.push({ type: 'text', text: '' });
-              stream.push({ type: 'text_start', contentIndex: 0, partial: partialMessage });
+              stream.push({
+                type: 'text_start',
+                contentIndex: streamedTextIndex,
+                partial: partialMessage,
+              });
             }
             streamedTextAccum += chunk.text;
-            const firstBlock = partialMessage.content[0];
-            if (firstBlock && firstBlock.type === 'text') {
-              firstBlock.text = streamedTextAccum;
+            const textBlock = partialMessage.content[streamedTextIndex];
+            if (textBlock && textBlock.type === 'text') {
+              textBlock.text = streamedTextAccum;
             }
             stream.push({
               type: 'text_delta',
-              contentIndex: 0,
+              contentIndex: streamedTextIndex,
               delta: chunk.text,
               partial: partialMessage,
             });
@@ -401,7 +478,12 @@ export function createHostProxyStreamFn(options: HostStreamOptions): StreamFn {
         }
 
         const contentBlocks: AssistantMessage['content'] = [];
+        const finalReasoningContent =
+          response.reasoningContent ?? response.reasoning_content ?? streamedReasoningAccum;
         const finalTextContent = response.content || streamedTextAccum;
+        if (finalReasoningContent) {
+          contentBlocks.push({ type: 'thinking', thinking: finalReasoningContent });
+        }
         if (finalTextContent) {
           contentBlocks.push({ type: 'text', text: finalTextContent });
         }
@@ -465,13 +547,48 @@ export function createHostProxyStreamFn(options: HostStreamOptions): StreamFn {
           stream.push({ type: 'start', partial: assistantMessage });
         }
         contentBlocks.forEach((block, index) => {
-          if (block.type === 'text') {
-            if (streamedTextStarted && index === 0) {
+          if (block.type === 'thinking') {
+            if (streamedThinkingIndex >= 0 && index === streamedThinkingIndex) {
+              if (
+                block.thinking.length > streamedReasoningAccum.length &&
+                block.thinking.startsWith(streamedReasoningAccum)
+              ) {
+                const tail = block.thinking.slice(streamedReasoningAccum.length);
+                stream.push({
+                  type: 'thinking_delta',
+                  contentIndex: index,
+                  delta: tail,
+                  partial: assistantMessage,
+                });
+              }
+              stream.push({
+                type: 'thinking_end',
+                contentIndex: index,
+                content: block.thinking,
+                partial: assistantMessage,
+              });
+            } else {
+              stream.push({ type: 'thinking_start', contentIndex: index, partial: assistantMessage });
+              stream.push({
+                type: 'thinking_delta',
+                contentIndex: index,
+                delta: block.thinking,
+                partial: assistantMessage,
+              });
+              stream.push({
+                type: 'thinking_end',
+                contentIndex: index,
+                content: block.thinking,
+                partial: assistantMessage,
+              });
+            }
+          } else if (block.type === 'text') {
+            if (streamedTextIndex >= 0 && index === streamedTextIndex) {
               if (block.text.length > streamedTextAccum.length && block.text.startsWith(streamedTextAccum)) {
                 const tail = block.text.slice(streamedTextAccum.length);
-                stream.push({ type: 'text_delta', contentIndex: 0, delta: tail, partial: assistantMessage });
+                stream.push({ type: 'text_delta', contentIndex: index, delta: tail, partial: assistantMessage });
               }
-              stream.push({ type: 'text_end', contentIndex: 0, content: block.text, partial: assistantMessage });
+              stream.push({ type: 'text_end', contentIndex: index, content: block.text, partial: assistantMessage });
             } else {
               stream.push({ type: 'text_start', contentIndex: index, partial: assistantMessage });
               stream.push({ type: 'text_delta', contentIndex: index, delta: block.text, partial: assistantMessage });
@@ -582,6 +699,7 @@ function parseFullOpenAiResponse(
       finish_reason?: string;
       message?: {
         content?: string | null;
+        reasoning_content?: string | null;
         tool_calls?: Array<{
           id?: string;
           function?: { name?: string; arguments?: string };
@@ -611,6 +729,9 @@ function parseFullOpenAiResponse(
     providerId: payload.providerId,
     model: parsed.model ?? payload.model,
     content: choice.message.content ?? '',
+    ...(choice.message.reasoning_content
+      ? { reasoningContent: choice.message.reasoning_content }
+      : {}),
     toolCalls,
     finishReason: choice.finish_reason ?? (toolCalls.length > 0 ? 'tool_calls' : 'stop'),
     usage: {
@@ -696,6 +817,7 @@ export function createOpenAiHttpTransport(params: {
     const decoder = new TextDecoder();
     let buffer = '';
     let accContent = '';
+    let accReasoning = '';
     let accModel = payload.model;
     let finishReason: string | undefined;
     let usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, known: false };
@@ -729,6 +851,7 @@ export function createOpenAiHttpTransport(params: {
               finish_reason?: string | null;
               delta?: {
                 content?: string | null;
+                reasoning_content?: string | null;
                 tool_calls?: Array<{
                   index?: number;
                   id?: string;
@@ -754,6 +877,15 @@ export function createOpenAiHttpTransport(params: {
           const choice = parsed.choices?.[0];
           if (choice?.finish_reason) finishReason = choice.finish_reason;
           const delta = choice?.delta;
+          if (delta?.reasoning_content) {
+            if (signal?.aborted) break;
+            accReasoning += delta.reasoning_content;
+            onChunk?.({
+              requestId: payload.requestId,
+              kind: 'reasoning_delta',
+              text: delta.reasoning_content,
+            });
+          }
           if (delta?.content) {
             if (signal?.aborted) break;
             accContent += delta.content;
@@ -790,6 +922,7 @@ export function createOpenAiHttpTransport(params: {
       providerId: payload.providerId,
       model: accModel,
       content: accContent,
+      ...(accReasoning ? { reasoningContent: accReasoning } : {}),
       toolCalls,
       finishReason: finalFinish,
       usage,

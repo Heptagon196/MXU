@@ -34,10 +34,26 @@ val hasReleaseSigning =
         releaseKeyAlias != null &&
         releaseKeyPassword != null
 
+val localDevKeystore = file("../../../../../../.cache/android-release-local.keystore")
+
 android {
     compileSdk = 36
     namespace = "io.github.heptagon196.fgaa"
     signingConfigs {
+        // Share the repo-local verification keystore between debug, androidTest, and
+        // `build-mxu-android-release.ps1 -LocalSigning` so local debug/release installs
+        // can overwrite each other in place without uninstalling.
+        if (localDevKeystore.isFile) {
+            getByName("debug") {
+                storeFile = localDevKeystore
+                storePassword = "fgaa-local-release"
+                keyAlias = "fgaa-local"
+                keyPassword = "fgaa-local-release"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
         if (hasReleaseSigning) {
             create("release") {
                 storeFile = file(releaseStoreFilePath!!)

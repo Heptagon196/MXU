@@ -221,7 +221,10 @@ export function AndroidConnectionModal({
     : busy
       ? { label: t('connectionBar.connectingBadge'), cls: 'bg-accent/15 text-accent' }
       : anyReady
-        ? { label: t('connectionBar.readyBadge'), cls: 'bg-amber-500/15 text-amber-500' }
+        ? {
+            label: t('connectionBar.readyBadge'),
+            cls: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+          }
         : { label: t('connectionBar.disconnected'), cls: 'bg-bg-tertiary text-text-secondary' };
 
   // Running card details (when connected)
@@ -326,7 +329,9 @@ export function AndroidConnectionModal({
             <AlertCircle
               className={clsx(
                 'h-4 w-4 shrink-0',
-                isUnavailable || isUnsupported || isDenied ? 'text-error' : 'text-amber-500',
+                isUnavailable || isUnsupported || isDenied
+                  ? 'text-error'
+                  : 'text-amber-600 dark:text-amber-400',
               )}
               aria-hidden="true"
             />
@@ -466,11 +471,6 @@ export function AndroidConnectionModal({
                   <span className="text-[11px] leading-snug text-text-secondary">
                     {t('connectionModal.localSubtitle')}
                   </span>
-                  {shizukuUsable && (
-                    <span className="mt-0.5 inline-flex rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
-                      {t('connectionModal.localRecommendedBadge')}
-                    </span>
-                  )}
                 </button>
 
                 <button
@@ -593,7 +593,7 @@ export function AndroidConnectionModal({
                               />
                             ) : (
                               <AlertCircle
-                                className="h-4 w-4 shrink-0 text-amber-500"
+                                className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
                                 aria-hidden="true"
                               />
                             )}
@@ -651,7 +651,7 @@ export function AndroidConnectionModal({
                               />
                             ) : (
                               <AlertCircle
-                                className="h-4 w-4 shrink-0 text-amber-500"
+                                className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
                                 aria-hidden="true"
                               />
                             )}
@@ -996,12 +996,12 @@ export function AndroidConnectionModal({
             )}
           </div>
 
-          {/* Fixed Footer: Single Primary CTA always anchored inside viewport */}
+          {/* Fixed Footer: Primary CTA (plus secondary disconnect when backend is alive but Maa disconnected) */}
           <div className="shrink-0 space-y-2 border-t border-border bg-bg-secondary px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-            {connected && running && (
+            {(connected || activeBackend !== 'NONE') && running && (
               <p
                 data-testid="modal-task-running-hint"
-                className="text-center text-[11px] text-amber-500"
+                className="text-center text-[11px] text-amber-600 dark:text-amber-400"
               >
                 {t('connectionModal.stopTaskFirstHint')}
               </p>
@@ -1034,11 +1034,53 @@ export function AndroidConnectionModal({
                 id="fgaa-modal-primary-cta"
                 data-testid="modal-primary-cta"
                 disabled
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-transparent bg-success px-4 py-2.5 text-sm font-medium text-white"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-transparent bg-success px-4 py-2.5 text-sm font-medium text-on-accent"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 <span>{t('connectionModal.cta.connectedSuccess')}</span>
               </button>
+            ) : activeBackend !== 'NONE' ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="modal-disconnect-secondary"
+                  disabled={busy || running}
+                  onClick={onDisconnect}
+                  className={clsx(
+                    formButtonClass,
+                    'min-h-[42px] min-w-0 flex-1 border-error/30 bg-error/10 px-2.5 py-2.5 text-xs text-error enabled:hover:bg-error/15',
+                  )}
+                >
+                  {busy && activeStep === 'disconnecting' ? (
+                    <>
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                      <span className="truncate">{stepText}</span>
+                    </>
+                  ) : (
+                    <span className="truncate">{disconnectLabel}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  id="fgaa-modal-primary-cta"
+                  data-testid="modal-primary-cta"
+                  disabled={primaryCta.disabled}
+                  onClick={onPrimaryAction}
+                  className={clsx(
+                    primaryButtonClass,
+                    'min-h-[42px] min-w-0 flex-1 px-2.5 py-2.5 text-xs',
+                  )}
+                >
+                  {busy && activeStep !== 'disconnecting' ? (
+                    <>
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                      <span className="truncate">{stepText}</span>
+                    </>
+                  ) : (
+                    <span className="truncate">{primaryCta.label}</span>
+                  )}
+                </button>
+              </div>
             ) : (
               <button
                 type="button"

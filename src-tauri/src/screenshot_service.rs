@@ -104,6 +104,10 @@ impl ScreenshotService {
         }
 
         drop(instances);
+        #[cfg(target_os = "android")]
+        crate::fgaa_android_host::nudge_local_shizuku_preview(
+            interval_ms.max(MIN_INTERVAL_MS).saturating_add(4_000).min(15_000) as i64,
+        );
         // CAS 保证只有一个 tokio task 负责该实例的截图循环
         if stream
             .capture_running
@@ -142,6 +146,19 @@ impl ScreenshotService {
             }
         }
     }
+
+    #[cfg(target_os = "android")]
+    fn has_any_active_subscribers(&self) -> bool {
+        let now = Instant::now();
+        let streams = self.streams.lock().unwrap();
+        streams.values().any(|s| {
+            s.subscribers
+                .lock()
+                .unwrap()
+                .values()
+                .any(|sub| sub.is_active(now))
+        })
+    }
 }
 
 // ============================================================================
@@ -173,6 +190,10 @@ async fn capture_loop(
                 // While running, the pipeline updates the cached frame itself.
                 if !inst.tasker.as_ref().is_some_and(|t| t.running()) && inst.controller_connected() {
                     if let Some(ctrl) = inst.controller.as_ref() {
+                        #[cfg(target_os = "android")]
+                        crate::fgaa_android_host::nudge_local_shizuku_preview(
+                            interval.saturating_add(4_000).min(15_000) as i64,
+                        );
                         let _ = ctrl.post_screencap();
                     }
                 }
@@ -181,6 +202,11 @@ async fn capture_loop(
         };
         // A temporarily missing controller waits for the next frame, like a connected one.
         tokio::time::sleep(tokio::time::Duration::from_millis(interval)).await;
+    }
+
+    #[cfg(target_os = "android")]
+    if !maa_state.screenshot_service.has_any_active_subscribers() {
+        crate::fgaa_android_host::nudge_local_shizuku_preview(0);
     }
 
     log::debug!("[screenshot] capture_loop ended: {}", instance_id);

@@ -317,49 +317,256 @@ class LocalShizukuModeTest {
         val a11yHost = "AccessibilityOverlayHost"
         val svcHost = "ServiceOverlayHost"
 
-        // 1. Accessibility service comes online first.
+        // 1. Accessibility service comes online WITHOUT active local capture -> MUST stay NONE.
         val t1 = state.setAccessibilityHost(a11yHost)
-        assertTrue(t1.changed)
-        assertEquals(a11yHost, t1.nextHost)
-        assertEquals(OverlayHostType.ACCESSIBILITY_OVERLAY, t1.nextType)
+        assertFalse(t1.changed)
+        assertNull(t1.nextHost)
+        assertEquals(OverlayHostType.NONE, t1.nextType)
 
-        // 2. LocalShizukuSessionService registers AND LOCAL_SHIZUKU becomes active with overlay granted.
-        state.setServiceHost(svcHost)
-        val t2 = state.setLocalShizukuState(active = true, overlayGranted = true)
+        // 2. Local accessibility capture starts -> activates ACCESSIBILITY_OVERLAY.
+        val t2 = state.setLocalAccessibilityCaptureActive(true)
         assertTrue(t2.changed)
-        assertEquals(a11yHost, t2.previousHost)
-        assertEquals(svcHost, t2.nextHost)
-        assertEquals(OverlayHostType.APPLICATION_OVERLAY, t2.nextType)
+        assertNull(t2.previousHost)
+        assertEquals(a11yHost, t2.nextHost)
+        assertEquals(OverlayHostType.ACCESSIBILITY_OVERLAY, t2.nextType)
 
-        // 3. LOCAL_SHIZUKU stops -> smoothly hands back to AccessibilityOverlayHost (never two buttons).
-        val t3 = state.setLocalShizukuState(active = false, overlayGranted = true)
+        // 3. Local accessibility capture stops -> MUST return to NONE even though a11yHost stays registered.
+        val t3 = state.setLocalAccessibilityCaptureActive(false)
         assertTrue(t3.changed)
-        assertEquals(svcHost, t3.previousHost)
-        assertEquals(a11yHost, t3.nextHost)
-        assertEquals(OverlayHostType.ACCESSIBILITY_OVERLAY, t3.nextType)
+        assertEquals(a11yHost, t3.previousHost)
+        assertNull(t3.nextHost)
+        assertEquals(OverlayHostType.NONE, t3.nextType)
 
-        // 4. LOCAL_SHIZUKU starts WITHOUT overlay permission granted -> keeps AccessibilityOverlayHost.
-        val t4 = state.setLocalShizukuState(active = true, overlayGranted = false)
-        assertFalse(t4.changed)
-        assertEquals(a11yHost, state.activeHost)
-        assertEquals(OverlayHostType.ACCESSIBILITY_OVERLAY, state.activeHostType)
+        // 4. LocalShizukuSessionService registers AND LOCAL_SHIZUKU becomes active with overlay granted.
+        val t4a = state.setServiceHost(svcHost)
+        assertFalse(t4a.changed)
+        assertEquals(OverlayHostType.NONE, state.activeHostType)
+        val t4b = state.setLocalShizukuState(active = true, overlayGranted = true)
+        assertTrue(t4b.changed)
+        assertNull(t4b.previousHost)
+        assertEquals(svcHost, t4b.nextHost)
+        assertEquals(OverlayHostType.APPLICATION_OVERLAY, t4b.nextType)
 
-        // 5. User later grants overlay permission -> switches to ServiceOverlayHost.
-        val t5 = state.setOverlayPermissionGranted(true)
+        // 5. LOCAL_SHIZUKU stops while a11yHost is STILL online (but local capture inactive) -> MUST return to NONE (never linger!).
+        val t5 = state.setLocalShizukuState(active = false, overlayGranted = true)
         assertTrue(t5.changed)
-        assertEquals(svcHost, t5.nextHost)
-        assertEquals(OverlayHostType.APPLICATION_OVERLAY, t5.nextType)
+        assertEquals(svcHost, t5.previousHost)
+        assertNull(t5.nextHost)
+        assertEquals(OverlayHostType.NONE, t5.nextType)
 
-        // 6. Both unregistered -> NONE.
-        state.setAccessibilityHost(null)
-        val t6 = state.setServiceHost(null)
+        // 6. LOCAL_SHIZUKU starts WITHOUT overlay permission granted while a11yHost is online -> fallback to ACCESSIBILITY_OVERLAY.
+        val t6 = state.setLocalShizukuState(active = true, overlayGranted = false)
         assertTrue(t6.changed)
-        assertNull(t6.nextHost)
-        assertEquals(OverlayHostType.NONE, t6.nextType)
+        assertEquals(a11yHost, t6.nextHost)
+        assertEquals(OverlayHostType.ACCESSIBILITY_OVERLAY, t6.nextType)
+
+        // 7. User later grants overlay permission -> seamlessly hands off from a11yHost to svcHost (never two buttons).
+        val t7 = state.setOverlayPermissionGranted(true)
+        assertTrue(t7.changed)
+        assertEquals(a11yHost, t7.previousHost)
+        assertEquals(svcHost, t7.nextHost)
+        assertEquals(OverlayHostType.APPLICATION_OVERLAY, t7.nextType)
+
+        // 8. LOCAL_SHIZUKU disconnects again -> back to NONE.
+        val t8 = state.setLocalShizukuState(active = false, overlayGranted = true)
+        assertTrue(t8.changed)
+        assertEquals(svcHost, t8.previousHost)
+        assertNull(t8.nextHost)
+        assertEquals(OverlayHostType.NONE, t8.nextType)
     }
 
     // -------------------------------------------------------------------------
-    // 5. Foreground App & Lockscreen Safety Guard
+    // 5. Overlay Visibility Policy & Accessibility Window Event Filtering
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun overlayVisibilityPolicyShowsOnlyForFgoWhenInteractiveUnlockedAndNotHidden() {
+        val nonFgoPackages = listOf(
+            null,
+            "",
+            "   ",
+            OverlayVisibilityPolicy.OWNER_PACKAGE,
+            "com.miui.home",
+            "com.google.android.apps.nexuslauncher",
+            "com.tencent.mm",
+            "com.android.settings",
+            "com.android.systemui",
+        )
+        for (pkg in nonFgoPackages) {
+            assertFalse(
+                "Expected non-FGO package '$pkg' to hide overlay",
+                OverlayVisibilityPolicy.shouldShowOverlay(
+                    foregroundPackage = pkg,
+                    screenInteractive = true,
+                    screenLocked = false,
+                    inputHidden = false,
+                    barrierHidden = false,
+                    bridgeOverlayHidden = false,
+                ),
+            )
+        }
+
+        val allKnownFgoPackages = listOf(
+            "com.bilibili.fatego",
+            "com.bilibili.fatego.sharejoy",
+            "com.bilibili.fgo.mi",
+            "com.bilibili.fgo.uc",
+            "com.bilibili.fgo.vivo",
+            "com.bilibili.fgo.m4399",
+            "com.tencent.tmgp.fgo",
+            "com.bilibili.uo.fatego",
+            "com.aniplex.fategrandorder",
+            "io.rayshift.betterfgo",
+            "com.aniplex.fategrandorder.en",
+            "io.rayshift.betterfgo.en",
+            "com.komoe.fgomycard",
+            "com.xiaomeng.fategrandorder",
+            "com.netmarble.fgok",
+        )
+        for (pkg in allKnownFgoPackages) {
+            assertTrue(
+                "Expected FGO package '$pkg' to be recognized",
+                OverlayVisibilityPolicy.isFgoPackage(pkg),
+            )
+            assertTrue(
+                "Expected FGO package '$pkg' to show overlay when interactive & unlocked",
+                OverlayVisibilityPolicy.shouldShowOverlay(
+                    foregroundPackage = pkg,
+                    screenInteractive = true,
+                    screenLocked = false,
+                    inputHidden = false,
+                    barrierHidden = false,
+                    bridgeOverlayHidden = false,
+                ),
+            )
+        }
+
+        // Custom targetPackage allowed for non-owner packages, rejected for FGAA itself.
+        assertTrue(
+            OverlayVisibilityPolicy.shouldShowOverlay(
+                foregroundPackage = "com.custom.fgo.clone",
+                screenInteractive = true,
+                screenLocked = false,
+                inputHidden = false,
+                barrierHidden = false,
+                bridgeOverlayHidden = false,
+                targetPackage = "com.custom.fgo.clone",
+            ),
+        )
+        assertFalse(
+            OverlayVisibilityPolicy.isFgoPackage(
+                packageName = OverlayVisibilityPolicy.OWNER_PACKAGE,
+                targetPackage = OverlayVisibilityPolicy.OWNER_PACKAGE,
+            ),
+        )
+
+        // Screen off, lockscreen, or any temporary hide flag suppresses overlay even over FGO.
+        assertFalse(
+            OverlayVisibilityPolicy.shouldShowOverlay(
+                foregroundPackage = "com.bilibili.fatego",
+                screenInteractive = false,
+                screenLocked = false,
+                inputHidden = false,
+                barrierHidden = false,
+                bridgeOverlayHidden = false,
+            ),
+        )
+        assertFalse(
+            OverlayVisibilityPolicy.shouldShowOverlay(
+                foregroundPackage = "com.bilibili.fatego",
+                screenInteractive = true,
+                screenLocked = true,
+                inputHidden = false,
+                barrierHidden = false,
+                bridgeOverlayHidden = false,
+            ),
+        )
+        assertFalse(
+            OverlayVisibilityPolicy.shouldShowOverlay(
+                foregroundPackage = "com.bilibili.fatego",
+                screenInteractive = true,
+                screenLocked = false,
+                inputHidden = true,
+                barrierHidden = false,
+                bridgeOverlayHidden = false,
+            ),
+        )
+        assertFalse(
+            OverlayVisibilityPolicy.shouldShowOverlay(
+                foregroundPackage = "com.bilibili.fatego",
+                screenInteractive = true,
+                screenLocked = false,
+                inputHidden = false,
+                barrierHidden = true,
+                bridgeOverlayHidden = false,
+            ),
+        )
+        assertFalse(
+            OverlayVisibilityPolicy.shouldShowOverlay(
+                foregroundPackage = "com.bilibili.fatego",
+                screenInteractive = true,
+                screenLocked = false,
+                inputHidden = false,
+                barrierHidden = false,
+                bridgeOverlayHidden = true,
+            ),
+        )
+    }
+
+    @Test
+    fun accessibilityWindowEventFilterIgnoresTransientOverlaysAndImeButTracksAppSwitches() {
+        val owner = OverlayVisibilityPolicy.OWNER_PACKAGE
+
+        // Ignored: empty package, own floating overlays/dialogs/popups, IME, Toast, VolumeDialog.
+        assertTrue(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, "", "android.widget.FrameLayout"))
+        assertTrue(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, null, null))
+        assertTrue(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, owner, "android.app.AlertDialog"))
+        assertTrue(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, owner, "android.widget.LinearLayout"))
+        assertTrue(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, owner, "android.widget.FrameLayout"))
+        assertTrue(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, owner, "android.widget.PopupWindow\$PopupDecorView"))
+        assertTrue(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, "com.google.android.inputmethod.latin", "android.inputmethodservice.SoftInputWindow"))
+        assertTrue(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, "com.xiaomi.ime", "com.xiaomi.ime.InputView"))
+        assertTrue(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, "com.example.keyboard", "com.example.SoftImeWindow"))
+        assertTrue(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, "android", "android.widget.Toast\$TN"))
+        assertTrue(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, "com.android.systemui", "com.android.systemui.volume.VolumeDialogImpl\$CustomDialog"))
+
+        // NOT ignored: FGAA Activities, FGO, Launcher, WeChat, Settings, and non-IME apps with "ime" in a word.
+        assertFalse(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, owner, "$owner.MainActivity"))
+        assertFalse(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, owner, "$owner.CapturePermissionActivity"))
+        assertFalse(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, "com.bilibili.fatego", "com.unity3d.player.UnityPlayerActivity"))
+        assertFalse(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, "com.miui.home", "com.miui.home.launcher.Launcher"))
+        assertFalse(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, "com.tencent.mm", "com.tencent.mm.ui.LauncherUI"))
+        assertFalse(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, "com.android.settings", "com.android.settings.Settings"))
+        assertFalse(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, "com.miui.time", "com.miui.time.MainActivity"))
+        assertFalse(OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(owner, "com.anime.player", "com.anime.player.PlayerActivity"))
+    }
+
+    @Test
+    fun defaultDisplayForegroundSelectionSkipsVirtualEmptyAndFloatingTasks() {
+        val tasks = listOf(
+            // Virtual display task should be ignored for display 0
+            ObservedTask(taskId = 1, displayId = 5, basePackage = "com.aniplex.fategrandorder", baseClass = "Main", topPackage = "com.aniplex.fategrandorder", topClass = "Main", numActivities = 1, isVisible = true, windowingMode = 1),
+            // Empty task on display 0 should be ignored
+            ObservedTask(taskId = 2, displayId = 0, basePackage = "com.miui.home", baseClass = "Launcher", topPackage = "com.miui.home", topClass = "Launcher", numActivities = 0, isVisible = true, windowingMode = 1),
+            // MIUI freeform floating mini-window on top of FGO should be skipped in favor of visible fullscreen FGO
+            ObservedTask(taskId = 3, displayId = 0, basePackage = "com.tencent.mm", baseClass = "Chat", topPackage = "com.tencent.mm", topClass = "Chat", numActivities = 1, isVisible = true, windowingMode = 5),
+            // PiP window should also be skipped
+            ObservedTask(taskId = 4, displayId = 0, basePackage = "tv.danmaku.bili", baseClass = "Pip", topPackage = "tv.danmaku.bili", topClass = "Pip", numActivities = 1, isVisible = true, windowingMode = 2),
+            // Actual fullscreen visible FGO task
+            ObservedTask(taskId = 5, displayId = 0, basePackage = "com.bilibili.fatego", baseClass = "Unity", topPackage = "com.bilibili.fatego", topClass = "Unity", numActivities = 1, isVisible = true, windowingMode = 1),
+        )
+        assertEquals("com.bilibili.fatego", OverlayVisibilityPolicy.selectDefaultDisplayForegroundPackage(tasks))
+
+        // When user switches to FGAA fullscreen, it immediately reports FGAA.
+        val inFgaa = listOf(
+            ObservedTask(taskId = 10, displayId = 0, basePackage = OverlayVisibilityPolicy.OWNER_PACKAGE, baseClass = "MainActivity", topPackage = OverlayVisibilityPolicy.OWNER_PACKAGE, topClass = "MainActivity", numActivities = 1, isVisible = true, windowingMode = 1),
+            ObservedTask(taskId = 5, displayId = 0, basePackage = "com.bilibili.fatego", baseClass = "Unity", topPackage = "com.bilibili.fatego", topClass = "Unity", numActivities = 1, isVisible = false, windowingMode = 1),
+        )
+        assertEquals(OverlayVisibilityPolicy.OWNER_PACKAGE, OverlayVisibilityPolicy.selectDefaultDisplayForegroundPackage(inFgaa))
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Foreground App & Lockscreen Safety Guard
     // -------------------------------------------------------------------------
 
     @Test
@@ -415,5 +622,169 @@ class LocalShizukuModeTest {
             ForegroundAppGuardState.PAUSED_LOCKED,
             guard.evaluate(false, true, "com.example.chatapp", taskRunning = true),
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Recoverable Display Rotation Frame Error Classification
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun recoverableRotationFrameErrorMatchesTransientRotationErrorsOnly() {
+        assertTrue(isRecoverableRotationFrameError("Remote error: Default display geometry changed"))
+        assertTrue(isRecoverableRotationFrameError("Display geometry or orientation changed; touch cancelled"))
+        assertTrue(isRecoverableRotationFrameError("Display DIMENSIONS CHANGED; touch cancelled"))
+        assertTrue(isRecoverableRotationFrameError("Local Shizuku has no frame yet"))
+
+        assertFalse(isRecoverableRotationFrameError("Shizuku service stopped"))
+        assertFalse(isRecoverableRotationFrameError("Local Shizuku owner disconnected"))
+        assertFalse(isRecoverableRotationFrameError("Local Shizuku capture session changed"))
+        assertFalse(isRecoverableRotationFrameError("Shizuku permission is no longer available"))
+        assertFalse(isRecoverableRotationFrameError(""))
+        assertFalse(isRecoverableRotationFrameError("   "))
+        assertFalse(isRecoverableRotationFrameError(null))
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Adaptive Preview Cadence (Bug #2: LOCAL_SHIZUKU Idle Live Screenshot)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun previewCadenceWakesOnExternalLiveScreenshotAndReturnsToIdleImmediatelyOnUnsubscribe() {
+        val cadence = LocalShizukuPreviewCadence()
+
+        // Idle default: 500ms lightweight heartbeat, no frame pipe work.
+        assertFalse(cadence.isPreviewActive(nowMonoMs = 1_000L))
+        assertFalse(cadence.isHighCadence(taskRunning = false, detecting = false, nowMonoMs = 1_000L))
+        assertEquals(
+            LocalShizukuPreviewCadence.IDLE_POLL_INTERVAL_MS,
+            cadence.pollIntervalMs(taskRunning = false, detecting = false, nowMonoMs = 1_000L),
+        )
+
+        // Opening 实时截图 • LIVE nudges external window -> transitions idle -> active and wakes pump immediately.
+        assertTrue(cadence.setExternalWindow(nowMonoMs = 1_000L, durationMs = 5_000L))
+        assertTrue(cadence.isPreviewActive(nowMonoMs = 1_000L))
+        assertTrue(cadence.isHighCadence(taskRunning = false, detecting = false, nowMonoMs = 5_999L))
+        assertEquals(
+            LocalShizukuPreviewCadence.ACTIVE_POLL_INTERVAL_MS,
+            cadence.pollIntervalMs(taskRunning = false, detecting = false, nowMonoMs = 2_000L),
+        )
+
+        // Periodic capture_loop ticks while already active extend the deadline WITHOUT waking early (no busy-spin).
+        assertFalse(cadence.setExternalWindow(nowMonoMs = 3_000L, durationMs = 5_000L))
+        assertTrue(cadence.isHighCadence(taskRunning = false, detecting = false, nowMonoMs = 7_999L))
+
+        // Natural expiry without further ticks drops cleanly back to 500ms idle polling.
+        assertFalse(cadence.isHighCadence(taskRunning = false, detecting = false, nowMonoMs = 8_000L))
+        assertEquals(
+            LocalShizukuPreviewCadence.IDLE_POLL_INTERVAL_MS,
+            cadence.pollIntervalMs(taskRunning = false, detecting = false, nowMonoMs = 8_000L),
+        )
+
+        // Re-subscribing wakes immediately again; unsubscribing (durationMs <= 0) drops back to idle immediately.
+        assertTrue(cadence.setExternalWindow(nowMonoMs = 10_000L, durationMs = 5_000L))
+        assertTrue(cadence.isPreviewActive(nowMonoMs = 10_000L))
+        assertFalse(cadence.setExternalWindow(nowMonoMs = 10_200L, durationMs = 0L))
+        assertFalse(cadence.isPreviewActive(nowMonoMs = 10_200L))
+        assertEquals(
+            LocalShizukuPreviewCadence.IDLE_POLL_INTERVAL_MS,
+            cadence.pollIntervalMs(taskRunning = false, detecting = false, nowMonoMs = 10_200L),
+        )
+    }
+
+    @Test
+    fun previewCadenceSeparatesLocalAndExternalWindowsClampsDurationAndHonorsTaskState() {
+        val cadence = LocalShizukuPreviewCadence()
+
+        // Clamp extremely small/large durations to [MIN_PREVIEW_WINDOW_MS..MAX_PREVIEW_WINDOW_MS].
+        assertTrue(cadence.setExternalWindow(nowMonoMs = 1_000L, durationMs = 50L))
+        assertTrue(cadence.isPreviewActive(nowMonoMs = 1_999L))
+        assertFalse(cadence.isPreviewActive(nowMonoMs = 2_000L))
+
+        assertTrue(cadence.setExternalWindow(nowMonoMs = 5_000L, durationMs = 999_999L))
+        assertTrue(cadence.isPreviewActive(nowMonoMs = 19_999L))
+        assertFalse(cadence.isPreviewActive(nowMonoMs = 20_000L))
+
+        // Clearing external preview (0ms) must NOT cancel an in-flight local overlay refresh bump.
+        assertTrue(cadence.bumpLocal(nowMonoMs = 25_000L, durationMs = 5_000L))
+        assertFalse(cadence.setExternalWindow(nowMonoMs = 25_100L, durationMs = 5_000L))
+        assertFalse(cadence.setExternalWindow(nowMonoMs = 25_200L, durationMs = 0L))
+        assertTrue(cadence.isPreviewActive(nowMonoMs = 29_999L))
+        assertFalse(cadence.isPreviewActive(nowMonoMs = 30_000L))
+
+        // Task running or page detection forces active 100ms cadence even when preview is inactive.
+        assertTrue(cadence.isHighCadence(taskRunning = true, detecting = false, nowMonoMs = 40_000L))
+        assertTrue(cadence.isHighCadence(taskRunning = false, detecting = true, nowMonoMs = 40_000L))
+
+        // reset() clears both local and external deadlines (used on LocalShizukuCapture.stop).
+        cadence.bumpLocal(nowMonoMs = 50_000L)
+        cadence.setExternalWindow(nowMonoMs = 50_000L, durationMs = 5_000L)
+        cadence.reset()
+        assertFalse(cadence.isPreviewActive(nowMonoMs = 50_000L))
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. API 32 Default-Display Touch Cancellation (Bug #4b)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun defaultDisplayCancelUsesFallbackLiftOnApi32RejectAndClearsAlreadyEndedWithoutFaulting() {
+        val singleContact = mapOf(0 to TouchPoint(960, 540))
+
+        // Case A: API 32 rejects ACTION_CANCEL, accepts ACTION_UP fallback -> active pointer lifted cleanly.
+        val api32Actions = mutableListOf<Pair<Int, Long>>()
+        var nowMs = 1_050L
+        val lifted = VirtualTouchCancelExecutor.execute(
+            active = singleContact,
+            allowDefaultDisplay = true,
+            downTimeMs = 1_000L,
+            lastEventTimeMs = 1_020L,
+            clockMs = { nowMs.also { nowMs += 10L } },
+            injectStep = { step, eventTime ->
+                api32Actions.add(step.action to eventTime)
+                step.action != VirtualTouchCancelPlan.ACTION_CANCEL
+            },
+        )
+        assertEquals(VirtualTouchCancelOutcome.LIFTED_FALLBACK, lifted.outcome)
+        assertFalse(lifted.fault)
+        assertNull(lifted.failureMessage)
+        assertEquals(
+            listOf(
+                VirtualTouchCancelPlan.ACTION_CANCEL to 1_050L,
+                VirtualTouchCancelPlan.ACTION_UP to 1_060L,
+            ),
+            api32Actions,
+        )
+
+        // Case B: Both ACTION_CANCEL and ACTION_UP rejected on display 0 (stream already ended by user tapping Stop)
+        // -> ALREADY_ENDED, zero fault, zero spurious warning.
+        val ended = VirtualTouchCancelExecutor.execute(
+            active = singleContact,
+            allowDefaultDisplay = true,
+            downTimeMs = 1_000L,
+            lastEventTimeMs = 1_020L,
+            clockMs = { 1_080L },
+            injectStep = { _, _ -> false },
+        )
+        assertEquals(VirtualTouchCancelOutcome.ALREADY_ENDED, ended.outcome)
+        assertFalse(ended.fault)
+        assertNull(ended.failureMessage)
+
+        // Case C: Real partial multi-touch failure (POINTER_UP succeeded proving live stream, then ACTION_UP failed)
+        // MUST still fault and report failure even on default display.
+        val multiContacts = mapOf(0 to TouchPoint(100, 200), 1 to TouchPoint(300, 400))
+        val partial = VirtualTouchCancelExecutor.execute(
+            active = multiContacts,
+            allowDefaultDisplay = true,
+            downTimeMs = 2_000L,
+            lastEventTimeMs = 2_010L,
+            clockMs = { 2_050L },
+            injectStep = { step, _ ->
+                // Reject ACTION_CANCEL, accept POINTER_UP(1), reject final ACTION_UP.
+                (step.action and 0xff) == VirtualTouchCancelPlan.ACTION_POINTER_UP
+            },
+        )
+        assertEquals(VirtualTouchCancelOutcome.FAILED, partial.outcome)
+        assertTrue(partial.fault)
+        assertTrue(partial.failureMessage.orEmpty().contains("mid-cancellation"))
     }
 }

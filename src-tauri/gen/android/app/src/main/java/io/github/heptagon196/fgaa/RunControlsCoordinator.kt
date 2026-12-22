@@ -18,6 +18,8 @@ internal class OverlayCoordinatorState<H : Any> {
         private set
     var localShizukuActive: Boolean = false
         private set
+    var localAccessibilityCaptureActive: Boolean = false
+        private set
     var overlayPermissionGranted: Boolean = false
         private set
     var activeHost: H? = null
@@ -48,6 +50,11 @@ internal class OverlayCoordinatorState<H : Any> {
         return reconcile()
     }
 
+    fun setLocalAccessibilityCaptureActive(active: Boolean): Transition<H> {
+        localAccessibilityCaptureActive = active
+        return reconcile()
+    }
+
     fun setOverlayPermissionGranted(granted: Boolean): Transition<H> {
         overlayPermissionGranted = granted
         return reconcile()
@@ -57,7 +64,9 @@ internal class OverlayCoordinatorState<H : Any> {
         val desiredPair: Pair<H?, OverlayHostType> = when {
             localShizukuActive && serviceHost != null && overlayPermissionGranted ->
                 serviceHost to OverlayHostType.APPLICATION_OVERLAY
-            accessibilityHost != null ->
+            localShizukuActive && accessibilityHost != null ->
+                accessibilityHost to OverlayHostType.ACCESSIBILITY_OVERLAY
+            localAccessibilityCaptureActive && accessibilityHost != null ->
                 accessibilityHost to OverlayHostType.ACCESSIBILITY_OVERLAY
             else ->
                 null to OverlayHostType.NONE
@@ -82,6 +91,10 @@ internal object RunControlsCoordinator {
 
     @Volatile private var controls: RunControls? = null
     @Volatile private var activeControlsHost: OverlayHost? = null
+    @Volatile private var foregroundPackage: String = ""
+    @Volatile private var screenInteractive: Boolean = true
+    @Volatile private var screenLocked: Boolean = false
+    @Volatile private var targetPackage: String = ""
 
     private var scheduledRestoreRunnable: Runnable? = null
 
@@ -158,6 +171,94 @@ internal object RunControlsCoordinator {
             }
             applyTransitionOnMain(transition)
         }
+    }
+
+    fun updateLocalAccessibilityOverlayState(active: Boolean) {
+        postOnMain {
+            val transition = synchronized(stateLock) {
+                state.setLocalAccessibilityCaptureActive(active)
+            }
+            applyTransitionOnMain(transition)
+        }
+    }
+
+    fun resetForegroundState() {
+        val changed = synchronized(stateLock) {
+            val same = foregroundPackage.isEmpty() &&
+                screenInteractive &&
+                !screenLocked &&
+                targetPackage.isEmpty()
+            foregroundPackage = ""
+            screenInteractive = true
+            screenLocked = false
+            targetPackage = ""
+            !same
+        }
+        if (changed) {
+            postOnMain {
+                runCatching { controls?.refresh() }
+                    .onFailure { android.util.Log.w("FGAA", "Unable to refresh run controls after foreground reset", it) }
+            }
+        }
+    }
+
+    fun updateForegroundState(
+        packageName: String?,
+        screenInteractive: Boolean,
+        screenLocked: Boolean,
+        targetPackage: String = "",
+    ) {
+        val normalizedPkg = packageName?.trim().orEmpty()
+        val normalizedTarget = targetPackage.trim()
+        val changed = synchronized(stateLock) {
+            val same = this.foregroundPackage == normalizedPkg &&
+                this.screenInteractive == screenInteractive &&
+                this.screenLocked == screenLocked &&
+                this.targetPackage == normalizedTarget
+            if (!same) {
+                this.foregroundPackage = normalizedPkg
+                this.screenInteractive = screenInteractive
+                this.screenLocked = screenLocked
+                this.targetPackage = normalizedTarget
+            }
+            !same
+        }
+        if (changed) {
+            postOnMain {
+                runCatching { controls?.refresh() }
+                    .onFailure { android.util.Log.w("FGAA", "Unable to refresh run controls on foreground state change", it) }
+            }
+        }
+    }
+
+    fun updateForegroundPackage(packageName: String?) {
+        val normalizedPkg = packageName?.trim().orEmpty()
+        val changed = synchronized(stateLock) {
+            if (this.foregroundPackage == normalizedPkg) {
+                false
+            } else {
+                this.foregroundPackage = normalizedPkg
+                true
+            }
+        }
+        if (changed) {
+            postOnMain {
+                runCatching { controls?.refresh() }
+                    .onFailure { android.util.Log.w("FGAA", "Unable to refresh run controls on foreground package change", it) }
+            }
+        }
+    }
+
+    fun shouldShowForForeground(): Boolean = synchronized(stateLock) {
+        OverlayVisibilityPolicy.shouldShowOverlay(
+            foregroundPackage = foregroundPackage,
+            screenInteractive = screenInteractive,
+            screenLocked = screenLocked,
+            inputHidden = false,
+            barrierHidden = false,
+            bridgeOverlayHidden = false,
+            targetPackage = targetPackage,
+        )
     }
 
     fun refresh() {
@@ -250,6 +351,16 @@ internal object RunControlsCoordinator {
         }
         controls = null
         activeControlsHost = null
+
+        if (transition.nextType == OverlayHostType.NONE) {
+            synchronized(stateLock) {
+                foregroundPackage = ""
+                screenInteractive = true
+                screenLocked = false
+                targetPackage = ""
+            }
+            return
+        }
 
         val nextHost = transition.nextHost
         if (nextHost != null && nextHost.isAlive()) {

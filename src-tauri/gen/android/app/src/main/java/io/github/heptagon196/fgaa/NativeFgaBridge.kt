@@ -110,6 +110,16 @@ object NativeFgaBridge {
     fun isRunning() = running.get()
 
     /**
+     * Direct JNI preview-cadence nudge from Rust (`screenshot_service` / `maa_core`) so
+     * `LOCAL_SHIZUKU` idle `实时截图 • LIVE` streams and manual refreshes pump fresh frames
+     * continuously without wasting CPU/battery when no preview is open.
+     */
+    @Suppress("unused")
+    fun bumpLocalShizukuPreview(durationMs: Long) {
+        LocalShizukuCapture.bumpPreviewWindow(durationMs)
+    }
+
+    /**
      * Headless process-survival check invoked from Rust when `MainActivity` is destroyed.
      * Never depends on `MainActivity` or `WebView`.
      */
@@ -171,6 +181,21 @@ object NativeFgaBridge {
             put("cancelled", false)
             put("error", error.message ?: error.javaClass.simpleName)
         }.toString()
+    }
+
+    /**
+     * Direct JNI isolated offscreen hidden WebView reader for Rust `fgaa_web_tools`.
+     * Runs strictly offscreen against `applicationContext` with zero foreground UI interference.
+     */
+    @Suppress("unused")
+    fun fetchIsolatedWebViewJson(payload: String): String = try {
+        check(::applicationContext.isInitialized) { "FGA Android bridge is not initialized" }
+        IsolatedWebViewReader.fetchJson(applicationContext, payload)
+    } catch (error: Exception) {
+        IsolatedWebViewReader.buildResultJson(
+            ok = false,
+            error = error.message ?: error.javaClass.simpleName,
+        )
     }
 
     /**
@@ -430,6 +455,7 @@ object NativeFgaBridge {
     fun run(instanceId: String, context: Long, taskId: Long, node: String,
             name: String, parameter: String, recognitionId: Long): Boolean {
         if (context == 0L || !running.compareAndSet(false, true)) return false
+        LocalShizukuCapture.wakePumpIfActive()
         activeInstance = instanceId
         lastTaskPhase = "running"
         lastStopReason = ""

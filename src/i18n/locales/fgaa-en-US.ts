@@ -918,7 +918,7 @@ export default {
     shizukuNotGranted: 'Not granted',
     shizukuDenied: 'Permission denied',
     grantAction: 'Grant',
-    overlayLabel: 'Overlay permission (once)',
+    overlayLabel: 'Overlay permission',
     overlayReady: 'Ready',
     overlayOptionalHint: 'Needed for floating button; notification controls still work without it',
     overlaySettingsAction: 'Settings',

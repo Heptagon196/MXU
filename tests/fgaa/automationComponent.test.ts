@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AUTOMATION_STATUS_TIMEOUT_MS,
   DEFAULT_ACCELERATOR_CONFIG,
   evaluateAutomationComponentGate,
   formatAcceleratorModeLabel,
@@ -8,6 +9,7 @@ import {
   isAutomationComponentReadyForBoot,
   nextBootAcceleratorConfig,
   resolveUnifiedBootGate,
+  summarizeComponentErrorMessage,
   useAutomationComponentStore,
   validateCustomProxyUrl,
   type AutomationComponentStatus,
@@ -337,4 +339,26 @@ test('offline or download error surfaces failure and allows skipping into app or
       assert.equal(useAutomationComponentStore.getState().bootGateActive, false);
     },
   );
+});
+
+test('status watchdog uses >=5000ms safety margin and summarizeComponentErrorMessage caps 10-file offline URL walls', () => {
+  assert(
+    AUTOMATION_STATUS_TIMEOUT_MS >= 5000,
+    `status timeout (${AUTOMATION_STATUS_TIMEOUT_MS}ms) should allow comfortable safety margin`,
+  );
+
+  // Short messages stay untouched
+  const shortMsg = '网络连接失败：无法连接 GitHub';
+  assert.equal(summarizeComponentErrorMessage(shortMsg), shortMsg);
+
+  // 10-file verbose URL wall gets condensed to first 2 failures + remaining count within maxChars
+  const tenFileWall = Array.from(
+    { length: 10 },
+    (_, i) =>
+      `文件${i + 1} (file_${i + 1}.onnx): [gh-proxy.com] 网络请求失败: error sending request for url (https://gh-proxy.com/https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd468/OCR/ppocr_v4/file_${i + 1}.onnx)`,
+  ).join('；');
+  const condensed = summarizeComponentErrorMessage(tenFileWall, 280);
+  assert(condensed.length <= 280, `condensed length (${condensed.length}) must fit within 280 chars`);
+  assert(condensed.includes('(+8)'), 'must report remaining failed file count (+8)');
+  assert(condensed.includes('文件1'), 'must retain first failed item label');
 });

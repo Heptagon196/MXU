@@ -2503,6 +2503,8 @@ pub fn post_screencap_impl(state: &MaaState, instance_id: &str) -> Result<i64, S
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(instance_id).ok_or("Instance not found")?;
     instance.validate_native_capture()?;
+    #[cfg(target_os = "android")]
+    crate::fgaa_android_host::nudge_local_shizuku_preview(5_000);
     let controller = instance
         .controller
         .as_ref()
@@ -2521,6 +2523,8 @@ pub fn get_cached_image_impl(state: &MaaState, instance_id: &str) -> Result<Stri
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(instance_id).ok_or("Instance not found")?;
     instance.validate_native_capture()?;
+    #[cfg(target_os = "android")]
+    crate::fgaa_android_host::nudge_local_shizuku_preview(5_000);
     let controller = instance
         .controller
         .as_ref()

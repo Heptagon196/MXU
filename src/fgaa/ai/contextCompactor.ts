@@ -73,6 +73,8 @@ interface AtomicGroup {
 
 const IMAGE_TOKEN_ESTIMATE = 768;
 const LARGE_TOOL_RESULT_CHAR_THRESHOLD = 1400;
+const ACTIVE_TOOL_RESULT_HARD_CHAR_CAP = 16_000;
+const ACTIVE_TOOL_RESULT_PREVIEW_CHARS = 3_600;
 const CONSTRAINT_PATTERN = /(不吃苹果|禁[用止]|绝不|不要|只刷|硬限制|不消耗圣晶石|六加成|6加成|no_sq|no_apple)/i;
 const COMPLETED_ACTION_PATTERN = /(已完成换人|换人已完成|已确认换人|orderChange.*confirmed|已结算|completed_do_not_replay)/i;
 const ARTIFACT_REF_PATTERN = /\bart_[a-z]+_\d+_[0-9a-f]{8}\b/g;
@@ -180,13 +182,73 @@ function groupMessagesAtomically(conversation: AgentMessage[]): AtomicGroup[] {
   return groups;
 }
 
+function buildDeterministicSegmentSummary(segment: AtomicGroup[], maxChars = 480): string {
+  const lines: string[] = [];
+  for (const group of segment) {
+    for (const msg of group.messages) {
+      if (msg.role === 'user') {
+        const text = extractTextFromMessage(msg).replace(/\s+/g, ' ').trim();
+        if (text) lines.push(`用户：${text.slice(0, 80)}`);
+      } else if (msg.role === 'assistant') {
+        const blocks = Array.isArray((msg as AssistantMessage).content)
+          ? (msg as AssistantMessage).content
+          : [];
+        const toolCalls = blocks
+          .filter((b): b is Extract<typeof b, { type: 'toolCall' }> => b.type === 'toolCall')
+          .map((b) => b.name);
+        const text = blocks
+          .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+          .map((b) => b.text)
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (toolCalls.length > 0) {
+          lines.push(`调用：${toolCalls.join(',')}`);
+        }
+        if (text) {
+          lines.push(`助手：${text.slice(0, 80)}`);
+        }
+      } else if (msg.role === 'toolResult') {
+        const tr = msg as ToolResultMessage;
+        const raw = extractTextFromMessage(tr).trim();
+        let brief = raw.replace(/\s+/g, ' ').slice(0, 80);
+        try {
+          const parsed = JSON.parse(raw) as {
+            status?: string;
+            summary?: string;
+            artifactRef?: string;
+            failureReason?: string;
+          };
+          const parts = [
+            parsed.status ? `${parsed.status}` : '',
+            parsed.summary ? parsed.summary.slice(0, 60) : '',
+            parsed.artifactRef ? parsed.artifactRef : '',
+            parsed.failureReason ? parsed.failureReason.slice(0, 40) : '',
+          ].filter(Boolean);
+          if (parts.length > 0) brief = parts.join(' | ');
+        } catch {
+          // keep truncated plain text
+        }
+        lines.push(`结果(${tr.toolName})：${brief}`);
+      }
+    }
+  }
+  const deduped: string[] = [];
+  for (const line of lines) {
+    if (deduped[deduped.length - 1] !== line) deduped.push(line);
+  }
+  return deduped.join('\n').slice(0, Math.max(80, maxChars)).trim();
+}
+
 /**
  * Step 2: Local zero-LLM reduction before any summarization model call:
  * - Strip spent images (and strip ALL images if image grant was revoked or disallowed).
- * - Compact oversized tool results (e.g. 1,000+ simulation rows / inventory dumps) into
+ * - Preserve unread active tool results at the tail of conversation so the model always sees
+ *   its latest tool outputs (e.g. `catalog.resolve` candidates, `web.find` snippets) before answering.
+ * - Compact historical oversized tool results (e.g. 1,000+ simulation rows / inventory dumps) into
  *   concise summary + versioned ArtifactRef in ArtifactStore.
  * - Trim completed earlier `skills.open` instruction bodies while keeping active skill name.
- * - Deduplicate repeated identical read-only toolResult payloads.
+ * - Deduplicate repeated identical historical read-only toolResult payloads.
  */
 function applyLocalReduction(
   conversation: AgentMessage[],
@@ -195,6 +257,8 @@ function applyLocalReduction(
     artifacts: ArtifactStore;
     allowImages: boolean;
     imageGrantRevoked?: boolean;
+    budgetTokens?: number;
+    forceMoreAggressive?: boolean;
   },
 ): { messages: AgentMessage[]; reductions: number; imagesStripped: number } {
   let reductions = 0;
@@ -208,6 +272,23 @@ function applyLocalReduction(
       break;
     }
   }
+
+  // Trailing toolResult messages after the last non-toolResult message are unread active outputs
+  // from the current turn that the model has not seen or answered yet.
+  let latestNonToolResultIdx = -1;
+  for (let i = conversation.length - 1; i >= 0; i -= 1) {
+    if (conversation[i].role !== 'toolResult') {
+      latestNonToolResultIdx = i;
+      break;
+    }
+  }
+  const activeToolCharCap = opts.budgetTokens
+    ? Math.max(480, Math.min(ACTIVE_TOOL_RESULT_HARD_CHAR_CAP, Math.floor(opts.budgetTokens * 0.85)))
+    : ACTIVE_TOOL_RESULT_HARD_CHAR_CAP;
+  const activeToolPreviewChars = Math.min(
+    ACTIVE_TOOL_RESULT_PREVIEW_CHARS,
+    Math.max(180, Math.floor(activeToolCharCap * 0.45)),
+  );
 
   // Find latest skills.open index so earlier spent skill instructions can be trimmed
   let latestSkillOpenIdx = -1;
@@ -223,11 +304,16 @@ function applyLocalReduction(
   const out: AgentMessage[] = conversation.map((orig, idx) => {
     const cloned = structuredClone(orig);
 
-    // 1. Strip spent or revoked images
+    // 1. Strip spent or revoked images (preserve unread active toolResult images such as game.capture
+    // until the model reads them, then strip on subsequent turns once consumed)
     if (Array.isArray((cloned as Message).content)) {
       const blocks = (cloned as { content: Array<{ type: string; text?: string }> }).content;
+      const isUnreadActiveToolResult =
+        cloned.role === 'toolResult' && idx > latestNonToolResultIdx;
       const keepImageHere =
-        idx === latestUserIdx && opts.allowImages && !opts.imageGrantRevoked;
+        (idx === latestUserIdx || isUnreadActiveToolResult) &&
+        opts.allowImages &&
+        !opts.imageGrantRevoked;
       if (!keepImageHere && blocks.some((b) => b.type === 'image')) {
         (cloned as { content: Array<{ type: string; text?: string }> }).content = blocks.map((b) => {
           if (b.type === 'image') {
@@ -249,9 +335,16 @@ function applyLocalReduction(
     if (cloned.role === 'toolResult') {
       const tr = cloned as ToolResultMessage;
       const fullText = extractTextFromMessage(tr);
+      const isUnreadActiveResult = idx > latestNonToolResultIdx;
 
-      // 2a. Trim spent earlier skills.open instructions
-      if (tr.toolName === 'skills.open' && idx < latestSkillOpenIdx && fullText.length > 360) {
+      // 2a. Trim spent earlier skills.open instructions (or current one under tight small-window pressure)
+      if (
+        tr.toolName === 'skills.open' &&
+        (idx < latestSkillOpenIdx ||
+          opts.forceMoreAggressive ||
+          (opts.budgetTokens !== undefined && opts.budgetTokens < 1200)) &&
+        fullText.length > 360
+      ) {
         try {
           const parsed = JSON.parse(fullText) as {
             summary?: { id?: string; title?: string };
@@ -273,7 +366,67 @@ function applyLocalReduction(
         }
       }
 
-      // 2b. Compact oversized simulation/inventory/board/log payloads into summary + ArtifactRef
+      // 2b. Never strip unread active tool results before the model has seen them unless
+      // they exceed the budget-scaled active-turn safety cap (in which case keep a readable preview).
+      if (isUnreadActiveResult) {
+        if (!opts.forceMoreAggressive && fullText.length <= activeToolCharCap) {
+          return tr;
+        }
+        if (fullText.length > activeToolCharCap || opts.forceMoreAggressive) {
+          let summary = `${tr.toolName} 返回大体积结果 (${fullText.length} chars)`;
+          let refId: string | undefined;
+          let status = 'ok';
+          try {
+            const parsed = JSON.parse(fullText) as {
+              status?: string;
+              summary?: string;
+              artifactRef?: string;
+            };
+            status = parsed.status ?? 'ok';
+            summary = parsed.summary ?? summary;
+            refId = parsed.artifactRef;
+            if (!refId) {
+              const stored = opts.artifacts.put({
+                type: 'RunEvidence',
+                scope: opts.scope,
+                summary: `当前轮大结果归档：${tr.toolName} (${summary.slice(0, 80)})`,
+                source: `compactor:${tr.toolName}`,
+                data: parsed,
+              });
+              refId = stored.refId;
+            }
+          } catch {
+            const stored = opts.artifacts.put({
+              type: 'RunEvidence',
+              scope: opts.scope,
+              summary: `当前轮大结果归档：${tr.toolName}`,
+              source: `compactor:${tr.toolName}`,
+              data: { rawLength: fullText.length, preview: fullText.slice(0, activeToolPreviewChars) },
+            });
+            refId = stored.refId;
+          }
+          const keptImages = Array.isArray(tr.content)
+            ? tr.content.filter((b) => b.type === 'image')
+            : [];
+          tr.content = [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                status,
+                truncatedActiveResult: true,
+                summary,
+                artifactRef: refId,
+                readablePreview: fullText.slice(0, activeToolPreviewChars),
+              }),
+            },
+            ...keptImages,
+          ];
+          reductions += 1;
+        }
+        return tr;
+      }
+
+      // 2c. Compact historical oversized simulation/inventory/board/log payloads into summary + ArtifactRef
       if (fullText.length > LARGE_TOOL_RESULT_CHAR_THRESHOLD) {
         let summary = `${tr.toolName} 返回大体积结果 (${fullText.length} chars)`;
         let refId: string | undefined;
@@ -332,7 +485,7 @@ function applyLocalReduction(
         }
       }
 
-      // 2c. Deduplicate identical repeated read-only tool outputs
+      // 2d. Deduplicate identical repeated historical read-only tool outputs
       const dedupeKey = `${tr.toolName}:${fullText}`;
       const priorCallId = seenReadOnlyPayloads.get(dedupeKey);
       if (priorCallId && fullText.length > 160) {
@@ -447,10 +600,12 @@ export class ContextCompactor {
     const rawConversation = messages.filter((m) => m.role !== 'system');
 
     // Step 0: Apply prior checkpoint if resuming a task with already-covered messages
+    // Guard: reject any corrupted/empty checkpoint so history is never wiped silently.
     let effectiveConversation = rawConversation;
     let checkpointPrefix: AgentMessage[] = [];
     if (
       this.checkpoint &&
+      this.checkpoint.summaryText.trim().length > 0 &&
       this.checkpoint.coveredMessageCount > 0 &&
       this.checkpoint.coveredMessageCount <= rawConversation.length
     ) {
@@ -464,6 +619,8 @@ export class ContextCompactor {
       artifacts: opts.artifacts,
       allowImages: opts.allowImages,
       imageGrantRevoked: opts.imageGrantRevoked,
+      budgetTokens,
+      forceMoreAggressive,
     });
     this.stats.imagesStripped += local.imagesStripped;
 
@@ -632,11 +789,27 @@ export class ContextCompactor {
 
         this.stats.summaryCalls += 1;
         this.stats.summarySegmentsProcessed += 1;
-        rollingSummary = resp.content.trim() || rollingSummary;
+        const modelSummary = (resp.content ?? '').trim();
+        if (modelSummary.length > 0) {
+          rollingSummary = modelSummary;
+        } else {
+          const maxFallbackChars = Math.min(600, Math.max(120, Math.floor(budgetTokens * 0.22)));
+          const fallbackSummary = buildDeterministicSegmentSummary(segment, maxFallbackChars);
+          const merged = [rollingSummary, fallbackSummary].filter(Boolean).join('\n').trim();
+          rollingSummary =
+            merged.length > maxFallbackChars ? merged.slice(merged.length - maxFallbackChars).trim() : merged;
+        }
         coveredDeltaMsgs += segment.reduce((acc, g) => acc + g.messages.length, 0);
       }
 
-      // Only advance checkpoint AFTER all segments succeed!
+      // Never commit a compaction checkpoint with an empty summaryText
+      if (!rollingSummary.trim()) {
+        this.checkpoint = previousCheckpoint;
+        this.stats.checkpoint = previousCheckpoint ? structuredClone(previousCheckpoint) : null;
+        throw new Error('COMPACTION_EMPTY_SUMMARY: Summarizer produced empty summary text');
+      }
+
+      // Only advance checkpoint AFTER all segments succeed and produce non-empty summary!
       const nextCheckpoint: CompactionCheckpoint = {
         version: (previousCheckpoint?.version ?? 0) + 1,
         summaryText: rollingSummary,

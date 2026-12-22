@@ -173,6 +173,107 @@ const PRIVATE_URL_PATTERNS = [
   /^https?:\/\/(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0|\[::1\]|172\.(1[6-9]|2\d|3[0-1])\.)/i,
 ];
 
+export interface WebFindCompactionOptions {
+  maxParagraphMatches?: number;
+  maxTableMatches?: number;
+  maxExcerptChars?: number;
+  maxContextItemChars?: number;
+}
+
+function clipAroundKeyword(text: string, keyword: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const terms = keyword
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const lower = text.toLowerCase();
+  let idx = -1;
+  for (const term of terms) {
+    const pos = lower.indexOf(term.toLowerCase());
+    if (pos >= 0) {
+      idx = pos;
+      break;
+    }
+  }
+  if (idx < 0) {
+    return `${text.slice(0, Math.max(1, maxChars - 1))}…`;
+  }
+  const half = Math.floor(maxChars / 2);
+  let start = Math.max(0, idx - half);
+  let end = Math.min(text.length, start + maxChars);
+  if (end - start < maxChars && start > 0) {
+    start = Math.max(0, end - maxChars);
+  }
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < text.length ? '…' : '';
+  const innerBudget = Math.max(1, maxChars - prefix.length - suffix.length);
+  return `${prefix}${text.slice(start, start + innerBudget)}${suffix}`;
+}
+
+/**
+ * Caps per-match excerpt length (~240 chars centered on the keyword) and match counts
+ * so `web.find` snippets stay readable inside model context without tripping ContextCompactor.
+ */
+export function compactWebFindOutput(
+  found: WebFindOutput,
+  opts?: WebFindCompactionOptions,
+): WebFindOutput & {
+  totalParagraphMatches: number;
+  totalTableMatches: number;
+  truncated: boolean;
+} {
+  const maxParagraphMatches = opts?.maxParagraphMatches ?? 8;
+  const maxTableMatches = opts?.maxTableMatches ?? 6;
+  const maxExcerptChars = opts?.maxExcerptChars ?? 240;
+  const maxContextItemChars = opts?.maxContextItemChars ?? 160;
+  const maxCellChars = 80;
+
+  const totalParagraphMatches = found.paragraphMatches.length;
+  const totalTableMatches = found.tableMatches.length;
+  let truncated =
+    totalParagraphMatches > maxParagraphMatches || totalTableMatches > maxTableMatches;
+
+  const paragraphMatches = found.paragraphMatches.slice(0, maxParagraphMatches).map((m) => {
+    const clippedText = clipAroundKeyword(m.matchedText, found.keyword, maxExcerptChars);
+    if (clippedText.length < m.matchedText.length) truncated = true;
+    const clipCtx = (list: string[]) =>
+      list.slice(0, 2).map((line) => {
+        if (line.length <= maxContextItemChars) return line;
+        truncated = true;
+        return `${line.slice(0, maxContextItemChars - 1)}…`;
+      });
+    return {
+      ...m,
+      matchedText: clippedText,
+      contextBefore: clipCtx(m.contextBefore ?? []),
+      contextAfter: clipCtx(m.contextAfter ?? []),
+    };
+  });
+
+  const tableMatches = found.tableMatches.slice(0, maxTableMatches).map((t) => {
+    const clipCells = (cells: string[]) =>
+      cells.slice(0, 10).map((cell) => {
+        if (cell.length <= maxCellChars) return cell;
+        truncated = true;
+        return `${cell.slice(0, maxCellChars - 1)}…`;
+      });
+    return {
+      ...t,
+      headers: clipCells(t.headers ?? []),
+      row: clipCells(t.row ?? []),
+    };
+  });
+
+  return {
+    ...found,
+    paragraphMatches,
+    tableMatches,
+    totalParagraphMatches,
+    totalTableMatches,
+    truncated,
+  };
+}
+
 export function validatePublicWebUrlClientSide(rawUrl: string): { ok: boolean; reason?: string } {
   const trimmed = rawUrl.trim();
   if (!/^https?:\/\//i.test(trimmed)) {
@@ -231,18 +332,25 @@ export function registerWebTools(
     name: 'web.search',
     label: tai('ai.tools.web.searchLabel', '联网检索公开来源'),
     description:
-      'Search public web sources via Rust host websearch-rs (auto order: Bing -> Baidu -> Sogou, stopping once relevant evidence is obtained; CAPTCHA pauses only that source with cooldown). Sends only public search terms (no account/inventory/private chat). Summary hits require web.read + web.find to confirm.',
+      'Search public web sources via isolated hidden WebView & Rust host (auto order: Baidu -> Bing for general queries; Mooncell API -> Bing -> Baidu for fgo.wiki; Bing -> Baidu for other site: queries; stopping once relevant evidence is obtained; CAPTCHA pauses only that source with cooldown). Sends only public search terms (no account/inventory/private chat). Summary hits require web.read + web.find to confirm.',
     effect: 'network_public_read',
     allowedScopes: ['chat', 'mcp'],
     parameters: {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Concise public search keywords only (no personal/account info)' },
-        language: { type: 'string' },
-        market: { type: 'string' },
+        language: { type: 'string', description: 'Optional language code e.g. zh, ja, en' },
+        market: {
+          type: 'string',
+          description: 'Optional market code in REGION-lang format: CN-zh, JP-ja, US-en, TW-zh, KR-ko (defaults from active server)',
+        },
         site: { type: 'string', description: 'Optional public domain filter e.g. game.bilibili.com or fgo.wiki' },
-        maxResults: { type: 'number' },
-        engines: { type: 'array', items: { type: 'string' } },
+        maxResults: { type: 'number', description: 'Max merged hits (1..20, default 8)' },
+        engines: {
+          type: 'array',
+          description: 'Optional explicit engine order (auto defaults to Baidu -> Bing, or Mooncell/Bing first for site: queries; sogou available only when explicitly specified)',
+          items: { type: 'string' },
+        },
       },
       required: ['query'],
       additionalProperties: false,
@@ -315,14 +423,17 @@ export function registerWebTools(
     name: 'web.read',
     label: tai('ai.tools.web.readLabel', '读取公开网页原文与表格'),
     description:
-      'Fetch and parse a static public webpage (preserving headings, Chinese encoding, tables, and citations) into a cached docId for web.find. Rejects local files, private IPs, and credentials.',
+      'Fetch and parse a static public webpage (preserving headings, Chinese encoding, tables, and citations) into a cached docId for web.find. Default maxBytes is 2097152 (2 MiB); omit maxBytes or keep >= 1048576 (1 MiB) for Wiki pages (e.g. fgo.wiki / Mooncell). Rejects local files, private IPs, and credentials.',
     effect: 'network_public_read',
     allowedScopes: ['chat', 'mcp'],
     parameters: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'Public http/https URL from search hit or player input' },
-        maxBytes: { type: 'number' },
+        maxBytes: {
+          type: 'number',
+          description: 'Optional download byte limit (default 2097152 = 2 MiB; do NOT lower below 1048576 / 1 MiB for Wiki pages)',
+        },
       },
       required: ['url'],
       additionalProperties: false,
@@ -445,10 +556,11 @@ export function registerWebTools(
           keyword: p.keyword,
           contextLines: Math.max(0, Math.min(6, Math.floor(p.contextLines ?? 2))),
         });
+        const compacted = compactWebFindOutput(found);
         return {
           status: 'ok',
-          summary: found.note,
-          data: found,
+          summary: compacted.note,
+          data: compacted,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

@@ -118,6 +118,8 @@ const REQUIRED_DATA_KEYS: &[&str] = &[
     "wiki.commandCodes",
     "wars",
     "events",
+    "dropData",
+    "questPhases",
 ];
 
 // ============================================================================
@@ -222,6 +224,21 @@ impl Default for ChaldeaDataStatus {
             cache_size_bytes: 0,
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChaldeaUpdateCheckResult {
+    pub ok: bool,
+    pub has_update: bool,
+    pub has_local_data: bool,
+    pub local_version: i64,
+    pub remote_version: i64,
+    pub updated_utc: Option<String>,
+    pub pending_files: usize,
+    pub estimated_bytes: u64,
+    pub mirror_cn: bool,
+    pub message: String,
 }
 
 fn deserialize_version_files<'de, D>(deserializer: D) -> Result<Vec<VersionFileEntry>, D::Error>
@@ -1310,6 +1327,11 @@ pub(crate) fn chaldea_root_dir() -> Result<PathBuf, String> {
     Ok(root)
 }
 
+fn chaldea_root_dir_readonly() -> Result<PathBuf, String> {
+    let data_dir = crate::commands::utils::get_app_data_dir()?;
+    Ok(data_dir.join("chaldea-data"))
+}
+
 fn emit_status(app: Option<&AppHandle>, st: &ChaldeaDataStatus) {
     if let Some(handle) = app {
         let target = crate::commands::utils::active_app_handle(handle);
@@ -1645,6 +1667,243 @@ pub(crate) fn build_http_client() -> Result<reqwest::Client, String> {
         .timeout(std::time::Duration::from_secs(45))
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {e}"))
+}
+
+fn build_check_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent("FGAA/0.1 (ChaldeaNativeEngine)")
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {e}"))
+}
+
+fn read_local_chaldea_state(root: &Path) -> (bool, i64) {
+    let version_path = root.join("version.json");
+    let index_path = root.join("index.v1.json");
+    let raw_dir = root.join("raw");
+
+    let version_ts = fs::read_to_string(&version_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<VersionManifest>(&s).ok())
+        .map(|m| m.timestamp)
+        .filter(|&ts| ts > 0);
+
+    if let Some(ts) = version_ts {
+        let has_local = index_path.is_file() || raw_dir.is_dir();
+        return (has_local, ts);
+    }
+
+    if index_path.is_file() {
+        if let Ok(raw) = fs::read(&index_path) {
+            if let Ok(compiled) = serde_json::from_slice::<CompiledWikiIndex>(&raw) {
+                if compiled.data_version > 0
+                    && !compiled.servants.is_empty()
+                    && !compiled.items.is_empty()
+                {
+                    return (true, compiled.data_version);
+                }
+            }
+        }
+    }
+
+    (false, 0)
+}
+
+async fn fetch_manifest_only(
+    client: &reqwest::Client,
+    base_url: &str,
+) -> Result<VersionManifest, String> {
+    let url = format!("{}/version.json", base_url.trim_end_matches('/'));
+    let resp = client
+        .get(&url)
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        .send()
+        .await
+        .map_err(|e| format!("Request failed ({url}): {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} for {url}", resp.status()));
+    }
+    let is_gzip = resp
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_ascii_lowercase().contains("gzip"))
+        .unwrap_or(false);
+    let raw = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Read body failed ({url}): {e}"))?;
+    let bytes = if is_gzip || (raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b) {
+        let mut decoder = GzDecoder::new(&raw[..]);
+        let mut out = Vec::with_capacity(raw.len() * 4);
+        decoder
+            .read_to_end(&mut out)
+            .map_err(|e| format!("gzip decode failed for {url}: {e}"))?;
+        out
+    } else {
+        raw.to_vec()
+    };
+    serde_json::from_slice::<VersionManifest>(&bytes)
+        .map_err(|e| format!("Invalid version.json: {e}"))
+}
+
+fn evaluate_update_against_manifest(
+    root: &Path,
+    manifest: &VersionManifest,
+    mirror_cn: bool,
+) -> ChaldeaUpdateCheckResult {
+    let (has_local_data, local_version) = read_local_chaldea_state(root);
+    let raw_dir = root.join("raw");
+    let required_files: Vec<&VersionFileEntry> = manifest
+        .files
+        .iter()
+        .filter(|f| is_required_file(f))
+        .collect();
+
+    let mut pending_files: usize = 0;
+    let mut estimated_bytes: u64 = 0;
+    for entry in &required_files {
+        let local_path = raw_dir.join(&entry.filename);
+        if !file_matches_size(&local_path, entry) {
+            pending_files += 1;
+            let file_bytes = if entry.size > 0 {
+                entry.size
+            } else {
+                entry.min_size
+            };
+            estimated_bytes = estimated_bytes.saturating_add(file_bytes);
+        }
+    }
+
+    let remote_version = manifest.timestamp;
+    let version_newer = remote_version > local_version && remote_version > 0;
+    let has_update = !has_local_data || version_newer || pending_files > 0;
+    let updated_utc = {
+        let trimmed = manifest.utc.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
+
+    let lang = crate::app_lang::current_app_lang();
+    let message = if !has_local_data {
+        crate::app_lang::tr(
+            "尚未下载图鉴数据",
+            "尚未下載圖鑑資料",
+            "Wiki data not downloaded yet",
+            "図鑑データはまだダウンロードされていません",
+            "도감 데이터가 아직 다운로드되지 않았습니다",
+        )
+        .to_string()
+    } else if has_update {
+        match lang {
+            crate::app_lang::AppLang::ZhCn => {
+                format!("发现图鉴数据更新（{pending_files} 个文件待更新）")
+            }
+            crate::app_lang::AppLang::ZhTw => {
+                format!("發現圖鑑資料更新（{pending_files} 個檔案待更新）")
+            }
+            crate::app_lang::AppLang::EnUs => {
+                format!("Wiki data update available ({pending_files} files pending)")
+            }
+            crate::app_lang::AppLang::JaJp => {
+                format!("図鑑データの更新があります（{pending_files} 件のファイル）")
+            }
+            crate::app_lang::AppLang::KoKr => {
+                format!("도감 데이터 업데이트 가능 ({pending_files}개 파일 대기 중)")
+            }
+        }
+    } else {
+        crate::app_lang::tr(
+            "当前已是最新图鉴数据",
+            "目前已是最新圖鑑資料",
+            "Wiki data is already up to date",
+            "図鑑データはすでに最新です",
+            "도감 데이터가 이미 최신 상태입니다",
+        )
+        .to_string()
+    };
+
+    ChaldeaUpdateCheckResult {
+        ok: true,
+        has_update,
+        has_local_data,
+        local_version,
+        remote_version,
+        updated_utc,
+        pending_files,
+        estimated_bytes,
+        mirror_cn,
+        message,
+    }
+}
+
+/// Strictly read-only manifest check: fetches ONLY `<base_url>/version.json` (15s timeout),
+/// compares against local cache under `root`, and never writes to disk or downloads raw files.
+pub async fn check_update_against_base_url(
+    root: &Path,
+    base_url: &str,
+    mirror_cn: bool,
+) -> Result<ChaldeaUpdateCheckResult, String> {
+    let client = build_check_http_client()?;
+    let manifest = fetch_manifest_only(&client, base_url).await?;
+    Ok(evaluate_update_against_manifest(root, &manifest, mirror_cn))
+}
+
+async fn check_update_with_hosts(
+    root: &Path,
+    use_cn: bool,
+    host_cn: &str,
+    host_global: &str,
+) -> ChaldeaUpdateCheckResult {
+    let primary_host = if use_cn { host_cn } else { host_global };
+    match check_update_against_base_url(root, primary_host, use_cn).await {
+        Ok(res) => res,
+        Err(primary_err) => {
+            if use_cn && host_cn != host_global {
+                log::warn!(
+                    "[chaldea] CN mirror version.json check failed ({primary_err}), falling back to global host {host_global}"
+                );
+                match check_update_against_base_url(root, host_global, false).await {
+                    Ok(res) => res,
+                    Err(fb_err) => {
+                        let (has_local_data, local_version) = read_local_chaldea_state(root);
+                        ChaldeaUpdateCheckResult {
+                            ok: false,
+                            has_update: false,
+                            has_local_data,
+                            local_version,
+                            remote_version: 0,
+                            updated_utc: None,
+                            pending_files: 0,
+                            estimated_bytes: 0,
+                            mirror_cn: use_cn,
+                            message: format!(
+                                "Failed checking version.json (CN: {primary_err}; Global: {fb_err})"
+                            ),
+                        }
+                    }
+                }
+            } else {
+                let (has_local_data, local_version) = read_local_chaldea_state(root);
+                ChaldeaUpdateCheckResult {
+                    ok: false,
+                    has_update: false,
+                    has_local_data,
+                    local_version,
+                    remote_version: 0,
+                    updated_utc: None,
+                    pending_files: 0,
+                    estimated_bytes: 0,
+                    mirror_cn: use_cn,
+                    message: format!("Failed checking version.json: {primary_err}"),
+                }
+            }
+        }
+    }
 }
 
 async fn fetch_bytes_gzip(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
@@ -17045,7 +17304,8 @@ pub fn query_catalog_impl(req: CatalogQueryRequest) -> Result<Value, String> {
         .map(|ids| ids.iter().copied().filter(|id| !existing_ids.contains(id)).collect())
         .unwrap_or_default();
 
-    let q_lower = search.trim().to_lowercase();
+    let q_norm = normalize_catalog_search_text(&search);
+    let q_compact = q_norm.replace(' ', "");
     let filtered: Vec<Value> = rows
         .into_iter()
         .filter(|row| {
@@ -17060,13 +17320,17 @@ pub fn query_catalog_impl(req: CatalogQueryRequest) -> Result<Value, String> {
                     return false;
                 }
             }
-            if q_lower.is_empty() {
+            if q_norm.is_empty() {
                 return true;
             }
             let matches_text = |v: Option<&Value>| -> bool {
                 match v {
-                    Some(Value::String(s)) => s.to_lowercase().contains(&q_lower),
-                    Some(Value::Number(n)) => n.to_string().contains(&q_lower),
+                    Some(Value::String(s)) => {
+                        let cand = normalize_catalog_search_text(s);
+                        cand.contains(&q_norm)
+                            || (!q_compact.is_empty() && cand.replace(' ', "").contains(&q_compact))
+                    }
+                    Some(Value::Number(n)) => n.to_string().contains(&q_compact),
                     _ => false,
                 }
             };
@@ -18487,6 +18751,28 @@ pub fn chaldea_data_status() -> ChaldeaDataStatus {
 }
 
 #[tauri::command]
+pub async fn chaldea_check_update(
+    mirror_cn: Option<bool>,
+) -> Result<ChaldeaUpdateCheckResult, String> {
+    let root = chaldea_root_dir_readonly()?;
+    let use_cn = mirror_cn.unwrap_or_else(|| {
+        settings_lock()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|s| s.data)
+            .unwrap_or_else(|| {
+                fs::read_to_string(root.join("settings.json"))
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<ChaldeaSettings>(&s).ok())
+                    .map(|s| s.data)
+                    .unwrap_or_else(|| ChaldeaSettings::default().data)
+            })
+    });
+    Ok(check_update_with_hosts(&root, use_cn, DATA_HOST_CN, DATA_HOST_GLOBAL).await)
+}
+
+#[tauri::command]
 pub async fn chaldea_sync_data(
     app: AppHandle,
     force: Option<bool>,
@@ -18602,6 +18888,1126 @@ pub fn chaldea_get_skill_detail(
 #[tauri::command]
 pub fn chaldea_query_catalog(query: CatalogQueryRequest) -> Result<Value, String> {
     query_catalog_impl(query)
+}
+
+/// Normalize CJK/fullwidth brackets (`〔〕`, `（）`, `【】`, `［］`, `「」` -> `()`),
+/// katakana middle dots (`・`/`･` -> `·`), and whitespace for catalog search matching so
+/// queries like `"美杜莎〔Saber〕"` reliably match `"美杜莎(Saber)"`.
+pub fn normalize_catalog_search_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_space = false;
+    for ch in input.trim().chars() {
+        let mapped = match ch {
+            '〔' | '（' | '【' | '［' | '〈' | '《' | '「' => '(',
+            '〕' | '）' | '】' | '］' | '〉' | '》' | '」' => ')',
+            '　' => ' ',
+            '・' | '･' => '·',
+            c => c,
+        };
+        if mapped.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            prev_space = false;
+            for lc in mapped.to_lowercase() {
+                out.push(lc);
+            }
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPlannerDatasetRequest {
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub servant_ids: Option<Vec<i64>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPlannerShopItem {
+    pub item_id: String,
+    pub name: String,
+    pub quantity: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPlannerWaveEnemy {
+    pub name: String,
+    pub hp: i64,
+    pub class_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traits: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPlannerQuestWave {
+    pub wave: i64,
+    pub enemies: Vec<AiPlannerWaveEnemy>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPlannerFarmingQuest {
+    pub quest_id: i64,
+    pub phase: i64,
+    pub name: String,
+    pub ap_cost: i64,
+    pub sample_count: i64,
+    pub drops_per_run: BTreeMap<String, f64>,
+    pub repeatable: bool,
+    pub route_supported: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waves: Vec<AiPlannerQuestWave>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPlannerEventItem {
+    pub event_id: String,
+    pub region: String,
+    pub name: String,
+    pub start_at: Option<String>,
+    pub end_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exchange_end_at: Option<String>,
+    pub confidence: String,
+    pub source_ref: String,
+    pub data_version: String,
+    pub checked_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inference_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_farming_difficulties: Vec<String>,
+    pub shop_items: Vec<AiPlannerShopItem>,
+    pub farming_quests: Vec<AiPlannerFarmingQuest>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPlannerMaterialEntry {
+    pub name: String,
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPlannerGrowthStage {
+    pub items: BTreeMap<String, AiPlannerMaterialEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPlannerServantGrowthTable {
+    pub servant_id: i64,
+    pub name: String,
+    pub rarity: i64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ascension_stages: Vec<AiPlannerGrowthStage>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skill_stages: Vec<AiPlannerGrowthStage>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub append_skill_stages: Vec<AiPlannerGrowthStage>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPlannerDatasetPayload {
+    pub region: String,
+    pub data_version: String,
+    pub checked_at: String,
+    pub drop_data_available: bool,
+    pub events: Vec<AiPlannerEventItem>,
+    pub permanent_quests: Vec<AiPlannerFarmingQuest>,
+    pub servant_growth_tables: BTreeMap<String, AiPlannerServantGrowthTable>,
+}
+
+static AI_PLANNER_DATASET_CACHE: OnceLock<RwLock<HashMap<(i64, String), AiPlannerDatasetPayload>>> =
+    OnceLock::new();
+
+fn normalize_planner_region(raw: Option<&str>) -> (&'static str, &'static str) {
+    match raw.unwrap_or("CN").trim().to_ascii_uppercase().as_str() {
+        "JP" => ("JP", "jp"),
+        "NA" | "EN" | "US" => ("NA", "na"),
+        "TW" => ("TW", "tw"),
+        "KR" => ("KR", "kr"),
+        _ => ("CN", "cn"),
+    }
+}
+
+fn unix_ts_to_iso_utc(ts: i64) -> Option<String> {
+    if ts < MIN_VALID_FGO_RELEASE_TS {
+        return None;
+    }
+    chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)
+        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+fn load_war_release_map(raw_dir: &Path) -> HashMap<String, HashSet<i64>> {
+    let mut out: HashMap<String, HashSet<i64>> = HashMap::new();
+    for (_, p) in collect_shard_files(raw_dir, "mappingData.") {
+        if let Ok(Value::Object(map)) = read_json_file(&p) {
+            if let Some(Value::Object(wr)) = map.get("war_release") {
+                for (reg, arr_val) in wr {
+                    if let Some(arr) = arr_val.as_array() {
+                        let set = out.entry(reg.to_ascii_uppercase()).or_default();
+                        for v in arr {
+                            if let Some(id) = v.as_i64() {
+                                set.insert(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Parse optional `raw/dropData.json` into `questId -> (sampleCount, dropsPerRunByItemId)`.
+fn load_drop_data_map(raw_dir: &Path) -> (bool, HashMap<i64, (i64, BTreeMap<String, f64>)>) {
+    let path = raw_dir.join("dropData.json");
+    let Ok(val) = read_json_file(&path) else {
+        return (false, HashMap::new());
+    };
+    let mut out: HashMap<i64, (i64, BTreeMap<String, f64>)> = HashMap::new();
+
+    // 1. domusAurea matrix (main-story permanent free quests)
+    if let Some(domus) = val.get("domusAurea").and_then(|v| v.as_object()) {
+        let item_ids: Vec<i64> = domus
+            .get("itemIds")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+            .unwrap_or_default();
+        let quest_ids: Vec<i64> = domus
+            .get("questIds")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+            .unwrap_or_default();
+        let runs: Vec<i64> = domus
+            .get("runs")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+            .unwrap_or_default();
+
+        for (q_idx, &qid) in quest_ids.iter().enumerate() {
+            let sample = runs.get(q_idx).copied().unwrap_or(0);
+            out.entry(qid).or_insert_with(|| (sample, BTreeMap::new()));
+        }
+
+        if let Some(matrix) = domus.get("sparseMatrix").and_then(|v| v.as_object()) {
+            for (item_idx_str, row_val) in matrix {
+                let Ok(item_idx) = item_idx_str.parse::<usize>() else {
+                    continue;
+                };
+                let Some(&item_id) = item_ids.get(item_idx) else {
+                    continue;
+                };
+                let Some(cols) = row_val.as_object() else {
+                    continue;
+                };
+                for (q_idx_str, rate_val) in cols {
+                    let Ok(q_idx) = q_idx_str.parse::<usize>() else {
+                        continue;
+                    };
+                    let Some(&qid) = quest_ids.get(q_idx) else {
+                        continue;
+                    };
+                    let Some(pct) = rate_val.as_f64() else {
+                        continue;
+                    };
+                    if pct > 0.0 {
+                        let rate = ((pct / 100.0) * 10000.0).round() / 10000.0;
+                        let sample = runs.get(q_idx).copied().unwrap_or(0);
+                        let entry = out.entry(qid).or_insert_with(|| (sample, BTreeMap::new()));
+                        entry.1.insert(item_id.to_string(), rate);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. freeDrops (event & main free quests; key = questId * 100 + phase)
+    if let Some(free_drops) = val.get("freeDrops").and_then(|v| v.as_object()) {
+        for (key_str, qd) in free_drops {
+            let Ok(key_num) = key_str.parse::<i64>() else {
+                continue;
+            };
+            let qid = key_num / 100;
+            let runs = qd.get("runs").and_then(|v| v.as_i64()).unwrap_or(0);
+            if runs <= 0 {
+                continue;
+            }
+            let Some(items_obj) = qd.get("items").and_then(|v| v.as_object()) else {
+                continue;
+            };
+            let entry = out.entry(qid).or_insert_with(|| (runs, BTreeMap::new()));
+            if entry.0 == 0 {
+                entry.0 = runs;
+            }
+            for (item_id_str, cnt_val) in items_obj {
+                let Some(cnt) = cnt_val.as_f64() else {
+                    continue;
+                };
+                if cnt > 0.0 {
+                    let rate = ((cnt / (runs as f64)) * 10000.0).round() / 10000.0;
+                    entry.1.entry(item_id_str.clone()).or_insert(rate);
+                }
+            }
+        }
+    }
+
+    (true, out)
+}
+
+fn detect_farming_difficulty(name: &str, recommend_lv: &str) -> Option<&'static str> {
+    if name.contains("90++") || recommend_lv.contains("90++") {
+        Some("90++")
+    } else if name.contains("90+") || recommend_lv.contains("90+") {
+        Some("90+")
+    } else if recommend_lv.trim() == "90" || name.contains("Lv.90") {
+        Some("90")
+    } else {
+        None
+    }
+}
+
+fn parse_planner_growth_stages(
+    svt_val: &Value,
+    field: &str,
+    skip_lore_stage9: bool,
+    item_name_by_id: &HashMap<i64, String>,
+) -> Vec<AiPlannerGrowthStage> {
+    let Some(obj) = svt_val.get(field).and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut numbered: Vec<(i64, AiPlannerGrowthStage)> = Vec::new();
+    for (k, st_val) in obj {
+        let Ok(stage_num) = k.parse::<i64>() else {
+            continue;
+        };
+        let mut items = BTreeMap::new();
+        if let Some(arr) = st_val.get("items").and_then(|v| v.as_array()) {
+            for item_obj in arr {
+                let Some(iid) = item_obj.get("itemId").and_then(|v| v.as_i64()) else {
+                    continue;
+                };
+                let amount = item_obj.get("amount").and_then(|v| v.as_i64()).unwrap_or(0);
+                if amount <= 0 {
+                    continue;
+                }
+                // TS computeServantGrowthCost already adds crystallized_lore at skill/append Lv 9->10.
+                if skip_lore_stage9 && stage_num == 9 && iid == 6999 {
+                    continue;
+                }
+                let name = item_name_by_id
+                    .get(&iid)
+                    .cloned()
+                    .unwrap_or_else(|| format!("素材 #{iid}"));
+                items.insert(iid.to_string(), AiPlannerMaterialEntry { name, count: amount });
+            }
+        }
+        numbered.push((stage_num, AiPlannerGrowthStage { items }));
+    }
+    numbered.sort_by_key(|(n, _)| *n);
+    numbered.into_iter().map(|(_, s)| s).collect()
+}
+
+fn canonical_fgo_class_name(class_id: Option<i64>, raw_name: Option<&str>) -> String {
+    if let Some(raw) = raw_name.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = raw.to_ascii_lowercase();
+        let mapped = match lower.as_str() {
+            "saber" => "Saber",
+            "archer" => "Archer",
+            "lancer" => "Lancer",
+            "rider" => "Rider",
+            "caster" => "Caster",
+            "assassin" => "Assassin",
+            "berserker" => "Berserker",
+            "shielder" => "Shielder",
+            "ruler" => "Ruler",
+            "alterego" | "alter_ego" | "alter ego" => "AlterEgo",
+            "avenger" => "Avenger",
+            "mooncancer" | "moon_cancer" | "moon cancer" => "MoonCancer",
+            "foreigner" => "Foreigner",
+            "pretender" => "Pretender",
+            "beast" | "beasti" | "beastii" | "beastiiir" | "beastiiil" | "beastiv" | "beastv" | "beastvi" => "Beast",
+            _ => raw,
+        };
+        if mapped != "unknown" && mapped != "Unknown" {
+            return mapped.to_string();
+        }
+    }
+    match class_id.unwrap_or(0) {
+        1 => "Saber",
+        2 => "Archer",
+        3 => "Lancer",
+        4 => "Rider",
+        5 => "Caster",
+        6 => "Assassin",
+        7 => "Berserker",
+        8 => "Shielder",
+        9 => "Ruler",
+        10 => "AlterEgo",
+        11 => "Avenger",
+        23 => "MoonCancer",
+        25 => "Foreigner",
+        28 => "Pretender",
+        20 | 22 | 24 | 29 | 30 | 31 | 32 | 33 | 34 | 35 => "Beast",
+        _ => "Unknown",
+    }
+    .to_string()
+}
+
+fn parse_stages_to_planner_waves(
+    stages_val: &Value,
+    idx: &CompiledWikiIndex,
+    lookup: &RawLookupCache,
+    region_lower: &str,
+    trait_name_by_id: &HashMap<i64, String>,
+) -> Vec<AiPlannerQuestWave> {
+    let Some(stages) = stages_val.as_array() else {
+        return Vec::new();
+    };
+    let mut waves = Vec::new();
+    for (s_idx, st) in stages.iter().enumerate() {
+        let wave_num = st
+            .get("wave")
+            .and_then(|v| v.as_i64())
+            .filter(|&w| w > 0)
+            .unwrap_or((s_idx + 1) as i64);
+        let Some(enemies_arr) = st.get("enemies").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let mut enemies = Vec::new();
+        for en in enemies_arr {
+            let hp = en
+                .get("hp")
+                .and_then(|v| v.as_i64())
+                .or_else(|| en.get("maxHp").and_then(|v| v.as_i64()))
+                .unwrap_or(0);
+            let svt_obj = en.get("svt").and_then(|v| v.as_object());
+            let raw_name = en
+                .get("name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    svt_obj
+                        .and_then(|o| o.get("name"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .unwrap_or("Enemy");
+            let name = {
+                let (translated, hit) =
+                    translate_for_region(&lookup.mappings, "entity_names", raw_name, region_lower);
+                if hit {
+                    translated
+                } else {
+                    translate_for_region(&lookup.mappings, "svt_names", raw_name, region_lower).0
+                }
+            };
+            let class_id = en
+                .get("classId")
+                .and_then(|v| v.as_i64())
+                .or_else(|| svt_obj.and_then(|o| o.get("classId")).and_then(|v| v.as_i64()));
+            let raw_class = en
+                .get("className")
+                .and_then(|v| v.as_str())
+                .or_else(|| svt_obj.and_then(|o| o.get("className")).and_then(|v| v.as_str()))
+                .or_else(|| class_id.and_then(|cid| idx.class_names.get(&cid).map(String::as_str)));
+            let class_name = canonical_fgo_class_name(class_id, raw_class);
+
+            let mut traits: Vec<String> = Vec::new();
+            let mut push_traits = |arr_opt: Option<&Vec<Value>>| {
+                if let Some(arr) = arr_opt {
+                    for tv in arr {
+                        let label = if let Some(tid) = tv.as_i64() {
+                            if tid == 5000 {
+                                continue;
+                            }
+                            trait_name_by_id
+                                .get(&tid)
+                                .cloned()
+                                .or_else(|| {
+                                    translate_map(
+                                        &lookup.mappings,
+                                        "trait",
+                                        &tid.to_string(),
+                                        translate_region_code(region_lower),
+                                    )
+                                })
+                        } else if let Some(s) = tv.as_str() {
+                            if s.is_empty() || s == "canBeInBattle" {
+                                continue;
+                            }
+                            Some(translate_for_region(&lookup.mappings, "trait", s, region_lower).0)
+                        } else if let Some(tobj) = tv.as_object() {
+                            let tid = tobj.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                            if tid == 5000 {
+                                continue;
+                            }
+                            tobj.get("name")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty() && *s != "canBeInBattle")
+                                .map(|s| translate_for_region(&lookup.mappings, "trait", s, region_lower).0)
+                                .or_else(|| (tid > 0).then(|| trait_name_by_id.get(&tid).cloned()).flatten())
+                        } else {
+                            None
+                        };
+                        if let Some(lbl) = label {
+                            if !lbl.is_empty() && !traits.iter().any(|x| x == &lbl) {
+                                traits.push(lbl);
+                            }
+                        }
+                    }
+                }
+            };
+            push_traits(en.get("traits").and_then(|v| v.as_array()));
+            push_traits(
+                svt_obj
+                    .and_then(|o| o.get("traits"))
+                    .and_then(|v| v.as_array()),
+            );
+            traits.truncate(12);
+
+            enemies.push(AiPlannerWaveEnemy {
+                name,
+                hp,
+                class_name,
+                traits,
+            });
+        }
+        if !enemies.is_empty() {
+            waves.push(AiPlannerQuestWave {
+                wave: wave_num,
+                enemies,
+            });
+        }
+    }
+    waves
+}
+
+/// Load real multi-wave enemy data (`hp`, `className`, `name`, `traits`) from local
+/// `raw/questPhases.*.json`, `raw/quests*.json`, and `atlas-cache/<region>/quest/*.json`.
+fn load_quest_waves_map(
+    raw_dir: &Path,
+    idx: &CompiledWikiIndex,
+    lookup: &RawLookupCache,
+    region_lower: &str,
+) -> HashMap<(i64, i64), Vec<AiPlannerQuestWave>> {
+    let trait_name_by_id: HashMap<i64, String> = idx
+        .trait_catalog
+        .iter()
+        .map(|t| (t.id, t.name.clone()))
+        .collect();
+    let mut out: HashMap<(i64, i64), Vec<AiPlannerQuestWave>> = HashMap::new();
+
+    let mut ingest_phase_obj = |qid_hint: Option<i64>, phase_hint: Option<i64>, val: &Value| {
+        let Some(stages) = val.get("stages") else {
+            return;
+        };
+        let qid = val
+            .get("id")
+            .or_else(|| val.get("questId"))
+            .and_then(|v| v.as_i64())
+            .or(qid_hint)
+            .unwrap_or(0);
+        if qid <= 0 {
+            return;
+        }
+        let phase = val
+            .get("phase")
+            .and_then(|v| v.as_i64())
+            .or(phase_hint)
+            .unwrap_or(1);
+        let waves = parse_stages_to_planner_waves(stages, idx, lookup, region_lower, &trait_name_by_id);
+        if !waves.is_empty() {
+            out.entry((qid, phase)).or_insert(waves);
+        }
+    };
+
+    // 1. Local raw/questPhases.*.json & raw/quests*.json
+    let mut candidate_files: Vec<PathBuf> = collect_shard_files(raw_dir, "questPhases.")
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
+    candidate_files.extend(collect_shard_files(raw_dir, "quests.").into_iter().map(|(_, p)| p));
+    for single in ["questPhases.json", "quests.json"] {
+        let p = raw_dir.join(single);
+        if p.is_file() {
+            candidate_files.push(p);
+        }
+    }
+    for path in candidate_files {
+        let Ok(val) = read_json_file(&path) else {
+            continue;
+        };
+        match val {
+            Value::Array(arr) => {
+                for item in &arr {
+                    ingest_phase_obj(None, None, item);
+                }
+            }
+            Value::Object(map) => {
+                for (k, item) in &map {
+                    let key_num = k.parse::<i64>().ok();
+                    let (qid_h, ph_h) = match key_num {
+                        Some(n) if n > 100_000_000 => (Some(n / 100), Some(n % 100)),
+                        Some(n) => (Some(n), None),
+                        None => (None, None),
+                    };
+                    ingest_phase_obj(qid_h, ph_h, item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 2. Local atlas-cache/<region>/quest/<qid>_<phase>_*.json (e.g. previously fetched quest phases)
+    if let Some(root) = raw_dir.parent() {
+        let mut regions_to_scan = vec![region_lower];
+        for fb in ["cn", "jp"] {
+            if !regions_to_scan.contains(&fb) {
+                regions_to_scan.push(fb);
+            }
+        }
+        for reg in regions_to_scan {
+            let qdir = root.join("atlas-cache").join(reg).join("quest");
+            let Ok(entries) = fs::read_dir(&qdir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                let Ok(val) = read_json_file(&p) else {
+                    continue;
+                };
+                ingest_phase_obj(None, None, &val);
+            }
+        }
+    }
+
+    out
+}
+
+pub(crate) fn build_ai_planner_dataset_from_dir(
+    raw_dir: &Path,
+    idx: &CompiledWikiIndex,
+    lookup: &RawLookupCache,
+    region: Option<&str>,
+    servant_ids_filter: Option<&[i64]>,
+    now_ts: i64,
+) -> AiPlannerDatasetPayload {
+    let (region_upper, region_lower) = normalize_planner_region(region);
+    let data_version = format!("chaldea-{}", idx.data_version.max(1));
+    let checked_at = if !idx.updated_utc.trim().is_empty() {
+        idx.updated_utc.clone()
+    } else {
+        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+
+    let item_name_by_id: HashMap<i64, String> = idx
+        .items
+        .iter()
+        .map(|it| {
+            let (name, _) = pick_region_name(
+                &it.name_cn,
+                &it.name_tw,
+                &it.name_jp,
+                &it.name_en,
+                &it.name_kr,
+                region_lower,
+            );
+            (it.id, name)
+        })
+        .collect();
+
+    let war_release = load_war_release_map(raw_dir);
+    let released_wars_for_region = war_release.get(region_upper);
+    let (drop_data_available, drop_map) = load_drop_data_map(raw_dir);
+    let quest_waves_map = load_quest_waves_map(raw_dir, idx, lookup, region_lower);
+    let mut quest_waves_by_id: HashMap<i64, Vec<AiPlannerQuestWave>> = HashMap::new();
+    for ((qid, _ph), waves) in &quest_waves_map {
+        quest_waves_by_id
+            .entry(*qid)
+            .or_insert_with(|| waves.clone());
+    }
+
+    let mut permanent_quests: Vec<AiPlannerFarmingQuest> = Vec::new();
+    let mut event_quests_by_war: HashMap<i64, Vec<(AiPlannerFarmingQuest, Option<&'static str>)>> =
+        HashMap::new();
+
+    for (_, p) in collect_shard_files(raw_dir, "wars.") {
+        let Ok(Value::Array(wars_arr)) = read_json_file(&p) else {
+            continue;
+        };
+        for w in wars_arr {
+            let Some(war_id) = w.get("id").and_then(|v| v.as_i64()) else {
+                continue;
+            };
+            let flags: Vec<&str> = w
+                .get("flags")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                .unwrap_or_default();
+            let is_main_story = flags.contains(&"mainScenario") || (100..500).contains(&war_id);
+            let war_name_jp = w.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let (war_name, _) =
+                translate_for_region(&lookup.mappings, "war_names", war_name_jp, region_lower);
+
+            let Some(spots) = w.get("spots").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for sp in spots {
+                let spot_name_jp = sp.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let (spot_name, _) =
+                    translate_for_region(&lookup.mappings, "spot_names", spot_name_jp, region_lower);
+                let Some(quests) = sp.get("quests").and_then(|v| v.as_array()) else {
+                    continue;
+                };
+                for q in quests {
+                    let qtype = q.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    if qtype != "free" {
+                        continue;
+                    }
+                    let after_clear = q.get("afterClear").and_then(|v| v.as_str()).unwrap_or("");
+                    let repeatable = after_clear == "repeatLast" || after_clear == "repeatFirst";
+                    if !repeatable {
+                        continue;
+                    }
+                    let Some(qid) = q.get("id").and_then(|v| v.as_i64()) else {
+                        continue;
+                    };
+                    let ap_cost = q.get("consume").and_then(|v| v.as_i64()).unwrap_or(20).max(1);
+                    let phase = q
+                        .get("phases")
+                        .and_then(|v| v.as_array())
+                        .and_then(|a| a.iter().filter_map(|x| x.as_i64()).max())
+                        .unwrap_or(1);
+                    let qname_jp = q.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let (qname, _) =
+                        translate_for_region(&lookup.mappings, "quest_names", qname_jp, region_lower);
+                    let recommend_lv = q.get("recommendLv").and_then(|v| v.as_str()).unwrap_or("");
+                    let difficulty = detect_farming_difficulty(&qname, recommend_lv)
+                        .or_else(|| detect_farming_difficulty(qname_jp, recommend_lv));
+
+                    let display_name = if !spot_name.is_empty() && spot_name != qname {
+                        format!("{war_name}·{spot_name} ({qname})")
+                    } else if !war_name.is_empty() {
+                        format!("{war_name}·{qname}")
+                    } else {
+                        qname
+                    };
+
+                    let (sample_count, drops_per_run) = drop_map
+                        .get(&qid)
+                        .cloned()
+                        .unwrap_or_else(|| (0, BTreeMap::new()));
+                    let waves = quest_waves_map
+                        .get(&(qid, phase))
+                        .or_else(|| quest_waves_by_id.get(&qid))
+                        .cloned()
+                        .unwrap_or_default();
+
+                    let quest_item = AiPlannerFarmingQuest {
+                        quest_id: qid,
+                        phase,
+                        name: display_name,
+                        ap_cost,
+                        sample_count,
+                        drops_per_run,
+                        repeatable: true,
+                        route_supported: is_main_story && war_id < 500,
+                        waves,
+                    };
+
+                    if is_main_story {
+                        let allowed_in_region = region_upper == "JP"
+                            || released_wars_for_region.is_none_or(|set| set.is_empty() || set.contains(&war_id));
+                        if allowed_in_region {
+                            permanent_quests.push(quest_item);
+                        }
+                    } else {
+                        event_quests_by_war
+                            .entry(war_id)
+                            .or_default()
+                            .push((quest_item, difficulty));
+                    }
+                }
+            }
+        }
+    }
+    permanent_quests.sort_by_key(|q| q.quest_id);
+
+    // Events projection from raw/events.*.json
+    let region_offset_secs: i64 = match region_upper {
+        "JP" => 0,
+        "CN" => 365 * 86_400,
+        "TW" => 640 * 86_400,
+        "NA" | "KR" => 730 * 86_400,
+        _ => 365 * 86_400,
+    };
+
+    let mut all_events: Vec<(i64, i64, AiPlannerEventItem)> = Vec::new();
+    for (_, p) in collect_shard_files(raw_dir, "events.") {
+        let Ok(Value::Array(evs)) = read_json_file(&p) else {
+            continue;
+        };
+        for ev in evs {
+            if ev.get("type").and_then(|v| v.as_str()) != Some("eventQuest") {
+                continue;
+            }
+            let Some(eid) = ev.get("id").and_then(|v| v.as_i64()) else {
+                continue;
+            };
+            let jp_start = ev.get("startedAt").and_then(|v| v.as_i64()).unwrap_or(0);
+            if jp_start < MIN_VALID_FGO_RELEASE_TS {
+                continue;
+            }
+            let jp_end = ev.get("endedAt").and_then(|v| v.as_i64()).unwrap_or(jp_start);
+            let jp_finish = ev.get("finishedAt").and_then(|v| v.as_i64()).unwrap_or(jp_end);
+            let duration = (jp_end - jp_start).max(0);
+            let exch_extra = (jp_finish - jp_end).max(0);
+
+            let orig_name = ev.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let (name, _) = translate_event_name_for_region(&lookup.mappings, orig_name, region_lower);
+
+            let war_ids: Vec<i64> = ev
+                .get("warIds")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                .unwrap_or_default();
+
+            let mut farming_quests = Vec::new();
+            let mut difficulties: Vec<String> = Vec::new();
+            let mut confirmed_region_start: Option<i64> = None;
+
+            for wid in &war_ids {
+                if let Some(qlist) = event_quests_by_war.get(wid) {
+                    for (q, diff) in qlist {
+                        if let Some(d) = diff {
+                            if !difficulties.iter().any(|x| x == d) {
+                                difficulties.push((*d).to_owned());
+                            }
+                        }
+                        if region_upper != "JP" && confirmed_region_start.is_none() {
+                            if let Some(reg_ts) = lookup
+                                .quest_release
+                                .get(&q.quest_id)
+                                .and_then(|m| m.get(region_upper))
+                                .copied()
+                                .filter(|&ts| ts >= MIN_VALID_FGO_RELEASE_TS)
+                            {
+                                confirmed_region_start = Some(reg_ts);
+                            }
+                        }
+                        farming_quests.push(q.clone());
+                    }
+                }
+            }
+
+            let (start_ts, end_ts, finish_ts, confidence, inference_note) = if region_upper == "JP" {
+                (jp_start, jp_end, jp_finish, "confirmed_region".to_owned(), None)
+            } else if let Some(real_start) = confirmed_region_start {
+                let real_end = real_start + duration;
+                let real_finish = real_end + exch_extra;
+                (real_start, real_end, real_finish, "confirmed_region".to_owned(), None)
+            } else {
+                let est_start = jp_start + region_offset_secs;
+                let est_end = jp_end + region_offset_secs;
+                let est_finish = jp_finish + region_offset_secs;
+                (
+                    est_start,
+                    est_end,
+                    est_finish,
+                    "inferred_other_region".to_owned(),
+                    Some(
+                        "基于日服活动排期按区服进度推算，实际开启与兑换截止时间请以官方公告为准。"
+                            .to_owned(),
+                    ),
+                )
+            };
+
+            let mut shop_totals: BTreeMap<i64, (String, i64)> = BTreeMap::new();
+            if let Some(shop_arr) = ev.get("shop").and_then(|v| v.as_array()) {
+                for s in shop_arr {
+                    if s.get("purchaseType").and_then(|v| v.as_str()) != Some("item") {
+                        continue;
+                    }
+                    let limit_num = s.get("limitNum").and_then(|v| v.as_i64()).unwrap_or(0);
+                    if limit_num <= 0 {
+                        continue;
+                    }
+                    let set_num = s.get("setNum").and_then(|v| v.as_i64()).unwrap_or(1).max(1);
+                    let Some(iid) = s
+                        .get("targetIds")
+                        .and_then(|v| v.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|x| x.as_i64())
+                    else {
+                        continue;
+                    };
+                    let fallback_name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let item_name = item_name_by_id
+                        .get(&iid)
+                        .cloned()
+                        .unwrap_or_else(|| fallback_name.to_owned());
+                    let entry = shop_totals
+                        .entry(iid)
+                        .or_insert_with(|| (item_name, 0));
+                    entry.1 += limit_num * set_num;
+                }
+            }
+            let shop_items: Vec<AiPlannerShopItem> = shop_totals
+                .into_iter()
+                .map(|(iid, (item_name, qty))| AiPlannerShopItem {
+                    item_id: iid.to_string(),
+                    name: item_name,
+                    quantity: qty,
+                })
+                .collect();
+
+            all_events.push((
+                start_ts,
+                end_ts,
+                AiPlannerEventItem {
+                    event_id: eid.to_string(),
+                    region: region_upper.to_owned(),
+                    name,
+                    start_at: unix_ts_to_iso_utc(start_ts),
+                    end_at: unix_ts_to_iso_utc(end_ts),
+                    exchange_end_at: unix_ts_to_iso_utc(finish_ts),
+                    confidence,
+                    source_ref: format!("chaldea-data:event:{eid}"),
+                    data_version: data_version.clone(),
+                    checked_at: checked_at.clone(),
+                    inference_note,
+                    open_farming_difficulties: difficulties,
+                    shop_items,
+                    farming_quests,
+                },
+            ));
+        }
+    }
+
+    all_events.sort_by_key(|(start_ts, _, _)| *start_ts);
+    let window_start = now_ts - 30 * 86_400;
+    let window_end = now_ts + 210 * 86_400;
+    let mut events: Vec<AiPlannerEventItem> = all_events
+        .iter()
+        .filter(|(s, e, _)| *e >= window_start && *s <= window_end)
+        .map(|(_, _, item)| item.clone())
+        .take(40)
+        .collect();
+    if events.is_empty() && !all_events.is_empty() {
+        let start_idx = all_events.len().saturating_sub(25);
+        events = all_events[start_idx..]
+            .iter()
+            .map(|(_, _, item)| item.clone())
+            .collect();
+    }
+
+    // Servant growth tables from raw/servants.*.json
+    let filter_set: Option<HashSet<i64>> =
+        servant_ids_filter.map(|ids| ids.iter().copied().collect());
+    let svt_meta: HashMap<i64, (String, i64)> = idx
+        .servants
+        .iter()
+        .map(|s| {
+            let (name, _) = pick_region_name(
+                &s.name_cn,
+                &s.name_tw,
+                &s.name_jp,
+                &s.name_en,
+                &s.name_kr,
+                region_lower,
+            );
+            (s.id, (name, s.rarity))
+        })
+        .collect();
+
+    let mut servant_growth_tables: BTreeMap<String, AiPlannerServantGrowthTable> = BTreeMap::new();
+    for (_, p) in collect_shard_files(raw_dir, "servants.") {
+        let Ok(Value::Array(svts)) = read_json_file(&p) else {
+            continue;
+        };
+        for svt in svts {
+            let Some(sid) = svt.get("id").and_then(|v| v.as_i64()) else {
+                continue;
+            };
+            if let Some(ref set) = filter_set {
+                if !set.contains(&sid) {
+                    continue;
+                }
+            }
+            let Some((name, rarity)) = svt_meta.get(&sid) else {
+                continue;
+            };
+            let ascension_stages =
+                parse_planner_growth_stages(&svt, "ascensionMaterials", false, &item_name_by_id);
+            let skill_stages =
+                parse_planner_growth_stages(&svt, "skillMaterials", true, &item_name_by_id);
+            let append_skill_stages =
+                parse_planner_growth_stages(&svt, "appendSkillMaterials", true, &item_name_by_id);
+            if ascension_stages.is_empty()
+                && skill_stages.is_empty()
+                && append_skill_stages.is_empty()
+            {
+                continue;
+            }
+            servant_growth_tables.insert(
+                sid.to_string(),
+                AiPlannerServantGrowthTable {
+                    servant_id: sid,
+                    name: name.clone(),
+                    rarity: *rarity,
+                    ascension_stages,
+                    skill_stages,
+                    append_skill_stages,
+                },
+            );
+        }
+    }
+
+    AiPlannerDatasetPayload {
+        region: region_upper.to_owned(),
+        data_version,
+        checked_at,
+        drop_data_available,
+        events,
+        permanent_quests,
+        servant_growth_tables,
+    }
+}
+
+pub fn get_ai_planner_dataset_impl(
+    request: Option<AiPlannerDatasetRequest>,
+) -> Result<AiPlannerDatasetPayload, String> {
+    let req = request.unwrap_or_default();
+    let idx = ensure_index().map_err(|_| "chaldea_data_unavailable".to_string())?;
+    let lookup = ensure_raw_lookup().map_err(|_| "chaldea_data_unavailable".to_string())?;
+    let root = chaldea_root_dir()?;
+    let raw_dir = root.join("raw");
+    let (region_upper, _) = normalize_planner_region(req.region.as_deref());
+    let cache_key = (idx.data_version, region_upper.to_owned());
+
+    let cache = AI_PLANNER_DATASET_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let full = if let Some(cached) = cache.read().ok().and_then(|g| g.get(&cache_key).cloned()) {
+        cached
+    } else {
+        let now_ts = chrono::Utc::now().timestamp();
+        let built = build_ai_planner_dataset_from_dir(
+            &raw_dir,
+            &idx,
+            &lookup,
+            Some(region_upper),
+            None,
+            now_ts,
+        );
+        if let Ok(mut guard) = cache.write() {
+            guard.insert(cache_key, built.clone());
+        }
+        built
+    };
+
+    if let Some(ids) = req.servant_ids.filter(|v| !v.is_empty()) {
+        let set: HashSet<String> = ids.into_iter().map(|id| id.to_string()).collect();
+        let mut filtered = full;
+        filtered.servant_growth_tables.retain(|k, _| set.contains(k));
+        return Ok(filtered);
+    }
+
+    Ok(full)
+}
+
+#[tauri::command]
+pub fn chaldea_get_ai_planner_dataset(
+    request: Option<AiPlannerDatasetRequest>,
+) -> Result<AiPlannerDatasetPayload, String> {
+    get_ai_planner_dataset_impl(request)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChaldeaLocalReadiness {
+    pub ready: bool,
+    pub data_dir: Option<String>,
+    pub servant_count: usize,
+    pub ce_count: usize,
+    pub item_count: usize,
+    pub version: Option<String>,
+}
+
+/// Inspect a specific `chaldea-data` root directory on disk without mutating global state.
+pub fn probe_local_readiness_in_dir(root: &Path) -> ChaldeaLocalReadiness {
+    let data_dir = Some(root.to_string_lossy().to_string());
+    let idx_path = root.join("index.v1.json");
+    if let Ok(bytes) = fs::read(&idx_path) {
+        if let Ok(idx) = serde_json::from_slice::<CompiledWikiIndex>(&bytes) {
+            if idx.schema_version == INDEX_SCHEMA_VERSION && !idx.servants.is_empty() {
+                return ChaldeaLocalReadiness {
+                    ready: true,
+                    data_dir,
+                    servant_count: idx.servants.len(),
+                    ce_count: idx.craft_essences.len(),
+                    item_count: idx.items.len(),
+                    version: Some(format!("chaldea-{}", idx.data_version.max(1))),
+                };
+            }
+        }
+    }
+    ChaldeaLocalReadiness {
+        ready: false,
+        data_dir,
+        servant_count: 0,
+        ce_count: 0,
+        item_count: 0,
+        version: None,
+    }
+}
+
+/// Probe actual in-memory or disk-loaded local `chaldea-data` readiness so the AI frontend
+/// never falsely reports `CHALDEA_NOT_DOWNLOADED` when the user skipped the splash screen.
+#[tauri::command]
+pub fn chaldea_get_local_readiness() -> ChaldeaLocalReadiness {
+    let root = chaldea_root_dir().ok();
+    let data_dir = root.as_ref().map(|p| p.to_string_lossy().to_string());
+    if let Ok(idx) = ensure_index() {
+        if !idx.servants.is_empty() {
+            return ChaldeaLocalReadiness {
+                ready: true,
+                data_dir,
+                servant_count: idx.servants.len(),
+                ce_count: idx.craft_essences.len(),
+                item_count: idx.items.len(),
+                version: Some(format!("chaldea-{}", idx.data_version.max(1))),
+            };
+        }
+    }
+    if let Some(r) = root.as_deref() {
+        return probe_local_readiness_in_dir(r);
+    }
+    ChaldeaLocalReadiness {
+        ready: false,
+        data_dir,
+        servant_count: 0,
+        ce_count: 0,
+        item_count: 0,
+        version: None,
+    }
 }
 
 #[tauri::command]
@@ -23173,5 +24579,506 @@ mod tests {
         assert!(get_ai_translation_in_dir(&root, "servant", 2, Some("zh-CN")).unwrap().is_some());
         assert!(get_ai_translation_in_dir(&root, "servant", 2, Some("ko-KR")).unwrap().is_some());
         assert!(!delete_ai_translation_in_dir(&root, "servant", 2, Some("ja-JP")).unwrap());
+    }
+
+    #[test]
+    fn catalog_search_normalizes_cjk_and_fullwidth_brackets() {
+        assert_eq!(
+            normalize_catalog_search_text("美杜莎〔Saber〕"),
+            normalize_catalog_search_text("美杜莎(Saber)")
+        );
+        assert_eq!(
+            normalize_catalog_search_text("美杜莎（Saber）"),
+            normalize_catalog_search_text("美杜莎(Saber)")
+        );
+        assert_eq!(
+            normalize_catalog_search_text("美杜莎【Saber】"),
+            normalize_catalog_search_text("美杜莎(Saber)")
+        );
+        assert_eq!(
+            normalize_catalog_search_text("阿尔托莉雅・潘德拉贡"),
+            normalize_catalog_search_text("阿尔托莉雅·潘德拉贡")
+        );
+        let q_compact = normalize_catalog_search_text("美杜莎〔Saber〕").replace(' ', "");
+        let cand_compact = normalize_catalog_search_text("美杜莎 (Saber)").replace(' ', "");
+        assert!(cand_compact.contains(&q_compact));
+    }
+
+    #[test]
+    fn ai_planner_dataset_projects_events_quests_drops_and_servant_growth_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw_dir = dir.path().join("raw");
+        fs::create_dir_all(&raw_dir).unwrap();
+
+        // Minimal raw servants, wars, events, dropData
+        fs::write(
+            raw_dir.join("servants.1.json"),
+            serde_json::to_string(&json!([
+                {
+                    "id": 105500,
+                    "name": "山南敬助",
+                    "ascensionMaterials": {
+                        "0": { "items": [{ "itemId": 7001, "amount": 4 }], "qp": 50000 },
+                        "1": { "items": [{ "itemId": 6503, "amount": 8 }], "qp": 150000 }
+                    },
+                    "skillMaterials": {
+                        "1": { "items": [{ "itemId": 6001, "amount": 4 }], "qp": 100000 },
+                        "9": { "items": [{ "itemId": 6999, "amount": 1 }], "qp": 10000000 }
+                    },
+                    "appendSkillMaterials": {
+                        "1": { "items": [{ "itemId": 6503, "amount": 5 }], "qp": 100000 },
+                        "9": { "items": [{ "itemId": 6999, "amount": 1 }], "qp": 10000000 }
+                    }
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        fs::write(
+            raw_dir.join("wars.1.json"),
+            serde_json::to_string(&json!([
+                {
+                    "id": 100,
+                    "name": "特異点F",
+                    "flags": ["mainScenario"],
+                    "spots": [{
+                        "id": 10001,
+                        "name": "未確認座標X-C",
+                        "quests": [{
+                            "id": 93000003,
+                            "name": "大橋",
+                            "type": "free",
+                            "consume": 4,
+                            "afterClear": "repeatLast",
+                            "phases": [1, 2, 3]
+                        }]
+                    }]
+                },
+                {
+                    "id": 8414,
+                    "name": "テストイベント",
+                    "flags": [],
+                    "spots": [{
+                        "id": 841401,
+                        "name": "周回広場",
+                        "quests": [{
+                            "id": 94165499,
+                            "name": "90++ 周回クエスト",
+                            "type": "free",
+                            "consume": 40,
+                            "afterClear": "repeatLast",
+                            "recommendLv": "90++",
+                            "phases": [1]
+                        }]
+                    }]
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let now_ts: i64 = 1_780_000_000;
+        let jp_start = now_ts - 365 * 86_400 + 10 * 86_400; // projected CN start = now + 10d
+        let jp_end = jp_start + 14 * 86_400;
+        let jp_finish = jp_end + 7 * 86_400;
+
+        fs::write(
+            raw_dir.join("events.1.json"),
+            serde_json::to_string(&json!([
+                {
+                    "id": 80646,
+                    "type": "eventQuest",
+                    "name": "テストイベント",
+                    "startedAt": jp_start,
+                    "endedAt": jp_end,
+                    "finishedAt": jp_finish,
+                    "warIds": [8414],
+                    "shop": [
+                        {
+                            "id": 1,
+                            "name": "凶骨",
+                            "purchaseType": "item",
+                            "targetIds": [6503],
+                            "limitNum": 20,
+                            "setNum": 1
+                        }
+                    ]
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        fs::write(
+            raw_dir.join("dropData.json"),
+            serde_json::to_string(&json!({
+                "domusAurea": {
+                    "itemIds": [6503],
+                    "questIds": [93000003],
+                    "runs": [1000],
+                    "sparseMatrix": {
+                        "0": { "0": 18.5 }
+                    }
+                },
+                "freeDrops": {
+                    "9416549901": {
+                        "runs": 200,
+                        "items": { "6503": 140 }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        fs::write(
+            raw_dir.join("questPhases.1.json"),
+            serde_json::to_string(&json!({
+                "9300000303": {
+                    "id": 93000003,
+                    "phase": 3,
+                    "stages": [
+                        {
+                            "wave": 1,
+                            "enemies": [
+                                { "name": "骷髅兵", "hp": 11200, "classId": 1, "traits": ["undead", "earth"] },
+                                { "name": "骷髅弓手", "hp": 12450, "classId": 2, "traits": ["undead"] }
+                            ]
+                        },
+                        {
+                            "wave": 2,
+                            "enemies": [
+                                { "name": "龙牙兵", "hp": 25800, "svt": { "className": "lancer", "traits": [{ "id": 1001, "name": "dragon" }] } }
+                            ]
+                        }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let idx = CompiledWikiIndex {
+            schema_version: INDEX_SCHEMA_VERSION,
+            data_version: 1797848164,
+            updated_utc: "2026-12-21T00:00:00Z".into(),
+            servants: vec![WikiServantSummary {
+                id: 105500,
+                collection_no: 363,
+                name_cn: "山南敬助".into(),
+                name_tw: "山南敬助".into(),
+                name_jp: "山南敬助".into(),
+                name_en: "Yamanami Keisuke".into(),
+                name_kr: String::new(),
+                aliases: vec![],
+                class_id: 1,
+                class_name: "Saber".into(),
+                rarity: 4,
+                cost: 12,
+                cards: vec![1, 1, 2, 3, 3],
+                np_card: 1,
+                np_type: "support".into(),
+                atk_max: 9000,
+                hp_max: 11000,
+                gender: "male".into(),
+                attribute: "human".into(),
+                trait_ids: vec![],
+                field_create_ids: vec![],
+                field_effect_ids: vec![],
+                icon: None,
+                class_icon: None,
+                obtain: "limited".into(),
+                svt_type: "normal".into(),
+                shard_file: "servants.1.json".into(),
+            }],
+            enemies: vec![],
+            trait_catalog: vec![],
+            craft_essences: vec![],
+            items: vec![
+                WikiItemSummary {
+                    id: 6503,
+                    name_cn: "凶骨".into(),
+                    name_tw: "凶骨".into(),
+                    name_jp: "凶骨".into(),
+                    name_en: "Evil Bone".into(),
+                    name_kr: String::new(),
+                    aliases: vec![],
+                    rarity: 1,
+                    item_type: "skillLvUp".into(),
+                    category: "bronze".into(),
+                    icon: None,
+                    detail: String::new(),
+                    priority: 1,
+                },
+                WikiItemSummary {
+                    id: 7001,
+                    name_cn: "剑阶银棋".into(),
+                    name_tw: String::new(),
+                    name_jp: "セイバーピース".into(),
+                    name_en: "Saber Piece".into(),
+                    name_kr: String::new(),
+                    aliases: vec![],
+                    rarity: 2,
+                    item_type: "tdLvUp".into(),
+                    category: "piece".into(),
+                    icon: None,
+                    detail: String::new(),
+                    priority: 2,
+                },
+                WikiItemSummary {
+                    id: 6001,
+                    name_cn: "剑之辉石".into(),
+                    name_tw: String::new(),
+                    name_jp: "剣の輝石".into(),
+                    name_en: "Gem of Saber".into(),
+                    name_kr: String::new(),
+                    aliases: vec![],
+                    rarity: 1,
+                    item_type: "skillLvUp".into(),
+                    category: "gem".into(),
+                    icon: None,
+                    detail: String::new(),
+                    priority: 3,
+                },
+            ],
+            mystic_codes: vec![],
+            command_codes: vec![],
+            quests: vec![],
+            class_names: BTreeMap::new(),
+            item_usage: HashMap::new(),
+        };
+
+        let lookup = RawLookupCache {
+            data_version: 1797848164,
+            base_skills: HashMap::new(),
+            base_tds: HashMap::new(),
+            base_functions: HashMap::new(),
+            mappings: HashMap::new(),
+            const_data: json!({}),
+            class_boards: vec![],
+            grand_graphs: vec![],
+            wiki_servants: HashMap::new(),
+            wiki_ces: HashMap::new(),
+            wiki_ccs: HashMap::new(),
+            items_by_indiv: HashMap::new(),
+            battle_point_names: HashMap::new(),
+            quest_names: HashMap::new(),
+            quest_names_untranslated: HashSet::new(),
+            quest_opened_at: HashMap::new(),
+            quest_release: HashMap::new(),
+            servants_by_id: HashMap::new(),
+            event_meta: HashMap::new(),
+            skill_priority: HashMap::new(),
+            td_priority: HashMap::new(),
+            entity_trait_ids: HashSet::new(),
+            field_trait_ids: HashSet::new(),
+        };
+
+        let dataset = build_ai_planner_dataset_from_dir(
+            &raw_dir,
+            &idx,
+            &lookup,
+            Some("CN"),
+            None,
+            now_ts,
+        );
+        assert_eq!(dataset.region, "CN");
+        assert!(dataset.drop_data_available);
+        assert_eq!(dataset.permanent_quests.len(), 1);
+        assert_eq!(dataset.permanent_quests[0].quest_id, 93000003);
+        assert_eq!(dataset.permanent_quests[0].sample_count, 1000);
+        assert_eq!(dataset.permanent_quests[0].drops_per_run.get("6503"), Some(&0.185));
+        assert!(dataset.permanent_quests[0].route_supported);
+        assert_eq!(dataset.permanent_quests[0].waves.len(), 2);
+        assert_eq!(dataset.permanent_quests[0].waves[0].wave, 1);
+        assert_eq!(dataset.permanent_quests[0].waves[0].enemies[0].hp, 11200);
+        assert_eq!(dataset.permanent_quests[0].waves[0].enemies[0].class_name, "Saber");
+        assert!(dataset.permanent_quests[0].waves[0].enemies[0].traits.contains(&"undead".to_string()));
+        assert_eq!(dataset.permanent_quests[0].waves[1].enemies[0].hp, 25800);
+        assert_eq!(dataset.permanent_quests[0].waves[1].enemies[0].class_name, "Lancer");
+
+        // Verify local disk readiness probe (missing vs ready)
+        let missing_readiness = probe_local_readiness_in_dir(dir.path());
+        assert!(!missing_readiness.ready);
+        assert_eq!(missing_readiness.servant_count, 0);
+
+        fs::write(
+            dir.path().join("index.v1.json"),
+            serde_json::to_vec(&idx).unwrap(),
+        )
+        .unwrap();
+        let ready_probe = probe_local_readiness_in_dir(dir.path());
+        assert!(ready_probe.ready);
+        assert_eq!(ready_probe.servant_count, 1);
+        assert_eq!(ready_probe.item_count, 3);
+        assert_eq!(ready_probe.version.as_deref(), Some("chaldea-1797848164"));
+
+        assert_eq!(dataset.events.len(), 1);
+        assert_eq!(dataset.events[0].event_id, "80646");
+        assert_eq!(dataset.events[0].confidence, "inferred_other_region");
+        assert_eq!(dataset.events[0].shop_items.len(), 1);
+        assert_eq!(dataset.events[0].shop_items[0].item_id, "6503");
+        assert_eq!(dataset.events[0].shop_items[0].quantity, 20);
+        assert_eq!(dataset.events[0].open_farming_difficulties, vec!["90++"]);
+        assert_eq!(dataset.events[0].farming_quests.len(), 1);
+        assert_eq!(dataset.events[0].farming_quests[0].drops_per_run.get("6503"), Some(&0.7));
+
+        let growth = dataset.servant_growth_tables.get("105500").expect("growth table");
+        assert_eq!(growth.name, "山南敬助");
+        assert_eq!(growth.ascension_stages.len(), 2);
+        assert_eq!(growth.ascension_stages[1].items.get("6503").unwrap().count, 8);
+        assert_eq!(growth.skill_stages.len(), 2);
+        // Stage 9 lore item 6999 omitted so TS computeServantGrowthCost doesn't double-count
+        assert!(growth.skill_stages[1].items.is_empty());
+        assert!(growth.append_skill_stages[1].items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn chaldea_check_update_is_manifest_only_and_never_downloads_raw_files() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let manifest_state = Arc::new(std::sync::Mutex::new(json!({
+            "timestamp": 1734739200_i64,
+            "utc": "2026-12-21T00:00:00Z",
+            "files": [
+                {"filename": "servants.0.json", "key": "servants.0", "size": 120_u64},
+                {"filename": "items.json", "key": "items", "size": 80_u64},
+                {"filename": "craftEssences.0.json", "key": "craftEssences.0", "size": 64_u64},
+                {"filename": "optionalExtra.json", "key": "optionalExtra", "size": 9999_u64}
+            ]
+        })));
+        let requested_paths: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let manifest_srv = manifest_state.clone();
+        let paths_srv = requested_paths.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let manifest_srv = manifest_srv.clone();
+                let paths_srv = paths_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/")
+                        .split('?')
+                        .next()
+                        .unwrap_or("/")
+                        .to_string();
+                    paths_srv.lock().unwrap().push(path.clone());
+                    if path == "/version.json" {
+                        let body = serde_json::to_vec(&*manifest_srv.lock().unwrap()).unwrap();
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = socket.write_all(header.as_bytes()).await;
+                        let _ = socket.write_all(&body).await;
+                    } else {
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                });
+            }
+        });
+        let base_url = format!("http://{addr}");
+
+        // 1. Missing local cache: reports has_local_data=false, has_update=true, exact required bytes, and creates NOTHING on disk.
+        let tmp_parent = tempfile::tempdir().unwrap();
+        let missing_root = tmp_parent.path().join("chaldea-missing");
+        assert!(!missing_root.exists());
+        let missing_res = check_update_against_base_url(&missing_root, &base_url, true)
+            .await
+            .expect("check against missing cache should succeed");
+        assert!(missing_res.ok);
+        assert!(!missing_res.has_local_data);
+        assert!(missing_res.has_update);
+        assert_eq!(missing_res.local_version, 0);
+        assert_eq!(missing_res.remote_version, 1734739200);
+        assert_eq!(missing_res.updated_utc.as_deref(), Some("2026-12-21T00:00:00Z"));
+        assert_eq!(missing_res.pending_files, 3);
+        assert_eq!(missing_res.estimated_bytes, 120 + 80 + 64);
+        assert!(missing_res.mirror_cn);
+        assert!(
+            !missing_root.exists(),
+            "chaldea_check_update must never mutate disk or create directories"
+        );
+
+        // 2. Up-to-date local cache: has_local_data=true, has_update=false, pending_files=0, estimated_bytes=0.
+        let root = tmp_parent.path().join("chaldea-local");
+        let raw_dir = root.join("raw");
+        fs::create_dir_all(&raw_dir).unwrap();
+        fs::write(raw_dir.join("servants.0.json"), vec![b'a'; 120]).unwrap();
+        fs::write(raw_dir.join("items.json"), vec![b'b'; 80]).unwrap();
+        fs::write(raw_dir.join("craftEssences.0.json"), vec![b'c'; 64]).unwrap();
+        let local_version_bytes = serde_json::to_vec(&*manifest_state.lock().unwrap()).unwrap();
+        fs::write(root.join("version.json"), &local_version_bytes).unwrap();
+
+        let up_to_date = check_update_against_base_url(&root, &base_url, false)
+            .await
+            .expect("up-to-date check should succeed");
+        assert!(up_to_date.ok);
+        assert!(up_to_date.has_local_data);
+        assert!(!up_to_date.has_update);
+        assert_eq!(up_to_date.local_version, 1734739200);
+        assert_eq!(up_to_date.remote_version, 1734739200);
+        assert_eq!(up_to_date.pending_files, 0);
+        assert_eq!(up_to_date.estimated_bytes, 0);
+        assert!(!up_to_date.mirror_cn);
+
+        // 3. Newer remote version with 2 changed required files (and 1 unchanged + 1 non-required):
+        *manifest_state.lock().unwrap() = json!({
+            "timestamp": 1734825600_i64,
+            "utc": "2026-12-22T00:00:00Z",
+            "files": [
+                {"filename": "servants.0.json", "key": "servants.0", "size": 350_u64},
+                {"filename": "items.json", "key": "items", "size": 80_u64},
+                {"filename": "craftEssences.0.json", "key": "craftEssences.0", "size": 210_u64},
+                {"filename": "optionalExtra.json", "key": "optionalExtra", "size": 50000_u64}
+            ]
+        });
+
+        let newer = check_update_against_base_url(&root, &base_url, true)
+            .await
+            .expect("newer version check should succeed");
+        assert!(newer.ok);
+        assert!(newer.has_local_data);
+        assert!(newer.has_update);
+        assert_eq!(newer.local_version, 1734739200);
+        assert_eq!(newer.remote_version, 1734825600);
+        assert_eq!(newer.updated_utc.as_deref(), Some("2026-12-22T00:00:00Z"));
+        assert_eq!(newer.pending_files, 2);
+        assert_eq!(newer.estimated_bytes, 350 + 210);
+        assert!(newer.mirror_cn);
+
+        // Verify local version.json was NEVER overwritten on disk.
+        assert_eq!(fs::read(root.join("version.json")).unwrap(), local_version_bytes);
+
+        // Verify ZERO raw data files were requested — ONLY /version.json across all 3 checks.
+        let paths = requested_paths.lock().unwrap().clone();
+        assert_eq!(paths.len(), 3);
+        assert!(
+            paths.iter().all(|p| p == "/version.json"),
+            "check_update must request ONLY /version.json, got: {paths:?}"
+        );
+
+        srv.abort();
     }
 }

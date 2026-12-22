@@ -23,6 +23,8 @@ export interface ChatBranchNode {
   parentId: string | null;
   role: 'user' | 'assistant';
   content: string;
+  /** Optional persisted reasoning_content from reasoning models for multi-turn continuity. */
+  reasoningContent?: string;
   createdAt: string;
   /** Exact HH:mm:ss timestamp recorded when the user sent this turn. */
   turnTimestamp?: string;
@@ -287,6 +289,19 @@ export class ChatSessionStore {
     return true;
   }
 
+  routeReasoningDelta(runId: string, deltaText: string): boolean {
+    const route = this.activeRunRoutes.get(runId);
+    if (!route) return false;
+    const session = this.sessions.get(route.sessionId);
+    if (!session) return false;
+    const node = session.nodes[route.messageId];
+    if (!node || node.runId !== runId || node.status !== 'streaming') return false;
+    node.reasoningContent = (node.reasoningContent ?? '') + deltaText;
+    session.updatedAt = new Date().toISOString();
+    this.emit();
+    return true;
+  }
+
   updateMessage(
     sessionId: string,
     messageId: string,
@@ -294,6 +309,7 @@ export class ChatSessionStore {
       Pick<
         ChatBranchNode,
         | 'content'
+        | 'reasoningContent'
         | 'status'
         | 'jobId'
         | 'progressCard'

@@ -759,7 +759,7 @@ export function ChaldeaWikiPage({
           {wikiIndex && (
             <div className="mt-auto space-y-1 rounded-xl border border-border/80 bg-bg-primary/70 p-2.5 text-[10px] text-text-muted">
               <div className="flex items-center justify-between">
-                <span>{t('wiki.localFastIndex', '本地高速索引')}</span>
+                <span>{t('wiki.localFastIndex', '本地索引')}</span>
                 <button
                   type="button"
                   aria-label={t('wiki.checkDataUpdate', '检查图鉴数据更新')}

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from '@/utils/paths';
 import { useAppStore } from '@/stores/appStore';
+import { useFgaaRuntimeStore } from '@/stores/fgaaRuntimeStore';
 import type { SchedulePolicy } from '@/types/interface';
 import { useShellNavigationStore } from '../shellNavigationStore';
 import { notifySyncDirty } from '../sync/syncCoordinator';
@@ -14,6 +15,12 @@ import {
 } from '../ugc/ugcBridge';
 import type { OnlinePartyMeta } from '../ugc/types';
 import {
+  AccountScanReviewStore,
+  buildAccountScanTaskParams,
+  type AccountScanScope,
+} from './accountScanBridge';
+import { resolveActiveProfileScope } from './profileScopeResolver';
+import {
   buildPublicTeamRecordFromBattleEntry,
   setDefaultCommunityTeamsProvider,
   type CommunityTeamsProvider,
@@ -23,19 +30,27 @@ import { createDefaultAiPersistenceAdapter, type AiPersistenceAdapter } from './
 import { tai } from './aiLocaleText';
 import { ArtifactStore } from './artifactStore';
 import { ChatSessionStore } from './chatSessionStore';
-import { createLiveChaldeaDataProvider } from './chaldeaDataAdapter';
+import {
+  aiRegionToChaldeaRegion,
+  createLiveChaldeaDataProvider,
+  type ServantGrowthTable,
+} from './chaldeaDataAdapter';
 import { createFgaaAiRuntime, type FgaaAiRuntimeBundle } from './createFgaaAiRuntime';
 import { IncidentRecorder } from './incidentRecorder';
 import { HostInteractionManager, type DeviceCapabilityContext } from './interactionTools';
 import { LongTaskCenter } from './longTaskCenter';
-import { LongTermPlanStore } from './longTermPlanner';
-import type { SchedulePolicyAdapter } from './plannerTools';
+import { LongTermPlanStore, type EventScheduleItem } from './longTermPlanner';
+import type { PlannerDataset, SchedulePolicyAdapter } from './plannerTools';
 import { SandboxWorkspaceManager } from './sandboxWorkspace';
 import type { RecoveryTrigger } from './taskScheduler';
+import { chaldeaSearchTeams } from '../laplace/laplaceWorkerClient';
+import type { DecodedTeamSummary } from '../laplace/types';
 import {
   DEFAULT_AI_HOST_CONFIG,
   type AiConnectionTestResult,
   type AiHostConfig,
+  type AiListModelsResult,
+  type AiRegion,
   type AiRuntimeCapabilities,
   type AiUsageAccumulator,
   type ProfileScope,
@@ -81,6 +96,163 @@ export const sharedInteractionManager = new HostInteractionManager({
 export const sharedChatSessionStore = new ChatSessionStore({
   persistence: sharedAiPersistence,
 });
+export const sharedAccountScanReviewStore = new AccountScanReviewStore();
+
+export interface ChaldeaLocalReadinessPayload {
+  ready: boolean;
+  dataDir?: string | null;
+  servantCount: number;
+  ceCount: number;
+  itemCount: number;
+  version?: string | null;
+}
+
+const READINESS_CACHE_TTL_MS = 30_000;
+let cachedLocalReadiness: {
+  probedAtMs: number;
+  downloaded: boolean;
+  stale: boolean;
+  updatedAt?: string;
+} | null = null;
+
+export function invalidateChaldeaLocalReadinessCache(): void {
+  cachedLocalReadiness = null;
+}
+
+/**
+ * Probes actual disk-backed Chaldea readiness when `useShellNavigationStore.chaldeaData`
+ * is not yet `'ready'` (e.g. user skipped splash screen), calling `chaldea_get_local_readiness`
+ * with safe fallback to `chaldea_query_catalog` so cold-start tools never falsely fail with
+ * `CHALDEA_NOT_DOWNLOADED` when local data is on disk.
+ */
+export async function probeChaldeaLocalReadiness(deps?: {
+  getShellData?: () => { readyOnce: boolean; phase: string };
+  isTauriEnv?: () => boolean;
+  invokeFn?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  bypassCache?: boolean;
+}): Promise<{ downloaded: boolean; stale: boolean; updatedAt?: string }> {
+  const shellData = deps?.getShellData
+    ? deps.getShellData()
+    : useShellNavigationStore.getState().chaldeaData;
+  if (shellData.readyOnce || shellData.phase === 'ready') {
+    return { downloaded: true, stale: false };
+  }
+
+  if (
+    !deps?.bypassCache &&
+    !deps?.invokeFn &&
+    cachedLocalReadiness &&
+    Date.now() - cachedLocalReadiness.probedAtMs < READINESS_CACHE_TTL_MS
+  ) {
+    return {
+      downloaded: cachedLocalReadiness.downloaded,
+      stale: cachedLocalReadiness.stale,
+      ...(cachedLocalReadiness.updatedAt ? { updatedAt: cachedLocalReadiness.updatedAt } : {}),
+    };
+  }
+
+  const inTauri = deps?.isTauriEnv ? deps.isTauriEnv() : isTauri();
+  const invoker = deps?.invokeFn ?? invoke;
+
+  if (inTauri) {
+    try {
+      const readiness = await invoker<ChaldeaLocalReadinessPayload>('chaldea_get_local_readiness');
+      if (readiness && (readiness.ready || readiness.servantCount > 0)) {
+        const result = {
+          downloaded: true,
+          stale: false,
+          ...(readiness.version ? { updatedAt: readiness.version } : {}),
+        };
+        if (!deps?.invokeFn) {
+          cachedLocalReadiness = { probedAtMs: Date.now(), ...result };
+        }
+        return result;
+      }
+      if (readiness && readiness.ready === false && readiness.servantCount === 0) {
+        const result = {
+          downloaded: false,
+          stale: shellData.phase === 'offline' || shellData.phase === 'error',
+        };
+        if (!deps?.invokeFn) {
+          cachedLocalReadiness = { probedAtMs: Date.now(), ...result };
+        }
+        return result;
+      }
+    } catch {
+      // Fall back to direct catalog probe on older hosts or mock environments.
+    }
+
+    try {
+      const catalogRes = await invoker<{ entries?: unknown[] }>('chaldea_query_catalog', {
+        query: { kind: 'servant', region: 'cn', limit: 1 },
+      });
+      if (Array.isArray(catalogRes?.entries) && catalogRes.entries.length > 0) {
+        const result = { downloaded: true, stale: false };
+        if (!deps?.invokeFn) {
+          cachedLocalReadiness = { probedAtMs: Date.now(), ...result };
+        }
+        return result;
+      }
+    } catch {
+      // Confirmed unavailable on disk.
+    }
+  }
+
+  return {
+    downloaded: false,
+    stale: shellData.phase === 'offline' || shellData.phase === 'error',
+  };
+}
+
+/**
+ * Triggers a strictly read-only `FGAA_RUN` `mode: "AccountScan"` job on the active connected
+ * instance (or returns an explicit reason if offline / no instance connected).
+ */
+export async function triggerLiveAccountScan(params: {
+  scope: AccountScanScope;
+  region: AiRegion;
+  maxScreens?: number;
+  instanceId?: string;
+}): Promise<{ ok: boolean; taskParam: ReturnType<typeof buildAccountScanTaskParams>; reason?: string }> {
+  const taskParam = buildAccountScanTaskParams(params);
+  if (!isTauri()) {
+    return {
+      ok: false,
+      taskParam,
+      reason: 'HOST_REQUIRED: AccountScan requires desktop or Android native host',
+    };
+  }
+  const store = useAppStore.getState();
+  const target =
+    (params.instanceId ? store.instances.find((i) => i.id === params.instanceId) : undefined) ??
+    store.getActiveInstance() ??
+    store.instances[0];
+  if (!target || !target.controllerId) {
+    return {
+      ok: false,
+      taskParam,
+      reason: 'DEVICE_NOT_CONNECTED: Connect a game device before starting read-only AccountScan',
+    };
+  }
+  try {
+    await invoke('run_single_task', {
+      instanceId: target.id,
+      entry: 'FGAA_RUN',
+      pipelineOverride: {
+        FGAA_RUN: {
+          custom_action_param: taskParam,
+        },
+      },
+    });
+    return { ok: true, taskParam };
+  } catch (err) {
+    return {
+      ok: false,
+      taskParam,
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
 
 function createAppStoreScheduleAdapter(): SchedulePolicyAdapter {
   return {
@@ -191,6 +363,135 @@ function resolveLiveDeviceCapabilities(scope: ProfileScope): DeviceCapabilityCon
   };
 }
 
+export interface AiPlannerDatasetPayload {
+  region: string;
+  dataVersion: string;
+  checkedAt: string;
+  dropDataAvailable: boolean;
+  events: EventScheduleItem[];
+  permanentQuests: EventScheduleItem['farmingQuests'];
+  servantGrowthTables: Record<number, ServantGrowthTable>;
+}
+
+const PLANNER_CACHE_TTL_MS = 60_000;
+const livePlannerCache = new Map<
+  string,
+  { fetchedAtMs: number; dataVersion: string; checkedAt: string; dataset: PlannerDataset }
+>();
+
+export function invalidateLiveAiPlannerDatasetCache(): void {
+  livePlannerCache.clear();
+  invalidateChaldeaLocalReadinessCache();
+}
+
+/**
+ * Loads the local Chaldea AI planner dataset (events, permanent free quests, and servant growth
+ * tables) via Tauri `chaldea_get_ai_planner_dataset`. Strictly local disk read (zero LLM/network);
+ * safely returns null when offline/browser-only or when local Chaldea cache is not downloaded yet.
+ */
+export async function loadLiveAiPlannerDataset(
+  region: AiRegion,
+): Promise<{ dataset: PlannerDataset; checkedAt: string } | null> {
+  if (!isTauri()) return null;
+  const key = region.toUpperCase();
+  const cached = livePlannerCache.get(key);
+  if (cached && Date.now() - cached.fetchedAtMs < PLANNER_CACHE_TTL_MS) {
+    return { dataset: cached.dataset, checkedAt: cached.checkedAt };
+  }
+  try {
+    const payload = await invoke<AiPlannerDatasetPayload>('chaldea_get_ai_planner_dataset', {
+      request: { region: key, servantIds: null },
+    });
+    if (!payload || typeof payload !== 'object') return null;
+    const dataset: PlannerDataset = {
+      events: Array.isArray(payload.events) ? payload.events : [],
+      permanentQuests: Array.isArray(payload.permanentQuests) ? payload.permanentQuests : [],
+      servantGrowthTables:
+        payload.servantGrowthTables && typeof payload.servantGrowthTables === 'object'
+          ? payload.servantGrowthTables
+          : {},
+      dataVersion: payload.dataVersion || 'chaldea-local',
+    };
+    const checkedAt = payload.checkedAt || new Date().toISOString();
+    livePlannerCache.set(key, {
+      fetchedAtMs: Date.now(),
+      dataVersion: dataset.dataVersion,
+      checkedAt,
+      dataset,
+    });
+    sharedRuntime?.dailyManager.registerRoutesFromPlannerDataset(dataset, region);
+    return { dataset, checkedAt };
+  } catch {
+    return null;
+  }
+}
+
+function mapChaldeaTeamToPublicRecord(
+  team: DecodedTeamSummary,
+  region: string,
+): PublicTeamRecord {
+  const slots = (team.slots ?? []).map((slot, idx) => {
+    const pos = (typeof slot.position === 'number' ? slot.position : typeof slot.slot === 'number' ? slot.slot : idx) + 1;
+    const skillsArr = Array.isArray(slot.skills)
+      ? slot.skills
+      : Array.isArray(slot.skillLvs)
+        ? ([slot.skillLvs[0] ?? null, slot.skillLvs[1] ?? null, slot.skillLvs[2] ?? null] as [
+            number | null,
+            number | null,
+            number | null,
+          ])
+        : ([null, null, null] as [number | null, number | null, number | null]);
+    const npLevel = slot.npLevel ?? slot.npLv ?? undefined;
+    return {
+      position: pos,
+      role: (slot.isSupport ? 'support' : 'own') as 'own' | 'support',
+      ...(slot.svtId ? { servantId: slot.svtId } : {}),
+      ...(slot.svtName ? { name: slot.svtName } : {}),
+      ...(slot.ceId ? { ceId: slot.ceId } : {}),
+      ...(typeof slot.ceMlb === 'boolean' ? { ceMlb: slot.ceMlb } : {}),
+      requireSkills: skillsArr,
+      ...(typeof npLevel === 'number' && npLevel > 0 ? { requireNpLevel: npLevel } : {}),
+    };
+  });
+
+  const bonusCeCount = slots.filter((s) => typeof s.ceId === 'number' && s.ceId > 0).length;
+  const title = team.questName
+    ? `${team.questName} (${team.turnCount || 3}T)`
+    : `Chaldea Team #${team.id}`;
+
+  return {
+    teamId: `chaldea_public:${team.id}`,
+    author: team.author ?? team.username ?? 'chaldea',
+    source: 'chaldea_public',
+    region: region.toUpperCase(),
+    questId: team.questId,
+    phase: team.phase || 1,
+    ...(team.enemyHash ? { enemyHash: team.enemyHash } : {}),
+    title,
+    notes: team.notes ?? '',
+    likes: Number(team.up ?? 0),
+    bonusCeCount,
+    requiresConditionalCards: Boolean(team.hasCrit || team.hasFaceCards),
+    draft: {
+      draftId: `chaldea_draft_${team.id}`,
+      name: title,
+      slots,
+      ...(team.mysticCodeId ? { mysticCodeId: team.mysticCodeId } : {}),
+      wavesPlan: Array.from({ length: Math.max(1, Math.min(5, team.turnCount || 3)) }, (_, i) => ({
+        wave: i + 1,
+        attackerPosition: 1,
+        baseNpDamageAtNp1: 0,
+        npGainPercent: 100,
+        skillClicks: 3,
+        requiresOrderChange: Boolean(team.hasOrderChange && i === 2),
+        conditionalBranch: Boolean(team.hasCrit || team.hasFaceCards),
+      })),
+      fgaExpressible: !team.hasCrit && !team.hasFaceCards,
+      liveRecognizable: true,
+    },
+  };
+}
+
 function createLiveCommunityTeamsProvider(): CommunityTeamsProvider {
   return {
     searchLocalCollections: ({ region }) => {
@@ -225,6 +526,21 @@ function createLiveCommunityTeamsProvider(): CommunityTeamsProvider {
         }
       }
       return results;
+    },
+    searchChaldeaPublic: async ({ region, questId, phase, enemyHash }) => {
+      if (!isTauri()) return [];
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return [];
+      if (!questId || questId <= 0) return [];
+      const normalizedRegion = (region || 'CN').toUpperCase() as AiRegion;
+      const res = await chaldeaSearchTeams({
+        mode: 'quest',
+        region: aiRegionToChaldeaRegion(normalizedRegion),
+        questId,
+        phase,
+        enemyHash: enemyHash ?? null,
+        limit: 15,
+      });
+      return (res?.teams ?? []).map((t) => mapChaldeaTeamToPublicRecord(t, normalizedRegion));
     },
     searchDiscussions: async ({ region, questId, phase }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return [];
@@ -303,26 +619,49 @@ function createLiveCommunityTeamsProvider(): CommunityTeamsProvider {
 }
 
 let sharedRuntime: FgaaAiRuntimeBundle | null = null;
+let runtimeStoreUnsubscribe: (() => void) | null = null;
+
+function ensureRuntimeEventSubscriptions(rt: FgaaAiRuntimeBundle): void {
+  if (runtimeStoreUnsubscribe) return;
+  runtimeStoreUnsubscribe = useFgaaRuntimeStore.subscribe((state) => {
+    const appState = useAppStore.getState();
+    for (const [instanceId, runs] of Object.entries(state.instances)) {
+      if (!Array.isArray(runs) || runs.length === 0) continue;
+      const { scope } = resolveActiveProfileScope({
+        instances: appState.instances,
+        activeInstanceId: instanceId,
+      });
+      for (const run of runs) {
+        if (run.mode === 'AccountScan') {
+          sharedAccountScanReviewStore.ingestRuntimeRun(run, scope);
+        }
+        if (run.details?.battle) {
+          rt.dailyManager.ingestRuntimeRunSettlement(run, scope);
+        }
+      }
+    }
+  });
+}
+
 export function getSharedAiRuntime(): FgaaAiRuntimeBundle {
   if (!sharedRuntime) {
     setDefaultCommunityTeamsProvider(createLiveCommunityTeamsProvider());
     const liveChaldea = createLiveChaldeaDataProvider();
-    liveChaldea.getDataFreshness = () => {
-      const data = useShellNavigationStore.getState().chaldeaData;
-      return {
-        downloaded: data.readyOnce || data.phase === 'ready',
-        stale: data.phase === 'offline' || data.phase === 'error',
-      };
-    };
+    liveChaldea.getDataFreshness = () => probeChaldeaLocalReadiness();
 
     sharedRuntime = createFgaaAiRuntime({
       artifacts: sharedArtifactStore,
       taskCenter: sharedLongTaskCenter,
       planStore: sharedPlanStore,
+      sandboxManager: sharedSandboxManager,
       incidentRecorder: sharedIncidentRecorder,
       interactionManager: sharedInteractionManager,
       persistence: sharedAiPersistence,
       chaldeaProvider: liveChaldea,
+      plannerDatasetProvider: async (region) => {
+        const loaded = await loadLiveAiPlannerDataset(region);
+        return loaded?.dataset ?? null;
+      },
       allowTestDatasetFallback: false,
       getDeviceCapabilities: resolveLiveDeviceCapabilities,
       scheduleAdapter: createAppStoreScheduleAdapter(),
@@ -333,6 +672,7 @@ export function getSharedAiRuntime(): FgaaAiRuntimeBundle {
     });
     sharedRuntime.memoryStore.attachPersistence(sharedAiPersistence);
     sharedRuntime.snapshotStore.attachPersistence(sharedAiPersistence);
+    ensureRuntimeEventSubscriptions(sharedRuntime);
     void syncExternalSkillsToCatalog(sharedRuntime.orchestrator.catalog);
   }
   return sharedRuntime;
@@ -426,6 +766,45 @@ export async function deleteAiProviderSecret(providerId: string): Promise<AiHost
   return publishAiConfig(updated);
 }
 
+/**
+ * Applies detected `supportsTools` and `supportsVision` probe capabilities from a successful
+ * connection test onto the matching provider entry (preserving existing values for `null`/`undefined`).
+ */
+export function applyConnectionTestResultToConfig(
+  config: AiHostConfig,
+  providerId: string,
+  result: AiConnectionTestResult,
+): { nextConfig: AiHostConfig; changed: boolean } {
+  if (!result.ok) {
+    return { nextConfig: config, changed: false };
+  }
+  let changed = false;
+  const nextProviders = config.providers.map((p) => {
+    if (p.id !== providerId) return p;
+    const nextTools =
+      result.supportsTools !== null && result.supportsTools !== undefined
+        ? result.supportsTools
+        : p.supportsTools;
+    const nextVision =
+      result.supportsVision !== null && result.supportsVision !== undefined
+        ? result.supportsVision
+        : p.supportsVision;
+    if (nextTools !== p.supportsTools || nextVision !== p.supportsVision) {
+      changed = true;
+      return {
+        ...p,
+        supportsTools: nextTools,
+        supportsVision: nextVision,
+      };
+    }
+    return p;
+  });
+  return {
+    nextConfig: changed ? { ...config, providers: nextProviders } : config,
+    changed,
+  };
+}
+
 export async function testAiConnection(params: {
   providerId?: string;
   baseUrl: string;
@@ -438,6 +817,7 @@ export async function testAiConnection(params: {
       statusCode: 0,
       durationMs: 0,
       supportsTools: null,
+      supportsVision: null,
       modelEcho: null,
       errorCode: 'HOST_REQUIRED',
       message: tai(
@@ -450,6 +830,31 @@ export async function testAiConnection(params: {
     providerId: params.providerId ?? null,
     baseUrl: params.baseUrl,
     model: params.model,
+    ephemeralApiKey: params.ephemeralApiKey ?? null,
+  });
+}
+
+export async function listAiProviderModels(params: {
+  providerId?: string;
+  baseUrl: string;
+  ephemeralApiKey?: string;
+}): Promise<AiListModelsResult> {
+  if (!isTauri()) {
+    return {
+      ok: false,
+      statusCode: 0,
+      durationMs: 0,
+      models: [],
+      errorCode: 'HOST_REQUIRED',
+      message: tai(
+        'ai.rt.host.hostRequiredListModels',
+        '请通过桌面或 Android 宿主代理拉取模型列表（密钥不会留在浏览器中）',
+      ),
+    };
+  }
+  return await invoke<AiListModelsResult>('fgaa_ai_list_models', {
+    providerId: params.providerId ?? null,
+    baseUrl: params.baseUrl,
     ephemeralApiKey: params.ephemeralApiKey ?? null,
   });
 }

@@ -25,6 +25,7 @@ class VirtualInput(
 
     private var points: Map<Int, TouchPoint> = emptyMap()
     private var downTime = 0L
+    private var lastEventTime = 0L
     private var faulted = false
     private val manager = checkNotNull(context.getSystemService(InputManager::class.java)) { "Android input service unavailable" }
     private val inject = InputManager::class.java.getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
@@ -39,12 +40,22 @@ class VirtualInput(
     fun touch(args: LocalTouchArgs) {
         check(!faulted) { "Virtual input is uncertain; release the display before reconnecting" }
         val plan = VirtualTouchPlan.create(args, width, height, displayId, points, allowDefaultDisplay)
-        if (points.isEmpty()) downTime = SystemClock.uptimeMillis()
+        val nowUptime = SystemClock.uptimeMillis()
+        if (points.isEmpty()) {
+            downTime = nowUptime
+            lastEventTime = nowUptime
+        }
+        val eventTime = VirtualTouchCancelExecutor.clampEventTime(downTime, lastEventTime, nowUptime)
         try {
             // Retain every submitted contact for cancellation even if injection reports failure.
             points = plan.points
-            send(plan.action, plan.points)
+            lastEventTime = eventTime
+            check(send(plan.action, plan.points, eventTime)) { "Android rejected virtual input" }
             points = plan.next
+            if (points.isEmpty()) {
+                downTime = 0L
+                lastEventTime = 0L
+            }
         } catch (failure: Exception) {
             faulted = true
             runCatching { cancel() }
@@ -52,13 +63,37 @@ class VirtualInput(
         }
     }
 
-    fun cancel() {
-        if (points.isEmpty()) return
-        try { send(MotionEvent.ACTION_CANCEL, points); points = emptyMap() }
-        catch (failure: Exception) { faulted = true; throw failure }
+    fun cancel(): VirtualTouchCancelOutcome {
+        if (points.isEmpty()) return VirtualTouchCancelOutcome.NO_ACTIVE_CONTACTS
+        val activePoints = points
+        val effectiveDownTime = if (downTime > 0L) downTime else SystemClock.uptimeMillis()
+        try {
+            val result = VirtualTouchCancelExecutor.execute(
+                active = activePoints,
+                allowDefaultDisplay = allowDefaultDisplay,
+                downTimeMs = effectiveDownTime,
+                lastEventTimeMs = lastEventTime,
+                clockMs = { SystemClock.uptimeMillis() },
+                injectStep = { step, eventTimeMs -> send(step.action, step.points, eventTimeMs) },
+            )
+            points = emptyMap()
+            downTime = 0L
+            lastEventTime = 0L
+            if (result.fault) {
+                faulted = true
+                error(result.failureMessage ?: "Android rejected virtual input")
+            }
+            return result.outcome
+        } catch (failure: Exception) {
+            points = emptyMap()
+            downTime = 0L
+            lastEventTime = 0L
+            faulted = true
+            throw failure
+        }
     }
 
-    private fun send(action: Int, contacts: Map<Int, TouchPoint>) {
+    private fun send(action: Int, contacts: Map<Int, TouchPoint>, eventTimeMs: Long): Boolean {
         validateDisplayTarget(displayId, allowDefaultDisplay)
         val properties = contacts.keys.map { id -> MotionEvent.PointerProperties().apply {
             this.id = id; toolType = MotionEvent.TOOL_TYPE_FINGER
@@ -73,11 +108,13 @@ class VirtualInput(
             pressure = if (index == releasedIndex || action == MotionEvent.ACTION_CANCEL) 0f else 1f
             size = 1f
         } }.toTypedArray()
-        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, contacts.size,
+        val effectiveDownTime = if (downTime > 0L) downTime else eventTimeMs
+        val effectiveEventTime = maxOf(effectiveDownTime, eventTimeMs)
+        val event = MotionEvent.obtain(effectiveDownTime, effectiveEventTime, action, contacts.size,
             properties, coordinates, 0, 0, 1f, 1f, touchDeviceId, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
         try {
             setDisplay.invoke(event, displayId)
-            check(inject.invoke(manager, event, 2) == true) { "Android rejected virtual input" }
+            return inject.invoke(manager, event, 2) == true
         } finally { event.recycle() }
     }
 

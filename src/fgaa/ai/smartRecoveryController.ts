@@ -59,6 +59,16 @@ export interface LiveDeviceSnapshot {
   targets: DetectedUiTarget[];
   /** Simulated frame hash to detect screen change between capture and click. */
   frameSignature: string;
+  /** Optional sanitized screenshot attachment for multimodal visual recovery. */
+  screenshot?: { mimeType: string; data: string };
+  /** Optional base64-encoded sanitized screenshot payload (alias for `screenshot.data`). */
+  screenshotBase64?: string;
+  /** MIME type of `screenshotBase64` (defaults to `image/jpeg` when omitted). */
+  screenshotMimeType?: string;
+  /** Optional alias for `screenshotBase64`. */
+  imageBase64?: string;
+  /** Optional alias for `screenshotMimeType`. */
+  imageMimeType?: string;
 }
 
 export interface RecordingGameController {
@@ -483,6 +493,20 @@ export class SmartRecoveryController {
       });
     }
 
+    const rawImgData =
+      frame.screenshot?.data?.trim() ||
+      frame.screenshotBase64?.trim() ||
+      frame.imageBase64?.trim() ||
+      '';
+    const rawImgMime =
+      frame.screenshot?.mimeType?.trim() ||
+      frame.screenshotMimeType?.trim() ||
+      frame.imageMimeType?.trim() ||
+      'image/jpeg';
+    const screenshotImages = rawImgData
+      ? [{ mimeType: rawImgMime, data: rawImgData }]
+      : undefined;
+
     return {
       status: 'ok',
       summary: tai(
@@ -498,6 +522,7 @@ export class SmartRecoveryController {
         redacted: true,
         targets: allowedTargets,
       },
+      ...(screenshotImages ? { images: screenshotImages } : {}),
     };
   }
 
@@ -802,8 +827,42 @@ export function registerRecoveryAndTraceTools(
     parameters: {
       type: 'object',
       properties: {
-        simulated: { type: 'array', items: { type: 'object' } },
-        actual: { type: 'array', items: { type: 'object' } },
+        simulated: {
+          type: 'array',
+          description: 'Expected step-by-step simulated battle trace',
+          items: {
+            type: 'object',
+            properties: {
+              wave: { type: 'number', description: 'Wave number (1-based)' },
+              turn: { type: 'number', description: 'Turn number (1-based)' },
+              action: { type: 'string', description: 'Skill / NP / card action label' },
+              npAfter: { type: 'number', description: 'Expected NP percentage after step' },
+              damage: { type: 'number', description: 'Expected minimum damage floor' },
+              cards: { type: 'array', items: { type: 'string' } },
+              note: { type: 'string' },
+            },
+            required: ['wave', 'turn', 'action'],
+            additionalProperties: false,
+          },
+        },
+        actual: {
+          type: 'array',
+          description: 'Observed step-by-step live battle trace',
+          items: {
+            type: 'object',
+            properties: {
+              wave: { type: 'number', description: 'Wave number (1-based)' },
+              turn: { type: 'number', description: 'Turn number (1-based)' },
+              action: { type: 'string', description: 'Observed skill / NP / card action label' },
+              npAfter: { type: 'number', description: 'Observed NP percentage after step' },
+              damage: { type: 'number', description: 'Observed damage dealt' },
+              cards: { type: 'array', items: { type: 'string' } },
+              note: { type: 'string' },
+            },
+            required: ['wave', 'turn', 'action'],
+            additionalProperties: false,
+          },
+        },
       },
       required: ['simulated', 'actual'],
       additionalProperties: false,

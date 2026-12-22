@@ -11,7 +11,7 @@ import android.util.DisplayMetrics
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 
-/** Default-display input boundary. No UI inspection or accessibility event collection. */
+/** Default-display input boundary. Observes window-state package changes only (no UI tree inspection). */
 class LocalInputService : AccessibilityService() {
     companion object { @Volatile var instance: LocalInputService? = null; private set }
     private val main = Handler(Looper.getMainLooper())
@@ -38,7 +38,14 @@ class LocalInputService : AccessibilityService() {
         instance = this
         RunControlsCoordinator.registerAccessibilityHost(overlayHost)
     }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (LocalShizukuCapture.active()) return
+        val pkg = event.packageName?.toString()?.trim().orEmpty()
+        val cls = event.className?.toString()?.trim().orEmpty()
+        if (OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(packageName, pkg, cls)) return
+        RunControlsCoordinator.updateForegroundPackage(pkg)
+    }
     override fun onInterrupt() {
         NativeFgaBridge.stopActiveTask()
         finish("Accessibility service interrupted")

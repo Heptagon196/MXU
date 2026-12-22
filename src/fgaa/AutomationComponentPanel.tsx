@@ -342,7 +342,7 @@ export function AutomationComponentPanel() {
           {lastMessage && (
             <p
               role="status"
-              className="rounded-lg bg-bg-primary px-3 py-2 text-xs text-text-secondary"
+              className="max-h-28 overflow-y-auto rounded-lg bg-bg-primary px-3 py-2 text-xs text-text-secondary [overflow-wrap:anywhere]"
             >
               {lastMessage}
             </p>
@@ -351,7 +351,7 @@ export function AutomationComponentPanel() {
           {status && status.failures.length > 0 && (
             <div
               role="alert"
-              className="space-y-1.5 rounded-xl border border-error/30 bg-error/5 p-3 text-xs"
+              className="max-h-40 overflow-y-auto space-y-1.5 rounded-xl border border-error/30 bg-error/5 p-3 text-xs"
             >
               <div className="flex items-center gap-1.5 font-medium text-error">
                 <AlertTriangle className="h-4 w-4" />

@@ -1067,7 +1067,7 @@ export default {
     shizukuNotGranted: '未許可',
     shizukuDenied: '拒否されました',
     grantAction: '許可',
-    overlayLabel: 'オーバーレイ権限（初回のみ）',
+    overlayLabel: 'オーバーレイ権限',
     overlayReady: '準備完了',
     overlayOptionalHint: 'フローティングボタン表示に必要です（未許可でも通知から操作可）',
     overlaySettingsAction: '設定へ',

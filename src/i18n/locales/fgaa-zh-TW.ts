@@ -1067,7 +1067,7 @@ export default {
     shizukuNotGranted: '尚未授權',
     shizukuDenied: '授權被拒絕',
     grantAction: '授權',
-    overlayLabel: '懸浮窗權限（僅需一次）',
+    overlayLabel: '懸浮窗權限',
     overlayReady: '已就緒',
     overlayOptionalHint: '用於顯示懸浮按鈕；暫不授權也可透過通知列控制',
     overlaySettingsAction: '前往設定',

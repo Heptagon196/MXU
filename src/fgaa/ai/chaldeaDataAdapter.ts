@@ -72,7 +72,9 @@ export interface ChaldeaCatalogQueryFn {
 export interface ChaldeaDataProvider {
   queryCatalog: ChaldeaCatalogQueryFn;
   isWindowBound: () => boolean;
-  getDataFreshness?: () => { downloaded: boolean; stale: boolean; updatedAt?: string };
+  getDataFreshness?: () =>
+    | { downloaded: boolean; stale: boolean; updatedAt?: string }
+    | Promise<{ downloaded: boolean; stale: boolean; updatedAt?: string }>;
   queryQuestPreview?: typeof fetchQuestBattlePreview;
   runSimulationStep?: typeof simulationRequest;
   prepareSim?: typeof prepareSimulation;
@@ -181,7 +183,7 @@ export async function queryChaldeaDualRegion(
     params.activeRegion,
     params.explicitRegions,
   );
-  const freshness = provider.getDataFreshness?.();
+  const freshness = await provider.getDataFreshness?.();
 
   const settled = await Promise.all(
     regions.map(async (region): Promise<RegionCatalogLookup> => {

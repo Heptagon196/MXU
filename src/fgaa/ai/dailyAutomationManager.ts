@@ -1,6 +1,79 @@
+import type { RuntimeRun } from '../runtimeEvents';
+import type { PlannerDataset } from './plannerTools';
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
-import type { ProfileScope } from './types';
+import type { AiRegion, ProfileScope } from './types';
 import { tai } from './aiLocaleText';
+
+/**
+ * Verified mapped navigation routes shipped in `resources/navigation/manifest.json` + bindings.
+ * Auto-registered on `DailyAutomationManager` initialization so `route.capabilities` and
+ * `DailyAutomationManager.approveBatch` work in production without manual test seeding.
+ */
+export const DEFAULT_MAPPED_NAVIGATION_ROUTES: readonly RouteCapabilityInfo[] = [
+  {
+    questKey: 'CN/93000001/3',
+    region: 'CN',
+    questId: 93000001,
+    phase: 3,
+    name: '冬木 未确认坐标X-A',
+    autoNavSupported: true,
+    apCost: 3,
+  },
+  {
+    questKey: 'CN/93000003/3',
+    region: 'CN',
+    questId: 93000003,
+    phase: 3,
+    name: '冬木 未确认坐标X-C',
+    autoNavSupported: true,
+    apCost: 4,
+  },
+  {
+    questKey: 'CN/94061636/1',
+    region: 'CN',
+    questId: 94061636,
+    phase: 1,
+    name: '迦勒底之门 搜集种火 极级',
+    autoNavSupported: true,
+    apCost: 40,
+  },
+  {
+    questKey: 'CN/94061640/1',
+    region: 'CN',
+    questId: 94061640,
+    phase: 1,
+    name: '迦勒底之门 修炼场 极级',
+    autoNavSupported: true,
+    apCost: 40,
+  },
+  {
+    questKey: 'CN/94145402/1',
+    region: 'CN',
+    questId: 94145402,
+    phase: 1,
+    name: '冠位戴冠战·Saber',
+    autoNavSupported: true,
+    apCost: 40,
+  },
+  {
+    questKey: 'JP/93000001/3',
+    region: 'JP',
+    questId: 93000001,
+    phase: 3,
+    name: '冬木 未確認座標X-A',
+    autoNavSupported: true,
+    apCost: 3,
+  },
+  {
+    questKey: 'JP/94061636/1',
+    region: 'JP',
+    questId: 94061636,
+    phase: 1,
+    name: 'カルデアゲート 種火集め 極級',
+    autoNavSupported: true,
+    apCost: 40,
+  },
+];
 
 export interface RouteCapabilityInfo {
   questKey: string; // e.g. "CN/93000001/3"
@@ -81,9 +154,134 @@ export class DailyAutomationManager {
     this.routes.set(route.questKey, structuredClone(route));
   }
 
+  registerMappedRoutes(routes: readonly RouteCapabilityInfo[] = DEFAULT_MAPPED_NAVIGATION_ROUTES): number {
+    for (const route of routes) {
+      this.registerRoute(route);
+    }
+    return routes.length;
+  }
+
+  registerRoutesFromPlannerDataset(dataset: PlannerDataset, region: AiRegion): number {
+    let added = 0;
+    const reg = region.toUpperCase();
+    for (const q of dataset.permanentQuests ?? []) {
+      if (!q.routeSupported) continue;
+      const questKey = `${reg}/${q.questId}/${q.phase}`;
+      this.registerRoute({
+        questKey,
+        region: reg,
+        questId: q.questId,
+        phase: q.phase,
+        name: q.name,
+        autoNavSupported: true,
+        apCost: q.apCost,
+      });
+      added += 1;
+    }
+    for (const ev of dataset.events ?? []) {
+      if (ev.region.toUpperCase() !== reg) continue;
+      for (const q of ev.farmingQuests ?? []) {
+        if (!q.routeSupported) continue;
+        const questKey = `${reg}/${q.questId}/${q.phase}`;
+        this.registerRoute({
+          questKey,
+          region: reg,
+          questId: q.questId,
+          phase: q.phase,
+          name: q.name,
+          autoNavSupported: true,
+          apCost: q.apCost,
+        });
+        added += 1;
+      }
+    }
+    return added;
+  }
+
+  listRoutes(): RouteCapabilityInfo[] {
+    return [...this.routes.values()].map((r) => structuredClone(r));
+  }
+
   getRoute(questKey: string): RouteCapabilityInfo | null {
     const r = this.routes.get(questKey);
     return r ? structuredClone(r) : null;
+  }
+
+  /**
+   * Ingests a real finished `RuntimeRun` with `details.battle` statistics into `recordSettlement`,
+   * deduplicated strictly by `run.runId` so repeated store updates never double-count drops or runs.
+   */
+  ingestRuntimeRunSettlement(
+    run: RuntimeRun,
+    scope: ProfileScope,
+    options?: { authId?: string; questKey?: string; draftId?: string; apPerRun?: number },
+  ): boolean {
+    if (!['completed', 'stopped', 'attention', 'failed'].includes(run.status)) {
+      return false;
+    }
+    const battle =
+      run.details?.battle &&
+      typeof run.details.battle === 'object' &&
+      !Array.isArray(run.details.battle)
+        ? (run.details.battle as Record<string, unknown>)
+        : null;
+    if (!battle) return false;
+    const runs = typeof battle.runs === 'number' && Number.isFinite(battle.runs) ? battle.runs : 0;
+    if (runs <= 0) return false;
+
+    const questId = typeof run.details?.questId === 'number' ? run.details.questId : 0;
+    const phase = typeof run.details?.phase === 'number' ? run.details.phase : 1;
+    const derivedQuestKey =
+      options?.questKey ??
+      (questId > 0 ? `${scope.region}/${questId}/${phase}` : `${scope.region}/manual/${run.taskId ?? 'battle'}`);
+    const knownRoute = this.routes.get(derivedQuestKey);
+    const apPerRun = options?.apPerRun ?? knownRoute?.apCost ?? 40;
+
+    const drops: Record<string, number> = {};
+    if (battle.materials && typeof battle.materials === 'object' && !Array.isArray(battle.materials)) {
+      for (const [itemId, qty] of Object.entries(battle.materials as Record<string, unknown>)) {
+        if (typeof qty === 'number' && Number.isFinite(qty) && qty > 0) {
+          drops[itemId] = qty;
+        }
+      }
+    }
+
+    const totalTimeMs =
+      typeof battle.totalTimeMs === 'number' && Number.isFinite(battle.totalTimeMs)
+        ? battle.totalTimeMs
+        : 0;
+    const refills =
+      typeof battle.refills === 'number' && Number.isFinite(battle.refills) ? battle.refills : 0;
+    const supportMisses =
+      typeof battle.supportMisses === 'number' && Number.isFinite(battle.supportMisses)
+        ? battle.supportMisses
+        : 0;
+
+    const stopReason: BattleRunLogRecord['stopReason'] =
+      run.status === 'completed'
+        ? 'completed'
+        : run.status === 'stopped'
+          ? 'user_stopped'
+          : run.status === 'failed'
+            ? 'error'
+            : 'disconnected';
+
+    return this.recordSettlement({
+      battleInstanceId: run.runId,
+      authId: options?.authId,
+      profileId: scope.profileId,
+      region: scope.region,
+      questKey: derivedQuestKey,
+      draftId: options?.draftId ?? run.taskId ?? 'runtime_battle',
+      settledAt: run.messages[run.messages.length - 1]?.time ?? new Date().toISOString(),
+      durationMs: totalTimeMs,
+      apSpent: runs * apPerRun,
+      applesUsed: refills,
+      sqUsed: 0,
+      drops,
+      supportMisses,
+      stopReason,
+    });
   }
 
   approveBatch(params: {

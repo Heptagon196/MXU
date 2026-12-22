@@ -31,6 +31,15 @@ export interface EventScheduleItem {
     dropsPerRun: Record<string, number>;
     repeatable: boolean;
     routeSupported: boolean;
+    waves?: Array<{
+      wave: number;
+      enemies: Array<{
+        name: string;
+        hp: number;
+        className: string;
+        traits?: string[];
+      }>;
+    }>;
   }>;
 }
 
@@ -230,12 +239,23 @@ export function compareFarmingRoutes(params: {
   const dailyAp = Math.max(1, params.dailyApBudget ?? 288);
 
   // 1. Compute "farm_now" baseline from repeatable permanent quests (joint drop aware)
-  let remainingNow = new Map(params.demands.map((d) => [d.itemId, Math.max(0, d.deficit)]));
+  const normalizedDemands = (params.demands ?? [])
+    .map((d) => {
+      const rec = d as { itemId?: unknown; name?: unknown; deficit?: unknown; required?: unknown; count?: unknown };
+      const rawDeficit = Number(rec.deficit ?? rec.required ?? rec.count ?? 0);
+      return {
+        itemId: String(rec.itemId ?? '').trim(),
+        name: String(rec.name ?? rec.itemId ?? '').trim(),
+        deficit: Number.isFinite(rawDeficit) ? Math.max(0, rawDeficit) : 0,
+      };
+    })
+    .filter((d) => d.itemId.length > 0 && d.deficit > 0);
+  let remainingNow = new Map(normalizedDemands.map((d) => [d.itemId, d.deficit]));
   let nowAp = 0;
   let nowRuns = 0;
   const nowSteps: RouteComparisonOption['steps'] = [];
 
-  for (const demand of params.demands) {
+  for (const demand of normalizedDemands) {
     const rem = remainingNow.get(demand.itemId) ?? 0;
     if (rem <= 0) continue;
     const bestQuest = params.permanentQuests
@@ -265,6 +285,19 @@ export function compareFarmingRoutes(params: {
       }),
     });
   }
+
+  const rollupSteps = (steps: RouteComparisonOption['steps']): { ap: number; runs: number } =>
+    steps.reduce(
+      (acc, step) => ({
+        ap: acc.ap + Math.max(0, Math.round(step.ap)),
+        runs: acc.runs + Math.max(0, Math.round(step.runs)),
+      }),
+      { ap: 0, runs: 0 },
+    );
+
+  const nowTotals = rollupSteps(nowSteps);
+  nowAp = nowTotals.ap;
+  nowRuns = nowTotals.runs;
 
   const farmNowOption: RouteComparisonOption = {
     strategy: 'farm_now',
@@ -297,10 +330,10 @@ export function compareFarmingRoutes(params: {
       searchedBeyond90Days = true;
     }
     const coversShop = ev.shopItems.some((s) =>
-      params.demands.some((d) => d.itemId === s.itemId && d.deficit > 0),
+      normalizedDemands.some((d) => d.itemId === s.itemId && d.deficit > 0),
     );
     const coversFarm = ev.farmingQuests.some(
-      (q) => q.repeatable && params.demands.some((d) => (q.dropsPerRun[d.itemId] ?? 0) > 0),
+      (q) => q.repeatable && normalizedDemands.some((d) => (q.dropsPerRun[d.itemId] ?? 0) > 0),
     );
     return coversShop || coversFarm;
   });
@@ -318,7 +351,7 @@ export function compareFarmingRoutes(params: {
   let waitAp = 0;
   let waitRuns = 0;
   let maxWaitDays = 0;
-  const remainingWait = new Map(params.demands.map((d) => [d.itemId, Math.max(0, d.deficit)]));
+  const remainingWait = new Map(normalizedDemands.map((d) => [d.itemId, d.deficit]));
 
   for (const ev of relevantEvents) {
     const startMs = ev.startAt ? Date.parse(ev.startAt) : nowMs;
@@ -333,7 +366,9 @@ export function compareFarmingRoutes(params: {
         eventUsed = true;
         // Shop exchange approximates ~120 AP per 10 items
         const apEst = Math.round(take * 12);
+        const shopRuns = Math.ceil(apEst / 40);
         waitAp += apEst;
+        waitRuns += shopRuns;
         waitSteps.push({
           action: tai('ai.tools.ltp.eventShopAction', '{{eventName}} 商店兑换 {{itemName}} ×{{count}}', {
             eventName: ev.name,
@@ -342,7 +377,7 @@ export function compareFarmingRoutes(params: {
           }),
           eventId: ev.eventId,
           confidence: ev.confidence,
-          runs: Math.ceil(apEst / 40),
+          runs: shopRuns,
           ap: apEst,
           note:
             ev.inferenceNote ??
@@ -353,7 +388,7 @@ export function compareFarmingRoutes(params: {
       }
     }
 
-    for (const demand of params.demands) {
+    for (const demand of normalizedDemands) {
       const rem = remainingWait.get(demand.itemId) ?? 0;
       if (rem <= 0) continue;
       const bestEventQuest = ev.farmingQuests
@@ -386,7 +421,7 @@ export function compareFarmingRoutes(params: {
   }
 
   // Fallback permanent farming for any material still uncovered by events
-  for (const demand of params.demands) {
+  for (const demand of normalizedDemands) {
     const rem = remainingWait.get(demand.itemId) ?? 0;
     if (rem <= 0) continue;
     const perm = params.permanentQuests.find(
@@ -407,6 +442,10 @@ export function compareFarmingRoutes(params: {
     }
   }
 
+  const waitTotals = rollupSteps(waitSteps);
+  waitAp = waitTotals.ap;
+  waitRuns = waitTotals.runs;
+
   const waitOption: RouteComparisonOption = {
     strategy: 'wait_event',
     label: tai('ai.tools.ltp.strategyWaitEvent', '等活动优先'),
@@ -422,16 +461,119 @@ export function compareFarmingRoutes(params: {
     steps: waitSteps,
   };
 
+  // Build self-consistent hybrid route: leverage near-term events (<=30d wait) and farm remaining
+  // deficits immediately on permanent quests so hybrid totals ALWAYS equal the sum of its steps.
+  const hybridSteps: RouteComparisonOption['steps'] = [];
+  const remainingHybrid = new Map(normalizedDemands.map((d) => [d.itemId, d.deficit]));
+  let hybridWaitDays = 0;
+
+  const nearEvents = relevantEvents.filter((ev) => {
+    const startMs = ev.startAt ? Date.parse(ev.startAt) : nowMs;
+    const wDays = Math.max(0, Math.ceil((startMs - nowMs) / dayMs));
+    return wDays <= 30;
+  });
+
+  for (const ev of nearEvents) {
+    const startMs = ev.startAt ? Date.parse(ev.startAt) : nowMs;
+    const wDays = Math.max(0, Math.ceil((startMs - nowMs) / dayMs));
+    let usedEv = false;
+    for (const shop of ev.shopItems) {
+      const rem = remainingHybrid.get(shop.itemId) ?? 0;
+      if (rem > 0 && shop.claimed !== true) {
+        const take = Math.min(rem, shop.quantity);
+        remainingHybrid.set(shop.itemId, rem - take);
+        usedEv = true;
+        const apEst = Math.round(take * 12);
+        const shopRuns = Math.ceil(apEst / 40);
+        hybridSteps.push({
+          action: tai('ai.tools.ltp.eventShopAction', '{{eventName}} 商店兑换 {{itemName}} ×{{count}}', {
+            eventName: ev.name,
+            itemName: shop.name,
+            count: take,
+          }),
+          eventId: ev.eventId,
+          confidence: ev.confidence,
+          runs: shopRuns,
+          ap: apEst,
+          note:
+            ev.inferenceNote ??
+            tai('ai.tools.ltp.confidenceNote', '档期可信度：{{confidence}}', {
+              confidence: ev.confidence,
+            }),
+        });
+      }
+    }
+    for (const demand of normalizedDemands) {
+      const rem = remainingHybrid.get(demand.itemId) ?? 0;
+      if (rem <= 0) continue;
+      const bestEventQuest = ev.farmingQuests
+        .filter((q) => q.repeatable && (q.dropsPerRun[demand.itemId] ?? 0) > 0)
+        .sort((a, b) => a.apCost / a.dropsPerRun[demand.itemId] - b.apCost / b.dropsPerRun[demand.itemId])[0];
+      if (!bestEventQuest) continue;
+      const rate = bestEventQuest.dropsPerRun[demand.itemId];
+      const runs = Math.ceil(rem / rate);
+      const ap = runs * bestEventQuest.apCost;
+      remainingHybrid.set(demand.itemId, 0);
+      usedEv = true;
+      hybridSteps.push({
+        action: tai('ai.tools.ltp.eventFarmAction', '{{eventName}} 周回：{{questName}}', {
+          eventName: ev.name,
+          questName: bestEventQuest.name,
+        }),
+        eventId: ev.eventId,
+        questId: bestEventQuest.questId,
+        confidence: ev.confidence,
+        runs,
+        ap,
+      });
+    }
+    if (usedEv) {
+      hybridWaitDays = Math.max(hybridWaitDays, wDays);
+    }
+  }
+
+  // Farm remaining deficits (uncovered or only covered by >30d future events) immediately on permanent quests
+  for (const demand of normalizedDemands) {
+    const rem = remainingHybrid.get(demand.itemId) ?? 0;
+    if (rem <= 0) continue;
+    const perm = params.permanentQuests
+      .filter((q) => q.repeatable && (q.dropsPerRun[demand.itemId] ?? 0) > 0)
+      .sort((a, b) => a.apCost / a.dropsPerRun[demand.itemId] - b.apCost / b.dropsPerRun[demand.itemId])[0];
+    if (perm) {
+      const rate = perm.dropsPerRun[demand.itemId];
+      const runs = Math.ceil(rem / rate);
+      const ap = runs * perm.apCost;
+      for (const [matId, dropRate] of Object.entries(perm.dropsPerRun)) {
+        if (remainingHybrid.has(matId)) {
+          remainingHybrid.set(
+            matId,
+            Math.max(0, (remainingHybrid.get(matId) ?? 0) - Math.floor(runs * dropRate)),
+          );
+        }
+      }
+      hybridSteps.push({
+        action: tai('ai.tools.ltp.permSupplementAction', '常驻补缺：{{name}}', { name: perm.name }),
+        questId: perm.questId,
+        confidence: 'confirmed_region',
+        runs,
+        ap,
+      });
+    }
+  }
+
+  const resolvedHybridSteps = hybridSteps.length > 0 ? hybridSteps : [...waitSteps];
+  const hybridTotals = rollupSteps(resolvedHybridSteps);
+
   const hybridOption: RouteComparisonOption = {
     strategy: 'hybrid',
     label: tai('ai.tools.ltp.strategyHybrid', '混合路线（先刷无活动覆盖项 + 等活动）'),
-    estimatedAp: Math.round((nowAp + waitAp) / 2),
-    estimatedRuns: Math.round((nowRuns + waitRuns) / 2),
-    savedApVsNow: Math.max(0, nowAp - Math.round((nowAp + waitAp) / 2)),
-    waitDays: Math.min(maxWaitDays, 30),
+    estimatedAp: hybridTotals.ap,
+    estimatedRuns: hybridTotals.runs,
+    savedApVsNow: Math.max(0, nowAp - hybridTotals.ap),
+    waitDays: hybridSteps.length > 0 ? hybridWaitDays : maxWaitDays,
     latestFallbackDate: waitOption.latestFallbackDate,
     deadlineRisk: 'none',
-    steps: [...waitSteps],
+    steps: resolvedHybridSteps,
   };
 
   return {
@@ -501,7 +643,9 @@ export function generateLocalChatRecommendations(params: {
 
     // 1. Active event shop matches active plan deficits (deduplicated per event+plan)
     for (const plan of activePlans) {
-      const neededIds = new Set(plan.steps.flatMap((s) => s.demands.map((d) => d.itemId)));
+      const neededIds = new Set(
+        (plan.steps ?? []).flatMap((s) => (Array.isArray(s.demands) ? s.demands : []).map((d) => d.itemId)),
+      );
       const hits = ev.shopItems.filter((item) => neededIds.has(item.itemId) && item.claimed !== true);
       if (hits.length > 0) {
         const mergeKey = `${ev.eventId}:${plan.planId}`;
@@ -666,6 +810,34 @@ export class LongTermPlanStore {
       .catch(() => {});
   }
 
+  private normalizeSteps(steps: PlanStep[] | undefined): PlanStep[] {
+    if (!Array.isArray(steps)) return [];
+    return steps.map((step, idx) => ({
+      ...structuredClone(step),
+      stepId: step?.stepId ? String(step.stepId) : `step_${idx + 1}`,
+      group:
+        step?.group === 'wait_event' || step?.group === 'decide_later'
+          ? step.group
+          : 'do_now',
+      title: step?.title ? String(step.title) : `Step ${idx + 1}`,
+      prerequisiteStepIds: Array.isArray(step?.prerequisiteStepIds) ? [...step.prerequisiteStepIds] : [],
+      confidence: step?.confidence ?? 'date_unknown',
+      demands: Array.isArray(step?.demands)
+        ? step.demands
+            .filter((d): d is MaterialDemand => Boolean(d && d.itemId))
+            .map((d) => ({
+              itemId: String(d.itemId),
+              name: String(d.name ?? d.itemId),
+              required: Number.isFinite(Number(d.required)) ? Number(d.required) : 0,
+              ...(d.confirmedFutureReward !== undefined
+                ? { confirmedFutureReward: Number(d.confirmedFutureReward) || 0 }
+                : {}),
+            }))
+        : [],
+      suggestedRuns: Number.isFinite(Number(step?.suggestedRuns)) ? Number(step.suggestedRuns) : 0,
+    }));
+  }
+
   createDraft(params: {
     scope: ProfileScope;
     title: string;
@@ -683,13 +855,14 @@ export class LongTermPlanStore {
   }): LongTermPlanRecord {
     const now = new Date().toISOString();
     const planId = `plan_${++this.seq}`;
+    const normalizedSteps = this.normalizeSteps(params.steps);
     const reminders = this.buildRemindersForSteps({
       profileId: params.scope.profileId,
       region: params.scope.region,
       planId,
       sourceVersion: params.dataVersion,
       timezone: params.timezone ?? 'Asia/Shanghai',
-      steps: params.steps,
+      steps: normalizedSteps,
     });
 
     const record: LongTermPlanRecord = {
@@ -708,7 +881,7 @@ export class LongTermPlanStore {
       status: 'draft', // Drafts never occupy inventory or fire reminders until confirmed
       priority: params.priority ?? 10,
       reservedAllocations: { ...(params.reservedAllocations ?? {}) },
-      steps: structuredClone(params.steps),
+      steps: structuredClone(normalizedSteps),
       reminders,
       history: [
         {
@@ -718,7 +891,7 @@ export class LongTermPlanStore {
           snapshot: {
             title: params.title,
             markdownBody: params.markdownBody,
-            steps: structuredClone(params.steps),
+            steps: structuredClone(normalizedSteps),
             reservedAllocations: { ...(params.reservedAllocations ?? {}) },
           },
         },
@@ -774,7 +947,7 @@ export class LongTermPlanStore {
       plan.reservedAllocations = { ...params.reservedAllocations };
     }
     if (params.steps !== undefined) {
-      plan.steps = structuredClone(params.steps);
+      plan.steps = this.normalizeSteps(params.steps);
       const nextReminders = this.buildRemindersForSteps({
         profileId: plan.profileId,
         region: plan.region,

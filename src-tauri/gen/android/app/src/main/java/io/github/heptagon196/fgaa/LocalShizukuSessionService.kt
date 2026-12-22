@@ -112,7 +112,7 @@ class LocalShizukuSessionService : Service() {
                     val overlayGranted = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)
                     RunControlsCoordinator.registerServiceHost(overlayHost, overlayGranted)
                     RunControlsCoordinator.updateLocalShizukuOverlayState(
-                        active = LocalShizukuCapture.active() || LocalShizukuCapture.isStarting(),
+                        active = LocalShizukuCapture.active(),
                         overlayGranted = overlayGranted,
                     )
                 }

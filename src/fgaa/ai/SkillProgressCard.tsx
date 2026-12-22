@@ -163,6 +163,46 @@ function StageVisualView({ stage }: { stage: SkillStageState }) {
   return null;
 }
 
+const TERMINAL_CARD_STATUSES: ReadonlySet<LongTaskStatus> = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+]);
+
+const TERMINAL_STAGE_STEP_IDS = new Set(['complete', 'done', 'cancelled', 'error', 'overflow_paused']);
+
+/**
+ * Normalizes stage ordering & statuses for display so terminal stages (e.g. "完成")
+ * never render ahead of discovery/skill stages, and finished cards never show stuck spinners.
+ */
+export function normalizeProgressStagesForDisplay(
+  card: SkillProgressCardModel,
+): SkillStageState[] {
+  const isCardTerminal = TERMINAL_CARD_STATUSES.has(card.status);
+  const doneTitle = card.stages.length > 1 ? '完成' : '';
+  const nonTerminal: SkillStageState[] = [];
+  const terminal: SkillStageState[] = [];
+
+  for (const stage of card.stages) {
+    const resolvedStatus: LongTaskStatus =
+      isCardTerminal && (stage.status === 'running' || stage.status === 'pausing')
+        ? card.status
+        : stage.status;
+    const normalized: SkillStageState =
+      resolvedStatus === stage.status ? stage : { ...stage, status: resolvedStatus };
+    const isTerminalStage =
+      TERMINAL_STAGE_STEP_IDS.has(stage.stepId) ||
+      (doneTitle !== '' && stage.stepId === 'plan' && stage.title === doneTitle);
+    if (isTerminalStage) {
+      terminal.push(normalized);
+    } else {
+      nonTerminal.push(normalized);
+    }
+  }
+
+  return [...nonTerminal, ...terminal];
+}
+
 export function SkillProgressCard({
   card,
   onStop,
@@ -175,10 +215,11 @@ export function SkillProgressCard({
   const isActive =
     card.status === 'running' || card.status === 'queued' || card.status === 'paused';
 
+  const displayStages = normalizeProgressStagesForDisplay(card);
   const activeStage =
-    card.stages.find((s) => s.stepId === card.activeStepId) ??
-    card.stages[card.stages.length - 1];
-  const externalStage = card.stages.find(isExternalSkillStage);
+    displayStages.find((s) => s.stepId === card.activeStepId) ??
+    displayStages[displayStages.length - 1];
+  const externalStage = displayStages.find(isExternalSkillStage);
   const externalBadgeLabel = t('ugc.skills.externalBadge');
 
   return (
@@ -224,9 +265,9 @@ export function SkillProgressCard({
       </div>
 
       {/* Stage breadcrumb */}
-      {card.stages.length > 0 && (
+      {displayStages.length > 0 && (
         <div className="mt-1.5 flex flex-wrap items-center gap-1 text-xs text-text-secondary">
-          {card.stages.map((stage, idx) => (
+          {displayStages.map((stage, idx) => (
             <span key={stage.stepId} className="inline-flex items-center gap-1">
               {idx > 0 && <span>→</span>}
               <span
@@ -288,7 +329,7 @@ export function SkillProgressCard({
       {/* Expanded full stage details */}
       {expanded && (
         <div className="mt-2.5 space-y-2 border-t border-border pt-2">
-          {card.stages.map((stage) => (
+          {displayStages.map((stage) => (
             <div key={stage.stepId} className="rounded-lg bg-bg-primary/60 p-2">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 font-medium text-text-primary">

@@ -97,13 +97,18 @@ async function dismissBootScreen(page: import('@playwright/test').Page) {
   }
 }
 
-async function mountAndroidMock(page: import('@playwright/test').Page, initial?: Partial<MockState>) {
+async function mountAndroidMock(
+  page: import('@playwright/test').Page,
+  initial?: Partial<MockState> & { initialLocalBackend?: 'shizuku' | 'accessibility' },
+) {
   page.on('pageerror', (err) => {
     console.error('[PAGEERROR]', err);
   });
 
   await page.route('**/api/interface', (route) => route.fulfill({ status: 404 }));
   await page.route('**/interface.json', (route) => route.fulfill({ json: createFgaInterface() }));
+  await page.route(/\/api\/config(\/|$)/, (route) => route.fulfill({ status: 404 }));
+  await page.route('**/api/maa/initialized', (route) => route.fulfill({ status: 503 }));
 
   const wsClients: import('@playwright/test').WebSocketRoute[] = [];
   await page.routeWebSocket('**/api/ws', (ws) => {
@@ -157,15 +162,19 @@ async function mountAndroidMock(page: import('@playwright/test').Page, initial?:
     );
   }
 
-  await page.addInitScript(() => {
+  await page.addInitScript((initialBackend) => {
     localStorage.setItem('mxu-language', 'zh-CN');
     localStorage.removeItem('fgaa-android-screen');
-    localStorage.removeItem('fgaa-android-local-backend');
+    if (initialBackend) {
+      localStorage.setItem('fgaa-android-local-backend', initialBackend);
+    } else {
+      localStorage.removeItem('fgaa-android-local-backend');
+    }
     localStorage.removeItem('fgaa-android-display-mode');
     localStorage.removeItem('fgaa-android-virtual-compat-focus');
     localStorage.removeItem('fgaa-android-local-fg-guard');
     Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
-  });
+  }, initial?.initialLocalBackend ?? null);
 
   await page.goto('/');
   await dismissBootScreen(page);
@@ -644,11 +653,11 @@ test('capsule modal, Escape focus restore, Shizuku & overlay flows, Local Shizuk
   await expect(modal).toHaveCount(0);
   await expect(capsule).toBeFocused();
 
-  // 2. Re-open modal -> smart default is Current Screen · Shizuku with recommended badge.
+  // 2. Re-open modal -> smart default is Current Screen · Shizuku without redundant recommended badge.
   await capsule.click();
   await expect(modal).toBeVisible();
   await expect(modal.getByTestId('modal-mode-local')).toHaveAttribute('aria-checked', 'true');
-  await expect(modal.getByTestId('modal-mode-local')).toContainText('推荐 · 免录屏弹窗');
+  await expect(modal.getByTestId('modal-mode-local')).not.toContainText('推荐 · 免录屏弹窗');
   const primaryCta = modal.getByTestId('modal-primary-cta');
   await expect(primaryCta).toHaveText('开启悬浮按钮并连接');
   await expect(primaryCta).toBeDisabled(); // Shizuku not yet granted
@@ -665,18 +674,36 @@ test('capsule modal, Escape focus restore, Shizuku & overlay flows, Local Shizuk
     path: path.join(ARTIFACT_DIR, 'android-connection-modal-local-shizuku-390x844.png'),
   });
 
-  // 3. Grant Shizuku inline -> turns green and unlocks primary CTA!
+  // 3. Grant Shizuku inline -> turns green, unlocks primary CTA, and silently attempts overlay auto-grant!
   await modal.getByTestId('checklist-shizuku-grant').click();
   await expect(modal.getByTestId('checklist-shizuku')).toContainText('已就绪');
   await expect(primaryCta).toBeEnabled();
 
-  // 4. Grant overlay via Shizuku -> ROM blocks (fallbackRequired=true) -> shows alert + repair button!
-  await modal.getByTestId('checklist-overlay-grant').click();
-  const errorAlert = modal.getByTestId('modal-error-alert');
-  await expect(errorAlert).toBeVisible();
-  await expect(errorAlert).toContainText('系统拦截了 Shizuku 自动授予悬浮窗权限');
-  await expect(modal.getByTestId('modal-error-repair')).toHaveText('打开系统悬浮窗设置');
-  await modal.getByTestId('modal-error-repair').click();
+  // 4. Auto overlay grant via Shizuku is blocked by ROM (fallbackRequired=true) ->
+  // silently falls back to manual settings entry without polluting error alert or looping retries!
+  await expect(modal.getByTestId('checklist-overlay-settings')).toBeVisible();
+  await expect(modal.getByTestId('modal-error-alert')).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __androidMock: { calls: { command: string }[] } }).__androidMock.calls.filter(
+            (c) => c.command === 'fgaa_android_grant_overlay_via_shizuku',
+          ).length,
+      ),
+    )
+    .toBe(1);
+  await modal.getByTestId('checklist-overlay-settings').click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __androidMock: { calls: { command: string }[] } }).__androidMock.calls.some(
+            (c) => c.command === 'fgaa_android_open_overlay_settings',
+          ),
+      ),
+    )
+    .toBe(true);
 
   // Simulate user enabling overlay in Android Settings and returning to app (window.focus)
   await page.evaluate(() => {
@@ -686,6 +713,13 @@ test('capsule modal, Escape focus restore, Shizuku & overlay flows, Local Shizuk
     window.dispatchEvent(new Event('focus'));
   });
   await expect(modal.getByTestId('checklist-overlay')).toContainText('已就绪');
+  const grantAttemptsAfterFocus = await page.evaluate(
+    () =>
+      (window as unknown as { __androidMock: { calls: { command: string }[] } }).__androidMock.calls.filter(
+        (c) => c.command === 'fgaa_android_grant_overlay_via_shizuku',
+      ).length,
+  );
+  expect(grantAttemptsAfterFocus).toBe(1);
 
   // 5. One-click Local Shizuku connect -> blocks backdrop dismiss while busy, connects, auto-closes!
   await primaryCta.click();
@@ -927,4 +961,159 @@ test('connected state locks disconnect and mode switching while a task is runnin
   await expect(modal.getByTestId('modal-mode-virtual')).toBeDisabled();
   await expect(page.getByTestId('bar-mode-local')).toBeDisabled();
   await expect(page.getByTestId('bar-mode-virtual')).toBeDisabled();
+});
+
+test('silently auto-grants overlay permission via Shizuku when Shizuku is already granted', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mountAndroidMock(page, {
+    shizuku: {
+      available: true,
+      supported: true,
+      granted: true,
+      requesting: false,
+      canRequest: false,
+      uid: 2000,
+      outcome: 'granted',
+    },
+    overlay: {
+      granted: false,
+      hostType: 'NONE',
+      showing: false,
+      shizukuFallback: false,
+    },
+  });
+
+  // Without any click, fgaa_android_grant_overlay_via_shizuku is automatically called once.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __androidMock: { calls: { command: string }[] } }).__androidMock.calls.filter(
+            (c) => c.command === 'fgaa_android_grant_overlay_via_shizuku',
+          ).length,
+      ),
+    )
+    .toBe(1);
+  await expect(page.locator('#fgaa-connection-error-banner')).toHaveCount(0);
+
+  // Opening modal shows overlay permission already ready without manual grant button.
+  await page.locator('#fgaa-connection-capsule').click();
+  const modal = page.locator('#fgaa-connection-modal');
+  await expect(modal).toBeVisible();
+  await expect(modal.getByTestId('checklist-shizuku')).toContainText('已就绪');
+  await expect(modal.getByTestId('checklist-overlay')).toContainText('已就绪');
+  await expect(modal.getByTestId('checklist-overlay-grant')).toHaveCount(0);
+  await expect(modal.getByTestId('modal-primary-cta')).toBeEnabled();
+});
+
+test('falls back to accessibility when Shizuku is unavailable even with persisted shizuku preference', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mountAndroidMock(page, {
+    initialLocalBackend: 'shizuku',
+    shizuku: {
+      available: false,
+      supported: false,
+      granted: false,
+      requesting: false,
+      canRequest: false,
+      uid: -1,
+      outcome: 'unavailable',
+    },
+    accessibility: {
+      enabled: false,
+      pending: false,
+      fault: '',
+    },
+  });
+
+  // Opening modal without usable Shizuku must default to accessibility mode despite persisted 'shizuku'.
+  await page.locator('#fgaa-connection-capsule').click();
+  const modal = page.locator('#fgaa-connection-modal');
+  await expect(modal).toBeVisible();
+  await expect(modal.getByTestId('checklist-accessibility')).toBeVisible();
+
+  // Manual session switch to Shizuku guidance works while modal stays open.
+  await modal.getByTestId('switch-local-backend').click();
+  await expect(modal.getByTestId('checklist-shizuku')).toBeVisible();
+
+  // Closing and re-opening resets session override and defaults back to accessibility while Shizuku is absent.
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  await page.locator('#fgaa-connection-capsule').click();
+  await expect(modal.getByTestId('checklist-accessibility')).toBeVisible();
+});
+
+test('exposes secondary disconnect button when local backend is active but Maa is disconnected', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mountAndroidMock(page, {
+    shizuku: {
+      available: true,
+      supported: true,
+      granted: true,
+      requesting: false,
+      canRequest: false,
+      uid: 2000,
+      outcome: 'granted',
+    },
+    overlay: {
+      granted: true,
+      hostType: 'APPLICATION_OVERLAY',
+      showing: true,
+      shizukuFallback: false,
+    },
+    localShizuku: {
+      active: true,
+      starting: false,
+      draining: false,
+      session: 17,
+      display_id: 0,
+      width: 1920,
+      height: 1080,
+      rotation: 1,
+      captureTier: 'MIRROR_SURFACE',
+      overlayHostType: 'APPLICATION_OVERLAY',
+      overlayGranted: true,
+      overlayShowing: true,
+      foregroundAppGuardState: 'MATCHED',
+      foregroundAppGuardEnabled: true,
+      screenInteractive: true,
+      error: '',
+      delayStartMs: 0,
+      failStart: false,
+    },
+    maa: {
+      connected: false,
+      failConnect: false,
+    },
+  });
+
+  await page.locator('#fgaa-connection-capsule').click();
+  const modal = page.locator('#fgaa-connection-modal');
+  await expect(modal).toBeVisible();
+  await expect(modal).not.toContainText('仅需一次');
+  await expect(modal.getByTestId('modal-primary-cta')).toBeVisible();
+  const secondaryDisconnect = modal.getByTestId('modal-disconnect-secondary');
+  await expect(secondaryDisconnect).toBeVisible();
+  await expect(secondaryDisconnect).toBeEnabled();
+  await expect(secondaryDisconnect).toHaveText('断开并关闭悬浮按钮');
+
+  // Clicking secondary disconnect immediately stops Local Shizuku without needing to reconnect Maa first.
+  await secondaryDisconnect.click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __androidMock: { calls: { command: string }[] } }).__androidMock.calls.some(
+            (c) => c.command === 'fgaa_android_local_shizuku_stop',
+          ),
+      ),
+    )
+    .toBe(true);
+  await expect(modal.getByTestId('modal-disconnect-secondary')).toHaveCount(0);
 });
