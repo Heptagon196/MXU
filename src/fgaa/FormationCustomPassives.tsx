@@ -4,6 +4,7 @@ import type { ChaldeaRegion } from './chaldeaConfig';
 import type { FormationSlot } from './formation';
 import { CatalogPicker } from './CatalogPicker';
 import { queryChaldeaCatalog, type CatalogEntry } from './chaldeaCatalog';
+import { FormationSliderControl } from './FormationTouchControls';
 
 type Skills = NonNullable<FormationSlot['customPassives']>;
 export function FormationCustomPassives({selected,region,onChange,onVersion}:{selected:Skills;region:ChaldeaRegion;onChange(value:Skills):void;onVersion(version:number):void}) {
@@ -27,11 +28,17 @@ export function FormationCustomPassives({selected,region,onChange,onVersion}:{se
     <p>{t('formation.customPassiveHint')}</p>
     <div className="formation-tools"><button type="button" onClick={()=>setOpen(true)}>{t('formation.customPassiveSelect')}</button>
       <button type="button" disabled={!selected.length} onClick={()=>onChange([])}>{t('formation.boardClear')}</button></div>
-    <div className="formation-board-grid">{selected.map(skill=><div key={skill.id}>
-      <span>{entries[skill.id]?.name??`ID ${skill.id}`} · {skill.id}</span>
-      <label>{t('formation.customPassiveLevel',{id:skill.id})}<input type="number" min={1} max={entries[skill.id]?.maxLevel??2147483647}
-        value={skill.level??''} onChange={e=>{const level=e.target.value===''?null:Number(e.target.value);if(level!==null&&(!Number.isSafeInteger(level)||level<1||level>2147483647))return;
-          onChange(selected.map(s=>s.id===skill.id?{...s,level}:s));}}/></label>
+    <div className="formation-board-grid">{selected.map(skill=><div key={skill.id} className="formation-custom-passive-item">
+      <span className="formation-custom-passive-name">{entries[skill.id]?.name??`ID ${skill.id}`} · {skill.id}</span>
+      <FormationSliderControl
+        label={t('formation.customPassiveLevel',{id:skill.id})}
+        value={skill.level}
+        min={1}
+        max={entries[skill.id]?.maxLevel??10}
+        step={1}
+        compact
+        onChange={level=>onChange(selected.map(s=>s.id===skill.id?{...s,level}:s))}
+      />
       <button type="button" onClick={()=>onChange(selected.filter(s=>s.id!==skill.id))}>{t('formation.customPassiveRemove',{id:skill.id})}</button>
     </div>)}</div>
     {open&&<CatalogPicker kind="skill" region={region} selected={selected.map(s=>s.id)} multiple onClose={()=>setOpen(false)} onApply={(ids,version)=>{

@@ -62,17 +62,19 @@ export function buildMedusaSaberPartyEditorConfig(): PartyEditorConfig {
 }
 
 /**
- * Exact Turn 1 conditional battle fixture from docs/phase3-conditional-battle.md (§实例·冠位剑美杜莎).
+ * Exact Turn 1 conditional battle fixture from docs/phase3-conditional-battle.md (§实例·冠位剑美杜莎):
+ * 1 swap branch (`medusa-hand-branch`, 3 routes) -> 1 turn-level convergence merge (`medusa-pick-merge`)
+ * -> 1 conditional `pickCards` program (`medusa-pick-cards`, 3 rules + pause default).
  */
 export function buildMedusaSaberConditionalPlan(): ConditionalBattlePlan {
   const yamanami: MemberRef = { kind: 'instance', instanceId: 'slot-1' };
   const nero: MemberRef = { kind: 'instance', instanceId: 'slot-2' };
   const lanLing: MemberRef = { kind: 'instance', instanceId: 'slot-3' };
   const medusaSlot4: MemberRef = { kind: 'instance', instanceId: 'slot-4' };
-  const output: MemberRef = { kind: 'bound', key: 'output' };
   const front1: MemberRef = { kind: 'frontSlot', slot: 1 };
   const front2: MemberRef = { kind: 'frontSlot', slot: 2 };
   const front3: MemberRef = { kind: 'frontSlot', slot: 3 };
+  const nonQuickColors: ('buster' | 'arts')[] = ['buster', 'arts'];
 
   return {
     version: 1,
@@ -83,36 +85,16 @@ export function buildMedusaSaberConditionalPlan(): ConditionalBattlePlan {
         turn: 1,
         actions: [
           {
-            id: 'bind-output',
-            type: 'selectBind',
-            bindKey: 'output',
-            targetKind: 'ally',
-            candidates: [medusaSlot4],
-          },
-          {
-            id: 'read-initial-hand',
-            type: 'readState',
-            fields: ['command_cards', 'ally_roster'],
-            beforeSkills: true,
-          },
-          {
             id: 'medusa-hand-branch',
             type: 'branch',
             onUnknown: { policy: 'reread_then_pause', maxRereads: 2 },
-            cases: [
+            branches: [
               {
                 id: 'branch-1-nero',
-                label: '① 尼禄至少 2 张',
-                condition: {
-                  kind: 'atomic',
-                  subject: 'command_cards',
-                  attribute: 'usable',
-                  member: nero,
-                  op: 'gte',
-                  value: 2,
-                },
+                label: '① 尼禄换美杜莎',
+                convergeTo: 'medusa-pick-merge',
                 actions: [
-                  { id: 'b1-x21', type: 'orderChange', starting: nero, sub: output },
+                  { id: 'b1-x21', type: 'orderChange', starting: nero, sub: medusaSlot4 },
                   { id: 'b1-m1', type: 'masterSkill', skillSlot: 1 },
                   { id: 'b1-11', type: 'useSkill', actor: front1, skillSlot: 1 },
                   { id: 'b1-12', type: 'useSkill', actor: front1, skillSlot: 2 },
@@ -126,18 +108,11 @@ export function buildMedusaSaberConditionalPlan(): ConditionalBattlePlan {
               },
               {
                 id: 'branch-2-yamanami',
-                label: '② 山南至少 2 张',
-                condition: {
-                  kind: 'atomic',
-                  subject: 'command_cards',
-                  attribute: 'usable',
-                  member: yamanami,
-                  op: 'gte',
-                  value: 2,
-                },
+                label: '② 山南换美杜莎',
+                convergeTo: 'medusa-pick-merge',
                 actions: [
                   { id: 'b2-11-pre', type: 'useSkill', actor: front1, skillSlot: 1 },
-                  { id: 'b2-x11', type: 'orderChange', starting: yamanami, sub: output },
+                  { id: 'b2-x11', type: 'orderChange', starting: yamanami, sub: medusaSlot4 },
                   { id: 'b2-m1', type: 'masterSkill', skillSlot: 1 },
                   { id: 'b2-221', type: 'useSkill', actor: front2, skillSlot: 2, target: front1 },
                   { id: 'b2-31', type: 'useSkill', actor: front3, skillSlot: 1 },
@@ -150,19 +125,12 @@ export function buildMedusaSaberConditionalPlan(): ConditionalBattlePlan {
               },
               {
                 id: 'branch-3-lanling',
-                label: '③ 兰陵王至少 2 张',
-                condition: {
-                  kind: 'atomic',
-                  subject: 'command_cards',
-                  attribute: 'usable',
-                  member: lanLing,
-                  op: 'gte',
-                  value: 2,
-                },
+                label: '③ 兰陵王换美杜莎',
+                convergeTo: 'medusa-pick-merge',
                 actions: [
                   // Explicitly targets slot 1 (Yamanami) BEFORE swapping Lan Ling out.
                   { id: 'b3-321', type: 'useSkill', actor: front3, skillSlot: 2, target: front1 },
-                  { id: 'b3-x31', type: 'orderChange', starting: lanLing, sub: output },
+                  { id: 'b3-x31', type: 'orderChange', starting: lanLing, sub: medusaSlot4 },
                   { id: 'b3-m1', type: 'masterSkill', skillSlot: 1 },
                   { id: 'b3-11', type: 'useSkill', actor: front1, skillSlot: 1 },
                   { id: 'b3-12', type: 'useSkill', actor: front1, skillSlot: 2 },
@@ -173,108 +141,116 @@ export function buildMedusaSaberConditionalPlan(): ConditionalBattlePlan {
                 ],
               },
             ],
-            elseActions: [
+            routes: [
               {
-                id: 'branch-impossible-pause',
-                type: 'assertOrPause',
-                reason: 'no_frontline_servant_has_two_cards',
-                action: 'pause',
-              },
-            ],
-          },
-          {
-            id: 'reread-post-swap-hand',
-            type: 'readState',
-            fields: ['command_cards', 'np', 'ally_roster'],
-            beforeSkills: false,
-          },
-          {
-            id: 'medusa-pick-cards-branch',
-            type: 'branch',
-            onUnknown: { policy: 'pause' },
-            cases: [
-              {
-                id: 'two-non-quick',
-                label: '至少 2 张非绿 -> 非绿 / 非绿 / 宝具',
-                condition: {
+                id: 'route-1-nero',
+                when: {
                   kind: 'atomic',
                   subject: 'command_cards',
-                  attribute: 'nonColor',
-                  color: 'quick',
-                  member: output,
+                  attribute: 'usable',
+                  member: nero,
                   op: 'gte',
                   value: 2,
                 },
-                actions: [
-                  {
-                    id: 'pick-2-non-quick',
-                    type: 'pickCards',
-                    slots: [
-                      { kind: 'face', member: output, excludeColor: 'quick' },
-                      { kind: 'face', member: output, excludeColor: 'quick' },
-                      { kind: 'np', member: output },
-                    ],
-                    preferences: ['left_to_right'],
-                  },
-                ],
+                targetBranchId: 'branch-1-nero',
               },
               {
-                id: 'one-non-quick',
-                label: '1 张非绿 -> 绿 / 唯一非绿 / 宝具',
-                condition: {
+                id: 'route-2-yamanami',
+                when: {
                   kind: 'atomic',
                   subject: 'command_cards',
-                  attribute: 'nonColor',
-                  color: 'quick',
-                  member: output,
-                  op: 'eq',
-                  value: 1,
+                  attribute: 'usable',
+                  member: yamanami,
+                  op: 'gte',
+                  value: 2,
                 },
-                actions: [
-                  {
-                    id: 'pick-1-non-quick',
-                    type: 'pickCards',
-                    slots: [
-                      { kind: 'face', member: output, colors: ['quick'] },
-                      { kind: 'face', member: output, excludeColor: 'quick' },
-                      { kind: 'np', member: output },
-                    ],
-                    preferences: ['left_to_right'],
-                  },
-                ],
-              },
-              {
-                id: 'zero-non-quick',
-                label: '0 张非绿（全绿）-> 绿 / 绿 / 宝具',
-                condition: {
-                  kind: 'atomic',
-                  subject: 'command_cards',
-                  attribute: 'nonColor',
-                  color: 'quick',
-                  member: output,
-                  op: 'eq',
-                  value: 0,
-                },
-                actions: [
-                  {
-                    id: 'pick-0-non-quick',
-                    type: 'pickCards',
-                    slots: [
-                      { kind: 'face', member: output, colors: ['quick'] },
-                      { kind: 'face', member: output, colors: ['quick'] },
-                      { kind: 'np', member: output },
-                    ],
-                    preferences: ['left_to_right'],
-                  },
-                ],
+                targetBranchId: 'branch-2-yamanami',
               },
             ],
-            elseActions: [
+            defaultBranchId: 'branch-3-lanling',
+          },
+        ],
+        merges: [
+          {
+            id: 'medusa-pick-merge',
+            label: '收束 · 美杜莎出卡',
+            actions: [
               {
-                id: 'pick-cards-fallback-pause',
-                type: 'assertOrPause',
-                reason: 'insufficient_medusa_cards',
-                action: 'pause',
+                id: 'medusa-pick-cards',
+                type: 'pickCards',
+                onUnknown: { policy: 'pause' },
+                rules: [
+                  {
+                    id: 'two-non-quick',
+                    label: '至少 2 张非绿 -> 非绿 / 非绿 / 宝具',
+                    when: {
+                      kind: 'atomic',
+                      subject: 'command_cards',
+                      attribute: 'nonColor',
+                      color: 'quick',
+                      member: medusaSlot4,
+                      op: 'gte',
+                      value: 2,
+                    },
+                    pick: {
+                      slots: [
+                        { kind: 'face', member: medusaSlot4, colors: nonQuickColors },
+                        { kind: 'face', member: medusaSlot4, colors: nonQuickColors },
+                        { kind: 'np', member: medusaSlot4 },
+                      ],
+                      preferences: ['left_to_right'],
+                    },
+                    onUnmatched: 'fallthrough',
+                  },
+                  {
+                    id: 'one-non-quick',
+                    label: '1 张非绿 -> 绿 / 唯一非绿 / 宝具',
+                    when: {
+                      kind: 'atomic',
+                      subject: 'command_cards',
+                      attribute: 'nonColor',
+                      color: 'quick',
+                      member: medusaSlot4,
+                      op: 'eq',
+                      value: 1,
+                    },
+                    pick: {
+                      slots: [
+                        { kind: 'face', member: medusaSlot4, colors: ['quick'] },
+                        { kind: 'face', member: medusaSlot4, colors: nonQuickColors },
+                        { kind: 'np', member: medusaSlot4 },
+                      ],
+                      preferences: ['left_to_right'],
+                    },
+                    onUnmatched: 'fallthrough',
+                  },
+                  {
+                    id: 'zero-non-quick',
+                    label: '0 张非绿（全绿）-> 绿 / 绿 / 宝具',
+                    when: {
+                      kind: 'atomic',
+                      subject: 'command_cards',
+                      attribute: 'nonColor',
+                      color: 'quick',
+                      member: medusaSlot4,
+                      op: 'eq',
+                      value: 0,
+                    },
+                    pick: {
+                      slots: [
+                        { kind: 'face', member: medusaSlot4, colors: ['quick'] },
+                        { kind: 'face', member: medusaSlot4, colors: ['quick'] },
+                        { kind: 'np', member: medusaSlot4 },
+                      ],
+                      preferences: ['left_to_right'],
+                    },
+                    onUnmatched: 'fallthrough',
+                  },
+                ],
+                defaultPick: {
+                  kind: 'pause',
+                  reason: 'insufficient_medusa_cards',
+                },
               },
             ],
           },
@@ -391,7 +367,7 @@ export function enumerateMedusaSaberHands(): MedusaEnumerationReport {
     }
 
     const branchId = result.branchHits['medusa-hand-branch'];
-    const cardBucket = result.branchHits['medusa-pick-cards-branch'];
+    const cardBucket = result.branchHits['medusa-pick-cards'];
     const expectedFrontSlot =
       branchId === 'branch-1-nero' ? 1 : branchId === 'branch-2-yamanami' ? 0 : 2;
     if (result.finalRoster.frontline[expectedFrontSlot]?.instanceId !== 'slot-4') {

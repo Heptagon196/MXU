@@ -231,9 +231,10 @@ export interface ConditionalKernelRunResult {
 
 /**
  * Unified Phase 3 ConditionalBattlePlan driver on the headless Laplace kernel!
- * Supports `readState` (`ReadHand`), `branch` (`FirstMatch`), `selectBind`, `orderChange`
- * (with slot remapping & post-swap hand update), `useSkill`, `masterSkill`, `switchTarget`,
- * and `pickCards` (`PlayExact`).
+ * Hand cards and battle state are observed automatically on demand; supports canonical `branch`
+ * routers (`branches`/`routes`/`defaultBranchId` + turn-level DAG `merges`/`convergeTo`),
+ * `orderChange` (with slot remapping & post-swap hand update), `useSkill`, `masterSkill`,
+ * `switchTarget`, and conditional `pickCards` (`CardPickProgram`).
  */
 export async function runConditionalPlanOnKernel(params: {
   bundle: BattleInputBundle;
@@ -530,7 +531,7 @@ function mapPickedCardsToKernelAttack(
   });
 }
 
-function convertLegacyStepActionToV2(action: Record<string, unknown>): BattleStepAction {
+export function convertLegacyStepActionToV2(action: Record<string, unknown>): BattleStepAction {
   const type = String(action.type ?? '');
   if (type === 'target') {
     return {

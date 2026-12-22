@@ -12,6 +12,7 @@ import {
   FolderPlus,
   GitBranch,
   Globe,
+  Layers,
   Package,
   Plus,
   Redo2,
@@ -27,6 +28,7 @@ import { SettingsStickySaveBar } from '@/components/settings/SettingsPrimitives'
 import { useAppStore } from '@/stores/appStore';
 import { resolveActiveProfileScope } from './ai/profileScopeResolver';
 import type { ChaldeaRegion } from './chaldeaConfig';
+import { summarizeConditionalBattle } from './conditionalBattleSummary';
 import { useShellNavigationStore } from './shellNavigationStore';
 import { BattleIdentity } from './BattleIdentity';
 import { exportFga, importFga } from './battleLibrary';
@@ -524,58 +526,93 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
               {t('hiddenBattleSelection', { count: hiddenCheckedCount })}
             </p>
           )}
-          {visibleEntries.map((entry, index) => (
-            <Fragment key={entry.id}>
-              {activeServer === null &&
-                servers.length > 1 &&
-                (index === 0 || serverOf(visibleEntries[index - 1]) !== serverOf(entry)) && (
-                  <h2 className="sticky top-0 z-10 bg-bg-secondary px-3 py-2 text-xs font-semibold text-text-secondary">
-                    {serverLabel(serverOf(entry))}
-                  </h2>
-                )}
-              <div key={entry.id} className="flex items-center gap-2">
-                {selecting && (
-                  <CheckboxInput
-                    aria-label={t('selectBattleNamed', {
-                      name: String(entry.data.autoskill_name || t('newName')),
-                    })}
-                    checked={checkedIds.includes(entry.id)}
-                    onChange={(event) =>
-                      setCheckedIds((ids) =>
-                        event.target.checked
-                          ? [...ids, entry.id]
-                          : ids.filter((id) => id !== entry.id),
-                      )
-                    }
-                  />
-                )}
-                <button
-                  type="button"
-                  key={entry.id}
-                  onClick={() =>
-                    selecting
-                      ? setCheckedIds((ids) =>
-                          ids.includes(entry.id)
-                            ? ids.filter((id) => id !== entry.id)
-                            : [...ids, entry.id],
+          {visibleEntries.map((entry, index) => {
+            const cond = summarizeConditionalBattle(entry.data);
+            const hasCondTurns = cond.state === 'ready' && cond.turnCount > 0;
+            const hasCondIssues = cond.errorCount > 0 || cond.liveUnsupportedCount > 0;
+            const rawCommand = String(entry.data.autoskill_cmd ?? '');
+            const hasCommand = rawCommand.trim().length > 0;
+            const subtitleText = hasCommand
+              ? rawCommand
+              : hasCondTurns
+                ? cond.hasFlowControl
+                  ? t('conditionalBattle.badgeSummary', {
+                      turns: cond.turnCount,
+                      branches: cond.branchCount,
+                    })
+                  : cond.hasCardPick
+                    ? `${t('conditionalBattle.badgeTurns', { count: cond.turnCount })} · ${t('conditionalBattle.library.cardPickBadge', { count: cond.totalCardPicks })}`
+                    : t('conditionalBattle.library.unifiedSummary')
+                : t('noCommand');
+            const CondBadgeIcon = !cond.hasFlowControl && cond.hasCardPick ? Layers : GitBranch;
+            return (
+              <Fragment key={entry.id}>
+                {activeServer === null &&
+                  servers.length > 1 &&
+                  (index === 0 || serverOf(visibleEntries[index - 1]) !== serverOf(entry)) && (
+                    <h2 className="sticky top-0 z-10 bg-bg-secondary px-3 py-2 text-xs font-semibold text-text-secondary">
+                      {serverLabel(serverOf(entry))}
+                    </h2>
+                  )}
+                <div className="flex min-w-0 items-center gap-2">
+                  {selecting && (
+                    <CheckboxInput
+                      aria-label={t('selectBattleNamed', {
+                        name: String(entry.data.autoskill_name || t('newName')),
+                      })}
+                      checked={checkedIds.includes(entry.id)}
+                      onChange={(event) =>
+                        setCheckedIds((ids) =>
+                          event.target.checked
+                            ? [...ids, entry.id]
+                            : ids.filter((id) => id !== entry.id),
                         )
-                      : (state.select(entry.id), android && setShellPage('battle'), closeGlobalDrawer())
-                  }
-                  aria-pressed={
-                    selecting ? checkedIds.includes(entry.id) : entry.id === state.selectedId
-                  }
-                  className={`mb-1 w-full rounded-md px-3 py-3 text-left text-sm ${(selecting ? checkedIds.includes(entry.id) : entry.id === state.selectedId) ? 'bg-bg-active text-accent' : 'hover:bg-bg-hover'}`}
-                >
-                  <span className="block truncate">
-                    {String(entry.data.autoskill_name || t('newName'))}
-                  </span>
-                  <span className="mt-1 block truncate font-mono text-[10px] text-text-muted">
-                    {String(entry.data.autoskill_cmd || t('noCommand'))}
-                  </span>
-                </button>
-              </div>
-            </Fragment>
-          ))}
+                      }
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      selecting
+                        ? setCheckedIds((ids) =>
+                            ids.includes(entry.id)
+                              ? ids.filter((id) => id !== entry.id)
+                              : [...ids, entry.id],
+                          )
+                        : (state.select(entry.id), android && setShellPage('battle'), closeGlobalDrawer())
+                    }
+                    aria-pressed={
+                      selecting ? checkedIds.includes(entry.id) : entry.id === state.selectedId
+                    }
+                    className={`mb-1 min-w-0 flex-1 w-full rounded-md px-3 py-3 text-left text-sm ${(selecting ? checkedIds.includes(entry.id) : entry.id === state.selectedId) ? 'bg-bg-active text-accent' : 'hover:bg-bg-hover'}`}
+                  >
+                    <span className="flex min-w-0 items-center justify-between gap-1.5">
+                      <span className="min-w-0 truncate">
+                        {String(entry.data.autoskill_name || t('newName'))}
+                      </span>
+                      {hasCondTurns && (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium leading-none text-accent">
+                          <CondBadgeIcon size={11} className="shrink-0" aria-hidden="true" />
+                          <span>{t('conditionalBattle.badgeTurns', { count: cond.turnCount })}</span>
+                          {hasCondIssues && (
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${cond.errorCount > 0 ? 'bg-error' : 'bg-warning'}`}
+                              aria-hidden="true"
+                            />
+                          )}
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className={`mt-1 block truncate text-text-muted ${hasCommand ? 'font-mono text-[10px]' : 'text-[11px]'}`}
+                    >
+                      {subtitleText}
+                    </span>
+                  </button>
+                </div>
+              </Fragment>
+            );
+          })}
         </aside>
   );
   return (
@@ -602,8 +639,8 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
           name={field('autoskill_name')}
           command={field('autoskill_cmd')}
           configuration={selected.data}
-          onImportSimulation={(value)=>{closeEditor();state.add(value);}}
           onChanged={(value) => state.update({ autoskill_cmd: value })}
+          onUpdateConfig={state.update}
           onClose={closeEditor}
           onUndo={state.undo}
           onRedo={state.redo}

@@ -19,7 +19,7 @@ import { SortableAccentTile } from './SortableAccentTile';
 import { SwitchButton } from '@/components/FormControls';
 import { isTauri } from '@/utils/windowUtils';
 import { BuiltinSkinCompanion } from '@/components/skins/BuiltinSkinCompanion';
-import deepseekThumbnail from '@/assets/skins/deepseek.png';
+import deepseekThumbnail from '@/assets/skins/deepseek.webp';
 import naiwaThumbnail from '@/assets/skins/naiwa-idle.webp';
 import gugugagaThumbnail from '@/assets/skins/gugugaga-idle.webp';
 import deepseekLicense from '@/assets/skins/LICENSE.deepseek.txt?raw';

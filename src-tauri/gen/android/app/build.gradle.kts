@@ -106,6 +106,10 @@ android {
             )
         }
     }
+    androidResources {
+        // Keep only the 5 languages supported by FGAA instead of all 80+ AppCompat/Material locales.
+        localeFilters += listOf("zh-rCN", "zh-rTW", "en", "ja", "ko")
+    }
     packaging { jniLibs.useLegacyPackaging = true }
     buildFeatures {
         buildConfig = true

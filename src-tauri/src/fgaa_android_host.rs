@@ -69,6 +69,36 @@ fn call_bridge_string_method(method: &str, payload: &str) -> Result<(), String> 
     if error.is_empty() { Ok(()) } else { Err(error) }
 }
 
+pub(crate) fn read_bundled_resource(path: &str) -> Result<Vec<u8>, String> {
+    if !path.starts_with("/fga/") || path.contains("..") || path.contains('\\') {
+        return Err("Invalid bundled resource path".into());
+    }
+    let bridge = BRIDGE.get().ok_or("FGA Android bridge is not initialized")?;
+    let mut env = bridge.vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let result = (|| -> jni::errors::Result<Option<Vec<u8>>> {
+        let arg = env.new_string(path)?;
+        let ret = env
+            .call_method(
+                bridge.object.as_obj(),
+                "readBundledResource",
+                "(Ljava/lang/String;)[B",
+                &[JValue::Object(&arg)],
+            )?
+            .l()?;
+        if ret.is_null() {
+            return Ok(None);
+        }
+        let array = jni::objects::JByteArray::from(ret);
+        Ok(Some(env.convert_byte_array(array)?))
+    })();
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+    result
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Bundled resource not found: {path}"))
+}
+
 pub(crate) fn native_touch_direct(payload: &serde_json::Value) -> Result<(), String> {
     call_bridge_string_method("nativeTouchJson", &payload.to_string())
 }

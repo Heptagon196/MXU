@@ -103,6 +103,10 @@ fn has_running_android_maa_task(state: &MaaState) -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Install the single shared ring crypto provider before sentry/reqwest initialize TLS,
+    // avoiding a second aws-lc-rs crypto stack in the binary.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     // Serialize Android Activity destroy -> recreate so the exiting tao thread always finishes
     // releasing its event loop before a recreated MainActivity starts a new Tauri run_return loop.
     #[cfg(target_os = "android")]
@@ -178,6 +182,37 @@ pub fn run() {
                 log_builder
             };
             log_builder.build()
+        })
+        .register_uri_scheme_protocol("fgaa-res", |_ctx, request| {
+            let raw_path = request.uri().path();
+            let trimmed = raw_path.trim_start_matches('/');
+            if let Some(rest) = trimmed.strip_prefix("materials/") {
+                if let Some(id) = rest.strip_suffix(".png") {
+                    match fgaa_support::read_bundled_material_png(id) {
+                        Ok(bytes) => {
+                            return tauri::http::Response::builder()
+                                .status(200)
+                                .header("Content-Type", "image/png")
+                                .header("Cache-Control", "public, max-age=31536000, immutable")
+                                .header("Access-Control-Allow-Origin", "*")
+                                .body(bytes)
+                                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
+                        }
+                        Err(_) => {
+                            return tauri::http::Response::builder()
+                                .status(404)
+                                .header("Access-Control-Allow-Origin", "*")
+                                .body(Vec::new())
+                                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
+                        }
+                    }
+                }
+            }
+            tauri::http::Response::builder()
+                .status(404)
+                .header("Access-Control-Allow-Origin", "*")
+                .body(Vec::new())
+                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
         })
         .setup(|app| {
             let setup_start = Instant::now();

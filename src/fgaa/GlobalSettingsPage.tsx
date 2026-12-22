@@ -601,11 +601,25 @@ export function GlobalSettingsPage({
 
       {/* Battle Editor Interface Preferences (stored independently of FGA engine parameters) */}
       <SettingsSectionBlock title={t('skill.editorUiGroup')}>
-        <SettingsSwitchRow
-          title={t('skill.classicEditorLabel')}
-          subtitle={t('skill.classicEditorDesc')}
-          checked={editorPrefs.classicSkillEditor}
-          onChange={(checked) => updateEditorPrefs({ classicSkillEditor: checked })}
+        <SettingsControlRow
+          title={t('skill.stageThemeLabel')}
+          subtitle={t('skill.stageThemeDesc')}
+          control={
+            <select
+              data-testid="stage-theme-select"
+              aria-label={t('skill.stageThemeLabel')}
+              value={editorPrefs.stageTheme}
+              onChange={(e) =>
+                updateEditorPrefs({
+                  stageTheme: e.target.value === 'classic' ? 'classic' : 'default',
+                })
+              }
+              className={settingsSelectClass}
+            >
+              <option value="default">{t('skill.stageThemeDefault')}</option>
+              <option value="classic">{t('skill.stageThemeClassic')}</option>
+            </select>
+          }
         />
       </SettingsSectionBlock>
 

@@ -3,13 +3,11 @@ import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '@/stores/appStore';
 import type { BuiltinSkinId } from '@/skins/types';
-import deepseekArt from '@/assets/skins/deepseek.png';
-import deepseekCalm from '@/assets/skins/deepseek-calm.png';
-import deepseekError from '@/assets/skins/deepseek-error.png';
-import deepseekClip from '@/assets/skins/deepseek-eat.mp4';
+import deepseekArt from '@/assets/skins/deepseek.webp';
+import deepseekCalm from '@/assets/skins/deepseek-calm.webp';
+import deepseekError from '@/assets/skins/deepseek-error.webp';
 import naiwaCalm from '@/assets/skins/naiwa-idle.webp';
 import naiwaStill from '@/assets/skins/naiwa-grin.webp';
-import naiwaClip from '@/assets/skins/naiwa-laugh.mp4';
 import gugugagaIdle from '@/assets/skins/gugugaga-idle.webp';
 import gugugagaCheer from '@/assets/skins/gugugaga-cheer.webp';
 import gugugagaLaugh from '@/assets/skins/gugugaga-laugh.webp';
@@ -74,20 +72,14 @@ function SkinScene({
   const { systemReduced, pageVisible } = useSkinMotion();
   const reduced = userReduced || systemReduced;
   const [interacting, setInteracting] = useState(false);
-  const [videoFailed, setVideoFailed] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const interactionRevision = useRef(0);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const playbackRevision = useRef(0);
-  const wantsPlayback = useRef(false);
   const interactionAllowed = taskState === 'idle' || taskState === 'running';
   const hasInteraction = interacting && interactionAllowed && pageVisible;
   const laughing = skinId === 'naiwa' && (hasInteraction || taskState === 'success');
   const eating =
     skinId === 'deepseek' && (hasInteraction || taskState === 'running' || taskState === 'success');
-  const performing = (eating || laughing) && !reduced && pageVisible && !videoFailed;
-  const clip = skinId === 'naiwa' ? naiwaClip : skinId === 'deepseek' ? deepseekClip : null;
-  wantsPlayback.current = performing;
+  const performing = false;
 
   // Instance changes and terminal results retire the old interaction without changing any task.
   useEffect(() => {
@@ -101,40 +93,6 @@ function SkinScene({
       timer.current = null;
     };
   }, [activeInstanceId, taskState, pageVisible]);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    const revision = ++playbackRevision.current;
-    video.muted = true;
-    video.defaultMuted = true;
-    if (performing) {
-      try {
-        const result = video.play();
-        result?.then(
-          () => {
-            if (
-              !video.isConnected ||
-              (revision !== playbackRevision.current && !wantsPlayback.current)
-            )
-              video.pause();
-          },
-          () => {
-            if (revision === playbackRevision.current) setVideoFailed(true);
-          },
-        );
-      } catch {
-        setVideoFailed(true);
-      }
-    } else {
-      video.pause();
-      if (taskState === 'idle' || taskState === 'error' || !pageVisible) video.currentTime = 0;
-    }
-    return () => {
-      playbackRevision.current++;
-      video.pause();
-    };
-  }, [performing, activeInstanceId, taskState, pageVisible]);
 
   function interact() {
     if (!interactionAllowed) return;
@@ -169,19 +127,6 @@ function SkinScene({
   const art = (
     <span className={`builtin-skin__art builtin-skin__art--${skinId}`} aria-hidden="true">
       <img src={pose} alt="" draggable={false} />
-      {clip && (
-        <video
-          ref={videoRef}
-          src={clip}
-          poster={pose}
-          className={performing ? 'builtin-skin__video is-playing' : 'builtin-skin__video'}
-          muted
-          loop
-          playsInline
-          preload="none"
-          onError={() => setVideoFailed(true)}
-        />
-      )}
     </span>
   );
   const action = t(INTERACTION_KEYS[skinId]);

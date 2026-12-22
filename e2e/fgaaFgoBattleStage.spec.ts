@@ -64,18 +64,23 @@ test('FGO battle stage supports Skill Confirmation toggle, in-place drawers, att
   await page.screenshot({ path: `${artifactDir}/06_mobile_landscape.png` });
   await editor.getByRole('button', { name: '完成编辑', exact: true }).click();
 
-  // Verify Settings switch toggles back to classic minimalist FGA skill editor.
+  // Verify Settings selector toggles Battle Stage Editor into Classic FGA color theme (no separate legacy editor mode).
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
   await page.getByRole('button', { name: 'FGA', exact: true }).click();
-  const classicSwitch = page.getByLabel('使用经典 FGA 极简技能编辑器', { exact: true });
-  await expect(classicSwitch).toBeVisible();
-  await expect(classicSwitch).not.toBeChecked();
-  await classicSwitch.check();
-  await expect(classicSwitch).toBeChecked();
+  const themeSelect = page.getByTestId('stage-theme-select');
+  await expect(themeSelect).toBeVisible();
+  await expect(themeSelect).toHaveValue('default');
+  await themeSelect.selectOption('classic');
+  await expect(themeSelect).toHaveValue('classic');
 
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
   await page.getByRole('button', { name: '编辑技能顺序', exact: true }).click();
-  const classicEditor = page.getByRole('dialog', { name: '技能顺序', exact: true });
-  await expect(classicEditor).toHaveClass(/fga-skill-editor/);
+  const themedEditor = page.getByRole('dialog', { name: '技能顺序', exact: true });
+  await expect(themedEditor).toHaveClass(/fgo-stage/);
+  await expect(themedEditor).toHaveAttribute('data-stage-theme', 'classic');
+  await expect(themedEditor.getByRole('button', { name: '从者 1 技能 1', exact: true })).toHaveCSS(
+    'background-color',
+    'rgb(198, 40, 40)',
+  );
 });

@@ -799,8 +799,10 @@ export default {
     battleLiveSimExecuteTurn: '确认出牌并模拟本回合',
     battleLiveSimImport: '将模拟轴写回配置',
     editorUiGroup: '战斗编辑器界面',
-    classicEditorLabel: '使用经典 FGA 极简技能编辑器',
-    classicEditorDesc: '开启后恢复旧版纯色字母网格界面；默认关闭，使用仿 FGO 实机战斗画面编辑器。',
+    stageThemeLabel: '战斗编辑器配色主题',
+    stageThemeDesc: '切换 FGAA 战斗舞台的配色方案；默认跟随应用主题，也可选经典 FGA 配色。',
+    stageThemeDefault: '跟随应用主题（默认）',
+    stageThemeClassic: '经典 FGA 配色',
   },
   preferences: {
     decreaseDelay: '减少延时',

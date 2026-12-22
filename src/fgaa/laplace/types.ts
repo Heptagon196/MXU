@@ -634,7 +634,7 @@ export interface ChaldeaExportLocalResult {
   preservedKeyCount?: number;
 }
 
-export type BattleEditorViewMode = 'stage' | 'laplace' | 'classic';
+export type BattleEditorViewMode = 'stage' | 'laplace';
 
 export interface BuildBattleBundleArgs {
   region: string;

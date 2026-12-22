@@ -1,6 +1,6 @@
 import { useId } from 'react';
-import eating from '@/assets/skins/deepseek.png';
-import calm from '@/assets/skins/deepseek-calm.png';
+import eating from '@/assets/skins/deepseek.webp';
+import calm from '@/assets/skins/deepseek-calm.webp';
 import type { SkinDecorSlot } from '@/skins/types';
 import './deepseek.css';
 

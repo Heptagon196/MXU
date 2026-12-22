@@ -923,6 +923,7 @@ pub(crate) fn slice_battle_bundle_from_source(
     let quest_hash = derive_quest_hash(quest_ref, quest_phase.as_ref());
     let input_fingerprint =
         compute_input_fingerprint(source.data_version, &quest_hash, formation);
+    let mapping_data = slice_mapping_data_for_servants(&source.mapping_data, &servants_out);
 
     BattleInputBundle {
         input_fingerprint,
@@ -938,10 +939,35 @@ pub(crate) fn slice_battle_bundle_from_source(
         base_functions: base_funcs_out,
         class_boards: class_boards_out,
         grand_graphs: grand_graphs_out,
-        mapping_data: source.mapping_data.clone(),
+        mapping_data,
         const_data: source.const_data.clone(),
         missing_resources: missing.into_iter().collect(),
     }
+}
+
+/// Slices `skill_priority` and `td_priority` inside `mapping_data` to participating servants
+/// (allies, transform targets, and enemies) so the headless Laplace kernel gets accurate
+/// region strengthening priorities without bloating the bundle with unrelated servants.
+fn slice_mapping_data_for_servants(
+    mapping_data: &Value,
+    participating_svts: &BTreeMap<String, Value>,
+) -> Value {
+    let Some(obj) = mapping_data.as_object() else {
+        return mapping_data.clone();
+    };
+    let mut out = obj.clone();
+    for key in ["skill_priority", "td_priority"] {
+        if let Some(table) = out.get(key).and_then(|v| v.as_object()) {
+            let mut filtered = Map::new();
+            for (svt_id_str, reg_val) in table {
+                if participating_svts.contains_key(svt_id_str) {
+                    filtered.insert(svt_id_str.clone(), reg_val.clone());
+                }
+            }
+            out.insert(key.to_string(), Value::Object(filtered));
+        }
+    }
+    Value::Object(out)
 }
 
 fn load_entities_by_ids_from_shards(
@@ -1368,7 +1394,19 @@ mod tests {
             base_functions,
             class_boards,
             grand_graphs,
-            mapping_data: json!({"svt_names": {}}),
+            mapping_data: json!({
+                "svt_names": {},
+                "skill_priority": {
+                    "100100": { "CN": { "10001": 1 }, "NA": { "10001": 1 } },
+                    "100101": { "CN": { "10500": 1 } },
+                    "999999": { "CN": { "99901": 1 } }
+                },
+                "td_priority": {
+                    "100100": { "CN": { "20001": 1 } },
+                    "100101": { "CN": { "20002": 1 } },
+                    "999999": { "CN": { "99991": 1 } }
+                }
+            }),
             const_data: json!({"sameQuestRemap": {}}),
         }
     }
@@ -1442,6 +1480,40 @@ mod tests {
         assert!(bundle.class_boards.contains_key("100"));
         assert_eq!(bundle.grand_graphs.len(), 1);
         assert!(bundle.grand_graphs.contains_key("1001"));
+
+        // Region skill_priority & td_priority preserved for base + transform servants and sliced away for unrelated 999999
+        let sk_prio = bundle
+            .mapping_data
+            .get("skill_priority")
+            .and_then(|v| v.as_object())
+            .expect("skill_priority must be present in bundle.mapping_data");
+        assert_eq!(
+            sk_prio.get("100100").and_then(|v| v.pointer("/CN/10001")).and_then(|v| v.as_i64()),
+            Some(1)
+        );
+        assert_eq!(
+            sk_prio.get("100101").and_then(|v| v.pointer("/CN/10500")).and_then(|v| v.as_i64()),
+            Some(1)
+        );
+        assert!(
+            !sk_prio.contains_key("999999"),
+            "unrelated servant 999999 should be sliced out of skill_priority"
+        );
+        let td_prio = bundle
+            .mapping_data
+            .get("td_priority")
+            .and_then(|v| v.as_object())
+            .expect("td_priority must be present in bundle.mapping_data");
+        assert_eq!(
+            td_prio.get("100100").and_then(|v| v.pointer("/CN/20001")).and_then(|v| v.as_i64()),
+            Some(1)
+        );
+        assert_eq!(
+            td_prio.get("100101").and_then(|v| v.pointer("/CN/20002")).and_then(|v| v.as_i64()),
+            Some(1)
+        );
+        assert!(!td_prio.contains_key("999999"));
+
         assert!(bundle.missing_resources.is_empty());
     }
 

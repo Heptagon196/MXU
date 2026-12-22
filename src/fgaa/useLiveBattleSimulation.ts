@@ -3,7 +3,6 @@ import type { FgaConfig } from './battleLibrary';
 import { readChaldeaConfig } from './chaldeaConfig';
 import type { SimulationState } from './chaldeaSimulation';
 import type { LiveSimulationHookProps } from './FgoBattleStageEditor';
-import { convertBattleTraceToDraft } from './laplace/battleDraftBridge';
 import {
   snapshotToLegacySimulationState,
   useBattleSessionStore,
@@ -69,10 +68,8 @@ function legacyDecisionToV2Action(raw: Record<string, unknown>): BattleStepActio
  */
 export function useLiveBattleSimulation({
   configuration,
-  onWriteBackCommand,
 }: {
   configuration?: FgaConfig;
-  onWriteBackCommand(command: string): void;
 }): LiveSimulationHookProps | undefined {
   const store = useBattleSessionStore();
 
@@ -142,26 +139,6 @@ export function useLiveBattleSimulation({
     [store, legacyState],
   );
 
-  const conversion = useMemo(
-    () =>
-      store.trace.length > 0
-        ? convertBattleTraceToDraft({
-            trace: store.trace,
-            baseConfig: configuration ?? store.configuration,
-            formation: store.formation,
-            questRef: store.questRef,
-            region: store.region,
-          })
-        : null,
-    [store.trace, configuration, store.configuration, store.formation, store.questRef, store.region],
-  );
-
-  const importTrace = useCallback(() => {
-    if (conversion?.autoskillCmd) {
-      onWriteBackCommand(conversion.autoskillCmd);
-    }
-  }, [conversion, onWriteBackCommand]);
-
   if (!canLink) return undefined;
 
   return {
@@ -173,7 +150,5 @@ export function useLiveBattleSimulation({
     onStop: stop,
     onStepSkill: stepSkill,
     onStepAttack: stepAttack,
-    onImportTrace: importTrace,
-    canImportTrace: Boolean(conversion?.autoskillCmd),
   };
 }

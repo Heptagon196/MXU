@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addBranchCase,
+  addBranchRoute,
+  addBranchTarget,
   addConditionalTurn,
   createDefaultHandTesterConfig,
   createDefaultInstruction,
@@ -9,18 +10,19 @@ import {
   createMedusaPresetHand,
   indexIssuesByInstructionId,
   insertInstructionAtPath,
-  moveBranchCase,
+  moveBranchRoute,
   moveConditionalTurn,
   moveInstructionAtPath,
-  removeBranchCase,
+  removeBranchRoute,
+  removeBranchTarget,
   removeConditionalTurn,
   removeInstructionById,
   runInteractiveHandTest,
-  toggleBranchElse,
-  updateBranchCase,
+  setBranchDefault,
   updateBranchOnUnknown,
+  updateBranchRoute,
+  updateBranchTarget,
   updateConditionalTurn,
-  updateInstructionById,
 } from '../src/fgaa/conditionalBattleEditor';
 import {
   validateConditionalBattlePlan,
@@ -52,30 +54,35 @@ test('Conditional battle editor CRUD: turns, branch arms, onUnknown, nested inst
 
   const branchInst = plan.turns[0].actions.find((a) => a.type === 'branch');
   assert.ok(branchInst && branchInst.type === 'branch');
-  const firstCaseId = branchInst.cases[0].id;
+  const firstBranchId = branchInst.branches[0].id;
+  const firstRouteId = branchInst.routes[0].id;
 
-  // Add second branch arm, reorder arms, toggle else, configure onUnknown fallback
-  plan = addBranchCase(plan, 0, branchInst.id, {
-    id: 'case-second',
-    label: 'Second Arm',
-    condition: { kind: 'atomic', subject: 'battle_progress', attribute: 'wave', op: 'eq', value: 1 },
+  // Add branch target, add route, reorder routes, set default, configure onUnknown fallback
+  plan = addBranchTarget(plan, 0, branchInst.id, {
+    id: 'branch-second',
+    label: 'Second Branch',
     actions: [],
   });
-  plan = updateBranchCase(plan, 0, branchInst.id, firstCaseId, (c) => ({ ...c, label: 'First Arm' }));
-  plan = moveBranchCase(plan, 0, branchInst.id, 1, 0);
-  plan = toggleBranchElse(plan, 0, branchInst.id, true);
+  plan = addBranchRoute(plan, 0, branchInst.id, {
+    id: 'route-second',
+    when: { kind: 'atomic', subject: 'battle_progress', attribute: 'wave', op: 'eq', value: 1 },
+    targetBranchId: 'branch-second',
+  });
+  plan = updateBranchTarget(plan, 0, branchInst.id, firstBranchId, (b) => ({ ...b, label: 'First Branch' }));
+  plan = moveBranchRoute(plan, 0, branchInst.id, 1, 0);
+  plan = setBranchDefault(plan, 0, branchInst.id, 'branch-second');
   plan = updateBranchOnUnknown(plan, 0, branchInst.id, 'fallback');
 
-  // Insert and reorder instructions inside branch case & onUnknown fallback
+  // Insert and reorder instructions inside branch target & onUnknown fallback
   const skill1 = createDefaultInstruction('useSkill', 'sk-1');
   const skill2 = createDefaultInstruction('masterSkill', 'ms-1');
-  const casePath = {
+  const branchPath = {
     turnIndex: 0,
-    segments: [{ kind: 'case' as const, instId: branchInst.id, caseId: 'case-second' }],
+    segments: [{ kind: 'branch' as const, instId: branchInst.id, branchId: 'branch-second' }],
   };
-  plan = insertInstructionAtPath(plan, casePath, skill1);
-  plan = insertInstructionAtPath(plan, casePath, skill2);
-  plan = moveInstructionAtPath(plan, casePath, 1, 0);
+  plan = insertInstructionAtPath(plan, branchPath, skill1);
+  plan = insertInstructionAtPath(plan, branchPath, skill2);
+  plan = moveInstructionAtPath(plan, branchPath, 1, 0);
   plan = insertInstructionAtPath(
     plan,
     { turnIndex: 0, segments: [{ kind: 'onUnknown', instId: branchInst.id }] },
@@ -84,22 +91,27 @@ test('Conditional battle editor CRUD: turns, branch arms, onUnknown, nested inst
 
   const updatedBranch = plan.turns[0].actions.find((a) => a.id === branchInst.id);
   assert.ok(updatedBranch && updatedBranch.type === 'branch');
-  assert.equal(updatedBranch.cases[0].id, 'case-second');
+  assert.equal(updatedBranch.routes[0].id, 'route-second');
+  assert.equal(updatedBranch.defaultBranchId, 'branch-second');
+  const secondTarget = updatedBranch.branches.find((b) => b.id === 'branch-second');
   assert.deepEqual(
-    updatedBranch.cases[0].actions.map((a) => a.id),
+    secondTarget?.actions.map((a) => a.id),
     ['ms-1', 'sk-1'],
   );
   assert.equal(updatedBranch.onUnknown?.policy, 'fallback');
   assert.equal(updatedBranch.onUnknown?.actions?.[0].id, 'unk-pause');
-  assert.ok(updatedBranch.elseActions && updatedBranch.elseActions.length === 1);
 
-  // Remove instruction and branch arm cleanly
+  // Remove instruction, route, and target cleanly
   plan = removeInstructionById(plan, 0, 'ms-1');
-  plan = removeBranchCase(plan, 0, branchInst.id, firstCaseId);
+  plan = removeBranchRoute(plan, 0, branchInst.id, firstRouteId);
+  plan = removeBranchTarget(plan, 0, branchInst.id, firstBranchId);
   const afterRemove = plan.turns[0].actions.find((a) => a.id === branchInst.id);
   assert.ok(afterRemove && afterRemove.type === 'branch');
-  assert.equal(afterRemove.cases.length, 1);
-  assert.deepEqual(afterRemove.cases[0].actions.map((a) => a.id), ['sk-1']);
+  assert.equal(afterRemove.routes.length, 1);
+  assert.deepEqual(
+    afterRemove.branches.find((b) => b.id === 'branch-second')?.actions.map((a) => a.id),
+    ['sk-1'],
+  );
 });
 
 test('Static & path-convergence error indexing highlights offending instruction IDs', () => {
@@ -123,35 +135,33 @@ test('Static & path-convergence error indexing highlights offending instruction 
           {
             id: 'b-merge',
             type: 'branch',
-            cases: [
+            branches: [
               {
                 id: 'c1',
-                condition: { kind: 'atomic', subject: 'battle_progress', attribute: 'wave', op: 'eq', value: 1 },
+                label: 'Keep frontline',
+                actions: [],
+              },
+              {
+                id: 'c-else',
+                label: 'Swap out',
                 actions: [
                   {
-                    id: 'bind-only-in-c1',
-                    type: 'selectBind',
-                    bindKey: 'dps',
-                    targetKind: 'ally',
-                    candidates: [{ kind: 'instance', instanceId: 'slot-1' }],
+                    id: 'swap-slot1-out',
+                    type: 'orderChange',
+                    starting: { kind: 'instance', instanceId: 'slot-1' },
+                    sub: { kind: 'instance', instanceId: 'slot-4' },
                   },
                 ],
               },
             ],
-            elseActions: [
+            routes: [
               {
-                id: 'swap-slot1-out',
-                type: 'orderChange',
-                starting: { kind: 'instance', instanceId: 'slot-1' },
-                sub: { kind: 'instance', instanceId: 'slot-4' },
+                id: 'r1',
+                when: { kind: 'atomic', subject: 'battle_progress', attribute: 'wave', op: 'eq', value: 1 },
+                targetBranchId: 'c1',
               },
             ],
-          },
-          {
-            id: 'use-unbound-dps',
-            type: 'useSkill',
-            actor: { kind: 'bound', key: 'dps' },
-            skillSlot: 1,
+            defaultBranchId: 'c-else',
           },
           {
             id: 'use-slot1-off-frontline',
@@ -167,7 +177,10 @@ test('Static & path-convergence error indexing highlights offending instruction 
           {
             id: 'pick-end',
             type: 'pickCards',
-            slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }],
+            defaultPick: {
+              kind: 'pick',
+              pick: { slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }] },
+            },
           },
           {
             id: 'after-pick-unreachable',
@@ -182,7 +195,6 @@ test('Static & path-convergence error indexing highlights offending instruction 
   const issues = validateConditionalBattlePlan(badPlan, formation);
   const byId = indexIssuesByInstructionId(issues);
 
-  assert.ok(byId['use-unbound-dps']?.some((i) => i.code === 'unbound_ref_on_merge_path'));
   assert.ok(byId['use-slot1-off-frontline']?.some((i) => i.code === 'member_not_on_frontline_on_merge_path'));
   assert.ok(byId['after-pick-unreachable']?.some((i) => i.code === 'unreachable_after_pick_cards'));
   assert.ok(issues.some((i) => i.code === 'recursive_group_call'));
@@ -204,7 +216,7 @@ test('Interactive 5-card hand tester: Grand Saber Medusa fixture branches, post-
   assert.equal(res1.outputSlot, 2);
   assert.equal(res1.outputMember?.instanceId, 'slot-4');
   assert.equal(res1.evaluation?.branchHits['medusa-hand-branch'], 'branch-1-nero');
-  assert.equal(res1.evaluation?.branchHits['medusa-pick-cards-branch'], 'two-non-quick');
+  assert.equal(res1.evaluation?.branchHits['medusa-pick-cards'], 'two-non-quick');
   assert.equal(res1.pickedCards?.length, 3);
   assert.equal(res1.pickedCards?.[2].kind, 'np');
 
@@ -216,7 +228,7 @@ test('Interactive 5-card hand tester: Grand Saber Medusa fixture branches, post-
   assert.equal(res2.evaluation?.status, 'completed');
   assert.equal(res2.outputSlot, 1);
   assert.equal(res2.evaluation?.branchHits['medusa-hand-branch'], 'branch-2-yamanami');
-  assert.equal(res2.evaluation?.branchHits['medusa-pick-cards-branch'], 'one-non-quick');
+  assert.equal(res2.evaluation?.branchHits['medusa-pick-cards'], 'one-non-quick');
   assert.equal(res2.pickedCards?.[0].kind, 'face');
   if (res2.pickedCards?.[0].kind === 'face') {
     assert.equal(res2.pickedCards[0].card.color, 'quick');
@@ -230,7 +242,7 @@ test('Interactive 5-card hand tester: Grand Saber Medusa fixture branches, post-
   assert.equal(res3.evaluation?.status, 'completed');
   assert.equal(res3.outputSlot, 3);
   assert.equal(res3.evaluation?.branchHits['medusa-hand-branch'], 'branch-3-lanling');
-  assert.equal(res3.evaluation?.branchHits['medusa-pick-cards-branch'], 'zero-non-quick');
+  assert.equal(res3.evaluation?.branchHits['medusa-pick-cards'], 'zero-non-quick');
 
   // Unknown card ownership -> pauses safely (never silently falls through)
   const unknownHand = createMedusaPresetHand('nero', 2).map((c, idx) =>
@@ -251,13 +263,14 @@ test('Interactive 5-card hand tester on custom edited plan & pruneIfDefault v1 c
   const partyEditor = emptyPartyEditorConfig(formation.supportSlot);
 
   let plan = createEmptyConditionalPlan();
-  const branchId = plan.turns[0].actions[1].id;
-  const caseId =
-    plan.turns[0].actions[1].type === 'branch' ? plan.turns[0].actions[1].cases[0].id : '';
-  plan = updateBranchCase(plan, 0, branchId, caseId, (c) => ({
-    ...c,
-    label: 'Slot 1 Buster >= 1',
-    condition: {
+  const branchInst = plan.turns[0].actions.find((a) => a.type === 'branch');
+  assert.ok(branchInst && branchInst.type === 'branch');
+  const branchInstId = branchInst.id;
+  const targetId = branchInst.branches[0].id;
+  const routeId = branchInst.routes[0].id;
+  plan = updateBranchRoute(plan, 0, branchInstId, routeId, (r) => ({
+    ...r,
+    when: {
       kind: 'atomic',
       subject: 'command_cards',
       attribute: 'buster',
@@ -265,16 +278,25 @@ test('Interactive 5-card hand tester on custom edited plan & pruneIfDefault v1 c
       op: 'gte',
       value: 1,
     },
+  }));
+  plan = updateBranchTarget(plan, 0, branchInstId, targetId, (b) => ({
+    ...b,
+    label: 'Slot 1 Buster >= 1',
     actions: [
       {
         id: 'pick-custom',
         type: 'pickCards',
-        slots: [
-          { kind: 'np', member: { kind: 'instance', instanceId: 'slot-1' } },
-          { kind: 'face', member: { kind: 'instance', instanceId: 'slot-1' }, colors: ['buster'] },
-          { kind: 'auto' },
-        ],
-        preferences: ['left_to_right'],
+        defaultPick: {
+          kind: 'pick',
+          pick: {
+            slots: [
+              { kind: 'np', member: { kind: 'instance', instanceId: 'slot-1' } },
+              { kind: 'face', member: { kind: 'instance', instanceId: 'slot-1' }, colors: ['buster'] },
+              { kind: 'auto' },
+            ],
+            preferences: ['left_to_right'],
+          },
+        },
       },
     ],
   }));

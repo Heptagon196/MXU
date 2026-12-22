@@ -820,8 +820,10 @@ export default {
     battleLiveSimExecuteTurn: 'Confirm & Simulate Turn',
     battleLiveSimImport: 'Write Simulated Script Back',
     editorUiGroup: 'Battle Editor Interface',
-    classicEditorLabel: 'Use classic minimalist FGA skill editor',
-    classicEditorDesc: 'When enabled, restores the legacy colored-letter grid editor. Off by default to use the FGO-style battle stage editor.',
+    stageThemeLabel: 'Battle Editor Color Theme',
+    stageThemeDesc: 'Choose the color palette for the FGAA battle stage editor. Follows the app theme by default, or uses the classic FGA palette.',
+    stageThemeDefault: 'Follow App Theme (Default)',
+    stageThemeClassic: 'Classic FGA Palette',
   },
   preferences: {
     decreaseDelay: 'Decrease delay',

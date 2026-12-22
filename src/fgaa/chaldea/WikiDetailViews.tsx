@@ -2874,6 +2874,113 @@ export function resolveSkillVersionLabel(
   return twd('wiki.detail.formNumber', '形态 {{num}}', { num: index + 1 });
 }
 
+export function resolveDefaultSkillVersionIndex(versions: readonly WikiSkillDetail[]): number {
+  if (versions.length <= 1) return 0;
+  const regionDefaultIdx = versions.findIndex((v) => Boolean(v.isDefault));
+  if (regionDefaultIdx >= 0) return regionDefaultIdx;
+
+  // Distinguish real strengthening quests (`strengthStatus >= 2`) from multi-form / ascension switches
+  // (e.g. U-Olga Marie, Melusine, Ptolemaios) and SkillRankUp dynamic stage chains
+  // (e.g. Beni-enma Berserker 6-dish cycle, Summer Kiara rank-up stages, Mash Paladin Sword-Loaded S2).
+  const unlabeledVersions = versions.filter((v) => !v.variantLabel);
+  const isStrengtheningSeries =
+    unlabeledVersions.length > 1 &&
+    unlabeledVersions.some((v) => v.strengthStatus >= 2) &&
+    new Set(unlabeledVersions.map((v) => v.strengthStatus)).size > 1;
+  if (isStrengtheningSeries) {
+    const releasedUnlabeled = unlabeledVersions.filter((v) => v.releasedInRegion !== false);
+    const pool = releasedUnlabeled.length > 0 ? releasedUnlabeled : unlabeledVersions;
+    return versions.lastIndexOf(pool[pool.length - 1]);
+  }
+  const firstReleasedIdx = versions.findIndex((v) => v.releasedInRegion !== false);
+  return firstReleasedIdx >= 0 ? firstReleasedIdx : 0;
+}
+
+export function resolveDefaultNpVersionIndex(versions: readonly WikiNpDetail[]): number {
+  if (versions.length <= 1) return 0;
+  const regIdx = versions.findIndex((v) => Boolean(v.isDefault));
+  if (regIdx >= 0) return regIdx;
+
+  const hasModeSwitch = versions.some((v) => v.slot >= 90);
+  const isStrengtheningSeries =
+    !hasModeSwitch &&
+    versions.some((v) => v.strengthStatus >= 2) &&
+    new Set(versions.map((v) => v.strengthStatus)).size > 1;
+  if (isStrengtheningSeries) {
+    const releasedIdxs = versions
+      .map((v, idx) => ({ v, idx }))
+      .filter(({ v }) => v.releasedInRegion !== false);
+    if (releasedIdxs.length > 0) {
+      return releasedIdxs[releasedIdxs.length - 1].idx;
+    }
+    return versions.length - 1;
+  }
+
+  const normalIdxs = versions
+    .map((v, idx) => ({ v, idx }))
+    .filter(({ v }) => v.slot < 90);
+  if (normalIdxs.length > 0 && normalIdxs.some(({ v }) => v.strengthStatus >= 2)) {
+    const releasedNormal = normalIdxs.filter(({ v }) => v.releasedInRegion !== false);
+    const pool = releasedNormal.length > 0 ? releasedNormal : normalIdxs;
+    return pool[pool.length - 1].idx;
+  }
+  const firstReleasedNormal = normalIdxs.find(({ v }) => v.releasedInRegion !== false);
+  if (firstReleasedNormal) return firstReleasedNormal.idx;
+  const firstReleased = versions.findIndex((v) => v.releasedInRegion !== false);
+  return firstReleased >= 0 ? firstReleased : 0;
+}
+
+export function isVersionUnreleasedInRegion<
+  T extends {
+    strengthStatus: number;
+    isDefault?: boolean;
+    releasedInRegion?: boolean;
+    variantLabel?: string;
+  },
+>(versions: readonly T[], index: number, isStrengtheningSeries: boolean): boolean {
+  const v = versions[index];
+  if (!v) return false;
+  if (typeof v.releasedInRegion === 'boolean') {
+    return !v.releasedInRegion;
+  }
+  if (!isStrengtheningSeries || v.variantLabel) return false;
+  const regionDefaultIdx = versions.findIndex((item) => Boolean(item.isDefault));
+  if (regionDefaultIdx < 0) return false;
+  const defaultVer = versions[regionDefaultIdx];
+  return (
+    index > regionDefaultIdx &&
+    !defaultVer.variantLabel &&
+    v.strengthStatus > defaultVer.strengthStatus
+  );
+}
+
+export function buildVersionSelectionSignature(
+  versions: ReadonlyArray<{
+    id: number;
+    isDefault?: boolean;
+    releasedInRegion?: boolean;
+  }>,
+): string {
+  return versions
+    .map((v) => `${v.id}:${v.isDefault ? '1' : '0'}:${v.releasedInRegion === false ? '0' : '1'}`)
+    .join('|');
+}
+
+export interface VersionSelectionState {
+  sig: string;
+  idx: number;
+}
+
+export function resolveSelectedVersionIndex(
+  selectionState: VersionSelectionState,
+  versionSignature: string,
+  defaultIdx: number,
+  versionCount: number,
+): number {
+  const rawIdx = selectionState.sig === versionSignature ? selectionState.idx : defaultIdx;
+  return Math.min(Math.max(rawIdx, 0), Math.max(versionCount - 1, 0));
+}
+
 export function GroupedActiveSkillCard({
   slot,
   versions,
@@ -2885,27 +2992,31 @@ export function GroupedActiveSkillCard({
   trFields?: Record<string, string> | null;
   untranslatedFields?: string[];
 }) {
-  // Distinguish real strengthening quests (`strengthStatus >= 2`) from multi-form / ascension switches
-  // (e.g. U-Olga Marie, Melusine, Ptolemaios) and SkillRankUp dynamic stage chains
-  // (e.g. Beni-enma Berserker 6-dish cycle, Summer Kiara rank-up stages, Mash Paladin Sword-Loaded S2).
   const unlabeledVersions = versions.filter((v) => !v.variantLabel);
   const isStrengtheningSeries =
     unlabeledVersions.length > 1 &&
     unlabeledVersions.some((v) => v.strengthStatus >= 2) &&
     new Set(unlabeledVersions.map((v) => v.strengthStatus)).size > 1;
-  const regionDefaultIdx = versions.findIndex((v) => Boolean(v.isDefault));
-  const defaultIdx =
-    regionDefaultIdx >= 0
-      ? regionDefaultIdx
-      : isStrengtheningSeries
-        ? versions.lastIndexOf(unlabeledVersions[unlabeledVersions.length - 1])
-        : 0;
-  const [selectedIdx, setSelectedIdx] = useState(defaultIdx);
+  const defaultIdx = useMemo(() => resolveDefaultSkillVersionIndex(versions), [versions]);
+  const versionSignature = useMemo(
+    () => buildVersionSelectionSignature(versions),
+    [versions],
+  );
+  const [selectionState, setSelectionState] = useState<VersionSelectionState>(() => ({
+    sig: versionSignature,
+    idx: defaultIdx,
+  }));
+  const clampedIdx = resolveSelectedVersionIndex(
+    selectionState,
+    versionSignature,
+    defaultIdx,
+    versions.length,
+  );
   const pick = useMemo(
     () => createAiFieldPicker(trFields, untranslatedFields),
     [trFields, untranslatedFields],
   );
-  const skill = versions[Math.min(selectedIdx, versions.length - 1)] ?? versions[0];
+  const skill = versions[clampedIdx] ?? versions[0];
   const {
     nameVariantIdx,
     setNameVariantIdx,
@@ -2914,10 +3025,27 @@ export function GroupedActiveSkillCard({
     shownOriginalName,
   } = useSkillNameVariant(skill, 'skill', pick);
   useEffect(() => {
-    setSelectedIdx(defaultIdx);
+    setSelectionState((prev) =>
+      prev.sig === versionSignature && prev.idx === defaultIdx
+        ? prev
+        : { sig: versionSignature, idx: defaultIdx },
+    );
     setNameVariantIdx(-1);
-  }, [versions, defaultIdx, setNameVariantIdx]);
+  }, [versionSignature, defaultIdx, setNameVariantIdx]);
   if (!skill) return null;
+  const hasUnreleasedVersion = versions.some((_, i) =>
+    isVersionUnreleasedInRegion(versions, i, isStrengtheningSeries),
+  );
+  const isSelectedUnreleased = isVersionUnreleasedInRegion(
+    versions,
+    clampedIdx,
+    isStrengtheningSeries,
+  );
+  const showCurrentRegionBadge =
+    versions.length > 1 &&
+    hasUnreleasedVersion &&
+    !isSelectedUnreleased &&
+    clampedIdx === defaultIdx;
   const cdStart = skill.coolDown[0];
   const cdEnd = skill.coolDown[skill.coolDown.length - 1];
   const shownDetail = pick(`skill:${skill.id}:detail`, skill.detail, skill.detailUntranslated);
@@ -2951,6 +3079,22 @@ export function GroupedActiveSkillCard({
               {twd('wiki.detail.skillSlot', '技能 {{slot}}', { slot })}
             </span>
             <h4 className="text-sm font-bold text-text-primary">{shownName}</h4>
+            {isSelectedUnreleased && (
+              <span
+                data-testid="wiki-version-unreleased-badge"
+                className="rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+              >
+                {twd('wiki.detail.unreleasedInCurrentRegion', '当前区服未实装')}
+              </span>
+            )}
+            {showCurrentRegionBadge && (
+              <span
+                data-testid="wiki-version-current-region-badge"
+                className="rounded-md border border-border bg-bg-primary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary"
+              >
+                {twd('wiki.detail.currentRegionDefault', '当前区服')}
+              </span>
+            )}
             {cdStart != null && (
               <span className="ml-auto rounded-full border border-border bg-bg-primary px-2 py-0.5 font-mono text-[11px] text-text-secondary">
                 CD {cdStart === cdEnd ? cdStart : `${cdStart}→${cdEnd}`}
@@ -2973,23 +3117,36 @@ export function GroupedActiveSkillCard({
           />
           {versions.length > 1 && (
             <div className="mt-2 inline-flex max-w-full flex-wrap gap-1 rounded-lg border border-border bg-bg-primary p-0.5">
-              {versions.map((v, i) => (
-                <button
-                  key={v.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedIdx(i);
-                    setNameVariantIdx(-1);
-                  }}
-                  className={`max-w-[160px] lg:max-w-[230px] truncate rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
-                    i === selectedIdx
-                      ? 'accent-action shadow-xs'
-                      : 'text-text-secondary hover:text-text-primary'
-                  }`}
-                >
-                  {versionLabel(v, i)}
-                </button>
-              ))}
+              {versions.map((v, i) => {
+                const unreleased = isVersionUnreleasedInRegion(versions, i, isStrengtheningSeries);
+                const label = versionLabel(v, i);
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    aria-pressed={i === clampedIdx}
+                    title={
+                      unreleased
+                        ? `${label} · ${twd('wiki.detail.unreleasedInCurrentRegion', '当前区服未实装')}`
+                        : label
+                    }
+                    onClick={() => {
+                      setSelectionState({ sig: versionSignature, idx: i });
+                      setNameVariantIdx(-1);
+                    }}
+                    className={`max-w-[190px] lg:max-w-[260px] truncate rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                      i === clampedIdx
+                        ? 'accent-action shadow-xs'
+                        : unreleased
+                          ? 'text-text-muted hover:text-text-primary'
+                          : 'text-text-secondary hover:text-text-primary'
+                    }`}
+                  >
+                    {label}
+                    {unreleased ? ` · ${twd('wiki.detail.unreleasedShort', '未实装')}` : ''}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -3037,38 +3194,57 @@ export function NoblePhantasmCard({
     versions.some((v) => v.strengthStatus >= 2) &&
     new Set(versions.map((v) => v.strengthStatus)).size > 1;
 
-  // Prefer region-default NP (from Chaldea td_priority), falling back to latest strengthened normal NP
-  const defaultIdx = useMemo(() => {
-    const regIdx = versions.findIndex((v) => Boolean(v.isDefault));
-    if (regIdx >= 0) return regIdx;
-    if (isStrengtheningSeries) return versions.length - 1;
-    const normalIdxs = versions
-      .map((v, idx) => ({ v, idx }))
-      .filter(({ v }) => v.slot < 90);
-    if (normalIdxs.length > 0 && normalIdxs.some(({ v }) => v.strengthStatus >= 2)) {
-      return normalIdxs[normalIdxs.length - 1].idx;
-    }
-    return 0;
-  }, [versions, isStrengtheningSeries]);
-
-  const [selectedIdx, setSelectedIdx] = useState(defaultIdx);
+  // Prefer region-default NP (from Chaldea td_priority), falling back to latest released strengthened normal NP
+  const defaultIdx = useMemo(() => resolveDefaultNpVersionIndex(versions), [versions]);
+  const versionSignature = useMemo(
+    () => buildVersionSelectionSignature(versions),
+    [versions],
+  );
+  const [selectionState, setSelectionState] = useState<VersionSelectionState>(() => ({
+    sig: versionSignature,
+    idx: defaultIdx,
+  }));
+  const clampedIdx = resolveSelectedVersionIndex(
+    selectionState,
+    versionSignature,
+    defaultIdx,
+    versions.length,
+  );
   const [overwriteIdx, setOverwriteIdx] = useState<number>(-1);
   useEffect(() => {
-    setSelectedIdx(defaultIdx);
+    setSelectionState((prev) =>
+      prev.sig === versionSignature && prev.idx === defaultIdx
+        ? prev
+        : { sig: versionSignature, idx: defaultIdx },
+    );
     setOverwriteIdx(-1);
-  }, [versions, defaultIdx]);
+  }, [versionSignature, defaultIdx]);
   const pick = useMemo(
     () => createAiFieldPicker(trFields, untranslatedFields),
     [trFields, untranslatedFields],
   );
-  const np = versions[Math.min(selectedIdx, versions.length - 1)] ?? versions[0];
+  const np = versions[clampedIdx] ?? versions[0];
   if (!np) return null;
+  const hasUnreleasedVersion = versions.some((_, i) =>
+    isVersionUnreleasedInRegion(versions, i, isStrengtheningSeries),
+  );
+  const isSelectedUnreleased = isVersionUnreleasedInRegion(
+    versions,
+    clampedIdx,
+    isStrengtheningSeries,
+  );
+  const showCurrentRegionBadge =
+    versions.length > 1 &&
+    hasUnreleasedVersion &&
+    !isSelectedUnreleased &&
+    clampedIdx === defaultIdx;
   const cm = cardMeta(np.card);
   const isSupportNp = np.npCategory === 'support';
   const overwriteVariants = np.overwriteVariants ?? [];
+  const effectiveOverwriteIdx = selectionState.sig === versionSignature ? overwriteIdx : -1;
   const activeOverwrite =
-    overwriteIdx >= 0 && overwriteIdx < overwriteVariants.length
-      ? overwriteVariants[overwriteIdx]
+    effectiveOverwriteIdx >= 0 && effectiveOverwriteIdx < overwriteVariants.length
+      ? overwriteVariants[effectiveOverwriteIdx]
       : null;
 
   const baseShownName = pick(
@@ -3078,7 +3254,7 @@ export function NoblePhantasmCard({
   );
   const shownName = activeOverwrite?.name
     ? pick(
-        `np:${np.id}:overwrite:${overwriteIdx}:name`,
+        `np:${np.id}:overwrite:${effectiveOverwriteIdx}:name`,
         activeOverwrite.name,
         activeOverwrite.nameUntranslated,
       )
@@ -3087,7 +3263,7 @@ export function NoblePhantasmCard({
   const baseShownRuby = np.ruby ? pick(`np:${np.id}:ruby`, np.ruby, np.rubyUntranslated) : '';
   const shownRuby = activeOverwrite?.ruby
     ? pick(
-        `np:${np.id}:overwrite:${overwriteIdx}:ruby`,
+        `np:${np.id}:overwrite:${effectiveOverwriteIdx}:ruby`,
         activeOverwrite.ruby,
         activeOverwrite.rubyUntranslated,
       )
@@ -3196,34 +3372,71 @@ export function NoblePhantasmCard({
           )}
           {versions.length > 1 && (
             <div className="ml-auto inline-flex max-w-full flex-wrap gap-1 rounded-lg bg-black/25 p-0.5">
-              {versions.map((v, i) => (
-                <button
-                  key={v.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedIdx(i);
-                    setOverwriteIdx(-1);
-                  }}
-                  className={`max-w-[165px] lg:max-w-[230px] truncate rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
-                    i === selectedIdx ? 'bg-bg-secondary text-text-primary shadow-xs' : 'text-white/85 hover:text-white'
-                  }`}
-                >
-                  {npVersionLabel(v, i)}
-                </button>
-              ))}
+              {versions.map((v, i) => {
+                const unreleased = isVersionUnreleasedInRegion(versions, i, isStrengtheningSeries);
+                const label = npVersionLabel(v, i);
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    aria-pressed={i === clampedIdx}
+                    title={
+                      unreleased
+                        ? `${label} · ${twd('wiki.detail.unreleasedInCurrentRegion', '当前区服未实装')}`
+                        : label
+                    }
+                    onClick={() => {
+                      setSelectionState({ sig: versionSignature, idx: i });
+                      setOverwriteIdx(-1);
+                    }}
+                    className={`max-w-[195px] lg:max-w-[260px] truncate rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                      i === clampedIdx
+                        ? 'bg-bg-secondary text-text-primary shadow-xs'
+                        : unreleased
+                          ? 'text-white/65 hover:text-white'
+                          : 'text-white/85 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                    {unreleased ? ` · ${twd('wiki.detail.unreleasedShort', '未实装')}` : ''}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
       </div>
 
       <div className="p-3.5">
-        {(shownUnlockSummary ||
+        {(isSelectedUnreleased ||
+          showCurrentRegionBadge ||
+          shownUnlockSummary ||
           formatUnlockReleaseDates(np.unlockCondition).length > 0 ||
           (np.scriptNotes && np.scriptNotes.length > 0) ||
           (np.npDistribution && np.npDistribution.length > 0) ||
           showNpGainLine ||
           overwriteVariants.length > 0) && (
           <div className="mb-2.5 space-y-1.5">
+            {(isSelectedUnreleased || showCurrentRegionBadge) && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                {isSelectedUnreleased && (
+                  <span
+                    data-testid="wiki-version-unreleased-badge"
+                    className="rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-semibold text-amber-700 dark:text-amber-300"
+                  >
+                    {twd('wiki.detail.unreleasedInCurrentRegion', '当前区服未实装')}
+                  </span>
+                )}
+                {showCurrentRegionBadge && (
+                  <span
+                    data-testid="wiki-version-current-region-badge"
+                    className="rounded-md border border-border bg-bg-primary px-1.5 py-0.5 font-medium text-text-secondary"
+                  >
+                    {twd('wiki.detail.currentRegionDefault', '当前区服')}
+                  </span>
+                )}
+              </div>
+            )}
             <UnlockConditionBadges
               unlockCondition={np.unlockCondition}
               shownSummary={shownUnlockSummary}
@@ -3272,7 +3485,7 @@ export function NoblePhantasmCard({
                   type="button"
                   onClick={() => setOverwriteIdx(-1)}
                   className={`rounded-md border px-1.5 py-0.5 font-medium transition ${
-                    overwriteIdx === -1
+                    effectiveOverwriteIdx === -1
                       ? 'border-accent bg-accent/15 text-accent'
                       : 'border-border bg-bg-primary text-text-secondary hover:text-text-primary'
                   }`}
@@ -3290,7 +3503,7 @@ export function NoblePhantasmCard({
                       type="button"
                       onClick={() => setOverwriteIdx(oi)}
                       className={`rounded-md border px-1.5 py-0.5 font-medium transition ${
-                        overwriteIdx === oi
+                        effectiveOverwriteIdx === oi
                           ? 'border-accent bg-accent/15 text-accent'
                           : 'border-border bg-bg-primary text-text-secondary hover:text-text-primary'
                       }`}
@@ -5549,7 +5762,7 @@ export function ServantDetailView({
                   {t('wiki.servant.noblePhantasm', '宝具')}
                 </h3>
                 <NoblePhantasmCard
-                  key={activeCombatForm?.id ?? 'default'}
+                  key={`${data.id}-${wikiRegion}-${activeCombatForm?.id ?? 'default'}`}
                   versions={displayedNps}
                   trFields={activeTrFields}
                   untranslatedFields={data.untranslatedFields}
@@ -5570,7 +5783,7 @@ export function ServantDetailView({
                 </h3>
                 {groupedSkills.map(([slot, versions]) => (
                   <GroupedActiveSkillCard
-                    key={`${activeCombatForm?.id ?? 'default'}-${slot}`}
+                    key={`${data.id}-${wikiRegion}-${activeCombatForm?.id ?? 'default'}-${slot}`}
                     slot={slot}
                     versions={versions}
                     trFields={activeTrFields}

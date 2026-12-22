@@ -1,15 +1,148 @@
 //! Uses the same support/<kind>/<reference> layout as JvmStorageProvider.
 use base64::Engine;
-use rust_embed::RustEmbed;
 use std::{
+    collections::HashMap,
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
-#[derive(RustEmbed)]
-#[folder = "fgaa-support-images/"]
-struct SupportImages;
+#[cfg(not(target_os = "android"))]
+fn find_bundled_host_jar() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let packaged = dir.join("agent/lib/host.jar");
+            if packaged.is_file() {
+                return Some(packaged);
+            }
+            // Walk up from target/{debug,release}/mxu.exe or test binary in workspace dev builds.
+            let mut cur = dir.to_path_buf();
+            for _ in 0..8 {
+                let candidate = cur.join("engine/host/build/install/host/lib/host.jar");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+                if !cur.pop() {
+                    break;
+                }
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut cur = cwd;
+        for _ in 0..6 {
+            let candidate = cur.join("engine/host/build/install/host/lib/host.jar");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            if !cur.pop() {
+                break;
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "android"))]
+fn find_dev_fga_main_dir() -> Option<PathBuf> {
+    for start in [
+        std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())),
+        std::env::current_dir().ok(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let mut cur = start;
+        for _ in 0..8 {
+            let candidate = cur.join("upstream/fga/app/src/main");
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+            if !cur.pop() {
+                break;
+            }
+        }
+    }
+    None
+}
+
+fn parse_materials_properties(text: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            map.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    map
+}
+
+fn read_bundled_fga_entry(entry_path: &str) -> Result<Vec<u8>, String> {
+    let clean = entry_path.trim_start_matches('/');
+    if clean.contains("..") || clean.contains('\\') || !clean.starts_with("fga/") {
+        return Err("Invalid bundled FGA resource path".into());
+    }
+    #[cfg(target_os = "android")]
+    {
+        return crate::fgaa_android_host::read_bundled_resource(&format!("/{clean}"));
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(jar_path) = find_bundled_host_jar() {
+            let file = fs::File::open(&jar_path).map_err(|e| e.to_string())?;
+            let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+            let mut entry = archive
+                .by_name(clean)
+                .map_err(|e| format!("Missing bundled entry {clean}: {e}"))?;
+            let mut buf = Vec::with_capacity(entry.size().min(4 * 1024 * 1024) as usize);
+            entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            return Ok(buf);
+        }
+        if let Some(fga_main) = find_dev_fga_main_dir() {
+            if let Some(rel) = clean.strip_prefix("fga/materials/") {
+                let p = fga_main.join("res/drawable").join(rel);
+                if p.is_file() {
+                    return fs::read(&p).map_err(|e| e.to_string());
+                }
+            }
+            if let Some(rel) = clean.strip_prefix("fga/assets/") {
+                let p = fga_main.join("assets").join(rel);
+                if p.is_file() {
+                    return fs::read(&p).map_err(|e| e.to_string());
+                }
+            }
+        }
+        Err(format!("Bundled FGA archive unavailable for {clean}"))
+    }
+}
+
+fn material_mapping() -> Result<&'static HashMap<String, String>, String> {
+    static MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+    if let Some(map) = MAP.get() {
+        return Ok(map);
+    }
+    let bytes = read_bundled_fga_entry("fga/materials.properties")?;
+    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let parsed = parse_materials_properties(&text);
+    Ok(MAP.get_or_init(|| parsed))
+}
+
+/// Read a bundled FGA material PNG by enum id (e.g. "Arrowhead") from the single
+/// authoritative copy in `host.jar` (desktop) or APK classpath (Android).
+pub(crate) fn read_bundled_material_png(id: &str) -> Result<Vec<u8>, String> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("Invalid material id".into());
+    }
+    let map = material_mapping()?;
+    let filename = map
+        .get(id)
+        .ok_or_else(|| format!("Unknown material id: {id}"))?;
+    read_bundled_fga_entry(&format!("fga/materials/{filename}"))
+}
 
 fn resolve(root: &Path, relative: &str) -> Result<PathBuf, String> {
     #[cfg(desktop)]
@@ -426,10 +559,65 @@ fn list(root: &Path, kind: &str, server: Option<&str>) -> Result<Vec<String>, St
     Ok(names)
 }
 
+#[cfg(not(target_os = "android"))]
+fn collect_bundled_support_images() -> Result<Vec<(String, Vec<u8>)>, String> {
+    if let Some(jar_path) = find_bundled_host_jar() {
+        let file = fs::File::open(&jar_path).map_err(|e| e.to_string())?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        let mut list_text = String::new();
+        archive
+            .by_name("fga/support-images.txt")
+            .map_err(|e| format!("Missing fga/support-images.txt in host.jar: {e}"))?
+            .read_to_string(&mut list_text)
+            .map_err(|e| e.to_string())?;
+        let mut items = Vec::new();
+        for name in list_text.lines().map(str::trim).filter(|s| s.ends_with(".png")) {
+            let entry_name = format!("fga/assets/Support/{name}");
+            let mut entry = archive
+                .by_name(&entry_name)
+                .map_err(|e| format!("Missing bundled support image {name}: {e}"))?;
+            let mut data = Vec::with_capacity(entry.size().min(MAX_IMAGE_BYTES as u64) as usize);
+            entry.read_to_end(&mut data).map_err(|e| e.to_string())?;
+            items.push((name.to_string(), data));
+        }
+        return Ok(items);
+    }
+    if let Some(fga_main) = find_dev_fga_main_dir() {
+        let support_root = fga_main.join("assets/Support");
+        if support_root.is_dir() {
+            let mut items = Vec::new();
+            fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+                for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+                    let entry = entry.map_err(|e| e.to_string())?;
+                    let path = entry.path();
+                    if path.is_dir() {
+                        walk(root, &path, out)?;
+                    } else if path.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+                        let rel = path
+                            .strip_prefix(root)
+                            .map_err(|e| e.to_string())?
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        let data = fs::read(&path).map_err(|e| e.to_string())?;
+                        out.push((rel, data));
+                    }
+                }
+                Ok(())
+            }
+            walk(&support_root, &support_root, &mut items)?;
+            items.sort_by(|a, b| a.0.cmp(&b.0));
+            return Ok(items);
+        }
+    }
+    Err("Bundled support images archive (agent/lib/host.jar) not found".into())
+}
+
+#[cfg(not(target_os = "android"))]
 fn install(root: &Path, server: Option<&str>) -> Result<usize, String> {
     let normalized = normalize_support_server(server)?;
+    let bundled = collect_bundled_support_images()?;
     let mut copied = 0;
-    for name in SupportImages::iter().filter(|name| name.ends_with(".png")) {
+    for (name, data) in bundled {
         let relative = match normalized {
             Some(simple) => format!("data/fga/support/{simple}/{name}"),
             None => format!("data/fga/support/{name}"),
@@ -437,14 +625,13 @@ fn install(root: &Path, server: Option<&str>) -> Result<usize, String> {
         let path = resolve(root, &relative)?;
         fs::create_dir_all(path.parent().ok_or("Missing support parent")?)
             .map_err(|e| e.to_string())?;
-        let content = SupportImages::get(&name).ok_or("Missing bundled support image")?;
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
         {
             Ok(mut file) => {
-                let result = file.write_all(&content.data).and_then(|_| file.sync_all());
+                let result = file.write_all(&data).and_then(|_| file.sync_all());
                 drop(file);
                 if let Err(error) = result {
                     let _ = fs::remove_file(&path);
@@ -559,7 +746,15 @@ pub async fn fgaa_extract_support_images(
 ) -> Result<usize, String> {
     let normalized_server = normalize_support_server(server.as_deref())?;
     #[cfg(target_os = "android")]
-    if let Some(value) = crate::fgaa_document_storage::route(&_app, serde_json::json!({"operation":"extract", "server": normalized_server.unwrap_or("")})).await? { return Ok(value); }
+    {
+        return crate::fgaa_document_storage::route::<usize>(
+            &_app,
+            serde_json::json!({"operation":"extract", "server": normalized_server.unwrap_or("")}),
+        )
+        .await?
+        .ok_or_else(|| "Android support image extraction did not complete".to_string());
+    }
+    #[cfg(not(target_os = "android"))]
     tauri::async_runtime::spawn_blocking(move || {
         install(&crate::fgaa_storage::storage_root()?, normalized_server)
     })
@@ -570,6 +765,22 @@ pub async fn fgaa_extract_support_images(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_png() -> Vec<u8> {
+        // Minimal valid 1x1 RGBA PNG
+        vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+            0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41,
+            0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0,
+            0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99,
+            0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+            0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ]
+    }
+
     #[test]
     fn navigation_preview_checks_identity_and_missing_evidence() {
         use sha2::{Digest, Sha256};
@@ -577,8 +788,7 @@ mod tests {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let folder = root.join("data/fga/navigation-evidence");
         fs::create_dir_all(&folder).unwrap();
-        let name = SupportImages::iter().find(|name| name.ends_with(".png")).unwrap();
-        let png = SupportImages::get(&name).unwrap().data;
+        let png = sample_png();
         let hash = format!("{:x}", Sha256::digest(&png));
         fs::write(folder.join(format!("{hash}.png")), &png).unwrap();
         assert_eq!(preview_navigation_evidence(&root, &hash).unwrap(), format!("data:image/png;base64,{}",
@@ -621,10 +831,7 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&root).unwrap();
-        let bundled = SupportImages::iter()
-            .find(|name| name.ends_with(".png"))
-            .unwrap();
-        let png = SupportImages::get(&bundled).unwrap().data;
+        let png = sample_png();
         let session = "12345678-1234-1234-1234-123456789abc";
         let other_session = "12345678-1234-1234-1234-123456789abd";
         let source = captured_path(&root, session, "friend_0.png").unwrap();
@@ -740,10 +947,7 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&root).unwrap();
-        let bundled = SupportImages::iter()
-            .find(|name| name.ends_with(".png"))
-            .unwrap();
-        let png = SupportImages::get(&bundled).unwrap().data;
+        let png = sample_png();
 
         assert_eq!(normalize_support_server(None).unwrap(), None);
         assert_eq!(normalize_support_server(Some("")).unwrap(), None);

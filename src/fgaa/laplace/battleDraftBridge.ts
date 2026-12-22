@@ -1,11 +1,315 @@
 import type { FgaConfig } from '../battleLibrary';
 import { chaldeaConfigKey, type ChaldeaRegion } from '../chaldeaConfig';
-import type { ConditionalBattlePlan } from '../conditionalBattle';
+import {
+  CONDITIONAL_BATTLE_VERSION,
+  readConditionalBattlePlan,
+  type CardSlotRequirement,
+  type ConditionalBattlePlan,
+  type ConditionalInstruction,
+  type ConditionalTurnBlock,
+} from '../conditionalBattle';
+import { summarizeConditionalBattle } from '../conditionalBattleSummary';
 import type { Formation } from '../formation';
-import { partyEditorConfigKey, emptyPartyEditorConfig } from '../partyEditorConfig';
+import {
+  emptyPartyEditorConfig,
+  partyEditorConfigKey,
+  readPartyEditorConfig,
+} from '../partyEditorConfig';
 import { parseCommand, planCommand, type SkillPlan } from '../skillPlan';
+import { nextSimulationStep, simulationPlan, type SimulationCard } from '../simulationPlan';
+import { convertLegacyStepActionToV2 } from './battleIrDriver';
 import { lt } from './laplaceI18n';
-import type { BattleQuestRef, BattleSnapshot, BattleTraceEntry, DecodedTeamSummary } from './types';
+import type { BattleQuestRef, BattleSnapshot, BattleStepAction, BattleTraceEntry, DecodedTeamSummary } from './types';
+
+export type FgaaToChaldeaBlockerCode =
+  | 'extended_flow_control'
+  | 'extended_card_pick'
+  | 'extended_conditional_other'
+  | 'extended_conditional_invalid';
+
+export interface FgaaToChaldeaConversionCheck {
+  /** True ONLY when the FGAA config has zero FGAA-only flow control / card-pick extensions and can convert 100% losslessly to Chaldea. */
+  canConvert: boolean;
+  blockers: FgaaToChaldeaBlockerCode[];
+  branchCount: number;
+  mergeCount: number;
+  cardPickCount: number;
+}
+
+function countMergesInPlan(plan: ConditionalBattlePlan | null): number {
+  if (!plan) return 0;
+  return plan.turns.reduce((acc, turn) => acc + (turn.merges?.length ?? 0), 0);
+}
+
+function planHasOtherExtendedInstructions(plan: ConditionalBattlePlan | null): boolean {
+  if (!plan) return false;
+  const check = (list: ConditionalInstruction[]): boolean => {
+    for (const inst of list) {
+      if (
+        inst.type === 'waitState' ||
+        inst.type === 'waitNextTurn' ||
+        inst.type === 'assertOrPause' ||
+        inst.type === 'callGroup' ||
+        inst.type === 'followUp' ||
+        inst.type === 'shuffle'
+      ) {
+        return true;
+      }
+      if (inst.type === 'switchTarget' && inst.strategy !== 'slot') {
+        return true;
+      }
+      if (inst.type === 'branch') {
+        if (inst.branches.some((b) => check(b.actions))) return true;
+        if (inst.onUnknown?.actions && check(inst.onUnknown.actions)) return true;
+      }
+    }
+    return false;
+  };
+  return plan.turns.some(
+    (turn) => check(turn.actions) || (turn.merges ?? []).some((m) => check(m.actions)),
+  );
+}
+
+/**
+ * Checks whether an FGAA battle configuration can convert 100% losslessly to Chaldea vertical mode.
+ * Pure linear FGAA configs (without extended flow control or extended card-pick logic) return `canConvert: true`.
+ * Any FGAA flow-control branch/converge or extended card-pick rule blocks switching and returns explicit reasons.
+ */
+export function evaluateFgaaToChaldeaConversion(
+  config?: FgaConfig | null,
+): FgaaToChaldeaConversionCheck {
+  const summary = summarizeConditionalBattle(config);
+  const mergeCount = countMergesInPlan(summary.plan);
+  const blockers: FgaaToChaldeaBlockerCode[] = [];
+
+  if (summary.state === 'invalid' || summary.state === 'unsupported') {
+    blockers.push('extended_conditional_invalid');
+  }
+  if (summary.hasFlowControl || summary.branchCount > 0 || mergeCount > 0) {
+    blockers.push('extended_flow_control');
+  }
+  if (summary.hasCardPick || summary.totalCardPicks > 0) {
+    blockers.push('extended_card_pick');
+  }
+  if (planHasOtherExtendedInstructions(summary.plan)) {
+    blockers.push('extended_conditional_other');
+  }
+
+  return {
+    canConvert: blockers.length === 0,
+    blockers,
+    branchCount: summary.branchCount,
+    mergeCount,
+    cardPickCount: summary.totalCardPicks,
+  };
+}
+
+function chaldeaCardTypeToColor(cardType?: number): 'buster' | 'arts' | 'quick' | undefined {
+  if (cardType === 1) return 'arts';
+  if (cardType === 2) return 'buster';
+  if (cardType === 3) return 'quick';
+  return undefined;
+}
+
+/**
+ * Synthesizes a lossless FGAA ConditionalBattlePlan from a Chaldea trace whenever any attack
+ * specifies exact face cards, crits, or interleaved NPs that plain `autoskill_cmd` cannot encode.
+ */
+function buildLosslessConditionalPlanFromTrace(
+  trace: BattleTraceEntry[],
+): ConditionalBattlePlan | null {
+  let needsPickCards = false;
+  for (const entry of trace) {
+    if (entry.action.kind !== 'attack') continue;
+    let sawNp = false;
+    let sawFaceAfterNp = false;
+    for (const card of entry.action.cards) {
+      if (card.card === 'np') {
+        if (sawFaceAfterNp) needsPickCards = true;
+        sawNp = true;
+      } else {
+        needsPickCards = true;
+        if (sawNp) sawFaceAfterNp = true;
+      }
+      if (card.critical) needsPickCards = true;
+    }
+  }
+  if (!needsPickCards) return null;
+
+  const turnsByKey = new Map<string, ConditionalTurnBlock>();
+  let seq = 1;
+  const ensureTurn = (wave: number, turn: number): ConditionalTurnBlock => {
+    const key = `${wave}:${turn}`;
+    const existing = turnsByKey.get(key);
+    if (existing) return existing;
+    const created: ConditionalTurnBlock = {
+      id: `chaldea-turn-w${wave}-t${turn}`,
+      wave,
+      turn,
+      actions: [],
+    };
+    turnsByKey.set(key, created);
+    return created;
+  };
+
+  for (const entry of trace) {
+    const block = ensureTurn(Math.max(1, entry.wave), Math.max(1, entry.turn));
+    const act = entry.action;
+    switch (act.kind) {
+      case 'target':
+        if (act.enemy !== undefined && act.enemy >= 0 && act.enemy <= 2) {
+          block.actions.push({
+            id: `chaldea-target-${seq++}`,
+            type: 'switchTarget',
+            strategy: 'slot',
+            enemySlot: (act.enemy + 1) as 1 | 2 | 3,
+          });
+        }
+        break;
+      case 'skill': {
+        if (act.actor >= 0 && act.actor <= 2 && act.skill >= 0 && act.skill <= 2) {
+          const slot = (act.actor + 1) as 1 | 2 | 3;
+          const skillSlot = (act.skill + 1) as 1 | 2 | 3;
+          block.actions.push({
+            id: `chaldea-skill-${seq++}`,
+            type: 'useSkill',
+            actor: { kind: 'frontSlot', slot },
+            skillSlot,
+            ...(act.ally !== undefined && act.ally >= 0 && act.ally <= 2
+              ? { target: { kind: 'frontSlot', slot: (act.ally + 1) as 1 | 2 | 3 } }
+              : {}),
+            ...(act.choice !== undefined ? { choice: String(act.choice) } : {}),
+          });
+        }
+        break;
+      }
+      case 'masterSkill': {
+        if (act.skill >= 0 && act.skill <= 2) {
+          block.actions.push({
+            id: `chaldea-mc-${seq++}`,
+            type: 'masterSkill',
+            skillSlot: (act.skill + 1) as 1 | 2 | 3,
+            ...(act.ally !== undefined && act.ally >= 0 && act.ally <= 2
+              ? { target: { kind: 'frontSlot', slot: (act.ally + 1) as 1 | 2 | 3 } }
+              : {}),
+          });
+        }
+        break;
+      }
+      case 'orderChange': {
+        if (act.starting >= 0 && act.starting <= 2 && act.backup >= 0 && act.backup <= 2) {
+          block.actions.push({
+            id: `chaldea-swap-${seq++}`,
+            type: 'orderChange',
+            starting: { kind: 'frontSlot', slot: (act.starting + 1) as 1 | 2 | 3 },
+            sub: { kind: 'instance', instanceId: `slot-${act.backup + 4}` },
+          });
+        }
+        break;
+      }
+      case 'attack': {
+        const slots: CardSlotRequirement[] = [];
+        let wantsCrit = false;
+        for (const c of act.cards.slice(0, 3)) {
+          const slot = Math.min(3, Math.max(1, c.actor + 1)) as 1 | 2 | 3;
+          if (c.critical) wantsCrit = true;
+          if (c.card === 'np') {
+            slots.push({ kind: 'np', member: { kind: 'frontSlot', slot } });
+          } else {
+            const rawCardType = (c as { cardType?: number }).cardType;
+            const color = chaldeaCardTypeToColor(rawCardType);
+            slots.push({
+              kind: 'face',
+              member: { kind: 'frontSlot', slot },
+              ...(color ? { colors: [color] } : {}),
+            });
+          }
+        }
+        while (slots.length < 3) slots.push({ kind: 'auto' });
+        block.actions.push({
+          id: `chaldea-pick-${seq++}`,
+          type: 'pickCards',
+          rules: [],
+          defaultPick: {
+            kind: 'pick',
+            pick: {
+              slots: [slots[0], slots[1], slots[2]],
+              preferences: wantsCrit ? ['crit', 'left_to_right'] : ['left_to_right'],
+            },
+          },
+          ...(entry.afterWave !== undefined && entry.afterWave > entry.wave
+            ? { expectedNextWave: true }
+            : {}),
+        });
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  const turns = Array.from(turnsByKey.values()).filter((t) => t.actions.length > 0);
+  return turns.length > 0 ? { version: CONDITIONAL_BATTLE_VERSION, turns } : null;
+}
+
+/**
+ * Replays a linear FGA `autoskill_cmd` into an active Chaldea battle session store step-by-step
+ * so switching FGAA -> Chaldea preserves all linear skills, targets, order-change, and NP attacks.
+ */
+export async function replayLinearFgaCommandIntoSession(params: {
+  command: string;
+  getSnapshot: () => BattleSnapshot | null;
+  step: (action: BattleStepAction) => Promise<BattleSnapshot | null>;
+}): Promise<{ stepsReplayed: number; error: string | null }> {
+  const trimmed = params.command.trim();
+  if (!trimmed) return { stepsReplayed: 0, error: null };
+  let plan: ReturnType<typeof simulationPlan>;
+  try {
+    plan = simulationPlan(trimmed);
+  } catch (err) {
+    return {
+      stepsReplayed: 0,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+  let stepsReplayed = 0;
+  for (let i = 0; i < plan.length; i++) {
+    const snap = params.getSnapshot();
+    if (!snap || snap.finished || snap.failed) break;
+    let decision = nextSimulationStep(plan, i, {
+      wave: snap.wave,
+      turn: snap.turn,
+      finished: snap.finished,
+      failed: snap.failed,
+    });
+    if (decision.kind === 'cards') {
+      const picked: SimulationCard[] = (snap.cards ?? [])
+        .filter((c) => c.cardIndex !== 'np' && c.available)
+        .slice(0, decision.count)
+        .map((c) => ({
+          actor: c.actor,
+          card: c.cardIndex as number,
+          critical: false,
+        }));
+      decision = nextSimulationStep(
+        plan,
+        i,
+        { wave: snap.wave, turn: snap.turn, finished: snap.finished, failed: snap.failed },
+        picked,
+      );
+    }
+    if (decision.kind === 'complete') break;
+    if (decision.kind === 'error') {
+      return { stepsReplayed, error: decision.code };
+    }
+    if (decision.kind !== 'step') break;
+    const v2Action = convertLegacyStepActionToV2(decision.action as unknown as Record<string, unknown>);
+    const nextSnap = await params.step(v2Action);
+    stepsReplayed += 1;
+    if (!nextSnap || nextSnap.finished || nextSnap.failed) break;
+  }
+  return { stepsReplayed, error: null };
+}
 
 export interface NonEquivalentItem {
   stepIndex: number;
@@ -152,7 +456,21 @@ export function convertBattleTraceToDraft(params: {
     });
   };
 
-  if (params.conditionalBattle && params.conditionalBattle.turns.length > 0) {
+  const basePartyState = params.baseConfig
+    ? readPartyEditorConfig(params.baseConfig)
+    : ({ kind: 'absent' } as const);
+  const baseConditionalBattle: ConditionalBattlePlan | null = (() => {
+    if (basePartyState.kind !== 'ready' || basePartyState.value.conditionalBattle == null) {
+      return null;
+    }
+    const parsed = readConditionalBattlePlan(basePartyState.value.conditionalBattle);
+    return parsed.kind === 'ready' ? parsed.value : null;
+  })();
+
+  const effectiveConditionalBattle: ConditionalBattlePlan | null =
+    params.conditionalBattle !== undefined ? params.conditionalBattle : baseConditionalBattle;
+
+  if (effectiveConditionalBattle && effectiveConditionalBattle.turns.length > 0) {
     pushItem(0, 'conditional_branch', 'warning');
   }
 
@@ -323,9 +641,27 @@ export function convertBattleTraceToDraft(params: {
     params.name ??
     `${String(baseCopy.autoskill_name || params.questRef?.questName || 'Laplace Plan')} (Laplace Draft)`;
 
-  const existingParty =
-    (baseCopy[partyEditorConfigKey] as ReturnType<typeof emptyPartyEditorConfig> | undefined) ??
-    emptyPartyEditorConfig(params.formation?.supportSlot ?? 2);
+  const nextPartyEditor = structuredClone(
+    basePartyState.kind === 'ready'
+      ? basePartyState.value
+      : ((baseCopy[partyEditorConfigKey] as ReturnType<typeof emptyPartyEditorConfig> | undefined) ??
+          emptyPartyEditorConfig(params.formation?.supportSlot ?? 2)),
+  );
+  const synthesizedLosslessPlan =
+    params.conditionalBattle === undefined && !effectiveConditionalBattle
+      ? buildLosslessConditionalPlanFromTrace(params.trace)
+      : null;
+
+  if (params.conditionalBattle !== undefined) {
+    nextPartyEditor.conditionalBattle = params.conditionalBattle
+      ? structuredClone(params.conditionalBattle)
+      : null;
+  } else if (effectiveConditionalBattle) {
+    nextPartyEditor.conditionalBattle = structuredClone(effectiveConditionalBattle);
+  } else if (synthesizedLosslessPlan) {
+    nextPartyEditor.conditionalBattle = synthesizedLosslessPlan;
+  }
+  nextPartyEditor.runtimeUnsupported = !exactFgaEquivalent && !synthesizedLosslessPlan;
 
   const extendedDraft: FgaConfig = {
     ...baseCopy,
@@ -345,11 +681,7 @@ export function convertBattleTraceToDraft(params: {
         : {}),
       ...(params.formation ? { formation: structuredClone(params.formation) } : {}),
     },
-    [partyEditorConfigKey]: {
-      ...structuredClone(existingParty),
-      ...(params.conditionalBattle ? { conditionalBattle: structuredClone(params.conditionalBattle) } : {}),
-      runtimeUnsupported: !exactFgaEquivalent,
-    },
+    [partyEditorConfigKey]: nextPartyEditor,
     fgaa_laplace_meta: {
       version: 1,
       recommendedTarget,

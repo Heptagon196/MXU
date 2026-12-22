@@ -108,7 +108,80 @@ export function chooseFormationServant(source: FormationSlot, id: number | null)
     ceId: source.ceId, ceLv: source.ceLv, ceLimitBreak: source.ceLimitBreak };
 }
 
+export const DEFAULT_SERVANT_LV = 90;
+export const DEFAULT_SERVANT_SKILL_LVS: readonly (number | null)[] = [10, 10, 10];
+export const DEFAULT_SERVANT_APPEND_LVS: readonly (number | null)[] = [null, 10, null, null, 10];
+export const DEFAULT_CE_LV = 20;
+
 export function chooseFormationCe(source: FormationSlot, id: number | null): FormationSlot {
   if (!nullableId(id)) throw Error('invalid_craft_essence_id');
   return source.ceId === id ? structuredClone(source) : { ...structuredClone(source), ceId: id, ceLv: null, ceLimitBreak: null };
+}
+
+export interface ServantDefaultVersions {
+  skillIds?: readonly (number | null)[];
+  tdId?: number | null;
+}
+
+/**
+ * Interactive servant picker helper: resets stale growth from the previous servant
+ * and applies convenient FGO farming defaults (Lv.90, 10/10/10 skills, -/10/-/-/10 append,
+ * full ordinary class board when known, and region-default skill/NP versions when known).
+ * Selecting null clears the slot.
+ */
+export function chooseFormationServantWithDefaults(
+  source: FormationSlot,
+  id: number | null,
+  ordinaryClassBoardSquareIds?: readonly number[],
+  defaultVersions?: ServantDefaultVersions,
+): FormationSlot {
+  if (!nullableId(id)) throw Error('invalid_servant_id');
+  if (source.svtId === id) return structuredClone(source);
+  const next = chooseFormationServant(source, id);
+  if (id === null) return next;
+  next.lv = DEFAULT_SERVANT_LV;
+  next.skillLvs = [...DEFAULT_SERVANT_SKILL_LVS];
+  next.appendLvs = [...DEFAULT_SERVANT_APPEND_LVS];
+  if (ordinaryClassBoardSquareIds && ordinaryClassBoardSquareIds.length > 0) {
+    next.classBoardSquares = [...new Set(ordinaryClassBoardSquareIds)];
+  }
+  if (defaultVersions?.skillIds && defaultVersions.skillIds.length === 3) {
+    next.skillIds = [
+      defaultVersions.skillIds[0] ?? null,
+      defaultVersions.skillIds[1] ?? null,
+      defaultVersions.skillIds[2] ?? null,
+    ];
+  }
+  if (defaultVersions && defaultVersions.tdId !== undefined) {
+    next.tdId = defaultVersions.tdId ?? null;
+  }
+  return next;
+}
+
+/**
+ * Interactive normal CE picker helper: defaults newly picked Craft Essence to Lv.20.
+ */
+export function chooseFormationCeWithDefaults(
+  source: FormationSlot,
+  id: number | null,
+): FormationSlot {
+  if (!nullableId(id)) throw Error('invalid_craft_essence_id');
+  if (source.ceId === id) return structuredClone(source);
+  const next = chooseFormationCe(source, id);
+  if (id === null) return next;
+  next.ceLv = DEFAULT_CE_LV;
+  return next;
+}
+
+/**
+ * Interactive Grand extra CE picker helper (bondEquip / rewardEquip): defaults newly picked CE to Lv.20.
+ */
+export function chooseExtraEquipWithDefaults(
+  current: FormationEquip | null | undefined,
+  id: number | null,
+): FormationEquip | null {
+  if (!nullableId(id)) throw Error('invalid_craft_essence_id');
+  if (id === null) return null;
+  if (current?.id === id) return structuredClone(current);
+  return { id, level: DEFAULT_CE_LV, limitBreak: null };
 }

@@ -1,6 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyFormation, validFormation, swapFormationSlots, chooseFormationServant, chooseFormationCe } from '../src/fgaa/formation.ts';
+import {
+  emptyFormation,
+  validFormation,
+  swapFormationSlots,
+  chooseFormationServant,
+  chooseFormationCe,
+  chooseFormationServantWithDefaults,
+  chooseFormationCeWithDefaults,
+  chooseExtraEquipWithDefaults,
+} from '../src/fgaa/formation.ts';
 import { editChaldeaConfig, readChaldeaConfig } from '../src/fgaa/chaldeaConfig.ts';
 import { exportFga, importFga, decodeLibrary } from '../src/fgaa/battleLibrary.ts';
 
@@ -172,4 +181,47 @@ test('custom passive drafts preserve IDs, explicit levels, and incomplete select
  assert.ok(validFormation(f));const data=editChaldeaConfig({},d=>{d.formation=f});assert.deepEqual(importFga(exportFga(data)),data);
  assert.deepEqual(swapFormationSlots(f,0,2).slots[2].customPassives,f.slots[0].customPassives);assert.deepEqual(chooseFormationServant(f.slots[0],504500).customPassives,[]);
  for(const value of [null,[{id:1,level:0}],[{id:1,level:1},{id:1,level:10}],[{id:-1,level:1}]]){Object.assign(f.slots[0],{customPassives:value});assert.equal(validFormation(f),false);}
+});
+
+test('interactive servant and CE default helpers populate Lv.90, 10/10/10, -/10/-/-/10, full class board, and CE Lv.20', () => {
+  const f = emptyFormation();
+  const picked = chooseFormationServantWithDefaults(f.slots[0], 504500, [101, 102, 102, 103]);
+  assert.equal(picked.svtId, 504500);
+  assert.equal(picked.lv, 90);
+  assert.deepEqual(picked.skillLvs, [10, 10, 10]);
+  assert.deepEqual(picked.appendLvs, [null, 10, null, null, 10]);
+  assert.deepEqual(picked.classBoardSquares, [101, 102, 103]);
+
+  // Re-selecting the same servant preserves manual edits
+  picked.lv = 120;
+  picked.skillLvs = [9, 10, 8];
+  assert.deepEqual(chooseFormationServantWithDefaults(picked, 504500, [101, 102]), picked);
+
+  // Clearing servant resets everything to unconfirmed/empty
+  const cleared = chooseFormationServantWithDefaults(picked, null, [101, 102]);
+  assert.equal(cleared.svtId, null);
+  assert.equal(cleared.lv, null);
+  assert.deepEqual(cleared.skillLvs, [null, null, null]);
+  assert.deepEqual(cleared.appendLvs, [null, null, null, null, null]);
+  assert.deepEqual(cleared.classBoardSquares, []);
+
+  // Normal CE defaults to Lv.20 and preserves edits when re-selected
+  const withCe = chooseFormationCeWithDefaults(picked, 9400340);
+  assert.equal(withCe.ceId, 9400340);
+  assert.equal(withCe.ceLv, 20);
+  assert.equal(withCe.ceLimitBreak, null);
+  withCe.ceLv = 100;
+  assert.equal(chooseFormationCeWithDefaults(withCe, 9400340).ceLv, 100);
+  assert.equal(chooseFormationCeWithDefaults(withCe, null).ceLv, null);
+
+  // Grand extra CE defaults to Lv.20 and clears cleanly
+  const extra = chooseExtraEquipWithDefaults(null, 9400340);
+  assert.deepEqual(extra, { id: 9400340, level: 20, limitBreak: null });
+  extra!.level = 80;
+  assert.deepEqual(chooseExtraEquipWithDefaults(extra, 9400340), { id: 9400340, level: 80, limitBreak: null });
+  assert.equal(chooseExtraEquipWithDefaults(extra, null), null);
+
+  f.slots[0] = withCe;
+  f.slots[0].bondEquip = extra;
+  assert.ok(validFormation(f));
 });

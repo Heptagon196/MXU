@@ -634,12 +634,12 @@ test('battleIrDriver executes both linear autoskill_cmd and all 4 Grand Saber Me
   });
   assert.equal(medusaReports.length, 4);
   assert.equal(medusaReports[0].result.branchHits['medusa-hand-branch'], 'branch-1-nero');
-  assert.equal(medusaReports[0].result.branchHits['medusa-pick-cards-branch'], 'two-non-quick');
+  assert.equal(medusaReports[0].result.branchHits['medusa-pick-cards'], 'two-non-quick');
   assert.equal(medusaReports[1].result.branchHits['medusa-hand-branch'], 'branch-2-yamanami');
-  assert.equal(medusaReports[1].result.branchHits['medusa-pick-cards-branch'], 'one-non-quick');
+  assert.equal(medusaReports[1].result.branchHits['medusa-pick-cards'], 'one-non-quick');
   assert.equal(medusaReports[2].result.branchHits['medusa-hand-branch'], 'branch-3-lanling');
-  assert.equal(medusaReports[2].result.branchHits['medusa-pick-cards-branch'], 'zero-non-quick');
-  assert.equal(medusaReports[3].result.branchHits['medusa-pick-cards-branch'], 'zero-non-quick');
+  assert.equal(medusaReports[2].result.branchHits['medusa-pick-cards'], 'zero-non-quick');
+  assert.equal(medusaReports[3].result.branchHits['medusa-pick-cards'], 'zero-non-quick');
   for (const rep of medusaReports) {
     assert.equal(rep.result.status, 'completed');
     assert.ok(rep.result.lowDamage >= 185000, `${rep.scenarioId} should compute real kernel NP damage`);

@@ -11,6 +11,13 @@ import {
   partyEditorJaJP,
   partyEditorKoKR,
 } from './partyEditorI18n';
+import {
+  conditionalBattleZhCN,
+  conditionalBattleZhTW,
+  conditionalBattleEnUS,
+  conditionalBattleJaJP,
+  conditionalBattleKoKR,
+} from './conditionalBattleI18n';
 import { aiZhCN, aiZhTW, aiEnUS, aiJaJP, aiKoKR } from './ai/aiI18n';
 import {
   aiRuntimeZhCN,
@@ -57,6 +64,7 @@ const fgaaBundles = {
   'zh-CN': [
     zhCN,
     partyEditorZhCN,
+    conditionalBattleZhCN,
     aiZhCN,
     aiRuntimeZhCN,
     aiToolsZhCN,
@@ -72,6 +80,7 @@ const fgaaBundles = {
   'zh-TW': [
     zhTW,
     partyEditorZhTW,
+    conditionalBattleZhTW,
     aiZhTW,
     aiRuntimeZhTW,
     aiToolsZhTW,
@@ -87,6 +96,7 @@ const fgaaBundles = {
   'en-US': [
     enUS,
     partyEditorEnUS,
+    conditionalBattleEnUS,
     aiEnUS,
     aiRuntimeEnUS,
     aiToolsEnUS,
@@ -102,6 +112,7 @@ const fgaaBundles = {
   'ja-JP': [
     jaJP,
     partyEditorJaJP,
+    conditionalBattleJaJP,
     aiJaJP,
     aiRuntimeJaJP,
     aiToolsJaJP,
@@ -117,6 +128,7 @@ const fgaaBundles = {
   'ko-KR': [
     koKR,
     partyEditorKoKR,
+    conditionalBattleKoKR,
     aiKoKR,
     aiRuntimeKoKR,
     aiToolsKoKR,

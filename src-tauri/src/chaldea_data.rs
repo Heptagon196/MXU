@@ -787,6 +787,7 @@ pub struct WikiSkillDetail {
     pub is_mlb: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_default: bool,
+    pub released_in_region: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -861,6 +862,7 @@ pub struct WikiNpDetail {
     pub effects: Vec<SkillEffectRow>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_default: bool,
+    pub released_in_region: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -4739,7 +4741,15 @@ fn load_region_priorities(raw_dir: &Path) -> (RegionPriorityMap, RegionPriorityM
             }
         }
     };
-    for (_, p) in collect_shard_files(raw_dir, "mappingData.") {
+    let mut files: Vec<PathBuf> = collect_shard_files(raw_dir, "mappingData.")
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
+    let patch_path = raw_dir.join("mappingPatch.json");
+    if patch_path.exists() {
+        files.push(patch_path);
+    }
+    for p in files {
         if let Ok(Value::Object(root)) = read_json_file(&p) {
             if let Some(sp) = root.get("skill_priority").and_then(|v| v.as_object()) {
                 parse_table(sp, &mut skill_prio);
@@ -13010,6 +13020,7 @@ fn build_skill_detail_with_ref_and_costumes(
         script_notes,
         is_mlb: false,
         is_default: false,
+        released_in_region: true,
     })
 }
 
@@ -14227,34 +14238,111 @@ fn build_combat_forms(
     Vec::new()
 }
 
-fn apply_region_default_flags(
+#[derive(Clone, Copy, Debug)]
+struct RegionChoiceItem {
+    id: i64,
+    slot: i64,
+    priority: i64,
+    strength_status: i64,
+    /// Original base skill ID if stage-0 was replaced by an identical SkillRankUp child skill.
+    priority_alias_id: Option<i64>,
+    /// Parent base skill ID for higher SkillRankUp stages (excluded from default selection when non-rank-up exists; inherits release state).
+    rank_up_parent_id: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RegionChoiceFlags {
+    released_in_region: bool,
+    is_region_default: bool,
+}
+
+fn region_priority_map_for<'a>(
+    table: &'a RegionPriorityMap,
     svt_id: i64,
     region: &str,
-    active_skills: &mut [WikiSkillDetail],
-    noble_phantasms: &mut [WikiNpDetail],
-    rank_up_skill_ids: &HashSet<i64>,
-    lookup: &RawLookupCache,
-) {
-    for sk in active_skills.iter_mut() {
-        sk.is_default = false;
-    }
-    for np in noble_phantasms.iter_mut() {
-        np.is_default = false;
-    }
+) -> Option<&'a HashMap<i64, i64>> {
     let reg_code = translate_region_code(region);
-    let svt_sk_prios = if reg_code == "JP" {
+    if reg_code == "JP" {
         None
     } else {
-        lookup
-            .skill_priority
+        table
             .get(&svt_id)
             .and_then(|m| m.get(reg_code))
-    };
+            .filter(|m| !m.is_empty())
+    }
+}
 
-    // Group active skill indices by slot
+fn lookup_item_region_priority(item: &RegionChoiceItem, pmap: &HashMap<i64, i64>) -> Option<i64> {
+    pmap.get(&item.id)
+        .copied()
+        .or_else(|| item.priority_alias_id.and_then(|aid| pmap.get(&aid).copied()))
+}
+
+fn pick_best_region_candidate(
+    cands: &[usize],
+    items: &[RegionChoiceItem],
+    pmap: Option<&HashMap<i64, i64>>,
+) -> usize {
+    let pick_highest_jp = |slice: &[usize]| -> usize {
+        let mut best = slice[0];
+        let mut best_key = (items[best].priority, items[best].strength_status);
+        for &idx in &slice[1..] {
+            let key = (items[idx].priority, items[idx].strength_status);
+            if key > best_key {
+                best_key = key;
+                best = idx;
+            }
+        }
+        best
+    };
+    if let Some(pmap) = pmap {
+        let mut best_in_reg: Option<((i64, i64, i64), usize)> = None;
+        for &idx in cands {
+            if let Some(rp) = lookup_item_region_priority(&items[idx], pmap) {
+                let key = (rp, items[idx].priority, items[idx].strength_status);
+                if best_in_reg.map(|(bk, _)| key > bk).unwrap_or(true) {
+                    best_in_reg = Some((key, idx));
+                }
+            }
+        }
+        best_in_reg
+            .map(|(_, idx)| idx)
+            .unwrap_or_else(|| pick_highest_jp(cands))
+    } else {
+        pick_highest_jp(cands)
+    }
+}
+
+fn resolve_skill_region_flags(
+    svt_id: i64,
+    region: &str,
+    items: &[RegionChoiceItem],
+    skill_priority: &RegionPriorityMap,
+) -> Vec<RegionChoiceFlags> {
+    let pmap = region_priority_map_for(skill_priority, svt_id, region);
+    let mut out: Vec<RegionChoiceFlags> = items
+        .iter()
+        .map(|item| {
+            let released = match pmap {
+                None => true,
+                Some(m) => {
+                    if let Some(parent_id) = item.rank_up_parent_id {
+                        lookup_item_region_priority(item, m).is_some() || m.contains_key(&parent_id)
+                    } else {
+                        lookup_item_region_priority(item, m).is_some()
+                    }
+                }
+            };
+            RegionChoiceFlags {
+                released_in_region: released,
+                is_region_default: false,
+            }
+        })
+        .collect();
+
     let mut by_slot: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
-    for (idx, sk) in active_skills.iter().enumerate() {
-        by_slot.entry(sk.slot).or_default().push(idx);
+    for (idx, item) in items.iter().enumerate() {
+        by_slot.entry(item.slot).or_default().push(idx);
     }
     for indices in by_slot.values() {
         if indices.is_empty() {
@@ -14264,80 +14352,192 @@ fn apply_region_default_flags(
         let non_rank_up: Vec<usize> = indices
             .iter()
             .copied()
-            .filter(|&idx| !rank_up_skill_ids.contains(&active_skills[idx].id))
+            .filter(|&idx| items[idx].rank_up_parent_id.is_none())
             .collect();
         let cands: &[usize] = if non_rank_up.is_empty() {
             indices
         } else {
             &non_rank_up
         };
-        let pick_highest_prio = |slice: &[usize]| -> usize {
-            let mut best = slice[0];
-            let mut best_p = active_skills[best].priority;
-            for &idx in &slice[1..] {
-                let p = active_skills[idx].priority;
-                if p > best_p {
-                    best_p = p;
-                    best = idx;
-                }
-            }
-            best
-        };
-        let chosen_idx = if let Some(pmap) = svt_sk_prios {
-            let mut best_in_reg: Option<(i64, usize)> = None;
-            for &idx in cands {
-                if let Some(&p) = pmap.get(&active_skills[idx].id) {
-                    if best_in_reg.map(|(bp, _)| p > bp).unwrap_or(true) {
-                        best_in_reg = Some((p, idx));
-                    }
-                }
-            }
-            best_in_reg.map(|(_, idx)| idx).unwrap_or_else(|| pick_highest_prio(cands))
-        } else {
-            pick_highest_prio(cands)
-        };
-        active_skills[chosen_idx].is_default = true;
+        let chosen = pick_best_region_candidate(cands, items, pmap);
+        out[chosen].is_region_default = true;
     }
+    out
+}
 
-    // Noble phantasms: mark region-default NP (ignoring slot >= 90 alternate mode NPs when normal NPs exist)
-    let svt_td_prios = if reg_code == "JP" {
-        None
-    } else {
-        lookup.td_priority.get(&svt_id).and_then(|m| m.get(reg_code))
-    };
-    let normal_np_indices: Vec<usize> = noble_phantasms
+fn resolve_np_region_flags(
+    svt_id: i64,
+    region: &str,
+    items: &[RegionChoiceItem],
+    td_priority: &RegionPriorityMap,
+) -> Vec<RegionChoiceFlags> {
+    let pmap = region_priority_map_for(td_priority, svt_id, region);
+    let mut out: Vec<RegionChoiceFlags> = items
+        .iter()
+        .map(|item| RegionChoiceFlags {
+            released_in_region: pmap
+                .map(|m| lookup_item_region_priority(item, m).is_some())
+                .unwrap_or(true),
+            is_region_default: false,
+        })
+        .collect();
+
+    // Ignore slot >= 90 alternate mode NPs when normal NPs exist
+    let normal_np_indices: Vec<usize> = items
         .iter()
         .enumerate()
         .filter(|(_, n)| n.slot < 90)
         .map(|(i, _)| i)
         .collect();
     let cand_indices: Vec<usize> = if normal_np_indices.is_empty() {
-        (0..noble_phantasms.len()).collect()
+        (0..items.len()).collect()
     } else {
         normal_np_indices
     };
     if !cand_indices.is_empty() {
-        let chosen_np = if let Some(pmap) = svt_td_prios {
-            cand_indices
+        let chosen_np = pick_best_region_candidate(&cand_indices, items, pmap);
+        out[chosen_np].is_region_default = true;
+    }
+    out
+}
+
+fn apply_region_default_flags(
+    svt_id: i64,
+    region: &str,
+    active_skills: &mut [WikiSkillDetail],
+    noble_phantasms: &mut [WikiNpDetail],
+    rank_up_parent_map: &HashMap<i64, i64>,
+    rank_up_alias_map: &HashMap<i64, i64>,
+    lookup: &RawLookupCache,
+) {
+    let skill_items: Vec<RegionChoiceItem> = active_skills
+        .iter()
+        .map(|sk| RegionChoiceItem {
+            id: sk.id,
+            slot: sk.slot,
+            priority: sk.priority,
+            strength_status: sk.strength_status,
+            priority_alias_id: rank_up_alias_map.get(&sk.id).copied(),
+            rank_up_parent_id: rank_up_parent_map.get(&sk.id).copied(),
+        })
+        .collect();
+    let skill_flags = resolve_skill_region_flags(svt_id, region, &skill_items, &lookup.skill_priority);
+    for (sk, fl) in active_skills.iter_mut().zip(skill_flags.into_iter()) {
+        sk.is_default = fl.is_region_default;
+        sk.released_in_region = fl.released_in_region;
+    }
+
+    let np_items: Vec<RegionChoiceItem> = noble_phantasms
+        .iter()
+        .map(|np| RegionChoiceItem {
+            id: np.id,
+            slot: np.slot,
+            priority: np.priority,
+            strength_status: np.strength_status,
+            priority_alias_id: None,
+            rank_up_parent_id: None,
+        })
+        .collect();
+    let np_flags = resolve_np_region_flags(svt_id, region, &np_items, &lookup.td_priority);
+    for (np, fl) in noble_phantasms.iter_mut().zip(np_flags.into_iter()) {
+        np.is_default = fl.is_region_default;
+        np.released_in_region = fl.released_in_region;
+    }
+}
+
+/// Ensures every non-transform `WikiCombatForm` (costume forms, dual-ascension forms,
+/// true-name unlock forms) also marks a region-default skill per slot and a region-default NP
+/// within that form's own subset so switching forms in Wiki never falls back to JP rank-ups.
+fn apply_combat_form_region_defaults(
+    svt_id: i64,
+    region: &str,
+    combat_forms: &[WikiCombatForm],
+    active_skills: &mut [WikiSkillDetail],
+    noble_phantasms: &mut [WikiNpDetail],
+    rank_up_parent_map: &HashMap<i64, i64>,
+    rank_up_alias_map: &HashMap<i64, i64>,
+    lookup: &RawLookupCache,
+) {
+    if combat_forms.is_empty() {
+        return;
+    }
+    let sk_pmap = region_priority_map_for(&lookup.skill_priority, svt_id, region);
+    let td_pmap = region_priority_map_for(&lookup.td_priority, svt_id, region);
+    let skill_items: Vec<RegionChoiceItem> = active_skills
+        .iter()
+        .map(|sk| RegionChoiceItem {
+            id: sk.id,
+            slot: sk.slot,
+            priority: sk.priority,
+            strength_status: sk.strength_status,
+            priority_alias_id: rank_up_alias_map.get(&sk.id).copied(),
+            rank_up_parent_id: rank_up_parent_map.get(&sk.id).copied(),
+        })
+        .collect();
+    let np_items: Vec<RegionChoiceItem> = noble_phantasms
+        .iter()
+        .map(|np| RegionChoiceItem {
+            id: np.id,
+            slot: np.slot,
+            priority: np.priority,
+            strength_status: np.strength_status,
+            priority_alias_id: None,
+            rank_up_parent_id: None,
+        })
+        .collect();
+
+    for form in combat_forms {
+        if !form.skill_ids.is_empty() {
+            let form_skill_set: HashSet<i64> = form.skill_ids.iter().copied().collect();
+            let mut by_slot: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+            for (idx, sk) in active_skills.iter().enumerate() {
+                if form_skill_set.contains(&sk.id) {
+                    by_slot.entry(sk.slot).or_default().push(idx);
+                }
+            }
+            for indices in by_slot.values() {
+                if indices.is_empty() || indices.iter().any(|&idx| active_skills[idx].is_default) {
+                    continue;
+                }
+                let non_rank_up: Vec<usize> = indices
+                    .iter()
+                    .copied()
+                    .filter(|&idx| skill_items[idx].rank_up_parent_id.is_none())
+                    .collect();
+                let cands: &[usize] = if non_rank_up.is_empty() {
+                    indices
+                } else {
+                    &non_rank_up
+                };
+                let chosen = pick_best_region_candidate(cands, &skill_items, sk_pmap);
+                active_skills[chosen].is_default = true;
+            }
+        }
+        if !form.np_ids.is_empty() {
+            let form_np_set: HashSet<i64> = form.np_ids.iter().copied().collect();
+            let form_indices: Vec<usize> = noble_phantasms
                 .iter()
-                .filter_map(|&idx| pmap.get(&noble_phantasms[idx].id).map(|&p| (p, idx)))
-                .max_by_key(|&(p, _)| p)
-                .map(|(_, idx)| idx)
-                .unwrap_or_else(|| {
-                    cand_indices
-                        .iter()
-                        .copied()
-                        .max_by_key(|&idx| noble_phantasms[idx].priority)
-                        .unwrap_or(cand_indices[0])
-                })
-        } else {
-            cand_indices
-                .iter()
-                .copied()
-                .max_by_key(|&idx| noble_phantasms[idx].priority)
-                .unwrap_or(cand_indices[0])
-        };
-        noble_phantasms[chosen_np].is_default = true;
+                .enumerate()
+                .filter(|(_, np)| form_np_set.contains(&np.id))
+                .map(|(idx, _)| idx)
+                .collect();
+            if !form_indices.is_empty()
+                && !form_indices.iter().any(|&idx| noble_phantasms[idx].is_default)
+            {
+                let normal: Vec<usize> = form_indices
+                    .iter()
+                    .copied()
+                    .filter(|&idx| noble_phantasms[idx].slot < 90)
+                    .collect();
+                let cands: &[usize] = if normal.is_empty() {
+                    &form_indices
+                } else {
+                    &normal
+                };
+                let chosen = pick_best_region_candidate(cands, &np_items, td_pmap);
+                noble_phantasms[chosen].is_default = true;
+            }
+        }
     }
 }
 
@@ -15110,6 +15310,7 @@ fn build_np_detail_with_costumes(
         script_notes,
         effects,
         is_default: false,
+        released_in_region: true,
     })
 }
 
@@ -15496,6 +15697,8 @@ pub fn get_servant_detail_impl(id: i64, region: &str) -> Result<WikiServantDetai
     let skill_name_overwrites = parse_skill_overwrite_name_variants(&svt, &lookup, region);
     let mut active_skills = Vec::new();
     let mut rank_up_skill_ids: HashSet<i64> = HashSet::new();
+    let mut rank_up_parent_map: HashMap<i64, i64> = HashMap::new();
+    let mut rank_up_alias_map: HashMap<i64, i64> = HashMap::new();
     let skill_rank_up_map = svt.pointer("/script/SkillRankUp").and_then(|v| v.as_object());
     if let Some(arr) = svt.get("skills").and_then(|v| v.as_array()) {
         for sk in arr {
@@ -15560,9 +15763,11 @@ pub fn get_servant_detail_impl(id: i64, region: &str) -> Result<WikiServantDetai
                             if child.unlock_condition.is_none() {
                                 child.unlock_condition = group[0].unlock_condition.clone();
                             }
+                            rank_up_alias_map.insert(child.id, sid);
                             group[0] = child;
                         } else {
                             rank_up_skill_ids.insert(child.id);
+                            rank_up_parent_map.insert(child.id, sid);
                             group.push(child);
                         }
                     }
@@ -15734,7 +15939,8 @@ pub fn get_servant_detail_impl(id: i64, region: &str) -> Result<WikiServantDetai
         region,
         &mut active_skills,
         &mut noble_phantasms,
-        &rank_up_skill_ids,
+        &rank_up_parent_map,
+        &rank_up_alias_map,
         &lookup,
     );
     let mut combat_forms = build_combat_forms(
@@ -15748,6 +15954,16 @@ pub fn get_servant_detail_impl(id: i64, region: &str) -> Result<WikiServantDetai
         region,
         &summary.name_cn,
         mc_link_preview,
+    );
+    apply_combat_form_region_defaults(
+        summary.id,
+        region,
+        &combat_forms,
+        &mut active_skills,
+        &mut noble_phantasms,
+        &rank_up_parent_map,
+        &rank_up_alias_map,
+        &lookup,
     );
 
     // Case 4 (P1-6 & P1-11): Universal `transformServant` linked form(s) — scans top-level skills,
@@ -15770,6 +15986,8 @@ pub fn get_servant_detail_impl(id: i64, region: &str) -> Result<WikiServantDetai
                 let t_profile_costumes = t_svt.pointer("/profile/costume").and_then(|v| v.as_object());
                 let mut t_skills: Vec<WikiSkillDetail> = Vec::new();
                 let mut t_rank_up_ids: HashSet<i64> = HashSet::new();
+                let mut t_rank_up_parent_map: HashMap<i64, i64> = HashMap::new();
+                let mut t_rank_up_alias_map: HashMap<i64, i64> = HashMap::new();
                 let t_rank_up_map = t_svt.pointer("/script/SkillRankUp").and_then(|v| v.as_object());
                 if let Some(arr) = t_svt.get("skills").and_then(|v| v.as_array()) {
                     for sk in arr {
@@ -15830,9 +16048,11 @@ pub fn get_servant_detail_impl(id: i64, region: &str) -> Result<WikiServantDetai
                                         if ch.unlock_condition.is_none() {
                                             ch.unlock_condition = grp[0].unlock_condition.clone();
                                         }
+                                        t_rank_up_alias_map.insert(ch.id, sid);
                                         grp[0] = ch;
                                     } else {
                                         t_rank_up_ids.insert(ch.id);
+                                        t_rank_up_parent_map.insert(ch.id, sid);
                                         rank_up_skill_ids.insert(ch.id);
                                         grp.push(ch);
                                     }
@@ -15858,12 +16078,14 @@ pub fn get_servant_detail_impl(id: i64, region: &str) -> Result<WikiServantDetai
                         }
                     }
                 }
+                let _ = &t_rank_up_ids;
                 apply_region_default_flags(
                     target_svt_id,
                     region,
                     &mut t_skills,
                     &mut t_nps,
-                    &t_rank_up_ids,
+                    &t_rank_up_parent_map,
+                    &t_rank_up_alias_map,
                     &lookup,
                 );
                 let t_skill_name_overwrites =
@@ -15949,9 +16171,22 @@ pub fn get_servant_detail_impl(id: i64, region: &str) -> Result<WikiServantDetai
     }
 
     // Derive servant-level NP gain rates from the default NP (P1-1: never rely on arbitrary first NP!)
-    let default_np_gain = noble_phantasms
+    let default_form_np_ids: Option<HashSet<i64>> = combat_forms
         .iter()
-        .find(|n| n.is_default && n.np_gain.is_some())
+        .find(|f| f.default_selected && !f.np_ids.is_empty())
+        .map(|f| f.np_ids.iter().copied().collect());
+    let default_np_gain = default_form_np_ids
+        .as_ref()
+        .and_then(|set| {
+            noble_phantasms
+                .iter()
+                .find(|n| set.contains(&n.id) && n.is_default && n.np_gain.is_some())
+        })
+        .or_else(|| {
+            noble_phantasms
+                .iter()
+                .find(|n| n.is_default && n.np_gain.is_some())
+        })
         .or_else(|| noble_phantasms.iter().find(|n| n.np_gain.is_some()))
         .and_then(|n| n.np_gain.clone());
     let np_gain_atk = default_np_gain.as_ref().map(|g| g.arts).unwrap_or(0.0);
@@ -16777,6 +17012,349 @@ struct ClassifiedSkillTarget {
     needs_ally: bool,
     is_order_change: bool,
     choice_options: Vec<String>,
+    hand_effects: Vec<&'static str>,
+}
+
+#[derive(Default)]
+struct HandEffectsFlags {
+    owners: bool,
+    colors: bool,
+    usable: bool,
+    crit_rates: bool,
+    np_usable: bool,
+}
+
+impl HandEffectsFlags {
+    fn mark_all_five(&mut self) {
+        self.owners = true;
+        self.colors = true;
+        self.usable = true;
+        self.crit_rates = true;
+        self.np_usable = true;
+    }
+
+    fn mark_face_cards_four(&mut self) {
+        self.owners = true;
+        self.colors = true;
+        self.usable = true;
+        self.crit_rates = true;
+    }
+
+    fn into_vec(self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.owners {
+            out.push("owners");
+        }
+        if self.colors {
+            out.push("colors");
+        }
+        if self.usable {
+            out.push("usable");
+        }
+        if self.crit_rates {
+            out.push("crit_rates");
+        }
+        if self.np_usable {
+            out.push("np_usable");
+        }
+        out
+    }
+}
+
+const MAX_HAND_EFFECT_SUBSKILL_DEPTH: usize = 6;
+
+fn is_known_safe_hand_func_type(ft: &str) -> bool {
+    ft.starts_with("damageNp")
+        || matches!(
+            ft,
+            "none"
+                | "addState"
+                | "addStateShort"
+                | "addStateToField"
+                | "addStateShortToField"
+                | "addStateUserEquipSkillAvailable"
+                | "addStateShortUserEquipSkillAvailable"
+                | "addFieldChangeToField"
+                | "subFieldBuff"
+                | "extendBuffturn"
+                | "extendBuffcount"
+                | "gainHp"
+                | "gainHpPer"
+                | "gainHpFromTargets"
+                | "gainHpPerTarget"
+                | "lossHp"
+                | "lossHpSafe"
+                | "lossHpPer"
+                | "lossHpPerSafe"
+                | "damage"
+                | "damageValue"
+                | "damageValueSafe"
+                | "damageValueSafeOnce"
+                | "damageFuncType164"
+                | "damageFuncType165"
+                | "shortenSkill"
+                | "extendSkill"
+                | "shortenUserEquipSkill"
+                | "extendUserEquipSkill"
+                | "hastenNpturn"
+                | "delayNpturn"
+                | "hastenNpturnFromOtherUsedNpturn"
+                | "fixCommandcard"
+                | "regainStar"
+                | "regainNp"
+                | "regainNpUsedNoble"
+                | "breakGaugeUp"
+                | "breakGaugeDown"
+                | "addBattlePoint"
+                | "subBattlePoint"
+                | "addBattleValue"
+                | "setBattleValue"
+                | "addBattleMissionValue"
+                | "setBattleMissionValue"
+                | "setBattleMissionValueAsMax"
+                | "changeBg"
+                | "quickChangeBg"
+                | "changeBgm"
+                | "changeBgmCostume"
+                | "displayBuffstring"
+                | "displayBattleMessage"
+                | "setDisplayDirectBattleMessageInFsm"
+                | "changeMasterFace"
+                | "changeEnemyMasterFace"
+                | "changeEnemyStatusUiType"
+                | "battleModelChange"
+                | "hideOverGauge"
+                | "enableMasterSkill"
+                | "enableMasterCommandSpell"
+                | "gainCommandSpell"
+                | "lossCommandSpell"
+                | "setNpExecutedState"
+                | "setQuestRouteFlag"
+                | "setSystemAliveFlag"
+                | "overwriteDeadType"
+                | "updateEntryPositions"
+                | "updateEnemyEntryMaxCountEachTurn"
+                | "enemyCountChange"
+                | "expUp"
+                | "qpUp"
+                | "qpDropUp"
+                | "dropUp"
+                | "classDropUp"
+                | "friendPointUp"
+                | "friendPointUpDuplicate"
+                | "sendSupportFriendPoint"
+                | "servantFriendshipUp"
+                | "userEquipExpUp"
+                | "buddyPointUp"
+                | "eventDropUp"
+                | "eventDropRateUp"
+                | "eventPointUp"
+                | "eventPointRateUp"
+                | "eventFortificationPointUp"
+                | "enemyEncountCopyRateUp"
+                | "enemyEncountRateUp"
+                | "enemyProbDown"
+                | "getRewardGift"
+                | "generateBattleSkillDrop"
+                | "skillAdd"
+                | "overWriteSkillName"
+                | "overWriteTDName"
+                | "overWriteTDRank"
+                | "overWriteTDRuby"
+                | "overWriteTDTypeText"
+                | "tdLvUp"
+                | "tdChangeByBattlePoint"
+                | "skillLvUp"
+                | "skillRankUp"
+        )
+}
+
+fn collect_skill_hand_effects(
+    bs: &Value,
+    lookup: &RawLookupCache,
+    visited: &mut HashSet<i64>,
+    depth: usize,
+    flags: &mut HandEffectsFlags,
+) {
+    if depth > MAX_HAND_EFFECT_SUBSKILL_DEPTH
+        || bs.get("unexpanded_sub_skill").and_then(|v| v.as_bool()).unwrap_or(false)
+        || bs.pointer("/script/unexpanded_sub_skill").and_then(|v| v.as_bool()).unwrap_or(false)
+    {
+        flags.mark_all_five();
+        return;
+    }
+
+    if let Some(funcs) = bs.get("functions").and_then(|x| x.as_array()) {
+        for f in funcs {
+            let Some(fid) = f.get("funcId").and_then(|x| x.as_i64()) else {
+                flags.mark_all_five();
+                continue;
+            };
+            let Some(bf) = lookup.base_functions.get(&fid) else {
+                flags.mark_all_five();
+                continue;
+            };
+            let ft = bf
+                .get("funcType")
+                .and_then(|x| x.as_str().or_else(|| x.as_i64().and_then(func_type_from_id)))
+                .unwrap_or("");
+            let tgt = bf.get("funcTargetType").and_then(|x| x.as_str()).unwrap_or("");
+            let is_enemy_only = tgt.starts_with("enemy");
+
+            let mut known_ft = false;
+
+            if ft == "cardReset" {
+                known_ft = true;
+                flags.mark_face_cards_four();
+            } else if matches!(
+                ft,
+                "replaceMember"
+                    | "moveToLastSubmember"
+                    | "ptShuffle"
+                    | "transformServant"
+                    | "shiftServant"
+                    | "changeServant"
+                    | "callServant"
+                    | "lastUsePlayerSkillCopy"
+                    | "swapFieldPosition"
+            ) {
+                known_ft = true;
+                flags.mark_all_five();
+            } else if matches!(ft, "instantDeath" | "forceInstantDeath") {
+                known_ft = true;
+                if !is_enemy_only {
+                    flags.mark_all_five();
+                }
+            } else if matches!(ft, "gainStar" | "lossStar" | "addStar" | "reduceStar") {
+                known_ft = true;
+                flags.crit_rates = true;
+            } else if ft == "gainNpCriticalstarSum" {
+                known_ft = true;
+                flags.crit_rates = true;
+                flags.np_usable = true;
+            } else if matches!(ft, "gainNpFromTargets" | "absorbNpturn") {
+                known_ft = true;
+                flags.np_usable = true;
+            } else if matches!(
+                ft,
+                "gainNp"
+                    | "lossNp"
+                    | "reduceNp"
+                    | "gainNpBuffIndividualSum"
+                    | "gainNpIndividualSum"
+                    | "gainMultiplyNp"
+                    | "lossMultiplyNp"
+                    | "gainNpTargetSum"
+                    | "gainNpFromOtherUsedNpValue"
+            ) {
+                known_ft = true;
+                if !is_enemy_only {
+                    flags.np_usable = true;
+                }
+            } else if matches!(ft, "subState" | "releaseState" | "moveState") {
+                known_ft = true;
+                if !is_enemy_only {
+                    flags.usable = true;
+                    flags.crit_rates = true;
+                    flags.np_usable = true;
+                }
+            } else if matches!(ft, "shortenBuffturn" | "shortenBuffcount") {
+                known_ft = true;
+                if !is_enemy_only {
+                    flags.usable = true;
+                    flags.np_usable = true;
+                }
+            } else if is_known_safe_hand_func_type(ft) {
+                known_ft = true;
+            }
+
+            if !known_ft {
+                flags.mark_all_five();
+            }
+
+            if let Some(buffs) = bf.get("buffs").and_then(|x| x.as_array()) {
+                for b in buffs {
+                    let bt = b
+                        .get("type")
+                        .and_then(|x| x.as_str().or_else(|| x.as_i64().and_then(buff_type_from_id)))
+                        .unwrap_or("");
+                    if !is_enemy_only {
+                        if matches!(bt, "changeCommandCardType" | "overwriteSvtCardType") {
+                            flags.colors = true;
+                        }
+                        if matches!(bt, "upStarweight" | "downStarweight") {
+                            flags.crit_rates = true;
+                        }
+                        if bt == "donotAct" {
+                            flags.usable = true;
+                            flags.np_usable = true;
+                        } else if matches!(
+                            bt,
+                            "donotActCommandtype"
+                                | "donotSelectCommandcard"
+                                | "donotActCommandcard"
+                        ) {
+                            flags.usable = true;
+                        }
+                        if matches!(
+                            bt,
+                            "donotNoble"
+                                | "donotNobleCondMismatch"
+                                | "limitMaxNp"
+                                | "limitMinNp"
+                        ) {
+                            flags.np_usable = true;
+                        }
+                        if matches!(
+                            bt,
+                            "skillAfterFunction"
+                                | "skillAfterFunctionMainOnly"
+                                | "skillBeforeFunction"
+                                | "skillTargetedBeforeFunction"
+                                | "attackPhaseStartFunction"
+                        ) {
+                            flags.mark_all_five();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut sub_skill_ids: Vec<i64> = Vec::new();
+    if let Some(branches) = bs.pointer("/script/condBranchSkillInfo").and_then(|v| v.as_array()) {
+        for br in branches {
+            if let Some(sid) = br.get("skillId").and_then(|x| x.as_i64()).filter(|&id| id > 0) {
+                sub_skill_ids.push(sid);
+            } else {
+                flags.mark_all_five();
+            }
+        }
+    }
+    for ptr in ["/script/additionalSkillId", "/script/AdditionalSkillId"] {
+        if let Some(val) = bs.pointer(ptr) {
+            if let Some(arr) = val.as_array() {
+                for v in arr {
+                    if let Some(sid) = v.as_i64().filter(|&id| id > 0) {
+                        sub_skill_ids.push(sid);
+                    }
+                }
+            } else if let Some(sid) = val.as_i64().filter(|&id| id > 0) {
+                sub_skill_ids.push(sid);
+            }
+        }
+    }
+
+    for sid in sub_skill_ids {
+        if !visited.insert(sid) {
+            continue;
+        }
+        if let Some(sub_bs) = lookup.base_skills.get(&sid) {
+            collect_skill_hand_effects(sub_bs, lookup, visited, depth + 1, flags);
+        } else {
+            flags.mark_all_five();
+        }
+    }
 }
 
 fn classify_skill_target(bs: &Value, lookup: &RawLookupCache) -> ClassifiedSkillTarget {
@@ -16789,7 +17367,10 @@ fn classify_skill_target(bs: &Value, lookup: &RawLookupCache) -> ClassifiedSkill
         for f in funcs {
             if let Some(fid) = f.get("funcId").and_then(|x| x.as_i64()) {
                 if let Some(bf) = lookup.base_functions.get(&fid) {
-                    let ft = bf.get("funcType").and_then(|x| x.as_str()).unwrap_or("");
+                    let ft = bf
+                        .get("funcType")
+                        .and_then(|x| x.as_str().or_else(|| x.as_i64().and_then(func_type_from_id)))
+                        .unwrap_or("");
                     let tgt = bf.get("funcTargetType").and_then(|x| x.as_str()).unwrap_or("");
                     if ft == "replaceMember" {
                         is_order_change = true;
@@ -16801,7 +17382,11 @@ fn classify_skill_target(bs: &Value, lookup: &RawLookupCache) -> ClassifiedSkill
                         needs_ally = true;
                     }
                     if let Some(buffs) = bf.get("buffs").and_then(|x| x.as_array()) {
-                        if buffs.iter().any(|b| b.get("type").and_then(|x| x.as_str()) == Some("tdTypeChange")) {
+                        if buffs.iter().any(|b| {
+                            b.get("type")
+                                .and_then(|x| x.as_str().or_else(|| x.as_i64().and_then(buff_type_from_id)))
+                                == Some("tdTypeChange")
+                        }) {
                             has_td_type_change = true;
                         }
                     }
@@ -16809,6 +17394,14 @@ fn classify_skill_target(bs: &Value, lookup: &RawLookupCache) -> ClassifiedSkill
             }
         }
     }
+
+    let mut visited = HashSet::new();
+    if let Some(root_sid) = bs.get("id").and_then(|x| x.as_i64()).filter(|&id| id > 0) {
+        visited.insert(root_sid);
+    }
+    let mut hand_flags = HandEffectsFlags::default();
+    collect_skill_hand_effects(bs, lookup, &mut visited, 0, &mut hand_flags);
+    let hand_effects = hand_flags.into_vec();
 
     let choice_options: Vec<String> = bs
         .pointer("/script/SelectAddInfo")
@@ -16844,6 +17437,7 @@ fn classify_skill_target(bs: &Value, lookup: &RawLookupCache) -> ClassifiedSkill
         needs_ally,
         is_order_change,
         choice_options,
+        hand_effects,
     }
 }
 
@@ -16865,6 +17459,125 @@ fn pick_region_name(cn: &str, tw: &str, jp: &str, en: &str, kr: &str, region: &s
             .or_else(|| (!tw.is_empty() && tw != jp).then(|| (tw.to_string(), true)))
             .unwrap_or_else(|| (jp.to_string(), false)),
     }
+}
+
+fn build_servant_catalog_skill_and_np_choices(
+    svt_id: i64,
+    raw_svt: &Value,
+    region: &str,
+    use_cn: bool,
+    lk: &RawLookupCache,
+) -> (Vec<Value>, Vec<Value>) {
+    // Skill choices
+    let mut skill_items: Vec<RegionChoiceItem> = Vec::new();
+    let mut skill_choices: Vec<Value> = Vec::new();
+    if let Some(arr) = raw_svt.get("skills").and_then(|v| v.as_array()) {
+        for sk in arr {
+            let Some(sid) = sk.get("id").and_then(|x| x.as_i64()) else { continue };
+            let slot = sk.get("num").and_then(|x| x.as_i64()).unwrap_or(1).max(1);
+            let strength = sk.get("strengthStatus").and_then(|x| x.as_i64()).unwrap_or(0).max(0);
+            let priority = sk.get("priority").and_then(|x| x.as_i64()).unwrap_or(0);
+            if let Some(bs) = lk.base_skills.get(&sid) {
+                let jp = bs.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                let (sname, _) = translate_for_region(&lk.mappings, "skill_names", jp, region);
+                let raw_det = bs.get("detail").or_else(|| bs.get("unmodifiedDetail")).and_then(|x| x.as_str()).unwrap_or("");
+                let (det, _) = translate_for_region(&lk.mappings, "skill_detail", raw_det, region);
+                let meta = classify_skill_target(bs, lk);
+                let cd: Vec<i64> = bs
+                    .get("coolDown")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_i64()).filter(|&n| n >= 0).collect())
+                    .unwrap_or_default();
+                let mut obj = json!({
+                    "id": sid,
+                    "slot": slot,
+                    "name": sname,
+                    "strengthStatus": strength,
+                    "icon": proxy_asset(bs.get("icon").and_then(|x| x.as_str()), use_cn),
+                    "coolDown": cd,
+                    "detail": det.replace("{0}", "Lv."),
+                    "targetMode": meta.target_mode,
+                    "needsAlly": meta.needs_ally,
+                    "handEffects": meta.hand_effects,
+                });
+                if !meta.choice_options.is_empty() {
+                    obj.as_object_mut()
+                        .unwrap()
+                        .insert("choiceOptions".into(), json!(meta.choice_options));
+                }
+                skill_items.push(RegionChoiceItem {
+                    id: sid,
+                    slot,
+                    priority,
+                    strength_status: strength,
+                    priority_alias_id: None,
+                    rank_up_parent_id: None,
+                });
+                skill_choices.push(obj);
+            }
+        }
+    }
+    let skill_flags = resolve_skill_region_flags(svt_id, region, &skill_items, &lk.skill_priority);
+    for (obj, fl) in skill_choices.iter_mut().zip(skill_flags.into_iter()) {
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("releasedInRegion".into(), json!(fl.released_in_region));
+            map.insert("isRegionDefault".into(), json!(fl.is_region_default));
+        }
+    }
+
+    // NP choices
+    let mut np_items: Vec<RegionChoiceItem> = Vec::new();
+    let mut np_choices: Vec<Value> = Vec::new();
+    if let Some(arr) = raw_svt.get("noblePhantasms").and_then(|v| v.as_array()) {
+        for np_ref in arr {
+            let Some(np_id) = np_ref.get("id").and_then(|x| x.as_i64()) else { continue };
+            let slot = np_ref
+                .get("num")
+                .or_else(|| np_ref.get("npNum"))
+                .and_then(|x| x.as_i64())
+                .unwrap_or(1)
+                .max(1);
+            let strength = np_ref.get("strengthStatus").and_then(|x| x.as_i64()).unwrap_or(0).max(0);
+            let priority = np_ref.get("priority").and_then(|x| x.as_i64()).unwrap_or(0);
+            if let Some(td) = lk.base_tds.get(&np_id) {
+                let jp = td.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                let (nname, _) = translate_for_region(&lk.mappings, "td_names", jp, region);
+                let card = td
+                    .get("card")
+                    .and_then(|c| c.as_i64().or_else(|| c.as_str().and_then(|s| s.parse().ok())))
+                    .unwrap_or(2)
+                    .max(0);
+                let ruby = td.get("ruby").and_then(|x| x.as_str()).unwrap_or("");
+                let np_type = td.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                np_items.push(RegionChoiceItem {
+                    id: np_id,
+                    slot,
+                    priority,
+                    strength_status: strength,
+                    priority_alias_id: None,
+                    rank_up_parent_id: None,
+                });
+                np_choices.push(json!({
+                    "id": np_id,
+                    "slot": slot,
+                    "name": nname,
+                    "strengthStatus": strength,
+                    "card": card,
+                    "ruby": ruby,
+                    "npType": np_type,
+                }));
+            }
+        }
+    }
+    let np_flags = resolve_np_region_flags(svt_id, region, &np_items, &lk.td_priority);
+    for (obj, fl) in np_choices.iter_mut().zip(np_flags.into_iter()) {
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("releasedInRegion".into(), json!(fl.released_in_region));
+            map.insert("isRegionDefault".into(), json!(fl.is_region_default));
+        }
+    }
+
+    (skill_choices, np_choices)
 }
 
 pub fn query_catalog_impl(req: CatalogQueryRequest) -> Result<Value, String> {
@@ -17010,16 +17723,40 @@ pub fn query_catalog_impl(req: CatalogQueryRequest) -> Result<Value, String> {
                                     arr.iter()
                                         .filter_map(|sq| {
                                             let sq_id = sq.get("id").and_then(|x| x.as_i64())?;
-                                            let tskill = sq.get("targetSkillId").and_then(|x| x.as_i64()).unwrap_or(0);
-                                            if tskill <= 0 {
+                                            let skill_type = sq.get("skillType").and_then(|x| x.as_str()).unwrap_or("");
+                                            if skill_type == "none" {
                                                 return None;
                                             }
-                                            let sq_name = lk
-                                                .base_skills
-                                                .get(&tskill)
-                                                .and_then(|bs| bs.get("name").and_then(|x| x.as_str()))
-                                                .map(|jp| translate_for_region(&lk.mappings, "skill_names", jp, &req.region).0)
-                                                .unwrap_or_else(|| sq_id.to_string());
+                                            let tskill = sq
+                                                .pointer("/targetSkill/id")
+                                                .or_else(|| sq.get("targetSkillId"))
+                                                .and_then(|x| x.as_i64())
+                                                .unwrap_or(0);
+                                            let tcs_id = sq
+                                                .pointer("/targetCommandSpell/id")
+                                                .and_then(|x| x.as_i64())
+                                                .unwrap_or(0);
+                                            if tskill <= 0 && tcs_id <= 0 {
+                                                return None;
+                                            }
+                                            let sq_name = if tskill > 0 {
+                                                sq.pointer("/targetSkill/name")
+                                                    .and_then(|x| x.as_str())
+                                                    .filter(|s| !s.is_empty())
+                                                    .or_else(|| {
+                                                        lk.base_skills
+                                                            .get(&tskill)
+                                                            .and_then(|bs| bs.get("name").and_then(|x| x.as_str()))
+                                                    })
+                                                    .map(|jp| translate_for_region(&lk.mappings, "skill_names", jp, &req.region).0)
+                                                    .unwrap_or_else(|| sq_id.to_string())
+                                            } else {
+                                                sq.pointer("/targetCommandSpell/name")
+                                                    .and_then(|x| x.as_str())
+                                                    .filter(|s| !s.is_empty())
+                                                    .map(|jp| translate_for_region(&lk.mappings, "skill_names", jp, &req.region).0)
+                                                    .unwrap_or_else(|| sq_id.to_string())
+                                            };
                                             let level = sq.get("upSkillLv").and_then(|x| x.as_i64()).unwrap_or(0).max(0);
                                             Some(json!({ "id": sq_id, "name": sq_name, "level": level }))
                                         })
@@ -17037,73 +17774,14 @@ pub fn query_catalog_impl(req: CatalogQueryRequest) -> Result<Value, String> {
                         m.insert("allowedExtraSkills".into(), json!([]));
                         m.insert("extraPassives".into(), json!([]));
 
-                        // Skill choices
-                        let mut skill_choices = Vec::new();
-                        if let Some(arr) = raw_svt.get("skills").and_then(|v| v.as_array()) {
-                            for sk in arr {
-                                let Some(sid) = sk.get("id").and_then(|x| x.as_i64()) else { continue };
-                                let slot = sk.get("num").and_then(|x| x.as_i64()).unwrap_or(1).max(1);
-                                let strength = sk.get("strengthStatus").and_then(|x| x.as_i64()).unwrap_or(0).max(0);
-                                if let Some(bs) = lk.base_skills.get(&sid) {
-                                    let jp = bs.get("name").and_then(|x| x.as_str()).unwrap_or("");
-                                    let (sname, _) = translate_for_region(&lk.mappings, "skill_names", jp, &req.region);
-                                    let raw_det = bs.get("detail").or_else(|| bs.get("unmodifiedDetail")).and_then(|x| x.as_str()).unwrap_or("");
-                                    let (det, _) = translate_for_region(&lk.mappings, "skill_detail", raw_det, &req.region);
-                                    let meta = classify_skill_target(bs, lk);
-                                    let cd: Vec<i64> = bs
-                                        .get("coolDown")
-                                        .and_then(|v| v.as_array())
-                                        .map(|a| a.iter().filter_map(|x| x.as_i64()).filter(|&n| n >= 0).collect())
-                                        .unwrap_or_default();
-                                    let mut obj = json!({
-                                        "id": sid,
-                                        "slot": slot,
-                                        "name": sname,
-                                        "strengthStatus": strength,
-                                        "icon": proxy_asset(bs.get("icon").and_then(|x| x.as_str()), use_cn),
-                                        "coolDown": cd,
-                                        "detail": det.replace("{0}", "Lv."),
-                                        "targetMode": meta.target_mode,
-                                        "needsAlly": meta.needs_ally,
-                                    });
-                                    if !meta.choice_options.is_empty() {
-                                        obj.as_object_mut().unwrap().insert("choiceOptions".into(), json!(meta.choice_options));
-                                    }
-                                    skill_choices.push(obj);
-                                }
-                            }
-                        }
+                        let (skill_choices, np_choices) = build_servant_catalog_skill_and_np_choices(
+                            s.id,
+                            &raw_svt,
+                            &req.region,
+                            use_cn,
+                            lk,
+                        );
                         m.insert("skillChoices".into(), json!(skill_choices));
-
-                        // NP choices
-                        let mut np_choices = Vec::new();
-                        if let Some(arr) = raw_svt.get("noblePhantasms").and_then(|v| v.as_array()) {
-                            for np_ref in arr {
-                                let Some(np_id) = np_ref.get("id").and_then(|x| x.as_i64()) else { continue };
-                                let slot = np_ref.get("npNum").and_then(|x| x.as_i64()).unwrap_or(1).max(1);
-                                let strength = np_ref.get("strengthStatus").and_then(|x| x.as_i64()).unwrap_or(0).max(0);
-                                if let Some(td) = lk.base_tds.get(&np_id) {
-                                    let jp = td.get("name").and_then(|x| x.as_str()).unwrap_or("");
-                                    let (nname, _) = translate_for_region(&lk.mappings, "td_names", jp, &req.region);
-                                    let card = td
-                                        .get("card")
-                                        .and_then(|c| c.as_i64().or_else(|| c.as_str().and_then(|s| s.parse().ok())))
-                                        .unwrap_or(2)
-                                        .max(0);
-                                    let ruby = td.get("ruby").and_then(|x| x.as_str()).unwrap_or("");
-                                    let np_type = td.get("type").and_then(|x| x.as_str()).unwrap_or("");
-                                    np_choices.push(json!({
-                                        "id": np_id,
-                                        "slot": slot,
-                                        "name": nname,
-                                        "strengthStatus": strength,
-                                        "card": card,
-                                        "ruby": ruby,
-                                        "npType": np_type,
-                                    }));
-                                }
-                            }
-                        }
                         m.insert("npChoices".into(), json!(np_choices));
                     }
                 }
@@ -17203,6 +17881,7 @@ pub fn query_catalog_impl(req: CatalogQueryRequest) -> Result<Value, String> {
                                         "targetMode": meta.target_mode,
                                         "needsAlly": meta.needs_ally,
                                         "isOrderChange": meta.is_order_change,
+                                        "handEffects": meta.hand_effects,
                                     }));
                                 }
                             }
@@ -20057,9 +20736,59 @@ pub(crate) async fn fetch_bytes_gzip_pub(client: &reqwest::Client, url: &str) ->
     fetch_bytes_gzip(client, url).await
 }
 
+pub(crate) fn region_priority_map_to_json(map: &RegionPriorityMap) -> Value {
+    let mut svt_obj = Map::new();
+    let mut svt_ids: Vec<i64> = map.keys().copied().collect();
+    svt_ids.sort_unstable();
+    for svt_id in svt_ids {
+        let Some(reg_map) = map.get(&svt_id) else {
+            continue;
+        };
+        let mut reg_obj = Map::new();
+        let mut regions: Vec<&String> = reg_map.keys().collect();
+        regions.sort();
+        for reg_code in regions {
+            let Some(id_map) = reg_map.get(reg_code) else {
+                continue;
+            };
+            if id_map.is_empty() {
+                continue;
+            }
+            let mut id_obj = Map::new();
+            let mut ids: Vec<i64> = id_map.keys().copied().collect();
+            ids.sort_unstable();
+            for id in ids {
+                if let Some(&prio) = id_map.get(&id) {
+                    id_obj.insert(id.to_string(), json!(prio));
+                }
+            }
+            if !id_obj.is_empty() {
+                reg_obj.insert(reg_code.to_ascii_uppercase(), Value::Object(id_obj));
+            }
+        }
+        if !reg_obj.is_empty() {
+            svt_obj.insert(svt_id.to_string(), Value::Object(reg_obj));
+        }
+    }
+    Value::Object(svt_obj)
+}
+
 pub(crate) fn load_merged_mapping_data_value(raw_dir: &Path) -> Value {
     let mappings = load_mappings(raw_dir);
-    serde_json::to_value(mappings).unwrap_or_else(|_| Value::Object(Map::new()))
+    let mut root = match serde_json::to_value(mappings) {
+        Ok(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    let (skill_priority, td_priority) = load_region_priorities(raw_dir);
+    root.insert(
+        "skill_priority".into(),
+        region_priority_map_to_json(&skill_priority),
+    );
+    root.insert(
+        "td_priority".into(),
+        region_priority_map_to_json(&td_priority),
+    );
+    Value::Object(root)
 }
 
 pub(crate) fn get_similar_quest_ids_from_const_data(const_data: &Value, quest_id: i64) -> Vec<i64> {
@@ -21236,6 +21965,8 @@ pub fn parse_servant_p1_snapshot_in_dir(
     let profile_costumes = svt.pointer("/profile/costume").and_then(|v| v.as_object());
     let mut active_skills = Vec::new();
     let mut rank_up_skill_ids: HashSet<i64> = HashSet::new();
+    let mut rank_up_parent_map: HashMap<i64, i64> = HashMap::new();
+    let mut rank_up_alias_map: HashMap<i64, i64> = HashMap::new();
     let skill_rank_up_map = svt.pointer("/script/SkillRankUp").and_then(|v| v.as_object());
     if let Some(arr) = svt.get("skills").and_then(|v| v.as_array()) {
         for sk in arr {
@@ -21296,9 +22027,11 @@ pub fn parse_servant_p1_snapshot_in_dir(
                             if ch.unlock_condition.is_none() {
                                 ch.unlock_condition = grp[0].unlock_condition.clone();
                             }
+                            rank_up_alias_map.insert(ch.id, sid);
                             grp[0] = ch;
                         } else {
                             rank_up_skill_ids.insert(ch.id);
+                            rank_up_parent_map.insert(ch.id, sid);
                             grp.push(ch);
                         }
                     }
@@ -21362,7 +22095,8 @@ pub fn parse_servant_p1_snapshot_in_dir(
         region,
         &mut active_skills,
         &mut noble_phantasms,
-        &rank_up_skill_ids,
+        &rank_up_parent_map,
+        &rank_up_alias_map,
         &lookup,
     );
     let svt_name = svt.get("name").and_then(|x| x.as_str()).unwrap_or("");
@@ -21377,6 +22111,16 @@ pub fn parse_servant_p1_snapshot_in_dir(
         region,
         svt_name,
         None,
+    );
+    apply_combat_form_region_defaults(
+        svt_id,
+        region,
+        &combat_forms,
+        &mut active_skills,
+        &mut noble_phantasms,
+        &rank_up_parent_map,
+        &rank_up_alias_map,
+        &lookup,
     );
 
     Ok(ServantP1Snapshot {
@@ -21651,6 +22395,7 @@ mod tests {
             script_notes: vec![],
             is_mlb: false,
             is_default: true,
+            released_in_region: true,
         };
         let mut keys = Vec::new();
         collect_skill_untranslated_keys("skill", &dummy_skill, &mut keys);
@@ -25080,5 +25825,990 @@ mod tests {
         );
 
         srv.abort();
+    }
+
+    #[test]
+    fn classify_skill_target_computes_precise_hand_effects() {
+        let mut base_functions = HashMap::new();
+        base_functions.insert(
+            1,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "ptAll",
+                "buffs": [{ "type": "upAtk" }]
+            }),
+        );
+        base_functions.insert(
+            2,
+            json!({
+                "funcType": "gainNp",
+                "funcTargetType": "ptOne",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            3,
+            json!({
+                "funcType": "gainStar",
+                "funcTargetType": "self",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            4,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "ptOne",
+                "buffs": [{ "type": "upStarweight" }]
+            }),
+        );
+        base_functions.insert(
+            5,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "self",
+                "buffs": [{ "type": "changeCommandCardType" }]
+            }),
+        );
+        base_functions.insert(
+            6,
+            json!({
+                "funcType": "cardReset",
+                "funcTargetType": "self",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            7,
+            json!({
+                "funcType": "replaceMember",
+                "funcTargetType": "ptOne",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            8,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "enemyAll",
+                "buffs": [{ "type": "donotAct" }, { "type": "downStarweight" }]
+            }),
+        );
+        base_functions.insert(
+            9,
+            json!({
+                "funcType": "subState",
+                "funcTargetType": "ptAll",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            10,
+            json!({
+                "funcType": "instantDeath",
+                "funcTargetType": "enemyOne",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            11,
+            json!({
+                "funcType": "instantDeath",
+                "funcTargetType": "self",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            12,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "self",
+                "buffs": [{ "type": "tdTypeChange" }]
+            }),
+        );
+        base_functions.insert(
+            13,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "self",
+                "buffs": [{ "type": "donotSelectCommandcard" }]
+            }),
+        );
+        base_functions.insert(
+            14,
+            json!({
+                "funcType": "shortenBuffturn",
+                "funcTargetType": "ptAll",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            15,
+            json!({
+                "funcType": "lossStar",
+                "funcTargetType": "enemyAll",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            16,
+            json!({
+                "funcType": "lossNp",
+                "funcTargetType": "self",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            17,
+            json!({
+                "funcType": "lossNp",
+                "funcTargetType": "enemyAll",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            18,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "self",
+                "buffs": [{ "type": "donotNoble" }]
+            }),
+        );
+        base_functions.insert(
+            19,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "enemyOne",
+                "buffs": [{ "type": "donotNoble" }]
+            }),
+        );
+        base_functions.insert(
+            20,
+            json!({
+                "funcType": "gainNpFromTargets",
+                "funcTargetType": "enemyAll",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            21,
+            json!({
+                "funcType": "absorbNpturn",
+                "funcTargetType": "enemyOne",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            22,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "ptAll",
+                "buffs": [{ "type": "regainNp" }]
+            }),
+        );
+        base_functions.insert(
+            23,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "self",
+                "buffs": [{ "type": "donotAct" }]
+            }),
+        );
+        base_functions.insert(
+            24,
+            json!({
+                "funcType": "gainNpIndividualSum",
+                "funcTargetType": "ptAll",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            25,
+            json!({
+                "funcType": "gainMultiplyNp",
+                "funcTargetType": "self",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            26,
+            json!({
+                "funcType": "gainNpCriticalstarSum",
+                "funcTargetType": "self",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            27,
+            json!({
+                "funcType": "gainNpFromOtherUsedNpValue",
+                "funcTargetType": "ptAll",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            28,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "self",
+                "buffs": [{ "type": "donotNobleCondMismatch" }]
+            }),
+        );
+        base_functions.insert(
+            29,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "ptAll",
+                "buffs": [{ "type": "limitMaxNp" }]
+            }),
+        );
+        base_functions.insert(
+            30,
+            json!({
+                "funcType": "reduceNp",
+                "funcTargetType": "ptAll",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            31,
+            json!({
+                "funcType": "swapFieldPosition",
+                "funcTargetType": "ptAll",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            32,
+            json!({
+                "funcType": "futureMysteryMechanic",
+                "funcTargetType": "ptAll",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            33,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "self",
+                "buffs": [{ "type": "skillAfterFunction" }]
+            }),
+        );
+        base_functions.insert(
+            34,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "enemyAll",
+                "buffs": [{ "type": "skillAfterFunction" }]
+            }),
+        );
+        base_functions.insert(
+            35,
+            json!({
+                "funcType": "shortenSkill",
+                "funcTargetType": "ptOne",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            36,
+            json!({
+                "funcType": "gainHp",
+                "funcTargetType": "ptAll",
+                "buffs": []
+            }),
+        );
+        base_functions.insert(
+            37,
+            json!({
+                "funcType": "addState",
+                "funcTargetType": "ptAll",
+                "buffs": [{ "type": "upNpdamage" }]
+            }),
+        );
+        base_functions.insert(
+            38,
+            json!({
+                "funcType": "addStar",
+                "funcTargetType": "self",
+                "buffs": []
+            }),
+        );
+
+        let mut base_skills = HashMap::new();
+        base_skills.insert(
+            9001,
+            json!({
+                "id": 9001,
+                "functions": [{ "funcId": 2 }]
+            }),
+        );
+        base_skills.insert(
+            9002,
+            json!({
+                "id": 9002,
+                "functions": [{ "funcId": 5 }]
+            }),
+        );
+        // Self-cycling sub-skill referencing parent 9003 -> should NOT infinite-loop
+        base_skills.insert(
+            9004,
+            json!({
+                "id": 9004,
+                "functions": [{ "funcId": 3 }],
+                "script": { "condBranchSkillInfo": [{ "skillId": 9003 }] }
+            }),
+        );
+
+        let lookup = RawLookupCache {
+            data_version: 1,
+            base_skills,
+            base_tds: HashMap::new(),
+            base_functions,
+            mappings: HashMap::new(),
+            const_data: json!({}),
+            class_boards: vec![],
+            grand_graphs: vec![],
+            wiki_servants: HashMap::new(),
+            wiki_ces: HashMap::new(),
+            wiki_ccs: HashMap::new(),
+            items_by_indiv: HashMap::new(),
+            battle_point_names: HashMap::new(),
+            quest_names: HashMap::new(),
+            quest_names_untranslated: HashSet::new(),
+            quest_opened_at: HashMap::new(),
+            quest_release: HashMap::new(),
+            servants_by_id: HashMap::new(),
+            event_meta: HashMap::new(),
+            skill_priority: HashMap::new(),
+            td_priority: HashMap::new(),
+            entity_trait_ids: HashSet::new(),
+            field_trait_ids: HashSet::new(),
+        };
+
+        let make_skill = |fids: &[i64]| {
+            json!({
+                "functions": fids.iter().map(|&id| json!({ "funcId": id })).collect::<Vec<_>>()
+            })
+        };
+
+        // 1. Pure ATK buff & turn-end regainNp -> empty hand_effects (no np_usable)
+        assert_eq!(
+            classify_skill_target(&make_skill(&[1]), &lookup).hand_effects,
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[22]), &lookup).hand_effects,
+            Vec::<&str>::new()
+        );
+
+        // 2. NP charge / drain / absorb / NP seal -> ["np_usable"]
+        assert_eq!(
+            classify_skill_target(&make_skill(&[2]), &lookup).hand_effects,
+            vec!["np_usable"]
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[1, 2]), &lookup).hand_effects,
+            vec!["np_usable"]
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[16]), &lookup).hand_effects,
+            vec!["np_usable"]
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[18]), &lookup).hand_effects,
+            vec!["np_usable"]
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[20]), &lookup).hand_effects,
+            vec!["np_usable"]
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[21]), &lookup).hand_effects,
+            vec!["np_usable"]
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[24, 25, 27, 28, 29, 30]), &lookup).hand_effects,
+            vec!["np_usable"]
+        );
+        // gainNpCriticalstarSum consumes stars and charges ally -> ["crit_rates", "np_usable"]
+        assert_eq!(
+            classify_skill_target(&make_skill(&[26]), &lookup).hand_effects,
+            vec!["crit_rates", "np_usable"]
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[28]), &lookup).hand_effects,
+            vec!["np_usable"]
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[29]), &lookup).hand_effects,
+            vec!["np_usable"]
+        );
+
+        // 3. gainStar / upStarweight -> ["crit_rates"] (no np_usable)
+        assert_eq!(
+            classify_skill_target(&make_skill(&[3]), &lookup).hand_effects,
+            vec!["crit_rates"]
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[4]), &lookup).hand_effects,
+            vec!["crit_rates"]
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[3, 4]), &lookup).hand_effects,
+            vec!["crit_rates"]
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[15]), &lookup).hand_effects,
+            vec!["crit_rates"]
+        );
+
+        // 4. changeCommandCardType -> ["colors"]
+        assert_eq!(
+            classify_skill_target(&make_skill(&[5]), &lookup).hand_effects,
+            vec!["colors"]
+        );
+
+        // 5. cardReset -> 4 face-card aspects (does NOT change NP usability)
+        let face_card_four = vec!["owners", "colors", "usable", "crit_rates"];
+        let all_five = vec!["owners", "colors", "usable", "crit_rates", "np_usable"];
+        assert_eq!(
+            classify_skill_target(&make_skill(&[6]), &lookup).hand_effects,
+            face_card_four
+        );
+        // replaceMember -> all 5 in canonical order
+        let oc = classify_skill_target(&make_skill(&[7]), &lookup);
+        assert!(oc.is_order_change);
+        assert_eq!(oc.hand_effects, all_five);
+
+        // 6. Enemy-only stun / debuff / instantDeath / lossNp / donotNoble -> []
+        assert_eq!(
+            classify_skill_target(&make_skill(&[8]), &lookup).hand_effects,
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[10]), &lookup).hand_effects,
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[17]), &lookup).hand_effects,
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[19]), &lookup).hand_effects,
+            Vec::<&str>::new()
+        );
+
+        // 7. Ally sacrifice instantDeath -> all 5
+        assert_eq!(
+            classify_skill_target(&make_skill(&[11]), &lookup).hand_effects,
+            all_five
+        );
+
+        // 8. Ally subState cleanse -> ["usable", "crit_rates", "np_usable"]
+        assert_eq!(
+            classify_skill_target(&make_skill(&[9]), &lookup).hand_effects,
+            vec!["usable", "crit_rates", "np_usable"]
+        );
+
+        // 9. Ally donotAct -> ["usable", "np_usable"]; card seal -> ["usable"]; shortenBuffturn -> ["usable", "np_usable"]
+        assert_eq!(
+            classify_skill_target(&make_skill(&[23]), &lookup).hand_effects,
+            vec!["usable", "np_usable"]
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[13]), &lookup).hand_effects,
+            vec!["usable"]
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[14]), &lookup).hand_effects,
+            vec!["usable", "np_usable"]
+        );
+
+        // 10. NP type change alone does NOT affect normal command cards or NP usability
+        let td_change = classify_skill_target(&make_skill(&[12]), &lookup);
+        assert_eq!(td_change.target_mode, "np_type_change");
+        assert_eq!(td_change.hand_effects, Vec::<&str>::new());
+
+        // 11. Multi-effect skill deduplicates in canonical order
+        assert_eq!(
+            classify_skill_target(&make_skill(&[2, 3, 13, 5, 4]), &lookup).hand_effects,
+            vec!["colors", "usable", "crit_rates", "np_usable"]
+        );
+
+        // 12. Plan A Fail-Safe: swapFieldPosition -> all 5; addStar -> ["crit_rates"]
+        assert_eq!(
+            classify_skill_target(&make_skill(&[31]), &lookup).hand_effects,
+            all_five
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[38]), &lookup).hand_effects,
+            vec!["crit_rates"]
+        );
+
+        // 13. Plan A Fail-Safe: unknown future funcType -> all 5
+        assert_eq!(
+            classify_skill_target(&make_skill(&[32]), &lookup).hand_effects,
+            all_five
+        );
+
+        // 14. Plan A Fail-Safe: !is_enemy_only skillAfterFunction buff -> all 5; enemy-only -> []
+        assert_eq!(
+            classify_skill_target(&make_skill(&[33]), &lookup).hand_effects,
+            all_five
+        );
+        assert_eq!(
+            classify_skill_target(&make_skill(&[34]), &lookup).hand_effects,
+            Vec::<&str>::new()
+        );
+
+        // 15. Plan A: recursive condBranchSkillInfo & additionalSkillId inherit sub-skill effects
+        let cond_branch_np = json!({
+            "id": 9000,
+            "functions": [{ "funcId": 1 }],
+            "script": {
+                "condBranchSkillInfo": [{ "skillId": 9001, "condType": "isSelfTarget", "condValue": [1] }]
+            }
+        });
+        assert_eq!(
+            classify_skill_target(&cond_branch_np, &lookup).hand_effects,
+            vec!["np_usable"]
+        );
+        let additional_skill_color = json!({
+            "id": 9005,
+            "functions": [{ "funcId": 1 }],
+            "script": {
+                "additionalSkillId": [9002]
+            }
+        });
+        assert_eq!(
+            classify_skill_target(&additional_skill_color, &lookup).hand_effects,
+            vec!["colors"]
+        );
+        // Cycle guard terminates cleanly and inherits effects
+        let cyclic_skill = json!({
+            "id": 9003,
+            "functions": [{ "funcId": 1 }],
+            "script": {
+                "condBranchSkillInfo": [{ "skillId": 9004 }]
+            }
+        });
+        assert_eq!(
+            classify_skill_target(&cyclic_skill, &lookup).hand_effects,
+            vec!["crit_rates"]
+        );
+
+        // 16. Plan A Fail-Safe: missing sub-skill ID in condBranchSkillInfo -> all 5
+        let missing_sub = json!({
+            "id": 9006,
+            "functions": [{ "funcId": 1 }],
+            "script": {
+                "condBranchSkillInfo": [{ "skillId": 999999 }]
+            }
+        });
+        assert_eq!(
+            classify_skill_target(&missing_sub, &lookup).hand_effects,
+            all_five
+        );
+
+        // 17. Common pure ATK / NP-damage / CD-reduction / HP-heal skills stay []
+        assert_eq!(
+            classify_skill_target(&make_skill(&[1, 35, 36, 37]), &lookup).hand_effects,
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn region_priority_flags_distinguish_jp_cn_na_upgrades_and_unreleased() {
+        let mut lookup = empty_test_lookup();
+        let svt_id = 100100;
+        let jp_only_svt_id = 109900;
+
+        // CN has only base S1(101), upgraded S2(202), base NP(1001), alt NP(1091)
+        // NA has upgraded S1(102), base S2(201), upgraded NP(1002)
+        lookup.skill_priority.insert(
+            svt_id,
+            HashMap::from([
+                ("CN".to_string(), HashMap::from([(101, 1), (201, 1), (202, 2)])),
+                ("NA".to_string(), HashMap::from([(101, 1), (102, 2), (201, 1)])),
+            ]),
+        );
+        lookup.td_priority.insert(
+            svt_id,
+            HashMap::from([
+                ("CN".to_string(), HashMap::from([(1001, 1), (1091, 9)])),
+                ("NA".to_string(), HashMap::from([(1001, 1), (1002, 2)])),
+            ]),
+        );
+
+        for (id, name) in [
+            (101, "S1 Base"),
+            (102, "S1 Strengthened"),
+            (103, "S1 RankUp Stage2"),
+            (201, "S2 Base"),
+            (202, "S2 Strengthened"),
+        ] {
+            lookup.base_skills.insert(
+                id,
+                json!({ "id": id, "name": name, "coolDown": [7, 6, 5], "functions": [] }),
+            );
+        }
+        for (id, name) in [
+            (1001, "NP Base"),
+            (1002, "NP Strengthened"),
+            (1091, "NP Alt Mode"),
+        ] {
+            lookup.base_tds.insert(
+                id,
+                json!({ "id": id, "name": name, "card": 2, "ruby": "", "type": "対軍宝具", "functions": [] }),
+            );
+        }
+
+        let make_wiki_skills = |lookup: &RawLookupCache| -> Vec<WikiSkillDetail> {
+            vec![
+                build_skill_detail(101, 1, 1, 1, lookup, "cn", false).unwrap(),
+                build_skill_detail(102, 1, 2, 2, lookup, "cn", false).unwrap(),
+                build_skill_detail(103, 1, 1, 1, lookup, "cn", false).unwrap(),
+                build_skill_detail(201, 2, 1, 1, lookup, "cn", false).unwrap(),
+                build_skill_detail(202, 2, 2, 2, lookup, "cn", false).unwrap(),
+            ]
+        };
+        let make_wiki_nps = |lookup: &RawLookupCache| -> Vec<WikiNpDetail> {
+            vec![
+                build_np_detail(&json!({"id": 1001, "num": 1, "strengthStatus": 1, "priority": 1}), &[], lookup, "cn").unwrap(),
+                build_np_detail(&json!({"id": 1002, "num": 1, "strengthStatus": 2, "priority": 2}), &[], lookup, "cn").unwrap(),
+                build_np_detail(&json!({"id": 1091, "num": 91, "strengthStatus": 2, "priority": 9}), &[], lookup, "cn").unwrap(),
+            ]
+        };
+        let rank_up_parents = HashMap::from([(103_i64, 101_i64)]);
+        let rank_up_aliases = HashMap::new();
+
+        // 1. CN: S1 picks base 101 (102 is unreleased); S1 RankUp child 103 inherits released=true from 101 but is not default;
+        //        S2 picks strengthened 202; NP picks base 1001 (ignoring slot 91 alt mode NP 1091 and unreleased 1002)
+        let mut cn_skills = make_wiki_skills(&lookup);
+        let mut cn_nps = make_wiki_nps(&lookup);
+        apply_region_default_flags(
+            svt_id,
+            "cn",
+            &mut cn_skills,
+            &mut cn_nps,
+            &rank_up_parents,
+            &rank_up_aliases,
+            &lookup,
+        );
+        assert_eq!(
+            cn_skills.iter().map(|s| (s.id, s.is_default, s.released_in_region)).collect::<Vec<_>>(),
+            vec![
+                (101, true, true),
+                (102, false, false),
+                (103, false, true),
+                (201, false, true),
+                (202, true, true),
+            ]
+        );
+        assert_eq!(
+            cn_nps.iter().map(|n| (n.id, n.is_default, n.released_in_region)).collect::<Vec<_>>(),
+            vec![
+                (1001, true, true),
+                (1002, false, false),
+                (1091, false, true),
+            ]
+        );
+
+        // 2. NA: S1 picks strengthened 102, S2 picks base 201 (202 unreleased), NP picks strengthened 1002
+        let mut na_skills = make_wiki_skills(&lookup);
+        let mut na_nps = make_wiki_nps(&lookup);
+        apply_region_default_flags(
+            svt_id,
+            "na",
+            &mut na_skills,
+            &mut na_nps,
+            &rank_up_parents,
+            &rank_up_aliases,
+            &lookup,
+        );
+        assert_eq!(
+            na_skills.iter().map(|s| (s.id, s.is_default, s.released_in_region)).collect::<Vec<_>>(),
+            vec![
+                (101, false, true),
+                (102, true, true),
+                (103, false, true),
+                (201, true, true),
+                (202, false, false),
+            ]
+        );
+        assert_eq!(
+            na_nps.iter().map(|n| (n.id, n.is_default, n.released_in_region)).collect::<Vec<_>>(),
+            vec![
+                (1001, false, true),
+                (1002, true, true),
+                (1091, false, false),
+            ]
+        );
+
+        // 3. JP: all released=true; highest priority wins (102, 202, 1002) while still ignoring slot >= 90 NP 1091
+        let mut jp_skills = make_wiki_skills(&lookup);
+        let mut jp_nps = make_wiki_nps(&lookup);
+        apply_region_default_flags(
+            svt_id,
+            "jp",
+            &mut jp_skills,
+            &mut jp_nps,
+            &rank_up_parents,
+            &rank_up_aliases,
+            &lookup,
+        );
+        assert_eq!(
+            jp_skills.iter().map(|s| (s.id, s.is_default, s.released_in_region)).collect::<Vec<_>>(),
+            vec![
+                (101, false, true),
+                (102, true, true),
+                (103, false, true),
+                (201, false, true),
+                (202, true, true),
+            ]
+        );
+        assert_eq!(
+            jp_nps.iter().map(|n| (n.id, n.is_default, n.released_in_region)).collect::<Vec<_>>(),
+            vec![
+                (1001, false, true),
+                (1002, true, true),
+                (1091, false, true),
+            ]
+        );
+
+        // 4. JP-only servant (no CN entry in priority table) viewed in CN: released=true & picks JP highest priority
+        let mut jp_only_skills = make_wiki_skills(&lookup);
+        let mut jp_only_nps = make_wiki_nps(&lookup);
+        apply_region_default_flags(
+            jp_only_svt_id,
+            "cn",
+            &mut jp_only_skills,
+            &mut jp_only_nps,
+            &rank_up_parents,
+            &rank_up_aliases,
+            &lookup,
+        );
+        assert!(jp_only_skills.iter().all(|s| s.released_in_region));
+        assert!(jp_only_nps.iter().all(|n| n.released_in_region));
+        assert_eq!(jp_only_skills.iter().find(|s| s.slot == 1 && s.is_default).map(|s| s.id), Some(102));
+        assert_eq!(jp_only_nps.iter().find(|n| n.is_default).map(|n| n.id), Some(1002));
+
+        // 5. Catalog `skillChoices` & `npChoices` emit exact `releasedInRegion` + `isRegionDefault`
+        let raw_svt = json!({
+            "id": svt_id,
+            "skills": [
+                {"id": 101, "num": 1, "strengthStatus": 1, "priority": 1},
+                {"id": 102, "num": 1, "strengthStatus": 2, "priority": 2},
+                {"id": 201, "num": 2, "strengthStatus": 1, "priority": 1},
+                {"id": 202, "num": 2, "strengthStatus": 2, "priority": 2}
+            ],
+            "noblePhantasms": [
+                {"id": 1001, "num": 1, "strengthStatus": 1, "priority": 1},
+                {"id": 1002, "num": 1, "strengthStatus": 2, "priority": 2},
+                {"id": 1091, "num": 91, "strengthStatus": 2, "priority": 9}
+            ]
+        });
+        let (cn_sk_choices, cn_np_choices) =
+            build_servant_catalog_skill_and_np_choices(svt_id, &raw_svt, "cn", false, &lookup);
+        assert_eq!(
+            cn_sk_choices
+                .iter()
+                .map(|v| (
+                    v["id"].as_i64().unwrap(),
+                    v["isRegionDefault"].as_bool().unwrap(),
+                    v["releasedInRegion"].as_bool().unwrap()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (101, true, true),
+                (102, false, false),
+                (201, false, true),
+                (202, true, true),
+            ]
+        );
+        assert_eq!(
+            cn_np_choices
+                .iter()
+                .map(|v| (
+                    v["id"].as_i64().unwrap(),
+                    v["slot"].as_i64().unwrap(),
+                    v["isRegionDefault"].as_bool().unwrap(),
+                    v["releasedInRegion"].as_bool().unwrap()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (1001, 1, true, true),
+                (1002, 1, false, false),
+                (1091, 91, false, true),
+            ]
+        );
+        let (jp_sk_choices, jp_np_choices) =
+            build_servant_catalog_skill_and_np_choices(svt_id, &raw_svt, "jp", false, &lookup);
+        assert_eq!(
+            jp_sk_choices
+                .iter()
+                .filter(|v| v["isRegionDefault"].as_bool() == Some(true))
+                .map(|v| v["id"].as_i64().unwrap())
+                .collect::<Vec<_>>(),
+            vec![102, 202]
+        );
+        assert_eq!(
+            jp_np_choices
+                .iter()
+                .filter(|v| v["isRegionDefault"].as_bool() == Some(true))
+                .map(|v| v["id"].as_i64().unwrap())
+                .collect::<Vec<_>>(),
+            vec![1002]
+        );
+    }
+
+    #[test]
+    fn combat_form_region_defaults_pick_cn_base_for_every_form() {
+        let mut lookup = empty_test_lookup();
+        let svt_id = 304800;
+        for id in [301, 302, 311, 312] {
+            lookup.base_skills.insert(id, json!({ "id": id, "name": format!("S{id}"), "coolDown": [6], "functions": [] }));
+        }
+        for id in [401, 402, 411, 412] {
+            lookup.base_tds.insert(id, json!({ "id": id, "name": format!("NP{id}"), "card": 2, "ruby": "", "type": "", "functions": [] }));
+        }
+        // CN only has base versions for both Form 1 (301/401) and Form 2 (311/411); JP upgrades (302/312/402/412) are unreleased
+        lookup.skill_priority.insert(
+            svt_id,
+            HashMap::from([("CN".to_string(), HashMap::from([(301, 1), (311, 3)]))]),
+        );
+        lookup.td_priority.insert(
+            svt_id,
+            HashMap::from([("CN".to_string(), HashMap::from([(401, 1), (411, 3)]))]),
+        );
+
+        let mut skills = vec![
+            build_skill_detail(301, 3, 1, 1, &lookup, "cn", false).unwrap(),
+            build_skill_detail(302, 3, 2, 2, &lookup, "cn", false).unwrap(),
+            build_skill_detail(311, 3, 1, 3, &lookup, "cn", false).unwrap(),
+            build_skill_detail(312, 3, 2, 4, &lookup, "cn", false).unwrap(),
+        ];
+        let mut nps = vec![
+            build_np_detail(&json!({"id": 401, "num": 1, "strengthStatus": 1, "priority": 1}), &[], &lookup, "cn").unwrap(),
+            build_np_detail(&json!({"id": 402, "num": 1, "strengthStatus": 2, "priority": 2}), &[], &lookup, "cn").unwrap(),
+            build_np_detail(&json!({"id": 411, "num": 1, "strengthStatus": 1, "priority": 3}), &[], &lookup, "cn").unwrap(),
+            build_np_detail(&json!({"id": 412, "num": 1, "strengthStatus": 2, "priority": 4}), &[], &lookup, "cn").unwrap(),
+        ];
+        let forms = vec![
+            WikiCombatForm {
+                id: "form_1".to_string(),
+                label: "形态 1".to_string(),
+                np_ids: vec![401, 402],
+                skill_ids: vec![301, 302],
+                class_passive_ids: vec![],
+                default_selected: true,
+                display_name: None,
+            },
+            WikiCombatForm {
+                id: "form_2".to_string(),
+                label: "形态 2".to_string(),
+                np_ids: vec![411, 412],
+                skill_ids: vec![311, 312],
+                class_passive_ids: vec![],
+                default_selected: false,
+                display_name: None,
+            },
+        ];
+
+        let empty_map = HashMap::new();
+        apply_region_default_flags(svt_id, "cn", &mut skills, &mut nps, &empty_map, &empty_map, &lookup);
+        apply_combat_form_region_defaults(svt_id, "cn", &forms, &mut skills, &mut nps, &empty_map, &empty_map, &lookup);
+
+        // Both Form 1 (301, 401) and Form 2 (311, 411) MUST be marked is_default=true in CN; JP upgrades stay false & unreleased
+        assert_eq!(
+            skills.iter().map(|s| (s.id, s.is_default, s.released_in_region)).collect::<Vec<_>>(),
+            vec![
+                (301, true, true),
+                (302, false, false),
+                (311, true, true),
+                (312, false, false),
+            ]
+        );
+        assert_eq!(
+            nps.iter().map(|n| (n.id, n.is_default, n.released_in_region)).collect::<Vec<_>>(),
+            vec![
+                (401, true, true),
+                (402, false, false),
+                (411, true, true),
+                (412, false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn merged_mapping_data_value_preserves_skill_and_td_priorities() {
+        let dir = std::env::temp_dir().join(format!(
+            "fgaa_test_mapping_prios_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("mappingData.0.json"),
+            serde_json::to_vec(&json!({
+                "svt_names": {
+                    "アルトリア": { "CN": "阿尔托莉雅", "NA": "Altria" }
+                },
+                "skill_priority": {
+                    "100100": {
+                        "CN": { "101": 1, "202": 2 },
+                        "NA": { "101": 1 }
+                    }
+                },
+                "td_priority": {
+                    "100100": {
+                        "CN": { "1001": 1 }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("mappingPatch.json"),
+            serde_json::to_vec(&json!({
+                "td_priority": {
+                    "100100": {
+                        "NA": { "1001": 1, "1002": 2 }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let merged = load_merged_mapping_data_value(&dir);
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            merged.pointer("/svt_names/アルトリア/CN").and_then(|v| v.as_str()),
+            Some("阿尔托莉雅")
+        );
+        assert_eq!(
+            merged.pointer("/skill_priority/100100/CN/101").and_then(|v| v.as_i64()),
+            Some(1)
+        );
+        assert_eq!(
+            merged.pointer("/skill_priority/100100/CN/202").and_then(|v| v.as_i64()),
+            Some(2)
+        );
+        assert_eq!(
+            merged.pointer("/skill_priority/100100/NA/101").and_then(|v| v.as_i64()),
+            Some(1)
+        );
+        assert_eq!(
+            merged.pointer("/td_priority/100100/CN/1001").and_then(|v| v.as_i64()),
+            Some(1)
+        );
+        assert_eq!(
+            merged.pointer("/td_priority/100100/NA/1002").and_then(|v| v.as_i64()),
+            Some(2)
+        );
     }
 }

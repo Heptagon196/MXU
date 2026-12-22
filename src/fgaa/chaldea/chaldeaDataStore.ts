@@ -347,6 +347,7 @@ export interface WikiSkillDetail {
   scriptNotes?: string[];
   isMlb?: boolean;
   isDefault?: boolean;
+  releasedInRegion?: boolean;
 }
 
 export interface WikiNpGainRates {
@@ -396,6 +397,7 @@ export interface WikiNpDetail {
   scriptNotes?: string[];
   effects: SkillEffectRow[];
   isDefault?: boolean;
+  releasedInRegion?: boolean;
 }
 
 export interface MaterialAmount {

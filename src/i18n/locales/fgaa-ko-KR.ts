@@ -971,8 +971,10 @@ export default {
     battleLiveSimExecuteTurn: '카드 확정 및 이번 턴 시뮬레이션',
     battleLiveSimImport: '시뮬레이션 축을 설정에 기록',
     editorUiGroup: '전투 편집기 화면',
-    classicEditorLabel: '클래식 FGA 미니멀 스킬 편집기 사용',
-    classicEditorDesc: '켜면 기존 단색 문자 격자 화면으로 복원합니다. 기본값은 꺼짐(FGO 인게임 스타일 전투 편집기).',
+    stageThemeLabel: '전투 편집기 색상 테마',
+    stageThemeDesc: 'FGAA 전투 스테이지의 색상 테마를 선택합니다. 기본값은 앱 테마를 따르며 클래식 FGA 팔레트도 선택할 수 있습니다.',
+    stageThemeDefault: '앱 테마 따르기 (기본)',
+    stageThemeClassic: '클래식 FGA 색상',
   },
   preferences: {
     decreaseDelay: '지연 감소',

@@ -1,18 +1,22 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { convertFileSrc } from '@tauri-apps/api/core';
 import { formInputClass } from '@/components/FormControls';
 import catalog from '@/i18n/locales/fgaa-materials.json';
+import { isTauri } from '@/utils/windowUtils';
 import { pickLocalizedLookup, type LocalizedLookupEntry } from './supportNames';
 
 const entries = catalog as Record<string, LocalizedLookupEntry>;
 export function MaterialIcon({ id, label }: { id: string; label: string }) {
-  return Object.prototype.hasOwnProperty.call(entries, id) ? (
-    <img className="fga-material-icon" src={`/fga/materials/${id}.png`} alt={label} title={label} />
-  ) : (
-    <span className="fga-material-unknown" title={label}>
-      {label}
-    </span>
-  );
+  if (!Object.prototype.hasOwnProperty.call(entries, id)) {
+    return (
+      <span className="fga-material-unknown" title={label}>
+        {label}
+      </span>
+    );
+  }
+  const src = isTauri() ? convertFileSrc(`materials/${id}.png`, 'fgaa-res') : `/fga/materials/${id}.png`;
+  return <img className="fga-material-icon" src={src} alt={label} title={label} />;
 }
 
 export function MaterialPicker({

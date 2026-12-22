@@ -410,20 +410,33 @@ const knownSupportCriteriaKeys = new Set([
 
 const knownCeCandidateKeys = new Set(['ceId', 'requireMlb', 'recordedMlb']);
 
-const knownCondPlanKeys = new Set(['version', 'groups', 'turns', 'maxTotalTurns']);
-const knownCondTurnKeys = new Set(['id', 'wave', 'turn', 'actions']);
+const knownCondPlanKeys = new Set(['version', 'groups', 'turns', 'maxTotalTurns', 'totalWaves']);
+const knownCondTurnKeys = new Set(['id', 'wave', 'turn', 'actions', 'merges']);
 const knownCondGroupKeys = new Set(['id', 'label', 'actions']);
-const knownCondCaseKeys = new Set(['id', 'label', 'condition', 'actions']);
+const knownCondBranchTargetKeys = new Set(['id', 'label', 'actions', 'convergeTo']);
+const knownCondBranchMergeKeys = new Set(['id', 'label', 'actions', 'convergeTo']);
+const knownCondBranchRouteKeys = new Set(['id', 'when', 'targetBranchId']);
 const knownUnknownHandlerKeys = new Set(['policy', 'maxRereads', 'actions']);
-const knownCardSlotReqKeys = new Set(['kind', 'member', 'colors', 'excludeColor', 'requireEffective']);
-const knownSortByKeys = new Set(['metric', 'order']);
-const knownWaitPickCardsKeys = new Set(['slots', 'preferences']);
+const knownCardSlotReqKeys = new Set([
+  'kind',
+  'member',
+  'colors',
+  'minCritRate',
+  'requireEffective',
+  'avoidResist',
+]);
+const knownCardPickSelectionKeys = new Set(['slots', 'preferences', 'chainGoal']);
+const knownCardPickRuleKeys = new Set(['id', 'label', 'when', 'pick', 'onUnmatched']);
+const knownCardPickDefaultKeysByKind: Record<string, Set<string>> = {
+  pick: new Set(['kind', 'pick']),
+  standard_auto: new Set(['kind']),
+  pause: new Set(['kind', 'reason']),
+};
 
 const knownMemberRefKeysByKind: Record<string, Set<string>> = {
   instance: new Set(['kind', 'instanceId']),
   support: new Set(['kind']),
   frontSlot: new Set(['kind', 'slot']),
-  bound: new Set(['kind', 'key']),
 };
 
 const knownCondExprKeysByKind: Record<string, Set<string>> = {
@@ -439,6 +452,7 @@ const knownCondExprKeysByKind: Record<string, Set<string>> = {
     'members',
     'frontSlot',
     'color',
+    'minCritRate',
     'includeNp',
     'usableOnly',
     'actionId',
@@ -462,15 +476,13 @@ const knownCondExprKeysByKind: Record<string, Set<string>> = {
 };
 
 const knownInstructionKeysByType: Record<string, Set<string>> = {
-  readState: new Set(['id', 'type', 'fields', 'beforeSkills']),
-  branch: new Set(['id', 'type', 'cases', 'elseActions', 'onUnknown']),
-  selectBind: new Set(['id', 'type', 'bindKey', 'targetKind', 'candidates', 'filter', 'sortBy', 'tieBreakInstanceIds', 'onEmpty']),
-  useSkill: new Set(['id', 'type', 'actor', 'skillSlot', 'target', 'choice', 'onUnavailable']),
-  masterSkill: new Set(['id', 'type', 'skillSlot', 'target', 'onUnavailable']),
+  branch: new Set(['id', 'type', 'branches', 'routes', 'defaultBranchId', 'onUnknown']),
+  useSkill: new Set(['id', 'type', 'actor', 'skillSlot', 'target', 'choice', 'onUnavailable', 'handEffects']),
+  masterSkill: new Set(['id', 'type', 'skillSlot', 'target', 'onUnavailable', 'handEffects']),
   switchTarget: new Set(['id', 'type', 'strategy', 'enemySlot']),
   orderChange: new Set(['id', 'type', 'starting', 'sub']),
   shuffle: new Set(['id', 'type', 'skillSource', 'actor', 'skillSlot', 'maxPerBattle', 'maxPerWave']),
-  pickCards: new Set(['id', 'type', 'slots', 'preferences', 'allowAutoFillEmptySlots']),
+  pickCards: new Set(['id', 'type', 'rules', 'defaultPick', 'onUnknown', 'expectedNextWave']),
   callGroup: new Set(['id', 'type', 'groupId', 'frequency']),
   waitState: new Set(['id', 'type', 'targetState', 'maxRereads']),
   waitNextTurn: new Set(['id', 'type', 'maxTurns', 'cardPolicy', 'pickCards']),
@@ -491,6 +503,14 @@ function hasUnknownMemberRefKeys(ref: unknown): boolean {
 function hasUnknownCardSlotReqKeys(slot: unknown): boolean {
   if (!isObject(slot) || hasUnknownKeys(slot, knownCardSlotReqKeys)) return true;
   if ('member' in slot && slot.member !== undefined && hasUnknownMemberRefKeys(slot.member)) return true;
+  return false;
+}
+
+function hasUnknownCardPickSelectionKeys(selection: unknown): boolean {
+  if (!isObject(selection) || hasUnknownKeys(selection, knownCardPickSelectionKeys)) return true;
+  if (!Array.isArray(selection.slots) || selection.slots.some((s) => hasUnknownCardSlotReqKeys(s))) {
+    return true;
+  }
   return false;
 }
 
@@ -521,22 +541,20 @@ function hasUnknownInstructionListKeys(list: ConditionalInstruction[]): boolean 
     const allow = knownInstructionKeysByType[inst.type];
     if (!allow || hasUnknownKeys(inst, allow)) return true;
     if (inst.type === 'branch') {
-      if (!Array.isArray(inst.cases)) return true;
-      for (const c of inst.cases) {
-        if (hasUnknownKeys(c, knownCondCaseKeys)) return true;
-        if (hasUnknownConditionKeys(c.condition)) return true;
-        if (hasUnknownInstructionListKeys(c.actions)) return true;
+      if (!Array.isArray(inst.branches)) return true;
+      for (const b of inst.branches) {
+        if (hasUnknownKeys(b, knownCondBranchTargetKeys)) return true;
+        if (hasUnknownInstructionListKeys(b.actions)) return true;
       }
-      if (inst.elseActions && hasUnknownInstructionListKeys(inst.elseActions)) return true;
+      if (!Array.isArray(inst.routes)) return true;
+      for (const route of inst.routes) {
+        if (hasUnknownKeys(route, knownCondBranchRouteKeys)) return true;
+        if (hasUnknownConditionKeys(route.when)) return true;
+      }
       if (inst.onUnknown) {
         if (hasUnknownKeys(inst.onUnknown, knownUnknownHandlerKeys)) return true;
         if (inst.onUnknown.actions && hasUnknownInstructionListKeys(inst.onUnknown.actions)) return true;
       }
-    } else if (inst.type === 'selectBind') {
-      if (inst.candidates !== undefined && (!Array.isArray(inst.candidates) || inst.candidates.some((c) => hasUnknownMemberRefKeys(c)))) return true;
-      if (inst.filter && hasUnknownConditionKeys(inst.filter)) return true;
-      if (inst.sortBy && (!isObject(inst.sortBy) || hasUnknownKeys(inst.sortBy, knownSortByKeys))) return true;
-      if (inst.onEmpty && hasUnknownInstructionListKeys(inst.onEmpty)) return true;
     } else if (inst.type === 'useSkill') {
       if (hasUnknownMemberRefKeys(inst.actor)) return true;
       if (inst.target != null && hasUnknownMemberRefKeys(inst.target)) return true;
@@ -547,17 +565,27 @@ function hasUnknownInstructionListKeys(list: ConditionalInstruction[]): boolean 
     } else if (inst.type === 'shuffle') {
       if (inst.actor !== undefined && hasUnknownMemberRefKeys(inst.actor)) return true;
     } else if (inst.type === 'pickCards') {
-      if (!Array.isArray(inst.slots) || inst.slots.some((s) => hasUnknownCardSlotReqKeys(s))) return true;
-    } else if (inst.type === 'waitNextTurn') {
-      if (inst.pickCards) {
-        if (
-          !isObject(inst.pickCards) ||
-          hasUnknownKeys(inst.pickCards, knownWaitPickCardsKeys) ||
-          !Array.isArray(inst.pickCards.slots) ||
-          inst.pickCards.slots.some((s) => hasUnknownCardSlotReqKeys(s))
-        ) {
-          return true;
+      if (inst.rules !== undefined) {
+        if (!Array.isArray(inst.rules)) return true;
+        for (const rule of inst.rules) {
+          if (hasUnknownKeys(rule, knownCardPickRuleKeys)) return true;
+          if (rule.when && hasUnknownConditionKeys(rule.when)) return true;
+          if (hasUnknownCardPickSelectionKeys(rule.pick)) return true;
         }
+      }
+      if (!isObject(inst.defaultPick) || typeof inst.defaultPick.kind !== 'string') return true;
+      const defAllow = knownCardPickDefaultKeysByKind[inst.defaultPick.kind];
+      if (!defAllow || hasUnknownKeys(inst.defaultPick, defAllow)) return true;
+      if (inst.defaultPick.kind === 'pick' && hasUnknownCardPickSelectionKeys(inst.defaultPick.pick)) {
+        return true;
+      }
+      if (inst.onUnknown) {
+        if (hasUnknownKeys(inst.onUnknown, knownUnknownHandlerKeys)) return true;
+        if (inst.onUnknown.actions && hasUnknownInstructionListKeys(inst.onUnknown.actions)) return true;
+      }
+    } else if (inst.type === 'waitNextTurn') {
+      if (inst.pickCards && hasUnknownCardPickSelectionKeys(inst.pickCards)) {
+        return true;
       }
     } else if (inst.type === 'followUp') {
       if (hasUnknownInstructionListKeys(inst.actions)) return true;
@@ -574,6 +602,13 @@ function hasUnknownConditionalBattleKeys(plan: ConditionalBattlePlan): boolean {
   for (const turn of plan.turns) {
     if (hasUnknownKeys(turn, knownCondTurnKeys)) return true;
     if (hasUnknownInstructionListKeys(turn.actions)) return true;
+    if (turn.merges !== undefined) {
+      if (!Array.isArray(turn.merges)) return true;
+      for (const merge of turn.merges) {
+        if (hasUnknownKeys(merge, knownCondBranchMergeKeys)) return true;
+        if (hasUnknownInstructionListKeys(merge.actions)) return true;
+      }
+    }
   }
   if (plan.groups) {
     for (const group of Object.values(plan.groups)) {

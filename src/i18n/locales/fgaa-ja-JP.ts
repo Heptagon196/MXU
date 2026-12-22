@@ -971,8 +971,10 @@ export default {
     battleLiveSimExecuteTurn: 'カードを確定してこのターンを模擬',
     battleLiveSimImport: '模擬手順を設定へ書き戻す',
     editorUiGroup: 'バトルエディタ UI',
-    classicEditorLabel: 'クラシック FGA 簡易スキルエディタを使用',
-    classicEditorDesc: 'オンにすると従来の記号グリッド画面に戻します。既定オフ（FGO 実機風バトル画面エディタ）。',
+    stageThemeLabel: 'バトルエディタ配色テーマ',
+    stageThemeDesc: 'FGAA バトルステージの配色を切り替えます。既定はアプリテーマに追従し、クラシック FGA 配色も選択できます。',
+    stageThemeDefault: 'アプリテーマに追従（既定）',
+    stageThemeClassic: 'クラシック FGA 配色',
   },
   preferences: {
     decreaseDelay: '遅延を減らす',

@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, Redo2, Swords, Trash2, Undo2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Crown,
+  GripVertical,
+  Redo2,
+  Swords,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
 import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
 import type { FgaConfig } from './battleLibrary';
 import { FormationCustomPassives } from './FormationCustomPassives';
@@ -8,14 +17,23 @@ import { FormationAllowedSkills } from './FormationAllowedSkills';
 import { FormationExtraPassives } from './FormationExtraPassives';
 import { FormationClassBoards } from './FormationClassBoards';
 import { FormationSupportFilter } from './FormationSupportFilter';
+import { FormationChoicePills, FormationSliderControl } from './FormationTouchControls';
 import { FormationTurnWorkspace } from './FormationTurnWorkspace';
 import { FormationWorkspaceCheck } from './FormationWorkspaceCheck';
 import { CatalogPicker } from './CatalogPicker';
 import { SkillEditor } from './SkillEditor';
 import { FgoAssetImage } from './FgoAssetImage';
 import { queryChaldeaCatalog, type CatalogEntry, type CatalogKind } from './chaldeaCatalog';
-import type { ChaldeaRegion } from './chaldeaConfig';
-import { emptyFormation, chooseFormationServant, chooseFormationCe, swapFormationSlots, servantStatRanges, type Formation } from './formation';
+import { chaldeaConfigKey, readChaldeaConfig, type ChaldeaRegion } from './chaldeaConfig';
+import {
+  emptyFormation,
+  chooseFormationServantWithDefaults,
+  chooseFormationCeWithDefaults,
+  chooseExtraEquipWithDefaults,
+  swapFormationSlots,
+  servantStatRanges,
+  type Formation,
+} from './formation';
 import { swapSlotMeta } from './actionRoster';
 import { calculatePartyCost } from './partyCost';
 import {
@@ -30,7 +48,8 @@ import {
   defaultSlotMeta,
   emptyExtendedSupportCriteria,
   emptyPartyEditorConfig,
-  resolveEffectiveSupportSummary,
+  partyEditorConfigKey,
+  readPartyEditorConfig,
   setSupportCriteriaServant,
   type PartyEditorConfig,
 } from './partyEditorConfig';
@@ -38,7 +57,11 @@ import {
   analyzeMysticCodeClear,
   applyFormSwitch,
   applyMysticCodeClear,
+  applyRegionDefaultVersionsToSlot,
   buildFormDescriptorsFromCatalog,
+  defaultNpFromCatalogEntry,
+  defaultSkillsFromCatalogEntry,
+  formatVersionChoiceLabel,
   previewFormSwitch,
   resolveDisplayedFormVersions,
 } from './formationForms';
@@ -50,6 +73,24 @@ interface EditorSnapshot {
   formation: Formation;
   partyEditor: PartyEditorConfig;
   skillCommand: string;
+}
+
+type MemberTab = 'servant' | 'equipment' | 'cardsAndBoards' | 'supportFilter' | 'other';
+
+const MEMBER_TABS: readonly MemberTab[] = [
+  'servant',
+  'equipment',
+  'cardsAndBoards',
+  'supportFilter',
+  'other',
+];
+
+function normalizeMemberTab(tab?: string): MemberTab {
+  if (tab === 'equipment') return 'equipment';
+  if (tab === 'cards' || tab === 'cardsAndBoards') return 'cardsAndBoards';
+  if (tab === 'supportFilter') return 'supportFilter';
+  if (tab === 'advanced' || tab === 'other') return 'other';
+  return 'servant';
 }
 
 export function FormationEditor({ initial, initialPartyEditor, legacyConfig, region, onSave, onClose }: {
@@ -67,6 +108,9 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
 }) {
   const { t } = useTranslation('fgaa');
   const root = useRef<HTMLDivElement>(null);
+  const pendingAutoBoardsRef = useRef<Map<number, number>>(new Map());
+  const pendingAutoVersionsRef = useRef<Map<number, number>>(new Map());
+  const loadedRegionRef = useRef<ChaldeaRegion>(region);
 
   const [history, setHistory] = useState<EditorSnapshot[]>(() => {
     const formation = structuredClone(initial ?? emptyFormation());
@@ -79,13 +123,32 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
   const [cursor, setCursor] = useState(0);
   const [active, setActive] = useState(0);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('party');
-  const [dragState, setDragState] = useState<{ kind: 'member' | 'ce'; from: number } | null>(null);
+  const [pointerDrag, setPointerDrag] = useState<{
+    kind: 'member' | 'ce';
+    from: number;
+    over: number | null;
+    x: number;
+    y: number;
+    label: string;
+  } | null>(null);
+  const dragSessionRef = useRef<{
+    kind: 'member' | 'ce';
+    from: number;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    active: boolean;
+    over: number | null;
+    label: string;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
   const [dragError, setDragError] = useState<string | null>(null);
   const [memberOpen, setMemberOpen] = useState(false);
-  const [memberTab, setMemberTab] = useState('attributes');
+  const [memberTab, setMemberTab] = useState<MemberTab>('servant');
   const [battleStageOpen, setBattleStageOpen] = useState(false);
   const [formSwitchTargetId, setFormSwitchTargetId] = useState<number | null>(null);
   const [mcClearOpen, setMcClearOpen] = useState(false);
+
   const closePage = () => {
     if (battleStageOpen) { setBattleStageOpen(false); return; }
     if (formSwitchTargetId !== null) { setFormSwitchTargetId(null); return; }
@@ -94,7 +157,13 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
     onClose();
   };
   useModalFocusTrap({ containerRef: root, onEscape: closePage });
-  const openMember = (index: number, tab = 'attributes') => { setWorkspaceTab('party'); setActive(index); setMemberTab(tab); setMemberOpen(true); };
+
+  const openMember = (index: number, tab = 'servant') => {
+    setWorkspaceTab('party');
+    setActive(index);
+    setMemberTab(normalizeMemberTab(tab));
+    setMemberOpen(true);
+  };
 
   const [picker, setPicker] = useState<'servant' | 'craftEssence' | 'mysticCode' | 'commandCode' | null>(null);
   const [supportPicker, setSupportPicker] = useState<'servant' | 'normalCe' | 'extraCe' | null>(null);
@@ -106,6 +175,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
   const draft = snapshot.formation;
   const partyEditor = snapshot.partyEditor;
   const slot = draft.slots[active];
+
   const supportCriteriaServantIds = [
     partyEditor.formationSupportCriteria?.servantId,
     partyEditor.customSupportCriteria?.servantId,
@@ -128,6 +198,10 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
   ]);
   useEffect(() => {
     const controller = new AbortController();
+    if (loadedRegionRef.current !== region) {
+      loadedRegionRef.current = region;
+      setEntries({});
+    }
     const ids: [CatalogKind, number[]][] = [
       ['servant', [...draft.slots.flatMap(s => [s.svtId, s.transformId].flatMap(id => id ? [id] : [])), ...supportCriteriaServantIds]],
       ['craftEssence', [...draft.slots.flatMap(s => [s.ceId, s.bondEquip?.id, s.rewardEquip?.id].flatMap(id => id ? [id] : [])), ...supportCriteriaCeIds]],
@@ -143,6 +217,62 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
     return () => controller.abort();
     // The identity signature intentionally excludes growth edits.
   }, [signature, region]);
+
+  // Auto-fill ordinary class score board to max once a newly selected servant's catalog metadata loads.
+  useEffect(() => {
+    if (pendingAutoBoardsRef.current.size === 0 && pendingAutoVersionsRef.current.size === 0) return;
+    const readyBoardUpdates: { slotIdx: number; svtId: number; squares: number[] }[] = [];
+    for (const [slotIdx, expectedSvtId] of [...pendingAutoBoardsRef.current.entries()]) {
+      const entry = entries[`servant:${expectedSvtId}`];
+      if (!entry || entry.classBoards === undefined) continue;
+      pendingAutoBoardsRef.current.delete(slotIdx);
+      const ordinaryBoard = entry.classBoards.find((b) => !b.grand);
+      if (ordinaryBoard && ordinaryBoard.squares.length > 0) {
+        readyBoardUpdates.push({
+          slotIdx,
+          svtId: expectedSvtId,
+          squares: [...new Set(ordinaryBoard.squares.map((sq) => sq.id))],
+        });
+      }
+    }
+    const readyVersionUpdates: { slotIdx: number; svtId: number; entry: CatalogEntry }[] = [];
+    for (const [slotIdx, expectedSvtId] of [...pendingAutoVersionsRef.current.entries()]) {
+      const entry = entries[`servant:${expectedSvtId}`];
+      if (!entry || (entry.skillChoices === undefined && entry.npChoices === undefined)) continue;
+      pendingAutoVersionsRef.current.delete(slotIdx);
+      if ((entry.skillChoices && entry.skillChoices.length > 0) || (entry.npChoices && entry.npChoices.length > 0)) {
+        readyVersionUpdates.push({ slotIdx, svtId: expectedSvtId, entry });
+      }
+    }
+    if (readyBoardUpdates.length === 0 && readyVersionUpdates.length === 0) return;
+    setHistory((prev) => {
+      const currentSnap = prev[cursor];
+      if (!currentSnap) return prev;
+      let changed = false;
+      const nextSnap = structuredClone(currentSnap);
+      for (const upd of readyBoardUpdates) {
+        const target = nextSnap.formation.slots[upd.slotIdx];
+        if (target && target.svtId === upd.svtId && (target.classBoardSquares?.length ?? 0) === 0) {
+          target.classBoardSquares = upd.squares;
+          changed = true;
+        }
+      }
+      for (const upd of readyVersionUpdates) {
+        const target = nextSnap.formation.slots[upd.slotIdx];
+        if (target && target.svtId === upd.svtId && !target.transformId) {
+          const applied = applyRegionDefaultVersionsToSlot(target, upd.entry, { onlyUnconfirmed: true });
+          if (applied.changed) {
+            nextSnap.formation.slots[upd.slotIdx] = applied.slot;
+            changed = true;
+          }
+        }
+      }
+      if (!changed) return prev;
+      const copy = [...prev];
+      copy[cursor] = nextSnap;
+      return copy;
+    });
+  }, [entries, cursor]);
 
   // Fetch transformed form metadata whenever a base servant entry exposes a transformId not yet loaded.
   const missingTransformIds = [...new Set(
@@ -176,11 +306,9 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
   };
   const edit = (change: (value: Formation) => void) => commit((s) => change(s.formation));
   const editParty = (change: (value: PartyEditorConfig) => void) => commit((s) => change(s.partyEditor));
-  const name = (kind: CatalogKind, id: number | null) => id === null ? t('formation.empty') : entries[`${kind}:${id}`]?.name ?? `ID ${id}`;
-  const image = (kind: CatalogKind, id: number | null) => {
-    const entry = entries[`${kind}:${id}`];
-    return entry?.icon ? <img src={entry.icon} alt="" onError={e => { e.currentTarget.style.visibility = 'hidden'; }} /> : <span aria-hidden="true">＋</span>;
-  };
+  const name = (kind: CatalogKind, id: number | null) =>
+    id === null ? t('formation.empty') : entries[`${kind}:${id}`]?.name ?? `ID ${id}`;
+
   const slotMetas = partyEditor.slots ?? defaultSlotMeta(draft.supportSlot);
   const effectiveLegacyConfig: FgaConfig = {
     ...(legacyConfig ?? {}),
@@ -192,7 +320,6 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
     partyEditor.costLimit ?? null,
     slotMetas.map((m) => m.memberType),
   );
-  const supportSummary = resolveEffectiveSupportSummary(effectiveLegacyConfig, partyEditor, draft);
   const checkReport = buildWorkspaceCheckReport({
     formation: draft,
     partyEditor,
@@ -252,16 +379,13 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
     });
     setMcClearOpen(false);
   };
-  const handleDropSwap = (targetKind: 'member' | 'ce', targetIndex: number) => {
-    if (!dragState) return;
-    const source = dragState;
-    setDragState(null);
-    if (source.from === targetIndex) return;
-    if (source.kind !== targetKind) return;
+
+  const performSlotSwap = (kind: 'member' | 'ce', from: number, to: number) => {
+    if (from === to) return;
     const result =
-      source.kind === 'member'
-        ? swapPartyMembers(draft, partyEditor, source.from, targetIndex)
-        : swapPartyCraftEssences(draft, partyEditor, source.from, targetIndex);
+      kind === 'member'
+        ? swapPartyMembers(draft, partyEditor, from, to)
+        : swapPartyCraftEssences(draft, partyEditor, from, to);
     if (!result.ok) {
       setDragError(result.reason);
       return;
@@ -272,758 +396,1620 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
       s.partyEditor = result.partyEditor;
     });
   };
+
+  const resolveSlotUnderPoint = (clientX: number, clientY: number): number | null => {
+    const el = document.elementFromPoint(clientX, clientY);
+    const card = el?.closest<HTMLElement>('[data-slot-index]');
+    if (!card) return null;
+    const idx = Number(card.dataset.slotIndex);
+    return Number.isInteger(idx) && idx >= 0 && idx < 6 ? idx : null;
+  };
+
+  const startSlotPointerDown = (
+    event: React.PointerEvent<HTMLButtonElement>,
+    kind: 'member' | 'ce',
+    index: number,
+    label: string,
+  ) => {
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    setDragError(null);
+    dragSessionRef.current = {
+      kind,
+      from: index,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      active: false,
+      over: null,
+      label,
+    };
+  };
+
+  const handleSlotPointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const sess = dragSessionRef.current;
+    if (!sess || sess.pointerId !== event.pointerId) return;
+    const dx = event.clientX - sess.startX;
+    const dy = event.clientY - sess.startY;
+    if (!sess.active) {
+      if (Math.hypot(dx, dy) < 8) return;
+      sess.active = true;
+      suppressClickRef.current = true;
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // Synthetic pointer events in tests may not support capture.
+      }
+    }
+    const over = resolveSlotUnderPoint(event.clientX, event.clientY);
+    sess.over = over;
+    setPointerDrag({
+      kind: sess.kind,
+      from: sess.from,
+      over,
+      x: event.clientX,
+      y: event.clientY,
+      label: sess.label,
+    });
+  };
+
+  const finishSlotPointer = (event: React.PointerEvent<HTMLButtonElement>, cancelled: boolean) => {
+    const sess = dragSessionRef.current;
+    if (!sess || sess.pointerId !== event.pointerId) return;
+    dragSessionRef.current = null;
+    if (sess.active) {
+      try {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+      } catch {
+        // Ignore release errors on detached elements.
+      }
+      const target = cancelled ? null : resolveSlotUnderPoint(event.clientX, event.clientY) ?? sess.over;
+      setPointerDrag(null);
+      if (target !== null && target !== sess.from) {
+        performSlotSwap(sess.kind, sess.from, target);
+      }
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 0);
+    }
+  };
+
+  const handleOverviewCardTap = (kind: 'member' | 'ce', index: number) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    openMember(index, kind === 'ce' ? 'equipment' : 'servant');
+  };
+
   const handleCheckJump = (jump: WorkspaceCheckJump) => {
     setWorkspaceTab(jump.tab);
     if (jump.slotIndex !== undefined) {
-      openMember(jump.slotIndex, jump.memberTab ?? 'attributes');
+      openMember(jump.slotIndex, jump.memberTab ?? 'servant');
     } else {
       setMemberOpen(false);
     }
   };
-  return <ModalPortal><div ref={root} className="fgaa-formation" data-member-open={memberOpen} role="dialog" aria-modal="true" aria-label={t('formation.title')}
-    onContextMenu={event => { if (!picker && !supportPicker && formSwitchTargetId === null && !mcClearOpen) { event.preventDefault(); closePage(); } }}>
-    <header>
-      <button type="button" className="formation-ghost-btn" onClick={closePage}>
-        <ArrowLeft size={16} />
-        <span>{t(memberOpen ? 'formation.backToTeam' : 'formation.cancel')}</span>
-      </button>
-      <h1>{memberOpen ? name('servant', slot.svtId) : t('formation.title')}</h1>
-      <button
-        type="button"
-        className="formation-icon-btn"
-        aria-label={t('formation.undo')}
-        title={t('formation.undo')}
-        disabled={cursor === 0}
-        onClick={() => setCursor(cursor - 1)}
+
+  const activeSvtId = slot.transformId || slot.svtId;
+  const activeSvtEntry = activeSvtId ? entries[`servant:${activeSvtId}`] : undefined;
+  const activeCeEntry = slot.ceId ? entries[`craftEssence:${slot.ceId}`] : undefined;
+  const activeBondCeEntry = slot.bondEquip?.id ? entries[`craftEssence:${slot.bondEquip.id}`] : undefined;
+  const activeRewardCeEntry = slot.rewardEquip?.id ? entries[`craftEssence:${slot.rewardEquip.id}`] : undefined;
+  const activeIsSupport = draft.supportSlot === active;
+  const activeIsStoryNpc = activeIsSupport && slotMetas[active]?.memberType === 'story_npc';
+  const showGrandExtraSlotsInAnchor = Boolean(
+    slot.grandSvt || slot.bondEquip?.id || slot.rewardEquip?.id,
+  );
+  const activeSkillSummary = slot.skillLvs.map((v) => (v == null ? '-' : String(v))).join('/');
+
+  const openCePicker = (target: 'normal' | 'bondEquip' | 'rewardEquip') => {
+    setEquipTarget(target);
+    setMemberTab('equipment');
+    setPicker('craftEssence');
+  };
+
+  return (
+    <ModalPortal>
+      <div
+        ref={root}
+        className="fgaa-formation"
+        data-member-open={memberOpen}
+        data-native-insets={'__FGAA_ANDROID__' in window ? 'true' : undefined}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('formation.title')}
+        onContextMenu={event => {
+          if (!picker && !supportPicker && formSwitchTargetId === null && !mcClearOpen && !battleStageOpen) {
+            event.preventDefault();
+            closePage();
+          }
+        }}
       >
-        <Undo2 size={16} />
-      </button>
-      <button
-        type="button"
-        className="formation-icon-btn"
-        aria-label={t('formation.redo')}
-        title={t('formation.redo')}
-        disabled={cursor === history.length - 1}
-        onClick={() => setCursor(cursor + 1)}
-      >
-        <Redo2 size={16} />
-      </button>
-      {!memberOpen && (
-        <button
-          type="button"
-          className="formation-icon-btn"
-          aria-label={t('formation.remove')}
-          title={t('formation.remove')}
-          onClick={() => onSave(null)}
-        >
-          <Trash2 size={15} />
-        </button>
-      )}
-      <button
-        type="button"
-        className="confirm"
-        onClick={() => onSave(draft, version, partyEditor, snapshot.skillCommand)}
-      >
-        {t('formation.save')}
-      </button>
-    </header>
-    {!memberOpen && (
-      <nav className="formation-workspace-tabs" aria-label={t('formation.title')}>
-        {(['party', 'turns', 'check'] as const).map((tab) => (
+        <header className="fgaa-formation-header">
           <button
             type="button"
-            key={tab}
-            aria-current={workspaceTab === tab ? 'page' : undefined}
-            onClick={() => setWorkspaceTab(tab)}
+            className="formation-ghost-btn formation-back-btn"
+            aria-label={t(memberOpen ? 'formation.backToTeam' : 'formation.cancel')}
+            onClick={closePage}
           >
-            {t(`formation.workspace.tabs.${tab}`)}
-            {tab === 'check' && checkReport.blocking.length > 0 && ` (${checkReport.blocking.length})`}
+            <ArrowLeft size={16} />
+            <span>{t(memberOpen ? 'formation.backToTeam' : 'formation.cancel')}</span>
           </button>
-        ))}
-      </nav>
-    )}
-    <div className="fgaa-formation-scroll">
-      <div className="fgaa-formation-container">
-      {!memberOpen && workspaceTab === 'party' && <><p className="formation-notice">{t('formation.workspace.dragHint')}</p>
-      {dragError && (
-        <p role="alert" className="formation-warning">
-          {t(`formation.workspace.dragErrors.${dragError}`, { defaultValue: dragError })}
-        </p>
-      )}
-      <div className="formation-ranks"><strong>{t('formation.front')}</strong><strong>{t('formation.back')}</strong></div>
-      <div className="formation-team">
-        {draft.slots.map((member, index) => {
-          const activeSvtId = member.transformId || member.svtId;
-          const svtEntry = activeSvtId ? entries[`servant:${activeSvtId}`] : undefined;
-          const ceEntry = member.ceId ? entries[`craftEssence:${member.ceId}`] : undefined;
-          const isSupport = draft.supportSlot === index;
-          const isStoryNpc = isSupport && slotMetas[index]?.memberType === 'story_npc';
-          const skillText = member.skillLvs.map((v) => (v == null ? '-' : String(v))).join('/');
-          const svtCost = isSupport ? 0 : svtEntry?.cost ?? null;
-          const ceCost = isSupport ? 0 : ceEntry?.cost ?? null;
-          const deckCards = svtEntry?.cards && svtEntry.cards.length > 0 ? svtEntry.cards : [];
-          return (
-            <article
-              key={index}
-              className="fgo-party-card"
-              data-rank={index < 3 ? 'front' : 'back'}
-              data-active={active === index}
-              data-support={isSupport}
-            >
-              <button type="button" className="formation-position" onClick={() => openMember(index)} aria-pressed={active === index}>
-                <span>{t('formation.position', { number: index + 1 })}</span>
-                {isSupport && (
-                  <b className="fgo-party-card-support-tag">
-                    {isStoryNpc ? t('formation.storyNpc') : t('formation.support')}
-                  </b>
-                )}
-              </button>
-              <button
-                type="button"
-                className="formation-portrait"
-                data-filled={member.svtId !== null}
-                draggable
-                data-drag-kind="member"
-                onDragStart={() => { setDragError(null); setDragState({ kind: 'member', from: index }); }}
-                onDragOver={(e) => { if (dragState?.kind === 'member') e.preventDefault(); }}
-                onDrop={(e) => { e.preventDefault(); handleDropSwap('member', index); }}
-                onDragEnd={() => setDragState(null)}
-                onClick={() => { openMember(index); }}
-                aria-label={t('formation.chooseServant', { number: index + 1 })}
-              >
-                {svtEntry?.classIcon && (
-                  <FgoAssetImage src={svtEntry.classIcon} className="fgo-party-class-badge" />
-                )}
-                {typeof svtEntry?.rarity === 'number' && svtEntry.rarity > 0 && (
-                  <span className="fgo-party-stars" aria-hidden="true">
-                    {'★'.repeat(Math.min(svtEntry.rarity, 5))}
-                  </span>
-                )}
-                {member.svtId !== null ? (
-                  <FgoAssetImage
-                    src={svtEntry?.narrowFigure}
-                    fallbackSrc={svtEntry?.icon}
-                    className="fgo-party-portrait-img"
-                    fallback={<span className="fgo-party-empty-plus" aria-hidden="true">＋</span>}
-                  />
-                ) : (
-                  <span className="fgo-party-empty-plus" aria-hidden="true">＋</span>
-                )}
-                <div className="fgo-party-portrait-overlay">
-                  {member.svtId !== null && (
-                    <div className="fgo-party-skills-np">
-                      <span>{skillText}</span>
-                      {member.tdLv !== null && <span>NP{member.tdLv}</span>}
-                    </div>
-                  )}
-                  <small>{name('servant', member.svtId)}</small>
-                </div>
-              </button>
-              <button
-                type="button"
-                className="formation-equip"
-                data-filled={member.ceId !== null}
-                draggable
-                data-drag-kind="ce"
-                onDragStart={() => { setDragError(null); setDragState({ kind: 'ce', from: index }); }}
-                onDragOver={(e) => { if (dragState?.kind === 'ce') e.preventDefault(); }}
-                onDrop={(e) => { e.preventDefault(); handleDropSwap('ce', index); }}
-                onDragEnd={() => setDragState(null)}
-                onClick={() => { openMember(index, 'equipment'); }}
-                aria-label={t('formation.chooseCe', { number: index + 1 })}
-              >
-                {member.ceLimitBreak && <span className="fgo-party-mlb-star">MLB</span>}
-                {member.ceId !== null && (
-                  <FgoAssetImage
-                    src={ceEntry?.equipFace}
-                    fallbackSrc={ceEntry?.icon}
-                    fallback={<span aria-hidden="true">＋</span>}
-                  />
-                )}
-                <small>{member.ceId !== null ? name('craftEssence', member.ceId) : `+ ${t('catalog.kinds.craftEssence')}`}</small>
-              </button>
-              <div className="fgo-party-stat-strip">
-                <span>{member.lv !== null ? `Lv.${member.lv}` : 'Lv.—'}</span>
-                {deckCards.length > 0 && (
-                  <span className="fgo-party-deck-pips" aria-hidden="true">
-                    {deckCards.slice(0, 5).map((card, ci) => (
-                      <span key={ci} className="fgo-deck-pip" data-card={card} />
-                    ))}
-                  </span>
-                )}
-                <span>
-                  {isSupport
-                    ? 'COST 0'
-                    : svtCost !== null || ceCost !== null
-                      ? `${svtCost ?? '?'}+${ceCost ?? 0}`
-                      : '—'}
-                </span>
-              </div>
-            </article>
-          );
-        })}
-      </div>
-      <section className="formation-cost-bar" aria-label={t('formation.cost.title')}>
-        <div className="formation-cost-row">
-          <strong>
-            {costSummary.limit !== null
-              ? t('formation.cost.withLimit', { total: costSummary.knownTotal, limit: costSummary.limit })
-              : t('formation.cost.knownTotal', { total: costSummary.knownTotal })}
-          </strong>
-          <label>
-            {t('formation.cost.limit')}
-            <input
-              type="number"
-              min={0}
-              max={999}
-              step={1}
-              value={partyEditor.costLimit ?? ''}
-              placeholder={t('formation.cost.limitPlaceholder')}
-              onChange={(e) => {
-                const raw = e.target.value;
-                if (raw === '') {
-                  editParty((p) => { p.costLimit = null; });
-                  return;
-                }
-                if (/^\d+$/.test(raw)) {
-                  const n = Number(raw);
-                  if (Number.isSafeInteger(n) && n >= 0 && n <= 999) {
-                    editParty((p) => { p.costLimit = n; });
-                  }
-                }
-              }}
-            />
-          </label>
-          {costSummary.remaining !== null && !costSummary.overLimit && (
-            <span className="formation-muted">
-              {t('formation.cost.remaining', { remaining: costSummary.remaining })}
-            </span>
-          )}
-          <span className="formation-muted">
-            {t('formation.cost.supportExcluded', { slot: costSummary.excludedSupportSlot + 1 })}
-          </span>
-        </div>
-        {costSummary.overLimit && (
-          <p role="alert" className="formation-warning">
-            {t('formation.cost.overLimit', { overflow: costSummary.overflowAmount })}
-          </p>
-        )}
-        {costSummary.hasUnknown && (
-          <div className="formation-warning" role="status">
-            <span>{t('formation.cost.unknownCount', { count: costSummary.unknownSources.length })}</span>
-            <ul className="formation-unknown-list">
-              {costSummary.unknownSources.map((src, idx) => (
-                <li key={`${src.slotIndex}:${src.kind}:${src.entityId}:${idx}`}>
-                  {t('formation.cost.unknownSlot', {
-                    slot: src.slotIndex + 1,
-                    kind: src.kind,
-                    id: src.entityId,
-                    reason: t(`formation.cost.reasons.${src.reason}`),
-                  })}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </section>
-      <section className="formation-panel" aria-label={t('formation.supportFilter.effectiveTitle')}>
-        <div className="formation-tools">
-          <strong>{t('formation.supportFilter.effectiveTitle')}</strong>
-          <button type="button" onClick={() => openMember(draft.supportSlot, 'supportFilter')}>
-            {t('formation.tabs.supportFilter')}
-          </button>
-        </div>
-        {supportSummary.source === 'legacy' && supportSummary.legacySummary ? (
-          <p className="formation-muted">
-            {t('formation.supportFilter.legacyActive', {
-              mode: supportSummary.legacySummary.mode,
-              supportClass: supportSummary.legacySummary.supportClass,
-              servants: supportSummary.legacySummary.servants.join(', ') || t('formation.supportFilter.unlimited'),
-              ces: supportSummary.legacySummary.craftEssences.join(', ') || t('formation.supportFilter.unlimited'),
-            })}
-          </p>
-        ) : (
-          supportSummary.activeCriteria && (
-            <p className="formation-muted">
-              {t('formation.supportFilter.extendedActive', {
-                source: t(`formation.supportFilter.sources.${supportSummary.source}`),
-                memberType: t(`formation.memberTypes.${supportSummary.activeCriteria.memberType}`),
-                servant: supportSummary.activeCriteria.servantId === null
-                  ? t('formation.supportFilter.anyServant')
-                  : name('servant', supportSummary.activeCriteria.servantId),
-                tab: t(`formation.supportFilter.classTabs.${supportSummary.activeCriteria.classTab}`),
-              })}
-            </p>
-          )
-        )}
-        {supportSummary.requiresExtendedRuntime && supportSummary.unsupportedReasons.length === 0 && !supportSummary.issues.some((i) => i.severity === 'error') && (
-          <p role="status" className="formation-ready-badge">
-            {t('formation.supportFilter.hostRuntimeReady')}
-          </p>
-        )}
-        {supportSummary.requiresExtendedRuntime && (supportSummary.unsupportedReasons.length > 0 || supportSummary.issues.some((i) => i.severity === 'error')) && (
-          <p role="alert" className="formation-warning">
-            {t('formation.supportFilter.runtimeUnsupported')}
-          </p>
-        )}
-      </section>
-      <section className="formation-master">
-        {draft.mysticCode.id && (
-          <FgoAssetImage
-            src={entries[`mysticCode:${draft.mysticCode.id}`]?.masterFace}
-            fallbackSrc={entries[`mysticCode:${draft.mysticCode.id}`]?.icon}
-            className="fgo-master-bar-avatar"
-          />
-        )}
-        <button type="button" onClick={() => setPicker('mysticCode')}>{t('formation.master')}：{name('mysticCode', draft.mysticCode.id)}</button>
-        <label>{t('formation.masterLevel')}<input type="number" min={1} max={10} value={draft.mysticCode.level ?? ''} placeholder={t('formation.unconfirmed')}
-          onChange={e => { const n = e.target.value === '' ? null : Number(e.target.value); if (n === null || Number.isInteger(n) && n >= 1 && n <= 10) edit(v => { v.mysticCode.level = n; }); }} /></label>
-        {draft.mysticCode.id !== null && (
-          <button type="button" onClick={() => setMcClearOpen(true)}>
-            {t('formation.mysticCodeClear.button')}
-          </button>
-        )}
-        {draft.mysticCode.id === null && (
-          <span className="formation-muted">{t('formation.mysticCodeClear.unsetSimHint')}</span>
-        )}
-        <button
-          type="button"
-          className="confirm ml-auto"
-          onClick={() => setBattleStageOpen(true)}
-        >
-          <Swords size={15} />
-          <span>{t('skill.battleOpenInParty')}</span>
-        </button>
-      </section>
-      </>}
-      {!memberOpen && workspaceTab === 'turns' && (
-        <FormationTurnWorkspace
-          formation={draft}
-          partyEditor={partyEditor}
-          skillCommand={snapshot.skillCommand}
-          entries={entries}
-          report={checkReport}
-          region={region}
-          onCommit={commit}
-        />
-      )}
-      {!memberOpen && workspaceTab === 'check' && (
-        <FormationWorkspaceCheck
-          report={checkReport}
-          onJump={handleCheckJump}
-          formation={draft}
-          skillCommand={snapshot.skillCommand}
-          region={region}
-        />
-      )}
-      {memberOpen && <section className="formation-details" aria-label={t('formation.details')}>
-        <div className="formation-member-bar">
-          <h2>{t('formation.position', { number: active + 1 })}</h2>
-          <button type="button" disabled={draft.supportSlot === active} onClick={() => commit(s => {
-            const previousSupport = s.formation.supportSlot;
-            s.formation.supportSlot = active;
-            const metas = structuredClone(s.partyEditor.slots ?? defaultSlotMeta(previousSupport));
-            const previousType = metas[previousSupport]?.memberType === 'story_npc' ? 'story_npc' : 'player_support';
-            for (let i = 0; i < 6; i++) {
-              if (i === active) metas[i].memberType = previousType;
-              else metas[i].memberType = 'own';
-            }
-            s.partyEditor.slots = metas;
-          })}>{t('formation.makeSupport')}</button>
-          <label>{t('formation.swap')}<select aria-label={t('formation.swap')} value="" onChange={e => {
-            if (e.target.value === '') return;
-            const target = Number(e.target.value);
-            commit(s => {
-              Object.assign(s.formation, swapFormationSlots(s.formation, active, target));
-              const metas = s.partyEditor.slots ?? defaultSlotMeta(draft.supportSlot);
-              s.partyEditor.slots = swapSlotMeta(metas, active, target);
-            }); setActive(target);
-          }}><option value="">—</option>{draft.slots.map((_, i) => i !== active && <option key={i} value={i}>{i + 1}</option>)}</select></label>
-        </div>
-        <nav className="formation-member-tabs" aria-label={t('formation.details')}>
-          {['attributes', 'skills', 'equipment', 'cards', 'advanced', 'supportFilter'].map(tab => <button type="button" key={tab}
-            aria-current={memberTab === tab ? 'page' : undefined} onClick={() => setMemberTab(tab)}>{t(`formation.tabs.${tab}`)}</button>)}
-        </nav>
-        {memberTab === 'attributes' && <button type="button" className="formation-member-choice" onClick={() => setPicker('servant')}>
-          {image('servant', slot.svtId)}{t('formation.chooseServant', { number: active + 1 })} · {name('servant', slot.svtId)}
-        </button>}
-        <div className="formation-stats">
 
-          {memberTab === 'skills' && <label>{t('formation.form')}<select aria-label={t('formation.form')} value={slot.transformId ?? ''}
-            disabled={!slot.svtId} onChange={e => edit(v => {
-              const value = e.target.value === '' ? null : Number(e.target.value);
-              if (v.slots[active].transformId === value) return;
-              v.slots[active].transformId = value;
-              v.slots[active].skillIds = [null, null, null]; v.slots[active].tdId = null;
-            })}>
-            <option value="">{t('formation.unconfirmed')}</option>
-            <option value="0">{t('formation.baseForm')}</option>
-            {!!entries[`servant:${slot.svtId}`]?.transformId && <option value={entries[`servant:${slot.svtId}`].transformId}>
-              {t('formation.transformedForm')} · ID {entries[`servant:${slot.svtId}`].transformId}
-            </option>}
-            {!!slot.transformId && slot.transformId !== entries[`servant:${slot.svtId}`]?.transformId && <option value={slot.transformId}>ID {slot.transformId}</option>}
-          </select></label>}
-          {memberTab === 'skills' && availableForms.length > 1 && (
+          <h1 className="formation-header-title">
+            {memberOpen
+              ? `${t('formation.position', { number: active + 1 })} · ${name('servant', slot.svtId)}`
+              : t('formation.title')}
+          </h1>
+
+          {!memberOpen && (
+            <nav className="formation-workspace-tabs" aria-label={t('formation.title')}>
+              {(['party', 'turns', 'check'] as const).map((tab) => (
+                <button
+                  type="button"
+                  key={tab}
+                  aria-current={workspaceTab === tab ? 'page' : undefined}
+                  onClick={() => {
+                    setWorkspaceTab(tab);
+                  }}
+                >
+                  {t(`formation.workspace.tabs.${tab}`)}
+                  {tab === 'check' && checkReport.blocking.length > 0 && ` (${checkReport.blocking.length})`}
+                </button>
+              ))}
+            </nav>
+          )}
+
+          <div className="formation-header-actions">
             <button
               type="button"
-              onClick={() => {
-                const alt = availableForms.find((f) => f.formId !== (slot.transformId ?? 0)) ?? availableForms[0];
-                setFormSwitchTargetId(alt.formId);
-              }}
+              className="formation-icon-btn"
+              aria-label={t('formation.undo')}
+              title={t('formation.undo')}
+              disabled={cursor === 0}
+              onClick={() => setCursor(cursor - 1)}
             >
-              {t('formation.formSwitch.openButton')}
+              <Undo2 size={16} />
             </button>
-          )}
-          {memberTab === 'skills' && displayedFormVersions.usedExplicitImport && (
-            <p className="formation-muted">{t('formation.formSwitch.explicitImportNote')}</p>
-          )}
-          {memberTab === 'skills' && ([0, 1, 2, 'np'] as const).map(position => {
-            const np = position === 'np';
-            const id = np ? slot.tdId : slot.skillIds?.[position];
-            const entry = entries[`servant:${slot.transformId || slot.svtId}`];
-            const choices = np ? entry?.npChoices ?? [] : (entry?.skillChoices ?? []).filter(c => c.slot === position + 1);
-            const label = np ? t('formation.npVersion') : t('formation.skillVersion', { number: position + 1 });
-            return <label key={position}>{label}<select aria-label={label} value={id ?? ''} disabled={!slot.svtId}
-              onChange={e => edit(v => {
-                const value = e.target.value === '' ? null : Number(e.target.value);
-                if (np) v.slots[active].tdId = value;
-                else { v.slots[active].skillIds ??= [null, null, null]; v.slots[active].skillIds[position] = value; }
-              })}>
-              <option value="">{t('formation.unconfirmed')}</option>
-              {id && !choices.some(c => c.id === id) && <option value={id}>ID {id}</option>}
-              {choices.map(c => <option key={`${c.slot}:${c.id}`} value={c.id}>{t('formation.versionChoice', { name: c.name, status: c.strengthStatus, id: c.id })}</option>)}
-            </select></label>;
-          })}
-          {Object.entries(servantStatRanges).filter(([key]) => key === 'ceLv' ? memberTab === 'equipment' : memberTab === 'attributes').map(([key, [min, max]]) => <label key={key}>{t(`formation.stats.${key}`)}
-            <input type="number" min={min} max={max} step={1} value={slot[key] as number | null ?? ''} placeholder={t('formation.unconfirmed')}
-              onChange={e => { const n = e.target.value === '' ? null : Number(e.target.value); if (n === null || Number.isInteger(n) && n >= min && n <= max) edit(v => { v.slots[active][key] = n; }); }} />
-          </label>)}
-          {memberTab === 'attributes' && (['fixedAtk', 'fixedHp'] as const).map(key => <label key={key}>{t(`formation.${key}`)}
-            <input type="number" min={0} max={2147483647} step={1} value={slot[key] ?? ''} placeholder={t('formation.calculatedStat')}
-              onChange={e => { const n = e.target.value === '' ? null : Number(e.target.value); if (n === null || Number.isInteger(n) && n >= 0 && n <= 2147483647) edit(v => { v.slots[active][key] = n; }); }} />
-          </label>)}
-          {memberTab === 'attributes' && <p>{t('formation.fixedStatHint')}</p>}
-          {memberTab === 'equipment' && <><button type="button" onClick={() => { setEquipTarget('normal'); setPicker('craftEssence'); }}>{t('catalog.kinds.craftEssence')} · {name('craftEssence', slot.ceId)}</button><label>{t('formation.limitBreak')}<select value={slot.ceLimitBreak === null ? '' : String(slot.ceLimitBreak)} onChange={e => edit(v => { v.slots[active].ceLimitBreak = e.target.value === '' ? null : e.target.value === 'true'; })}>
-            <option value="">{t('formation.unconfirmed')}</option><option value="false">{t('formation.no')}</option><option value="true">{t('formation.yes')}</option>
-          </select></label>
-          </>}
-          {(['skillLvs', 'appendLvs', 'cardStrengthens'] as const).filter(key => memberTab === (key === 'cardStrengthens' ? 'cards' : 'skills')).map(key => slot[key].map((value, index) => <label key={`${key}:${index}`}>
-            {t(`formation.stats.${key}`, { number: index + 1 })}<input type="number" min={key === 'skillLvs' ? 1 : 0} max={key === 'cardStrengthens' ? 500 : 10}
-              value={value ?? ''} placeholder={t('formation.unconfirmed')} onChange={e => {
-                const n = e.target.value === '' ? null : Number(e.target.value);
-                if (n === null || Number.isInteger(n) && n >= (key === 'skillLvs' ? 1 : 0) && n <= (key === 'cardStrengthens' ? 500 : 10)) edit(v => { v.slots[active][key][index] = n; });
-              }} />
-          </label>))}
-        </div>
-        {memberTab === 'advanced' && <><div className="formation-stats">
-          <label>{t('formation.grandSvt')}<select aria-label={t('formation.grandSvt')} value={String(slot.grandSvt ?? false)} onChange={e => edit(v => { v.slots[active].grandSvt = e.target.value === 'true'; })}>
-            <option value="false">{t('formation.no')}</option><option value="true">{t('formation.yes')}</option>
-          </select></label>
-        </div>
-        <label>{t('formation.grandBondEquipSkillChange')}<select aria-label={t('formation.grandBondEquipSkillChange')} value={String(slot.grandBondEquipSkillChange ?? false)}
-          onChange={e => edit(v => { v.slots[active].grandBondEquipSkillChange = e.target.value === 'true'; })}>
-          <option value="false">{t('formation.no')}</option><option value="true">{t('formation.yes')}</option>
-        </select></label>
-        <FormationCustomPassives selected={slot.customPassives??[]} region={region} onVersion={setVersion} onChange={skills=>edit(v=>{v.slots[active].customPassives=skills;})}/>
-        <FormationAllowedSkills selected={slot.allowedExtraSkillIds??[]} entry={entries[`servant:${slot.transformId || slot.svtId}`]} onChange={ids=>edit(v=>{v.slots[active].allowedExtraSkillIds=ids;})}/>
-        <FormationExtraPassives selected={slot.extraPassiveIds??[]} entry={entries[`servant:${slot.transformId || slot.svtId}`]} onChange={ids=>edit(v=>{v.slots[active].extraPassiveIds=ids;})}/>
-        <FormationClassBoards slot={slot} entry={entries[`servant:${slot.transformId || slot.svtId}`]} onChange={value=>edit(v=>Object.assign(v.slots[active],value))}/>
-        </>}
-        {memberTab === 'supportFilter' && (
-          <FormationSupportFilter
-            slotIndex={active}
-            formation={draft}
-            partyEditor={partyEditor}
-            legacyConfig={legacyConfig}
-            entries={entries}
-            onCommit={commit}
-            onPickSupportServant={() => setSupportPicker('servant')}
-            onPickSupportCe={(slotKind) => setSupportPicker(slotKind === 'normal' ? 'normalCe' : 'extraCe')}
-          />
-        )}
-        {memberTab === 'equipment' && <><p>{t('formation.extraEquipHint')}</p>
-        {(['bondEquip', 'rewardEquip'] as const).map(target => <div className="formation-stats" key={target}>
-          <button type="button" onClick={() => { setEquipTarget(target); setPicker('craftEssence'); }}>{t(`formation.${target}`)}：{name('craftEssence', slot[target]?.id ?? null)}</button>
-          <label>{t('formation.extraEquipLevel', { kind: t(`formation.${target}`) })}<input type="number" min={1} max={100} value={slot[target]?.level ?? ''} disabled={!slot[target]?.id}
-            onChange={e => { const n = e.target.value === '' ? null : Number(e.target.value); if (n === null || Number.isInteger(n) && n >= 1 && n <= 100) edit(v => { if (v.slots[active][target]) v.slots[active][target]!.level = n; }); }} /></label>
-          <label>{t('formation.extraEquipMlb', { kind: t(`formation.${target}`) })}<select aria-label={t('formation.extraEquipMlb', { kind: t(`formation.${target}`) })} value={slot[target]?.limitBreak == null ? '' : String(slot[target]?.limitBreak)} disabled={!slot[target]?.id}
-            onChange={e => edit(v => { if (v.slots[active][target]) v.slots[active][target]!.limitBreak = e.target.value === '' ? null : e.target.value === 'true'; })}>
-            <option value="">{t('formation.unconfirmed')}</option><option value="false">{t('formation.no')}</option><option value="true">{t('formation.yes')}</option>
-          </select></label>
-        </div>)}
-        </>}
-        {memberTab === 'cards' && <><div className="formation-tools">
-          <h3>{t('catalog.kinds.commandCode')}</h3>
-          <button type="button" onClick={() => edit(v => { v.slots[active].commandCodeIds = [0, 0, 0, 0, 0]; })}>{t('formation.noCommandCodes')}</button>
-        </div>
-        <div className="formation-stats">
-          {Array.from({ length: 5 }, (_, card) => {
-            const id = slot.commandCodeIds?.[card];
-            return <button type="button" key={card} aria-label={t('formation.commandCodeCard', { number: card + 1 })}
-              onClick={() => { setCodeCard(card); setPicker('commandCode'); }}>
-              {t('formation.commandCodeCard', { number: card + 1 })}：{id == null ? t('formation.unconfirmed') : id === 0 ? t('formation.noCode') : name('commandCode', id)}
-            </button>;
-          })}
-        </div>
-        </>}
-      </section>}
-      </div>
-    </div>
-    {battleStageOpen && (
-      <SkillEditor
-        name={String(legacyConfig?.autoskill_name ?? t('formation.title'))}
-        command={snapshot.skillCommand}
-        configuration={{
-          ...effectiveLegacyConfig,
-          fgaa_chaldea: {
-            ...(typeof effectiveLegacyConfig.fgaa_chaldea === 'object' && effectiveLegacyConfig.fgaa_chaldea
-              ? (effectiveLegacyConfig.fgaa_chaldea as Record<string, unknown>)
-              : {}),
-            version: 1,
-            region,
-            formation: draft,
-          },
-        }}
-        onChanged={(nextCommand) => commit((s) => { s.skillCommand = nextCommand; })}
-        onClose={() => setBattleStageOpen(false)}
-        onUndo={() => setCursor((c) => Math.max(0, c - 1))}
-        onRedo={() => setCursor((c) => Math.min(history.length - 1, c + 1))}
-        canUndo={cursor > 0}
-        canRedo={cursor < history.length - 1}
-      />
-    )}
-    {picker && <CatalogPicker kind={picker} region={region} selected={(() => { const id = picker === 'servant' ? slot.svtId : picker === 'craftEssence' ? (equipTarget === 'normal' ? slot.ceId : slot[equipTarget]?.id) : picker === 'commandCode' ? slot.commandCodeIds?.[codeCard] : draft.mysticCode.id; return id ? [id] : []; })()}
-      onClose={() => setPicker(null)} onApply={(ids, dataVersion) => {
-        const id = ids[0] ?? null;
-        edit(v => {
-          if (picker === 'servant') v.slots[active] = chooseFormationServant(v.slots[active], id);
-          else if (picker === 'craftEssence') {
-            if (equipTarget === 'normal') v.slots[active] = chooseFormationCe(v.slots[active], id);
-            else if (v.slots[active][equipTarget]?.id !== id) v.slots[active][equipTarget] = id ? {id, level: null, limitBreak: null} : null;
-          }
-          else if (picker === 'commandCode') {
-            v.slots[active].commandCodeIds ??= [null, null, null, null, null];
-            v.slots[active].commandCodeIds[codeCard] = id ?? 0;
-          }
-          else if (v.mysticCode.id !== id) v.mysticCode = { ...v.mysticCode, id, level: null };
-        }); setVersion(dataVersion); setPicker(null);
-      }} />}
-    {supportPicker && (
-      <CatalogPicker
-        kind={supportPicker === 'servant' ? 'servant' : 'craftEssence'}
-        region={region}
-        selected={(() => {
-          const source = partyEditor.supportSource ?? 'legacy';
-          const activeCriteria =
-            source === 'formation'
-              ? partyEditor.formationSupportCriteria
-              : source === 'custom'
-                ? partyEditor.customSupportCriteria
-                : null;
-          if (!activeCriteria) return [];
-          if (supportPicker === 'servant') {
-            return activeCriteria.servantId ? [activeCriteria.servantId] : [];
-          }
-          const key = supportPicker === 'normalCe' ? 'normalCeCandidates' : 'extraCeCandidates';
-          return activeCriteria[key].map((c) => c.ceId);
-        })()}
-        onClose={() => setSupportPicker(null)}
-        onApply={(ids, dataVersion) => {
-          const id = ids[0] ?? null;
-          editParty((p) => {
-            const source = p.supportSource ?? 'legacy';
-            if (source === 'legacy') return;
-            const field = source === 'formation' ? 'formationSupportCriteria' : 'customSupportCriteria';
-            const current = structuredClone(p[field] ?? emptyExtendedSupportCriteria());
-            if (supportPicker === 'servant') {
-              p[field] = setSupportCriteriaServant(current, id);
-            } else if (id !== null) {
-              const targetKey = supportPicker === 'normalCe' ? 'normalCeCandidates' : 'extraCeCandidates';
-              if (!current[targetKey].some((c) => c.ceId === id) && current[targetKey].length < 3) {
-                current[targetKey] = addSupportCeCandidate(current[targetKey], {
-                  ceId: id,
-                  requireMlb: false,
-                });
-                p[field] = current;
-              }
-            }
-          });
-          setVersion(dataVersion);
-          setSupportPicker(null);
-        }}
-      />
-    )}
-    {formSwitchTargetId !== null && formSwitchPreview && targetFormDescriptor && (
-      <div
-        className="formation-submodal-backdrop"
-        onMouseDown={(event) => {
-          if (event.target === event.currentTarget) setFormSwitchTargetId(null);
-        }}
-      >
-        <div
-          className="mxu-overlay-surface formation-submodal"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('formation.formSwitch.title')}
-          onMouseDown={(event) => event.stopPropagation()}
-        >
-          <h3>{t('formation.formSwitch.title')}</h3>
-          <p className="formation-warning">{t('formation.formSwitch.offlineNotice')}</p>
-          <label>
-            {t('formation.formSwitch.targetForm')}
-            <select
-              aria-label={t('formation.formSwitch.targetForm')}
-              value={formSwitchTargetId}
-              onChange={(e) => setFormSwitchTargetId(Number(e.target.value))}
+            <button
+              type="button"
+              className="formation-icon-btn"
+              aria-label={t('formation.redo')}
+              title={t('formation.redo')}
+              disabled={cursor === history.length - 1}
+              onClick={() => setCursor(cursor + 1)}
             >
-              {availableForms.map((f) => (
-                <option key={f.formId} value={f.formId}>
-                  {f.label} ({f.formId === 0 ? t('formation.baseForm') : `ID ${f.formId}`})
-                </option>
-              ))}
-            </select>
-          </label>
-          {!formSwitchPreview.hasAnyChange ? (
-            <p className="formation-muted">{t('formation.formSwitch.noChange')}</p>
-          ) : (
-            <table className="formation-diff-table">
-              <tbody>
-                <tr className={formSwitchPreview.portrait.changed ? 'formation-diff-changed' : undefined}>
-                  <th>{t('formation.formSwitch.diffPortrait')}</th>
-                  <td>
-                    {formSwitchPreview.portrait.before ? (
-                      <img className="formation-diff-portrait" src={formSwitchPreview.portrait.before} alt="" />
-                    ) : '—'}
-                  </td>
-                  <td>
-                    {formSwitchPreview.portrait.after ? (
-                      <img className="formation-diff-portrait" src={formSwitchPreview.portrait.after} alt="" />
-                    ) : '—'}
-                  </td>
-                </tr>
-                <tr className={formSwitchPreview.rarity.changed ? 'formation-diff-changed' : undefined}>
-                  <th>{t('formation.formSwitch.diffRarity')}</th>
-                  <td>{formSwitchPreview.rarity.before ?? '—'}</td>
-                  <td>{formSwitchPreview.rarity.after ?? '—'}</td>
-                </tr>
-                <tr className={formSwitchPreview.cost.changed ? 'formation-diff-changed' : undefined}>
-                  <th>{t('formation.formSwitch.diffCost')}</th>
-                  <td>{formSwitchPreview.cost.before ?? '—'}</td>
-                  <td>{formSwitchPreview.cost.after ?? '—'}</td>
-                </tr>
-                <tr className={formSwitchPreview.limitCount.changed ? 'formation-diff-changed' : undefined}>
-                  <th>{t('formation.formSwitch.diffLimitCount')}</th>
-                  <td>{formSwitchPreview.limitCount.before ?? '—'}</td>
-                  <td>{formSwitchPreview.limitCount.after ?? '—'}</td>
-                </tr>
-                {formSwitchPreview.skills.map((sk) => (
-                  <tr key={sk.slotIndex} className={sk.changed ? 'formation-diff-changed' : undefined}>
-                    <th>{t('formation.formSwitch.diffSkill', { number: sk.slotIndex + 1 })}</th>
-                    <td>{sk.beforeId ?? '—'}</td>
-                    <td>{sk.afterId ?? '—'}</td>
-                  </tr>
-                ))}
-                <tr className={formSwitchPreview.np.changed ? 'formation-diff-changed' : undefined}>
-                  <th>{t('formation.formSwitch.diffNp')}</th>
-                  <td>{formSwitchPreview.np.before ?? '—'}</td>
-                  <td>{formSwitchPreview.np.after ?? '—'}</td>
-                </tr>
-              </tbody>
-            </table>
-          )}
-          <div className="formation-tools">
+              <Redo2 size={16} />
+            </button>
+            {!memberOpen && (
+              <button
+                type="button"
+                className="formation-icon-btn"
+                aria-label={t('formation.remove')}
+                title={t('formation.remove')}
+                onClick={() => onSave(null)}
+              >
+                <Trash2 size={15} />
+              </button>
+            )}
             <button
               type="button"
               className="confirm"
-              disabled={!formSwitchPreview.hasAnyChange}
-              onClick={() => {
-                commit((s) => {
-                  s.formation.slots[active] = applyFormSwitch(s.formation.slots[active], targetFormDescriptor);
-                });
-                setFormSwitchTargetId(null);
-              }}
+              onClick={() => onSave(draft, version, partyEditor, snapshot.skillCommand)}
             >
-              {t('formation.formSwitch.confirm')}
-            </button>
-            <button type="button" onClick={() => setFormSwitchTargetId(null)}>
-              {t('formation.formSwitch.cancel')}
+              {t('formation.save')}
             </button>
           </div>
-        </div>
-      </div>
-    )}
-    {mcClearOpen && mcClearImpact && (
-      <div
-        className="formation-submodal-backdrop"
-        onMouseDown={(event) => {
-          if (event.target === event.currentTarget) setMcClearOpen(false);
-        }}
-      >
-        <div
-          className="mxu-overlay-surface formation-submodal"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('formation.mysticCodeClear.title')}
-          onMouseDown={(event) => event.stopPropagation()}
-        >
-          <h3>{t('formation.mysticCodeClear.title')}</h3>
-          <p role="alert" className="formation-warning">
-            {t('formation.mysticCodeClear.simulationWarning')}
-          </p>
-          {mcClearImpact.totalAffectedCount === 0 ? (
-            <p className="formation-muted">{t('formation.mysticCodeClear.noAffected')}</p>
-          ) : (
-            <>
-              <p>{t('formation.mysticCodeClear.affectedSummary', { count: mcClearImpact.totalAffectedCount })}</p>
-              <ul className="formation-diff-list">
-                {mcClearImpact.affectedMainActions.map((item, idx) => (
-                  <li key={`main-${idx}`}>
-                    {t('formation.mysticCodeClear.affectedMain', {
-                      wave: item.wave + 1,
-                      turn: item.turn + 1,
-                      step: item.actionIndex + 1,
-                      action: actionCommand(item.action),
+        </header>
+
+        {/* OVERVIEW / TURNS / CHECK WORKSPACE */}
+        {!memberOpen && (
+          <div className="fgaa-formation-scroll" data-workspace-tab={workspaceTab}>
+            <div className="fgaa-formation-container">
+              {workspaceTab === 'party' && (
+                <>
+                  {dragError && (
+                    <p role="alert" className="formation-warning">
+                      {t(`formation.workspace.dragErrors.${dragError}`, { defaultValue: dragError })}
+                    </p>
+                  )}
+
+                  <div className="formation-team">
+                    {draft.slots.map((member, index) => {
+                      const slotSvtId = member.transformId || member.svtId;
+                      const svtEntry = slotSvtId ? entries[`servant:${slotSvtId}`] : undefined;
+                      const ceEntry = member.ceId ? entries[`craftEssence:${member.ceId}`] : undefined;
+                      const isSupport = draft.supportSlot === index;
+                      const isStoryNpc = isSupport && slotMetas[index]?.memberType === 'story_npc';
+                      const skillText = member.skillLvs.map((v) => (v == null ? '-' : String(v))).join('/');
+                      const svtCost = isSupport ? 0 : svtEntry?.cost ?? null;
+                      const ceCost = isSupport ? 0 : ceEntry?.cost ?? null;
+                      const deckCards = svtEntry?.cards && svtEntry.cards.length > 0 ? svtEntry.cards : [];
+                      const extraCeCount = (member.bondEquip?.id ? 1 : 0) + (member.rewardEquip?.id ? 1 : 0);
+                      const isDraggingSource = pointerDrag?.from === index;
+                      const isMemberDropTarget =
+                        pointerDrag?.kind === 'member' &&
+                        pointerDrag.over === index &&
+                        pointerDrag.from !== index;
+                      const isCeDropTarget =
+                        pointerDrag?.kind === 'ce' &&
+                        pointerDrag.over === index &&
+                        pointerDrag.from !== index;
+                      return (
+                        <article
+                          key={index}
+                          className="fgo-party-card"
+                          data-slot-index={index}
+                          data-rank={index < 3 ? 'front' : 'back'}
+                          data-active={active === index}
+                          data-support={isSupport}
+                          data-grand={Boolean(member.grandSvt)}
+                          data-dragging={isDraggingSource || undefined}
+                          data-drop-target={isMemberDropTarget || undefined}
+                        >
+                          <button
+                            type="button"
+                            className="formation-position"
+                            onPointerDown={(e) =>
+                              startSlotPointerDown(
+                                e,
+                                'member',
+                                index,
+                                `${t('formation.position', { number: index + 1 })} · ${name('servant', member.svtId)}`,
+                              )
+                            }
+                            onPointerMove={handleSlotPointerMove}
+                            onPointerUp={(e) => finishSlotPointer(e, false)}
+                            onPointerCancel={(e) => finishSlotPointer(e, true)}
+                            onClick={() => handleOverviewCardTap('member', index)}
+                            aria-pressed={active === index}
+                          >
+                            <span className="fgo-party-pos-left">
+                              <GripVertical size={12} className="formation-drag-handle" aria-hidden="true" />
+                              <span>{t('formation.position', { number: index + 1 })}</span>
+                            </span>
+                            <span className="fgo-party-pos-badges">
+                              {member.grandSvt && (
+                                <b className="fgo-party-grand-tag" title={t('formation.grandSvt')}>
+                                  <Crown size={10} />
+                                  <span>{t('formation.grandShort')}</span>
+                                </b>
+                              )}
+                              {isSupport && (
+                                <b className="fgo-party-card-support-tag">
+                                  {isStoryNpc ? t('formation.storyNpc') : t('formation.support')}
+                                </b>
+                              )}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            className="formation-portrait"
+                            data-filled={member.svtId !== null}
+                            data-drag-kind="member"
+                            onPointerDown={(e) =>
+                              startSlotPointerDown(
+                                e,
+                                'member',
+                                index,
+                                `${t('formation.position', { number: index + 1 })} · ${name('servant', member.svtId)}`,
+                              )
+                            }
+                            onPointerMove={handleSlotPointerMove}
+                            onPointerUp={(e) => finishSlotPointer(e, false)}
+                            onPointerCancel={(e) => finishSlotPointer(e, true)}
+                            onClick={() => handleOverviewCardTap('member', index)}
+                            aria-label={t('formation.chooseServant', { number: index + 1 })}
+                          >
+                            {svtEntry?.classIcon && (
+                              <FgoAssetImage src={svtEntry.classIcon} className="fgo-party-class-badge" />
+                            )}
+                            {typeof svtEntry?.rarity === 'number' && svtEntry.rarity > 0 && (
+                              <span className="fgo-party-stars" aria-hidden="true">
+                                {'★'.repeat(Math.min(svtEntry.rarity, 5))}
+                              </span>
+                            )}
+                            {member.svtId !== null ? (
+                              <FgoAssetImage
+                                src={svtEntry?.narrowFigure}
+                                fallbackSrc={svtEntry?.icon}
+                                className="fgo-party-portrait-img"
+                                fallback={<span className="fgo-party-empty-plus" aria-hidden="true">＋</span>}
+                              />
+                            ) : (
+                              <span className="fgo-party-empty-plus" aria-hidden="true">＋</span>
+                            )}
+                            <div className="fgo-party-portrait-overlay">
+                              {member.svtId !== null && (
+                                <div className="fgo-party-skills-np">
+                                  <span>{skillText}</span>
+                                  {member.tdLv !== null && <span>NP{member.tdLv}</span>}
+                                </div>
+                              )}
+                              <small>{name('servant', member.svtId)}</small>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            className="formation-equip"
+                            data-filled={member.ceId !== null}
+                            data-drag-kind="ce"
+                            data-drop-target={isCeDropTarget || undefined}
+                            onPointerDown={(e) =>
+                              startSlotPointerDown(
+                                e,
+                                'ce',
+                                index,
+                                name('craftEssence', member.ceId),
+                              )
+                            }
+                            onPointerMove={handleSlotPointerMove}
+                            onPointerUp={(e) => finishSlotPointer(e, false)}
+                            onPointerCancel={(e) => finishSlotPointer(e, true)}
+                            onClick={() => handleOverviewCardTap('ce', index)}
+                            aria-label={t('formation.chooseCe', { number: index + 1 })}
+                          >
+                            {member.ceLimitBreak && <span className="fgo-party-mlb-star">MLB</span>}
+                            {(member.grandSvt || extraCeCount > 0) && (
+                              <span className="fgo-party-extra-ce-pill">
+                                +{extraCeCount}
+                              </span>
+                            )}
+                            {member.ceId !== null && (
+                              <FgoAssetImage
+                                src={ceEntry?.equipFace}
+                                fallbackSrc={ceEntry?.icon}
+                                fallback={<span aria-hidden="true">＋</span>}
+                              />
+                            )}
+                            <span className="fgo-party-equip-row">
+                              <GripVertical size={10} className="formation-drag-handle" aria-hidden="true" />
+                              <small>
+                                {member.ceId !== null
+                                  ? name('craftEssence', member.ceId)
+                                  : `+ ${t('catalog.kinds.craftEssence')}`}
+                              </small>
+                            </span>
+                          </button>
+
+                          <div className="fgo-party-stat-strip">
+                            <span>{member.lv !== null ? `Lv.${member.lv}` : 'Lv.—'}</span>
+                            {deckCards.length > 0 && (
+                              <span className="fgo-party-deck-pips" aria-hidden="true">
+                                {deckCards.slice(0, 5).map((card, ci) => (
+                                  <span key={ci} className="fgo-deck-pip" data-card={card} />
+                                ))}
+                              </span>
+                            )}
+                            <span>
+                              {isSupport
+                                ? 'COST 0'
+                                : svtCost !== null || ceCost !== null
+                                  ? `${svtCost ?? '?'}+${ceCost ?? 0}`
+                                  : '—'}
+                            </span>
+                          </div>
+                        </article>
+                      );
                     })}
-                  </li>
-                ))}
-                {mcClearImpact.affectedExtraActions.map((item, idx) => (
-                  <li key={`extra-${idx}`}>
-                    {t('formation.mysticCodeClear.affectedExtra', {
-                      label: item.extraLabel ?? 'extra',
-                      wave: item.wave + 1,
-                      turn: item.turn + 1,
-                      step: item.actionIndex + 1,
-                      action: actionCommand(item.action),
-                    })}
-                  </li>
-                ))}
-                {mcClearImpact.affectedConditionalIds.length > 0 && (
-                  <li>
-                    {t('formation.mysticCodeClear.affectedConditional', {
-                      ids: mcClearImpact.affectedConditionalIds.join(', '),
-                    })}
-                  </li>
-                )}
-              </ul>
-            </>
-          )}
-          {mcClearImpact.rosterConflictsAfterRemoval.length > 0 && (
-            <p role="alert" className="formation-warning">
-              {t('formation.mysticCodeClear.conflictsAfter', {
-                count: mcClearImpact.rosterConflictsAfterRemoval.length,
+                  </div>
+
+                  {/* Compact Single-Row Bottom Dock: Cost Total + Mystic Code & Level Slider + Support + Battle Stage CTA */}
+                  <div className="formation-overview-dock">
+                    <span
+                      className="formation-cost-pill"
+                      data-over={costSummary.overLimit || undefined}
+                      aria-label={t('formation.cost.title')}
+                    >
+                      COST <b>{costSummary.knownTotal}</b>
+                    </span>
+
+                    <div className="formation-dock-mc">
+                      {draft.mysticCode.id && (
+                        <FgoAssetImage
+                          src={entries[`mysticCode:${draft.mysticCode.id}`]?.masterFace}
+                          fallbackSrc={entries[`mysticCode:${draft.mysticCode.id}`]?.icon}
+                          className="fgo-master-bar-avatar"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="formation-dock-mc-btn"
+                        onClick={() => setPicker('mysticCode')}
+                      >
+                        {t('formation.master')}：{name('mysticCode', draft.mysticCode.id)}
+                      </button>
+                      {draft.mysticCode.id !== null && (
+                        <button
+                          type="button"
+                          className="formation-icon-btn formation-dock-clear-mc"
+                          aria-label={t('formation.mysticCodeClear.button')}
+                          title={t('formation.mysticCodeClear.button')}
+                          onClick={() => setMcClearOpen(true)}
+                        >
+                          <X size={13} />
+                        </button>
+                      )}
+                      <FormationSliderControl
+                        label={t('formation.masterLevel')}
+                        value={draft.mysticCode.level ?? null}
+                        min={1}
+                        max={10}
+                        step={1}
+                        inline
+                        compact
+                        valuePrefix="Lv."
+                        onChange={(n) => edit(v => { v.mysticCode.level = n; })}
+                      />
+                    </div>
+
+                    <div className="formation-dock-right">
+                      <button
+                        type="button"
+                        className="formation-mini-link-btn"
+                        onClick={() => openMember(draft.supportSlot, 'supportFilter')}
+                      >
+                        {t('formation.tabs.supportFilter')}
+                      </button>
+                      <button
+                        type="button"
+                        className="confirm formation-battle-cta"
+                        onClick={() => setBattleStageOpen(true)}
+                      >
+                        <Swords size={14} />
+                        <span>{t('skill.battleOpenInParty')}</span>
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {workspaceTab === 'turns' && (
+                <FormationTurnWorkspace
+                  formation={draft}
+                  partyEditor={partyEditor}
+                  skillCommand={snapshot.skillCommand}
+                  entries={entries}
+                  report={checkReport}
+                  onOpenBattleStage={() => setBattleStageOpen(true)}
+                />
+              )}
+
+              {workspaceTab === 'check' && (
+                <FormationWorkspaceCheck
+                  report={checkReport}
+                  onJump={handleCheckJump}
+                  formation={draft}
+                  skillCommand={snapshot.skillCommand}
+                  region={region}
+                />
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 3-COLUMN MEMBER DETAIL WORKSPACE */}
+        {memberOpen && (
+          <section className="formation-member-layout" aria-label={t('formation.details')}>
+            {/* COLUMN 1: Narrow 6-Slot Quick Switch Rail */}
+            <aside className="formation-slot-rail" aria-label={t('formation.slotRail')}>
+              {draft.slots.map((m, idx) => {
+                const mSvtId = m.transformId || m.svtId;
+                const mEntry = mSvtId ? entries[`servant:${mSvtId}`] : undefined;
+                const isSup = draft.supportSlot === idx;
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    className="formation-slot-rail-btn"
+                    data-rank={idx < 3 ? 'front' : 'back'}
+                    data-active={active === idx}
+                    data-support={isSup}
+                    data-grand={Boolean(m.grandSvt)}
+                    aria-pressed={active === idx}
+                    aria-label={t('formation.position', { number: idx + 1 })}
+                    title={`${t('formation.position', { number: idx + 1 })} · ${name('servant', m.svtId)}`}
+                    onClick={() => setActive(idx)}
+                  >
+                    <span className="formation-rail-num">{idx + 1}</span>
+                    {m.svtId !== null && mEntry?.icon ? (
+                      <FgoAssetImage
+                        src={mEntry.icon}
+                        className="formation-rail-avatar"
+                        fallback={<span className="formation-rail-empty">＋</span>}
+                      />
+                    ) : (
+                      <span className="formation-rail-empty">
+                        {m.svtId !== null ? `#${m.svtId}` : '＋'}
+                      </span>
+                    )}
+                    {isSup && (
+                      <span className="formation-rail-badge" aria-hidden="true">S</span>
+                    )}
+                    {m.grandSvt && (
+                      <span className="formation-rail-grand" aria-hidden="true">
+                        <Crown size={9} />
+                      </span>
+                    )}
+                  </button>
+                );
               })}
-            </p>
-          )}
-          <div className="formation-tools">
-            <button type="button" className="confirm" onClick={handleConfirmMcClear}>
-              {t('formation.mysticCodeClear.confirm')}
-            </button>
-            <button type="button" onClick={() => setMcClearOpen(false)}>
-              {t('formation.mysticCodeClear.cancel')}
-            </button>
+            </aside>
+
+            {/* COLUMN 2: Servant & Craft Essence(s) Anchor Pane */}
+            <aside className="formation-anchor-pane">
+              <div className="formation-anchor-scroll">
+                {/* Servant Visual Selector Card */}
+                <button
+                  type="button"
+                  className="formation-member-choice formation-anchor-servant"
+                  data-filled={slot.svtId !== null}
+                  aria-label={t('formation.chooseServant', { number: active + 1 })}
+                  onClick={() => {
+                    setMemberTab('servant');
+                    setPicker('servant');
+                  }}
+                >
+                  <div className="formation-anchor-portrait">
+                    {activeSvtEntry?.classIcon && (
+                      <FgoAssetImage src={activeSvtEntry.classIcon} className="fgo-party-class-badge" />
+                    )}
+                    {typeof activeSvtEntry?.rarity === 'number' && activeSvtEntry.rarity > 0 && (
+                      <span className="fgo-party-stars" aria-hidden="true">
+                        {'★'.repeat(Math.min(activeSvtEntry.rarity, 5))}
+                      </span>
+                    )}
+                    {slot.svtId !== null ? (
+                      <FgoAssetImage
+                        src={activeSvtEntry?.narrowFigure}
+                        fallbackSrc={activeSvtEntry?.icon}
+                        className="fgo-party-portrait-img"
+                        fallback={<span className="fgo-party-empty-plus" aria-hidden="true">＋</span>}
+                      />
+                    ) : (
+                      <span className="fgo-party-empty-plus" aria-hidden="true">＋</span>
+                    )}
+                    <div className="formation-anchor-servant-overlay">
+                      <span className="formation-anchor-servant-name">
+                        {name('servant', slot.svtId)}
+                      </span>
+                      <span className="formation-anchor-servant-meta">
+                        {slot.svtId !== null
+                          ? `${slot.lv !== null ? `Lv.${slot.lv}` : 'Lv.—'} · ${activeSkillSummary}${slot.tdLv !== null ? ` · NP${slot.tdLv}` : ''}`
+                          : t('formation.chooseServant', { number: active + 1 })}
+                      </span>
+                    </div>
+                  </div>
+                </button>
+
+                {/* Craft Essence Stack (Normal CE + Grand 3-CE Support) */}
+                <div className="formation-anchor-ce-stack">
+                  <div className="formation-anchor-ce-head">
+                    <span className="formation-anchor-label">{t('catalog.kinds.craftEssence')}</span>
+                    <button
+                      type="button"
+                      className="formation-grand-chip"
+                      aria-pressed={Boolean(slot.grandSvt)}
+                      onClick={() => edit(v => { v.slots[active].grandSvt = !v.slots[active].grandSvt; })}
+                    >
+                      <Crown size={11} />
+                      <span>{t('formation.grandThreeCeTag')}</span>
+                    </button>
+                  </div>
+
+                  {/* Normal CE Card */}
+                  <button
+                    type="button"
+                    className="formation-anchor-ce-card"
+                    data-filled={slot.ceId !== null}
+                    aria-label={t('formation.chooseCe', { number: active + 1 })}
+                    onClick={() => openCePicker('normal')}
+                  >
+                    <div className="formation-anchor-ce-thumb">
+                      {slot.ceId !== null ? (
+                        <FgoAssetImage
+                          src={activeCeEntry?.equipFace}
+                          fallbackSrc={activeCeEntry?.icon}
+                          fallback={<span aria-hidden="true">＋</span>}
+                        />
+                      ) : (
+                        <span className="formation-anchor-ce-plus" aria-hidden="true">＋</span>
+                      )}
+                      {slot.ceLimitBreak && <span className="fgo-party-mlb-star">MLB</span>}
+                    </div>
+                    <div className="formation-anchor-ce-info">
+                      <span className="formation-anchor-ce-name">
+                        {slot.ceId !== null ? name('craftEssence', slot.ceId) : `+ ${t('catalog.kinds.craftEssence')}`}
+                      </span>
+                      <span className="formation-anchor-ce-sub">
+                        {slot.ceLv !== null ? `Lv.${slot.ceLv}` : t('formation.unconfirmed')}
+                      </span>
+                    </div>
+                  </button>
+
+                  {/* Grand Extra CEs (Bond Equip + Reward Equip) */}
+                  {showGrandExtraSlotsInAnchor && (
+                    <div className="formation-anchor-extra-ces" data-grand-active={Boolean(slot.grandSvt)}>
+                      {(['bondEquip', 'rewardEquip'] as const).map((target) => {
+                        const eq = slot[target];
+                        const eqEntry = target === 'bondEquip' ? activeBondCeEntry : activeRewardCeEntry;
+                        return (
+                          <button
+                            key={target}
+                            type="button"
+                            className="formation-anchor-mini-ce"
+                            data-filled={Boolean(eq?.id)}
+                            onClick={() => openCePicker(target)}
+                          >
+                            <span className="formation-anchor-mini-ce-kind">
+                              {t(`formation.${target}`)}
+                            </span>
+                            <div className="formation-anchor-mini-ce-body">
+                              {eq?.id ? (
+                                <FgoAssetImage
+                                  src={eqEntry?.icon}
+                                  fallbackSrc={eqEntry?.equipFace}
+                                  className="formation-anchor-mini-ce-icon"
+                                  fallback={<span aria-hidden="true">＋</span>}
+                                />
+                              ) : (
+                                <span className="formation-anchor-mini-ce-plus" aria-hidden="true">＋</span>
+                              )}
+                              <div className="formation-anchor-mini-ce-text">
+                                <span className="formation-anchor-mini-ce-name">
+                                  {eq?.id ? name('craftEssence', eq.id) : t('formation.empty')}
+                                </span>
+                                <span className="formation-anchor-mini-ce-lv">
+                                  {eq?.level != null ? `Lv.${eq.level}` : '—'}
+                                  {eq?.limitBreak ? ' · MLB' : ''}
+                                </span>
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Slot Quick Actions Footer */}
+              <div className="formation-anchor-actions">
+                <button
+                  type="button"
+                  className="formation-anchor-support-btn"
+                  disabled={activeIsSupport}
+                  onClick={() => commit(s => {
+                    const previousSupport = s.formation.supportSlot;
+                    s.formation.supportSlot = active;
+                    const metas = structuredClone(s.partyEditor.slots ?? defaultSlotMeta(previousSupport));
+                    const previousType = metas[previousSupport]?.memberType === 'story_npc' ? 'story_npc' : 'player_support';
+                    for (let i = 0; i < 6; i++) {
+                      if (i === active) metas[i].memberType = previousType;
+                      else metas[i].memberType = 'own';
+                    }
+                    s.partyEditor.slots = metas;
+                  })}
+                >
+                  {activeIsSupport
+                    ? (activeIsStoryNpc ? t('formation.storyNpc') : t('formation.support'))
+                    : t('formation.makeSupport')}
+                </button>
+                <label className="formation-anchor-swap">
+                  <span>{t('formation.swap')}</span>
+                  <select
+                    aria-label={t('formation.swap')}
+                    value=""
+                    onChange={e => {
+                      if (e.target.value === '') return;
+                      const target = Number(e.target.value);
+                      commit(s => {
+                        Object.assign(s.formation, swapFormationSlots(s.formation, active, target));
+                        const metas = s.partyEditor.slots ?? defaultSlotMeta(draft.supportSlot);
+                        s.partyEditor.slots = swapSlotMeta(metas, active, target);
+                      });
+                      setActive(target);
+                    }}
+                  >
+                    <option value="">—</option>
+                    {draft.slots.map((_, i) => i !== active && (
+                      <option key={i} value={i}>{i + 1}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </aside>
+
+            {/* COLUMN 3: Single Top-Tabbed Configuration Pane */}
+            <div className="formation-config-pane">
+              <nav className="formation-member-tabs" role="tablist" aria-label={t('formation.details')}>
+                {MEMBER_TABS.map((tab) => (
+                  <button
+                    type="button"
+                    key={tab}
+                    role="tab"
+                    aria-selected={memberTab === tab}
+                    aria-current={memberTab === tab ? 'page' : undefined}
+                    onClick={() => setMemberTab(tab)}
+                  >
+                    {t(`formation.tabs.${tab}`)}
+                  </button>
+                ))}
+              </nav>
+
+              <div className="formation-config-scroll">
+                {/* TAB 1: Servant (Attributes + Skills & Append + Form & Upgrade Versions) */}
+                {memberTab === 'servant' && (
+                  <div className="formation-tab-stack">
+                    <div className="formation-section-card">
+                      <h3 className="formation-section-title">{t('formation.sections.basicStats')}</h3>
+                      <div className="formation-stats formation-stats-2col">
+                        <FormationSliderControl
+                          label={t('formation.stats.lv')}
+                          value={slot.lv}
+                          min={servantStatRanges.lv[0]}
+                          max={servantStatRanges.lv[1]}
+                          step={1}
+                          showStepper
+                          onChange={(n) => edit(v => { v.slots[active].lv = n; })}
+                        />
+                        <FormationSliderControl
+                          label={t('formation.stats.tdLv')}
+                          value={slot.tdLv}
+                          min={servantStatRanges.tdLv[0]}
+                          max={servantStatRanges.tdLv[1]}
+                          step={1}
+                          onChange={(n) => edit(v => { v.slots[active].tdLv = n; })}
+                        />
+                        <FormationSliderControl
+                          label={t('formation.stats.limitCount')}
+                          value={slot.limitCount}
+                          min={servantStatRanges.limitCount[0]}
+                          max={servantStatRanges.limitCount[1]}
+                          step={1}
+                          onChange={(n) => edit(v => { v.slots[active].limitCount = n; })}
+                        />
+                        <FormationSliderControl
+                          label={t('formation.stats.bondLv')}
+                          value={slot.bondLv ?? null}
+                          min={servantStatRanges.bondLv[0]}
+                          max={servantStatRanges.bondLv[1]}
+                          step={1}
+                          onChange={(n) => edit(v => { v.slots[active].bondLv = n; })}
+                        />
+                        <FormationSliderControl
+                          label={t('formation.stats.atkFou')}
+                          value={slot.atkFou}
+                          min={servantStatRanges.atkFou[0]}
+                          max={servantStatRanges.atkFou[1]}
+                          step={10}
+                          fineStep={100}
+                          showStepper
+                          onChange={(n) => edit(v => { v.slots[active].atkFou = n; })}
+                        />
+                        <FormationSliderControl
+                          label={t('formation.stats.hpFou')}
+                          value={slot.hpFou}
+                          min={servantStatRanges.hpFou[0]}
+                          max={servantStatRanges.hpFou[1]}
+                          step={10}
+                          fineStep={100}
+                          showStepper
+                          onChange={(n) => edit(v => { v.slots[active].hpFou = n; })}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="formation-section-card">
+                      <div className="formation-section-head">
+                        <h3 className="formation-section-title">{t('formation.sections.skillsAndAppend')}</h3>
+                        <div className="formation-quick-chips">
+                          <button
+                            type="button"
+                            className="formation-preset-chip"
+                            onClick={() => edit(v => { v.slots[active].skillLvs = [10, 10, 10]; })}
+                          >
+                            {t('formation.presets.skillsMax')}
+                          </button>
+                          <button
+                            type="button"
+                            className="formation-preset-chip"
+                            onClick={() => edit(v => { v.slots[active].skillLvs = [9, 9, 9]; })}
+                          >
+                            {t('formation.presets.skillsNine')}
+                          </button>
+                          <button
+                            type="button"
+                            className="formation-preset-chip"
+                            onClick={() => edit(v => { v.slots[active].appendLvs = [null, 10, null, null, 10]; })}
+                          >
+                            {t('formation.presets.appendDefault')}
+                          </button>
+                          <button
+                            type="button"
+                            className="formation-preset-chip"
+                            onClick={() => edit(v => { v.slots[active].appendLvs = [10, 10, 10, 10, 10]; })}
+                          >
+                            {t('formation.presets.appendMax')}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="formation-stats formation-stats-3col">
+                        {slot.skillLvs.map((value, index) => (
+                          <FormationSliderControl
+                            key={`skillLvs:${index}`}
+                            label={t('formation.stats.skillLvs', { number: index + 1 })}
+                            value={value}
+                            min={1}
+                            max={10}
+                            step={1}
+                            compact
+                            onChange={(n) => edit(v => { v.slots[active].skillLvs[index] = n; })}
+                          />
+                        ))}
+                      </div>
+                      <div className="formation-stats formation-stats-5col">
+                        {slot.appendLvs.map((value, index) => (
+                          <FormationSliderControl
+                            key={`appendLvs:${index}`}
+                            label={t('formation.stats.appendLvs', { number: index + 1 })}
+                            value={value}
+                            min={0}
+                            max={10}
+                            step={1}
+                            compact
+                            onChange={(n) => edit(v => { v.slots[active].appendLvs[index] = n; })}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="formation-section-card">
+                      <div className="formation-section-head">
+                        <h3 className="formation-section-title">{t('formation.sections.formAndVersions')}</h3>
+                        <div className="formation-quick-chips">
+                          {slot.svtId !== null &&
+                            activeSvtEntry &&
+                            applyRegionDefaultVersionsToSlot(slot, activeSvtEntry, { onlyUnconfirmed: false }).changed && (
+                              <button
+                                type="button"
+                                className="formation-preset-chip"
+                                onClick={() => {
+                                  pendingAutoVersionsRef.current.delete(active);
+                                  edit((v) => {
+                                    const res = applyRegionDefaultVersionsToSlot(
+                                      v.slots[active],
+                                      activeSvtEntry,
+                                      { onlyUnconfirmed: false },
+                                    );
+                                    if (res.changed) v.slots[active] = res.slot;
+                                  });
+                                }}
+                              >
+                                {t('formation.versionTags.applyRegionDefaults')}
+                              </button>
+                            )}
+                          {availableForms.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const alt = availableForms.find((f) => f.formId !== (slot.transformId ?? 0)) ?? availableForms[0];
+                                setFormSwitchTargetId(alt.formId);
+                              }}
+                            >
+                              {t('formation.formSwitch.openButton')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {displayedFormVersions.usedExplicitImport && (
+                        <p className="formation-muted">{t('formation.formSwitch.explicitImportNote')}</p>
+                      )}
+                      <div className="formation-stats">
+                        <label>
+                          <span>{t('formation.form')}</span>
+                          <select
+                            aria-label={t('formation.form')}
+                            value={slot.transformId ?? ''}
+                            disabled={!slot.svtId}
+                            onChange={e => {
+                              pendingAutoVersionsRef.current.delete(active);
+                              edit(v => {
+                                const value = e.target.value === '' ? null : Number(e.target.value);
+                                if (v.slots[active].transformId === value) return;
+                                v.slots[active].transformId = value;
+                                v.slots[active].skillIds = [null, null, null];
+                                v.slots[active].tdId = null;
+                              });
+                            }}
+                          >
+                            <option value="">{t('formation.unconfirmed')}</option>
+                            <option value="0">{t('formation.baseForm')}</option>
+                            {!!entries[`servant:${slot.svtId}`]?.transformId && (
+                              <option value={entries[`servant:${slot.svtId}`].transformId}>
+                                {t('formation.transformedForm')} · ID {entries[`servant:${slot.svtId}`].transformId}
+                              </option>
+                            )}
+                            {!!slot.transformId && slot.transformId !== entries[`servant:${slot.svtId}`]?.transformId && (
+                              <option value={slot.transformId}>ID {slot.transformId}</option>
+                            )}
+                          </select>
+                        </label>
+
+                        {([0, 1, 2, 'np'] as const).map(position => {
+                          const np = position === 'np';
+                          const id = np ? slot.tdId : slot.skillIds?.[position];
+                          const entry = entries[`servant:${slot.transformId || slot.svtId}`];
+                          const choices = np ? entry?.npChoices ?? [] : (entry?.skillChoices ?? []).filter(c => c.slot === position + 1);
+                          const label = np ? t('formation.npVersion') : t('formation.skillVersion', { number: position + 1 });
+                          return (
+                            <label key={position}>
+                              <span>{label}</span>
+                              <select
+                                aria-label={label}
+                                value={id ?? ''}
+                                disabled={!slot.svtId}
+                                onChange={e => {
+                                  pendingAutoVersionsRef.current.delete(active);
+                                  edit(v => {
+                                    const value = e.target.value === '' ? null : Number(e.target.value);
+                                    if (np) v.slots[active].tdId = value;
+                                    else {
+                                      v.slots[active].skillIds ??= [null, null, null];
+                                      v.slots[active].skillIds[position] = value;
+                                    }
+                                  });
+                                }}
+                              >
+                                <option value="">{t('formation.unconfirmed')}</option>
+                                {id && !choices.some(c => c.id === id) && (
+                                  <option value={id}>ID {id}</option>
+                                )}
+                                {choices.map(c => (
+                                  <option key={`${c.slot}:${c.id}`} value={c.id}>
+                                    {formatVersionChoiceLabel(
+                                      c,
+                                      t('formation.versionChoice', { name: c.name, status: c.strengthStatus, id: c.id }),
+                                      {
+                                        regionDefault: t('formation.versionTags.regionDefault'),
+                                        unreleased: t('formation.versionTags.unreleased'),
+                                      },
+                                    )}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 2: Craft Essences (Normal CE + Grand 3-CE Configuration) */}
+                {memberTab === 'equipment' && (
+                  <div className="formation-tab-stack">
+                    <div className="formation-section-card">
+                      <h3 className="formation-section-title">{t('formation.sections.normalEquip')}</h3>
+                      <div className="formation-stats formation-stats-2col">
+                        <button
+                          type="button"
+                          className="formation-equip-pick-btn"
+                          onClick={() => { setEquipTarget('normal'); setPicker('craftEssence'); }}
+                        >
+                          {t('catalog.kinds.craftEssence')} · {name('craftEssence', slot.ceId)}
+                        </button>
+                        <FormationSliderControl
+                          label={t('formation.stats.ceLv')}
+                          value={slot.ceLv}
+                          min={servantStatRanges.ceLv[0]}
+                          max={servantStatRanges.ceLv[1]}
+                          step={1}
+                          showStepper
+                          onChange={(n) => edit(v => { v.slots[active].ceLv = n; })}
+                        />
+                        <FormationChoicePills
+                          label={t('formation.limitBreak')}
+                          value={slot.ceLimitBreak === null ? '' : String(slot.ceLimitBreak)}
+                          options={[
+                            { value: '', label: t('formation.unconfirmed') },
+                            { value: 'false', label: t('formation.no') },
+                            { value: 'true', label: t('formation.yes') },
+                          ]}
+                          onChange={(val) => edit(v => {
+                            v.slots[active].ceLimitBreak = val === '' ? null : val === 'true';
+                          })}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="formation-section-card" data-grand-active={Boolean(slot.grandSvt)}>
+                      <h3 className="formation-section-title">
+                        <Crown size={13} className="inline-block mr-1 align-text-bottom text-accent" />
+                        {t('formation.sections.grandEquip')}
+                      </h3>
+                      <div className="formation-stats formation-stats-2col">
+                        <FormationChoicePills
+                          label={t('formation.grandSvt')}
+                          value={String(slot.grandSvt ?? false)}
+                          options={[
+                            { value: 'false', label: t('formation.no') },
+                            { value: 'true', label: t('formation.yes') },
+                          ]}
+                          onChange={(val) => edit(v => { v.slots[active].grandSvt = val === 'true'; })}
+                        />
+                        <FormationChoicePills
+                          label={t('formation.grandBondEquipSkillChange')}
+                          value={String(slot.grandBondEquipSkillChange ?? false)}
+                          options={[
+                            { value: 'false', label: t('formation.no') },
+                            { value: 'true', label: t('formation.yes') },
+                          ]}
+                          onChange={(val) => edit(v => { v.slots[active].grandBondEquipSkillChange = val === 'true'; })}
+                        />
+                      </div>
+                      <p className="formation-muted">{t('formation.extraEquipHint')}</p>
+
+                      {(['bondEquip', 'rewardEquip'] as const).map(target => (
+                        <div className="formation-stats formation-stats-2col formation-extra-equip-row" key={target}>
+                          <button
+                            type="button"
+                            className="formation-equip-pick-btn"
+                            onClick={() => { setEquipTarget(target); setPicker('craftEssence'); }}
+                          >
+                            {t(`formation.${target}`)}：{name('craftEssence', slot[target]?.id ?? null)}
+                          </button>
+                          <FormationSliderControl
+                            label={t('formation.extraEquipLevel', { kind: t(`formation.${target}`) })}
+                            value={slot[target]?.level ?? null}
+                            min={1}
+                            max={100}
+                            step={1}
+                            showStepper
+                            disabled={!slot[target]?.id}
+                            onChange={(n) => edit(v => {
+                              if (v.slots[active][target]) v.slots[active][target]!.level = n;
+                            })}
+                          />
+                          <FormationChoicePills
+                            label={t('formation.extraEquipMlb', { kind: t(`formation.${target}`) })}
+                            value={slot[target]?.limitBreak == null ? '' : String(slot[target]?.limitBreak)}
+                            disabled={!slot[target]?.id}
+                            options={[
+                              { value: '', label: t('formation.unconfirmed') },
+                              { value: 'false', label: t('formation.no') },
+                              { value: 'true', label: t('formation.yes') },
+                            ]}
+                            onChange={(val) => edit(v => {
+                              if (v.slots[active][target]) {
+                                v.slots[active][target]!.limitBreak = val === '' ? null : val === 'true';
+                              }
+                            })}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 3: Command Codes + Card Strengthens + Class Boards */}
+                {memberTab === 'cardsAndBoards' && (
+                  <div className="formation-tab-stack">
+                    <div className="formation-section-card">
+                      <div className="formation-section-head">
+                        <h3 className="formation-section-title">{t('catalog.kinds.commandCode')}</h3>
+                        <button
+                          type="button"
+                          onClick={() => edit(v => { v.slots[active].commandCodeIds = [0, 0, 0, 0, 0]; })}
+                        >
+                          {t('formation.noCommandCodes')}
+                        </button>
+                      </div>
+                      <div className="formation-stats formation-cc-grid">
+                        {Array.from({ length: 5 }, (_, card) => {
+                          const id = slot.commandCodeIds?.[card];
+                          const ccEntry = id && id > 0 ? entries[`commandCode:${id}`] : undefined;
+                          const cardColor = activeSvtEntry?.cards?.[card];
+                          return (
+                            <button
+                              type="button"
+                              key={card}
+                              className="formation-cc-btn"
+                              data-card={cardColor ?? undefined}
+                              aria-label={t('formation.commandCodeCard', { number: card + 1 })}
+                              onClick={() => { setCodeCard(card); setPicker('commandCode'); }}
+                            >
+                              {ccEntry?.icon && (
+                                <FgoAssetImage src={ccEntry.icon} className="fgo-mini-avatar" />
+                              )}
+                              <span>
+                                {t('formation.commandCodeCard', { number: card + 1 })}：
+                                {id == null ? t('formation.unconfirmed') : id === 0 ? t('formation.noCode') : name('commandCode', id)}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="formation-section-card">
+                      <div className="formation-section-head">
+                        <h3 className="formation-section-title">{t('formation.sections.cardStrengthens')}</h3>
+                        <div className="formation-quick-chips">
+                          <button
+                            type="button"
+                            className="formation-preset-chip"
+                            onClick={() => edit(v => { v.slots[active].cardStrengthens = [500, 500, 500, 500, 500]; })}
+                          >
+                            {t('formation.presets.cardsMax')}
+                          </button>
+                          <button
+                            type="button"
+                            className="formation-preset-chip"
+                            onClick={() => edit(v => { v.slots[active].cardStrengthens = [0, 0, 0, 0, 0]; })}
+                          >
+                            {t('formation.presets.cardsZero')}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="formation-stats formation-stats-5col">
+                        {slot.cardStrengthens.map((value, index) => (
+                          <FormationSliderControl
+                            key={`cardStrengthens:${index}`}
+                            label={t('formation.stats.cardStrengthens', { number: index + 1 })}
+                            value={value}
+                            min={0}
+                            max={500}
+                            step={20}
+                            showStepper
+                            compact
+                            onChange={(n) => edit(v => { v.slots[active].cardStrengthens[index] = n; })}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <FormationClassBoards
+                      defaultOpen
+                      slot={slot}
+                      entry={entries[`servant:${slot.transformId || slot.svtId}`]}
+                      onChange={value => {
+                        pendingAutoBoardsRef.current.delete(active);
+                        edit(v => Object.assign(v.slots[active], value));
+                      }}
+                    />
+                  </div>
+                )}
+
+                {/* TAB 4: Support Filter */}
+                {memberTab === 'supportFilter' && (
+                  <FormationSupportFilter
+                    slotIndex={active}
+                    formation={draft}
+                    partyEditor={partyEditor}
+                    legacyConfig={legacyConfig}
+                    entries={entries}
+                    onCommit={commit}
+                    onPickSupportServant={() => setSupportPicker('servant')}
+                    onPickSupportCe={(slotKind) => setSupportPicker(slotKind === 'normal' ? 'normalCe' : 'extraCe')}
+                  />
+                )}
+
+                {/* TAB 5: Other (Fixed ATK/HP Overrides + Custom Passives + Allowed Event Skills + Extra Passives) */}
+                {memberTab === 'other' && (
+                  <div className="formation-tab-stack">
+                    <div className="formation-section-card">
+                      <h3 className="formation-section-title">{t('formation.sections.fixedStats')}</h3>
+                      <div className="formation-stats formation-stats-2col">
+                        {(['fixedAtk', 'fixedHp'] as const).map(key => (
+                          <FormationSliderControl
+                            key={key}
+                            label={t(`formation.${key}`)}
+                            value={slot[key] ?? null}
+                            min={0}
+                            max={30000}
+                            step={1}
+                            fineStep={100}
+                            showStepper
+                            placeholder={t('formation.calculatedStat')}
+                            onChange={(n) => edit(v => { v.slots[active][key] = n; })}
+                          />
+                        ))}
+                      </div>
+                      <p className="formation-muted">{t('formation.fixedStatHint')}</p>
+                    </div>
+
+                    <FormationCustomPassives
+                      selected={slot.customPassives ?? []}
+                      region={region}
+                      onVersion={setVersion}
+                      onChange={skills => edit(v => { v.slots[active].customPassives = skills; })}
+                    />
+                    <FormationAllowedSkills
+                      selected={slot.allowedExtraSkillIds ?? []}
+                      entry={entries[`servant:${slot.transformId || slot.svtId}`]}
+                      onChange={ids => edit(v => { v.slots[active].allowedExtraSkillIds = ids; })}
+                    />
+                    <FormationExtraPassives
+                      selected={slot.extraPassiveIds ?? []}
+                      entry={entries[`servant:${slot.transformId || slot.svtId}`]}
+                      onChange={ids => edit(v => { v.slots[active].extraPassiveIds = ids; })}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* NESTED BATTLE STAGE EDITOR */}
+        {battleStageOpen && (
+          <SkillEditor
+            name={String(legacyConfig?.autoskill_name ?? t('formation.title'))}
+            command={snapshot.skillCommand}
+            configuration={{
+              ...effectiveLegacyConfig,
+              [partyEditorConfigKey]: partyEditor,
+              [chaldeaConfigKey]: {
+                ...(typeof effectiveLegacyConfig[chaldeaConfigKey] === 'object' &&
+                effectiveLegacyConfig[chaldeaConfigKey]
+                  ? (effectiveLegacyConfig[chaldeaConfigKey] as Record<string, unknown>)
+                  : {}),
+                version: 1,
+                region,
+                formation: draft,
+              },
+            }}
+            onChanged={(nextCommand) => commit((s) => { s.skillCommand = nextCommand; })}
+            onUpdateConfig={(changes) => {
+              const nextCmd =
+                typeof changes.autoskill_cmd === 'string' ? changes.autoskill_cmd : undefined;
+              const parsedParty =
+                partyEditorConfigKey in changes
+                  ? readPartyEditorConfig({ [partyEditorConfigKey]: changes[partyEditorConfigKey] })
+                  : null;
+              const parsedChaldea =
+                chaldeaConfigKey in changes
+                  ? readChaldeaConfig({ [chaldeaConfigKey]: changes[chaldeaConfigKey] })
+                  : null;
+              const hasParty = parsedParty?.kind === 'ready';
+              const hasFormation =
+                parsedChaldea?.kind === 'ready' && Boolean(parsedChaldea.value.formation);
+              if (nextCmd === undefined && !hasParty && !hasFormation) return;
+              commit((s) => {
+                if (nextCmd !== undefined) {
+                  s.skillCommand = nextCmd;
+                }
+                if (parsedParty?.kind === 'ready') {
+                  s.partyEditor = parsedParty.value;
+                }
+                if (parsedChaldea?.kind === 'ready' && parsedChaldea.value.formation) {
+                  s.formation = parsedChaldea.value.formation;
+                }
+              });
+            }}
+            onClose={() => setBattleStageOpen(false)}
+            onUndo={() => setCursor((c) => Math.max(0, c - 1))}
+            onRedo={() => setCursor((c) => Math.min(history.length - 1, c + 1))}
+            canUndo={cursor > 0}
+            canRedo={cursor < history.length - 1}
+          />
+        )}
+
+        {/* CATALOG PICKERS */}
+        {picker && (
+          <CatalogPicker
+            kind={picker}
+            region={region}
+            selected={(() => {
+              const id =
+                picker === 'servant'
+                  ? slot.svtId
+                  : picker === 'craftEssence'
+                    ? (equipTarget === 'normal' ? slot.ceId : slot[equipTarget]?.id)
+                    : picker === 'commandCode'
+                      ? slot.commandCodeIds?.[codeCard]
+                      : draft.mysticCode.id;
+              return id ? [id] : [];
+            })()}
+            onClose={() => setPicker(null)}
+            onApply={(ids, dataVersion) => {
+              const id = ids[0] ?? null;
+              if (picker === 'servant') {
+                const prevSvtId = slot.svtId;
+                const cachedEntry = id ? entries[`servant:${id}`] : undefined;
+                const ordinaryBoard = cachedEntry?.classBoards?.find((b) => !b.grand);
+                const squareIds = ordinaryBoard?.squares.map((sq) => sq.id);
+                const hasVersionMetadata = Boolean(
+                  cachedEntry &&
+                  ((cachedEntry.skillChoices && cachedEntry.skillChoices.length > 0) ||
+                    (cachedEntry.npChoices && cachedEntry.npChoices.length > 0)),
+                );
+                const defaultVersions = hasVersionMetadata
+                  ? {
+                      skillIds: defaultSkillsFromCatalogEntry(cachedEntry),
+                      tdId: defaultNpFromCatalogEntry(cachedEntry),
+                    }
+                  : undefined;
+                if (id !== null && id !== prevSvtId && (!squareIds || squareIds.length === 0)) {
+                  pendingAutoBoardsRef.current.set(active, id);
+                } else {
+                  pendingAutoBoardsRef.current.delete(active);
+                }
+                if (id !== null && id !== prevSvtId && !hasVersionMetadata) {
+                  pendingAutoVersionsRef.current.set(active, id);
+                } else {
+                  pendingAutoVersionsRef.current.delete(active);
+                }
+                edit(v => {
+                  v.slots[active] = chooseFormationServantWithDefaults(
+                    v.slots[active],
+                    id,
+                    squareIds,
+                    defaultVersions,
+                  );
+                });
+              } else if (picker === 'craftEssence') {
+                edit(v => {
+                  if (equipTarget === 'normal') {
+                    v.slots[active] = chooseFormationCeWithDefaults(v.slots[active], id);
+                  } else {
+                    v.slots[active][equipTarget] = chooseExtraEquipWithDefaults(v.slots[active][equipTarget], id);
+                  }
+                });
+              } else if (picker === 'commandCode') {
+                edit(v => {
+                  v.slots[active].commandCodeIds ??= [null, null, null, null, null];
+                  v.slots[active].commandCodeIds[codeCard] = id ?? 0;
+                });
+              } else {
+                edit(v => {
+                  if (v.mysticCode.id !== id) v.mysticCode = { ...v.mysticCode, id, level: null };
+                });
+              }
+              setVersion(dataVersion);
+              setPicker(null);
+            }}
+          />
+        )}
+
+        {supportPicker && (
+          <CatalogPicker
+            kind={supportPicker === 'servant' ? 'servant' : 'craftEssence'}
+            region={region}
+            selected={(() => {
+              const source = partyEditor.supportSource ?? 'legacy';
+              const activeCriteria =
+                source === 'formation'
+                  ? partyEditor.formationSupportCriteria
+                  : source === 'custom'
+                    ? partyEditor.customSupportCriteria
+                    : null;
+              if (!activeCriteria) return [];
+              if (supportPicker === 'servant') {
+                return activeCriteria.servantId ? [activeCriteria.servantId] : [];
+              }
+              const key = supportPicker === 'normalCe' ? 'normalCeCandidates' : 'extraCeCandidates';
+              return activeCriteria[key].map((c) => c.ceId);
+            })()}
+            onClose={() => setSupportPicker(null)}
+            onApply={(ids, dataVersion) => {
+              const id = ids[0] ?? null;
+              editParty((p) => {
+                const source = p.supportSource ?? 'legacy';
+                if (source === 'legacy') return;
+                const field = source === 'formation' ? 'formationSupportCriteria' : 'customSupportCriteria';
+                const current = structuredClone(p[field] ?? emptyExtendedSupportCriteria());
+                if (supportPicker === 'servant') {
+                  p[field] = setSupportCriteriaServant(current, id);
+                } else if (id !== null) {
+                  const targetKey = supportPicker === 'normalCe' ? 'normalCeCandidates' : 'extraCeCandidates';
+                  if (!current[targetKey].some((c) => c.ceId === id) && current[targetKey].length < 3) {
+                    current[targetKey] = addSupportCeCandidate(current[targetKey], {
+                      ceId: id,
+                      requireMlb: false,
+                    });
+                    p[field] = current;
+                  }
+                }
+              });
+              setVersion(dataVersion);
+              setSupportPicker(null);
+            }}
+          />
+        )}
+
+        {/* FORM SWITCH PREVIEW SUBMODAL */}
+        {formSwitchTargetId !== null && formSwitchPreview && targetFormDescriptor && (
+          <div
+            className="formation-submodal-backdrop"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setFormSwitchTargetId(null);
+            }}
+          >
+            <div
+              className="mxu-overlay-surface formation-submodal"
+              role="dialog"
+              aria-modal="true"
+              aria-label={t('formation.formSwitch.title')}
+              onMouseDown={(event) => event.stopPropagation()}
+            >
+              <h3>{t('formation.formSwitch.title')}</h3>
+              <p className="formation-warning">{t('formation.formSwitch.offlineNotice')}</p>
+              <label>
+                {t('formation.formSwitch.targetForm')}
+                <select
+                  aria-label={t('formation.formSwitch.targetForm')}
+                  value={formSwitchTargetId}
+                  onChange={(e) => setFormSwitchTargetId(Number(e.target.value))}
+                >
+                  {availableForms.map((f) => (
+                    <option key={f.formId} value={f.formId}>
+                      {f.label} ({f.formId === 0 ? t('formation.baseForm') : `ID ${f.formId}`})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {!formSwitchPreview.hasAnyChange ? (
+                <p className="formation-muted">{t('formation.formSwitch.noChange')}</p>
+              ) : (
+                <table className="formation-diff-table">
+                  <tbody>
+                    <tr className={formSwitchPreview.portrait.changed ? 'formation-diff-changed' : undefined}>
+                      <th>{t('formation.formSwitch.diffPortrait')}</th>
+                      <td>
+                        {formSwitchPreview.portrait.before ? (
+                          <img className="formation-diff-portrait" src={formSwitchPreview.portrait.before} alt="" />
+                        ) : '—'}
+                      </td>
+                      <td>
+                        {formSwitchPreview.portrait.after ? (
+                          <img className="formation-diff-portrait" src={formSwitchPreview.portrait.after} alt="" />
+                        ) : '—'}
+                      </td>
+                    </tr>
+                    <tr className={formSwitchPreview.rarity.changed ? 'formation-diff-changed' : undefined}>
+                      <th>{t('formation.formSwitch.diffRarity')}</th>
+                      <td>{formSwitchPreview.rarity.before ?? '—'}</td>
+                      <td>{formSwitchPreview.rarity.after ?? '—'}</td>
+                    </tr>
+                    <tr className={formSwitchPreview.cost.changed ? 'formation-diff-changed' : undefined}>
+                      <th>{t('formation.formSwitch.diffCost')}</th>
+                      <td>{formSwitchPreview.cost.before ?? '—'}</td>
+                      <td>{formSwitchPreview.cost.after ?? '—'}</td>
+                    </tr>
+                    <tr className={formSwitchPreview.limitCount.changed ? 'formation-diff-changed' : undefined}>
+                      <th>{t('formation.formSwitch.diffLimitCount')}</th>
+                      <td>{formSwitchPreview.limitCount.before ?? '—'}</td>
+                      <td>{formSwitchPreview.limitCount.after ?? '—'}</td>
+                    </tr>
+                    {formSwitchPreview.skills.map((sk) => (
+                      <tr key={sk.slotIndex} className={sk.changed ? 'formation-diff-changed' : undefined}>
+                        <th>{t('formation.formSwitch.diffSkill', { number: sk.slotIndex + 1 })}</th>
+                        <td>{sk.beforeId ?? '—'}</td>
+                        <td>{sk.afterId ?? '—'}</td>
+                      </tr>
+                    ))}
+                    <tr className={formSwitchPreview.np.changed ? 'formation-diff-changed' : undefined}>
+                      <th>{t('formation.formSwitch.diffNp')}</th>
+                      <td>{formSwitchPreview.np.before ?? '—'}</td>
+                      <td>{formSwitchPreview.np.after ?? '—'}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              )}
+              <div className="formation-tools">
+                <button
+                  type="button"
+                  className="confirm"
+                  disabled={!formSwitchPreview.hasAnyChange}
+                  onClick={() => {
+                    commit((s) => {
+                      s.formation.slots[active] = applyFormSwitch(s.formation.slots[active], targetFormDescriptor);
+                    });
+                    setFormSwitchTargetId(null);
+                  }}
+                >
+                  {t('formation.formSwitch.confirm')}
+                </button>
+                <button type="button" onClick={() => setFormSwitchTargetId(null)}>
+                  {t('formation.formSwitch.cancel')}
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
+        )}
+
+        {/* FLOATING POINTER DRAG GHOST (FGO-style Touch & Mouse Swap) */}
+        {pointerDrag && (
+          <div
+            className="formation-drag-ghost"
+            aria-hidden="true"
+            style={{ transform: `translate(${pointerDrag.x + 12}px, ${pointerDrag.y - 16}px)` }}
+          >
+            {pointerDrag.label}
+          </div>
+        )}
+
+        {/* MYSTIC CODE CLEAR IMPACT SUBMODAL */}
+        {mcClearOpen && mcClearImpact && (
+          <div
+            className="formation-submodal-backdrop"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setMcClearOpen(false);
+            }}
+          >
+            <div
+              className="mxu-overlay-surface formation-submodal"
+              role="dialog"
+              aria-modal="true"
+              aria-label={t('formation.mysticCodeClear.title')}
+              onMouseDown={(event) => event.stopPropagation()}
+            >
+              <h3>{t('formation.mysticCodeClear.title')}</h3>
+              <p role="alert" className="formation-warning">
+                {t('formation.mysticCodeClear.simulationWarning')}
+              </p>
+              {mcClearImpact.totalAffectedCount === 0 ? (
+                <p className="formation-muted">{t('formation.mysticCodeClear.noAffected')}</p>
+              ) : (
+                <>
+                  <p>{t('formation.mysticCodeClear.affectedSummary', { count: mcClearImpact.totalAffectedCount })}</p>
+                  <ul className="formation-diff-list">
+                    {mcClearImpact.affectedMainActions.map((item, idx) => (
+                      <li key={`main-${idx}`}>
+                        {t('formation.mysticCodeClear.affectedMain', {
+                          wave: item.wave + 1,
+                          turn: item.turn + 1,
+                          step: item.actionIndex + 1,
+                          action: actionCommand(item.action),
+                        })}
+                      </li>
+                    ))}
+                    {mcClearImpact.affectedExtraActions.map((item, idx) => (
+                      <li key={`extra-${idx}`}>
+                        {t('formation.mysticCodeClear.affectedExtra', {
+                          label: item.extraLabel ?? 'extra',
+                          wave: item.wave + 1,
+                          turn: item.turn + 1,
+                          step: item.actionIndex + 1,
+                          action: actionCommand(item.action),
+                        })}
+                      </li>
+                    ))}
+                    {mcClearImpact.affectedConditionalIds.length > 0 && (
+                      <li>
+                        {t('formation.mysticCodeClear.affectedConditional', {
+                          ids: mcClearImpact.affectedConditionalIds.join(', '),
+                        })}
+                      </li>
+                    )}
+                  </ul>
+                </>
+              )}
+              {mcClearImpact.rosterConflictsAfterRemoval.length > 0 && (
+                <p role="alert" className="formation-warning">
+                  {t('formation.mysticCodeClear.conflictsAfter', {
+                    count: mcClearImpact.rosterConflictsAfterRemoval.length,
+                  })}
+                </p>
+              )}
+              <div className="formation-tools">
+                <button type="button" className="confirm" onClick={handleConfirmMcClear}>
+                  {t('formation.mysticCodeClear.confirm')}
+                </button>
+                <button type="button" onClick={() => setMcClearOpen(false)}>
+                  {t('formation.mysticCodeClear.cancel')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
-    )}
-  </div></ModalPortal>;
+    </ModalPortal>
+  );
 }

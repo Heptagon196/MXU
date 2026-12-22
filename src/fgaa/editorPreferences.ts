@@ -3,19 +3,20 @@ import { notifySyncDirty } from './sync/syncCoordinator';
 
 export const editorPreferencesStorageKey = 'fgaa.editor-preferences.v1';
 
-export type BattleEditorView = 'stage' | 'laplace' | 'classic';
+export type BattleEditorView = 'stage' | 'laplace';
+export type BattleStageTheme = 'default' | 'classic';
 
 export interface EditorPreferences {
-  /** Use the legacy minimalist FGA Skill Maker layout instead of the FGO-style battle stage. */
-  classicSkillEditor: boolean;
-  /** Preferred battle editor view: horizontal 'stage', vertical 'laplace', or legacy 'classic'. */
-  battleEditorView?: BattleEditorView;
+  /** Color theme applied to the FGO Battle Stage editor ('default' follows MXU theme; 'classic' uses classic FGA palette). */
+  stageTheme: BattleStageTheme;
+  /** Preferred battle editor mode: FGAA 'stage' (horizontal tree editor) or Chaldea 'laplace' (vertical simulator). */
+  battleEditorView: BattleEditorView;
   /** FGO-style "Skill Use Confirmation" toggle (default false: non-targeted skills cast immediately). */
   skillConfirm: boolean;
 }
 
 export const defaultEditorPreferences: EditorPreferences = {
-  classicSkillEditor: false,
+  stageTheme: 'default',
   battleEditorView: 'stage',
   skillConfirm: false,
 };
@@ -32,7 +33,9 @@ function safeStorage(): Storage | null {
   }
 }
 
-export function loadEditorPreferences(storage: Pick<Storage, 'getItem'> | null = safeStorage()): EditorPreferences {
+export function loadEditorPreferences(
+  storage: Pick<Storage, 'getItem'> | null = safeStorage(),
+): EditorPreferences {
   if (!storage) return { ...defaultEditorPreferences };
   try {
     const raw = storage.getItem(editorPreferencesStorageKey);
@@ -42,19 +45,18 @@ export function loadEditorPreferences(storage: Pick<Storage, 'getItem'> | null =
       return { ...defaultEditorPreferences };
     }
     const record = parsed as Record<string, unknown>;
-    const classicSkillEditor =
-      typeof record.classicSkillEditor === 'boolean'
-        ? record.classicSkillEditor
-        : defaultEditorPreferences.classicSkillEditor;
     const rawView = record.battleEditorView;
-    const battleEditorView: BattleEditorView =
-      rawView === 'stage' || rawView === 'laplace' || rawView === 'classic'
-        ? rawView
-        : classicSkillEditor
+    const legacyClassic = record.classicSkillEditor === true || rawView === 'classic';
+    const stageTheme: BattleStageTheme =
+      record.stageTheme === 'default' || record.stageTheme === 'classic'
+        ? record.stageTheme
+        : legacyClassic
           ? 'classic'
-          : 'stage';
+          : defaultEditorPreferences.stageTheme;
+    const battleEditorView: BattleEditorView =
+      rawView === 'laplace' ? 'laplace' : 'stage';
     return {
-      classicSkillEditor: battleEditorView === 'classic',
+      stageTheme,
       battleEditorView,
       skillConfirm:
         typeof record.skillConfirm === 'boolean'
@@ -71,22 +73,17 @@ export function saveEditorPreferences(
   storage: Pick<Storage, 'getItem' | 'setItem'> | null = safeStorage(),
 ): EditorPreferences {
   const current = loadEditorPreferences(storage);
-  const currentView: BattleEditorView = current.battleEditorView ?? (current.classicSkillEditor ? 'classic' : 'stage');
-  const nextView: BattleEditorView =
-    next.battleEditorView !== undefined
-      ? next.battleEditorView
-      : next.classicSkillEditor !== undefined
-        ? next.classicSkillEditor
-          ? 'classic'
-          : currentView === 'classic'
-            ? 'stage'
-            : currentView
-        : currentView;
   const merged: EditorPreferences = {
-    ...current,
-    ...next,
-    battleEditorView: nextView,
-    classicSkillEditor: nextView === 'classic',
+    stageTheme:
+      next.stageTheme === 'default' || next.stageTheme === 'classic'
+        ? next.stageTheme
+        : current.stageTheme,
+    battleEditorView:
+      next.battleEditorView === 'stage' || next.battleEditorView === 'laplace'
+        ? next.battleEditorView
+        : current.battleEditorView,
+    skillConfirm:
+      typeof next.skillConfirm === 'boolean' ? next.skillConfirm : current.skillConfirm,
   };
   const serialized = JSON.stringify(merged);
   if (storage) {

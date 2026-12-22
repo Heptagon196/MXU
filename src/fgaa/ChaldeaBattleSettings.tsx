@@ -176,7 +176,7 @@ export function ChaldeaBattleSettings({ data, onChanged }: { data: FgaConfig; on
             (draft) => {
               Object.assign(draft, structuredClone(nextPartyEditor));
             },
-            { supportSlot: value?.supportSlot ?? 2, pruneIfDefault: true },
+            { supportSlot: value?.supportSlot ?? 2, pruneIfDefault: false },
           );
         }
         onChanged(updated);

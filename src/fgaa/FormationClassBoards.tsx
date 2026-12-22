@@ -1,10 +1,11 @@
 import { useTranslation } from 'react-i18next';
 import type { CatalogEntry } from './chaldeaCatalog';
 import type { FormationSlot } from './formation';
+import { FormationSliderControl } from './FormationTouchControls';
 
-export function FormationClassBoards({slot,entry,onChange}:{slot:FormationSlot;entry?:CatalogEntry;onChange(value:Partial<FormationSlot>):void}) {
+export function FormationClassBoards({slot,entry,onChange,defaultOpen=false}:{slot:FormationSlot;entry?:CatalogEntry;onChange(value:Partial<FormationSlot>):void;defaultOpen?:boolean}) {
   const {t}=useTranslation('fgaa');
-  return <details className="formation-boards formation-class-boards"><summary>{t('formation.classBoards')}</summary>
+  return <details className="formation-boards formation-class-boards" open={defaultOpen || undefined}><summary>{t('formation.classBoards')}</summary>
     {(['classBoardSquares','grandClassBoardSquares'] as const).map((key,index)=>{
       const board=entry?.classBoards?.find(b=>b.grand===(index===1));
       const selected=slot[key]??[];
@@ -24,9 +25,9 @@ export function FormationClassBoards({slot,entry,onChange}:{slot:FormationSlot;e
       </section>;
     })}
     <h4>{t('formation.boardStatistics')}</h4>
-    <div className="formation-stats">{[1,2,3,4,5].map(type=><label key={type}>{t(`formation.boardStat${type}`)}
-      <input type="number" min={0} max={2147483647} disabled={!entry?.classId} value={slot.classStatistics?.find(s=>s.classId===entry?.classId&&s.type===type)?.typeVal??0}
-        onChange={e=>{const value=Number(e.target.value);if(entry?.classId&&Number.isSafeInteger(value)&&value>=0&&value<=2147483647)onChange({classStatistics:[...(slot.classStatistics??[]).filter(s=>s.classId!==entry.classId||s.type!==type),{classId:entry.classId,type,typeVal:value}]});}}/>
-    </label>)}</div>
+    <div className="formation-stats">{[1,2,3,4,5].map(type=><FormationSliderControl key={type} label={t(`formation.boardStat${type}`)}
+      min={0} max={10000} step={1} fineStep={10} nullable={false} showStepper compact disabled={!entry?.classId}
+      value={slot.classStatistics?.find(s=>s.classId===entry?.classId&&s.type===type)?.typeVal??0}
+      onChange={value=>{if(entry?.classId&&value!==null&&Number.isSafeInteger(value)&&value>=0&&value<=2147483647)onChange({classStatistics:[...(slot.classStatistics??[]).filter(s=>s.classId!==entry.classId||s.type!==type),{classId:entry.classId,type,typeVal:value}]});}}/>)}</div>
   </details>;
 }

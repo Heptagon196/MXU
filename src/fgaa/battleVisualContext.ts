@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import i18next from 'i18next';
 import {
   buildFormationRoster,
@@ -7,6 +7,7 @@ import {
 } from './actionRoster';
 import type { FgaConfig } from './battleLibrary';
 import {
+  pickDefaultCatalogChoice,
   queryChaldeaCatalog,
   type CatalogEntry,
   type CatalogKind,
@@ -23,6 +24,10 @@ import {
 } from './chaldeaSimulation';
 import { preloadFgoAssets } from './FgoAssetImage';
 import type { Formation, FormationSlot } from './formation';
+import {
+  readConditionalBattlePlan,
+  resolveEffectiveMaxWaves,
+} from './conditionalBattle';
 import { readPartyEditorConfig, type PartySlotMeta } from './partyEditorConfig';
 import type { Action, SkillPlan } from './skillPlan';
 
@@ -146,6 +151,7 @@ export interface BattleStageSnapshot {
   mysticCode: BattleMysticCodeVisual;
   battleBgUrl: string | null;
   questName: string | null;
+  questWaveCount: number | null;
   totalWaves: number;
   commandSpellsRemaining: number;
   stars: number;
@@ -168,7 +174,7 @@ function pickSkillChoice(entry: CatalogEntry | undefined, slotNum: number, confi
     const exact = choices.find((c) => c.id === configuredId);
     if (exact) return exact;
   }
-  return [...choices].sort((a, b) => b.strengthStatus - a.strengthStatus)[0] ?? null;
+  return pickDefaultCatalogChoice(choices);
 }
 
 function pickNpChoice(entry: CatalogEntry | undefined, configuredId: number | null): CatalogSkillChoice | null {
@@ -178,7 +184,7 @@ function pickNpChoice(entry: CatalogEntry | undefined, configuredId: number | nu
     const exact = choices.find((c) => c.id === configuredId);
     if (exact) return exact;
   }
-  return [...choices].sort((a, b) => b.strengthStatus - a.strengthStatus)[0] ?? null;
+  return pickDefaultCatalogChoice(choices);
 }
 
 function pickAscensionUrl(urls: string[] | undefined, limitCount: number | null | undefined, fallback: string | null): string | null {
@@ -502,7 +508,18 @@ export function computeBattleStageSnapshot({
     };
   });
 
-  const totalWaves = Math.max(questPreview?.stages.length ?? 0, plan.length, 3);
+  const questWaveCount = questPreview?.stages.length ? questPreview.stages.length : null;
+  const partyStateForWaves = configuration ? readPartyEditorConfig(configuration) : null;
+  const condStateForWaves =
+    partyStateForWaves?.kind === 'ready'
+      ? readConditionalBattlePlan(partyStateForWaves.value.conditionalBattle)
+      : null;
+  const planTotalWaves =
+    condStateForWaves?.kind === 'ready' ? (condStateForWaves.value.totalWaves ?? null) : null;
+  const totalWaves = Math.max(
+    resolveEffectiveMaxWaves({ questWaveCount, planTotalWaves }),
+    plan.length,
+  );
   const commandSpellsRemaining =
     typeof simulationState?.commandSpells === 'number'
       ? simulationState.commandSpells
@@ -516,6 +533,7 @@ export function computeBattleStageSnapshot({
     mysticCode,
     battleBgUrl: questPreview?.battleBgUrl ?? null,
     questName: questPreview?.questName ?? null,
+    questWaveCount,
     totalWaves,
     commandSpellsRemaining,
     stars: simulationState?.stars ?? 0,
@@ -648,6 +666,7 @@ export function useBattleVisualContext({
   const quest = chaldea?.quest ?? null;
 
   const [entries, setEntries] = useState<Record<string, CatalogEntry>>({});
+  const loadedRegionRef = useRef(region);
   const [questPreview, setQuestPreview] = useState<QuestBattlePreview | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -662,8 +681,14 @@ export function useBattleVisualContext({
 
   useEffect(() => {
     if (!region || !formation || !catalogSignature) {
+      loadedRegionRef.current = region;
       setEntries({});
       return;
+    }
+    const regionChanged = loadedRegionRef.current !== region;
+    if (regionChanged) {
+      loadedRegionRef.current = region;
+      setEntries({});
     }
     const controller = new AbortController();
     const servantIds = [
@@ -705,7 +730,7 @@ export function useBattleVisualContext({
             if (entry.skills) preload.push(...entry.skills.map((s) => s.icon));
           }
         }
-        setEntries((prev) => ({ ...prev, ...next }));
+        setEntries((prev) => (regionChanged ? next : { ...prev, ...next }));
         preloadFgoAssets(preload);
       })
       .finally(() => {

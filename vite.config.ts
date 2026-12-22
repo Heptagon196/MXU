@@ -1,8 +1,49 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+
+/** Dev/preview middleware: serve FGA material PNGs directly from upstream/fga without duplicating them into dist/. */
+function fgaMaterialsDevPlugin(): Plugin {
+  let mapCache: Map<string, string> | null = null;
+  const fgaRoot = path.resolve(__dirname, "../fga/app/src/main");
+  const getMap = (): Map<string, string> => {
+    if (mapCache) return mapCache;
+    mapCache = new Map();
+    const loaderPath = path.join(fgaRoot, "java/io/github/fate_grand_automata/util/ImageLoader.kt");
+    if (existsSync(loaderPath)) {
+      const text = readFileSync(loaderPath, "utf-8");
+      for (const match of text.matchAll(/MaterialEnum\.(\w+)\s*->\s*R\.drawable\.(\w+)/g)) {
+        mapCache.set(match[1], `${match[2]}.png`);
+      }
+    }
+    return mapCache;
+  };
+  const attach = (middlewares: { use: (fn: (req: { url?: string }, res: { statusCode: number; setHeader: (k: string, v: string) => void; end: (b: Buffer) => void }, next: () => void) => void) => void }) => {
+    middlewares.use((req, res, next) => {
+      const m = req.url?.match(/^\/fga\/materials\/([A-Za-z0-9]+)\.png(?:\?.*)?$/);
+      if (!m) return next();
+      const drawable = getMap().get(m[1]);
+      if (!drawable) return next();
+      const file = path.join(fgaRoot, "res/drawable", drawable);
+      if (!existsSync(file)) return next();
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "image/png");
+      res.setHeader("Cache-Control", "public, max-age=3600");
+      res.end(readFileSync(file));
+    });
+  };
+  return {
+    name: "fga-materials-dev",
+    configureServer(server) {
+      attach(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      attach(server.middlewares);
+    },
+  };
+}
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
@@ -35,7 +76,7 @@ const mxuVersion = pkg.version ?? "0.0.0";
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), fgaMaterialsDevPlugin()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

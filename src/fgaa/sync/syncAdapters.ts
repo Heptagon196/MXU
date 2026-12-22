@@ -601,7 +601,10 @@ export function exportGlobalSettingsForSync(input: {
     ...(input.editorPreferences
       ? {
           editorPreferences: {
-            classicSkillEditor: Boolean(input.editorPreferences.classicSkillEditor),
+            stageTheme:
+              input.editorPreferences.stageTheme === 'classic' ? 'classic' : 'default',
+            battleEditorView:
+              input.editorPreferences.battleEditorView === 'laplace' ? 'laplace' : 'stage',
             skillConfirm: Boolean(input.editorPreferences.skillConfirm),
           },
         }
@@ -630,11 +633,19 @@ export function validateRemoteGlobalSettingsPayload(raw: unknown): SyncedGlobalS
   }
   if (raw.editorPreferences !== undefined) {
     if (!isPlainObject(raw.editorPreferences)) throw new Error('INVALID_EDITOR_PREFS');
+    const rawTheme = raw.editorPreferences.stageTheme;
+    const legacyClassic = raw.editorPreferences.classicSkillEditor === true;
     result.editorPreferences = {
-      classicSkillEditor:
-        typeof raw.editorPreferences.classicSkillEditor === 'boolean'
-          ? raw.editorPreferences.classicSkillEditor
-          : defaultEditorPreferences.classicSkillEditor,
+      stageTheme:
+        rawTheme === 'classic' || rawTheme === 'default'
+          ? rawTheme
+          : legacyClassic
+            ? 'classic'
+            : defaultEditorPreferences.stageTheme,
+      battleEditorView:
+        raw.editorPreferences.battleEditorView === 'laplace'
+          ? 'laplace'
+          : defaultEditorPreferences.battleEditorView,
       skillConfirm:
         typeof raw.editorPreferences.skillConfirm === 'boolean'
           ? raw.editorPreferences.skillConfirm

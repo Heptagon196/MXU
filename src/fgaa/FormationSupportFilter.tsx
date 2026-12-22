@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { FgaConfig } from './battleLibrary';
 import type { CatalogEntry, CatalogKind } from './chaldeaCatalog';
 import type { Formation } from './formation';
+import { FormationChoicePills, FormationSliderControl } from './FormationTouchControls';
 import {
   MAX_SUPPORT_CE_CANDIDATES,
   SUPPORT_SCORE_MAX,
@@ -196,13 +197,6 @@ export function FormationSupportFilter({
     </div>
   );
 
-  const parseOptionalInt = (raw: string, min: number, max: number): number | null | undefined => {
-    if (raw === '') return null;
-    if (!/^\d+$/.test(raw)) return undefined;
-    const value = Number(raw);
-    return Number.isSafeInteger(value) && value >= min && value <= max ? value : undefined;
-  };
-
   return (
     <div className="formation-support-filter">
       <section className="formation-panel">
@@ -391,102 +385,74 @@ export function FormationSupportFilter({
               </select>
             </label>
 
-            <label>
-              {t('formation.supportFilter.minLevel')}
-              <input
-                type="number"
-                min={1}
-                max={120}
-                disabled={activeCriteria.servantId === null}
-                value={activeCriteria.minLevel ?? ''}
-                placeholder={t('formation.supportFilter.unlimited')}
-                onChange={(e) => {
-                  const parsed = parseOptionalInt(e.target.value, 1, 120);
-                  if (parsed !== undefined) updateCriteria((c) => { c.minLevel = parsed; });
-                }}
-              />
-            </label>
+            <FormationSliderControl
+              label={t('formation.supportFilter.minLevel')}
+              value={activeCriteria.minLevel}
+              min={1}
+              max={120}
+              step={1}
+              showStepper
+              compact
+              disabled={activeCriteria.servantId === null}
+              placeholder={t('formation.supportFilter.unlimited')}
+              onChange={(parsed) => updateCriteria((c) => { c.minLevel = parsed; })}
+            />
 
-            <label>
-              {t('formation.supportFilter.minNpLevel')}
-              <input
-                type="number"
-                min={1}
-                max={5}
-                disabled={activeCriteria.servantId === null}
-                value={activeCriteria.minNpLevel ?? ''}
-                placeholder={t('formation.supportFilter.unlimited')}
-                onChange={(e) => {
-                  const parsed = parseOptionalInt(e.target.value, 1, 5);
-                  if (parsed !== undefined) updateCriteria((c) => { c.minNpLevel = parsed; });
-                }}
-              />
-            </label>
+            <FormationSliderControl
+              label={t('formation.supportFilter.minNpLevel')}
+              value={activeCriteria.minNpLevel}
+              min={1}
+              max={5}
+              step={1}
+              compact
+              disabled={activeCriteria.servantId === null}
+              placeholder={t('formation.supportFilter.unlimited')}
+              onChange={(parsed) => updateCriteria((c) => { c.minNpLevel = parsed; })}
+            />
 
-            <label>
-              {t('formation.supportFilter.maxAscended')}
-              <select
-                aria-label={t('formation.supportFilter.maxAscended')}
-                disabled={activeCriteria.servantId === null}
-                value={
-                  activeCriteria.maxAscended === null
-                    ? ''
-                    : String(activeCriteria.maxAscended)
-                }
-                onChange={(e) =>
-                  updateCriteria((c) => {
-                    c.maxAscended = e.target.value === '' ? null : e.target.value === 'true';
-                  })
-                }
-              >
-                <option value="">{t('formation.supportFilter.unlimited')}</option>
-                <option value="true">{t('formation.yes')}</option>
-                <option value="false">{t('formation.no')}</option>
-              </select>
-            </label>
+            <FormationChoicePills
+              label={t('formation.supportFilter.maxAscended')}
+              value={activeCriteria.maxAscended === null ? '' : String(activeCriteria.maxAscended)}
+              disabled={activeCriteria.servantId === null}
+              compact
+              options={[
+                { value: '', label: t('formation.supportFilter.unlimited') },
+                { value: 'true', label: t('formation.yes') },
+                { value: 'false', label: t('formation.no') },
+              ]}
+              onChange={(val) => updateCriteria((c) => {
+                c.maxAscended = val === '' ? null : val === 'true';
+              })}
+            />
 
             {[0, 1, 2].map((index) => (
-              <label key={`s:${index}`}>
-                {t('formation.supportFilter.minSkill', { number: index + 1 })}
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  disabled={activeCriteria.servantId === null}
-                  value={activeCriteria.minSkillLevels[index] ?? ''}
-                  placeholder={t('formation.supportFilter.unlimited')}
-                  onChange={(e) => {
-                    const parsed = parseOptionalInt(e.target.value, 1, 10);
-                    if (parsed !== undefined) {
-                      updateCriteria((c) => {
-                        c.minSkillLevels[index] = parsed;
-                      });
-                    }
-                  }}
-                />
-              </label>
+              <FormationSliderControl
+                key={`s:${index}`}
+                label={t('formation.supportFilter.minSkill', { number: index + 1 })}
+                value={activeCriteria.minSkillLevels[index]}
+                min={1}
+                max={10}
+                step={1}
+                compact
+                disabled={activeCriteria.servantId === null}
+                placeholder={t('formation.supportFilter.unlimited')}
+                onChange={(parsed) => updateCriteria((c) => { c.minSkillLevels[index] = parsed; })}
+              />
             ))}
 
             {[0, 1, 2, 3, 4].map((index) => (
-              <label key={`a:${index}`}>
-                {t('formation.supportFilter.minAppend', { number: index + 1 })}
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  disabled={activeCriteria.servantId === null}
-                  value={activeCriteria.minAppendLevels[index] ?? ''}
-                  placeholder={t('formation.supportFilter.unlimited')}
-                  onChange={(e) => {
-                    const parsed = parseOptionalInt(e.target.value, 1, 10);
-                    if (parsed !== undefined) {
-                      updateCriteria((c) => {
-                        c.minAppendLevels[index] = parsed;
-                      });
-                    }
-                  }}
-                />
-              </label>
+              <FormationSliderControl
+                key={`a:${index}`}
+                label={t('formation.supportFilter.minAppend', { number: index + 1 })}
+                value={activeCriteria.minAppendLevels[index]}
+                min={1}
+                max={10}
+                step={1}
+                compact
+                disabled={activeCriteria.servantId === null}
+                placeholder={t('formation.supportFilter.unlimited')}
+                onChange={(parsed) => updateCriteria((c) => { c.minAppendLevels[index] = parsed; })}
+              />
             ))}
           </div>
 
@@ -550,51 +516,29 @@ export function FormationSupportFilter({
               </>
             )}
 
-            <label>
-              {t('formation.supportFilter.classScore')}
-              <input
-                type="number"
-                min={SUPPORT_SCORE_MIN}
-                max={SUPPORT_SCORE_MAX}
-                value={activeCriteria.classScore ?? ''}
-                placeholder={t('formation.supportFilter.unlimited')}
-                onChange={(e) => {
-                  const parsed = parseOptionalInt(
-                    e.target.value,
-                    SUPPORT_SCORE_MIN,
-                    SUPPORT_SCORE_MAX,
-                  );
-                  if (parsed !== undefined) {
-                    updateCriteria((c) => {
-                      c.classScore = parsed;
-                    });
-                  }
-                }}
-              />
-            </label>
+            <FormationSliderControl
+              label={t('formation.supportFilter.classScore')}
+              value={activeCriteria.classScore}
+              min={SUPPORT_SCORE_MIN}
+              max={Math.min(SUPPORT_SCORE_MAX, 100)}
+              step={1}
+              showStepper
+              compact
+              placeholder={t('formation.supportFilter.unlimited')}
+              onChange={(parsed) => updateCriteria((c) => { c.classScore = parsed; })}
+            />
 
-            <label>
-              {t('formation.supportFilter.grandScore')}
-              <input
-                type="number"
-                min={SUPPORT_SCORE_MIN}
-                max={SUPPORT_SCORE_MAX}
-                value={activeCriteria.grandScore ?? ''}
-                placeholder={t('formation.supportFilter.unlimited')}
-                onChange={(e) => {
-                  const parsed = parseOptionalInt(
-                    e.target.value,
-                    SUPPORT_SCORE_MIN,
-                    SUPPORT_SCORE_MAX,
-                  );
-                  if (parsed !== undefined) {
-                    updateCriteria((c) => {
-                      c.grandScore = parsed;
-                    });
-                  }
-                }}
-              />
-            </label>
+            <FormationSliderControl
+              label={t('formation.supportFilter.grandScore')}
+              value={activeCriteria.grandScore}
+              min={SUPPORT_SCORE_MIN}
+              max={Math.min(SUPPORT_SCORE_MAX, 100)}
+              step={1}
+              showStepper
+              compact
+              placeholder={t('formation.supportFilter.unlimited')}
+              onChange={(parsed) => updateCriteria((c) => { c.grandScore = parsed; })}
+            />
           </div>
           <p className="formation-notice">{t('formation.supportFilter.scoreHint')}</p>
 

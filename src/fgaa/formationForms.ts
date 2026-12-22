@@ -11,7 +11,11 @@ import {
   type ConditionalBattlePlan,
   type ConditionalInstruction,
 } from './conditionalBattle';
-import type { CatalogEntry } from './chaldeaCatalog';
+import {
+  pickDefaultCatalogChoice,
+  type CatalogEntry,
+  type CatalogSkillChoice,
+} from './chaldeaCatalog';
 import type { Formation, FormationSlot } from './formation';
 import type { PartySlotMeta } from './partyEditorConfig';
 import type { Action, SkillPlan } from './skillPlan';
@@ -163,23 +167,90 @@ export function resolveDisplayedFormVersions(
   };
 }
 
-function defaultSkillsFromCatalogEntry(
+export function defaultSkillsFromCatalogEntry(
   entry: CatalogEntry | undefined,
 ): [number | null, number | null, number | null] {
   if (!entry?.skillChoices || entry.skillChoices.length === 0) return [null, null, null];
   const pickForSlot = (slotNum: 1 | 2 | 3): number | null => {
     const candidates = entry.skillChoices!.filter((c) => c.slot === slotNum);
-    if (candidates.length === 0) return null;
-    const latest = [...candidates].sort((a, b) => b.strengthStatus - a.strengthStatus)[0];
-    return latest?.id ?? null;
+    return pickDefaultCatalogChoice(candidates)?.id ?? null;
   };
   return [pickForSlot(1), pickForSlot(2), pickForSlot(3)];
 }
 
-function defaultNpFromCatalogEntry(entry: CatalogEntry | undefined): number | null {
+export function defaultNpFromCatalogEntry(entry: CatalogEntry | undefined): number | null {
   if (!entry?.npChoices || entry.npChoices.length === 0) return null;
-  const latest = [...entry.npChoices].sort((a, b) => b.strengthStatus - a.strengthStatus)[0];
-  return latest?.id ?? null;
+  return pickDefaultCatalogChoice(entry.npChoices)?.id ?? null;
+}
+
+/**
+ * Formats a skill/NP version option label with localized server-default / unreleased tags.
+ * Unreleased versions take the `unreleased` suffix even if also marked as fallback default.
+ */
+export function formatVersionChoiceLabel(
+  choice: Pick<CatalogSkillChoice, 'releasedInRegion' | 'isRegionDefault'>,
+  baseLabel: string,
+  tags: { regionDefault: string; unreleased: string },
+): string {
+  if (choice.releasedInRegion === false) {
+    return `${baseLabel} · ${tags.unreleased}`;
+  }
+  if (choice.isRegionDefault === true) {
+    return `${baseLabel} · ${tags.regionDefault}`;
+  }
+  return baseLabel;
+}
+
+/**
+ * Populates a slot's `skillIds` and `tdId` from a catalog entry's region-aware defaults.
+ * When `onlyUnconfirmed` is true (default), only `null` fields are filled so explicit user
+ * selections are never overwritten.
+ */
+export function applyRegionDefaultVersionsToSlot(
+  slot: FormationSlot,
+  entry: CatalogEntry | undefined,
+  options?: { onlyUnconfirmed?: boolean },
+): { slot: FormationSlot; changed: boolean } {
+  const onlyUnconfirmed = options?.onlyUnconfirmed ?? true;
+  if (!entry) return { slot, changed: false };
+  const defaultSkills = defaultSkillsFromCatalogEntry(entry);
+  const defaultNp = defaultNpFromCatalogEntry(entry);
+  const next = structuredClone(slot);
+  const currentSkills: [number | null, number | null, number | null] = [
+    next.skillIds?.[0] ?? null,
+    next.skillIds?.[1] ?? null,
+    next.skillIds?.[2] ?? null,
+  ];
+  let changed = false;
+  for (let i = 0; i < 3; i += 1) {
+    const candidate = defaultSkills[i];
+    if (candidate === null) continue;
+    if (onlyUnconfirmed) {
+      if (currentSkills[i] === null) {
+        currentSkills[i] = candidate;
+        changed = true;
+      }
+    } else if (currentSkills[i] !== candidate) {
+      currentSkills[i] = candidate;
+      changed = true;
+    }
+  }
+  if (changed) {
+    next.skillIds = currentSkills;
+  }
+  if (defaultNp !== null) {
+    const currentTd = next.tdId ?? null;
+    if (onlyUnconfirmed) {
+      if (currentTd === null) {
+        next.tdId = defaultNp;
+        changed = true;
+      }
+    } else if (currentTd !== defaultNp) {
+      next.tdId = defaultNp;
+      changed = true;
+    }
+  }
+  return { slot: changed ? next : slot, changed };
 }
 
 /**
@@ -321,11 +392,10 @@ function collectMysticConditionalIds(list: ConditionalInstruction[], out: string
     if (isMysticConditionalInst(inst)) {
       out.push(inst.id);
     } else if (inst.type === 'branch') {
-      inst.cases.forEach((c) => collectMysticConditionalIds(c.actions, out));
-      if (inst.elseActions) collectMysticConditionalIds(inst.elseActions, out);
+      inst.branches.forEach((b) => collectMysticConditionalIds(b.actions, out));
       if (inst.onUnknown?.actions) collectMysticConditionalIds(inst.onUnknown.actions, out);
-    } else if (inst.type === 'selectBind' && inst.onEmpty) {
-      collectMysticConditionalIds(inst.onEmpty, out);
+    } else if (inst.type === 'pickCards' && inst.onUnknown?.actions) {
+      collectMysticConditionalIds(inst.onUnknown.actions, out);
     } else if (inst.type === 'followUp') {
       collectMysticConditionalIds(inst.actions, out);
       if (inst.fallbackActions) collectMysticConditionalIds(inst.fallbackActions, out);
@@ -339,13 +409,12 @@ function stripMysticConditionalList(list: ConditionalInstruction[]): Conditional
     if (isMysticConditionalInst(inst)) continue;
     const copy = structuredClone(inst);
     if (copy.type === 'branch') {
-      copy.cases = copy.cases.map((c) => ({ ...c, actions: stripMysticConditionalList(c.actions) }));
-      if (copy.elseActions) copy.elseActions = stripMysticConditionalList(copy.elseActions);
+      copy.branches = copy.branches.map((b) => ({ ...b, actions: stripMysticConditionalList(b.actions) }));
       if (copy.onUnknown?.actions) {
         copy.onUnknown.actions = stripMysticConditionalList(copy.onUnknown.actions);
       }
-    } else if (copy.type === 'selectBind' && copy.onEmpty) {
-      copy.onEmpty = stripMysticConditionalList(copy.onEmpty);
+    } else if (copy.type === 'pickCards' && copy.onUnknown?.actions) {
+      copy.onUnknown.actions = stripMysticConditionalList(copy.onUnknown.actions);
     } else if (copy.type === 'followUp') {
       copy.actions = stripMysticConditionalList(copy.actions);
       if (copy.fallbackActions) copy.fallbackActions = stripMysticConditionalList(copy.fallbackActions);
@@ -400,9 +469,10 @@ export function analyzeMysticCodeClear({
   const affectedConditionalIds: string[] = [];
   const condState = readConditionalBattlePlan(conditionalBattle);
   if (condState.kind === 'ready') {
-    condState.value.turns.forEach((turn) =>
-      collectMysticConditionalIds(turn.actions, affectedConditionalIds),
-    );
+    condState.value.turns.forEach((turn) => {
+      collectMysticConditionalIds(turn.actions, affectedConditionalIds);
+      turn.merges?.forEach((m) => collectMysticConditionalIds(m.actions, affectedConditionalIds));
+    });
     if (condState.value.groups) {
       Object.values(condState.value.groups).forEach((g) =>
         collectMysticConditionalIds(g.actions, affectedConditionalIds),
@@ -483,6 +553,14 @@ export function applyMysticCodeClear({
     nextConditional.turns = nextConditional.turns.map((turn) => ({
       ...turn,
       actions: stripMysticConditionalList(turn.actions),
+      ...(turn.merges
+        ? {
+            merges: turn.merges.map((m) => ({
+              ...m,
+              actions: stripMysticConditionalList(m.actions),
+            })),
+          }
+        : {}),
     }));
     if (nextConditional.groups) {
       for (const key of Object.keys(nextConditional.groups)) {

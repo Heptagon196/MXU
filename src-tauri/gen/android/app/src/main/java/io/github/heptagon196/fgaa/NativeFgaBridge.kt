@@ -76,6 +76,12 @@ object NativeFgaBridge {
         error.message ?: error.javaClass.simpleName
     }
 
+    @Suppress("unused")
+    fun readBundledResource(path: String): ByteArray? {
+        if (!path.startsWith("/fga/") || path.contains("..") || path.contains('\\')) return null
+        return NativeFgaBridge::class.java.getResourceAsStream(path)?.use { it.readBytes() }
+    }
+
     private val dispatcher by lazy {
         val dir = effectiveMaaDirectory()
         MaaRuntime(dir) // Validate the pinned ABI before accepting tasks.

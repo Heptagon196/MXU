@@ -1,10 +1,12 @@
 import { LauncherStepper } from './LauncherStepper';
 import { useTranslation } from 'react-i18next';
+import { GitBranch, Layers } from 'lucide-react';
 import { CheckboxInput } from '@/components/FormControls';
 import { useAppStore } from '@/stores/appStore';
 import { useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
 import type { SelectedTask, OptionValue } from '@/types/interface';
 import { useBattleStore } from './battleStore';
+import { summarizeConditionalBattle } from './conditionalBattleSummary';
 import { useOuterFgaServer } from './outerServer';
 import { launcherDefaults, refillResources, taskOptionKey } from './taskInterface';
 import './battleLauncher.css';
@@ -74,16 +76,29 @@ export function BattleLauncher({
                     .autoskill_name as string) || selected}
                 </p>
               )}
-              {configs.map((entry) => (
-                <button
-                  type="button"
-                  key={entry.id}
-                  aria-pressed={selected === entry.id}
-                  onClick={() => select('battle_config', entry.id)}
-                >
-                  {String(entry.data.autoskill_name || entry.id)}
-                </button>
-              ))}
+              {configs.map((entry) => {
+                const cond = summarizeConditionalBattle(entry.data);
+                const hasCondTurns = cond.state === 'ready' && cond.turnCount > 0;
+                const CondBadgeIcon = !cond.hasFlowControl && cond.hasCardPick ? Layers : GitBranch;
+                return (
+                  <button
+                    type="button"
+                    key={entry.id}
+                    aria-pressed={selected === entry.id}
+                    onClick={() => select('battle_config', entry.id)}
+                  >
+                    <span className="fga-launch-config-name">
+                      {String(entry.data.autoskill_name || entry.id)}
+                    </span>
+                    {hasCondTurns && (
+                      <span className="fga-launch-cond-pill">
+                        <CondBadgeIcon size={11} className="shrink-0" aria-hidden="true" />
+                        <span>{t('conditionalBattle.badgeTurns', { count: cond.turnCount })}</span>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </>
           )}
         </div>

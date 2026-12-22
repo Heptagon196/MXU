@@ -519,7 +519,7 @@ test('compatibility helpers, simulation diff preview, pruning defaults, class ta
       d.supportSource = 'legacy';
       d.conditionalBattle = {
         version: 1,
-        turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'r1', type: 'readState', fields: ['command_cards'] }] }],
+        turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'sk1', type: 'useSkill', actor: { kind: 'frontSlot', slot: 1 }, skillSlot: 1 }] }],
       };
     },
   );
@@ -758,7 +758,14 @@ test('buildWorkspaceCheckReport aggregates COST, support guard, roster conflicts
         wave: 1,
         turn: 1,
         actions: [
-          { id: 'p', type: 'pickCards', slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }] },
+          {
+            id: 'p',
+            type: 'pickCards',
+            defaultPick: {
+              kind: 'pick',
+              pick: { slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }] },
+            },
+          },
           { id: 'dead', type: 'masterSkill', skillSlot: 1 },
         ],
       },

@@ -25,31 +25,43 @@ function makeMemoryStorage() {
   };
 }
 
-test('editorPreferences defaults classicSkillEditor/skillConfirm to false and battleEditorView to stage, persisting updates', () => {
+test('editorPreferences defaults stageTheme to default, battleEditorView to stage, and migrates legacy classicSkillEditor', () => {
   const storage = makeMemoryStorage();
   assert.deepEqual(loadEditorPreferences(storage), defaultEditorPreferences);
   assert.deepEqual(loadEditorPreferences(storage), {
-    classicSkillEditor: false,
+    stageTheme: 'default',
     battleEditorView: 'stage',
     skillConfirm: false,
   });
   saveEditorPreferences({ skillConfirm: true }, storage);
   assert.deepEqual(loadEditorPreferences(storage), {
-    classicSkillEditor: false,
+    stageTheme: 'default',
     battleEditorView: 'stage',
     skillConfirm: true,
   });
-  saveEditorPreferences({ classicSkillEditor: true }, storage);
+  saveEditorPreferences({ stageTheme: 'classic' }, storage);
   assert.deepEqual(loadEditorPreferences(storage), {
-    classicSkillEditor: true,
-    battleEditorView: 'classic',
+    stageTheme: 'classic',
+    battleEditorView: 'stage',
     skillConfirm: true,
   });
   saveEditorPreferences({ battleEditorView: 'laplace' }, storage);
   assert.deepEqual(loadEditorPreferences(storage), {
-    classicSkillEditor: false,
+    stageTheme: 'classic',
     battleEditorView: 'laplace',
     skillConfirm: true,
+  });
+
+  // Legacy localStorage payload migration: classicSkillEditor/battleEditorView:'classic' -> stageTheme:'classic' + stage
+  const legacyStorage = makeMemoryStorage();
+  legacyStorage.setItem(
+    'fgaa.editor-preferences.v1',
+    JSON.stringify({ classicSkillEditor: true, battleEditorView: 'classic', skillConfirm: false }),
+  );
+  assert.deepEqual(loadEditorPreferences(legacyStorage), {
+    stageTheme: 'classic',
+    battleEditorView: 'stage',
+    skillConfirm: false,
   });
 });
 

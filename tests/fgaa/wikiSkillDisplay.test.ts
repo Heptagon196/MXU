@@ -10,8 +10,20 @@ import {
 import type {
   WikiBattlePoint,
   WikiNpDetail,
+  WikiServantDetail,
   WikiSkillDetail,
 } from '../../src/fgaa/chaldea/chaldeaDataStore.ts';
+import {
+  clearChaldeaDetailCaches,
+  fetchServantDetail,
+} from '../../src/fgaa/chaldea/chaldeaDataStore.ts';
+import {
+  wikiEnUS,
+  wikiJaJP,
+  wikiKoKR,
+  wikiZhCN,
+  wikiZhTW,
+} from '../../src/fgaa/chaldea/wikiI18n.ts';
 
 if (typeof (globalThis as { localStorage?: unknown }).localStorage === 'undefined') {
   const store = new Map<string, string>();
@@ -543,4 +555,311 @@ test('P1 UI polish: support NP Hits and Hit distribution render with line-throug
   );
   assert.match(stHtml, /5 Hits/);
   assert.doesNotMatch(stHtml, /line-through/);
+});
+
+test('Region default skill & NP display: CN opens on base version (index 0) and marks future JP upgrade unreleased', () => {
+  const cnBaseSkill = makeSkill({
+    id: 300101,
+    strengthStatus: 1,
+    priority: 1,
+    name: '魔力放出 A',
+    detail: '国服强化前技能描述',
+    isDefault: true,
+    releasedInRegion: true,
+    effects: [{ label: 'Buster指令卡性能提升', target: '自身', values: ['30%'], isOc: false }],
+  });
+  const jpUpgradedSkill = makeSkill({
+    id: 300102,
+    strengthStatus: 2,
+    priority: 2,
+    name: '赤龙之息 A+',
+    detail: '日服强化后技能描述',
+    isDefault: false,
+    releasedInRegion: false,
+    effects: [{ label: 'Buster指令卡性能提升', target: '自身', values: ['50%'], isOc: false }],
+  });
+
+  const cnVersions = [cnBaseSkill, jpUpgradedSkill];
+  assert.equal(WikiDetailViews.resolveDefaultSkillVersionIndex(cnVersions), 0);
+  assert.equal(WikiDetailViews.isVersionUnreleasedInRegion(cnVersions, 0, true), false);
+  assert.equal(WikiDetailViews.isVersionUnreleasedInRegion(cnVersions, 1, true), true);
+
+  const skillHtml = renderToStaticMarkup(
+    React.createElement(WikiDetailViews.GroupedActiveSkillCard, {
+      slot: 2,
+      versions: cnVersions,
+    }),
+  );
+  // Must render base CN version content, NOT JP upgraded content
+  assert.match(skillHtml, /魔力放出 A/);
+  assert.match(skillHtml, /国服强化前技能描述/);
+  assert.doesNotMatch(skillHtml, /赤龙之息 A\+/);
+  assert.doesNotMatch(skillHtml, /日服强化后技能描述/);
+  // Must mark base tab active and future JP tab unreleased while keeping it switchable
+  assert.match(skillHtml, /aria-pressed="true"[^>]*>强化前</);
+  assert.match(skillHtml, /aria-pressed="false"[^>]*>强化后 · 未实装</);
+  assert.match(skillHtml, /data-testid="wiki-version-current-region-badge"[^>]*>当前区服</);
+  assert.doesNotMatch(skillHtml, /data-testid="wiki-version-unreleased-badge"/);
+
+  // Derived fallback when `releasedInRegion` is omitted but CN sets `isDefault: true` on base version
+  const cnSkillsWithoutFlag = [
+    makeSkill({ id: 300111, strengthStatus: 1, priority: 1, name: '未强化技能', isDefault: true }),
+    makeSkill({ id: 300112, strengthStatus: 2, priority: 2, name: '未来强化技能', isDefault: false }),
+  ];
+  assert.equal(WikiDetailViews.resolveDefaultSkillVersionIndex(cnSkillsWithoutFlag), 0);
+  assert.equal(WikiDetailViews.isVersionUnreleasedInRegion(cnSkillsWithoutFlag, 1, true), true);
+
+  // CN Noble Phantasm: base has isDefault: true, JP upgrade has releasedInRegion: false
+  const cnBaseNp = makeNp({
+    id: 400101,
+    strengthStatus: 1,
+    priority: 1,
+    rank: 'A',
+    name: '誓约胜利之剑（强化前）',
+    detail: '国服强化前宝具描述',
+    isDefault: true,
+    releasedInRegion: true,
+  });
+  const jpUpgradedNp = makeNp({
+    id: 400102,
+    strengthStatus: 2,
+    priority: 2,
+    rank: 'A++',
+    name: '誓约胜利之剑（强化后）',
+    detail: '日服强化后宝具描述',
+    isDefault: false,
+    releasedInRegion: false,
+  });
+
+  const cnNpVersions = [cnBaseNp, jpUpgradedNp];
+  assert.equal(WikiDetailViews.resolveDefaultNpVersionIndex(cnNpVersions), 0);
+  const npHtml = renderToStaticMarkup(
+    React.createElement(WikiDetailViews.NoblePhantasmCard, { versions: cnNpVersions }),
+  );
+  assert.match(npHtml, /誓约胜利之剑（强化前）/);
+  assert.match(npHtml, /国服强化前宝具描述/);
+  assert.doesNotMatch(npHtml, /誓约胜利之剑（强化后）/);
+  assert.doesNotMatch(npHtml, /日服强化后宝具描述/);
+  assert.match(npHtml, /aria-pressed="true"[^>]*>强化前</);
+  assert.match(npHtml, /aria-pressed="false"[^>]*>强化后 · 未实装</);
+  assert.match(npHtml, /data-testid="wiki-version-current-region-badge"[^>]*>当前区服</);
+});
+
+test('Region default skill & NP display: JP opens on strengthened version (index 1) without unreleased badges', () => {
+  const baseSkill = makeSkill({
+    id: 300201,
+    strengthStatus: 1,
+    priority: 1,
+    name: '魔力放出 A',
+    detail: '强化前技能描述',
+    isDefault: false,
+    releasedInRegion: true,
+  });
+  const jpUpgradedSkill = makeSkill({
+    id: 300202,
+    strengthStatus: 2,
+    priority: 2,
+    name: '赤龙之息 A+',
+    detail: '强化后技能描述',
+    isDefault: true,
+    releasedInRegion: true,
+  });
+
+  const jpVersions = [baseSkill, jpUpgradedSkill];
+  assert.equal(WikiDetailViews.resolveDefaultSkillVersionIndex(jpVersions), 1);
+  assert.equal(WikiDetailViews.isVersionUnreleasedInRegion(jpVersions, 0, true), false);
+  assert.equal(WikiDetailViews.isVersionUnreleasedInRegion(jpVersions, 1, true), false);
+
+  const skillHtml = renderToStaticMarkup(
+    React.createElement(WikiDetailViews.GroupedActiveSkillCard, {
+      slot: 2,
+      versions: jpVersions,
+    }),
+  );
+  assert.match(skillHtml, /赤龙之息 A\+/);
+  assert.match(skillHtml, /强化后技能描述/);
+  assert.doesNotMatch(skillHtml, /强化前技能描述/);
+  assert.match(skillHtml, /aria-pressed="true"[^>]*>强化后</);
+  assert.match(skillHtml, /aria-pressed="false"[^>]*>强化前</);
+  assert.doesNotMatch(skillHtml, /未实装/);
+  assert.doesNotMatch(skillHtml, /wiki-version-current-region-badge/);
+
+  const baseNp = makeNp({
+    id: 400201,
+    strengthStatus: 1,
+    priority: 1,
+    name: '宝具（强化前）',
+    detail: '强化前宝具描述',
+    isDefault: false,
+    releasedInRegion: true,
+  });
+  const jpUpgradedNp = makeNp({
+    id: 400202,
+    strengthStatus: 2,
+    priority: 2,
+    name: '宝具（强化后）',
+    detail: '强化后宝具描述',
+    isDefault: true,
+    releasedInRegion: true,
+  });
+  const jpNpVersions = [baseNp, jpUpgradedNp];
+  assert.equal(WikiDetailViews.resolveDefaultNpVersionIndex(jpNpVersions), 1);
+  const npHtml = renderToStaticMarkup(
+    React.createElement(WikiDetailViews.NoblePhantasmCard, { versions: jpNpVersions }),
+  );
+  assert.match(npHtml, /宝具（强化后）/);
+  assert.match(npHtml, /强化后宝具描述/);
+  assert.doesNotMatch(npHtml, /强化前宝具描述/);
+  assert.match(npHtml, /aria-pressed="true"[^>]*>强化后</);
+  assert.doesNotMatch(npHtml, /未实装/);
+});
+
+test('Region/version switching resets selected tab to new region default without stale state, and combatForm fallback respects releasedInRegion', () => {
+  const cnVersions = [
+    makeSkill({ id: 500101, strengthStatus: 1, priority: 1, isDefault: true, releasedInRegion: true }),
+    makeSkill({ id: 500102, strengthStatus: 2, priority: 2, isDefault: false, releasedInRegion: false }),
+  ];
+  const jpVersions = [
+    makeSkill({ id: 500101, strengthStatus: 1, priority: 1, isDefault: false, releasedInRegion: true }),
+    makeSkill({ id: 500102, strengthStatus: 2, priority: 2, isDefault: true, releasedInRegion: true }),
+  ];
+
+  // 1. Initial mount in CN -> index 0
+  const cnSig = WikiDetailViews.buildVersionSelectionSignature(cnVersions);
+  const cnDefault = WikiDetailViews.resolveDefaultSkillVersionIndex(cnVersions);
+  assert.equal(cnDefault, 0);
+  let state = { sig: cnSig, idx: cnDefault };
+  assert.equal(
+    WikiDetailViews.resolveSelectedVersionIndex(state, cnSig, cnDefault, cnVersions.length),
+    0,
+  );
+
+  // 2. User clicks unreleased JP preview tab (index 1) while staying in CN -> preserved on unrelated re-render
+  state = { sig: cnSig, idx: 1 };
+  const cnVersionsClone = cnVersions.map((v) => ({ ...v }));
+  const cnCloneSig = WikiDetailViews.buildVersionSelectionSignature(cnVersionsClone);
+  assert.equal(cnCloneSig, cnSig);
+  assert.equal(
+    WikiDetailViews.resolveSelectedVersionIndex(state, cnCloneSig, cnDefault, cnVersionsClone.length),
+    1,
+  );
+
+  // 3. Switch region CN -> JP: signature changes immediately, selected index switches to JP default (1)
+  const jpSig = WikiDetailViews.buildVersionSelectionSignature(jpVersions);
+  const jpDefault = WikiDetailViews.resolveDefaultSkillVersionIndex(jpVersions);
+  assert.notEqual(jpSig, cnSig);
+  assert.equal(jpDefault, 1);
+  assert.equal(
+    WikiDetailViews.resolveSelectedVersionIndex(state, jpSig, jpDefault, jpVersions.length),
+    1,
+  );
+  // Effect commits JP state, then user previews base tab (0) in JP
+  state = { sig: jpSig, idx: 0 };
+  assert.equal(
+    WikiDetailViews.resolveSelectedVersionIndex(state, jpSig, jpDefault, jpVersions.length),
+    0,
+  );
+
+  // 4. Switch region JP -> CN: signature changes immediately, selected index resets to CN default (0)
+  // even if user had been on tab 1 in JP
+  state = { sig: jpSig, idx: 1 };
+  assert.equal(
+    WikiDetailViews.resolveSelectedVersionIndex(state, cnSig, cnDefault, cnVersions.length),
+    0,
+  );
+
+  // 5. Secondary combatForm slice without `isDefault` flags must still respect `releasedInRegion: false`
+  const secondaryFormSkills = [
+    makeSkill({ id: 500201, strengthStatus: 1, priority: 1, isDefault: false, releasedInRegion: true }),
+    makeSkill({ id: 500202, strengthStatus: 2, priority: 2, isDefault: false, releasedInRegion: false }),
+  ];
+  assert.equal(WikiDetailViews.resolveDefaultSkillVersionIndex(secondaryFormSkills), 0);
+
+  const secondaryFormNps = [
+    makeNp({ id: 600201, slot: 1, strengthStatus: 1, priority: 1, isDefault: false, releasedInRegion: true }),
+    makeNp({ id: 600202, slot: 1, strengthStatus: 2, priority: 2, isDefault: false, releasedInRegion: false }),
+    makeNp({ id: 600203, slot: 90, strengthStatus: 1, priority: 1, isDefault: false, releasedInRegion: true }),
+  ];
+  assert.equal(WikiDetailViews.resolveDefaultNpVersionIndex(secondaryFormNps), 0);
+
+  // 6. Multi-upgrade CN servant (base + upgrade 1 released in CN, upgrade 2 JP-only) picks upgrade 1 (index 1)
+  const multiUpgradeCn = [
+    makeSkill({ id: 500301, strengthStatus: 1, priority: 1, isDefault: false, releasedInRegion: true }),
+    makeSkill({ id: 500302, strengthStatus: 2, priority: 2, isDefault: true, releasedInRegion: true }),
+    makeSkill({ id: 500303, strengthStatus: 3, priority: 3, isDefault: false, releasedInRegion: false }),
+  ];
+  assert.equal(WikiDetailViews.resolveDefaultSkillVersionIndex(multiUpgradeCn), 1);
+  assert.equal(WikiDetailViews.isVersionUnreleasedInRegion(multiUpgradeCn, 1, true), false);
+  assert.equal(WikiDetailViews.isVersionUnreleasedInRegion(multiUpgradeCn, 2, true), true);
+
+  // 7. SkillRankUp dynamic stage chain does NOT falsely mark stages as unreleased
+  const rankUpChain = [
+    makeSkill({ id: 500401, strengthStatus: 1, priority: 1, isDefault: true, releasedInRegion: true }),
+    makeSkill({ id: 500402, strengthStatus: 1, priority: 1, variantLabel: '阶段 1', releasedInRegion: true }),
+    makeSkill({ id: 500403, strengthStatus: 1, priority: 1, variantLabel: '阶段 2', releasedInRegion: true }),
+  ];
+  assert.equal(WikiDetailViews.resolveDefaultSkillVersionIndex(rankUpChain), 0);
+  assert.equal(WikiDetailViews.isVersionUnreleasedInRegion(rankUpChain, 1, false), false);
+  assert.equal(WikiDetailViews.isVersionUnreleasedInRegion(rankUpChain, 2, false), false);
+});
+
+test('chaldeaDataStore.fetchServantDetail caches separately per region & lang without cross-region staleness', async () => {
+  clearChaldeaDetailCaches();
+  const prevFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    const isJp = url.includes('region=jp');
+    const payload = {
+      id: 100100,
+      name: isJp ? 'アルトリア(JP)' : '阿尔托莉雅(CN)',
+      activeSkills: [
+        makeSkill({ id: 1, isDefault: !isJp, releasedInRegion: true }),
+        makeSkill({ id: 2, strengthStatus: 2, isDefault: isJp, releasedInRegion: isJp }),
+      ],
+    } as unknown as WikiServantDetail;
+    return {
+      ok: true,
+      json: async () => payload,
+    } as Response;
+  }) as typeof fetch;
+
+  try {
+    const cnFirst = await fetchServantDetail(100100, { region: 'cn', lang: 'zh-CN' });
+    const jpFirst = await fetchServantDetail(100100, { region: 'jp', lang: 'zh-CN' });
+    const cnCached = await fetchServantDetail(100100, { region: 'cn', lang: 'zh-CN' });
+    const jpCached = await fetchServantDetail(100100, { region: 'jp', lang: 'zh-CN' });
+
+    assert.equal(requestedUrls.length, 2);
+    assert.match(requestedUrls[0], /\/api\/chaldea\/servant\/100100\?region=cn&lang=zh-CN/);
+    assert.match(requestedUrls[1], /\/api\/chaldea\/servant\/100100\?region=jp&lang=zh-CN/);
+    assert.equal(cnFirst.activeSkills[0].isDefault, true);
+    assert.equal(cnFirst.activeSkills[1].releasedInRegion, false);
+    assert.equal(jpFirst.activeSkills[1].isDefault, true);
+    assert.equal(jpFirst.activeSkills[1].releasedInRegion, true);
+    assert.equal(cnCached, cnFirst);
+    assert.equal(jpCached, jpFirst);
+  } finally {
+    globalThis.fetch = prevFetch;
+    clearChaldeaDetailCaches();
+  }
+});
+
+test('wikiI18n provides all 5 locales for region-release detail labels', () => {
+  const bundles = [
+    ['zh-CN', wikiZhCN],
+    ['zh-TW', wikiZhTW],
+    ['en-US', wikiEnUS],
+    ['ja-JP', wikiJaJP],
+    ['ko-KR', wikiKoKR],
+  ] as const;
+  for (const [locale, bundle] of bundles) {
+    assert.ok(bundle.wiki.detail.currentRegionDefault?.trim(), `${locale} missing currentRegionDefault`);
+    assert.ok(bundle.wiki.detail.unreleasedShort?.trim(), `${locale} missing unreleasedShort`);
+    assert.ok(
+      bundle.wiki.detail.unreleasedInCurrentRegion?.trim(),
+      `${locale} missing unreleasedInCurrentRegion`,
+    );
+  }
 });

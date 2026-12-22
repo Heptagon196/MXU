@@ -6,13 +6,17 @@ import {
   evaluateCondition,
   evaluateConditionalTurn,
   readConditionalBattlePlan,
+  requiredHandAspectsForCondition,
+  requiredHandAspectsForPickCards,
   solveCardPick,
+  solveCardPickSelection,
   triAnd,
   triNot,
   triOr,
   validateConditionalBattlePlan,
   type BattleObservationSnapshot,
   type ConditionalBattlePlan,
+  type PickCardsInstruction,
 } from '../src/fgaa/conditionalBattle.ts';
 import {
   buildMedusaSaberConditionalPlan,
@@ -91,7 +95,7 @@ test('Kleene three-valued logic and empty-set quantifier policies follow exact t
             kind: 'atomic',
             subject: 'ally_roster',
             attribute: 'memberOnFrontline',
-            member: { kind: 'bound', key: '$candidate' },
+            member: { kind: 'frontSlot', slot: 1 },
             op: 'eq',
             value: true,
           },
@@ -268,19 +272,24 @@ test('high-priority unknown branch routes to onUnknown and never falls through t
             id: 'br-priority',
             type: 'branch',
             onUnknown: { policy: 'pause' },
-            cases: [
+            branches: [
+              { id: 'high-unknown', label: 'High', actions: [{ id: 'a1', type: 'masterSkill', skillSlot: 1 }] },
+              { id: 'low-true', label: 'Low', actions: [{ id: 'a2', type: 'masterSkill', skillSlot: 2 }] },
+              { id: 'default-arm', label: 'Default', actions: [{ id: 'a3', type: 'masterSkill', skillSlot: 3 }] },
+            ],
+            routes: [
               {
-                id: 'high-unknown',
-                condition: { kind: 'atomic', subject: 'battle_progress', attribute: 'totalTurn', op: 'eq', value: 1 },
-                actions: [{ id: 'a1', type: 'masterSkill', skillSlot: 1 }],
+                id: 'r-high',
+                when: { kind: 'atomic', subject: 'battle_progress', attribute: 'totalTurn', op: 'eq', value: 1 },
+                targetBranchId: 'high-unknown',
               },
               {
-                id: 'low-true',
-                condition: { kind: 'atomic', subject: 'battle_progress', attribute: 'wave', op: 'eq', value: 1 },
-                actions: [{ id: 'a2', type: 'masterSkill', skillSlot: 2 }],
+                id: 'r-low',
+                when: { kind: 'atomic', subject: 'battle_progress', attribute: 'wave', op: 'eq', value: 1 },
+                targetBranchId: 'low-true',
               },
             ],
-            elseActions: [{ id: 'a3', type: 'masterSkill', skillSlot: 3 }],
+            defaultBranchId: 'default-arm',
           },
         ],
       },
@@ -299,12 +308,11 @@ test('global 3-card solver assigns distinct positions avoiding greedy trap and r
   // Slot 1 needs any non-Quick, Slot 2 needs Buster -> must pick Arts (pos 1) first, Buster (pos 0) second!
   const solved = solveCardPick(
     [
-      { kind: 'face', member: { kind: 'instance', instanceId: 'slot-1' }, excludeColor: 'quick' },
+      { kind: 'face', member: { kind: 'instance', instanceId: 'slot-1' }, colors: ['buster', 'arts'] },
       { kind: 'face', member: { kind: 'instance', instanceId: 'slot-1' }, colors: ['buster'] },
       { kind: 'np', member: { kind: 'instance', instanceId: 'slot-1' } },
     ],
     obs,
-    {},
     ['left_to_right'],
   );
   assert.equal(solved.ok, true);
@@ -312,24 +320,23 @@ test('global 3-card solver assigns distinct positions avoiding greedy trap and r
   assert.equal(solved.picks[1].kind === 'face' && solved.picks[1].position, 0);
   assert.equal(solved.picks[2].kind, 'np');
 
-  // Unknown color card must NEVER match excludeColor: 'quick' or colors: ['quick']!
+  // Unknown color card must NEVER match colors: ['buster', 'arts'] or colors: ['quick']!
   obs.cards = [
     { position: 0, ownerInstanceId: 'slot-1', color: 'unknown', usable: true },
     { position: 1, ownerInstanceId: 'slot-1', color: 'unknown', usable: true },
   ];
   const failedNonQuick = solveCardPick(
     [
-      { kind: 'face', member: { kind: 'instance', instanceId: 'slot-1' }, excludeColor: 'quick' },
-      { kind: 'face', member: { kind: 'instance', instanceId: 'slot-1' }, excludeColor: 'quick' },
+      { kind: 'face', member: { kind: 'instance', instanceId: 'slot-1' }, colors: ['buster', 'arts'] },
+      { kind: 'face', member: { kind: 'instance', instanceId: 'slot-1' }, colors: ['buster', 'arts'] },
       { kind: 'np', member: { kind: 'instance', instanceId: 'slot-1' } },
     ],
     obs,
-    {},
   );
   assert.equal(failedNonQuick.ok, false);
 });
 
-test('static validator catches unreachable steps after pickCards, recursive callGroup, unbound merge refs, missing emptySetPolicy, and live capability gaps', () => {
+test('static validator catches unreachable steps after pickCards, recursive callGroup, missing emptySetPolicy, and live capability gaps', () => {
   const plan: ConditionalBattlePlan = {
     version: 1,
     groups: {
@@ -345,10 +352,17 @@ test('static validator catches unreachable steps after pickCards, recursive call
           {
             id: 'br-merge',
             type: 'branch',
-            cases: [
+            branches: [
               {
                 id: 'c1',
-                condition: {
+                label: 'Sim Only',
+                actions: [],
+              },
+            ],
+            routes: [
+              {
+                id: 'r1',
+                when: {
                   kind: 'quantifier',
                   mode: 'forAll',
                   candidates: [],
@@ -361,17 +375,18 @@ test('static validator catches unreachable steps after pickCards, recursive call
                     value: 100000,
                   },
                 },
-                actions: [{ id: 'bind-only-c1', type: 'selectBind', bindKey: 'dps', targetKind: 'ally' }],
+                targetBranchId: 'c1',
               },
             ],
-            elseActions: [],
+            defaultBranchId: null,
           },
-          // References 'dps' which is unbound on else path!
-          { id: 'use-unbound', type: 'useSkill', actor: { kind: 'bound', key: 'dps' }, skillSlot: 1 },
           {
             id: 'play-cards',
             type: 'pickCards',
-            slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }],
+            defaultPick: {
+              kind: 'pick',
+              pick: { slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }] },
+            },
           },
           // Unreachable step after pickCards!
           { id: 'after-cards', type: 'masterSkill', skillSlot: 1 },
@@ -384,7 +399,6 @@ test('static validator catches unreachable steps after pickCards, recursive call
   const codes = new Set(issues.map((i) => i.code));
   assert.ok(codes.has('recursive_group_call'));
   assert.ok(codes.has('forall_missing_empty_set_policy'));
-  assert.ok(codes.has('unbound_ref_on_merge_path'));
   assert.ok(codes.has('unreachable_after_pick_cards'));
   assert.equal(issues.find((i) => i.code === 'unreachable_after_pick_cards')?.instructionId, 'after-cards');
 
@@ -405,18 +419,44 @@ test('static validator catches unreachable steps after pickCards, recursive call
           {
             id: 'br-split',
             type: 'branch',
-            cases: [
+            branches: [
               {
                 id: 'already-picked',
-                condition: { kind: 'atomic', subject: 'battle_progress', attribute: 'wave', op: 'eq', value: 1 },
+                label: 'Picked',
                 actions: [
-                  { id: 'p1', type: 'pickCards', slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }] },
+                  {
+                    id: 'p1',
+                    type: 'pickCards',
+                    defaultPick: {
+                      kind: 'pick',
+                      pick: { slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }] },
+                    },
+                  },
                 ],
               },
+              {
+                id: 'fallback-skill',
+                label: 'Fallback',
+                actions: [{ id: 's1', type: 'masterSkill', skillSlot: 1 }],
+              },
             ],
-            elseActions: [{ id: 's1', type: 'masterSkill', skillSlot: 1 }],
+            routes: [
+              {
+                id: 'r-picked',
+                when: { kind: 'atomic', subject: 'battle_progress', attribute: 'wave', op: 'eq', value: 1 },
+                targetBranchId: 'already-picked',
+              },
+            ],
+            defaultBranchId: 'fallback-skill',
           },
-          { id: 'shared-pick', type: 'pickCards', slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }] },
+          {
+            id: 'shared-pick',
+            type: 'pickCards',
+            defaultPick: {
+              kind: 'pick',
+              pick: { slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }] },
+            },
+          },
         ],
       },
     ],
@@ -435,10 +475,10 @@ test('static validator catches unreachable steps after pickCards, recursive call
           {
             id: 'br-swap',
             type: 'branch',
-            cases: [
+            branches: [
               {
                 id: 'swaps-out',
-                condition: { kind: 'atomic', subject: 'battle_progress', attribute: 'wave', op: 'eq', value: 1 },
+                label: 'Swap out',
                 actions: [
                   {
                     id: 'x11',
@@ -449,7 +489,14 @@ test('static validator catches unreachable steps after pickCards, recursive call
                 ],
               },
             ],
-            elseActions: [],
+            routes: [
+              {
+                id: 'r-swap',
+                when: { kind: 'atomic', subject: 'battle_progress', attribute: 'wave', op: 'eq', value: 1 },
+                targetBranchId: 'swaps-out',
+              },
+            ],
+            defaultBranchId: null,
           },
           {
             id: 'after-merge-skill',
@@ -549,13 +596,15 @@ test('valid P0 Medusa conditional plan passes host launch intact while v2, unkno
                 {
                   id: 'br',
                   type: 'branch',
-                  cases: [
+                  branches: [{ id: 'b1', label: 'B1', actions: [] }],
+                  routes: [
                     {
-                      id: 'c1',
-                      condition: { kind: 'atomic', subject, attribute, op: 'gte', value: 1 },
-                      actions: [],
+                      id: 'r1',
+                      when: { kind: 'atomic', subject, attribute, op: 'gte', value: 1 },
+                      targetBranchId: 'b1',
                     },
                   ],
+                  defaultBranchId: null,
                 },
               ],
             },
@@ -581,7 +630,14 @@ test('valid P0 Medusa conditional plan passes host launch intact while v2, unkno
             wave: 1,
             turn: 1,
             actions: [
-              { id: 'p1', type: 'pickCards', slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }] },
+              {
+                id: 'p1',
+                type: 'pickCards',
+                defaultPick: {
+                  kind: 'pick',
+                  pick: { slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }] },
+                },
+              },
               { id: 'dead', type: 'masterSkill', skillSlot: 1 },
             ],
           },
@@ -657,15 +713,22 @@ test('Grand Saber Medusa (105600) reference fixture validates cleanly and matche
   assert.equal(res.status, 'paused_unknown'); // Unknown color on Medusa card MUST pause, never treat as Quick!
 });
 
-test('readConditionalBattlePlan validates nested instruction shapes and selectBind pauses cleanly on unknown filter', () => {
-  // Malformed instruction shapes return invalid (preserving raw) instead of crashing validator/UI/guard.
+test('readConditionalBattlePlan strictly rejects malformed shapes, selectBind, MemberRef.bound, excludeColor, and legacy pickCards.slots', () => {
+  // Malformed instruction shapes & removed legacy schemas return invalid (preserving raw) instead of crashing validator/UI/guard.
   for (const malformed of [
     { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [null] }] },
     { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'x', type: 'unknownOp' }] }] },
-    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'b', type: 'branch', cases: [{ id: 'c1', condition: null, actions: [] }] }] }] },
-    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'p', type: 'pickCards', slots: [{ kind: 'auto' }] }] }] },
-    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'b', type: 'branch', cases: [{ id: 'c1', condition: { kind: 'atomic', subject: 'np', attribute: 'canChainOrderedNp', op: 'eq', value: true, members: 'bad' }, actions: [] }] }] }] },
-    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'sb', type: 'selectBind', bindKey: 'x', targetKind: 'ally', candidates: 'bad' }] }] },
+    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'b', type: 'branch', branches: [{ id: 'b1', actions: [] }], routes: [{ id: 'r1', when: null, targetBranchId: 'b1' }] }] }] },
+    // Legacy flat pickCards.slots rejected
+    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'p', type: 'pickCards', slots: [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }] }] }] },
+    // Removed excludeColor on CardSlotRequirement rejected
+    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'p', type: 'pickCards', defaultPick: { kind: 'pick', pick: { slots: [{ kind: 'face', excludeColor: 'quick' }, { kind: 'auto' }, { kind: 'auto' }] } } }] }] },
+    // Removed selectBind instruction rejected
+    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'sb', type: 'selectBind', bindKey: 'x', targetKind: 'ally' }] }] },
+    // Removed MemberRef.bound rejected
+    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'us', type: 'useSkill', actor: { kind: 'bound', key: 'dps' }, skillSlot: 1 }] }] },
+    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'b', type: 'branch', branches: [{ id: 'b1', actions: [] }], routes: [{ id: 'r1', when: { kind: 'atomic', subject: 'np', attribute: 'canChainOrderedNp', op: 'eq', value: true, members: 'bad' }, targetBranchId: 'b1' }] }] }] },
+    { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'b', type: 'branch', branches: [{ id: 'b1', actions: [] }], routes: [{ id: 'r1', when: { kind: 'atomic', subject: 'battle_progress', attribute: 'wave', op: 'eq', value: 1 }, targetBranchId: 'missing-branch' }] }] }] },
     { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'wn', type: 'waitNextTurn', maxTurns: 1, cardPolicy: 'pickCards', pickCards: {} }] }] },
     { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'us', type: 'useSkill', skillSlot: 1 }] }] },
     { version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [{ id: 'oc', type: 'orderChange', starting: { kind: 'frontSlot', slot: 1 } }] }] },
@@ -683,43 +746,343 @@ test('readConditionalBattlePlan validates nested instruction shapes and selectBi
     assert.equal(guard.blocked, true);
     assert.ok(guard.reasons.some((r) => r.startsWith('conditional_battle_invalid_shape:')));
   }
+});
 
-  // selectBind with a filter evaluating to 'unknown' pauses cleanly instead of dropping uncertain candidates as 'false'.
+test('P0 command_cards.critCards, canBraveChain, canColorChain & 5-aspect hand-read union follow exact Kleene bounds', () => {
   const obs = baseObservation();
-  obs.npUsable['slot-1'] = null; // Unknown!
+  obs.cards = [
+    { position: 0, ownerInstanceId: 'slot-1', color: 'buster', usable: true, critRate: 90 },
+    { position: 1, ownerInstanceId: 'slot-1', color: 'buster', usable: true, critRate: 60 },
+    { position: 2, ownerInstanceId: 'slot-1', color: 'arts', usable: true, critRate: null },
+    { position: 3, ownerInstanceId: 'slot-2', color: 'buster', usable: true, critRate: 100 },
+    { position: 4, ownerInstanceId: 'slot-3', color: 'quick', usable: true, critRate: 10 },
+  ];
+  obs.npUsable = { 'slot-1': false, 'slot-2': false, 'slot-3': false };
+
+  // critCards: default minCritRate = 80 -> pos 0 (90) & pos 3 (100) definite = 2, pos 2 (null) unknown = 1
+  const critAllGte2 = {
+    kind: 'atomic' as const,
+    subject: 'command_cards' as const,
+    attribute: 'critCards',
+    op: 'gte' as const,
+    value: 2,
+  };
+  assert.equal(evaluateCondition(critAllGte2, obs), 'true');
+  assert.deepEqual([...requiredHandAspectsForCondition(critAllGte2)].sort(), ['crit_rates', 'usable']);
+
+  // critCards with member + color + custom minCritRate=50 -> slot-1 buster has pos 0 (90) & pos 1 (60) => definite 2, unknown 0!
+  const critSlot1Buster = {
+    kind: 'atomic' as const,
+    subject: 'command_cards' as const,
+    attribute: 'critCards',
+    member: { kind: 'instance' as const, instanceId: 'slot-1' },
+    color: 'buster' as const,
+    minCritRate: 50,
+    op: 'eq' as const,
+    value: 2,
+  };
+  assert.equal(evaluateCondition(critSlot1Buster, obs), 'true');
+  assert.deepEqual(
+    [...requiredHandAspectsForCondition(critSlot1Buster)].sort(),
+    ['colors', 'crit_rates', 'owners', 'usable'],
+  );
+
+  // critCards eq 3 on all cards -> definite 2, max 3 -> 'unknown' because pos 2 has critRate: null!
+  assert.equal(
+    evaluateCondition(
+      { kind: 'atomic', subject: 'command_cards', attribute: 'critCards', op: 'eq', value: 3 },
+      obs,
+    ),
+    'unknown',
+  );
+
+  // canBraveChain: slot-1 has 3 usable face cards (pos 0, 1, 2) -> true even with NP unusable
+  const braveAny = {
+    kind: 'atomic' as const,
+    subject: 'command_cards' as const,
+    attribute: 'canBraveChain',
+    op: 'eq' as const,
+    value: true,
+  };
+  assert.equal(evaluateCondition(braveAny, obs), 'true');
+  assert.deepEqual([...requiredHandAspectsForCondition(braveAny)].sort(), ['np_usable', 'owners', 'usable']);
+
+  // canBraveChain with includeNp: false only requires 'owners' + 'usable'
+  const braveFaceOnly = {
+    kind: 'atomic' as const,
+    subject: 'command_cards' as const,
+    attribute: 'canBraveChain',
+    includeNp: false,
+    op: 'eq' as const,
+    value: true,
+  };
+  assert.deepEqual([...requiredHandAspectsForCondition(braveFaceOnly)].sort(), ['owners', 'usable']);
+
+  // slot-2 has 1 face card + 1 usable NP = 2 < 3 -> false
   obs.npUsable['slot-2'] = true;
-  const plan: ConditionalBattlePlan = {
-    version: 1,
-    turns: [
+  assert.equal(
+    evaluateCondition(
       {
-        id: 't-bind-unknown',
-        wave: 1,
-        turn: 1,
-        actions: [
-          {
-            id: 'bind-ready-np',
-            type: 'selectBind',
-            bindKey: 'chosen',
-            targetKind: 'ally',
-            candidates: [
-              { kind: 'instance', instanceId: 'slot-1' },
-              { kind: 'instance', instanceId: 'slot-2' },
-            ],
-            filter: {
-              kind: 'atomic',
-              subject: 'np',
-              attribute: 'memberNpUsable',
-              member: { kind: 'bound', key: '$candidate' },
-              op: 'eq',
-              value: true,
-            },
-          },
-        ],
+        kind: 'atomic',
+        subject: 'command_cards',
+        attribute: 'canBraveChain',
+        member: { kind: 'instance', instanceId: 'slot-2' },
+        op: 'eq',
+        value: true,
+      },
+      obs,
+    ),
+    'false',
+  );
+  // Give slot-2 a 2nd face card + usable NP -> 3 => true!
+  obs.cards[1] = { position: 1, ownerInstanceId: 'slot-2', color: 'buster', usable: true, critRate: 60 };
+  assert.equal(
+    evaluateCondition(
+      {
+        kind: 'atomic',
+        subject: 'command_cards',
+        attribute: 'canBraveChain',
+        member: { kind: 'instance', instanceId: 'slot-2' },
+        op: 'eq',
+        value: true,
+      },
+      obs,
+    ),
+    'true',
+  );
+  // With includeNp: false, slot-2 only has 2 face cards -> false
+  assert.equal(
+    evaluateCondition(
+      {
+        kind: 'atomic',
+        subject: 'command_cards',
+        attribute: 'canBraveChain',
+        member: { kind: 'instance', instanceId: 'slot-2' },
+        includeNp: false,
+        op: 'eq',
+        value: true,
+      },
+      obs,
+    ),
+    'false',
+  );
+
+  // canColorChain: pos 0, 1, 3 are Buster -> true for 'buster' and any color, false for 'arts'
+  const colorAny = {
+    kind: 'atomic' as const,
+    subject: 'command_cards' as const,
+    attribute: 'canColorChain',
+    op: 'eq' as const,
+    value: true,
+  };
+  assert.equal(evaluateCondition(colorAny, obs), 'true');
+  assert.deepEqual([...requiredHandAspectsForCondition(colorAny)].sort(), ['colors', 'usable']);
+  assert.equal(
+    evaluateCondition({ ...colorAny, color: 'buster' }, obs),
+    'true',
+  );
+  assert.equal(
+    evaluateCondition({ ...colorAny, color: 'arts' }, obs),
+    'false',
+  );
+});
+
+test('solveCardPickSelection honors minCritRate, avoidResist, and +10000 chainGoal (brave / color / mighty)', () => {
+  const obs = baseObservation();
+  // Pos 0: slot-1 Buster, crit 100, resist: true
+  // Pos 1: slot-1 Arts, crit 90, resist: false
+  // Pos 2: slot-1 Quick, crit null, resist: false
+  // Pos 3: slot-2 Buster, crit 80, resist: false
+  // Pos 4: slot-2 Buster, crit 85, resist: false
+  obs.cards = [
+    { position: 0, ownerInstanceId: 'slot-1', color: 'buster', usable: true, critRate: 100, resist: true },
+    { position: 1, ownerInstanceId: 'slot-1', color: 'arts', usable: true, critRate: 90, resist: false },
+    { position: 2, ownerInstanceId: 'slot-1', color: 'quick', usable: true, critRate: null, resist: false },
+    { position: 3, ownerInstanceId: 'slot-2', color: 'buster', usable: true, critRate: 80, resist: false },
+    { position: 4, ownerInstanceId: 'slot-2', color: 'buster', usable: true, critRate: 85, resist: false },
+  ];
+  obs.npUsable = { 'slot-1': false, 'slot-2': false, 'slot-3': false };
+
+  // 1. avoidResist skips pos 0 (even though crit 100), minCritRate rejects pos 2 (critRate: null)
+  const solvedFilter = solveCardPickSelection(
+    {
+      slots: [
+        { kind: 'face', minCritRate: 80, avoidResist: true },
+        { kind: 'face', minCritRate: 80, avoidResist: true },
+        { kind: 'face', minCritRate: 80, avoidResist: true },
+      ],
+      preferences: ['crit', 'left_to_right'],
+    },
+    obs,
+  );
+  assert.equal(solvedFilter.ok, true);
+  assert.deepEqual(
+    solvedFilter.picks.map((p) => (p.kind === 'face' ? p.position : -1)),
+    [1, 4, 3],
+  );
+
+  // Unknown critRate (null) NEVER satisfies minCritRate even when minCritRate === 0
+  const unknownCritFail = solveCardPickSelection(
+    {
+      slots: [
+        { kind: 'face', colors: ['quick'], minCritRate: 0 },
+        { kind: 'auto' },
+        { kind: 'auto' },
+      ],
+    },
+    obs,
+  );
+  assert.equal(unknownCritFail.ok, false);
+
+  // 2. chainGoal: 'brave_chain' (+10000) beats higher-crit non-brave combinations -> picks slot-1's 3 cards (0, 1, 2)
+  const braveSolved = solveCardPickSelection(
+    {
+      slots: [{ kind: 'face' }, { kind: 'face' }, { kind: 'face' }],
+      preferences: ['crit', 'left_to_right'],
+      chainGoal: 'brave_chain',
+    },
+    obs,
+  );
+  assert.equal(braveSolved.ok, true);
+  assert.deepEqual(
+    braveSolved.picks.map((p) => (p.kind === 'face' ? p.card.ownerInstanceId : '')),
+    ['slot-1', 'slot-1', 'slot-1'],
+  );
+
+  // 3. chainGoal: 'color_chain' (+10000) -> picks the 3 Buster cards (0, 4, 3)
+  const colorSolved = solveCardPickSelection(
+    {
+      slots: [{ kind: 'face' }, { kind: 'face' }, { kind: 'face' }],
+      preferences: ['crit', 'left_to_right'],
+      chainGoal: 'color_chain',
+    },
+    obs,
+  );
+  assert.equal(colorSolved.ok, true);
+  assert.deepEqual(
+    colorSolved.picks.map((p) => (p.kind === 'face' ? p.card.color : '')),
+    ['buster', 'buster', 'buster'],
+  );
+
+  // 4. chainGoal: 'mighty_chain' (+10000) -> picks Buster + Arts + Quick (pos 0, 1, 2)
+  const mightySolved = solveCardPickSelection(
+    {
+      slots: [{ kind: 'face' }, { kind: 'face' }, { kind: 'face' }],
+      preferences: ['crit', 'left_to_right'],
+      chainGoal: 'mighty_chain',
+    },
+    obs,
+  );
+  assert.equal(mightySolved.ok, true);
+  assert.deepEqual(
+    new Set(mightySolved.picks.map((p) => (p.kind === 'face' ? p.card.color : ''))),
+    new Set(['buster', 'arts', 'quick']),
+  );
+});
+
+test('CardPickProgram evaluates rules[], onUnmatched (fallthrough vs pause), onUnknown, defaultPick (pick / standard_auto / pause), and 5-aspect union', () => {
+  const pickProg: PickCardsInstruction = {
+    id: 'prog-1',
+    type: 'pickCards',
+    onUnknown: { policy: 'pause' },
+    rules: [
+      {
+        id: 'r-crit-buster',
+        label: '2 高暴击红卡',
+        when: {
+          kind: 'atomic',
+          subject: 'command_cards',
+          attribute: 'critCards',
+          color: 'buster',
+          minCritRate: 80,
+          op: 'gte',
+          value: 2,
+        },
+        pick: {
+          slots: [
+            { kind: 'face', colors: ['buster'], minCritRate: 80 },
+            { kind: 'face', colors: ['buster'], minCritRate: 80 },
+            { kind: 'np', member: { kind: 'instance', instanceId: 'slot-1' } },
+          ],
+        },
+        onUnmatched: 'fallthrough',
+      },
+      {
+        id: 'r-effective-pause',
+        label: '需要 2 张克制卡（缺则暂停）',
+        when: {
+          kind: 'atomic',
+          subject: 'battle_progress',
+          attribute: 'wave',
+          op: 'eq',
+          value: 2,
+        },
+        pick: {
+          slots: [
+            { kind: 'face', requireEffective: true },
+            { kind: 'face', requireEffective: true },
+            { kind: 'auto' },
+          ],
+        },
+        onUnmatched: 'pause',
       },
     ],
+    defaultPick: { kind: 'standard_auto' },
   };
-  const result = evaluateConditionalTurn(plan, 0, obs);
-  assert.equal(result.status, 'paused_unknown');
-  assert.equal(result.pauseReason, 'selectBind_bind-ready-np_filter_unknown');
-  assert.equal(result.finalBindings.chosen, undefined);
+
+  // Static 5-aspect union across rules[].when + rules[].pick + defaultPick
+  assert.deepEqual(
+    [...requiredHandAspectsForPickCards(pickProg)].sort(),
+    ['colors', 'crit_rates', 'np_usable', 'usable'],
+  );
+
+  // Case 1: Rule 1 matches condition AND solver succeeds -> hits 'r-crit-buster'
+  const obs1 = baseObservation();
+  obs1.cards = [
+    { position: 0, ownerInstanceId: 'slot-1', color: 'buster', usable: true, critRate: 95 },
+    { position: 1, ownerInstanceId: 'slot-2', color: 'buster', usable: true, critRate: 85 },
+    { position: 2, ownerInstanceId: 'slot-3', color: 'quick', usable: true, critRate: 10 },
+    { position: 3, ownerInstanceId: 'slot-3', color: 'arts', usable: true, critRate: 10 },
+    { position: 4, ownerInstanceId: 'slot-2', color: 'quick', usable: true, critRate: 10 },
+  ];
+  const res1 = evaluateConditionalTurn({ version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [pickProg] }] }, 0, obs1);
+  assert.equal(res1.status, 'completed');
+  assert.equal(res1.branchHits['prog-1'], 'r-crit-buster');
+  assert.equal(res1.pickedCards?.[2].kind, 'np');
+
+  // Case 2: Rule 1 condition matches, but slot-1 NP is NOT usable -> onUnmatched: 'fallthrough' -> wave=1 skips Rule 2 -> hits defaultPick: standard_auto!
+  const obs2 = baseObservation();
+  obs2.cards = obs1.cards;
+  obs2.npUsable['slot-1'] = false;
+  const res2 = evaluateConditionalTurn({ version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [pickProg] }] }, 0, obs2);
+  assert.equal(res2.status, 'completed');
+  assert.equal(res2.branchHits['prog-1'], 'default:standard_auto');
+  assert.deepEqual(res2.pickedCards, [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }]);
+
+  // Case 3: Wave 2 -> Rule 2 matches, only 1 effective card available, onUnmatched: 'pause' -> pauses!
+  const obs3 = baseObservation();
+  obs3.progress.wave = 2;
+  obs3.cards = [
+    { position: 0, ownerInstanceId: 'slot-1', color: 'arts', usable: true, critRate: 10, effective: true },
+    { position: 1, ownerInstanceId: 'slot-2', color: 'arts', usable: true, critRate: 10, effective: false },
+    { position: 2, ownerInstanceId: 'slot-3', color: 'quick', usable: true, critRate: 10, effective: false },
+    { position: 3, ownerInstanceId: 'slot-3', color: 'arts', usable: true, critRate: 10, effective: false },
+    { position: 4, ownerInstanceId: 'slot-2', color: 'quick', usable: true, critRate: 10, effective: false },
+  ];
+  const res3 = evaluateConditionalTurn({ version: 1, turns: [{ id: 't1', wave: 2, turn: 1, actions: [pickProg] }] }, 0, obs3);
+  assert.equal(res3.status, 'paused_error');
+  assert.equal(res3.branchHits['prog-1'], 'r-effective-pause');
+
+  // Case 4: Unknown critRate makes Rule 1 evaluate to 'unknown' -> onUnknown: 'pause' pauses safely!
+  const obs4 = baseObservation();
+  obs4.cards = [
+    { position: 0, ownerInstanceId: 'slot-1', color: 'buster', usable: true, critRate: 90 },
+    { position: 1, ownerInstanceId: 'slot-2', color: 'buster', usable: true, critRate: null },
+    { position: 2, ownerInstanceId: 'slot-3', color: 'quick', usable: true, critRate: 10 },
+    { position: 3, ownerInstanceId: 'slot-3', color: 'arts', usable: true, critRate: 10 },
+    { position: 4, ownerInstanceId: 'slot-2', color: 'quick', usable: true, critRate: 10 },
+  ];
+  const res4 = evaluateConditionalTurn({ version: 1, turns: [{ id: 't1', wave: 1, turn: 1, actions: [pickProg] }] }, 0, obs4);
+  assert.equal(res4.status, 'paused_unknown');
+  assert.equal(res4.branchHits['prog-1'], 'onUnknown');
 });

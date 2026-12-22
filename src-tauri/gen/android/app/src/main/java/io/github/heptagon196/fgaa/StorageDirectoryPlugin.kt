@@ -47,15 +47,22 @@ class StorageDirectoryPlugin(private val activity: Activity) : Plugin(activity) 
         Thread {
             try {
                 synchronized(FgaStorageLocation.lock) {
+                    val serverScope = args.server.trim().ifEmpty { null }
                     val storage = FgaStorageLocation.documentStorage(activity)
-                    if (storage == null) { invoke.resolve(JSObject().put("active", false)); return@Thread }
+                    if (storage == null) {
+                        if (args.operation == "extract") {
+                            val copied = extractBundledSupportToPrivateStorage(serverScope)
+                            invoke.resolve(JSObject().put("active", true).put("value", copied))
+                            return@Thread
+                        }
+                        invoke.resolve(JSObject().put("active", false)); return@Thread
+                    }
                     fun kind() = when (args.kind) {
                         "servant" -> SupportImageKind.Servant
                         "ce" -> SupportImageKind.CE
                         "friend" -> SupportImageKind.Friend
                         else -> error("Invalid support kind")
                     }
-                    val serverScope = args.server.trim().ifEmpty { null }
                     val value: Any? = when (args.operation) {
                         "list" -> JSArray.from(storage.list(kind(), serverScope).toTypedArray())
                         "files" -> JSArray.from(storage.imageFiles(kind(), serverScope).toTypedArray())
@@ -89,5 +96,29 @@ class StorageDirectoryPlugin(private val activity: Activity) : Plugin(activity) 
                 }
             } catch (error: Exception) { invoke.reject(error.message) }
         }.start()
+    }
+
+    private fun extractBundledSupportToPrivateStorage(serverScope: String?): Int {
+        val loader = io.github.fgaa.host.JvmStorageProvider::class.java
+        val names = checkNotNull(loader.getResourceAsStream("/fga/support-images.txt"))
+            .bufferedReader().use { it.readLines().filter(String::isNotBlank) }
+        val baseDir = File(activity.applicationInfo.dataDir, "data/fga/support")
+        val targetRoot = if (serverScope != null) File(baseDir, serverScope) else baseDir
+        var copied = 0
+        for (path in names) {
+            if (!path.endsWith(".png") || path.contains("..")) continue
+            val dest = File(targetRoot, path)
+            if (dest.exists()) continue
+            dest.parentFile?.mkdirs()
+            val bytes = checkNotNull(loader.getResourceAsStream("/fga/assets/Support/$path")) {
+                "Missing bundled support image: $path"
+            }.use { it.readBytes() }
+            dest.writeBytes(bytes)
+            copied++
+        }
+        baseDir.mkdirs()
+        val nomedia = File(baseDir, ".nomedia")
+        if (!nomedia.exists()) nomedia.createNewFile()
+        return copied
     }
 }

@@ -1,7 +1,6 @@
 import './laplace.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import clsx from 'clsx';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
@@ -25,16 +24,19 @@ import {
   X,
 } from 'lucide-react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { CheckboxInput, formInputClass, SwitchInput } from '@/components/FormControls';
+import { CheckboxInput, SwitchInput } from '@/components/FormControls';
 import { ModalDialog, ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
 import type { FgaConfig } from '../battleLibrary';
+import { chaldeaConfigKey, readChaldeaConfig } from '../chaldeaConfig';
 import { CARD_META, FgoAssetImage } from '../FgoAssetImage';
+import { partyEditorConfigKey } from '../partyEditorConfig';
 import {
   buildChaldeaShareDeepLink,
   convertBattleTraceToDraft,
   copyShareText,
   evaluateUploadGate,
   openInChaldeaApp,
+  replayLinearFgaCommandIntoSession,
 } from './battleDraftBridge';
 import { ChaldeaAccountSyncModal } from './ChaldeaAccountSyncModal';
 import {
@@ -57,6 +59,7 @@ export interface LaplaceVerticalEditorProps {
   asModal?: boolean;
   name?: string;
   configuration?: FgaConfig;
+  onUpdateConfig?: (changes: FgaConfig) => void;
   onClose?: () => void;
   onSwitchView?: (mode: BattleEditorViewMode) => void;
   onWriteBackCommand?: (command: string) => void;
@@ -87,6 +90,7 @@ export function LaplaceVerticalEditor({
   asModal = false,
   name,
   configuration,
+  onUpdateConfig,
   onClose,
   onSwitchView,
   onWriteBackCommand,
@@ -101,6 +105,8 @@ export function LaplaceVerticalEditor({
 
   const modalContainerRef = useRef<HTMLDivElement>(null);
   const overflowContainerRef = useRef<HTMLDivElement>(null);
+  const isReplayingRef = useRef(false);
+  const lastSyncedTraceKeyRef = useRef<string | null>(null);
 
   const [backlineExpanded, setBacklineExpanded] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
@@ -113,7 +119,6 @@ export function LaplaceVerticalEditor({
   const [detailUnit, setDetailUnit] = useState<{ title: string; unit: BattleAllyUnit | BattleEnemyUnit } | null>(null);
   const [fieldDrawerOpen, setFieldDrawerOpen] = useState(false);
   const [questDrawerOpen, setQuestDrawerOpen] = useState(false);
-  const [writebackOpen, setWritebackOpen] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [customSkillOpen, setCustomSkillOpen] = useState(false);
   const [customSkillId, setCustomSkillId] = useState('');
@@ -174,11 +179,57 @@ export function LaplaceVerticalEditor({
     };
   }, []);
 
+  const baseConfig = configuration ?? store.configuration ?? undefined;
+
+  const effectiveConfig = useMemo<FgaConfig | undefined>(() => {
+    if (onUpdateConfig) {
+      return baseConfig;
+    }
+    const baseChaldeaState = baseConfig
+      ? readChaldeaConfig(baseConfig)
+      : ({ kind: 'absent' } as const);
+    const needsStoreFormation =
+      Boolean(store.formation) &&
+      (baseChaldeaState.kind !== 'ready' || !baseChaldeaState.value.formation);
+
+    if (!needsStoreFormation) {
+      return baseConfig;
+    }
+
+    const next: FgaConfig = baseConfig ? { ...baseConfig } : {};
+    if (needsStoreFormation && store.formation) {
+      next[chaldeaConfigKey] =
+        baseChaldeaState.kind === 'ready'
+          ? { ...baseChaldeaState.value, formation: store.formation }
+          : {
+              version: 1,
+              region: store.region,
+              ...(store.questRef
+                ? {
+                    quest: {
+                      id: store.questRef.questId,
+                      phase: store.questRef.phase,
+                      ...(store.questRef.enemyHash ? { enemyHash: store.questRef.enemyHash } : {}),
+                    },
+                  }
+                : {}),
+              formation: store.formation,
+            };
+    }
+    return next;
+  }, [
+    baseConfig,
+    onUpdateConfig,
+    store.formation,
+    store.questRef,
+    store.region,
+  ]);
+
   const conversion = useMemo(
     () =>
       convertBattleTraceToDraft({
         trace,
-        baseConfig: configuration ?? store.configuration,
+        baseConfig: effectiveConfig,
         formation: store.formation,
         questRef: store.questRef,
         region: store.region,
@@ -186,7 +237,17 @@ export function LaplaceVerticalEditor({
         shareDataV2: store.exportData?.dataV2,
         lang,
       }),
-    [trace, configuration, store.configuration, store.formation, store.questRef, store.region, name, snapshot?.questName, store.exportData?.dataV2, lang],
+    [
+      trace,
+      effectiveConfig,
+      store.formation,
+      store.questRef,
+      store.region,
+      name,
+      snapshot?.questName,
+      store.exportData?.dataV2,
+      lang,
+    ],
   );
 
   const uploadGate = useMemo(
@@ -217,14 +278,99 @@ export function LaplaceVerticalEditor({
     return [raw[0] ?? null, raw[1] ?? null, raw[2] ?? null];
   }, [snapshot?.backline]);
 
-  const handleStartSession = () => {
-    if (!configuration && !store.formation) return;
-    void store.startSession({
-      configuration: configuration ?? store.configuration ?? undefined,
-      formation: store.formation ?? undefined,
-      questRef: store.questRef ?? undefined,
+  const isUnifiedFgaaEditing = Boolean(onUpdateConfig || onWriteBackCommand);
+
+  const syncTraceToUnifiedFgaa = (nextTrace: typeof trace) => {
+    if (!isUnifiedFgaaEditing) return;
+    if (nextTrace.length === 0) {
+      onWriteBackCommand?.('');
+      if (onUpdateConfig && effectiveConfig?.[partyEditorConfigKey]) {
+        const nextParty = structuredClone(
+          effectiveConfig[partyEditorConfigKey] as FgaConfig,
+        );
+        if (nextParty.conditionalBattle != null) {
+          nextParty.conditionalBattle = null;
+          onUpdateConfig({ [partyEditorConfigKey]: nextParty });
+        }
+      }
+      return;
+    }
+    const nextConversion = convertBattleTraceToDraft({
+      trace: nextTrace,
+      baseConfig: effectiveConfig,
+      formation: store.formation,
+      questRef: store.questRef,
       region: store.region,
+      name: name || snapshot?.questName,
+      shareDataV2: store.exportData?.dataV2,
+      lang,
     });
+    if (nextConversion.autoskillCmd !== null) {
+      onWriteBackCommand?.(nextConversion.autoskillCmd);
+    }
+    if (onUpdateConfig) {
+      const changes: FgaConfig = {};
+      if (nextConversion.extendedDraft[chaldeaConfigKey]) {
+        changes[chaldeaConfigKey] = nextConversion.extendedDraft[chaldeaConfigKey];
+      }
+      if (nextConversion.extendedDraft[partyEditorConfigKey]) {
+        changes[partyEditorConfigKey] = nextConversion.extendedDraft[partyEditorConfigKey];
+      }
+      if (Object.keys(changes).length > 0) {
+        onUpdateConfig(changes);
+      }
+    }
+  };
+
+  // Automatically sync every Chaldea simulator edit straight into unified FGAA storage
+  // so no manual "Write back to FGAA" button or duplicate storage is ever needed.
+  useEffect(() => {
+    if (!isUnifiedFgaaEditing || !active || isReplayingRef.current) return;
+    const key = JSON.stringify(trace);
+    if (lastSyncedTraceKeyRef.current === null) {
+      lastSyncedTraceKeyRef.current = key;
+      return;
+    }
+    if (key === lastSyncedTraceKeyRef.current) return;
+    lastSyncedTraceKeyRef.current = key;
+    syncTraceToUnifiedFgaa(trace);
+  }, [trace, active, isUnifiedFgaaEditing]);
+
+  const handleStartSession = async () => {
+    if (!configuration && !store.formation) return;
+    const cfg = configuration ?? store.configuration ?? undefined;
+    isReplayingRef.current = true;
+    try {
+      const started = await store.startSession({
+        configuration: cfg,
+        formation: store.formation ?? undefined,
+        questRef: store.questRef ?? undefined,
+        region: store.region,
+      });
+      const linearCmd =
+        typeof cfg?.autoskill_cmd === 'string' ? cfg.autoskill_cmd.trim() : '';
+      if (started && linearCmd) {
+        await replayLinearFgaCommandIntoSession({
+          command: linearCmd,
+          getSnapshot: () => useBattleSessionStore.getState().snapshot,
+          step: (action) => useBattleSessionStore.getState().step(action),
+        });
+      }
+      lastSyncedTraceKeyRef.current = JSON.stringify(useBattleSessionStore.getState().trace);
+    } finally {
+      isReplayingRef.current = false;
+    }
+  };
+
+  const handleSwitchToStage = () => {
+    if (isUnifiedFgaaEditing && active && trace.length > 0) {
+      const key = JSON.stringify(trace);
+      if (key !== lastSyncedTraceKeyRef.current) {
+        lastSyncedTraceKeyRef.current = key;
+        syncTraceToUnifiedFgaa(trace);
+      }
+    }
+    onSwitchView?.('stage');
   };
 
   const handleServantSkillClick = (actorIdx: number, skillIdx: number, unit: BattleAllyUnit) => {
@@ -413,6 +559,11 @@ export function LaplaceVerticalEditor({
     );
   };
 
+  const openAttackModal = () => {
+    setSelectedAttackCards([]);
+    setAttackModalOpen(true);
+  };
+
   const executeAttack = async () => {
     if (selectedAttackCards.length !== 3) return;
     const cards = selectedAttackCards.map(({ actor, card, critical }) => ({ actor, card, critical }));
@@ -485,7 +636,7 @@ export function LaplaceVerticalEditor({
           )}
         </button>
 
-        {/* View Toggle Pill (Vertical Laplace <-> Stage <-> Classic) */}
+        {/* View Toggle Pill (Vertical Chaldea <-> FGAA Stage) */}
         {onSwitchView && (
           <div
             className="inline-flex rounded-full border border-border bg-bg-primary p-0.5 text-xs"
@@ -506,37 +657,24 @@ export function LaplaceVerticalEditor({
               data-testid="laplace-view-pill-stage"
               aria-pressed="false"
               className="rounded-full px-2.5 py-1 font-medium text-text-secondary hover:text-text-primary"
-              onClick={() => onSwitchView('stage')}
+              onClick={handleSwitchToStage}
             >
               {t('laplace.view.stage')}
-            </button>
-            <button
-              type="button"
-              data-testid="laplace-view-pill-classic"
-              aria-pressed="false"
-              className="hidden sm:inline-flex rounded-full px-2.5 py-1 font-medium text-text-secondary hover:text-text-primary"
-              onClick={() => onSwitchView('classic')}
-            >
-              {t('laplace.view.classic')}
             </button>
           </div>
         )}
 
-        {/* Write back to FGAA */}
-        {(onWriteBackCommand || onSaveExtendedDraft) && (
+        {/* Standalone replay only (no bound FGAA battle config): 1-click save directly into unified FGAA battle library */}
+        {!isUnifiedFgaaEditing && onSaveExtendedDraft && (
           <button
             type="button"
-            data-testid="laplace-writeback-btn"
+            data-testid="laplace-save-to-library-btn"
             disabled={trace.length === 0}
-            onClick={() => setWritebackOpen(true)}
+            onClick={() => onSaveExtendedDraft(conversion.extendedDraft)}
             className="inline-flex items-center gap-1.5 rounded-lg accent-action px-3 py-1.5 text-xs font-semibold disabled:opacity-40"
           >
             <Save size={14} />
-            <span>
-              {trace.length > 0
-                ? t('laplace.header.writebackCount', { count: trace.length })
-                : t('laplace.header.writeback')}
-            </span>
+            <span>{t('laplace.writeback.savePhase3')}</span>
           </button>
         )}
 
@@ -566,7 +704,7 @@ export function LaplaceVerticalEditor({
           </button>
           {overflowOpen && (
             <div
-              className="mxu-overlay-surface absolute right-0 top-10 z-30 w-60 rounded-xl border border-border bg-bg-secondary p-1.5 text-xs shadow-lg"
+              className="mxu-overlay-surface absolute right-0 top-10 z-30 max-h-[calc(100dvh-96px)] w-60 overflow-y-auto rounded-xl border border-border bg-bg-secondary p-1.5 text-xs shadow-lg"
               role="menu"
             >
               <div className="px-2 py-1 text-[11px] font-semibold uppercase text-text-muted">
@@ -1211,7 +1349,7 @@ export function LaplaceVerticalEditor({
       {/* 5. STICKY FOOTER (Safe-Area Aware) */}
       <footer className="laplace-sticky-footer">
         {/* Env & Aux Row */}
-        <div className="flex flex-wrap items-center gap-2 text-xs">
+        <div className="laplace-footer-aux flex flex-wrap items-center gap-2 text-xs">
           <span className="rounded-lg border border-border bg-bg-primary px-2 py-1 font-mono">
             ✦ {t('laplace.footer.stars')} {snapshot ? Math.round(snapshot.stars) : 0}
           </span>
@@ -1285,7 +1423,7 @@ export function LaplaceVerticalEditor({
         </div>
 
         {/* Primary Action Row */}
-        <div className="flex items-center gap-2">
+        <div className="laplace-footer-actions flex items-center gap-2">
           <button
             type="button"
             data-testid="laplace-undo-btn"
@@ -1310,10 +1448,7 @@ export function LaplaceVerticalEditor({
             type="button"
             data-testid="laplace-attack-btn"
             disabled={!active || busy || Boolean(snapshot?.finished)}
-            onClick={() => {
-              setSelectedAttackCards([]);
-              setAttackModalOpen(true);
-            }}
+            onClick={openAttackModal}
             className="ml-auto inline-flex items-center gap-2 rounded-xl accent-action px-5 py-2 text-xs font-bold shadow-xs disabled:opacity-40"
           >
             <Swords size={15} />
@@ -1322,19 +1457,19 @@ export function LaplaceVerticalEditor({
         </div>
       </footer>
 
-      {/* MODAL 1: Attack / Card Picker (3 NPs + 5 Face Cards + Crit Toggles) */}
+      {/* MODAL 1: Attack / Card Picker (3 NPs + 5 Face Cards + Crit Toggles + Advanced Card Selection) */}
       <ModalDialog
         open={attackModalOpen && Boolean(snapshot)}
         onClose={() => setAttackModalOpen(false)}
         ariaLabel={t('laplace.attack.title')}
         zIndexClass={subModalZIndex}
-        backdropClassName="items-end sm:items-center p-3 bg-black/55"
-        panelClassName="max-w-2xl"
+        backdropClassName="laplace-modal-backdrop laplace-modal-backdrop-full items-end sm:items-center p-3 bg-black/55"
+        panelClassName="laplace-modal-panel laplace-modal-panel-full max-w-2xl"
         data-testid="laplace-attack-modal"
       >
         {snapshot && (
           <>
-            <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
+            <div className="laplace-modal-header flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
               <h2 className="text-sm font-bold">{t('laplace.attack.title')}</h2>
               <button
                 type="button"
@@ -1346,7 +1481,7 @@ export function LaplaceVerticalEditor({
               </button>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
+            <div className="laplace-modal-body laplace-attack-modal-body min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
               {/* Top 3 Noble Phantasms */}
               <div className="space-y-1.5">
                 <div className="text-[11px] font-semibold text-text-secondary">
@@ -1366,7 +1501,7 @@ export function LaplaceVerticalEditor({
                         disabled={!opt.available}
                         aria-pressed={orderIdx >= 0}
                         onClick={() => toggleAttackCard(opt)}
-                        className={`laplace-card-chip flex flex-col items-start gap-1 rounded-xl border p-2.5 text-left text-xs disabled:opacity-40 ${
+                        className={`laplace-card-chip laplace-attack-np-btn flex flex-col items-start gap-1 rounded-xl border p-2.5 text-left text-xs disabled:opacity-40 ${
                           orderIdx >= 0 ? 'ring-2 ring-accent' : ''
                         }`}
                         data-card-type={opt.cardType}
@@ -1403,7 +1538,7 @@ export function LaplaceVerticalEditor({
                     return (
                       <div
                         key={`face-${opt.actor}-${opt.cardIndex}`}
-                        className={`laplace-card-chip flex flex-col gap-1.5 rounded-xl border p-2 text-xs ${
+                        className={`laplace-card-chip laplace-attack-face-card flex flex-col gap-1.5 rounded-xl border p-2 text-xs ${
                           chosen ? 'ring-2 ring-accent' : ''
                         }`}
                         data-card-type={opt.cardType}
@@ -1456,7 +1591,7 @@ export function LaplaceVerticalEditor({
               </div>
             </div>
 
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3">
+            <div className="laplace-modal-footer flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3">
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="text-text-secondary">{t('laplace.attack.selectedOrder')}:</span>
                 {selectedAttackCards.map((c, idx) => (
@@ -1469,7 +1604,7 @@ export function LaplaceVerticalEditor({
                   </span>
                 ))}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setAttackModalOpen(false)}
@@ -1498,12 +1633,12 @@ export function LaplaceVerticalEditor({
         onClose={() => setPendingSkill(null)}
         ariaLabel={t('laplace.target.title')}
         zIndexClass={subModalZIndex}
-        backdropClassName="p-3 bg-black/55"
-        panelClassName="max-w-md"
+        backdropClassName="laplace-modal-backdrop p-3 bg-black/55"
+        panelClassName="laplace-modal-panel max-w-md"
       >
         {pendingSkill && snapshot && (
           <>
-            <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
+            <div className="laplace-modal-header flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
               <h2 className="min-w-0 truncate text-sm font-bold">
                 {pendingSkill.actorName} · {pendingSkill.skill.name}
               </h2>
@@ -1516,9 +1651,9 @@ export function LaplaceVerticalEditor({
                 <X size={16} />
               </button>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
+            <div className="laplace-modal-body min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
               {pendingSkill.skill.choiceOptions && pendingSkill.skill.choiceOptions.length > 0 ? (
-                <div className="grid gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {pendingSkill.skill.choiceOptions.map((opt, idx) => (
                     <button
                       key={opt}
@@ -1547,7 +1682,7 @@ export function LaplaceVerticalEditor({
                 </div>
               )}
             </div>
-            <div className="flex shrink-0 justify-end gap-2 border-t border-border px-4 py-3">
+            <div className="laplace-modal-footer flex shrink-0 justify-end gap-2 border-t border-border px-4 py-3">
               <button
                 type="button"
                 onClick={() => confirmPendingSkill({})}
@@ -1560,19 +1695,19 @@ export function LaplaceVerticalEditor({
         )}
       </ModalDialog>
 
-      {/* MODAL 3: Order Change 6-Servant Swap */}
+      {/* MODAL 3: Order Change 6-Servant Swap (FGO-faithful horizontal 6-in-a-row strip) */}
       <ModalDialog
         open={swapModalOpen && Boolean(snapshot)}
         onClose={() => setSwapModalOpen(false)}
         ariaLabel={t('laplace.swap.title')}
         zIndexClass={subModalZIndex}
-        backdropClassName="p-3 bg-black/55"
-        panelClassName="max-w-lg"
+        backdropClassName="laplace-modal-backdrop p-3 bg-black/55"
+        panelClassName="laplace-modal-panel laplace-modal-panel-swap max-w-3xl"
       >
         {snapshot && (
           <>
-            <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
-              <h2 className="text-sm font-bold">{t('laplace.swap.title')}</h2>
+            <div className="laplace-modal-header flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
+              <h2 className="text-[13px] font-bold">{t('laplace.swap.title')}</h2>
               <button
                 type="button"
                 onClick={() => setSwapModalOpen(false)}
@@ -1582,45 +1717,60 @@ export function LaplaceVerticalEditor({
                 <X size={16} />
               </button>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-text-secondary">{t('laplace.swap.front')}</div>
-                <div className="grid grid-cols-3 gap-2">
-                  {frontlineSlots.map((ally, idx) => (
-                    <button
-                      key={`swap-f-${idx}`}
-                      type="button"
-                      aria-pressed={swapFront === idx}
-                      onClick={() => setSwapFront(idx)}
-                      className={`rounded-xl border p-2 text-xs ${
-                        swapFront === idx ? 'border-accent bg-accent/10 font-bold' : 'border-border bg-bg-primary'
-                      }`}
-                    >
-                      #{idx + 1} {ally?.name ?? '—'}
-                    </button>
-                  ))}
+            <div className="laplace-modal-body min-h-0 flex-1 overflow-y-auto p-4">
+              <div className="laplace-swap-grid">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="text-[11px] font-semibold text-text-secondary">{t('laplace.swap.front')}</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {frontlineSlots.map((ally, idx) => (
+                      <button
+                        key={`swap-f-${idx}`}
+                        type="button"
+                        aria-pressed={swapFront === idx}
+                        onClick={() => setSwapFront(idx)}
+                        className={`flex min-h-[72px] flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-2 text-center text-[11px] transition-colors ${
+                          swapFront === idx
+                            ? 'border-accent bg-accent/12 font-semibold text-text-primary ring-1 ring-accent'
+                            : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+                        }`}
+                      >
+                        <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-bg-tertiary font-mono text-[10px] font-bold text-text-secondary">
+                          {idx + 1}
+                        </span>
+                        <span className="w-full truncate">{ally?.name ?? '—'}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-text-secondary">{t('laplace.swap.back')}</div>
-                <div className="grid grid-cols-3 gap-2">
-                  {backlineSlots.map((sub, idx) => (
-                    <button
-                      key={`swap-b-${idx}`}
-                      type="button"
-                      aria-pressed={swapBack === idx}
-                      onClick={() => setSwapBack(idx)}
-                      className={`rounded-xl border p-2 text-xs ${
-                        swapBack === idx ? 'border-accent bg-accent/10 font-bold' : 'border-border bg-bg-primary'
-                      }`}
-                    >
-                      #{idx + 4} {sub?.name ?? '—'}
-                    </button>
-                  ))}
+                <div className="laplace-swap-bridge" aria-hidden="true">
+                  <ArrowLeftRight size={14} />
+                </div>
+                <div className="space-y-1.5 min-w-0">
+                  <div className="text-[11px] font-semibold text-text-secondary">{t('laplace.swap.back')}</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {backlineSlots.map((sub, idx) => (
+                      <button
+                        key={`swap-b-${idx}`}
+                        type="button"
+                        aria-pressed={swapBack === idx}
+                        onClick={() => setSwapBack(idx)}
+                        className={`flex min-h-[72px] flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-2 text-center text-[11px] transition-colors ${
+                          swapBack === idx
+                            ? 'border-accent bg-accent/12 font-semibold text-text-primary ring-1 ring-accent'
+                            : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+                        }`}
+                      >
+                        <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-bg-tertiary font-mono text-[10px] font-bold text-text-secondary">
+                          {idx + 4}
+                        </span>
+                        <span className="w-full truncate">{sub?.name ?? '—'}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
-            <div className="flex shrink-0 justify-end gap-2 border-t border-border px-4 py-3">
+            <div className="laplace-modal-footer flex shrink-0 justify-end gap-2 border-t border-border px-4 py-3">
               <button
                 type="button"
                 onClick={() => setSwapModalOpen(false)}
@@ -1650,12 +1800,12 @@ export function LaplaceVerticalEditor({
         onClose={() => setDetailUnit(null)}
         ariaLabel={t('laplace.drawer.unitDetail')}
         zIndexClass={subModalZIndex}
-        backdropClassName="items-end sm:items-center p-3 bg-black/55"
-        panelClassName="max-w-lg"
+        backdropClassName="laplace-modal-backdrop laplace-modal-backdrop-full items-end sm:items-center p-3 bg-black/55"
+        panelClassName="laplace-modal-panel laplace-modal-panel-full max-w-lg"
       >
         {detailUnit && (
           <>
-            <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
+            <div className="laplace-modal-header flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
               <h2 className="min-w-0 truncate text-sm font-bold">{detailUnit.title}</h2>
               <button
                 type="button"
@@ -1666,45 +1816,47 @@ export function LaplaceVerticalEditor({
                 <X size={16} />
               </button>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
-              <div className="space-y-1.5">
-                <h3 className="text-xs font-semibold text-text-secondary">{t('laplace.drawer.buffs')}</h3>
-                {detailUnit.unit.buffs.length === 0 ? (
-                  <p className="text-xs text-text-muted">{t('laplace.drawer.noBuffs')}</p>
-                ) : (
-                  <ul className="space-y-1 text-xs">
-                    {detailUnit.unit.buffs.map((b, i) => (
-                      <li
-                        key={`${b.name}-${i}`}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5"
-                      >
-                        <span className="font-medium">{b.name}</span>
-                        <span className="font-mono text-[11px] text-text-secondary">
-                          {b.value !== undefined && b.value !== null ? String(b.value) : ''}
-                          {b.turns ? ` · ${t('laplace.drawer.turns', { turns: b.turns })}` : ''}
-                          {b.times ? ` · ${t('laplace.drawer.times', { times: b.times })}` : ''}
-                          {b.unremovable ? ` · ${t('laplace.drawer.unremovable')}` : ''}
+            <div className="laplace-modal-body min-h-0 flex-1 overflow-y-auto p-4">
+              <div className="laplace-modal-two-col">
+                <div className="space-y-1.5">
+                  <h3 className="text-xs font-semibold text-text-secondary">{t('laplace.drawer.buffs')}</h3>
+                  {detailUnit.unit.buffs.length === 0 ? (
+                    <p className="text-xs text-text-muted">{t('laplace.drawer.noBuffs')}</p>
+                  ) : (
+                    <ul className="space-y-1 text-xs">
+                      {detailUnit.unit.buffs.map((b, i) => (
+                        <li
+                          key={`${b.name}-${i}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5"
+                        >
+                          <span className="font-medium">{b.name}</span>
+                          <span className="font-mono text-[11px] text-text-secondary">
+                            {b.value !== undefined && b.value !== null ? String(b.value) : ''}
+                            {b.turns ? ` · ${t('laplace.drawer.turns', { turns: b.turns })}` : ''}
+                            {b.times ? ` · ${t('laplace.drawer.times', { times: b.times })}` : ''}
+                            {b.unremovable ? ` · ${t('laplace.drawer.unremovable')}` : ''}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+                {detailUnit.unit.traits && detailUnit.unit.traits.length > 0 && (
+                  <div className="space-y-1.5">
+                    <h3 className="text-xs font-semibold text-text-secondary">{t('laplace.drawer.traits')}</h3>
+                    <div className="flex flex-wrap gap-1.5">
+                      {detailUnit.unit.traits.map((tr) => (
+                        <span
+                          key={tr.id}
+                          className="rounded-full border border-border bg-bg-primary px-2 py-0.5 text-[11px]"
+                        >
+                          {tr.name} (#{tr.id})
                         </span>
-                      </li>
-                    ))}
-                  </ul>
+                      ))}
+                    </div>
+                  </div>
                 )}
               </div>
-              {detailUnit.unit.traits && detailUnit.unit.traits.length > 0 && (
-                <div className="space-y-1.5">
-                  <h3 className="text-xs font-semibold text-text-secondary">{t('laplace.drawer.traits')}</h3>
-                  <div className="flex flex-wrap gap-1.5">
-                    {detailUnit.unit.traits.map((tr) => (
-                      <span
-                        key={tr.id}
-                        className="rounded-full border border-border bg-bg-primary px-2 py-0.5 text-[11px]"
-                      >
-                        {tr.name} (#{tr.id})
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           </>
         )}
@@ -1716,12 +1868,12 @@ export function LaplaceVerticalEditor({
         onClose={() => setFieldDrawerOpen(false)}
         ariaLabel={t('laplace.drawer.fieldDetail')}
         zIndexClass={subModalZIndex}
-        backdropClassName="p-3 bg-black/55"
-        panelClassName="max-w-md"
+        backdropClassName="laplace-modal-backdrop p-3 bg-black/55"
+        panelClassName="laplace-modal-panel max-w-md"
       >
         {snapshot && (
           <>
-            <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
+            <div className="laplace-modal-header flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
               <h2 className="text-sm font-bold">{t('laplace.drawer.fieldDetail')}</h2>
               <button
                 type="button"
@@ -1732,35 +1884,37 @@ export function LaplaceVerticalEditor({
                 <X size={16} />
               </button>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
-              <div className="space-y-1">
-                <div className="text-xs font-semibold text-text-secondary">{t('laplace.zone.fieldTraits')}</div>
-                <div className="flex flex-wrap gap-1.5">
-                  {snapshot.fieldTraits.length === 0 ? (
-                    <span className="text-xs text-text-muted">—</span>
+            <div className="laplace-modal-body min-h-0 flex-1 overflow-y-auto p-4">
+              <div className="laplace-modal-two-col">
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-text-secondary">{t('laplace.zone.fieldTraits')}</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {snapshot.fieldTraits.length === 0 ? (
+                      <span className="text-xs text-text-muted">—</span>
+                    ) : (
+                      snapshot.fieldTraits.map((tr) => (
+                        <span key={tr.id} className="rounded-full border border-border bg-bg-primary px-2 py-0.5 text-xs">
+                          {tr.name}
+                        </span>
+                      ))
+                    )}
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-text-secondary">{t('laplace.zone.fieldBuffs')}</div>
+                  {snapshot.fieldBuffs.length === 0 ? (
+                    <span className="text-xs text-text-muted">{t('laplace.drawer.noBuffs')}</span>
                   ) : (
-                    snapshot.fieldTraits.map((tr) => (
-                      <span key={tr.id} className="rounded-full border border-border bg-bg-primary px-2 py-0.5 text-xs">
-                        {tr.name}
-                      </span>
-                    ))
+                    <ul className="space-y-1 text-xs">
+                      {snapshot.fieldBuffs.map((bf, i) => (
+                        <li key={`${bf.name}-${i}`} className="rounded-lg border border-border bg-bg-primary px-2.5 py-1.5">
+                          <div className="font-medium">{bf.name}</div>
+                          {bf.detail && <div className="text-[11px] text-text-secondary">{bf.detail}</div>}
+                        </li>
+                      ))}
+                    </ul>
                   )}
                 </div>
-              </div>
-              <div className="space-y-1">
-                <div className="text-xs font-semibold text-text-secondary">{t('laplace.zone.fieldBuffs')}</div>
-                {snapshot.fieldBuffs.length === 0 ? (
-                  <span className="text-xs text-text-muted">{t('laplace.drawer.noBuffs')}</span>
-                ) : (
-                  <ul className="space-y-1 text-xs">
-                    {snapshot.fieldBuffs.map((bf, i) => (
-                      <li key={`${bf.name}-${i}`} className="rounded-lg border border-border bg-bg-primary px-2.5 py-1.5">
-                        <div className="font-medium">{bf.name}</div>
-                        {bf.detail && <div className="text-[11px] text-text-secondary">{bf.detail}</div>}
-                      </li>
-                    ))}
-                  </ul>
-                )}
               </div>
             </div>
           </>
@@ -1773,12 +1927,12 @@ export function LaplaceVerticalEditor({
         onClose={() => setQuestDrawerOpen(false)}
         ariaLabel={t('laplace.drawer.questWaves')}
         zIndexClass={subModalZIndex}
-        backdropClassName="p-3 bg-black/55"
-        panelClassName="max-w-md"
+        backdropClassName="laplace-modal-backdrop p-3 bg-black/55"
+        panelClassName="laplace-modal-panel max-w-md"
       >
         {snapshot && (
           <>
-            <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
+            <div className="laplace-modal-header flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
               <h2 className="min-w-0 truncate text-sm font-bold">
                 {snapshot.questName || t('laplace.drawer.questWaves')}
               </h2>
@@ -1791,7 +1945,7 @@ export function LaplaceVerticalEditor({
                 <X size={16} />
               </button>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
+            <div className="laplace-modal-body min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
               <div className="text-xs text-text-secondary">
                 {t('laplace.drawer.questMeta', {
                   questId: snapshot.questId ?? store.questRef?.questId ?? '—',
@@ -1799,7 +1953,7 @@ export function LaplaceVerticalEditor({
                   waves: snapshot.totalWaves,
                 })}
               </div>
-              <ul className="space-y-1.5 text-xs">
+              <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
                 {snapshot.enemies
                   .filter((e): e is BattleEnemyUnit => e !== null)
                   .map((e) => (
@@ -1819,114 +1973,17 @@ export function LaplaceVerticalEditor({
         )}
       </ModalDialog>
 
-      {/* MODAL 7: Writeback Review (explicit non-equivalent warning, defaults to Phase 3 extended draft) */}
-      <ModalDialog
-        open={writebackOpen}
-        onClose={() => setWritebackOpen(false)}
-        ariaLabel={t('laplace.writeback.title')}
-        zIndexClass={subModalZIndex}
-        backdropClassName="p-3 bg-black/55"
-        panelClassName="max-w-lg"
-        data-testid="laplace-writeback-modal"
-      >
-        <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-sm font-bold">{t('laplace.writeback.title')}</h2>
-          <button
-            type="button"
-            onClick={() => setWritebackOpen(false)}
-            aria-label={t('laplace.common.close')}
-            className="rounded-lg p-1 text-text-secondary hover:bg-bg-hover"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
-          {conversion.exactFgaEquivalent ? (
-            <p className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
-              {t('laplace.writeback.exactOk')}
-            </p>
-          ) : (
-            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-1.5 text-xs">
-              <div className="font-bold text-amber-700 dark:text-amber-300">
-                {t('laplace.writeback.nonEquivTitle', { count: conversion.nonEquivalentItems.length })}
-              </div>
-              <p className="text-text-secondary">{t('laplace.writeback.nonEquivHint')}</p>
-              <ul className="list-disc pl-5 space-y-0.5 text-text-primary">
-                {conversion.nonEquivalentItems.map((item, i) => (
-                  <li key={`${item.code}-${i}`}>
-                    #{item.stepIndex + 1} · {item.message}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <div className="space-y-1">
-            <div className="text-xs font-semibold text-text-secondary">
-              {t('laplace.writeback.generatedCmd')}
-            </div>
-            <pre className="overflow-x-auto rounded-lg border border-border bg-bg-primary p-2 font-mono text-xs">
-              {conversion.autoskillCmd || t('laplace.writeback.cmdBlocked')}
-            </pre>
-          </div>
-        </div>
-
-        <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-border px-4 py-3">
-          <button
-            type="button"
-            onClick={() => setWritebackOpen(false)}
-            className="rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs"
-          >
-            {t('laplace.writeback.close')}
-          </button>
-          {onWriteBackCommand && conversion.autoskillCmd && (
-            <button
-              type="button"
-              onClick={() => {
-                onWriteBackCommand(conversion.autoskillCmd!);
-                setWritebackOpen(false);
-              }}
-              className={
-                conversion.recommendedTarget === 'fga_classic'
-                  ? 'rounded-lg accent-action px-3 py-1.5 text-xs font-bold'
-                  : 'rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium'
-              }
-            >
-              {t('laplace.writeback.applyCmd')}
-            </button>
-          )}
-          {onSaveExtendedDraft && (
-            <button
-              type="button"
-              data-testid="laplace-save-phase3-draft-btn"
-              onClick={() => {
-                onSaveExtendedDraft(conversion.extendedDraft);
-                setWritebackOpen(false);
-              }}
-              className={
-                conversion.recommendedTarget === 'phase3_extended'
-                  ? 'rounded-lg accent-action px-3 py-1.5 text-xs font-bold'
-                  : 'rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium'
-              }
-            >
-              {t('laplace.writeback.savePhase3')}
-            </button>
-          )}
-        </div>
-      </ModalDialog>
-
       {/* MODAL 8: Gated Upload to Chaldea Community */}
       <ModalDialog
         open={uploadModalOpen}
         onClose={() => setUploadModalOpen(false)}
         ariaLabel={t('laplace.upload.title')}
         zIndexClass={subModalZIndex}
-        backdropClassName="p-3 bg-black/55"
-        panelClassName="max-w-md"
+        backdropClassName="laplace-modal-backdrop p-3 bg-black/55"
+        panelClassName="laplace-modal-panel max-w-md"
         data-testid="laplace-upload-modal"
       >
-        <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
+        <div className="laplace-modal-header flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
           <h2 className="text-sm font-bold">{t('laplace.upload.title')}</h2>
           <button
             type="button"
@@ -1938,7 +1995,7 @@ export function LaplaceVerticalEditor({
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
+        <div className="laplace-modal-body min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
           {!uploadGate.allowed ? (
             <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 space-y-1.5 text-xs">
               <div className="font-bold text-rose-600 dark:text-rose-300">
@@ -1967,7 +2024,7 @@ export function LaplaceVerticalEditor({
               )}
             </div>
           ) : (
-            <div className="space-y-2 text-xs">
+            <div className="laplace-modal-two-col text-xs">
               <div className="rounded-xl border border-border bg-bg-primary p-3 space-y-1">
                 <div>
                   <strong>{t('laplace.upload.quest')}:</strong>{' '}
@@ -1982,11 +2039,11 @@ export function LaplaceVerticalEditor({
                 </div>
               </div>
               <textarea
-                rows={2}
+                rows={3}
                 value={uploadNotes}
                 onChange={(e) => setUploadNotes(e.target.value)}
                 placeholder={t('laplace.upload.notesPlaceholder')}
-                className={clsx(formInputClass, 'w-full rounded-lg bg-bg-primary p-2 text-xs')}
+                className="w-full rounded-lg border border-border bg-bg-primary p-2 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               />
             </div>
           )}
@@ -2011,7 +2068,7 @@ export function LaplaceVerticalEditor({
           )}
         </div>
 
-        <div className="flex shrink-0 justify-end gap-2 border-t border-border px-4 py-3">
+        <div className="laplace-modal-footer flex shrink-0 justify-end gap-2 border-t border-border px-4 py-3">
           <button
             type="button"
             onClick={() => setUploadModalOpen(false)}
@@ -2037,10 +2094,10 @@ export function LaplaceVerticalEditor({
         onClose={() => setCustomSkillOpen(false)}
         ariaLabel={t('laplace.menu.activateCustomSkill')}
         zIndexClass={subModalZIndex}
-        backdropClassName="p-3 bg-black/55"
-        panelClassName="max-w-sm"
+        backdropClassName="laplace-modal-backdrop p-3 bg-black/55"
+        panelClassName="laplace-modal-panel max-w-sm"
       >
-        <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
+        <div className="laplace-modal-header flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
           <h2 className="text-sm font-bold">{t('laplace.menu.activateCustomSkill')}</h2>
           <button
             type="button"
@@ -2051,25 +2108,27 @@ export function LaplaceVerticalEditor({
             <X size={16} />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
-          <input
-            type="number"
-            value={customSkillId}
-            onChange={(e) => setCustomSkillId(e.target.value)}
-            placeholder={t('laplace.customSkill.skillIdPlaceholder')}
-            className={clsx(formInputClass, 'w-full rounded-lg bg-bg-primary text-xs')}
-          />
-          <input
-            type="number"
-            min={1}
-            max={10}
-            value={customSkillLv}
-            onChange={(e) => setCustomSkillLv(e.target.value)}
-            placeholder={t('laplace.customSkill.levelPlaceholder')}
-            className={clsx(formInputClass, 'w-full rounded-lg bg-bg-primary text-xs')}
-          />
+        <div className="laplace-modal-body min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="laplace-modal-two-col">
+            <input
+              type="number"
+              value={customSkillId}
+              onChange={(e) => setCustomSkillId(e.target.value)}
+              placeholder={t('laplace.customSkill.skillIdPlaceholder')}
+              className="w-full rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            />
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={customSkillLv}
+              onChange={(e) => setCustomSkillLv(e.target.value)}
+              placeholder={t('laplace.customSkill.levelPlaceholder')}
+              className="w-full rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            />
+          </div>
         </div>
-        <div className="flex shrink-0 justify-end gap-2 border-t border-border px-4 py-3">
+        <div className="laplace-modal-footer flex shrink-0 justify-end gap-2 border-t border-border px-4 py-3">
           <button
             type="button"
             onClick={() => setCustomSkillOpen(false)}
@@ -2099,11 +2158,11 @@ export function LaplaceVerticalEditor({
         onClose={() => setEnvModalOpen(false)}
         ariaLabel={t('laplace.menu.envSettings')}
         zIndexClass={subModalZIndex}
-        backdropClassName="p-3 bg-black/55"
-        panelClassName="max-w-sm text-xs"
+        backdropClassName="laplace-modal-backdrop p-3 bg-black/55"
+        panelClassName="laplace-modal-panel max-w-sm text-xs"
       >
-        <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-sm font-bold">{t('laplace.menu.envSettings')}</h2>
+        <div className="laplace-modal-header flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
+          <h2 className="text-[13px] font-bold">{t('laplace.menu.envSettings')}</h2>
           <button
             type="button"
             onClick={() => setEnvModalOpen(false)}
@@ -2113,43 +2172,45 @@ export function LaplaceVerticalEditor({
             <X size={16} />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
-          <label className="flex items-center justify-between gap-2">
-            <span>{t('laplace.env.rngLabel')}</span>
-            <input
-              type="number"
-              min={900}
-              max={1100}
-              value={environment.random}
-              onChange={(e) => void store.setEnvironment({ random: Number(e.target.value) || 900 })}
-              className={clsx(formInputClass, 'w-24 rounded-lg bg-bg-primary px-2 py-1 text-xs')}
-            />
-          </label>
-          <label className="flex items-center justify-between gap-2">
-            <span>{t('laplace.env.thresholdLabel')}</span>
-            <input
-              type="number"
-              min={0}
-              max={1000}
-              value={environment.threshold}
-              onChange={(e) => void store.setEnvironment({ threshold: Number(e.target.value) || 1000 })}
-              className={clsx(formInputClass, 'w-24 rounded-lg bg-bg-primary px-2 py-1 text-xs')}
-            />
-          </label>
-          <label className="flex items-center justify-between gap-2 cursor-pointer">
-            <span>{t('laplace.env.simulateAi')}</span>
-            <SwitchInput
-              checked={environment.simulateAi}
-              onChange={(e) => void store.setEnvironment({ simulateAi: e.target.checked })}
-            />
-          </label>
-          <label className="flex items-center justify-between gap-2 cursor-pointer">
-            <span>{t('laplace.env.disableEventBonus')}</span>
-            <SwitchInput
-              checked={environment.disableEvent}
-              onChange={(e) => void store.setEnvironment({ disableEvent: e.target.checked })}
-            />
-          </label>
+        <div className="laplace-modal-body min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="laplace-modal-two-col">
+            <label className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2">
+              <span>{t('laplace.env.rngLabel')}</span>
+              <input
+                type="number"
+                min={900}
+                max={1100}
+                value={environment.random}
+                onChange={(e) => void store.setEnvironment({ random: Number(e.target.value) || 900 })}
+                className="w-24 rounded-lg border border-border bg-bg-secondary px-2 py-1 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2">
+              <span>{t('laplace.env.thresholdLabel')}</span>
+              <input
+                type="number"
+                min={0}
+                max={1000}
+                value={environment.threshold}
+                onChange={(e) => void store.setEnvironment({ threshold: Number(e.target.value) || 1000 })}
+                className="w-24 rounded-lg border border-border bg-bg-secondary px-2 py-1 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 cursor-pointer">
+              <span>{t('laplace.env.simulateAi')}</span>
+              <SwitchInput
+                checked={environment.simulateAi}
+                onChange={(e) => void store.setEnvironment({ simulateAi: e.target.checked })}
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 cursor-pointer">
+              <span>{t('laplace.env.disableEventBonus')}</span>
+              <SwitchInput
+                checked={environment.disableEvent}
+                onChange={(e) => void store.setEnvironment({ disableEvent: e.target.checked })}
+              />
+            </label>
+          </div>
         </div>
       </ModalDialog>
 

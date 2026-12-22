@@ -11,6 +11,7 @@ export type SkillTargetMode =
   | 'np_type_change'
   | 'transform'
   | 'order_change';
+export type CatalogSkillHandEffect = 'owners' | 'colors' | 'usable' | 'crit_rates' | 'np_usable';
 export interface CatalogSkillChoice {
   id: number;
   slot: number;
@@ -22,9 +23,12 @@ export interface CatalogSkillChoice {
   targetMode?: SkillTargetMode;
   needsAlly?: boolean;
   choiceOptions?: string[];
+  handEffects?: CatalogSkillHandEffect[];
   card?: number;
   ruby?: string;
   npType?: string;
+  releasedInRegion?: boolean;
+  isRegionDefault?: boolean;
 }
 export interface CatalogMysticCodeSkill {
   slot: number;
@@ -36,6 +40,7 @@ export interface CatalogMysticCodeSkill {
   targetMode: SkillTargetMode;
   needsAlly: boolean;
   isOrderChange: boolean;
+  handEffects?: CatalogSkillHandEffect[];
 }
 export interface CatalogClassBoard { id: number; name: string; grand: boolean; squares: { id: number; name: string; level: number }[] }
 export interface CatalogExtraPassive { id: number; name: string; events: string[]; minBond: number; hidden: boolean }
@@ -106,6 +111,9 @@ const nullableString = (v: unknown): v is string | null => v === null || typeof 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(s => typeof s === 'string');
 const nonNegIntegers = (v: unknown): v is number[] => Array.isArray(v) && v.every(n => integer(n, 0));
 const skillTargetModes = new Set<string>(['none', 'ally', 'choice2', 'choice3', 'np_type_change', 'transform', 'order_change']);
+const skillHandEffects = new Set<string>(['owners', 'colors', 'usable', 'crit_rates', 'np_usable']);
+const isSkillHandEffects = (v: unknown): v is CatalogSkillHandEffect[] =>
+  Array.isArray(v) && v.every(e => typeof e === 'string' && skillHandEffects.has(e));
 
 export function validateCatalogResult(value: unknown, query: CatalogQuery): CatalogResult {
   if (!record(value) || value.kind !== query.kind || value.region !== query.region ||
@@ -137,16 +145,20 @@ export function validateCatalogResult(value: unknown, query: CatalogQuery): Cata
             (!('targetMode' in choice) || (typeof choice.targetMode === 'string' && skillTargetModes.has(choice.targetMode))) &&
             (!('needsAlly' in choice) || typeof choice.needsAlly === 'boolean') &&
             (!('choiceOptions' in choice) || strings(choice.choiceOptions)) &&
+            (!('handEffects' in choice) || isSkillHandEffects(choice.handEffects)) &&
             (!('card' in choice) || integer(choice.card, 0)) &&
             (!('ruby' in choice) || typeof choice.ruby === 'string') &&
-            (!('npType' in choice) || typeof choice.npType === 'string')))))
+            (!('npType' in choice) || typeof choice.npType === 'string') &&
+            (!('releasedInRegion' in choice) || typeof choice.releasedInRegion === 'boolean') &&
+            (!('isRegionDefault' in choice) || typeof choice.isRegionDefault === 'boolean')))))
       throw new Error('invalid_catalog_entry');
     if ('skills' in row) {
       if (!Array.isArray(row.skills) || !row.skills.every(skill =>
         record(skill) && integer(skill.slot, 1) && integer(skill.id, 1) && typeof skill.name === 'string' &&
         nullableString(skill.icon) && nonNegIntegers(skill.coolDown) && typeof skill.detail === 'string' &&
         typeof skill.targetMode === 'string' && skillTargetModes.has(skill.targetMode) &&
-        typeof skill.needsAlly === 'boolean' && typeof skill.isOrderChange === 'boolean'))
+        typeof skill.needsAlly === 'boolean' && typeof skill.isOrderChange === 'boolean' &&
+        (!('handEffects' in skill) || isSkillHandEffects(skill.handEffects))))
         throw new Error('invalid_catalog_entry');
     }
     if ('allowedExtraSkills' in row) {
@@ -182,6 +194,27 @@ export function validateCatalogResult(value: unknown, query: CatalogQuery): Cata
     seen.add(row.id);
   }
   return structuredClone(value) as unknown as CatalogResult;
+}
+
+/**
+ * Picks the active region's default skill or NP choice from a catalog choice list:
+ * 1) Prefers choices marked `isRegionDefault === true` (highest `strengthStatus` if multiple).
+ * 2) Otherwise filters to `releasedInRegion !== false` (when non-empty) and picks highest `strengthStatus`.
+ * 3) Falls back to highest `strengthStatus` across all choices for backward-compatible fixtures.
+ */
+export function pickDefaultCatalogChoice(
+  choices: readonly CatalogSkillChoice[],
+): CatalogSkillChoice | null {
+  if (choices.length === 0) return null;
+  const regionDefaults = choices.filter((c) => c.isRegionDefault === true);
+  if (regionDefaults.length > 0) {
+    return [...regionDefaults].sort((a, b) => b.strengthStatus - a.strengthStatus)[0] ?? null;
+  }
+  const released = choices.filter((c) => c.releasedInRegion !== false);
+  const pool = released.length > 0 ? released : choices;
+  const normal = pool.filter((c) => c.slot < 90);
+  const effective = normal.length > 0 ? normal : pool;
+  return [...effective].sort((a, b) => b.strengthStatus - a.strengthStatus)[0] ?? null;
 }
 
 /**

@@ -16,6 +16,10 @@ export type ConditionCapabilityScope = 'live' | 'simulation' | 'manual_sample';
 export type ConditionPriority = 'P0' | 'P1' | 'P2';
 export type CardColor = 'buster' | 'arts' | 'quick' | 'unknown';
 
+export const HAND_CARD_ASPECTS = ['owners', 'colors', 'usable', 'crit_rates', 'np_usable'] as const;
+export type HandCardAspect = (typeof HAND_CARD_ASPECTS)[number];
+const HAND_CARD_ASPECT_SET = new Set<string>(HAND_CARD_ASPECTS);
+
 export type ComparisonOp =
   | 'eq'
   | 'neq'
@@ -30,8 +34,7 @@ export type ComparisonOp =
 export type MemberRef =
   | { kind: 'instance'; instanceId: string }
   | { kind: 'support' }
-  | { kind: 'frontSlot'; slot: 1 | 2 | 3 }
-  | { kind: 'bound'; key: string };
+  | { kind: 'frontSlot'; slot: 1 | 2 | 3 };
 
 export interface ConditionCapabilityMeta {
   priority: ConditionPriority;
@@ -43,6 +46,7 @@ export const CONDITION_CAPABILITIES: Record<string, ConditionCapabilityMeta> = {
   'battle_progress.totalTurn': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
   'battle_progress.waveTurn': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
   'battle_progress.wave': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
+  'battle_progress.totalWaves': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
   'battle_progress.justChangedWave': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
   'battle_progress.stillInPrevWave': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
   'battle_progress.followUpTurn': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
@@ -62,6 +66,9 @@ export const CONDITION_CAPABILITIES: Record<string, ConditionCapabilityMeta> = {
   'command_cards.immobilized': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
   'command_cards.sameServantChain': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
   'command_cards.colorChain': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
+  'command_cards.critCards': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
+  'command_cards.canBraveChain': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
+  'command_cards.canColorChain': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
   'np.memberNpUsable': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
   'np.usableNpCount': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
   'np.canChainOrderedNp': { priority: 'P0', supportedIn: ['live', 'simulation', 'manual_sample'] },
@@ -75,7 +82,9 @@ export const CONDITION_CAPABILITIES: Record<string, ConditionCapabilityMeta> = {
   'ally_resource.np': { priority: 'P1', supportedIn: ['simulation', 'manual_sample'] },
   'ally_resource.hpPercent': { priority: 'P1', supportedIn: ['simulation', 'manual_sample'] },
   'ally_resource.stars': { priority: 'P1', supportedIn: ['simulation', 'manual_sample'] },
+  'enemy_roster.remainingCount': { priority: 'P1', supportedIn: ['live', 'simulation', 'manual_sample'] },
   'enemy_roster.visibleCount': { priority: 'P1', supportedIn: ['live', 'simulation', 'manual_sample'] },
+  'enemy_roster.unspawnedCount': { priority: 'P1', supportedIn: ['live', 'simulation', 'manual_sample'] },
   'enemy_roster.hasDanger': { priority: 'P1', supportedIn: ['live', 'simulation', 'manual_sample'] },
   // P2 (simulation / manual sample only; never fabricated in live mode)
   'enemy_resource.hp': { priority: 'P2', supportedIn: ['simulation', 'manual_sample'] },
@@ -112,6 +121,8 @@ export type AtomicCondition = JsonObject & {
   members?: MemberRef[];
   frontSlot?: 1 | 2 | 3;
   color?: 'buster' | 'arts' | 'quick';
+  /** Minimum crit rate 0..100 for `command_cards.critCards` (default 80). */
+  minCritRate?: number;
   includeNp?: boolean;
   /** When true, only counts clickable/usable cards (default true for combo/usable checks). */
   usableOnly?: boolean;
@@ -145,11 +156,13 @@ export type ConditionExpr =
 export type CardSlotRequirement = JsonObject & {
   kind: 'np' | 'face' | 'auto';
   member?: MemberRef;
-  /** Allowed colors for 'face' cards. */
+  /** Allowed colors for 'face' cards (multi-select: e.g. ['buster', 'arts'] = non-quick; empty/omitted = any color). */
   colors?: ('buster' | 'arts' | 'quick')[];
-  /** Excluded color for 'face' cards (e.g. 'quick' -> Arts or Buster only; unknown color never matches!). */
-  excludeColor?: 'buster' | 'arts' | 'quick';
+  /** Minimum crit rate 0..100 for 'face' cards (unknown critRate == null NEVER matches). */
+  minCritRate?: number;
   requireEffective?: boolean;
+  /** Rejects resisted cards (`resist === true`). */
+  avoidResist?: boolean;
 };
 
 export type CardPreference =
@@ -160,11 +173,67 @@ export type CardPreference =
   | 'crit'
   | 'left_to_right';
 
-export type ConditionalBranchCase = JsonObject & {
+export type CardChainGoal = 'none' | 'brave_chain' | 'color_chain' | 'mighty_chain';
+
+export const DEFAULT_CARD_PREFERENCES: readonly CardPreference[] = [
+  'crit',
+  'effective',
+  'left_to_right',
+];
+
+export type CardPickSelection = JsonObject & {
+  slots: [CardSlotRequirement, CardSlotRequirement, CardSlotRequirement];
+  preferences?: CardPreference[];
+  chainGoal?: CardChainGoal;
+};
+
+export type CardPickRule = JsonObject & {
   id: string;
   label?: string;
-  condition: ConditionExpr;
+  /** Optional condition; omitted means unconditional attempt. */
+  when?: ConditionExpr;
+  pick: CardPickSelection;
+  /** Behavior when `pick` cannot find a valid 3-card assignment (default 'fallthrough'). */
+  onUnmatched?: 'fallthrough' | 'pause';
+};
+
+export type CardPickDefault =
+  | (JsonObject & { kind: 'pick'; pick: CardPickSelection })
+  | (JsonObject & { kind: 'standard_auto' })
+  | (JsonObject & { kind: 'pause'; reason?: string });
+
+export type PickCardsInstruction = JsonObject & {
+  id: string;
+  type: 'pickCards';
+  /** Ordered conditional card-pick rules evaluated top-to-bottom. */
+  rules?: CardPickRule[];
+  /** Fallback action when no rule matches or succeeds. */
+  defaultPick: CardPickDefault;
+  onUnknown?: UnknownBranchHandler;
+  /** Optional static editor hint indicating whether this attack is expected to advance to the next wave. */
+  expectedNextWave?: boolean;
+};
+
+export type ConditionalBranchTarget = JsonObject & {
+  id: string;
+  label?: string;
   actions: ConditionalInstruction[];
+  /** Optional convergence target ID in the enclosing `turn.merges`. */
+  convergeTo?: string | null;
+};
+
+export type ConditionalBranchMerge = JsonObject & {
+  id: string;
+  label?: string;
+  actions: ConditionalInstruction[];
+  /** Optional forward-only convergence chain to a LATER merge in `turn.merges`. */
+  convergeTo?: string | null;
+};
+
+export type ConditionalBranchRoute = JsonObject & {
+  id: string;
+  when: ConditionExpr;
+  targetBranchId: string;
 };
 
 export type UnknownBranchHandler = JsonObject & {
@@ -173,31 +242,20 @@ export type UnknownBranchHandler = JsonObject & {
   actions?: ConditionalInstruction[];
 };
 
+export type ConditionalBranchInstruction = JsonObject & {
+  id: string;
+  type: 'branch';
+  /** Unique branch definitions; each branch owns its action list once. */
+  branches: ConditionalBranchTarget[];
+  /** Ordered if / else-if routing rules returning a `targetBranchId` from `branches`. */
+  routes: ConditionalBranchRoute[];
+  /** Fallback branch ID when all routes evaluate false (`null` => no fallback actions). */
+  defaultBranchId?: string | null;
+  onUnknown?: UnknownBranchHandler;
+};
+
 export type ConditionalInstruction =
-  | (JsonObject & {
-      id: string;
-      type: 'readState';
-      fields: ('battle_progress' | 'ally_roster' | 'command_cards' | 'np' | 'execution_log')[];
-      beforeSkills?: boolean;
-    })
-  | (JsonObject & {
-      id: string;
-      type: 'branch';
-      cases: ConditionalBranchCase[];
-      elseActions?: ConditionalInstruction[];
-      onUnknown?: UnknownBranchHandler;
-    })
-  | (JsonObject & {
-      id: string;
-      type: 'selectBind';
-      bindKey: string;
-      targetKind: 'ally' | 'enemy';
-      candidates?: MemberRef[];
-      filter?: ConditionExpr;
-      sortBy?: { metric: 'usable_buster' | 'usable_arts' | 'usable_quick' | 'usable_total' | 'slot'; order: 'asc' | 'desc' };
-      tieBreakInstanceIds?: string[];
-      onEmpty?: ConditionalInstruction[];
-    })
+  | ConditionalBranchInstruction
   | (JsonObject & {
       id: string;
       type: 'useSkill';
@@ -206,6 +264,8 @@ export type ConditionalInstruction =
       target?: MemberRef | null;
       choice?: string | null;
       onUnavailable?: 'require' | 'skip_if_confirmed_unavailable';
+      /** Known hand-card aspects mutated by this skill (`[]` = none; omitted/null = unknown -> conservative invalidation). */
+      handEffects?: HandCardAspect[] | null;
     })
   | (JsonObject & {
       id: string;
@@ -213,6 +273,8 @@ export type ConditionalInstruction =
       skillSlot: 1 | 2 | 3;
       target?: MemberRef | null;
       onUnavailable?: 'require' | 'skip_if_confirmed_unavailable';
+      /** Known hand-card aspects mutated by this skill (`[]` = none; omitted/null = unknown -> conservative invalidation). */
+      handEffects?: HandCardAspect[] | null;
     })
   | (JsonObject & {
       id: string;
@@ -235,13 +297,7 @@ export type ConditionalInstruction =
       maxPerBattle?: number | null;
       maxPerWave?: number | null;
     })
-  | (JsonObject & {
-      id: string;
-      type: 'pickCards';
-      slots: [CardSlotRequirement, CardSlotRequirement, CardSlotRequirement];
-      preferences?: CardPreference[];
-      allowAutoFillEmptySlots?: boolean;
-    })
+  | PickCardsInstruction
   | (JsonObject & {
       id: string;
       type: 'callGroup';
@@ -259,10 +315,7 @@ export type ConditionalInstruction =
       type: 'waitNextTurn';
       maxTurns: number;
       cardPolicy: 'normal_auto' | 'pickCards';
-      pickCards?: {
-        slots: [CardSlotRequirement, CardSlotRequirement, CardSlotRequirement];
-        preferences?: CardPreference[];
-      };
+      pickCards?: CardPickSelection;
     })
   | (JsonObject & {
       id: string;
@@ -291,6 +344,8 @@ export type ConditionalTurnBlock = JsonObject & {
   wave: number;
   turn: number;
   actions: ConditionalInstruction[];
+  /** Optional turn-level forward-only acyclic DAG convergence targets shared by 2+ branches across any forks in this turn. */
+  merges?: ConditionalBranchMerge[];
 };
 
 export type ConditionalBattlePlan = JsonObject & {
@@ -298,6 +353,8 @@ export type ConditionalBattlePlan = JsonObject & {
   groups?: Record<string, ConditionalActionGroup>;
   turns: ConditionalTurnBlock[];
   maxTotalTurns?: number | null;
+  /** Optional user-configured total wave count (1..15) used when no Chaldea quest wave count is bound. */
+  totalWaves?: number | null;
 };
 
 export type ConditionalBattlePlanState =
@@ -315,6 +372,7 @@ export interface ObservedCard {
   /** Clickable/usable state; null = unknown. */
   usable: boolean | null;
   effective?: boolean | null;
+  resist?: boolean | null;
   immobilized?: boolean | null;
   critRate?: number | null;
 }
@@ -323,6 +381,7 @@ export interface BattleProgressObservation {
   totalTurn: number | null;
   waveTurn: number | null;
   wave: number | null;
+  totalWaves?: number | null;
   justChangedWave: boolean | null;
   stillInPrevWave: boolean | null;
   followUpTurn: boolean | null;
@@ -337,12 +396,24 @@ export interface ExecutionLogObservation {
   shuffleCountWave: number;
 }
 
+export interface EnemyRosterObservation {
+  remainingCount?: number | null;
+  visibleCount?: number | null;
+}
+
 export interface BattleObservationSnapshot {
   progress: BattleProgressObservation;
+  /** Optional convenience mirror of `progress.totalWaves` (quest wave count or `plan.totalWaves`). */
+  totalWaves?: number | null;
+  enemyRoster?: EnemyRosterObservation;
   roster: RosterSnapshot;
   orderChanged: boolean | null;
   /** Null when hand cards have not been read or cannot be observed. */
   cards: ObservedCard[] | null;
+  /** Preserved initial turn hand cards snapshot across mid-turn skill/swap/shuffle invalidation. */
+  initialTurnHandCards?: ObservedCard[] | null;
+  /** False once any skill/masterSkill/orderChange/shuffle mutates battle state until a fresh hand read occurs. */
+  handCardsValidForClicking?: boolean;
   /** Map of member instanceId -> NP clickable boolean (or null if unknown). */
   npUsable: Record<string, boolean | null>;
   executionLog: ExecutionLogObservation;
@@ -354,6 +425,13 @@ export interface BattleObservationSnapshot {
     swappedOut: MemberInstance;
     swappedIn: MemberInstance;
     rosterAfter: RosterSnapshot;
+  }) => { cards?: ObservedCard[] | null; npUsable?: Record<string, boolean | null> } | void;
+  /** Optional hook called on demand when a hand-dependent branch/pickCards runs after hand invalidation. */
+  onRefreshHand?: (state: {
+    reason: 'branch' | 'pickCards';
+    instructionId: string;
+    roster: RosterSnapshot;
+    executionLog: ExecutionLogObservation;
   }) => { cards?: ObservedCard[] | null; npUsable?: Record<string, boolean | null> } | void;
 }
 
@@ -402,6 +480,12 @@ export interface TurnEvaluationResult {
   finalRoster: RosterSnapshot;
   finalBindings: Record<string, string>;
   executionLog: ExecutionLogObservation;
+  /** Preserved initial turn hand cards snapshot (never erased by skill/swap/shuffle invalidation). */
+  initialTurnHandCards: ObservedCard[] | null;
+  /** Remaining un-invalidated hand-card aspects after evaluating the turn. */
+  freshHandAspects: HandCardAspect[];
+  /** True only when all hand-card aspects are still fresh (no unrefreshed skill/swap/shuffle invalidation). */
+  handCardsValidForClicking: boolean;
 }
 
 // ============================================================================
@@ -448,9 +532,7 @@ const isPosInt = (v: unknown): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
 
 const KNOWN_INSTRUCTION_TYPES = new Set([
-  'readState',
   'branch',
-  'selectBind',
   'useSkill',
   'masterSkill',
   'switchTarget',
@@ -464,6 +546,10 @@ const KNOWN_INSTRUCTION_TYPES = new Set([
   'assertOrPause',
 ]);
 
+const KNOWN_CARD_COLORS = new Set(['buster', 'arts', 'quick']);
+const KNOWN_CARD_PREFERENCES = new Set(['buster', 'arts', 'quick', 'effective', 'crit', 'left_to_right']);
+const KNOWN_CHAIN_GOALS = new Set(['none', 'brave_chain', 'color_chain', 'mighty_chain']);
+
 function validateMemberRefShape(value: unknown): boolean {
   if (!isObject(value) || typeof value.kind !== 'string') return false;
   switch (value.kind) {
@@ -473,8 +559,6 @@ function validateMemberRefShape(value: unknown): boolean {
       return true;
     case 'frontSlot':
       return value.slot === 1 || value.slot === 2 || value.slot === 3;
-    case 'bound':
-      return typeof value.key === 'string' && value.key.length > 0;
     default:
       return false;
   }
@@ -484,12 +568,50 @@ function validateCardSlotsShape(value: unknown, path: string): string | null {
   if (!Array.isArray(value) || value.length !== 3) return path;
   for (let i = 0; i < 3; i++) {
     const s = value[i];
-    if (!isObject(s) || typeof s.kind !== 'string') return `${path}.${i}`;
+    if (!isObject(s) || (s.kind !== 'np' && s.kind !== 'face' && s.kind !== 'auto')) {
+      return `${path}.${i}`;
+    }
+    if ('excludeColor' in s && s.excludeColor !== undefined) {
+      return `${path}.${i}.excludeColor`;
+    }
     if ('member' in s && s.member !== undefined && !validateMemberRefShape(s.member)) {
       return `${path}.${i}.member`;
     }
-    if ('colors' in s && s.colors !== undefined && (!Array.isArray(s.colors) || !s.colors.every((c) => typeof c === 'string'))) {
-      return `${path}.${i}.colors`;
+    if ('colors' in s && s.colors !== undefined) {
+      if (!Array.isArray(s.colors) || !s.colors.every((c) => typeof c === 'string' && KNOWN_CARD_COLORS.has(c))) {
+        return `${path}.${i}.colors`;
+      }
+    }
+    if ('minCritRate' in s && s.minCritRate !== undefined) {
+      if (typeof s.minCritRate !== 'number' || !Number.isFinite(s.minCritRate) || s.minCritRate < 0 || s.minCritRate > 100) {
+        return `${path}.${i}.minCritRate`;
+      }
+    }
+    if ('requireEffective' in s && s.requireEffective !== undefined && typeof s.requireEffective !== 'boolean') {
+      return `${path}.${i}.requireEffective`;
+    }
+    if ('avoidResist' in s && s.avoidResist !== undefined && typeof s.avoidResist !== 'boolean') {
+      return `${path}.${i}.avoidResist`;
+    }
+  }
+  return null;
+}
+
+function validateCardPickSelectionShape(value: unknown, path: string): string | null {
+  if (!isObject(value)) return path;
+  const slotsErr = validateCardSlotsShape(value.slots, `${path}.slots`);
+  if (slotsErr) return slotsErr;
+  if ('preferences' in value && value.preferences !== undefined) {
+    if (
+      !Array.isArray(value.preferences) ||
+      !value.preferences.every((p) => typeof p === 'string' && KNOWN_CARD_PREFERENCES.has(p))
+    ) {
+      return `${path}.preferences`;
+    }
+  }
+  if ('chainGoal' in value && value.chainGoal !== undefined) {
+    if (typeof value.chainGoal !== 'string' || !KNOWN_CHAIN_GOALS.has(value.chainGoal)) {
+      return `${path}.chainGoal`;
     }
   }
   return null;
@@ -507,6 +629,11 @@ function validateConditionShape(value: unknown, path: string): string | null {
     if ('members' in value && value.members !== undefined) {
       if (!Array.isArray(value.members) || !value.members.every(validateMemberRefShape)) {
         return `${path}.members`;
+      }
+    }
+    if ('minCritRate' in value && value.minCritRate !== undefined) {
+      if (typeof value.minCritRate !== 'number' || !Number.isFinite(value.minCritRate) || value.minCritRate < 0 || value.minCritRate > 100) {
+        return `${path}.minCritRate`;
       }
     }
     return null;
@@ -535,7 +662,12 @@ function validateConditionShape(value: unknown, path: string): string | null {
   return path;
 }
 
-function validateInstructionListShape(list: unknown, path: string): string | null {
+function validateInstructionListShape(
+  list: unknown,
+  path: string,
+  turnMergeIndexById?: Map<string, number>,
+  minMergeIndex = -1,
+): string | null {
   if (!Array.isArray(list)) return path;
   for (let i = 0; i < list.length; i++) {
     const inst = list[i];
@@ -543,45 +675,69 @@ function validateInstructionListShape(list: unknown, path: string): string | nul
     if (!isObject(inst) || typeof inst.id !== 'string' || !inst.id || typeof inst.type !== 'string' || !KNOWN_INSTRUCTION_TYPES.has(inst.type)) {
       return p;
     }
-    if (inst.type === 'readState') {
-      if (!Array.isArray(inst.fields) || !inst.fields.every((f) => typeof f === 'string')) {
-        return `${p}.fields`;
+    if (inst.type === 'branch') {
+      if ('merges' in inst && inst.merges !== undefined) {
+        return `${p}.merges`;
       }
-    } else if (inst.type === 'branch') {
-      if (!Array.isArray(inst.cases)) return `${p}.cases`;
-      for (let ci = 0; ci < inst.cases.length; ci++) {
-        const c = inst.cases[ci];
-        if (!isObject(c) || typeof c.id !== 'string' || !c.id) return `${p}.cases.${ci}`;
-        const condErr = validateConditionShape(c.condition, `${p}.cases.${ci}.condition`);
-        if (condErr) return condErr;
-        const actErr = validateInstructionListShape(c.actions, `${p}.cases.${ci}.actions`);
+      if (!Array.isArray(inst.branches) || inst.branches.length === 0) return `${p}.branches`;
+      const branchIds = new Set<string>();
+      for (let bi = 0; bi < inst.branches.length; bi++) {
+        const b = inst.branches[bi];
+        if (!isObject(b) || typeof b.id !== 'string' || !b.id.trim() || branchIds.has(b.id)) {
+          return `${p}.branches.${bi}`;
+        }
+        if ('label' in b && b.label !== undefined && typeof b.label !== 'string') {
+          return `${p}.branches.${bi}.label`;
+        }
+        if ('convergeTo' in b && b.convergeTo !== undefined && b.convergeTo !== null) {
+          if (typeof b.convergeTo !== 'string' || !b.convergeTo.trim()) {
+            return `${p}.branches.${bi}.convergeTo`;
+          }
+          const targetIdx = turnMergeIndexById?.get(b.convergeTo);
+          if (targetIdx === undefined || targetIdx <= minMergeIndex) {
+            return `${p}.branches.${bi}.convergeTo`;
+          }
+        }
+        branchIds.add(b.id);
+        const actErr = validateInstructionListShape(
+          b.actions,
+          `${p}.branches.${bi}.actions`,
+          turnMergeIndexById,
+          minMergeIndex,
+        );
         if (actErr) return actErr;
       }
-      if ('elseActions' in inst && inst.elseActions !== undefined) {
-        const err = validateInstructionListShape(inst.elseActions, `${p}.elseActions`);
-        if (err) return err;
+      if (!Array.isArray(inst.routes)) return `${p}.routes`;
+      for (let ri = 0; ri < inst.routes.length; ri++) {
+        const route = inst.routes[ri];
+        if (
+          !isObject(route) ||
+          typeof route.id !== 'string' ||
+          !route.id ||
+          typeof route.targetBranchId !== 'string' ||
+          !branchIds.has(route.targetBranchId)
+        ) {
+          return `${p}.routes.${ri}`;
+        }
+        const condErr = validateConditionShape(route.when, `${p}.routes.${ri}.when`);
+        if (condErr) return condErr;
+      }
+      if ('defaultBranchId' in inst && inst.defaultBranchId !== undefined && inst.defaultBranchId !== null) {
+        if (typeof inst.defaultBranchId !== 'string' || !branchIds.has(inst.defaultBranchId)) {
+          return `${p}.defaultBranchId`;
+        }
       }
       if ('onUnknown' in inst && inst.onUnknown !== undefined) {
         if (!isObject(inst.onUnknown)) return `${p}.onUnknown`;
         if ('actions' in inst.onUnknown && inst.onUnknown.actions !== undefined) {
-          const err = validateInstructionListShape(inst.onUnknown.actions, `${p}.onUnknown.actions`);
+          const err = validateInstructionListShape(
+            inst.onUnknown.actions,
+            `${p}.onUnknown.actions`,
+            turnMergeIndexById,
+            minMergeIndex,
+          );
           if (err) return err;
         }
-      }
-    } else if (inst.type === 'selectBind') {
-      if (typeof inst.bindKey !== 'string' || !inst.bindKey) return `${p}.bindKey`;
-      if ('candidates' in inst && inst.candidates !== undefined) {
-        if (!Array.isArray(inst.candidates) || !inst.candidates.every(validateMemberRefShape)) {
-          return `${p}.candidates`;
-        }
-      }
-      if ('filter' in inst && inst.filter !== undefined) {
-        const condErr = validateConditionShape(inst.filter, `${p}.filter`);
-        if (condErr) return condErr;
-      }
-      if ('onEmpty' in inst && inst.onEmpty !== undefined) {
-        const err = validateInstructionListShape(inst.onEmpty, `${p}.onEmpty`);
-        if (err) return err;
       }
     } else if (inst.type === 'useSkill') {
       if (!validateMemberRefShape(inst.actor)) return `${p}.actor`;
@@ -589,10 +745,20 @@ function validateInstructionListShape(list: unknown, path: string): string | nul
       if ('target' in inst && inst.target !== null && inst.target !== undefined && !validateMemberRefShape(inst.target)) {
         return `${p}.target`;
       }
+      if ('handEffects' in inst && inst.handEffects !== null && inst.handEffects !== undefined) {
+        if (!Array.isArray(inst.handEffects) || !inst.handEffects.every((a) => typeof a === 'string' && HAND_CARD_ASPECT_SET.has(a))) {
+          return `${p}.handEffects`;
+        }
+      }
     } else if (inst.type === 'masterSkill') {
       if (inst.skillSlot !== 1 && inst.skillSlot !== 2 && inst.skillSlot !== 3) return `${p}.skillSlot`;
       if ('target' in inst && inst.target !== null && inst.target !== undefined && !validateMemberRefShape(inst.target)) {
         return `${p}.target`;
+      }
+      if ('handEffects' in inst && inst.handEffects !== null && inst.handEffects !== undefined) {
+        if (!Array.isArray(inst.handEffects) || !inst.handEffects.every((a) => typeof a === 'string' && HAND_CARD_ASPECT_SET.has(a))) {
+          return `${p}.handEffects`;
+        }
       }
     } else if (inst.type === 'orderChange') {
       if (!validateMemberRefShape(inst.starting)) return `${p}.starting`;
@@ -602,21 +768,92 @@ function validateInstructionListShape(list: unknown, path: string): string | nul
         return `${p}.actor`;
       }
     } else if (inst.type === 'pickCards') {
-      const slotsErr = validateCardSlotsShape(inst.slots, `${p}.slots`);
-      if (slotsErr) return slotsErr;
+      if ('slots' in inst && inst.slots !== undefined) {
+        return `${p}.slots`;
+      }
+      if ('rules' in inst && inst.rules !== undefined) {
+        if (!Array.isArray(inst.rules)) return `${p}.rules`;
+        const ruleIds = new Set<string>();
+        for (let ri = 0; ri < inst.rules.length; ri++) {
+          const rule = inst.rules[ri];
+          if (!isObject(rule) || typeof rule.id !== 'string' || !rule.id.trim() || ruleIds.has(rule.id)) {
+            return `${p}.rules.${ri}`;
+          }
+          ruleIds.add(rule.id);
+          if ('label' in rule && rule.label !== undefined && typeof rule.label !== 'string') {
+            return `${p}.rules.${ri}.label`;
+          }
+          if ('when' in rule && rule.when !== undefined) {
+            const condErr = validateConditionShape(rule.when, `${p}.rules.${ri}.when`);
+            if (condErr) return condErr;
+          }
+          const pickErr = validateCardPickSelectionShape(rule.pick, `${p}.rules.${ri}.pick`);
+          if (pickErr) return pickErr;
+          if (
+            'onUnmatched' in rule &&
+            rule.onUnmatched !== undefined &&
+            rule.onUnmatched !== 'fallthrough' &&
+            rule.onUnmatched !== 'pause'
+          ) {
+            return `${p}.rules.${ri}.onUnmatched`;
+          }
+        }
+      }
+      if (!isObject(inst.defaultPick) || typeof inst.defaultPick.kind !== 'string') {
+        return `${p}.defaultPick`;
+      }
+      if (inst.defaultPick.kind === 'pick') {
+        const defPickErr = validateCardPickSelectionShape(inst.defaultPick.pick, `${p}.defaultPick.pick`);
+        if (defPickErr) return defPickErr;
+      } else if (inst.defaultPick.kind === 'pause') {
+        if ('reason' in inst.defaultPick && inst.defaultPick.reason !== undefined && typeof inst.defaultPick.reason !== 'string') {
+          return `${p}.defaultPick.reason`;
+        }
+      } else if (inst.defaultPick.kind !== 'standard_auto') {
+        return `${p}.defaultPick.kind`;
+      }
+      if ('onUnknown' in inst && inst.onUnknown !== undefined) {
+        if (!isObject(inst.onUnknown)) return `${p}.onUnknown`;
+        if ('actions' in inst.onUnknown && inst.onUnknown.actions !== undefined) {
+          const err = validateInstructionListShape(
+            inst.onUnknown.actions,
+            `${p}.onUnknown.actions`,
+            turnMergeIndexById,
+            minMergeIndex,
+          );
+          if (err) return err;
+        }
+      }
+      if (
+        'expectedNextWave' in inst &&
+        inst.expectedNextWave !== undefined &&
+        inst.expectedNextWave !== null &&
+        typeof inst.expectedNextWave !== 'boolean'
+      ) {
+        return `${p}.expectedNextWave`;
+      }
     } else if (inst.type === 'callGroup') {
       if (typeof inst.groupId !== 'string' || !inst.groupId) return `${p}.groupId`;
     } else if (inst.type === 'waitNextTurn') {
       if ('pickCards' in inst && inst.pickCards !== undefined) {
-        if (!isObject(inst.pickCards)) return `${p}.pickCards`;
-        const slotsErr = validateCardSlotsShape(inst.pickCards.slots, `${p}.pickCards.slots`);
-        if (slotsErr) return slotsErr;
+        const pickErr = validateCardPickSelectionShape(inst.pickCards, `${p}.pickCards`);
+        if (pickErr) return pickErr;
       }
     } else if (inst.type === 'followUp') {
-      const actErr = validateInstructionListShape(inst.actions, `${p}.actions`);
+      const actErr = validateInstructionListShape(
+        inst.actions,
+        `${p}.actions`,
+        turnMergeIndexById,
+        minMergeIndex,
+      );
       if (actErr) return actErr;
       if ('fallbackActions' in inst && inst.fallbackActions !== undefined) {
-        const err = validateInstructionListShape(inst.fallbackActions, `${p}.fallbackActions`);
+        const err = validateInstructionListShape(
+          inst.fallbackActions,
+          `${p}.fallbackActions`,
+          turnMergeIndexById,
+          minMergeIndex,
+        );
         if (err) return err;
       }
     } else if (inst.type === 'assertOrPause') {
@@ -644,7 +881,47 @@ export function readConditionalBattlePlan(raw: JsonValue | null | undefined): Co
     if (!isObject(turn) || typeof turn.id !== 'string' || !turn.id || !isPosInt(turn.wave) || !isPosInt(turn.turn)) {
       return invalid(`turns.${i}`);
     }
-    const actErr = validateInstructionListShape(turn.actions, `turns.${i}.actions`);
+    const turnMergeIndexById = new Map<string, number>();
+    if ('merges' in turn && turn.merges !== undefined) {
+      if (!Array.isArray(turn.merges)) return invalid(`turns.${i}.merges`);
+      for (let mi = 0; mi < turn.merges.length; mi++) {
+        const m = turn.merges[mi];
+        if (!isObject(m) || typeof m.id !== 'string' || !m.id.trim() || turnMergeIndexById.has(m.id)) {
+          return invalid(`turns.${i}.merges.${mi}`);
+        }
+        if ('label' in m && m.label !== undefined && typeof m.label !== 'string') {
+          return invalid(`turns.${i}.merges.${mi}.label`);
+        }
+        if ('convergeTo' in m && m.convergeTo !== undefined && m.convergeTo !== null) {
+          if (typeof m.convergeTo !== 'string' || !m.convergeTo.trim()) {
+            return invalid(`turns.${i}.merges.${mi}.convergeTo`);
+          }
+        }
+        turnMergeIndexById.set(m.id, mi);
+      }
+      for (let mi = 0; mi < turn.merges.length; mi++) {
+        const m = turn.merges[mi] as Record<string, unknown>;
+        if (typeof m.convergeTo === 'string') {
+          const targetIdx = turnMergeIndexById.get(m.convergeTo);
+          if (targetIdx === undefined || targetIdx <= mi) {
+            return invalid(`turns.${i}.merges.${mi}.convergeTo`);
+          }
+        }
+        const mergeActErr = validateInstructionListShape(
+          m.actions,
+          `turns.${i}.merges.${mi}.actions`,
+          turnMergeIndexById,
+          mi,
+        );
+        if (mergeActErr) return invalid(mergeActErr);
+      }
+    }
+    const actErr = validateInstructionListShape(
+      turn.actions,
+      `turns.${i}.actions`,
+      turnMergeIndexById,
+      -1,
+    );
     if (actErr) return invalid(actErr);
   }
   if ('groups' in cloned && cloned.groups !== undefined) {
@@ -660,6 +937,14 @@ export function readConditionalBattlePlan(raw: JsonValue | null | undefined): Co
   if ('maxTotalTurns' in cloned && cloned.maxTotalTurns !== null && !isPosInt(cloned.maxTotalTurns)) {
     return invalid('maxTotalTurns');
   }
+  if (
+    'totalWaves' in cloned &&
+    cloned.totalWaves !== undefined &&
+    cloned.totalWaves !== null &&
+    (!isPosInt(cloned.totalWaves) || cloned.totalWaves > 15)
+  ) {
+    return invalid('totalWaves');
+  }
   return { kind: 'ready', value: cloned as ConditionalBattlePlan };
 }
 
@@ -670,7 +955,6 @@ export function readConditionalBattlePlan(raw: JsonValue | null | undefined): Co
 function resolveMemberRefInstanceId(
   ref: MemberRef,
   roster: RosterSnapshot,
-  bindings: Record<string, string>,
 ): string | null {
   switch (ref.kind) {
     case 'instance':
@@ -681,8 +965,6 @@ function resolveMemberRefInstanceId(
     }
     case 'frontSlot':
       return roster.frontline[ref.slot - 1]?.instanceId ?? null;
-    case 'bound':
-      return bindings[ref.key] ?? null;
   }
 }
 
@@ -879,7 +1161,6 @@ function countCardsDetailed(
 function readAtomicValue(
   cond: AtomicCondition,
   obs: BattleObservationSnapshot,
-  bindings: Record<string, string>,
   attrOverride?: string,
 ): number | string | boolean | null {
   const attr = attrOverride ?? cond.attribute;
@@ -890,6 +1171,7 @@ function readAtomicValue(
         case 'totalTurn': return p.totalTurn;
         case 'waveTurn': return p.waveTurn;
         case 'wave': return p.wave;
+        case 'totalWaves': return p.totalWaves ?? obs.totalWaves ?? null;
         case 'justChangedWave': return p.justChangedWave;
         case 'stillInPrevWave': return p.stillInPrevWave;
         case 'followUpTurn': return p.followUpTurn;
@@ -908,20 +1190,20 @@ function readAtomicValue(
         }
         case 'memberOnFrontline': {
           if (!cond.member) return null;
-          const id = resolveMemberRefInstanceId(cond.member, obs.roster, bindings);
+          const id = resolveMemberRefInstanceId(cond.member, obs.roster);
           if (!id) return null;
           return obs.roster.frontline.some((m) => m?.instanceId === id);
         }
         case 'slotOf': {
           if (!cond.member) return null;
-          const id = resolveMemberRefInstanceId(cond.member, obs.roster, bindings);
+          const id = resolveMemberRefInstanceId(cond.member, obs.roster);
           if (!id) return null;
           const idx = obs.roster.frontline.findIndex((m) => m?.instanceId === id);
           return idx >= 0 ? idx + 1 : null;
         }
         case 'isSupport': {
           if (!cond.member) return null;
-          const id = resolveMemberRefInstanceId(cond.member, obs.roster, bindings);
+          const id = resolveMemberRefInstanceId(cond.member, obs.roster);
           if (!id) return null;
           const member = findMemberByInstanceId(obs.roster, id);
           return member ? member.isSupport : null;
@@ -929,11 +1211,27 @@ function readAtomicValue(
         default: return null;
       }
     }
+    case 'enemy_roster': {
+      switch (attr) {
+        case 'remainingCount':
+          return obs.enemyRoster?.remainingCount ?? null;
+        case 'visibleCount':
+          return obs.enemyRoster?.visibleCount ?? null;
+        case 'unspawnedCount': {
+          const rem = obs.enemyRoster?.remainingCount;
+          const vis = obs.enemyRoster?.visibleCount;
+          if (rem === null || rem === undefined || vis === null || vis === undefined) return null;
+          return Math.max(0, rem - vis);
+        }
+        default:
+          return null;
+      }
+    }
     case 'np': {
       switch (attr) {
         case 'memberNpUsable': {
           if (!cond.member) return null;
-          const id = resolveMemberRefInstanceId(cond.member, obs.roster, bindings);
+          const id = resolveMemberRefInstanceId(cond.member, obs.roster);
           if (!id) return null;
           if (!(id in obs.npUsable)) return null;
           return obs.npUsable[id];
@@ -953,7 +1251,7 @@ function readAtomicValue(
           const seen = new Set<string>();
           let sawUnknown = false;
           for (const ref of cond.members) {
-            const id = resolveMemberRefInstanceId(ref, obs.roster, bindings);
+            const id = resolveMemberRefInstanceId(ref, obs.roster);
             if (!id || seen.has(id)) return false;
             seen.add(id);
             const onFront = obs.roster.frontline.some((m) => m?.instanceId === id);
@@ -997,18 +1295,66 @@ function readAtomicValue(
   }
 }
 
+function countCritCardsDetailed(
+  cards: ObservedCard[] | null,
+  ownerId: string | null,
+  filterOwner: boolean,
+  colorArg: 'buster' | 'arts' | 'quick' | undefined,
+  minCritRate: number,
+  usableOnly: boolean,
+): { definite: number; unknown: number } | null {
+  if (!cards) return null;
+  if (filterOwner && !ownerId) return null;
+  let definite = 0;
+  let unknown = 0;
+  for (const card of cards) {
+    let ownerState: TriBool = 'true';
+    if (filterOwner) {
+      if (card.ownerInstanceId === null) ownerState = 'unknown';
+      else ownerState = card.ownerInstanceId === ownerId ? 'true' : 'false';
+    }
+    if (ownerState === 'false') continue;
+
+    const usableState: TriBool = usableOnly ? triFromBool(card.usable) : 'true';
+    if (usableState === 'false') continue;
+
+    let colorState: TriBool = 'true';
+    if (colorArg) {
+      colorState = card.color === 'unknown' ? 'unknown' : card.color === colorArg ? 'true' : 'false';
+    }
+    if (colorState === 'false') continue;
+
+    const critState: TriBool =
+      typeof card.critRate === 'number'
+        ? card.critRate >= minCritRate
+          ? 'true'
+          : 'false'
+        : 'unknown';
+
+    const combined = triAnd([ownerState, usableState, colorState, critState]);
+    if (combined === 'true') definite++;
+    else if (combined === 'unknown') unknown++;
+  }
+  return { definite, unknown };
+}
+
+function applyBooleanExpectation(tri: TriBool, op: ComparisonOp, value: JsonValue | undefined): TriBool {
+  if (op === 'eq' && value === false) return triNot(tri);
+  if (op === 'neq' && value === true) return triNot(tri);
+  return tri;
+}
+
 export function evaluateCondition(
   expr: ConditionExpr,
   obs: BattleObservationSnapshot,
-  bindings: Record<string, string> = {},
 ): TriBool {
   switch (expr.kind) {
     case 'all':
-      return triAnd(expr.items.map((item) => evaluateCondition(item, obs, bindings)));
+      return triAnd(expr.items.map((item) => evaluateCondition(item, obs)));
     case 'any':
-      return triOr(expr.items.map((item) => evaluateCondition(item, obs, bindings)));
+      return triOr(expr.items.map((item) => evaluateCondition(item, obs)));
     case 'not':
-      return triNot(evaluateCondition(expr.item, obs, bindings));
+      return triNot(evaluateCondition(expr.item, obs));
     case 'quantifier': {
       const candidates = expr.candidates;
       if (candidates.length === 0) {
@@ -1016,11 +1362,10 @@ export function evaluateCondition(
         if (expr.mode === 'forAll') return expr.emptySetPolicy ?? 'unknown';
         return compareScalar(0, expr.op ?? 'eq', expr.value, expr.valueMax);
       }
-      const bindAs = expr.bindAs ?? '$candidate';
       const results = candidates.map((candidate) => {
-        const id = resolveMemberRefInstanceId(candidate, obs.roster, bindings);
+        const id = resolveMemberRefInstanceId(candidate, obs.roster);
         if (!id) return 'unknown' as TriBool;
-        return evaluateCondition(expr.predicate, obs, { ...bindings, [bindAs]: id });
+        return evaluateCondition(expr.predicate, obs);
       });
       if (expr.mode === 'exists') return triOr(results);
       if (expr.mode === 'forAll') return triAnd(results);
@@ -1032,28 +1377,97 @@ export function evaluateCondition(
       if (expr.subject === 'command_cards') {
         if (!obs.cards) return 'unknown';
         const usableOnly = expr.usableOnly ?? true;
+        if (expr.attribute === 'critCards') {
+          const ownerId = expr.member
+            ? resolveMemberRefInstanceId(expr.member, obs.roster)
+            : null;
+          const threshold =
+            typeof expr.minCritRate === 'number' && Number.isFinite(expr.minCritRate)
+              ? expr.minCritRate
+              : 80;
+          const detail = countCritCardsDetailed(
+            obs.cards,
+            ownerId,
+            Boolean(expr.member),
+            expr.color,
+            threshold,
+            usableOnly,
+          );
+          if (!detail) return 'unknown';
+          return evaluateCountBounds(detail.definite, detail.unknown, expr.op, expr.value, expr.valueMax);
+        }
+        if (expr.attribute === 'canBraveChain') {
+          const includeNp = expr.includeNp !== false;
+          const evalOwnerBrave = (ownerId: string): TriBool => {
+            const faceDetail = countCardsDetailed(obs.cards, ownerId, true, 'usable', undefined, true);
+            if (!faceDetail) return 'unknown';
+            let definite = faceDetail.definite;
+            let unknown = faceDetail.unknown;
+            if (includeNp) {
+              const onFront = obs.roster.frontline.some((m) => m?.instanceId === ownerId);
+              if (onFront) {
+                const npReady = obs.npUsable[ownerId];
+                if (npReady === true) definite++;
+                else if (npReady === null || npReady === undefined) unknown++;
+              }
+            }
+            return evaluateCountBounds(definite, unknown, 'gte', 3);
+          };
+          if (expr.member) {
+            const ownerId = resolveMemberRefInstanceId(expr.member, obs.roster);
+            if (!ownerId) return 'unknown';
+            return applyBooleanExpectation(evalOwnerBrave(ownerId), expr.op, expr.value);
+          }
+          const frontlineIds = obs.roster.frontline
+            .filter((m): m is MemberInstance => !!m && m.isOccupied)
+            .map((m) => m.instanceId);
+          if (frontlineIds.length === 0) return applyBooleanExpectation('false', expr.op, expr.value);
+          return applyBooleanExpectation(triOr(frontlineIds.map(evalOwnerBrave)), expr.op, expr.value);
+        }
+        if (expr.attribute === 'canColorChain') {
+          const ownerId = expr.member
+            ? resolveMemberRefInstanceId(expr.member, obs.roster)
+            : null;
+          if (expr.member && !ownerId) return 'unknown';
+          const evalColor = (color: 'buster' | 'arts' | 'quick'): TriBool => {
+            const detail = countCardsDetailed(
+              obs.cards,
+              ownerId,
+              Boolean(expr.member),
+              color,
+              undefined,
+              usableOnly,
+            );
+            if (!detail) return 'unknown';
+            return evaluateCountBounds(detail.definite, detail.unknown, 'gte', 3);
+          };
+          const tri = expr.color
+            ? evalColor(expr.color)
+            : triOr([evalColor('buster'), evalColor('arts'), evalColor('quick')]);
+          return applyBooleanExpectation(tri, expr.op, expr.value);
+        }
         if (expr.attribute === 'sameServantChain') {
           const ownerId = expr.member
-            ? resolveMemberRefInstanceId(expr.member, obs.roster, bindings)
+            ? resolveMemberRefInstanceId(expr.member, obs.roster)
             : null;
           if (!ownerId) return 'unknown';
           const detail = countCardsDetailed(obs.cards, ownerId, true, 'usable', undefined, true);
           if (!detail) return 'unknown';
           const tri = evaluateCountBounds(detail.definite, detail.unknown, 'gte', 3);
-          return expr.op === 'eq' && expr.value === false ? triNot(tri) : tri;
+          return applyBooleanExpectation(tri, expr.op, expr.value);
         }
         if (expr.attribute === 'colorChain') {
           if (!expr.color) return 'unknown';
           const ownerId = expr.member
-            ? resolveMemberRefInstanceId(expr.member, obs.roster, bindings)
+            ? resolveMemberRefInstanceId(expr.member, obs.roster)
             : null;
           const detail = countCardsDetailed(obs.cards, ownerId, Boolean(expr.member), expr.color, undefined, usableOnly);
           if (!detail) return 'unknown';
           const tri = evaluateCountBounds(detail.definite, detail.unknown, 'gte', 3);
-          return expr.op === 'eq' && expr.value === false ? triNot(tri) : tri;
+          return applyBooleanExpectation(tri, expr.op, expr.value);
         }
         const ownerId = expr.member
-          ? resolveMemberRefInstanceId(expr.member, obs.roster, bindings)
+          ? resolveMemberRefInstanceId(expr.member, obs.roster)
           : null;
         if (expr.compareAttribute) {
           const left = countCardsForCondition(obs.cards, ownerId, Boolean(expr.member), expr.attribute, expr.color, usableOnly);
@@ -1075,9 +1489,9 @@ export function evaluateCondition(
         return evaluateCountBounds(detail.definite, detail.unknown, expr.op, expr.value, expr.valueMax);
       }
 
-      const lhs = readAtomicValue(expr, obs, bindings);
+      const lhs = readAtomicValue(expr, obs);
       if (expr.compareAttribute) {
-        const rhs = readAtomicValue(expr, obs, bindings, expr.compareAttribute);
+        const rhs = readAtomicValue(expr, obs, expr.compareAttribute);
         if (rhs === null) return 'unknown';
         return compareScalar(lhs, expr.op, rhs);
       }
@@ -1090,28 +1504,71 @@ export function evaluateCondition(
 // Exact 3-Card Assignment Solver (No Partial Clicks, Distinct Positions)
 // ============================================================================
 
-function preferenceScore(card: ObservedCard, preferences: CardPreference[]): number {
+const CHAIN_GOAL_BONUS = 10_000_000;
+
+function preferenceScore(card: ObservedCard, preferences: readonly CardPreference[]): number {
   let score = 0;
-  const weightBase = preferences.length + 1;
-  for (let i = 0; i < preferences.length; i++) {
+  const maxPrefs = Math.min(preferences.length, 4);
+  for (let i = 0; i < maxPrefs; i++) {
     const pref = preferences[i];
-    const weight = Math.pow(10, weightBase - i);
+    // Exact integer weights (10^5, 10^4, 10^3, 10^2) so floating-point addition never reorders ties.
+    const weight = Math.pow(10, maxPrefs - i + 1);
     if (pref === 'buster' && card.color === 'buster') score += weight;
     else if (pref === 'arts' && card.color === 'arts') score += weight;
     else if (pref === 'quick' && card.color === 'quick') score += weight;
     else if (pref === 'effective' && card.effective === true) score += weight;
-    else if (pref === 'crit' && typeof card.critRate === 'number') score += (card.critRate / 100) * weight;
+    else if (pref === 'crit' && typeof card.critRate === 'number') {
+      score += Math.round(card.critRate) * (weight / 100);
+    } else if (pref === 'left_to_right') {
+      score += (5 - card.position) * Math.max(1, Math.floor(weight / 10));
+    }
   }
-  // Stable left-to-right tiebreaker (lower position = higher score).
-  return score - card.position * 0.001;
+  // Exact integer left-to-right tiebreaker (lower position = higher score).
+  return score * 10 - card.position;
 }
 
-export function solveCardPick(
-  slots: [CardSlotRequirement, CardSlotRequirement, CardSlotRequirement],
+function computeChainGoalBonus(
+  picks: readonly PickedCardChoice[],
+  chainGoal: CardChainGoal,
+): number {
+  if (chainGoal === 'none' || picks.length !== 3) return 0;
+  if (chainGoal === 'brave_chain') {
+    const owners = picks.map((p) =>
+      p.kind === 'face'
+        ? p.card.ownerInstanceId
+        : p.kind === 'np'
+          ? p.member.instanceId
+          : null,
+    );
+    if (owners[0] && owners[0] === owners[1] && owners[1] === owners[2]) {
+      return CHAIN_GOAL_BONUS;
+    }
+    return 0;
+  }
+  const colors = picks.map((p) => (p.kind === 'face' ? p.card.color : null));
+  if (colors.some((c) => c !== 'buster' && c !== 'arts' && c !== 'quick')) {
+    return 0;
+  }
+  if (chainGoal === 'color_chain') {
+    return colors[0] === colors[1] && colors[1] === colors[2] ? CHAIN_GOAL_BONUS : 0;
+  }
+  if (chainGoal === 'mighty_chain') {
+    return new Set(colors).size === 3 ? CHAIN_GOAL_BONUS : 0;
+  }
+  return 0;
+}
+
+export function solveCardPickSelection(
+  selection: CardPickSelection,
   obs: BattleObservationSnapshot,
-  bindings: Record<string, string>,
-  preferences: CardPreference[] = ['left_to_right'],
 ): CardPickResult {
+  const slots = selection.slots;
+  const preferences: readonly CardPreference[] =
+    selection.preferences && selection.preferences.length > 0
+      ? selection.preferences
+      : DEFAULT_CARD_PREFERENCES;
+  const chainGoal: CardChainGoal = selection.chainGoal ?? 'none';
+
   const needsFaceCards = slots.some((s) => s.kind === 'face');
   if (needsFaceCards && !obs.cards) {
     return { ok: false, picks: [], reason: 'cards_unobserved' };
@@ -1127,7 +1584,7 @@ export function solveCardPick(
     }
     if (req.kind === 'np') {
       if (!req.member) return { ok: false, picks: [], reason: `slot_${i + 1}_missing_np_member` };
-      const id = resolveMemberRefInstanceId(req.member, obs.roster, bindings);
+      const id = resolveMemberRefInstanceId(req.member, obs.roster);
       if (!id) return { ok: false, picks: [], reason: `slot_${i + 1}_unresolved_np_member` };
       const frontSlot = obs.roster.frontline.findIndex((m) => m?.instanceId === id);
       if (frontSlot < 0) return { ok: false, picks: [], reason: `slot_${i + 1}_np_member_not_on_frontline` };
@@ -1143,9 +1600,9 @@ export function solveCardPick(
       continue;
     }
 
-    // Face card requirement: strict distinct position matching, never treat unknown color/owner/usable as matching!
+    // Face card requirement: strict distinct position matching; unknown color/owner/usable/critRate NEVER matches!
     const requiredOwnerId = req.member
-      ? resolveMemberRefInstanceId(req.member, obs.roster, bindings)
+      ? resolveMemberRefInstanceId(req.member, obs.roster)
       : null;
     if (req.member && !requiredOwnerId) {
       return { ok: false, picks: [], reason: `slot_${i + 1}_unresolved_card_member` };
@@ -1163,11 +1620,11 @@ export function solveCardPick(
         if (req.colors && req.colors.length > 0) {
           if (card.color === 'unknown' || !req.colors.includes(card.color)) return false;
         }
-        if (req.excludeColor) {
-          // Unknown color can NEVER count as non-Quick / non-X!
-          if (card.color === 'unknown' || card.color === req.excludeColor) return false;
+        if (req.minCritRate !== undefined) {
+          if (typeof card.critRate !== 'number' || card.critRate < req.minCritRate) return false;
         }
         if (req.requireEffective && card.effective !== true) return false;
+        if (req.avoidResist && card.resist === true) return false;
         return true;
       })
       .sort((a, b) => preferenceScore(b, preferences) - preferenceScore(a, preferences))
@@ -1195,8 +1652,9 @@ export function solveCardPick(
 
   const search = (depth: number, scoreAcc: number) => {
     if (depth === 3) {
-      if (scoreAcc > bestScore) {
-        bestScore = scoreAcc;
+      const totalScore = scoreAcc + computeChainGoalBonus(current, chainGoal);
+      if (totalScore > bestScore) {
+        bestScore = totalScore;
         bestPicks = [...current];
       }
       return;
@@ -1218,6 +1676,15 @@ export function solveCardPick(
     return { ok: false, picks: [], reason: 'no_distinct_card_assignment' };
   }
   return { ok: true, picks: bestPicks };
+}
+
+export function solveCardPick(
+  slots: [CardSlotRequirement, CardSlotRequirement, CardSlotRequirement],
+  obs: BattleObservationSnapshot,
+  preferences: CardPreference[] = [...DEFAULT_CARD_PREFERENCES],
+  chainGoal: CardChainGoal = 'none',
+): CardPickResult {
+  return solveCardPickSelection({ slots, preferences, chainGoal }, obs);
 }
 
 // ============================================================================
@@ -1257,15 +1724,18 @@ function walkInstructionsForConditions(
   instructions.forEach((inst, i) => {
     const p = `${path}.${i}(${inst.id})`;
     if (inst.type === 'branch') {
-      inst.cases.forEach((c, ci) => {
-        collectConditionCapabilities(c.condition, `${p}.cases.${ci}`, out);
-        walkInstructionsForConditions(c.actions, `${p}.cases.${ci}.actions`, out);
+      inst.routes.forEach((r, ri) => {
+        collectConditionCapabilities(r.when, `${p}.routes.${ri}`, out);
       });
-      if (inst.elseActions) walkInstructionsForConditions(inst.elseActions, `${p}.else`, out);
+      inst.branches.forEach((b, bi) => {
+        walkInstructionsForConditions(b.actions, `${p}.branches.${bi}.actions`, out);
+      });
       if (inst.onUnknown?.actions) walkInstructionsForConditions(inst.onUnknown.actions, `${p}.onUnknown`, out);
-    } else if (inst.type === 'selectBind') {
-      if (inst.filter) collectConditionCapabilities(inst.filter, `${p}.filter`, out);
-      if (inst.onEmpty) walkInstructionsForConditions(inst.onEmpty, `${p}.onEmpty`, out);
+    } else if (inst.type === 'pickCards') {
+      inst.rules?.forEach((rule, ri) => {
+        if (rule.when) collectConditionCapabilities(rule.when, `${p}.rules.${ri}.when`, out);
+      });
+      if (inst.onUnknown?.actions) walkInstructionsForConditions(inst.onUnknown.actions, `${p}.onUnknown`, out);
     } else if (inst.type === 'followUp') {
       walkInstructionsForConditions(inst.actions, `${p}.actions`, out);
       if (inst.fallbackActions) walkInstructionsForConditions(inst.fallbackActions, `${p}.fallback`, out);
@@ -1280,9 +1750,12 @@ export function checkConditionalPlanCapabilities(
   scope: ConditionCapabilityScope,
 ): CapabilityCheckResult {
   const used: { path: string; capabilityKey: string }[] = [];
-  plan.turns.forEach((turn, i) =>
-    walkInstructionsForConditions(turn.actions, `turns.${i}`, used),
-  );
+  plan.turns.forEach((turn, i) => {
+    walkInstructionsForConditions(turn.actions, `turns.${i}`, used);
+    turn.merges?.forEach((m, mi) => {
+      walkInstructionsForConditions(m.actions, `turns.${i}.merges.${mi}.actions`, used);
+    });
+  });
   if (plan.groups) {
     for (const [id, group] of Object.entries(plan.groups)) {
       walkInstructionsForConditions(group.actions, `groups.${id}`, used);
@@ -1316,14 +1789,12 @@ export function checkConditionalPlanCapabilities(
 
 interface SymbolicPathState {
   endedByPickCards: boolean;
-  boundKeys: Set<string>;
   frontlineIds: Set<string> | null;
 }
 
 function clonePath(p: SymbolicPathState): SymbolicPathState {
   return {
     endedByPickCards: p.endedByPickCards,
-    boundKeys: new Set(p.boundKeys),
     frontlineIds: p.frontlineIds ? new Set(p.frontlineIds) : null,
   };
 }
@@ -1358,50 +1829,29 @@ function validateConditionExpr(
   }
 }
 
-function collectReferencedBoundKeys(expr: ConditionExpr | undefined, keys: Set<string>): void {
-  if (!expr) return;
-  switch (expr.kind) {
-    case 'all':
-    case 'any':
-      expr.items.forEach((i) => collectReferencedBoundKeys(i, keys));
-      break;
-    case 'not':
-      collectReferencedBoundKeys(expr.item, keys);
-      break;
-    case 'quantifier':
-      expr.candidates.forEach((c) => { if (c.kind === 'bound') keys.add(c.key); });
-      collectReferencedBoundKeys(expr.predicate, keys);
-      if (expr.bindAs) keys.delete(expr.bindAs);
-      else keys.delete('$candidate');
-      break;
-    case 'atomic':
-      if (expr.member?.kind === 'bound') keys.add(expr.member.key);
-      expr.members?.forEach((m) => { if (m.kind === 'bound') keys.add(m.key); });
-      break;
+function collectPickCardsFrontlineInstanceIds(inst: PickCardsInstruction): string[] {
+  const ids = new Set<string>();
+  const addSelection = (sel: CardPickSelection) => {
+    for (const s of sel.slots) {
+      if (s.kind !== 'auto' && s.member?.kind === 'instance') {
+        ids.add(s.member.instanceId);
+      }
+    }
+  };
+  for (const r of inst.rules ?? []) {
+    addSelection(r.pick);
   }
-}
-
-function referencedRefsForInstruction(inst: ConditionalInstruction): MemberRef[] {
-  switch (inst.type) {
-    case 'useSkill':
-      return [inst.actor, ...(inst.target ? [inst.target] : [])];
-    case 'masterSkill':
-      return inst.target ? [inst.target] : [];
-    case 'orderChange':
-      return [inst.starting, inst.sub];
-    case 'pickCards':
-      return inst.slots.flatMap((s) => (s.member ? [s.member] : []));
-    case 'shuffle':
-      return inst.actor ? [inst.actor] : [];
-    default:
-      return [];
+  if (inst.defaultPick.kind === 'pick') {
+    addSelection(inst.defaultPick.pick);
   }
+  return [...ids];
 }
 
 export function validateConditionalBattlePlan(
   plan: ConditionalBattlePlan,
   formation?: Formation | null,
   slotMeta?: PartySlotMeta[] | null,
+  options?: { maxWaves?: number },
 ): ConditionalValidationIssue[] {
   const issues: ConditionalValidationIssue[] = [];
   const groups = plan.groups ?? {};
@@ -1442,11 +1892,10 @@ export function validateConditionalBattlePlan(
             checkGroupCycles(inst.groupId, [...stack, groupId]);
           }
         } else if (inst.type === 'branch') {
-          inst.cases.forEach((c) => scanCalls(c.actions));
-          if (inst.elseActions) scanCalls(inst.elseActions);
+          inst.branches.forEach((b) => scanCalls(b.actions));
           if (inst.onUnknown?.actions) scanCalls(inst.onUnknown.actions);
-        } else if (inst.type === 'selectBind' && inst.onEmpty) {
-          scanCalls(inst.onEmpty);
+        } else if (inst.type === 'pickCards' && inst.onUnknown?.actions) {
+          scanCalls(inst.onUnknown.actions);
         } else if (inst.type === 'followUp') {
           scanCalls(inst.actions);
           if (inst.fallbackActions) scanCalls(inst.fallbackActions);
@@ -1459,184 +1908,817 @@ export function validateConditionalBattlePlan(
   };
   for (const groupId of Object.keys(groups)) checkGroupCycles(groupId, []);
 
-  // 2. Per-turn symbolic path-convergence & reachability check.
-  const validateList = (
-    instructions: ConditionalInstruction[],
-    paths: SymbolicPathState[],
-    basePath: string,
-    callStack: Set<string>,
-  ): SymbolicPathState[] => {
-    let activePaths = paths.map(clonePath);
-
-    for (let i = 0; i < instructions.length; i++) {
-      const inst = instructions[i];
-      const p = `${basePath}.${i}(${inst.id})`;
-
-      // Any step executed when ALL active paths have already ended by pickCards is unreachable!
-      const surviving = activePaths.filter((st) => !st.endedByPickCards);
-      if (surviving.length === 0) {
+  // 2. Per-turn symbolic path-convergence & reachability check (with turn-level DAG merges).
+  plan.turns.forEach((turn, idx) => {
+    const turnMerges = turn.merges ?? [];
+    const turnMergeIndexById = new Map<string, number>();
+    const turnMergeIncoming = new Map<string, SymbolicPathState[]>();
+    turnMerges.forEach((m, mi) => {
+      if (turnMergeIndexById.has(m.id)) {
         issues.push({
           severity: 'error',
-          code: 'unreachable_after_pick_cards',
-          instructionId: inst.id,
-          path: p,
+          code: 'duplicate_merge_id',
+          path: `turns.${idx}(${turn.id}).merges.${mi}.id`,
+          detail: m.id,
         });
-        continue;
+      } else {
+        turnMergeIndexById.set(m.id, mi);
+        turnMergeIncoming.set(m.id, []);
       }
+    });
 
-      // Check bound key references across all surviving paths at merge points.
-      const neededBoundKeys = new Set<string>();
-      for (const ref of referencedRefsForInstruction(inst)) {
-        if (ref.kind === 'bound') neededBoundKeys.add(ref.key);
-      }
-      if (inst.type === 'branch') {
-        inst.cases.forEach((c) => collectReferencedBoundKeys(c.condition, neededBoundKeys));
-      } else if (inst.type === 'assertOrPause') {
-        collectReferencedBoundKeys(inst.condition, neededBoundKeys);
-      }
-      for (const key of neededBoundKeys) {
-        if (surviving.some((st) => !st.boundKeys.has(key))) {
+    const validateList = (
+      instructions: ConditionalInstruction[],
+      paths: SymbolicPathState[],
+      basePath: string,
+      callStack: Set<string>,
+      minMergeIndex: number,
+    ): SymbolicPathState[] => {
+      let activePaths = paths.map(clonePath);
+
+      for (let i = 0; i < instructions.length; i++) {
+        const inst = instructions[i];
+        const p = `${basePath}.${i}(${inst.id})`;
+
+        // Any step executed when ALL active paths have already ended by pickCards is unreachable!
+        const surviving = activePaths.filter((st) => !st.endedByPickCards);
+        if (surviving.length === 0) {
           issues.push({
             severity: 'error',
-            code: 'unbound_ref_on_merge_path',
+            code: 'unreachable_after_pick_cards',
             instructionId: inst.id,
             path: p,
-            detail: key,
           });
+          continue;
         }
-      }
 
-      // Check frontline presence across surviving merge paths for direct instance actors/cards.
-      const frontlineRequiredIds: string[] = [];
-      if (inst.type === 'useSkill' && inst.actor.kind === 'instance') {
-        frontlineRequiredIds.push(inst.actor.instanceId);
-      } else if (inst.type === 'pickCards') {
-        for (const s of inst.slots) {
-          if (s.kind !== 'auto' && s.member?.kind === 'instance') {
-            frontlineRequiredIds.push(s.member.instanceId);
+        // Check frontline presence across surviving merge paths for direct instance actors/cards.
+        const frontlineRequiredIds: string[] = [];
+        if (inst.type === 'useSkill' && inst.actor.kind === 'instance') {
+          frontlineRequiredIds.push(inst.actor.instanceId);
+        } else if (inst.type === 'pickCards') {
+          frontlineRequiredIds.push(...collectPickCardsFrontlineInstanceIds(inst));
+        }
+        for (const instanceId of frontlineRequiredIds) {
+          if (surviving.some((st) => st.frontlineIds !== null && !st.frontlineIds.has(instanceId))) {
+            issues.push({
+              severity: 'error',
+              code: 'member_not_on_frontline_on_merge_path',
+              instructionId: inst.id,
+              path: p,
+              detail: instanceId,
+            });
           }
         }
-      }
-      for (const instanceId of frontlineRequiredIds) {
-        if (surviving.some((st) => st.frontlineIds !== null && !st.frontlineIds.has(instanceId))) {
-          issues.push({
-            severity: 'error',
-            code: 'member_not_on_frontline_on_merge_path',
-            instructionId: inst.id,
-            path: p,
-            detail: instanceId,
-          });
-        }
-      }
 
-      switch (inst.type) {
-        case 'waitState':
-          if (!isPosInt(inst.maxRereads)) {
-            issues.push({ severity: 'error', code: 'invalid_wait_limit', instructionId: inst.id, path: p });
-          }
-          break;
-        case 'waitNextTurn':
-          if (!isPosInt(inst.maxTurns)) {
-            issues.push({ severity: 'error', code: 'invalid_wait_limit', instructionId: inst.id, path: p });
-          }
-          if (inst.cardPolicy !== 'normal_auto' && inst.cardPolicy !== 'pickCards') {
-            issues.push({ severity: 'error', code: 'missing_wait_card_policy', instructionId: inst.id, path: p });
-          }
-          break;
-        case 'followUp':
-          if (!isPosInt(inst.maxTurns)) {
-            issues.push({ severity: 'error', code: 'invalid_followup_limit', instructionId: inst.id, path: p });
-          }
-          validateList(inst.actions, surviving, `${p}.actions`, callStack);
-          if (inst.fallbackActions) {
-            validateList(inst.fallbackActions, surviving, `${p}.fallback`, callStack);
-          }
-          break;
-        case 'selectBind': {
-          if (inst.filter) validateConditionExpr(inst.filter, `${p}.filter`, inst.id, issues);
-          const nextPaths: SymbolicPathState[] = [];
-          // Bound path
-          for (const st of surviving) {
-            const bound = clonePath(st);
-            bound.boundKeys.add(inst.bindKey);
-            nextPaths.push(bound);
-          }
-          // Empty fallback path (if provided)
-          if (inst.onEmpty && inst.onEmpty.length > 0) {
-            nextPaths.push(...validateList(inst.onEmpty, surviving, `${p}.onEmpty`, callStack));
-          }
-          activePaths = [...activePaths.filter((st) => st.endedByPickCards), ...nextPaths];
-          break;
-        }
-        case 'orderChange': {
-          for (const st of surviving) {
-            if (st.frontlineIds) {
-              if (inst.starting.kind === 'instance') st.frontlineIds.delete(inst.starting.instanceId);
-              if (inst.sub.kind === 'instance') st.frontlineIds.add(inst.sub.instanceId);
+        switch (inst.type) {
+          case 'waitState':
+            if (!isPosInt(inst.maxRereads)) {
+              issues.push({ severity: 'error', code: 'invalid_wait_limit', instructionId: inst.id, path: p });
             }
+            break;
+          case 'waitNextTurn':
+            if (!isPosInt(inst.maxTurns)) {
+              issues.push({ severity: 'error', code: 'invalid_wait_limit', instructionId: inst.id, path: p });
+            }
+            if (inst.cardPolicy !== 'normal_auto' && inst.cardPolicy !== 'pickCards') {
+              issues.push({ severity: 'error', code: 'missing_wait_card_policy', instructionId: inst.id, path: p });
+            }
+            break;
+          case 'followUp':
+            if (!isPosInt(inst.maxTurns)) {
+              issues.push({ severity: 'error', code: 'invalid_followup_limit', instructionId: inst.id, path: p });
+            }
+            validateList(inst.actions, surviving, `${p}.actions`, callStack, minMergeIndex);
+            if (inst.fallbackActions) {
+              validateList(inst.fallbackActions, surviving, `${p}.fallback`, callStack, minMergeIndex);
+            }
+            break;
+          case 'orderChange': {
+            for (const st of surviving) {
+              if (st.frontlineIds) {
+                if (inst.starting.kind === 'instance') st.frontlineIds.delete(inst.starting.instanceId);
+                if (inst.sub.kind === 'instance') st.frontlineIds.add(inst.sub.instanceId);
+              }
+            }
+            break;
           }
-          break;
-        }
-        case 'pickCards': {
-          for (const st of surviving) st.endedByPickCards = true;
-          break;
-        }
-        case 'callGroup': {
-          if (!groups[inst.groupId]) {
-            issues.push({ severity: 'error', code: 'missing_group', instructionId: inst.id, path: p, detail: inst.groupId });
-          } else if (callStack.has(inst.groupId)) {
-            issues.push({ severity: 'error', code: 'recursive_group_call', instructionId: inst.id, path: p, detail: inst.groupId });
-          } else {
-            const nextStack = new Set(callStack);
-            nextStack.add(inst.groupId);
-            const afterGroup = validateList(groups[inst.groupId].actions, surviving, `${p}->group(${inst.groupId})`, nextStack);
-            activePaths = [...activePaths.filter((st) => st.endedByPickCards), ...afterGroup];
+          case 'pickCards': {
+            inst.rules?.forEach((rule, ri) => {
+              if (rule.when) validateConditionExpr(rule.when, `${p}.rules.${ri}.when`, inst.id, issues);
+            });
+            if (inst.onUnknown?.policy === 'fallback' && inst.onUnknown.actions) {
+              validateList(inst.onUnknown.actions, surviving, `${p}.onUnknown`, callStack, minMergeIndex);
+            }
+            for (const st of surviving) st.endedByPickCards = true;
+            break;
           }
-          break;
-        }
-        case 'branch': {
-          const merged: SymbolicPathState[] = [...activePaths.filter((st) => st.endedByPickCards)];
-          inst.cases.forEach((c, ci) => {
-            validateConditionExpr(c.condition, `${p}.cases.${ci}`, inst.id, issues);
-            merged.push(...validateList(c.actions, surviving, `${p}.cases.${ci}.actions`, callStack));
-          });
-          if (inst.elseActions) {
-            merged.push(...validateList(inst.elseActions, surviving, `${p}.else`, callStack));
-          } else {
-            // Fallthrough path when no case matched and no elseActions provided.
-            merged.push(...surviving.map(clonePath));
+          case 'callGroup': {
+            if (!groups[inst.groupId]) {
+              issues.push({ severity: 'error', code: 'missing_group', instructionId: inst.id, path: p, detail: inst.groupId });
+            } else if (callStack.has(inst.groupId)) {
+              issues.push({ severity: 'error', code: 'recursive_group_call', instructionId: inst.id, path: p, detail: inst.groupId });
+            } else {
+              const nextStack = new Set(callStack);
+              nextStack.add(inst.groupId);
+              const afterGroup = validateList(
+                groups[inst.groupId].actions,
+                surviving,
+                `${p}->group(${inst.groupId})`,
+                nextStack,
+                minMergeIndex,
+              );
+              activePaths = [...activePaths.filter((st) => st.endedByPickCards), ...afterGroup];
+            }
+            break;
           }
-          if (inst.onUnknown?.policy === 'fallback' && inst.onUnknown.actions) {
-            merged.push(...validateList(inst.onUnknown.actions, surviving, `${p}.onUnknown`, callStack));
-          }
-          activePaths = merged;
-          break;
-        }
-        case 'assertOrPause':
-          if (inst.condition) validateConditionExpr(inst.condition, `${p}.condition`, inst.id, issues);
-          break;
-        default:
-          break;
-      }
-    }
-    return activePaths;
-  };
+          case 'branch': {
+            const merged: SymbolicPathState[] = [...activePaths.filter((st) => st.endedByPickCards)];
+            const branchMap = new Map(inst.branches.map((b) => [b.id, b]));
+            inst.routes.forEach((r, ri) => {
+              validateConditionExpr(r.when, `${p}.routes.${ri}`, inst.id, issues);
+              if (!branchMap.has(r.targetBranchId)) {
+                issues.push({
+                  severity: 'error',
+                  code: 'dangling_branch_target',
+                  instructionId: inst.id,
+                  path: `${p}.routes.${ri}.targetBranchId`,
+                  detail: r.targetBranchId,
+                });
+              }
+            });
+            if (inst.defaultBranchId != null && !branchMap.has(inst.defaultBranchId)) {
+              issues.push({
+                severity: 'error',
+                code: 'dangling_branch_target',
+                instructionId: inst.id,
+                path: `${p}.defaultBranchId`,
+                detail: inst.defaultBranchId,
+              });
+            }
 
-  plan.turns.forEach((turn, idx) => {
+            // Validate each unique branch target ONCE; branches with `convergeTo` jump out to turn-level `turn.merges`.
+            inst.branches.forEach((b, bi) => {
+              const afterBranch = validateList(
+                b.actions,
+                surviving,
+                `${p}.branches.${bi}(${b.id}).actions`,
+                callStack,
+                minMergeIndex,
+              );
+              if (b.convergeTo != null) {
+                const targetIdx = turnMergeIndexById.get(b.convergeTo);
+                if (targetIdx === undefined) {
+                  issues.push({
+                    severity: 'error',
+                    code: 'dangling_merge_target',
+                    instructionId: inst.id,
+                    path: `${p}.branches.${bi}.convergeTo`,
+                    detail: b.convergeTo,
+                  });
+                  merged.push(...afterBranch);
+                } else if (targetIdx <= minMergeIndex) {
+                  issues.push({
+                    severity: 'error',
+                    code: 'cyclic_branch_merge',
+                    instructionId: inst.id,
+                    path: `${p}.branches.${bi}.convergeTo`,
+                    detail: `${b.id} -> ${b.convergeTo}`,
+                  });
+                  merged.push(...afterBranch);
+                } else {
+                  turnMergeIncoming.get(b.convergeTo)!.push(...afterBranch);
+                }
+              } else {
+                merged.push(...afterBranch);
+              }
+            });
+
+            if (inst.defaultBranchId == null) {
+              // Fallthrough path when all routes evaluate false and no default branch is configured.
+              merged.push(...surviving.map(clonePath));
+            }
+            if (inst.onUnknown?.policy === 'fallback' && inst.onUnknown.actions) {
+              merged.push(...validateList(inst.onUnknown.actions, surviving, `${p}.onUnknown`, callStack, minMergeIndex));
+            }
+            activePaths = merged;
+            break;
+          }
+          case 'assertOrPause':
+            if (inst.condition) validateConditionExpr(inst.condition, `${p}.condition`, inst.id, issues);
+            break;
+          default:
+            break;
+        }
+      }
+      return activePaths;
+    };
+
+    const initialPath: SymbolicPathState = {
+      endedByPickCards: false,
+      frontlineIds: initialFrontIds ? new Set(initialFrontIds) : null,
+    };
     validateList(
       turn.actions,
-      [{ endedByPickCards: false, boundKeys: new Set(), frontlineIds: initialFrontIds ? new Set(initialFrontIds) : null }],
+      [initialPath],
       `turns.${idx}(${turn.id})`,
       new Set(),
+      -1,
     );
+
+    // Validate turn-level convergence merges in strict forward topological order (guarantees acyclic DAG).
+    turnMerges.forEach((m, mi) => {
+      let forwardTargetId: string | null = null;
+      if (m.convergeTo != null) {
+        const targetIdx = turnMergeIndexById.get(m.convergeTo);
+        if (targetIdx === undefined) {
+          issues.push({
+            severity: 'error',
+            code: 'dangling_merge_target',
+            path: `turns.${idx}(${turn.id}).merges.${mi}.convergeTo`,
+            detail: m.convergeTo,
+          });
+        } else if (targetIdx <= mi) {
+          issues.push({
+            severity: 'error',
+            code: 'cyclic_branch_merge',
+            path: `turns.${idx}(${turn.id}).merges.${mi}.convergeTo`,
+            detail: `${m.id} -> ${m.convergeTo}`,
+          });
+        } else {
+          forwardTargetId = m.convergeTo;
+        }
+      }
+      const incoming = turnMergeIncoming.get(m.id) ?? [];
+      const afterMerge = validateList(
+        m.actions,
+        incoming.length > 0 ? incoming : [clonePath(initialPath)],
+        `turns.${idx}(${turn.id}).merges.${mi}(${m.id}).actions`,
+        new Set(),
+        mi,
+      );
+      if (incoming.length > 0 && forwardTargetId) {
+        turnMergeIncoming.get(forwardTargetId)!.push(...afterMerge);
+      }
+    });
+
+    // 3. Static per-branch wave narrowing & convergence wave-mismatch warnings.
+    const effectiveMaxWaves = resolveEffectiveMaxWaves({
+      questWaveCount: options?.maxWaves,
+      planTotalWaves: plan.totalWaves,
+    });
+    const waveFlow = computeTurnWaveFlow(turn, { maxWaves: effectiveMaxWaves });
+    for (const warn of waveFlow.warnings) {
+      issues.push({
+        severity: 'warning',
+        code: warn.code,
+        path: `turns.${idx}(${turn.id})`,
+        detail: `${warn.targetId}${warn.waves.length > 0 ? ` (${formatWaveList(warn.waves)})` : ''}`,
+      });
+    }
   });
 
   return issues;
 }
 
+/**
+ * Resolves the effective battle wave ceiling using strict priority:
+ * 1. Authoritative `questWaveCount` from Chaldea quest data (`>= 1`),
+ * 2. User-configured `planTotalWaves` (`>= 1`) when no quest is bound,
+ * 3. `fallback` (default `3`).
+ */
+export function resolveEffectiveMaxWaves(params?: {
+  questWaveCount?: number | null;
+  planTotalWaves?: number | null;
+  fallback?: number;
+}): number {
+  const q = params?.questWaveCount;
+  if (typeof q === 'number' && Number.isSafeInteger(q) && q >= 1) {
+    return q;
+  }
+  const p = params?.planTotalWaves;
+  if (typeof p === 'number' && Number.isSafeInteger(p) && p >= 1) {
+    return p;
+  }
+  const fb = params?.fallback;
+  return typeof fb === 'number' && Number.isSafeInteger(fb) && fb >= 1 ? fb : 3;
+}
+
+// ============================================================================
+// Static Per-Branch Wave-Set Narrowing & Exit-Wave Computation
+// ============================================================================
+
+export interface BranchWaveInfo {
+  entryWaves: number[];
+  exitWaves: number[];
+  endedByAttack: boolean;
+}
+
+export interface MergeWaveInfo {
+  entryWaves: number[];
+  exitWaves: number[];
+  waveMismatch: boolean;
+}
+
+export interface TurnWaveFlowWarning {
+  code: 'unreachable_wave_branch' | 'converge_wave_mismatch';
+  targetId: string;
+  waves: number[];
+}
+
+export interface TurnWaveFlow {
+  byBranchKey: Record<string, BranchWaveInfo>;
+  byMergeId: Record<string, MergeWaveInfo>;
+  turnExitWaves: number[];
+  warnings: TurnWaveFlowWarning[];
+}
+
+function uniqueSortedWaves(waves: Iterable<number>): number[] {
+  return [...new Set(waves)].sort((a, b) => a - b);
+}
+
+function sameWaveSet(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((v, idx) => v === b[idx]);
+}
+
+function intersectWaves(a: readonly number[], b: readonly number[]): number[] {
+  const bSet = new Set(b);
+  return uniqueSortedWaves(a.filter((w) => bSet.has(w)));
+}
+
+function unionWaves(a: readonly number[], b: readonly number[]): number[] {
+  return uniqueSortedWaves([...a, ...b]);
+}
+
+/** Formats a wave set for concise UI badges (e.g. `[2]` -> `'W2'`, `[1, 2]` -> `'W1/W2'`, `[]` -> `'—'`). */
+export function formatWaveList(waves: readonly number[]): string {
+  const sorted = uniqueSortedWaves(waves);
+  if (sorted.length === 0) return '—';
+  return sorted.map((w) => `W${w}`).join('/');
+}
+
+function evalWaveOp(w: number, expr: AtomicCondition): TriBool {
+  if (expr.compareAttribute) return 'unknown';
+  const rawOp = expr.op as string;
+  const op: ComparisonOp = rawOp === 'notIn' ? 'not_in' : expr.op;
+  return compareScalar(w, op, expr.value, expr.valueMax);
+}
+
+/**
+ * Narrows a candidate wave set by a condition expression:
+ * - `matched`: waves in `waves` that may satisfy `expr` (enter the route target).
+ * - `guaranteedFalseForRemaining`: waves in `waves` that may fail `expr` (remain for subsequent
+ *   `else-if` routes and `defaultBranchId`). Non-wave conditions leave `waves` unchanged.
+ */
+export function narrowWaveSetByCondition(
+  waves: readonly number[],
+  expr: ConditionExpr,
+): { matched: number[]; guaranteedFalseForRemaining: number[] } {
+  const base = uniqueSortedWaves(waves);
+  if (base.length === 0) {
+    return { matched: [], guaranteedFalseForRemaining: [] };
+  }
+
+  switch (expr.kind) {
+    case 'atomic': {
+      if (expr.subject !== 'battle_progress' || expr.attribute !== 'wave') {
+        return { matched: base, guaranteedFalseForRemaining: base };
+      }
+      const mayBeTrue: number[] = [];
+      const mayBeFalse: number[] = [];
+      for (const w of base) {
+        const tri = evalWaveOp(w, expr);
+        if (tri === 'true') {
+          mayBeTrue.push(w);
+        } else if (tri === 'false') {
+          mayBeFalse.push(w);
+        } else {
+          mayBeTrue.push(w);
+          mayBeFalse.push(w);
+        }
+      }
+      return { matched: mayBeTrue, guaranteedFalseForRemaining: mayBeFalse };
+    }
+    case 'all': {
+      if (expr.items.length === 0) {
+        return { matched: base, guaranteedFalseForRemaining: [] };
+      }
+      let mayBeTrue = base;
+      let mayBeFalse: number[] = [];
+      for (const item of expr.items) {
+        const sub = narrowWaveSetByCondition(base, item);
+        mayBeTrue = intersectWaves(mayBeTrue, sub.matched);
+        mayBeFalse = unionWaves(mayBeFalse, sub.guaranteedFalseForRemaining);
+      }
+      return { matched: mayBeTrue, guaranteedFalseForRemaining: mayBeFalse };
+    }
+    case 'any': {
+      if (expr.items.length === 0) {
+        return { matched: [], guaranteedFalseForRemaining: base };
+      }
+      let mayBeTrue: number[] = [];
+      let mayBeFalse = base;
+      for (const item of expr.items) {
+        const sub = narrowWaveSetByCondition(base, item);
+        mayBeTrue = unionWaves(mayBeTrue, sub.matched);
+        mayBeFalse = intersectWaves(mayBeFalse, sub.guaranteedFalseForRemaining);
+      }
+      return { matched: mayBeTrue, guaranteedFalseForRemaining: mayBeFalse };
+    }
+    case 'not': {
+      const sub = narrowWaveSetByCondition(base, expr.item);
+      return {
+        matched: sub.guaranteedFalseForRemaining,
+        guaranteedFalseForRemaining: sub.matched,
+      };
+    }
+    case 'quantifier':
+      return { matched: base, guaranteedFalseForRemaining: base };
+  }
+}
+
+function conditionInspectsWave(expr: ConditionExpr | undefined): boolean {
+  if (!expr) return false;
+  switch (expr.kind) {
+    case 'atomic':
+      return expr.subject === 'battle_progress' && expr.attribute === 'wave';
+    case 'all':
+    case 'any':
+      return expr.items.some((item) => conditionInspectsWave(item));
+    case 'not':
+      return conditionInspectsWave(expr.item);
+    case 'quantifier':
+      return conditionInspectsWave(expr.predicate);
+  }
+}
+
+function listInspectsWave(instructions: readonly ConditionalInstruction[]): boolean {
+  for (const inst of instructions) {
+    if (inst.type === 'branch') {
+      if (inst.routes.some((r) => conditionInspectsWave(r.when))) return true;
+      if (inst.branches.some((b) => listInspectsWave(b.actions))) return true;
+      if (inst.onUnknown?.actions && listInspectsWave(inst.onUnknown.actions)) return true;
+    } else if (inst.type === 'pickCards') {
+      if (inst.rules?.some((r) => conditionInspectsWave(r.when))) return true;
+      if (inst.onUnknown?.actions && listInspectsWave(inst.onUnknown.actions)) return true;
+    } else if (inst.type === 'followUp') {
+      if (listInspectsWave(inst.actions)) return true;
+      if (inst.fallbackActions && listInspectsWave(inst.fallbackActions)) return true;
+    } else if (inst.type === 'assertOrPause') {
+      if (conditionInspectsWave(inst.condition)) return true;
+    }
+  }
+  return false;
+}
+
+function advanceWaveSet(
+  waves: readonly number[],
+  maxWaves: number,
+  expectedNextWave?: boolean,
+): number[] {
+  if (waves.length === 0) return [];
+  if (expectedNextWave === true) {
+    return uniqueSortedWaves(waves.map((w) => Math.min(maxWaves, w + 1)));
+  }
+  if (expectedNextWave === false) {
+    return uniqueSortedWaves(waves);
+  }
+  return uniqueSortedWaves(waves.flatMap((w) => [w, Math.min(maxWaves, w + 1)]));
+}
+
+/**
+ * Computes static per-branch and per-merge entry/exit wave sets across a `ConditionalTurnBlock`,
+ * propagating `battle_progress.wave` route narrowing, `pickCards.expectedNextWave` transitions,
+ * and cross-fork `convergeTo` merges.
+ */
+export function computeTurnWaveFlow(
+  turn: ConditionalTurnBlock,
+  options?: { maxWaves?: number },
+): TurnWaveFlow {
+  const maxWaves = Math.max(1, turn.wave, Math.trunc(options?.maxWaves ?? 3));
+  const inspectsWave =
+    listInspectsWave(turn.actions) ||
+    (turn.merges ?? []).some((m) => listInspectsWave(m.actions));
+  const initialWaves = inspectsWave
+    ? Array.from({ length: maxWaves }, (_, i) => i + 1)
+    : [turn.wave];
+
+  const turnMerges = turn.merges ?? [];
+  const turnMergeIndexById = new Map(turnMerges.map((m, idx) => [m.id, idx]));
+  const mergeIncomingSources = new Map<string, Array<{ sourceId: string; waves: number[] }>>();
+  for (const m of turnMerges) mergeIncomingSources.set(m.id, []);
+
+  const byBranchKey: Record<string, BranchWaveInfo> = {};
+  const byMergeId: Record<string, MergeWaveInfo> = {};
+  const warnings: TurnWaveFlowWarning[] = [];
+  const turnExitWavesSet = new Set<number>();
+
+  type ListWaveResult = {
+    continuingWaves: number[];
+    attackExitWaves: number[];
+    exitWaves: number[];
+    endedByAttack: boolean;
+  };
+
+  const walkList = (
+    instructions: readonly ConditionalInstruction[],
+    entryWaves: readonly number[],
+    minMergeIndex: number,
+  ): ListWaveResult => {
+    let activeWaves = uniqueSortedWaves(entryWaves);
+    const attackExitSet = new Set<number>();
+    let endedByAttack = false;
+
+    for (const inst of instructions) {
+      if (inst.type === 'pickCards') {
+        const nextWaves = advanceWaveSet(activeWaves, maxWaves, inst.expectedNextWave);
+        for (const w of nextWaves) attackExitSet.add(w);
+        activeWaves = [];
+        endedByAttack = true;
+      } else if (inst.type === 'branch') {
+        const branchEntrySets = new Map<string, Set<number>>();
+        for (const b of inst.branches) branchEntrySets.set(b.id, new Set());
+        const emptyRouteIdsByTarget = new Map<string, string[]>();
+
+        let remaining = [...activeWaves];
+        for (const r of inst.routes) {
+          const narrowed = narrowWaveSetByCondition(remaining, r.when);
+          if (narrowed.matched.length === 0 && remaining.length > 0) {
+            const list = emptyRouteIdsByTarget.get(r.targetBranchId) ?? [];
+            list.push(r.id);
+            emptyRouteIdsByTarget.set(r.targetBranchId, list);
+          }
+          const targetSet = branchEntrySets.get(r.targetBranchId);
+          if (targetSet) {
+            for (const w of narrowed.matched) targetSet.add(w);
+          }
+          remaining = narrowed.guaranteedFalseForRemaining;
+        }
+        if (inst.defaultBranchId != null) {
+          const defSet = branchEntrySets.get(inst.defaultBranchId);
+          if (defSet) {
+            for (const w of remaining) defSet.add(w);
+          }
+        }
+
+        const nextActiveSet = new Set<number>();
+        let allBranchesEnded = inst.defaultBranchId != null;
+
+        for (const b of inst.branches) {
+          const key = `${inst.id}:${b.id}`;
+          const bEntry = uniqueSortedWaves(branchEntrySets.get(b.id) ?? []);
+          if (bEntry.length === 0 && activeWaves.length > 0) {
+            warnings.push({
+              code: 'unreachable_wave_branch',
+              targetId: key,
+              waves: [],
+            });
+          } else {
+            const deadRoutes = emptyRouteIdsByTarget.get(b.id);
+            if (deadRoutes) {
+              for (const routeId of deadRoutes) {
+                warnings.push({
+                  code: 'unreachable_wave_branch',
+                  targetId: `${inst.id}:${routeId}`,
+                  waves: [],
+                });
+              }
+            }
+          }
+
+          const bRes = walkList(b.actions, bEntry, minMergeIndex);
+          byBranchKey[key] = {
+            entryWaves: bEntry,
+            exitWaves: bRes.exitWaves,
+            endedByAttack: bRes.endedByAttack,
+          };
+
+          for (const w of bRes.attackExitWaves) attackExitSet.add(w);
+
+          const targetMergeIdx = b.convergeTo ? turnMergeIndexById.get(b.convergeTo) : undefined;
+          if (b.convergeTo && targetMergeIdx !== undefined && targetMergeIdx > minMergeIndex) {
+            if (bRes.continuingWaves.length > 0) {
+              mergeIncomingSources.get(b.convergeTo)!.push({
+                sourceId: key,
+                waves: bRes.continuingWaves,
+              });
+            }
+          } else {
+            if (!bRes.endedByAttack && bRes.continuingWaves.length > 0) {
+              allBranchesEnded = false;
+              for (const w of bRes.continuingWaves) nextActiveSet.add(w);
+            }
+          }
+        }
+
+        if (inst.defaultBranchId == null && remaining.length > 0) {
+          allBranchesEnded = false;
+          for (const w of remaining) nextActiveSet.add(w);
+        }
+
+        activeWaves = uniqueSortedWaves(nextActiveSet);
+        if (allBranchesEnded && activeWaves.length === 0 && attackExitSet.size > 0) {
+          endedByAttack = true;
+        }
+      } else if (inst.type === 'followUp') {
+        const res = walkList(inst.actions, activeWaves, minMergeIndex);
+        for (const w of res.attackExitWaves) attackExitSet.add(w);
+        if (inst.fallbackActions) {
+          const fb = walkList(inst.fallbackActions, activeWaves, minMergeIndex);
+          for (const w of fb.attackExitWaves) attackExitSet.add(w);
+        }
+      }
+    }
+
+    const attackExitWaves = uniqueSortedWaves(attackExitSet);
+    return {
+      continuingWaves: activeWaves,
+      attackExitWaves,
+      exitWaves: unionWaves(activeWaves, attackExitWaves),
+      endedByAttack: endedByAttack && activeWaves.length === 0,
+    };
+  };
+
+  const trunkRes = walkList(turn.actions, initialWaves, -1);
+  for (const w of trunkRes.continuingWaves) turnExitWavesSet.add(w);
+  for (const w of trunkRes.attackExitWaves) turnExitWavesSet.add(w);
+
+  turnMerges.forEach((m, mi) => {
+    const incomingSources = (mergeIncomingSources.get(m.id) ?? []).filter(
+      (s) => s.waves.length > 0,
+    );
+    const mEntry = uniqueSortedWaves(incomingSources.flatMap((s) => s.waves));
+    const waveMismatch =
+      incomingSources.length >= 2 &&
+      incomingSources.some((s) => !sameWaveSet(s.waves, incomingSources[0].waves));
+    if (waveMismatch) {
+      warnings.push({
+        code: 'converge_wave_mismatch',
+        targetId: m.id,
+        waves: mEntry,
+      });
+    }
+
+    const mRes = walkList(m.actions, mEntry, mi);
+    byMergeId[m.id] = {
+      entryWaves: mEntry,
+      exitWaves: mRes.exitWaves,
+      waveMismatch,
+    };
+
+    for (const w of mRes.attackExitWaves) turnExitWavesSet.add(w);
+    const nextIdx = m.convergeTo ? turnMergeIndexById.get(m.convergeTo) : undefined;
+    if (m.convergeTo && nextIdx !== undefined && nextIdx > mi) {
+      if (mRes.continuingWaves.length > 0) {
+        mergeIncomingSources.get(m.convergeTo)!.push({
+          sourceId: m.id,
+          waves: mRes.continuingWaves,
+        });
+      }
+    } else {
+      for (const w of mRes.continuingWaves) turnExitWavesSet.add(w);
+    }
+  });
+
+  return {
+    byBranchKey,
+    byMergeId,
+    turnExitWaves: uniqueSortedWaves(turnExitWavesSet),
+    warnings,
+  };
+}
+
 // ============================================================================
 // Deterministic Single-Turn Evaluator
 // ============================================================================
+
+/**
+ * Computes the granular hand-card aspects required to evaluate `expr`.
+ */
+export function requiredHandAspectsForCondition(
+  expr: ConditionExpr | undefined,
+): Set<HandCardAspect> {
+  const aspects = new Set<HandCardAspect>();
+  if (!expr) return aspects;
+  const visit = (node: ConditionExpr): void => {
+    switch (node.kind) {
+      case 'atomic':
+        if (node.subject === 'command_cards') {
+          const attr = node.attribute;
+          if (attr === 'total') {
+            aspects.add('owners');
+          } else if (attr === 'usable' || attr === 'immobilized' || attr === 'sameServantChain') {
+            aspects.add('owners');
+            aspects.add('usable');
+          } else if (attr === 'critCards') {
+            aspects.add('crit_rates');
+            if (node.usableOnly !== false) aspects.add('usable');
+            if (node.member) aspects.add('owners');
+            if (node.color) aspects.add('colors');
+          } else if (attr === 'canBraveChain') {
+            aspects.add('owners');
+            aspects.add('usable');
+            if (node.includeNp !== false) aspects.add('np_usable');
+          } else if (attr === 'canColorChain') {
+            aspects.add('colors');
+            if (node.usableOnly !== false) aspects.add('usable');
+            if (node.member) aspects.add('owners');
+          } else {
+            aspects.add('owners');
+            aspects.add('colors');
+            if (node.usableOnly !== false) {
+              aspects.add('usable');
+            }
+          }
+        } else if (node.subject === 'status_crit' && node.attribute === 'cardCritRate') {
+          aspects.add('crit_rates');
+        } else if (node.subject === 'np') {
+          aspects.add('np_usable');
+        }
+        break;
+      case 'all':
+      case 'any':
+        node.items.forEach(visit);
+        break;
+      case 'not':
+        visit(node.item);
+        break;
+      case 'quantifier':
+        visit(node.predicate);
+        break;
+    }
+  };
+  visit(expr);
+  return aspects;
+}
+
+/**
+ * Computes the granular hand-card aspects required to solve a single `CardPickSelection`.
+ */
+export function requiredHandAspectsForCardPickSelection(
+  selection: CardPickSelection,
+): Set<HandCardAspect> {
+  const aspects = new Set<HandCardAspect>();
+  let hasFaceSlot = false;
+  for (const s of selection.slots) {
+    if (s.kind === 'np') {
+      aspects.add('np_usable');
+    } else if (s.kind === 'face') {
+      hasFaceSlot = true;
+      aspects.add('usable');
+      if (s.member) aspects.add('owners');
+      if (s.colors && s.colors.length > 0) aspects.add('colors');
+      if (s.minCritRate !== undefined) aspects.add('crit_rates');
+    }
+  }
+  const prefs =
+    selection.preferences && selection.preferences.length > 0
+      ? selection.preferences
+      : DEFAULT_CARD_PREFERENCES;
+  if (hasFaceSlot && prefs.includes('crit')) {
+    aspects.add('crit_rates');
+  }
+  if (
+    hasFaceSlot &&
+    (prefs.includes('buster') || prefs.includes('arts') || prefs.includes('quick'))
+  ) {
+    aspects.add('colors');
+  }
+  if (selection.chainGoal === 'brave_chain') {
+    aspects.add('owners');
+  } else if (selection.chainGoal === 'color_chain' || selection.chainGoal === 'mighty_chain') {
+    aspects.add('colors');
+  }
+  return aspects;
+}
+
+/**
+ * Statically unions all required hand-card aspects across every rule's `when` & `pick` and
+ * `defaultPick` of a `PickCardsInstruction`.
+ */
+export function requiredHandAspectsForPickCards(
+  inst: PickCardsInstruction,
+): Set<HandCardAspect> {
+  const aspects = new Set<HandCardAspect>();
+  for (const rule of inst.rules ?? []) {
+    if (rule.when) {
+      for (const a of requiredHandAspectsForCondition(rule.when)) aspects.add(a);
+    }
+    for (const a of requiredHandAspectsForCardPickSelection(rule.pick)) aspects.add(a);
+  }
+  if (inst.defaultPick.kind === 'pick') {
+    for (const a of requiredHandAspectsForCardPickSelection(inst.defaultPick.pick)) aspects.add(a);
+  }
+  return aspects;
+}
+
+/**
+ * Returns true if evaluating `expr` requires observing current hand cards or card crit rates
+ * (`command_cards.*` or `status_crit.cardCritRate`).
+ */
+export function conditionRequiresHandObservation(expr: ConditionExpr | undefined): boolean {
+  return requiredHandAspectsForCondition(expr).size > 0;
+}
 
 export function evaluateConditionalTurn(
   plan: ConditionalBattlePlan,
@@ -1644,15 +2726,43 @@ export function evaluateConditionalTurn(
   initialObs: BattleObservationSnapshot,
 ): TurnEvaluationResult {
   const turn = plan.turns[turnIndex];
+  const initialTurnHandCards: ObservedCard[] | null =
+    initialObs.initialTurnHandCards !== undefined
+      ? initialObs.initialTurnHandCards
+        ? initialObs.initialTurnHandCards.map((c) => ({ ...c }))
+        : null
+      : initialObs.cards
+        ? initialObs.cards.map((c) => ({ ...c }))
+        : null;
+  const freshHandAspects = new Set<HandCardAspect>(
+    initialObs.handCardsValidForClicking === false || initialObs.cards === null
+      ? []
+      : HAND_CARD_ASPECTS,
+  );
+  const isAllHandFresh = (): boolean => freshHandAspects.size === HAND_CARD_ASPECTS.length;
+
+  const resolvedObsTotalWaves =
+    initialObs.progress.totalWaves !== undefined
+      ? initialObs.progress.totalWaves
+      : initialObs.totalWaves !== undefined
+        ? initialObs.totalWaves
+        : (plan.totalWaves ?? null);
+
   const obs: BattleObservationSnapshot = {
     ...initialObs,
-    progress: { ...initialObs.progress },
+    progress: {
+      ...initialObs.progress,
+      totalWaves: resolvedObsTotalWaves,
+    },
+    ...(initialObs.enemyRoster ? { enemyRoster: { ...initialObs.enemyRoster } } : {}),
     roster: {
       frontline: initialObs.roster.frontline.map((m) => (m ? { ...m } : null)),
       backline: initialObs.roster.backline.map((m) => (m ? { ...m } : null)),
       retreated: initialObs.roster.retreated.map((m) => ({ ...m })),
     },
     cards: initialObs.cards ? initialObs.cards.map((c) => ({ ...c })) : null,
+    initialTurnHandCards,
+    handCardsValidForClicking: isAllHandFresh(),
     npUsable: { ...initialObs.npUsable },
     executionLog: {
       executedGroups: { ...initialObs.executionLog.executedGroups },
@@ -1671,6 +2781,51 @@ export function evaluateConditionalTurn(
   let pauseReason: string | undefined;
   let turnEnded = false;
 
+  const invalidateHandAspects = (effects?: readonly HandCardAspect[] | null): void => {
+    if (effects == null) {
+      freshHandAspects.clear();
+    } else {
+      for (const aspect of effects) {
+        freshHandAspects.delete(aspect);
+      }
+    }
+    obs.handCardsValidForClicking = isAllHandFresh();
+  };
+
+  const maybeRefreshHand = (
+    reason: 'branch' | 'pickCards',
+    instructionId: string,
+    neededAspects: Iterable<HandCardAspect>,
+  ): void => {
+    let missing = false;
+    for (const aspect of neededAspects) {
+      if (!freshHandAspects.has(aspect)) {
+        missing = true;
+        break;
+      }
+    }
+    if (!missing) return;
+    if (!obs.onRefreshHand) return;
+    const refreshed = obs.onRefreshHand({
+      reason,
+      instructionId,
+      roster: obs.roster,
+      executionLog: obs.executionLog,
+    });
+    if (!refreshed) return;
+    if ('cards' in refreshed) {
+      obs.cards = refreshed.cards ? refreshed.cards.map((c) => ({ ...c })) : null;
+      freshHandAspects.clear();
+      if (obs.cards !== null) {
+        for (const aspect of HAND_CARD_ASPECTS) freshHandAspects.add(aspect);
+      }
+      obs.handCardsValidForClicking = isAllHandFresh();
+    }
+    if (refreshed.npUsable) {
+      obs.npUsable = { ...obs.npUsable, ...refreshed.npUsable };
+    }
+  };
+
   if (!turn) {
     return {
       status: 'paused_error',
@@ -1681,116 +2836,101 @@ export function evaluateConditionalTurn(
       finalRoster: obs.roster,
       finalBindings: bindings,
       executionLog: obs.executionLog,
+      initialTurnHandCards,
+      freshHandAspects: [...freshHandAspects],
+      handCardsValidForClicking: isAllHandFresh(),
     };
   }
 
+  let pendingMergeId: string | null = null;
+  const turnMergeMap = new Map((turn.merges ?? []).map((m) => [m.id, m]));
+
   const runList = (instructions: ConditionalInstruction[]): void => {
     for (const inst of instructions) {
-      if (status !== 'completed' || turnEnded) return;
+      if (status !== 'completed' || turnEnded || pendingMergeId !== null) return;
       switch (inst.type) {
-        case 'readState': {
-          executedSteps.push({ instructionId: inst.id, type: 'readState', detail: { fields: inst.fields } });
-          break;
-        }
         case 'branch': {
+          const branchMap = new Map(inst.branches.map((b) => [b.id, b]));
+          const needed = new Set<HandCardAspect>();
+          for (const r of inst.routes) {
+            for (const a of requiredHandAspectsForCondition(r.when)) needed.add(a);
+          }
+          if (needed.size > 0) {
+            maybeRefreshHand('branch', inst.id, needed);
+          }
           let handled = false;
-          for (const c of inst.cases) {
-            const tri = evaluateCondition(c.condition, obs, bindings);
+          for (const r of inst.routes) {
+            const tri = evaluateCondition(r.when, obs);
             if (tri === 'true') {
-              branchHits[inst.id] = c.id;
-              obs.executionLog.lastBranchHit[inst.id] = c.id;
-              executedSteps.push({ instructionId: inst.id, type: 'branch', detail: { hit: c.id } });
-              runList(c.actions);
+              const target = branchMap.get(r.targetBranchId);
+              if (!target) {
+                status = 'paused_error';
+                pauseReason = `branch_${inst.id}_missing_target_${r.targetBranchId}`;
+                return;
+              }
+              branchHits[inst.id] = target.id;
+              obs.executionLog.lastBranchHit[inst.id] = target.id;
+              executedSteps.push({
+                instructionId: inst.id,
+                type: 'branch',
+                detail: { hit: target.id, routeId: r.id },
+              });
+              runList(target.actions);
+              if (status === 'completed' && !turnEnded && pendingMergeId === null && target.convergeTo) {
+                pendingMergeId = target.convergeTo;
+              }
               handled = true;
               break;
             }
             if (tri === 'unknown') {
               branchHits[inst.id] = 'onUnknown';
               obs.executionLog.lastBranchHit[inst.id] = 'onUnknown';
-              executedSteps.push({ instructionId: inst.id, type: 'branch', detail: { hit: 'onUnknown', unknownCase: c.id } });
+              executedSteps.push({
+                instructionId: inst.id,
+                type: 'branch',
+                detail: { hit: 'onUnknown', unknownRoute: r.id },
+              });
               const handler = inst.onUnknown ?? { policy: 'pause' as const };
               if (handler.policy === 'fallback' && handler.actions) {
                 runList(handler.actions);
               } else {
                 status = 'paused_unknown';
-                pauseReason = `branch_${inst.id}_case_${c.id}_unknown`;
+                pauseReason = `branch_${inst.id}_route_${r.id}_unknown`;
               }
               handled = true;
               break;
             }
           }
           if (!handled) {
-            branchHits[inst.id] = 'else';
-            obs.executionLog.lastBranchHit[inst.id] = 'else';
-            executedSteps.push({ instructionId: inst.id, type: 'branch', detail: { hit: 'else' } });
-            if (inst.elseActions) runList(inst.elseActions);
-          }
-          break;
-        }
-        case 'selectBind': {
-          const pool = inst.candidates ?? obs.roster.frontline
-            .filter((m): m is MemberInstance => !!m && m.isOccupied)
-            .map((m): MemberRef => ({ kind: 'instance', instanceId: m.instanceId }));
-          const matchingIds: string[] = [];
-          for (const ref of pool) {
-            const id = resolveMemberRefInstanceId(ref, obs.roster, bindings);
-            if (!id) continue;
-            if (inst.filter) {
-              const tri = evaluateCondition(inst.filter, obs, { ...bindings, $candidate: id });
-              if (tri === 'unknown') {
-                status = 'paused_unknown';
-                pauseReason = `selectBind_${inst.id}_filter_unknown`;
+            if (inst.defaultBranchId != null) {
+              const defTarget = branchMap.get(inst.defaultBranchId);
+              if (!defTarget) {
+                status = 'paused_error';
+                pauseReason = `branch_${inst.id}_missing_default_${inst.defaultBranchId}`;
                 return;
               }
-              if (tri !== 'true') continue;
-            }
-            matchingIds.push(id);
-          }
-          if (matchingIds.length === 0) {
-            if (inst.onEmpty) runList(inst.onEmpty);
-            else {
-              status = 'paused_error';
-              pauseReason = `selectBind_${inst.id}_empty`;
-            }
-          } else {
-            let chosen = matchingIds[0];
-            if (inst.sortBy) {
-              const metricVal = (id: string): number => {
-                if (inst.sortBy!.metric === 'slot') {
-                  const idx = obs.roster.frontline.findIndex((m) => m?.instanceId === id);
-                  return idx >= 0 ? idx + 1 : 99;
-                }
-                const colorMap = {
-                  usable_buster: 'buster',
-                  usable_arts: 'arts',
-                  usable_quick: 'quick',
-                  usable_total: 'usable',
-                } as const;
-                const attr = colorMap[inst.sortBy!.metric];
-                const d = countCardsDetailed(obs.cards, id, true, attr, undefined, true);
-                return d?.definite ?? -1;
-              };
-              const dir = inst.sortBy.order === 'desc' ? -1 : 1;
-              matchingIds.sort((a, b) => {
-                const diff = (metricVal(a) - metricVal(b)) * dir;
-                if (diff !== 0) return diff;
-                if (inst.tieBreakInstanceIds) {
-                  const ia = inst.tieBreakInstanceIds.indexOf(a);
-                  const ib = inst.tieBreakInstanceIds.indexOf(b);
-                  return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
-                }
-                return 0;
+              branchHits[inst.id] = defTarget.id;
+              obs.executionLog.lastBranchHit[inst.id] = defTarget.id;
+              executedSteps.push({
+                instructionId: inst.id,
+                type: 'branch',
+                detail: { hit: defTarget.id, isDefault: true },
               });
-              chosen = matchingIds[0];
+              runList(defTarget.actions);
+              if (status === 'completed' && !turnEnded && pendingMergeId === null && defTarget.convergeTo) {
+                pendingMergeId = defTarget.convergeTo;
+              }
+            } else {
+              branchHits[inst.id] = 'none';
+              obs.executionLog.lastBranchHit[inst.id] = 'none';
+              executedSteps.push({ instructionId: inst.id, type: 'branch', detail: { hit: 'none' } });
             }
-            bindings[inst.bindKey] = chosen;
-            executedSteps.push({ instructionId: inst.id, type: 'selectBind', detail: { bindKey: inst.bindKey, instanceId: chosen } });
           }
           break;
         }
         case 'orderChange': {
-          const startId = resolveMemberRefInstanceId(inst.starting, obs.roster, bindings);
-          const subId = resolveMemberRefInstanceId(inst.sub, obs.roster, bindings);
+          const startId = resolveMemberRefInstanceId(inst.starting, obs.roster);
+          const subId = resolveMemberRefInstanceId(inst.sub, obs.roster);
           const frontIdx = startId ? obs.roster.frontline.findIndex((m) => m?.instanceId === startId) : -1;
           const backIdx = subId ? obs.roster.backline.findIndex((m) => m?.instanceId === subId) : -1;
           if (frontIdx < 0 || backIdx < 0) {
@@ -1803,6 +2943,7 @@ export function evaluateConditionalTurn(
           obs.roster.frontline[frontIdx] = swappedIn;
           obs.roster.backline[backIdx] = swappedOut;
           obs.orderChanged = true;
+          invalidateHandAspects(null);
           executedSteps.push({
             instructionId: inst.id,
             type: 'orderChange',
@@ -1820,15 +2961,16 @@ export function evaluateConditionalTurn(
           break;
         }
         case 'useSkill': {
-          const actorId = resolveMemberRefInstanceId(inst.actor, obs.roster, bindings);
+          const actorId = resolveMemberRefInstanceId(inst.actor, obs.roster);
           const frontIdx = actorId ? obs.roster.frontline.findIndex((m) => m?.instanceId === actorId) : -1;
           if (frontIdx < 0) {
             status = 'paused_error';
             pauseReason = `useSkill_${inst.id}_actor_not_on_frontline`;
             return;
           }
-          const targetId = inst.target ? resolveMemberRefInstanceId(inst.target, obs.roster, bindings) : null;
+          const targetId = inst.target ? resolveMemberRefInstanceId(inst.target, obs.roster) : null;
           obs.executionLog.confirmedSkills[inst.id] = 'confirmed';
+          invalidateHandAspects(inst.handEffects);
           executedSteps.push({
             instructionId: inst.id,
             type: 'useSkill',
@@ -1837,8 +2979,9 @@ export function evaluateConditionalTurn(
           break;
         }
         case 'masterSkill': {
-          const targetId = inst.target ? resolveMemberRefInstanceId(inst.target, obs.roster, bindings) : null;
+          const targetId = inst.target ? resolveMemberRefInstanceId(inst.target, obs.roster) : null;
           obs.executionLog.confirmedSkills[inst.id] = 'confirmed';
+          invalidateHandAspects(inst.handEffects);
           executedSteps.push({
             instructionId: inst.id,
             type: 'masterSkill',
@@ -1863,19 +3006,94 @@ export function evaluateConditionalTurn(
           }
           obs.executionLog.shuffleCountBattle++;
           obs.executionLog.shuffleCountWave++;
+          invalidateHandAspects(['owners', 'colors', 'usable', 'crit_rates']);
           executedSteps.push({ instructionId: inst.id, type: 'shuffle' });
           break;
         }
         case 'pickCards': {
-          const result = solveCardPick(inst.slots, obs, bindings, inst.preferences ?? ['left_to_right']);
-          if (!result.ok) {
-            status = 'paused_error';
-            pauseReason = result.reason ?? `pickCards_${inst.id}_failed`;
-            return;
+          const pickNeeded = requiredHandAspectsForPickCards(inst);
+          if (pickNeeded.size > 0) {
+            maybeRefreshHand('pickCards', inst.id, pickNeeded);
           }
-          pickedCards = result.picks;
-          turnEnded = true;
-          executedSteps.push({ instructionId: inst.id, type: 'pickCards', detail: { picks: result.picks } });
+
+          let resolved = false;
+          for (const rule of inst.rules ?? []) {
+            if (rule.when) {
+              const tri = evaluateCondition(rule.when, obs);
+              if (tri === 'false') continue;
+              if (tri === 'unknown') {
+                branchHits[inst.id] = 'onUnknown';
+                obs.executionLog.lastBranchHit[inst.id] = 'onUnknown';
+                const handler = inst.onUnknown ?? { policy: 'pause' as const };
+                if (handler.policy === 'fallback' && handler.actions) {
+                  runList(handler.actions);
+                } else {
+                  status = 'paused_unknown';
+                  pauseReason = `pickCards_${inst.id}_rule_${rule.id}_unknown`;
+                }
+                resolved = true;
+                break;
+              }
+            }
+            const result = solveCardPickSelection(rule.pick, obs);
+            if (result.ok) {
+              pickedCards = result.picks;
+              turnEnded = true;
+              branchHits[inst.id] = rule.id;
+              obs.executionLog.lastBranchHit[inst.id] = rule.id;
+              executedSteps.push({
+                instructionId: inst.id,
+                type: 'pickCards',
+                detail: { picks: result.picks, ruleId: rule.id },
+              });
+              resolved = true;
+              break;
+            }
+            if (rule.onUnmatched === 'pause') {
+              branchHits[inst.id] = rule.id;
+              obs.executionLog.lastBranchHit[inst.id] = rule.id;
+              status = 'paused_error';
+              pauseReason = result.reason ?? `pickCards_${inst.id}_rule_${rule.id}_unmatched`;
+              return;
+            }
+          }
+
+          if (!resolved && status === 'completed' && !turnEnded) {
+            const def = inst.defaultPick;
+            if (def.kind === 'standard_auto') {
+              pickedCards = [{ kind: 'auto' }, { kind: 'auto' }, { kind: 'auto' }];
+              turnEnded = true;
+              branchHits[inst.id] = 'default:standard_auto';
+              obs.executionLog.lastBranchHit[inst.id] = 'default:standard_auto';
+              executedSteps.push({
+                instructionId: inst.id,
+                type: 'pickCards',
+                detail: { picks: pickedCards, defaultKind: 'standard_auto' },
+              });
+            } else if (def.kind === 'pause') {
+              branchHits[inst.id] = 'default:pause';
+              obs.executionLog.lastBranchHit[inst.id] = 'default:pause';
+              status = 'paused_error';
+              pauseReason = def.reason || `pickCards_${inst.id}_default_pause`;
+              return;
+            } else {
+              const result = solveCardPickSelection(def.pick, obs);
+              if (!result.ok) {
+                status = 'paused_error';
+                pauseReason = result.reason ?? `pickCards_${inst.id}_default_failed`;
+                return;
+              }
+              pickedCards = result.picks;
+              turnEnded = true;
+              branchHits[inst.id] = 'default:pick';
+              obs.executionLog.lastBranchHit[inst.id] = 'default:pick';
+              executedSteps.push({
+                instructionId: inst.id,
+                type: 'pickCards',
+                detail: { picks: result.picks, defaultKind: 'pick' },
+              });
+            }
+          }
           break;
         }
         case 'callGroup': {
@@ -1900,7 +3118,7 @@ export function evaluateConditionalTurn(
             pauseReason = inst.reason;
             return;
           }
-          const tri = evaluateCondition(inst.condition, obs, bindings);
+          const tri = evaluateCondition(inst.condition, obs);
           if (tri !== 'true') {
             status = tri === 'unknown' ? 'paused_unknown' : inst.action === 'stop_task' ? 'stopped' : 'paused_error';
             pauseReason = inst.reason;
@@ -1920,6 +3138,28 @@ export function evaluateConditionalTurn(
 
   runList(turn.actions);
 
+  const visitedMerges = new Set<string>();
+  while (
+    pendingMergeId !== null &&
+    status === 'completed' &&
+    !turnEnded &&
+    !visitedMerges.has(pendingMergeId)
+  ) {
+    const currentMergeId: string = pendingMergeId;
+    pendingMergeId = null;
+    visitedMerges.add(currentMergeId);
+    const merge = turnMergeMap.get(currentMergeId);
+    if (!merge) {
+      status = 'paused_error';
+      pauseReason = `turn_${turn.id}_missing_merge_${currentMergeId}`;
+      break;
+    }
+    runList(merge.actions);
+    if (status === 'completed' && !turnEnded && pendingMergeId === null && merge.convergeTo) {
+      pendingMergeId = merge.convergeTo;
+    }
+  }
+
   return {
     status,
     pauseReason,
@@ -1929,5 +3169,8 @@ export function evaluateConditionalTurn(
     finalRoster: obs.roster,
     finalBindings: bindings,
     executionLog: obs.executionLog,
+    initialTurnHandCards,
+    freshHandAspects: [...freshHandAspects],
+    handCardsValidForClicking: isAllHandFresh(),
   };
 }
