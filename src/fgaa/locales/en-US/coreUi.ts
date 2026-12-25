@@ -28,9 +28,9 @@ export const coreUiEnUS = {
     resetStorageConfirmDesc: 'Reset the local storage directory back to the default path? Files in the previous directory will not be deleted.',
     battleTrace: {
       debugModeHint:
-        'Only records battle trace logs and screenshots while Debug Mode is enabled (unlimited retention until manually cleared); writes nothing when off.',
+        'Only records battle trace logs and screenshots while Debug Mode is enabled (unlimited retention until manually cleared). Toggling Debug Mode takes effect starting from the next run; runs started with Debug Mode off write nothing.',
       title: 'Battle Trace & Debug Logs',
-      hint: 'Only records recognition, input, and error trace logs and screenshots when Debug Mode is enabled, with unlimited retention until manually cleared. Nothing is written when Debug Mode is off.',
+      hint: 'Only records recognition, input, and error trace logs and screenshots when Debug Mode is enabled (changes take effect starting from the next run; unlimited retention until manually cleared; runs started with Debug Mode off write nothing). Clearing removes battle trace logs and screenshots across all game servers in the current data directory.',
       loading: 'Checking log usage…',
       loadError: 'Failed to read battle trace log stats',
       retry: 'Retry',
@@ -42,7 +42,7 @@ export const coreUiEnUS = {
       clearing: 'Clearing…',
       clearConfirmTitle: 'Clear Battle Trace & Debug Logs',
       clearConfirmDesc:
-        'Delete all stored battle trace logs and debug screenshots ({{files}} log files, {{screenshots}} screenshots, {{size}})? This action cannot be undone.',
+        'Delete all battle trace logs and debug screenshots across all game servers in the current data directory ({{files}} log files, {{screenshots}} screenshots, {{size}})? This action cannot be undone.',
       clearConfirmAction: 'Clear Logs',
       clearCancel: 'Cancel',
       clearedToast: 'Cleared {{count}} files ({{size}} freed)',

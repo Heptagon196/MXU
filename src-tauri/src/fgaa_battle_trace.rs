@@ -8,6 +8,21 @@ use serde::Serialize;
 const TRACE_PREFIX: &str = "trace-";
 const TRACE_SUFFIX: &str = ".jsonl";
 const SCREENSHOTS_SUBDIR: &str = "screenshots";
+const SCREENSHOT_IMAGE_SUFFIX: &str = ".png";
+const SCREENSHOT_CONTEXT_SUFFIX: &str = ".context.json";
+
+fn is_battle_trace_file(name: &str) -> bool {
+    name.starts_with(TRACE_PREFIX) && name.ends_with(TRACE_SUFFIX)
+}
+
+fn is_screenshot_image_file(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(SCREENSHOT_IMAGE_SUFFIX)
+}
+
+fn is_screenshot_artifact_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(SCREENSHOT_IMAGE_SUFFIX) || lower.ends_with(SCREENSHOT_CONTEXT_SUFFIX)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,10 +114,14 @@ fn stats_for_dir(base_dir: &Path) -> Result<BattleTraceStats, String> {
         if !ft.is_file() {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with(TRACE_PREFIX) && name.ends_with(TRACE_SUFFIX) {
-            trace_file_count += 1;
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if !is_battle_trace_file(name) {
+            continue;
         }
+        trace_file_count += 1;
         if let Ok(meta) = entry.metadata() {
             total_bytes = total_bytes.saturating_add(meta.len());
         }
@@ -117,8 +136,14 @@ fn stats_for_dir(base_dir: &Path) -> Result<BattleTraceStats, String> {
                 if !ft.is_file() {
                     continue;
                 }
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.to_ascii_lowercase().ends_with(".png") {
+                let file_name = entry.file_name();
+                let Some(name) = file_name.to_str() else {
+                    continue;
+                };
+                if !is_screenshot_artifact_file(name) {
+                    continue;
+                }
+                if is_screenshot_image_file(name) {
                     screenshot_count += 1;
                 }
                 if let Ok(meta) = entry.metadata() {
@@ -136,9 +161,10 @@ fn stats_for_dir(base_dir: &Path) -> Result<BattleTraceStats, String> {
     })
 }
 
-fn delete_regular_files_in(
+fn delete_matching_regular_files_in(
     dir: &Path,
     canonical_base: &Path,
+    matches: impl Fn(&str) -> bool,
     deleted_files: &mut u64,
     freed_bytes: &mut u64,
 ) -> Result<(), String> {
@@ -159,6 +185,13 @@ fn delete_regular_files_in(
         let entry = entry.map_err(|e| e.to_string())?;
         let ft = entry.file_type().map_err(|e| e.to_string())?;
         if !ft.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if !matches(name) {
             continue;
         }
         let path = entry.path();
@@ -208,15 +241,17 @@ fn clear_dir(base_dir: &Path) -> Result<BattleTraceClearResult, String> {
     let mut deleted_files = 0u64;
     let mut freed_bytes = 0u64;
 
-    delete_regular_files_in(
+    delete_matching_regular_files_in(
         &base_dir.join(SCREENSHOTS_SUBDIR),
         &canonical_base,
+        is_screenshot_artifact_file,
         &mut deleted_files,
         &mut freed_bytes,
     )?;
-    delete_regular_files_in(
+    delete_matching_regular_files_in(
         base_dir,
         &canonical_base,
+        is_battle_trace_file,
         &mut deleted_files,
         &mut freed_bytes,
     )?;
@@ -288,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn stats_and_clear_count_and_remove_only_regular_files_in_trace_and_screenshots() {
+    fn stats_and_clear_count_and_remove_only_recognized_trace_and_screenshot_files() {
         let root = temp_root("populated");
         let dir = battle_trace_dir(&root).unwrap();
         let screenshots = dir.join(SCREENSHOTS_SUBDIR);
@@ -298,26 +333,43 @@ mod tests {
 
         fs::write(dir.join("trace-20261225.jsonl"), b"{\"a\":1}\n").unwrap(); // 8 bytes
         fs::write(dir.join("trace-20261226.jsonl"), b"{\"b\":22}\n").unwrap(); // 9 bytes
-        fs::write(dir.join("notes.txt"), b"1234").unwrap(); // 4 bytes
+        fs::write(dir.join("notes.txt"), b"1234").unwrap(); // unrelated - must be preserved
+        fs::write(dir.join("other.jsonl"), b"{\"x\":0}\n").unwrap(); // missing trace- prefix - preserved
+        fs::write(dir.join("trace-draft.txt"), b"draft").unwrap(); // wrong suffix - preserved
         fs::write(screenshots.join("20261225_0001_attack_timeout.png"), b"PNGDATA123").unwrap(); // 10 bytes
         fs::write(screenshots.join("20261225_0001_attack_timeout.context.json"), b"[]").unwrap(); // 2 bytes
         fs::write(screenshots.join("UPPER.PNG"), b"ABC").unwrap(); // 3 bytes
+        fs::write(screenshots.join("notes.txt"), b"keep-ss-note").unwrap(); // unrelated - preserved
         fs::write(nested_other.join("keep.txt"), b"keep-me").unwrap();
 
+        let expected_bytes = 8 + 9 + 10 + 2 + 3;
         let stats = stats_for_dir(&dir).unwrap();
         assert_eq!(stats.trace_file_count, 2);
         assert_eq!(stats.screenshot_count, 2);
-        assert_eq!(stats.total_bytes, 8 + 9 + 4 + 10 + 2 + 3);
+        assert_eq!(stats.total_bytes, expected_bytes);
 
         let cleared = clear_dir(&dir).unwrap();
-        assert_eq!(cleared.deleted_files, 6);
-        assert_eq!(cleared.freed_bytes, 36);
+        assert_eq!(cleared.deleted_files, 5);
+        assert_eq!(cleared.freed_bytes, expected_bytes);
 
         let after = stats_for_dir(&dir).unwrap();
         assert_eq!(after.trace_file_count, 0);
         assert_eq!(after.screenshot_count, 0);
         assert_eq!(after.total_bytes, 0);
-        // Unrelated nested subdirectory files are not touched.
+
+        // Recognized battle-trace artifacts were deleted.
+        assert!(!dir.join("trace-20261225.jsonl").exists());
+        assert!(!dir.join("trace-20261226.jsonl").exists());
+        assert!(!screenshots.join("20261225_0001_attack_timeout.png").exists());
+        assert!(!screenshots.join("20261225_0001_attack_timeout.context.json").exists());
+        assert!(!screenshots.join("UPPER.PNG").exists());
+
+        // Unrelated files and nested subdirectories are strictly preserved.
+        assert!(dir.join("notes.txt").is_file());
+        assert_eq!(fs::read(dir.join("notes.txt")).unwrap(), b"1234");
+        assert!(dir.join("other.jsonl").is_file());
+        assert!(dir.join("trace-draft.txt").is_file());
+        assert!(screenshots.join("notes.txt").is_file());
         assert!(nested_other.join("keep.txt").is_file());
 
         fs::remove_dir_all(root).unwrap();

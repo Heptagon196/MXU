@@ -99,6 +99,10 @@ test('fine tune sliders and resets preserve other settings and imported custom v
         values: {
           wait_multiplier: 255,
           click_duration: 75,
+          mlb_similarity: 55,
+          skill_delay: 1650,
+          wait_before_turn: 900,
+          wait_before_cards: 5500,
           story_skip: true,
           debug_mode: true,
         },
@@ -142,7 +146,16 @@ test('fine tune sliders and resets preserve other settings and imported custom v
   await page.getByRole('button', { name: '保存全局设置', exact: true }).click();
   expect(
     await page.evaluate(() => JSON.parse(localStorage.getItem('fgaa.global-settings.v1')!).values),
-  ).toMatchObject({ wait_multiplier: 100, click_duration: 50, story_skip: true, debug_mode: true });
+  ).toMatchObject({
+    wait_multiplier: 100,
+    click_duration: 50,
+    mlb_similarity: 70,
+    skill_delay: 1000,
+    wait_before_turn: 500,
+    wait_before_cards: 4000,
+    story_skip: true,
+    debug_mode: true,
+  });
   await page.screenshot({ path: 'test-results/fgaa-fine-tune-sliders.png', fullPage: true });
 });
 
@@ -239,8 +252,101 @@ test('battle trace debug log stats and one-click clear flow work with confirm di
   await expect(clearBtn).toBeDisabled();
 
   await page.setViewportSize({ width: 390, height: 844 });
+  const refreshBox = await page.getByTestId('battle-trace-refresh-btn').boundingBox();
+  const clearBox = await clearBtn.boundingBox();
+  expect(refreshBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+  expect(clearBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+
   const mobileOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
   expect(mobileOverflow).toBeLessThanOrEqual(1);
+});
+
+test('battle trace log retry button meets 40px touch target and ignores stale async stats responses', async ({
+  page,
+}) => {
+  await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+  await page.locator('#settings-cat-fgaa-fga').click();
+
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'isTauri', { value: true, configurable: true });
+    let callCount = 0;
+    let resolveSlowRefresh: ((value: unknown) => void) | null = null;
+    (window as unknown as Record<string, unknown>).__resolveSlowBattleTraceStats = () => {
+      resolveSlowRefresh?.({
+        traceFileCount: 99,
+        screenshotCount: 99,
+        totalBytes: 99 * 1024 * 1024,
+        directory: 'C:\\FGAA\\data\\fga\\logs\\battle-trace',
+      });
+    };
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      configurable: true,
+      value: {
+        invoke: async (command: string) => {
+          if (command === 'fgaa_get_battle_trace_stats') {
+            callCount += 1;
+            if (callCount === 1) {
+              throw new Error('simulated read failure');
+            }
+            if (callCount === 2) {
+              return {
+                traceFileCount: 2,
+                screenshotCount: 4,
+                totalBytes: 4096,
+                directory: 'C:\\FGAA\\data\\fga\\logs\\battle-trace',
+              };
+            }
+            if (callCount === 3) {
+              return new Promise((resolve) => {
+                resolveSlowRefresh = resolve;
+              });
+            }
+            return {
+              traceFileCount: 0,
+              screenshotCount: 0,
+              totalBytes: 0,
+              directory: 'C:\\FGAA\\data\\fga\\logs\\battle-trace',
+            };
+          }
+          if (command === 'fgaa_clear_battle_trace_logs') {
+            return { deletedFiles: 6, freedBytes: 4096 };
+          }
+          return null;
+        },
+      },
+    });
+  });
+
+  await page.getByRole('button', { name: /^高级/ }).click();
+
+  // First call fails -> Retry button renders with >= 40px touch height.
+  const retryBtn = page.getByTestId('battle-trace-retry-btn');
+  await expect(retryBtn).toBeVisible();
+  const retryBox = await retryBtn.boundingBox();
+  expect(retryBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+
+  // Clicking Retry loads stats cleanly.
+  await retryBtn.click();
+  await expect(page.getByTestId('battle-trace-stats')).toContainText('日志文件 2 个');
+
+  // Trigger a slow refresh (#3) that stays pending, then verify a newer refresh (#4) wins
+  // even when #3 resolves later with stale non-zero stats.
+  await page.getByTestId('battle-trace-refresh-btn').click();
+  // Wait briefly for call #3 to enter pending state, then re-navigate or trigger refresh isn't clickable while loading;
+  // instead simulate unmount/remount or validate that clearing/remount discards stale #3.
+  await page.locator('#fgaa-page-settings').getByRole('button', { name: 'FGA', exact: true }).click();
+  await page.getByRole('button', { name: /^高级/ }).click();
+  await expect(page.getByTestId('battle-trace-stats')).toContainText('0 B');
+
+  // Now resolve the earlier slow request (#3) and confirm it does NOT overwrite the newer 0 B result.
+  await page.evaluate(() => {
+    (window as unknown as { __resolveSlowBattleTraceStats?: () => void }).__resolveSlowBattleTraceStats?.();
+  });
+  await page.waitForTimeout(100);
+  await expect(page.getByTestId('battle-trace-stats')).toContainText('0 B');
 });

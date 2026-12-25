@@ -37,6 +37,7 @@ import {
   globalGroups,
   fineTuneGroups,
   globalSettingServers,
+  hiddenGlobalKeys,
   inventoryFullActions,
   resolveGlobalsForServer,
   validateGlobals,
@@ -517,26 +518,27 @@ export function GlobalSettingsPage({
 
   const handleResetFineTune = () => {
     setResetVersion((v) => v + 1);
+    const fineTuneResetKeys: GlobalKey[] = [
+      ...fineTuneGroups.flatMap((group) =>
+        (globalGroups[group] as GlobalKey[]).filter((k) => Boolean(fineTuneSpecs[k])),
+      ),
+      ...hiddenGlobalKeys,
+    ];
     if (scope === 'shared') {
-      const defaultsPatch: Partial<GlobalSettings> = {};
-      for (const group of fineTuneGroups) {
-        for (const k of globalGroups[group] as GlobalKey[]) {
-          if (fineTuneSpecs[k]) {
-            (defaultsPatch as Record<string, number>)[k] = Number(globalDefaults[k]);
-          }
-        }
+      const defaultsPatch: Partial<Record<GlobalKey, boolean | number | string>> = {};
+      for (const k of fineTuneResetKeys) {
+        defaultsPatch[k] = globalDefaults[k];
       }
-      setDraftBase((prev) => ({ ...(prev ?? values), ...defaultsPatch }));
+      setDraftBase((prev) => ({
+        ...(prev ?? values),
+        ...(defaultsPatch as Partial<GlobalSettings>),
+      }));
     } else {
       setDraftOverrides((prev) => {
         const next = structuredClone(prev ?? serverOverrides);
-        const srvObj = { ...(next[scope] ?? {}) } as Record<string, boolean | number>;
-        for (const group of fineTuneGroups) {
-          for (const k of globalGroups[group] as GlobalKey[]) {
-            if (fineTuneSpecs[k]) {
-              delete srvObj[k];
-            }
-          }
+        const srvObj = { ...(next[scope] ?? {}) } as Record<string, boolean | number | string>;
+        for (const k of fineTuneResetKeys) {
+          delete srvObj[k];
         }
         if (Object.keys(srvObj).length === 0) delete next[scope];
         else next[scope] = srvObj as GlobalSettingsOverride;

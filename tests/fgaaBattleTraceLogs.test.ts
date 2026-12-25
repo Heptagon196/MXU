@@ -46,4 +46,25 @@ test('Five-locale coreUi bundles contain identical non-empty globals.battleTrace
       assert.ok(value.trim().length > 0, `${locale}.globals.battleTrace.${key} must be non-empty`);
     }
   }
+
+  // Verify next-run effective timing and all-servers clear scope are communicated across all 5 locales.
+  assert.match(coreUiZhCN.globals.battleTrace.debugModeHint, /下次/);
+  assert.match(coreUiZhCN.globals.battleTrace.hint, /所有区服/);
+  assert.match(coreUiZhCN.globals.battleTrace.clearConfirmDesc, /所有区服/);
+
+  assert.match(coreUiZhTW.globals.battleTrace.debugModeHint, /下次/);
+  assert.match(coreUiZhTW.globals.battleTrace.hint, /所有區服/);
+  assert.match(coreUiZhTW.globals.battleTrace.clearConfirmDesc, /所有區服/);
+
+  assert.match(coreUiEnUS.globals.battleTrace.debugModeHint, /next run/i);
+  assert.match(coreUiEnUS.globals.battleTrace.hint, /all game servers/i);
+  assert.match(coreUiEnUS.globals.battleTrace.clearConfirmDesc, /all game servers/i);
+
+  assert.match(coreUiJaJP.globals.battleTrace.debugModeHint, /次の実行/);
+  assert.match(coreUiJaJP.globals.battleTrace.hint, /全サーバー/);
+  assert.match(coreUiJaJP.globals.battleTrace.clearConfirmDesc, /全サーバー/);
+
+  assert.match(coreUiKoKR.globals.battleTrace.debugModeHint, /다음 실행/);
+  assert.match(coreUiKoKR.globals.battleTrace.hint, /모든 게임 서버/);
+  assert.match(coreUiKoKR.globals.battleTrace.clearConfirmDesc, /모든 게임 서버/);
 });

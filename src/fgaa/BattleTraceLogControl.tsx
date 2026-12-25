@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -23,8 +23,10 @@ export function BattleTraceLogControl() {
   const [clearing, setClearing] = useState(false);
   const [error, setError] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const requestSeqRef = useRef(0);
 
-  const loadStats = useCallback(async () => {
+  const refreshStats = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     if (!isBattleTraceNativeAvailable()) {
       setStats(null);
       setLoading(false);
@@ -35,21 +37,29 @@ export function BattleTraceLogControl() {
     setError(false);
     try {
       const next = await getBattleTraceStats();
+      if (seq !== requestSeqRef.current) return;
       setStats(next);
     } catch {
+      if (seq !== requestSeqRef.current) return;
       setError(true);
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void loadStats();
-  }, [loadStats]);
+    void refreshStats();
+    return () => {
+      requestSeqRef.current += 1;
+    };
+  }, [refreshStats]);
 
   const handleConfirmClear = async () => {
     setConfirmOpen(false);
     setClearing(true);
+    requestSeqRef.current += 1;
     try {
       const result = await clearBattleTraceLogs();
       toast.success(
@@ -58,7 +68,7 @@ export function BattleTraceLogControl() {
           size: formatBattleTraceBytes(result.freedBytes),
         }),
       );
-      await loadStats();
+      await refreshStats();
     } catch {
       toast.error(t('globals.battleTrace.clearFailedToast'));
     } finally {
@@ -95,8 +105,9 @@ export function BattleTraceLogControl() {
                   <span>{t('globals.battleTrace.loadError')}</span>
                   <button
                     type="button"
-                    onClick={() => void loadStats()}
-                    className="font-medium underline hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
+                    onClick={() => void refreshStats()}
+                    data-testid="battle-trace-retry-btn"
+                    className="inline-flex min-h-10 items-center rounded-lg px-2 font-medium underline hover:bg-error/10 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     {t('globals.battleTrace.retry')}
                   </button>
@@ -127,7 +138,8 @@ export function BattleTraceLogControl() {
                   aria-label={t('globals.battleTrace.refreshAria')}
                   title={t('globals.battleTrace.refreshAria')}
                   disabled={loading || clearing}
-                  onClick={() => void loadStats()}
+                  onClick={() => void refreshStats()}
+                  data-testid="battle-trace-refresh-btn"
                   className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border bg-bg-primary text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
