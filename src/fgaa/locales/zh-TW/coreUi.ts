@@ -26,6 +26,28 @@ export const coreUiZhTW = {
     supportServerScopeHint: '各區服獨立儲存助戰截圖，執行時優先讀取目前區服目錄並自動回退至通用目錄。',
     resetStorageConfirmTitle: '恢復預設資料目錄',
     resetStorageConfirmDesc: '確定要將本機資料儲存目錄恢復為預設路徑嗎？不會刪除原目錄中的檔案。',
+    battleTrace: {
+      debugModeHint:
+        '僅在開啟除錯模式時記錄戰鬥追蹤日誌與截圖（不設保留上限，須手動清理）；關閉時絕不寫入任何檔案。',
+      title: '戰鬥追蹤與除錯日誌',
+      hint: '僅在開啟除錯模式時記錄辨識、點擊與異常日誌及截圖，不設保留上限，直到手動清理；關閉除錯模式時不會寫入任何日誌或截圖。',
+      loading: '正在讀取日誌佔用…',
+      loadError: '無法讀取戰鬥追蹤日誌狀態',
+      retry: '重試',
+      nativeOnly: '日誌統計與清理僅在 PC 或 Android 應用內可用。',
+      statsSummary: '日誌檔案 {{files}} 個 · 截圖 {{screenshots}} 張 · 佔用 {{size}}',
+      empty: '目前無戰鬥追蹤日誌與除錯截圖（0 B）',
+      refreshAria: '重新整理戰鬥追蹤日誌統計',
+      clearButton: '清理日誌',
+      clearing: '清理中…',
+      clearConfirmTitle: '清理戰鬥追蹤與除錯日誌',
+      clearConfirmDesc:
+        '確定要刪除全部戰鬥追蹤日誌與除錯截圖嗎？（共 {{files}} 個日誌檔案、{{screenshots}} 張截圖，佔用 {{size}}）此操作無法復原。',
+      clearConfirmAction: '確認清理',
+      clearCancel: '取消',
+      clearedToast: '已清理 {{count}} 個檔案，釋放 {{size}}',
+      clearFailedToast: '清理戰鬥追蹤日誌失敗，請稍後重試。',
+    },
   },
   shell: {
     hostUnavailable: '本機服務暫不可用：{{error}}（唯讀瀏覽與本機草稿仍可用）',

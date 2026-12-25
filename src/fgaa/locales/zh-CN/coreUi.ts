@@ -26,6 +26,28 @@ export const coreUiZhCN = {
     supportServerScopeHint: '各区服独立保存助战截图，运行时优先读取当前区服目录并自动回退到通用目录。',
     resetStorageConfirmTitle: '恢复默认数据目录',
     resetStorageConfirmDesc: '确定要将本地数据存储目录恢复为默认路径吗？不会删除原目录中的文件。',
+    battleTrace: {
+      debugModeHint:
+        '仅在开启调试模式时记录战斗追踪日志与截图（不设保留上限，需手动清理）；关闭时绝不写入任何文件。',
+      title: '战斗追踪与调试日志',
+      hint: '仅在开启调试模式时记录识别、点击与异常日志及截图，不设保留上限，直到手动清理；关闭调试模式时不会写入任何日志或截图。',
+      loading: '正在读取日志占用…',
+      loadError: '无法读取战斗追踪日志状态',
+      retry: '重试',
+      nativeOnly: '日志统计与清理仅在 PC 或 Android 应用内可用。',
+      statsSummary: '日志文件 {{files}} 个 · 截图 {{screenshots}} 张 · 占用 {{size}}',
+      empty: '当前无战斗追踪日志与调试截图（0 B）',
+      refreshAria: '刷新战斗追踪日志统计',
+      clearButton: '清理日志',
+      clearing: '清理中…',
+      clearConfirmTitle: '清理战斗追踪与调试日志',
+      clearConfirmDesc:
+        '确定要删除全部战斗追踪日志与调试截图吗？（共 {{files}} 个日志文件、{{screenshots}} 张截图，占用 {{size}}）此操作不可恢复。',
+      clearConfirmAction: '确认清理',
+      clearCancel: '取消',
+      clearedToast: '已清理 {{count}} 个文件，释放 {{size}}',
+      clearFailedToast: '清理战斗追踪日志失败，请稍后重试。',
+    },
   },
   shell: {
     hostUnavailable: '本地服务暂不可用：{{error}}（只读浏览与本地草稿仍可用）',

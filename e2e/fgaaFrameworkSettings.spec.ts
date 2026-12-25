@@ -9,7 +9,7 @@ test('framework settings share MXU state and preserve unsaved FGA fields across 
   await page.getByRole('button', { name: /^高级/ }).click();
   await page.getByRole('button', { name: /^微调/ }).click();
   await page.getByRole('button', { name: '操作与等待', exact: true }).click();
-  await page.getByLabel('技能等待（毫秒）', { exact: true }).fill('850');
+  await page.getByLabel('等待时间倍率（%）', { exact: true }).fill('130');
   await page.locator('#fgaa-page-settings').getByRole('button', { name: '高级', exact: true }).click();
   await page.locator('#fgaa-page-settings').getByRole('button', { name: 'FGA', exact: true }).last().click();
   await page.getByRole('button', { name: /^存储/ }).click();
@@ -20,7 +20,7 @@ test('framework settings share MXU state and preserve unsaved FGA fields across 
   await page.getByRole('button', { name: /^高级/ }).click();
   await page.getByRole('button', { name: /^微调/ }).click();
   await page.getByRole('button', { name: '操作与等待', exact: true }).click();
-  await expect(page.getByLabel('技能等待（毫秒）', { exact: true })).toHaveValue('850');
+  await expect(page.getByLabel('等待时间倍率（%）', { exact: true })).toHaveValue('130');
 
   const nav = page.locator('#fgaa-page-settings').getByRole('navigation', { name: '设置', exact: true });
   await nav.getByRole('button', { name: '外观', exact: true }).click();
@@ -29,7 +29,7 @@ test('framework settings share MXU state and preserve unsaved FGA fields across 
   await page.getByRole('button', { name: '深色', exact: true }).click();
   await expect(page.locator('html')).toHaveClass(/dark/);
   await nav.getByRole('button', { name: 'FGA', exact: true }).click();
-  await expect(page.getByLabel('技能等待（毫秒）', { exact: true })).toHaveValue('850');
+  await expect(page.getByLabel('等待时间倍率（%）', { exact: true })).toHaveValue('130');
   await page.getByRole('button', { name: '保存全局设置' }).click();
   await page.getByRole('tab', { name: '自动化', exact: true }).click();
   await expect(page.locator('html')).toHaveClass(/dark/);

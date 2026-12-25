@@ -1,0 +1,325 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use serde::Serialize;
+
+const TRACE_PREFIX: &str = "trace-";
+const TRACE_SUFFIX: &str = ".jsonl";
+const SCREENSHOTS_SUBDIR: &str = "screenshots";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BattleTraceStats {
+    pub trace_file_count: u64,
+    pub screenshot_count: u64,
+    pub total_bytes: u64,
+    pub directory: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BattleTraceClearResult {
+    pub deleted_files: u64,
+    pub freed_bytes: u64,
+}
+
+fn resolve_fga_data_dir(root: &Path) -> Result<PathBuf, String> {
+    #[cfg(desktop)]
+    let data = crate::fgaa_data_location::selected(root)?;
+    #[cfg(not(desktop))]
+    let data = root.join("data/fga");
+    Ok(data)
+}
+
+fn ensure_not_symlink_escape(data_dir: &Path, candidate: &Path) -> Result<(), String> {
+    let meta = match fs::symlink_metadata(candidate) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    if meta.file_type().is_symlink() {
+        return Err("Battle trace path must not be a symlink".into());
+    }
+    if meta.is_dir() && data_dir.exists() {
+        let canonical_data = data_dir.canonicalize().map_err(|e| e.to_string())?;
+        let canonical_target = candidate.canonicalize().map_err(|e| e.to_string())?;
+        if !canonical_target.starts_with(&canonical_data) {
+            return Err("Battle trace path escapes data directory".into());
+        }
+    }
+    Ok(())
+}
+
+/// Resolves `<fga_data_dir>/logs/battle-trace` using the exact same FGA data root
+/// as `BattleTraceRecorder.defaultDir(runStorage.dataDirectory())` in `engine/host`.
+pub(crate) fn battle_trace_dir(root: &Path) -> Result<PathBuf, String> {
+    let data = resolve_fga_data_dir(root)?;
+    let logs_dir = data.join("logs");
+    ensure_not_symlink_escape(&data, &logs_dir)?;
+    let trace_dir = logs_dir.join("battle-trace");
+    ensure_not_symlink_escape(&data, &trace_dir)?;
+    Ok(trace_dir)
+}
+
+fn stats_for_dir(base_dir: &Path) -> Result<BattleTraceStats, String> {
+    let directory = base_dir.to_string_lossy().into_owned();
+    let base_meta = match fs::symlink_metadata(base_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(BattleTraceStats {
+                trace_file_count: 0,
+                screenshot_count: 0,
+                total_bytes: 0,
+                directory,
+            });
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if base_meta.file_type().is_symlink() {
+        return Err("Battle trace directory must not be a symlink".into());
+    }
+    if !base_meta.is_dir() {
+        return Ok(BattleTraceStats {
+            trace_file_count: 0,
+            screenshot_count: 0,
+            total_bytes: 0,
+            directory,
+        });
+    }
+
+    let mut trace_file_count = 0u64;
+    let mut screenshot_count = 0u64;
+    let mut total_bytes = 0u64;
+
+    for entry in fs::read_dir(base_dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
+        if !ft.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(TRACE_PREFIX) && name.ends_with(TRACE_SUFFIX) {
+            trace_file_count += 1;
+        }
+        if let Ok(meta) = entry.metadata() {
+            total_bytes = total_bytes.saturating_add(meta.len());
+        }
+    }
+
+    let screenshots_dir = base_dir.join(SCREENSHOTS_SUBDIR);
+    if let Ok(ss_meta) = fs::symlink_metadata(&screenshots_dir) {
+        if !ss_meta.file_type().is_symlink() && ss_meta.is_dir() {
+            for entry in fs::read_dir(&screenshots_dir).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let ft = entry.file_type().map_err(|e| e.to_string())?;
+                if !ft.is_file() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.to_ascii_lowercase().ends_with(".png") {
+                    screenshot_count += 1;
+                }
+                if let Ok(meta) = entry.metadata() {
+                    total_bytes = total_bytes.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+
+    Ok(BattleTraceStats {
+        trace_file_count,
+        screenshot_count,
+        total_bytes,
+        directory,
+    })
+}
+
+fn delete_regular_files_in(
+    dir: &Path,
+    canonical_base: &Path,
+    deleted_files: &mut u64,
+    freed_bytes: &mut u64,
+) -> Result<(), String> {
+    let dir_meta = match fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Ok(());
+    }
+    let canonical_dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    if !canonical_dir.starts_with(canonical_base) {
+        return Err("Refusing to clear directory outside battle-trace root".into());
+    }
+
+    for entry in fs::read_dir(&canonical_dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
+        if !ft.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let canonical_file = match path.canonicalize() {
+            Ok(p) => p,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        if !canonical_file.starts_with(canonical_base) {
+            continue;
+        }
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        match fs::remove_file(&canonical_file) {
+            Ok(()) => {
+                *deleted_files += 1;
+                *freed_bytes = freed_bytes.saturating_add(size);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn clear_dir(base_dir: &Path) -> Result<BattleTraceClearResult, String> {
+    let base_meta = match fs::symlink_metadata(base_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(BattleTraceClearResult {
+                deleted_files: 0,
+                freed_bytes: 0,
+            });
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if base_meta.file_type().is_symlink() {
+        return Err("Battle trace directory must not be a symlink".into());
+    }
+    if !base_meta.is_dir() {
+        return Ok(BattleTraceClearResult {
+            deleted_files: 0,
+            freed_bytes: 0,
+        });
+    }
+
+    let canonical_base = base_dir.canonicalize().map_err(|e| e.to_string())?;
+    let mut deleted_files = 0u64;
+    let mut freed_bytes = 0u64;
+
+    delete_regular_files_in(
+        &base_dir.join(SCREENSHOTS_SUBDIR),
+        &canonical_base,
+        &mut deleted_files,
+        &mut freed_bytes,
+    )?;
+    delete_regular_files_in(
+        base_dir,
+        &canonical_base,
+        &mut deleted_files,
+        &mut freed_bytes,
+    )?;
+
+    Ok(BattleTraceClearResult {
+        deleted_files,
+        freed_bytes,
+    })
+}
+
+#[tauri::command]
+pub async fn fgaa_get_battle_trace_stats() -> Result<BattleTraceStats, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let root = crate::fgaa_storage::storage_root()?;
+        let dir = battle_trace_dir(&root)?;
+        stats_for_dir(&dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn fgaa_clear_battle_trace_logs() -> Result<BattleTraceClearResult, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let root = crate::fgaa_storage::storage_root()?;
+        let dir = battle_trace_dir(&root)?;
+        clear_dir(&dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "fgaa-battle-trace-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn missing_directory_returns_zeros_without_creating_files() {
+        let root = temp_root("missing");
+        let dir = battle_trace_dir(&root).unwrap();
+        assert_eq!(dir, root.join("data/fga").join("logs").join("battle-trace"));
+
+        let stats = stats_for_dir(&dir).unwrap();
+        assert_eq!(stats.trace_file_count, 0);
+        assert_eq!(stats.screenshot_count, 0);
+        assert_eq!(stats.total_bytes, 0);
+        assert!(!dir.exists());
+
+        let cleared = clear_dir(&dir).unwrap();
+        assert_eq!(
+            cleared,
+            BattleTraceClearResult {
+                deleted_files: 0,
+                freed_bytes: 0
+            }
+        );
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn stats_and_clear_count_and_remove_only_regular_files_in_trace_and_screenshots() {
+        let root = temp_root("populated");
+        let dir = battle_trace_dir(&root).unwrap();
+        let screenshots = dir.join(SCREENSHOTS_SUBDIR);
+        let nested_other = dir.join("other-subdir");
+        fs::create_dir_all(&screenshots).unwrap();
+        fs::create_dir_all(&nested_other).unwrap();
+
+        fs::write(dir.join("trace-20261225.jsonl"), b"{\"a\":1}\n").unwrap(); // 8 bytes
+        fs::write(dir.join("trace-20261226.jsonl"), b"{\"b\":22}\n").unwrap(); // 9 bytes
+        fs::write(dir.join("notes.txt"), b"1234").unwrap(); // 4 bytes
+        fs::write(screenshots.join("20261225_0001_attack_timeout.png"), b"PNGDATA123").unwrap(); // 10 bytes
+        fs::write(screenshots.join("20261225_0001_attack_timeout.context.json"), b"[]").unwrap(); // 2 bytes
+        fs::write(screenshots.join("UPPER.PNG"), b"ABC").unwrap(); // 3 bytes
+        fs::write(nested_other.join("keep.txt"), b"keep-me").unwrap();
+
+        let stats = stats_for_dir(&dir).unwrap();
+        assert_eq!(stats.trace_file_count, 2);
+        assert_eq!(stats.screenshot_count, 2);
+        assert_eq!(stats.total_bytes, 8 + 9 + 4 + 10 + 2 + 3);
+
+        let cleared = clear_dir(&dir).unwrap();
+        assert_eq!(cleared.deleted_files, 6);
+        assert_eq!(cleared.freed_bytes, 36);
+
+        let after = stats_for_dir(&dir).unwrap();
+        assert_eq!(after.trace_file_count, 0);
+        assert_eq!(after.screenshot_count, 0);
+        assert_eq!(after.total_bytes, 0);
+        // Unrelated nested subdirectory files are not touched.
+        assert!(nested_other.join("keep.txt").is_file());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+}

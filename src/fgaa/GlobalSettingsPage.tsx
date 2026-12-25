@@ -27,6 +27,7 @@ import { AndroidCaptureSettings } from './AndroidCaptureSettings';
 import { AndroidPrivilegeSettings } from './AndroidPrivilegeSettings';
 import { AndroidRuntimeStatusPanel } from './AndroidRuntimeStatusPanel';
 import { FineTuneField } from './FineTuneField';
+import { BattleTraceLogControl } from './BattleTraceLogControl';
 import { StorageSettings } from './StorageSettings';
 import { useEditorPreferences } from './editorPreferences';
 import { fineTuneSpecs } from './fineTune';
@@ -383,7 +384,9 @@ export function GlobalSettingsPage({
       const subtitle =
         key === 'inventory_full_archive_bond_ce'
           ? t('globals.inventoryHints.archiveBondCe')
-          : undefined;
+          : key === 'debug_mode'
+            ? t('globals.battleTrace.debugModeHint')
+            : undefined;
       return (
         <SettingsSwitchRow
           key={`${scope}:${key}`}
@@ -683,7 +686,16 @@ export function GlobalSettingsPage({
         <SettingsSectionBlock
           title={android ? t('globals.advancedSwitches') : t('globals.groups.advanced')}
         >
-          {advancedKeys.map(renderFieldRow)}
+          {advancedKeys.map((key) =>
+            key === 'debug_mode' ? (
+              <div key={`${scope}:${key}:debug-group`} className="divide-y divide-border/70">
+                {renderFieldRow(key)}
+                <BattleTraceLogControl />
+              </div>
+            ) : (
+              renderFieldRow(key)
+            ),
+          )}
         </SettingsSectionBlock>
       </SettingsPaneLayout>
     );

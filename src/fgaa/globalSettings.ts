@@ -11,7 +11,20 @@ const inventoryFullActionKeys = new Set<GlobalKey>([
   'inventory_full_ce_action',
 ]);
 
-// Follow FGA MoreOptions and FineTune page order. Each persisted field appears once.
+/**
+ * Legacy FGA global keys kept in JSON defaults and wire validation for backwards compatibility,
+ * but hidden from the user-facing Global Settings UI because FGAA supersedes them with visual
+ * MLB detection and adaptive early-exit timing.
+ */
+export const hiddenGlobalKeys = [
+  'mlb_similarity',
+  'skill_delay',
+  'wait_before_turn',
+  'wait_before_cards',
+] as const satisfies readonly GlobalKey[];
+
+// Follow FGA MoreOptions and FineTune page order. Each visible field appears once;
+// superseded keys live in hiddenGlobalKeys while remaining valid in persisted JSON.
 export const globalGroups: Record<string, GlobalKey[]> = {
   battle: [
     'story_skip',
@@ -35,10 +48,10 @@ export const globalGroups: Record<string, GlobalKey[]> = {
   ],
   advanced: ['debug_mode', 'record_screen', 'stage_counter_new'],
   support: ['support_swipes_per_update_x', 'support_max_updates_x'],
-  recognition: ['min_similarity', 'mlb_similarity', 'stage_counter_similarity'],
+  recognition: ['min_similarity', 'stage_counter_similarity'],
   clicks: ['click_wait_time', 'click_duration', 'click_delay'],
   swipes: ['swipe_wait_time', 'swipe_duration', 'swipe_multiplier'],
-  timing: ['skill_delay', 'wait_before_turn', 'wait_before_cards', 'wait_multiplier'],
+  timing: ['wait_multiplier'],
 };
 export const fineTuneGroups = ['support', 'recognition', 'clicks', 'swipes', 'timing'] as const;
 export const settingsKey = 'fgaa.global-settings.v1';

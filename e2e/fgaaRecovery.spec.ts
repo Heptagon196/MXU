@@ -18,28 +18,28 @@ test('global settings can reload after a failed save and restore the previous dr
   await page.getByRole('button', { name: /^高级/ }).click();
   await page.getByRole('button', { name: /^微调/ }).click();
   await page.getByRole('button', { name: '操作与等待', exact: true }).click();
-  const delay = page.getByLabel('技能等待（毫秒）', { exact: true });
-  await delay.fill('900');
+  const multiplier = page.getByLabel('等待时间倍率（%）', { exact: true });
+  await multiplier.fill('145');
   await page.getByRole('button', { name: '保存全局设置' }).click();
   await expect(page.getByRole('status')).toContainText('保存失败');
   await page.evaluate(() => {
     sessionStorage.removeItem('fail-settings-write');
     localStorage.setItem(
       'fgaa.global-settings.v1',
-      JSON.stringify({ version: 1, values: { skill_delay: 750 } }),
+      JSON.stringify({ version: 1, values: { wait_multiplier: 115 } }),
     );
   });
   await page.getByRole('button', { name: '重新读取', exact: true }).click();
-  await expect(delay).toHaveValue('750');
+  await expect(multiplier).toHaveValue('115');
   await page.getByRole('button', { name: '恢复设置草稿', exact: true }).click();
-  await expect(delay).toHaveValue('900');
+  await expect(multiplier).toHaveValue('145');
   await page.getByRole('button', { name: '保存全局设置' }).click();
   await expect(page.getByRole('status')).toHaveText('已保存');
   expect(
     await page.evaluate(
-      () => JSON.parse(localStorage.getItem('fgaa.global-settings.v1')!).values.skill_delay,
+      () => JSON.parse(localStorage.getItem('fgaa.global-settings.v1')!).values.wait_multiplier,
     ),
-  ).toBe(900);
+  ).toBe(145);
 });
 
 test('failed save can reload a newer library and recover the draft as independent copies', async ({

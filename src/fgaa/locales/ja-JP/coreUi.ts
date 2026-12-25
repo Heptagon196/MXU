@@ -26,6 +26,28 @@ export const coreUiJaJP = {
     supportServerScopeHint: 'サーバー別にサポート画像を保存します。実行時は現在のサーバーを優先し、未登録時は共通フォルダを参照します。',
     resetStorageConfirmTitle: '既定のデータディレクトリに戻す',
     resetStorageConfirmDesc: 'ローカルデータ保存先を既定のパスに戻しますか？元のフォルダ内のファイルは削除されません。',
+    battleTrace: {
+      debugModeHint:
+        'デバッグモード有効時のみバトル追跡ログとスクリーンショットを記録します（上限なし・手動削除まで保持）。無効時は一切書き込みません。',
+      title: 'バトル追跡・デバッグログ',
+      hint: 'デバッグモードが有効な場合のみ認識・操作・エラー追跡ログとスクリーンショットを記録し、手動で削除するまで無制限に保持します。無効時は一切保存しません。',
+      loading: 'ログ使用量を確認中…',
+      loadError: 'バトル追跡ログの状態を取得できませんでした',
+      retry: '再試行',
+      nativeOnly: 'ログ統計と削除はデスクトップまたは Android アプリでのみ利用できます。',
+      statsSummary: 'ログ {{files}} 件 · スクリーンショット {{screenshots}} 枚 · {{size}}',
+      empty: '保存されたバトル追跡ログ・デバッグ画像はありません（0 B）',
+      refreshAria: 'バトル追跡ログ統計を更新',
+      clearButton: 'ログを削除',
+      clearing: '削除中…',
+      clearConfirmTitle: 'バトル追跡・デバッグログを削除',
+      clearConfirmDesc:
+        '保存済みのバトル追跡ログとデバッグ用スクリーンショットをすべて削除しますか？（ログ {{files}} 件・スクリーンショット {{screenshots}} 枚・{{size}}）この操作は取り消せません。',
+      clearConfirmAction: '削除する',
+      clearCancel: 'キャンセル',
+      clearedToast: '{{count}} 件のファイルを削除しました（{{size}} 解放）',
+      clearFailedToast: 'バトル追跡ログの削除に失敗しました。時間をおいて再試行してください。',
+    },
   },
   shell: {
     hostUnavailable: 'ローカルホスト利用不可：{{error}}（閲覧とローカル下書きは引き続き利用可能）',

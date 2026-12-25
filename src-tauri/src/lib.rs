@@ -36,6 +36,7 @@ mod task_cancellation;
 mod fgaa_storage;
 mod fgaa_skill_validation;
 mod fgaa_recordings;
+mod fgaa_battle_trace;
 #[cfg(desktop)]
 mod fgaa_data_location;
 mod fgaa_support;
@@ -612,6 +613,8 @@ pub fn run() {
             fgaa_document_storage::fgaa_choose_data_directory,
             fgaa_recordings::fgaa_list_recordings,
             fgaa_recordings::fgaa_open_recording,
+            fgaa_battle_trace::fgaa_get_battle_trace_stats,
+            fgaa_battle_trace::fgaa_clear_battle_trace_logs,
             fgaa_storage::fgaa_read_document,
             fgaa_storage::fgaa_save_document,
             fgaa_skill_validation::fgaa_validate_skill,

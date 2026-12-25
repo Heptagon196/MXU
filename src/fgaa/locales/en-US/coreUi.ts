@@ -26,6 +26,28 @@ export const coreUiEnUS = {
     supportServerScopeHint: 'Store server-specific support images; runtime checks active server first and falls back to Shared.',
     resetStorageConfirmTitle: 'Reset to Default Data Directory',
     resetStorageConfirmDesc: 'Reset the local storage directory back to the default path? Files in the previous directory will not be deleted.',
+    battleTrace: {
+      debugModeHint:
+        'Only records battle trace logs and screenshots while Debug Mode is enabled (unlimited retention until manually cleared); writes nothing when off.',
+      title: 'Battle Trace & Debug Logs',
+      hint: 'Only records recognition, input, and error trace logs and screenshots when Debug Mode is enabled, with unlimited retention until manually cleared. Nothing is written when Debug Mode is off.',
+      loading: 'Checking log usage…',
+      loadError: 'Failed to read battle trace log stats',
+      retry: 'Retry',
+      nativeOnly: 'Log stats and cleanup are only available in the desktop or Android app.',
+      statsSummary: '{{files}} log files · {{screenshots}} screenshots · {{size}}',
+      empty: 'No battle trace logs or debug screenshots stored (0 B)',
+      refreshAria: 'Refresh battle trace log stats',
+      clearButton: 'Clear Logs',
+      clearing: 'Clearing…',
+      clearConfirmTitle: 'Clear Battle Trace & Debug Logs',
+      clearConfirmDesc:
+        'Delete all stored battle trace logs and debug screenshots ({{files}} log files, {{screenshots}} screenshots, {{size}})? This action cannot be undone.',
+      clearConfirmAction: 'Clear Logs',
+      clearCancel: 'Cancel',
+      clearedToast: 'Cleared {{count}} files ({{size}} freed)',
+      clearFailedToast: 'Failed to clear battle trace logs. Please try again.',
+    },
   },
   shell: {
     hostUnavailable: 'Local host unavailable: {{error}} (read-only browsing & local drafts still work)',

@@ -26,6 +26,28 @@ export const coreUiKoKR = {
     supportServerScopeHint: '서버별로 서포트 이미지를 분리 저장하며, 실행 시 현재 서버 폴더를 우선 확인하고 공통 폴더로 자동 폴백합니다.',
     resetStorageConfirmTitle: '기본 데이터 디렉터리로 복원',
     resetStorageConfirmDesc: '로컬 데이터 저장 디렉터리를 기본 경로로 되돌리시겠습니까? 기존 디렉터리의 파일은 삭제되지 않습니다.',
+    battleTrace: {
+      debugModeHint:
+        '디버그 모드가 켜져 있을 때만 전투 추적 로그와 스크린샷을 기록합니다(보관 제한 없음, 수동 삭제 시까지 유지). 꺼져 있을 때는 어떤 파일도 기록하지 않습니다.',
+      title: '전투 추적 및 디버그 로그',
+      hint: '디버그 모드가 켜져 있을 때만 인식·입력·오류 추적 로그와 스크린샷을 기록하며, 수동으로 삭제할 때까지 제한 없이 보관됩니다. 디버그 모드가 꺼져 있으면 아무것도 저장되지 않습니다.',
+      loading: '로그 용량 확인 중…',
+      loadError: '전투 추적 로그 상태를 불러오지 못했습니다',
+      retry: '다시 시도',
+      nativeOnly: '로그 통계 및 정리는 PC 또는 Android 앱에서만 사용할 수 있습니다.',
+      statsSummary: '로그 파일 {{files}}개 · 스크린샷 {{screenshots}}장 · {{size}}',
+      empty: '저장된 전투 추적 로그 및 디버그 스크린샷이 없습니다 (0 B)',
+      refreshAria: '전투 추적 로그 통계 새로고침',
+      clearButton: '로그 정리',
+      clearing: '정리 중…',
+      clearConfirmTitle: '전투 추적 및 디버그 로그 정리',
+      clearConfirmDesc:
+        '저장된 모든 전투 추적 로그와 디버그 스크린샷을 삭제하시겠습니까? (로그 파일 {{files}}개, 스크린샷 {{screenshots}}장, {{size}}) 이 작업은 되돌릴 수 없습니다.',
+      clearConfirmAction: '삭제',
+      clearCancel: '취소',
+      clearedToast: '파일 {{count}}개를 정리하여 {{size}}를 확보했습니다',
+      clearFailedToast: '전투 추적 로그 정리에 실패했습니다. 다시 시도해 주세요.',
+    },
   },
   shell: {
     hostUnavailable: '로컬 호스트 사용 불가: {{error}} (읽기 전용 열람 및 로컬 초안은 사용 가능)',
