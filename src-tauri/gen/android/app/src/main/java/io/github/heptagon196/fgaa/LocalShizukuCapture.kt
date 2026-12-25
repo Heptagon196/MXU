@@ -914,20 +914,22 @@ object LocalShizukuCapture {
 
         val response = LocalShizukuSession.touch(current.generation, args)
         val touchMs = (System.nanoTime() - touchStartNs) / 1_000_000.0
-        android.util.Log.i(
-            "FGAA",
-            String.format(
-                java.util.Locale.US,
-                "LocalShizukuCapture touch ok method=%d contact=%d pos=(%d,%d) size=%dx%d elapsedMs=%.2f",
-                args.method,
-                args.contact,
-                args.x,
-                args.y,
-                args.width,
-                args.height,
-                touchMs,
-            ),
-        )
+        if (args.method != 7 || touchMs >= 25.0) {
+            android.util.Log.i(
+                "FGAA",
+                String.format(
+                    java.util.Locale.US,
+                    "LocalShizukuCapture touch ok method=%d contact=%d pos=(%d,%d) size=%dx%d elapsedMs=%.2f",
+                    args.method,
+                    args.contact,
+                    args.x,
+                    args.y,
+                    args.width,
+                    args.height,
+                    touchMs,
+                ),
+            )
+        }
         val remainingContacts = response.optInt("contacts", 0)
         if (args.method == 8) {
             RunControlsCoordinator.onShizukuTouchContactsUpdated(remainingContacts)

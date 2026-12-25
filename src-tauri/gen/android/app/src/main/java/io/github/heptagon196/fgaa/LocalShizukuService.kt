@@ -51,6 +51,15 @@ class LocalShizukuService(private val context: Context) : ILocalShizukuService.S
     private val writers = mutableSetOf<VirtualFrameTransfer>()
     private var input: VirtualInput? = null
     private val geometryGuard = CaptureGeometryGuard()
+    /**
+     * Dedicated lock serializing all blocking [grabber] operations (`start`, `captureFrame`, `release`).
+     * Strict lock order: ALWAYS acquire [captureLock] BEFORE `synchronized(this)`.
+     * [touch] NEVER acquires [captureLock], so 250-450ms screencaps can never block touch injection.
+     */
+    private val captureLock = Any()
+    @Volatile private var lastScreenCheckMonoMs = 0L
+    @Volatile private var cachedScreenInteractive = true
+    @Volatile private var cachedScreenLocked = false
     private val displayManager: DisplayManager? by lazy {
         context.getSystemService(DisplayManager::class.java)
     }
@@ -64,22 +73,32 @@ class LocalShizukuService(private val context: Context) : ILocalShizukuService.S
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
             if (displayId != Display.DEFAULT_DISPLAY) return
-            synchronized(this@LocalShizukuService) {
-                if (!active) return@synchronized
-                checkAndHandleGeometryChangeLocked(rebuildImmediately = true)
-            }
+            val expectedGen = synchronized(this@LocalShizukuService) {
+                if (!active) return@synchronized null
+                if (detectGeometryChangeLocked() || grabberNeedsRebuild) generation else null
+            } ?: return
+            rebuildGrabberIfNeeded(expectedGen)
         }
     }
 
     init {
         workerHandler.postDelayed({
-            synchronized(this) {
-                if (owner == null) {
-                    releaseLocked()
-                    captureThread.quitSafely()
-                    worker.quitSafely()
-                    System.exit(0)
+            val shouldExit = synchronized(captureLock) {
+                synchronized(this) {
+                    if (owner == null) {
+                        releaseStateLocked()
+                        true
+                    } else {
+                        false
+                    }
+                }.also { exiting ->
+                    if (exiting) runCatching { grabber.release() }
                 }
+            }
+            if (shouldExit) {
+                captureThread.quitSafely()
+                worker.quitSafely()
+                System.exit(0)
             }
         }, 15_000)
     }
@@ -89,138 +108,282 @@ class LocalShizukuService(private val context: Context) : ILocalShizukuService.S
         if (requireLease) check(owner?.isBinderAlive == true) { "Local Shizuku owner disconnected" }
     }
 
-    @Synchronized override fun attach(token: IBinder): String {
+    override fun attach(token: IBinder): String {
         checkCaller(requireLease = false)
-        check(owner == null || owner == token) { "Local Shizuku service already leased" }
-        if (owner == null) {
-            val listener = IBinder.DeathRecipient {
-                synchronized(this) {
-                    if (owner == token) {
-                        releaseLocked()
+        synchronized(this) {
+            check(owner == null || owner == token) { "Local Shizuku service already leased" }
+            if (owner == null) {
+                val listener = IBinder.DeathRecipient {
+                    val died = synchronized(captureLock) {
+                        synchronized(this) {
+                            if (owner == token) {
+                                releaseStateLocked()
+                                true
+                            } else {
+                                false
+                            }
+                        }.also { matched ->
+                            if (matched) runCatching { grabber.release() }
+                        }
+                    }
+                    if (died) {
                         captureThread.quitSafely()
                         worker.quitSafely()
                         System.exit(0)
                     }
                 }
+                token.linkToDeath(listener, 0)
+                owner = token
+                death = listener
             }
-            token.linkToDeath(listener, 0)
-            owner = token
-            death = listener
         }
-        return describeLocked()
+        return buildStatusJson()
     }
 
-    @Synchronized override fun startCapture(requestedTier: Int): String {
+    override fun startCapture(requestedTier: Int): String {
         checkCaller()
         require(requestedTier in 0..3) { "Unsupported capture tier: $requestedTier" }
-        releaseLocked()
-        check(generation < Long.MAX_VALUE) { "Local Shizuku generation exhausted" }
-        generation++
-        preferredTier = requestedTier
-        lastError = ""
-        secureBlocked = false
         val identity = Binder.clearCallingIdentity()
         try {
-            val metrics = readDefaultDisplayGeometry()
-            width = metrics.width
-            height = metrics.height
-            densityDpi = metrics.densityDpi
-            rotation = metrics.rotation
-            frames.set(0)
-            lastFrameAtMs = 0L
-            lastFrameWallMs = 0L
+            synchronized(captureLock) {
+                val metrics = readDefaultDisplayGeometry()
+                val newGen = synchronized(this) {
+                    releaseStateLocked()
+                    check(generation < Long.MAX_VALUE) { "Local Shizuku generation exhausted" }
+                    generation++
+                    preferredTier = requestedTier
+                    lastError = ""
+                    secureBlocked = false
+                    width = metrics.width
+                    height = metrics.height
+                    densityDpi = metrics.densityDpi
+                    rotation = metrics.rotation
+                    frames.set(0)
+                    lastFrameAtMs = 0L
+                    lastFrameWallMs = 0L
+                    generation
+                }
+                runCatching { grabber.release() }
 
-            val startElapsed = SystemClock.elapsedRealtime()
-            val activated = grabber.start(preferredTier, width, height, densityDpi, rotation)
-            grabberNeedsRebuild = false
-            val activateMs = SystemClock.elapsedRealtime() - startElapsed
-            android.util.Log.i(
-                "FGAA",
-                "LocalShizukuService started tier=${activated.tier.name} size=${width}x${height} rot=$rotation activateMs=$activateMs fallbacks=${activated.fallbackReasons}",
-            )
-            active = true
-            geometryGuard.startSession(ControllerSessionKey(generation.toInt(), 0, width, height, rotation))
-            commitFrameLocked(activated.firstFrame)
-            runCatching { displayManager?.registerDisplayListener(displayListener, workerHandler) }
-            return describeLocked()
+                val startElapsed = SystemClock.elapsedRealtime()
+                val activated = grabber.start(requestedTier, metrics.width, metrics.height, metrics.densityDpi, metrics.rotation)
+                val activateMs = SystemClock.elapsedRealtime() - startElapsed
+                android.util.Log.i(
+                    "FGAA",
+                    "LocalShizukuService started tier=${activated.tier.name} size=${metrics.width}x${metrics.height} rot=${metrics.rotation} activateMs=$activateMs fallbacks=${activated.fallbackReasons}",
+                )
+                synchronized(this) {
+                    if (generation == newGen) {
+                        grabberNeedsRebuild = false
+                        active = true
+                        geometryGuard.startSession(ControllerSessionKey(generation.toInt(), 0, width, height, rotation))
+                        commitFrameLocked(activated.firstFrame)
+                        runCatching { displayManager?.registerDisplayListener(displayListener, workerHandler) }
+                    }
+                }
+            }
+            return buildStatusJson()
         } catch (secure: SecureSurfaceException) {
-            lastError = secure.message ?: "FLAG_SECURE protected content"
-            secureBlocked = true
-            releaseLocked()
+            synchronized(captureLock) {
+                synchronized(this) {
+                    lastError = secure.message ?: "FLAG_SECURE protected content"
+                    secureBlocked = true
+                    releaseStateLocked()
+                }
+                runCatching { grabber.release() }
+            }
             throw secure
         } catch (error: Exception) {
-            lastError = error.message ?: "Unable to start local Shizuku capture"
-            releaseLocked()
+            synchronized(captureLock) {
+                synchronized(this) {
+                    lastError = error.message ?: "Unable to start local Shizuku capture"
+                    releaseStateLocked()
+                }
+                runCatching { grabber.release() }
+            }
             throw error
         } finally {
             Binder.restoreCallingIdentity(identity)
         }
     }
 
-    @Synchronized override fun stopCapture(expectedGeneration: Long): String {
+    override fun stopCapture(expectedGeneration: Long): String {
         checkCaller()
-        if (expectedGeneration == generation || expectedGeneration <= 0L) {
-            lastError = ""
-            secureBlocked = false
-            releaseLocked()
-        }
-        return describeLocked()
-    }
-
-    @Synchronized override fun status(): String {
-        checkCaller()
-        val identity = Binder.clearCallingIdentity()
-        try {
-            if (active) {
-                checkAndHandleGeometryChangeLocked(rebuildImmediately = false)
-            }
-            return describeLocked()
-        } finally {
-            Binder.restoreCallingIdentity(identity)
-        }
-    }
-
-    @Synchronized override fun frame(expectedGeneration: Long): ParcelFileDescriptor {
-        checkCaller()
-        check(active && expectedGeneration == generation) {
-            lastError.ifEmpty { "Local Shizuku capture session changed" }
-        }
-        val identity = Binder.clearCallingIdentity()
-        try {
-            if (checkAndHandleGeometryChangeLocked(rebuildImmediately = true)) {
-                // Rebuilt for new geometry; latest frame is refreshed below.
-            }
-            val now = SystemClock.elapsedRealtime()
-            val needsGrab = latest == null || (!grabber.isEventDriven && (now - lastFrameAtMs) >= 60L)
-            if (needsGrab) {
-                try {
-                    val grabbed = grabber.captureFrame(width, height)
-                    secureBlocked = false
+        synchronized(captureLock) {
+            val shouldRelease = synchronized(this) {
+                if (expectedGeneration == generation || expectedGeneration <= 0L) {
                     lastError = ""
-                    commitFrameLocked(grabbed)
-                } catch (secure: SecureSurfaceException) {
-                    // Never disguise an expired stale frame as current screen when FLAG_SECURE is visible.
-                    latest = null
-                    secureBlocked = true
-                    lastError = secure.message ?: "FLAG_SECURE protected screen"
-                    throw secure
+                    secureBlocked = false
+                    releaseStateLocked()
+                    true
+                } else {
+                    false
                 }
             }
-            val snapshot = checkNotNull(latest) { lastError.ifEmpty { "Local Shizuku has no frame yet" } }
-            check(snapshot.generation == expectedGeneration) { "Local Shizuku frame belongs to an expired session" }
-            check(writers.size < 2) { "Too many pending local Shizuku frames" }
-            val transfer = VirtualFrameTransfer(snapshot, workerHandler) { completed ->
-                synchronized(this) { writers.remove(completed) }
+            if (shouldRelease) {
+                runCatching { grabber.release() }
             }
-            writers.add(transfer)
-            transfer.start()
-            return transfer.input
+        }
+        return buildStatusJson()
+    }
+
+    override fun status(): String {
+        checkCaller()
+        val identity = Binder.clearCallingIdentity()
+        try {
+            synchronized(this) {
+                if (active) {
+                    detectGeometryChangeLocked()
+                }
+            }
+            return buildStatusJson()
         } finally {
             Binder.restoreCallingIdentity(identity)
         }
     }
 
-    @Synchronized override fun touch(
+    override fun frame(expectedGeneration: Long): ParcelFileDescriptor {
+        checkCaller()
+        val identity = Binder.clearCallingIdentity()
+        try {
+            val fastTransfer = synchronized(this) {
+                check(active && expectedGeneration == generation) {
+                    lastError.ifEmpty { "Local Shizuku capture session changed" }
+                }
+                detectGeometryChangeLocked()
+                val now = SystemClock.elapsedRealtime()
+                val needsWork = grabberNeedsRebuild ||
+                    latest == null ||
+                    (!grabber.isEventDriven && (now - lastFrameAtMs) >= 60L)
+                if (!needsWork) {
+                    createFrameTransferLocked(expectedGeneration)
+                } else {
+                    null
+                }
+            }
+            if (fastTransfer != null) {
+                return fastTransfer
+            }
+
+            // Perform blocking rebuild / screencap under captureLock WITHOUT holding synchronized(this),
+            // so concurrent touch() calls never stall waiting for captureFrame().
+            synchronized(captureLock) {
+                val plan = synchronized(this) {
+                    check(active && expectedGeneration == generation) {
+                        lastError.ifEmpty { "Local Shizuku capture session changed" }
+                    }
+                    detectGeometryChangeLocked()
+                    val now = SystemClock.elapsedRealtime()
+                    val shouldRebuild = grabberNeedsRebuild
+                    val shouldGrab = !shouldRebuild &&
+                        (latest == null || (!grabber.isEventDriven && (now - lastFrameAtMs) >= 60L))
+                    FrameWorkPlan(
+                        shouldRebuild = shouldRebuild,
+                        shouldGrab = shouldGrab,
+                        preferredTier = preferredTier,
+                        width = width,
+                        height = height,
+                        densityDpi = densityDpi,
+                        rotation = rotation,
+                    )
+                }
+
+                if (plan.shouldRebuild) {
+                    try {
+                        val rebuildStart = SystemClock.elapsedRealtime()
+                        val activated = grabber.start(plan.preferredTier, plan.width, plan.height, plan.densityDpi, plan.rotation)
+                        val rebuildMs = SystemClock.elapsedRealtime() - rebuildStart
+                        android.util.Log.i(
+                            "FGAA",
+                            "LocalShizukuService rebuilt after rotation tier=${activated.tier.name} size=${plan.width}x${plan.height} rot=${plan.rotation} rebuildMs=$rebuildMs fallbacks=${activated.fallbackReasons}",
+                        )
+                        synchronized(this) {
+                            if (active && generation == expectedGeneration &&
+                                width == plan.width && height == plan.height && rotation == plan.rotation
+                            ) {
+                                grabberNeedsRebuild = false
+                                secureBlocked = false
+                                lastError = ""
+                                commitFrameLocked(activated.firstFrame)
+                            }
+                        }
+                    } catch (secure: SecureSurfaceException) {
+                        synchronized(this) {
+                            if (generation == expectedGeneration) {
+                                latest = null
+                                secureBlocked = true
+                                lastError = secure.message ?: "FLAG_SECURE protected screen"
+                            }
+                        }
+                        throw secure
+                    } catch (error: Exception) {
+                        synchronized(this) {
+                            if (generation == expectedGeneration) {
+                                lastError = error.message ?: "Failed to rebuild capture after rotation"
+                            }
+                        }
+                        throw error
+                    }
+                } else if (plan.shouldGrab) {
+                    try {
+                        val grabbed = grabber.captureFrame(plan.width, plan.height)
+                        synchronized(this) {
+                            if (active && generation == expectedGeneration &&
+                                width == plan.width && height == plan.height && rotation == plan.rotation
+                            ) {
+                                secureBlocked = false
+                                lastError = ""
+                                commitFrameLocked(grabbed)
+                            }
+                        }
+                    } catch (secure: SecureSurfaceException) {
+                        synchronized(this) {
+                            if (generation == expectedGeneration) {
+                                // Never disguise an expired stale frame as current screen when FLAG_SECURE is visible.
+                                latest = null
+                                secureBlocked = true
+                                lastError = secure.message ?: "FLAG_SECURE protected screen"
+                            }
+                        }
+                        throw secure
+                    }
+                }
+            }
+
+            return synchronized(this) {
+                check(active && expectedGeneration == generation) {
+                    lastError.ifEmpty { "Local Shizuku capture session changed" }
+                }
+                createFrameTransferLocked(expectedGeneration)
+            }
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+        }
+    }
+
+    private data class FrameWorkPlan(
+        val shouldRebuild: Boolean,
+        val shouldGrab: Boolean,
+        val preferredTier: Int,
+        val width: Int,
+        val height: Int,
+        val densityDpi: Int,
+        val rotation: Int,
+    )
+
+    private fun createFrameTransferLocked(expectedGeneration: Long): ParcelFileDescriptor {
+        val snapshot = checkNotNull(latest) { lastError.ifEmpty { "Local Shizuku has no frame yet" } }
+        check(snapshot.generation == expectedGeneration) { "Local Shizuku frame belongs to an expired session" }
+        check(writers.size < 2) { "Too many pending local Shizuku frames" }
+        val transfer = VirtualFrameTransfer(snapshot, workerHandler) { completed ->
+            synchronized(this) { writers.remove(completed) }
+        }
+        writers.add(transfer)
+        transfer.start()
+        return transfer.input
+    }
+
+    override fun touch(
         expectedGeneration: Long,
         method: Int,
         contact: Int,
@@ -230,52 +393,74 @@ class LocalShizukuService(private val context: Context) : ILocalShizukuService.S
         requestHeight: Int,
     ): String {
         checkCaller()
-        check(active && expectedGeneration == generation) {
-            lastError.ifEmpty { "Local Shizuku capture session changed" }
-        }
         val identity = Binder.clearCallingIdentity()
         try {
-            if (!isScreenInteractiveLocked() || isKeyguardLockedLocked()) {
-                cancelActiveTouchesLocked()
-                error("SCREEN_LOCKED: Display is off or locked; refusing touch injection")
+            val nowMono = SystemClock.elapsedRealtime()
+            // Perform live PowerManager/KeyguardManager IPC on DOWN (method 6) or if cache is >400ms stale;
+            // during an active swipe (MOVE/UP), reuse fresh cached state so per-move latency stays ~1-2ms.
+            val needsLiveScreenCheck = method == 6 || (nowMono - lastScreenCheckMonoMs) >= TOUCH_SCREEN_CHECK_CACHE_MS
+            val interactive: Boolean
+            val locked: Boolean
+            if (needsLiveScreenCheck) {
+                interactive = readScreenInteractive()
+                locked = readKeyguardLocked()
+                cachedScreenInteractive = interactive
+                cachedScreenLocked = locked
+                lastScreenCheckMonoMs = nowMono
+            } else {
+                interactive = cachedScreenInteractive
+                locked = cachedScreenLocked
             }
-            if (checkAndHandleGeometryChangeLocked(rebuildImmediately = true)) {
-                error("Display geometry or orientation changed; touch cancelled")
+
+            val remainingContacts = synchronized(this) {
+                check(active && expectedGeneration == generation) {
+                    lastError.ifEmpty { "Local Shizuku capture session changed" }
+                }
+                if (!interactive || locked) {
+                    cancelActiveTouchesLocked()
+                    error("SCREEN_LOCKED: Display is off or locked; refusing touch injection")
+                }
+                if (method == 6 && detectGeometryChangeLocked()) {
+                    error("Display geometry or orientation changed; touch cancelled")
+                }
+                if (requestWidth != width || requestHeight != height) {
+                    cancelActiveTouchesLocked()
+                    error("Display dimensions changed; touch cancelled")
+                }
+                val validation = geometryGuard.validateInput(
+                    captureSession = expectedGeneration.toInt(),
+                    displayId = 0,
+                    width = requestWidth,
+                    height = requestHeight,
+                    orientation = rotation,
+                )
+                if (validation is GeometryValidation.Rejected) {
+                    cancelActiveTouchesLocked()
+                    error(validation.reason)
+                }
+                val args = LocalTouchArgs().apply {
+                    displayId = 0
+                    width = requestWidth
+                    height = requestHeight
+                    this.method = method
+                    this.contact = contact
+                    this.x = x
+                    this.y = y
+                }
+                val controller = input ?: VirtualInput(
+                    context = context,
+                    displayId = 0,
+                    width = width,
+                    height = height,
+                    allowDefaultDisplay = true,
+                ).also { input = it }
+                controller.touch(args)
+                geometryGuard.updateTouchState(0, controller.contacts, 0)
+                controller.contacts
             }
-            if (requestWidth != width || requestHeight != height) {
-                cancelActiveTouchesLocked()
-                error("Display dimensions changed; touch cancelled")
-            }
-            val validation = geometryGuard.validateInput(
-                captureSession = expectedGeneration.toInt(),
-                displayId = 0,
-                width = requestWidth,
-                height = requestHeight,
-                orientation = rotation,
-            )
-            if (validation is GeometryValidation.Rejected) {
-                cancelActiveTouchesLocked()
-                error(validation.reason)
-            }
-            val args = LocalTouchArgs().apply {
-                displayId = 0
-                width = requestWidth
-                height = requestHeight
-                this.method = method
-                this.contact = contact
-                this.x = x
-                this.y = y
-            }
-            val controller = input ?: VirtualInput(
-                context = context,
-                displayId = 0,
-                width = width,
-                height = height,
-                allowDefaultDisplay = true,
-            ).also { input = it }
-            controller.touch(args)
-            geometryGuard.updateTouchState(0, controller.contacts, 0)
-            return describeLocked()
+            // Return lightweight response (LocalShizukuCapture only consumes `contacts`),
+            // avoiding 20-30ms inspectRunningTasks() IPC on every touch_move.
+            return JSONObject().put("contacts", remainingContacts).toString()
         } catch (failure: ReflectiveOperationException) {
             throw IllegalStateException("Local Shizuku input unavailable: ${failure.javaClass.name}: ${failure.message}", failure)
         } catch (failure: LinkageError) {
@@ -285,13 +470,15 @@ class LocalShizukuService(private val context: Context) : ILocalShizukuService.S
         }
     }
 
-    @Synchronized override fun cancelTouches(expectedGeneration: Long): String {
+    override fun cancelTouches(expectedGeneration: Long): String {
         checkCaller()
-        if (expectedGeneration == generation || expectedGeneration <= 0L) {
-            cancelActiveTouchesLocked()
-            geometryGuard.updateTouchState(0, input?.contacts ?: 0, 0)
+        synchronized(this) {
+            if (expectedGeneration == generation || expectedGeneration <= 0L) {
+                cancelActiveTouchesLocked()
+                geometryGuard.updateTouchState(0, input?.contacts ?: 0, 0)
+            }
         }
-        return describeLocked()
+        return buildStatusJson()
     }
 
     /**
@@ -353,27 +540,37 @@ class LocalShizukuService(private val context: Context) : ILocalShizukuService.S
             .toString()
     }
 
-    @Synchronized override fun destroy() {
+    override fun destroy() {
         val caller = Binder.getCallingUid()
         check(caller == ownerUid || caller == 0 || caller == 2000) { "Unauthorized service shutdown" }
-        releaseLocked()
-        death?.let { owner?.unlinkToDeath(it, 0) }
-        owner = null
-        death = null
+        synchronized(captureLock) {
+            synchronized(this) {
+                releaseStateLocked()
+                death?.let { owner?.unlinkToDeath(it, 0) }
+                owner = null
+                death = null
+            }
+            runCatching { grabber.release() }
+        }
         captureThread.quitSafely()
         worker.quitSafely()
         System.exit(0)
     }
 
     private fun onPushFrame(pushed: GrabbedFrame) {
-        synchronized(this) {
+        val rebuildGen = synchronized(this) {
             if (!active) return
             if (pushed.width != width || pushed.height != height) {
-                checkAndHandleGeometryChangeLocked(rebuildImmediately = true)
-                return
+                detectGeometryChangeLocked()
+                generation
+            } else {
+                secureBlocked = false
+                commitFrameLocked(pushed)
+                null
             }
-            secureBlocked = false
-            commitFrameLocked(pushed)
+        }
+        if (rebuildGen != null) {
+            workerHandler.post { rebuildGrabberIfNeeded(rebuildGen) }
         }
     }
 
@@ -404,50 +601,82 @@ class LocalShizukuService(private val context: Context) : ILocalShizukuService.S
         )
     }
 
-    private fun checkAndHandleGeometryChangeLocked(rebuildImmediately: Boolean): Boolean {
+    private fun detectGeometryChangeLocked(): Boolean {
         val current = runCatching { readDefaultDisplayGeometry() }.getOrNull() ?: return false
         val geometryChanged = current.width != width || current.height != height || current.rotation != rotation
-        if (!geometryChanged && (!rebuildImmediately || !grabberNeedsRebuild)) {
+        if (!geometryChanged) {
             return false
         }
-        if (geometryChanged) {
-            cancelActiveTouchesLocked()
-            input = null
-            latest = null
-            lastFrameAtMs = 0L
-            lastFrameWallMs = 0L
-            writers.toList().forEach { it.cancel("Default display geometry changed") }
-            writers.clear()
+        cancelActiveTouchesLocked()
+        input = null
+        latest = null
+        lastFrameAtMs = 0L
+        lastFrameWallMs = 0L
+        writers.toList().forEach { it.cancel("Default display geometry changed") }
+        writers.clear()
 
-            width = current.width
-            height = current.height
-            densityDpi = current.densityDpi
-            rotation = current.rotation
-            grabberNeedsRebuild = true
+        width = current.width
+        height = current.height
+        densityDpi = current.densityDpi
+        rotation = current.rotation
+        grabberNeedsRebuild = true
 
-            geometryGuard.onGeometryChanged(ControllerSessionKey(generation.toInt(), 0, width, height, rotation))
-        }
-        if (rebuildImmediately && active && grabberNeedsRebuild) {
-            try {
-                val rebuildStart = SystemClock.elapsedRealtime()
-                val activated = grabber.start(preferredTier, width, height, densityDpi, rotation)
-                val rebuildMs = SystemClock.elapsedRealtime() - rebuildStart
-                android.util.Log.i(
-                    "FGAA",
-                    "LocalShizukuService rebuilt after rotation tier=${activated.tier.name} size=${width}x${height} rot=$rotation rebuildMs=$rebuildMs fallbacks=${activated.fallbackReasons}",
-                )
-                grabberNeedsRebuild = false
-                secureBlocked = false
-                lastError = ""
-                commitFrameLocked(activated.firstFrame)
-            } catch (secure: SecureSurfaceException) {
-                secureBlocked = true
-                lastError = secure.message ?: "FLAG_SECURE protected screen"
-            } catch (error: Exception) {
-                lastError = error.message ?: "Failed to rebuild capture after rotation"
+        geometryGuard.onGeometryChanged(ControllerSessionKey(generation.toInt(), 0, width, height, rotation))
+        return true
+    }
+
+    private fun rebuildGrabberIfNeeded(expectedGeneration: Long) {
+        val identity = Binder.clearCallingIdentity()
+        try {
+            synchronized(captureLock) {
+                val plan = synchronized(this) {
+                    if (!active || generation != expectedGeneration || !grabberNeedsRebuild) return
+                    FrameWorkPlan(
+                        shouldRebuild = true,
+                        shouldGrab = false,
+                        preferredTier = preferredTier,
+                        width = width,
+                        height = height,
+                        densityDpi = densityDpi,
+                        rotation = rotation,
+                    )
+                }
+                try {
+                    val rebuildStart = SystemClock.elapsedRealtime()
+                    val activated = grabber.start(plan.preferredTier, plan.width, plan.height, plan.densityDpi, plan.rotation)
+                    val rebuildMs = SystemClock.elapsedRealtime() - rebuildStart
+                    android.util.Log.i(
+                        "FGAA",
+                        "LocalShizukuService rebuilt after rotation tier=${activated.tier.name} size=${plan.width}x${plan.height} rot=${plan.rotation} rebuildMs=$rebuildMs fallbacks=${activated.fallbackReasons}",
+                    )
+                    synchronized(this) {
+                        if (active && generation == expectedGeneration &&
+                            width == plan.width && height == plan.height && rotation == plan.rotation
+                        ) {
+                            grabberNeedsRebuild = false
+                            secureBlocked = false
+                            lastError = ""
+                            commitFrameLocked(activated.firstFrame)
+                        }
+                    }
+                } catch (secure: SecureSurfaceException) {
+                    synchronized(this) {
+                        if (generation == expectedGeneration) {
+                            secureBlocked = true
+                            lastError = secure.message ?: "FLAG_SECURE protected screen"
+                        }
+                    }
+                } catch (error: Exception) {
+                    synchronized(this) {
+                        if (generation == expectedGeneration) {
+                            lastError = error.message ?: "Failed to rebuild capture after rotation"
+                        }
+                    }
+                }
             }
+        } finally {
+            Binder.restoreCallingIdentity(identity)
         }
-        return geometryChanged
     }
 
     private fun cancelActiveTouchesLocked() {
@@ -475,50 +704,66 @@ class LocalShizukuService(private val context: Context) : ILocalShizukuService.S
         }
     }
 
-    private fun isScreenInteractiveLocked(): Boolean =
+    private fun readScreenInteractive(): Boolean =
         runCatching { context.getSystemService(PowerManager::class.java)?.isInteractive ?: true }
             .getOrDefault(true)
 
-    private fun isKeyguardLockedLocked(): Boolean =
+    private fun readKeyguardLocked(): Boolean =
         runCatching { context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked ?: false }
             .getOrDefault(false)
 
-    private fun topForegroundPackageLocked(): String = runCatching {
+    private fun readTopForegroundPackage(): String = runCatching {
         val tasks = VirtualGameLauncher.inspectRunningTasks(context)
         OverlayVisibilityPolicy.selectDefaultDisplayForegroundPackage(tasks)
     }.getOrDefault("")
 
-    private fun describeLocked(): String {
-        val interactive = isScreenInteractiveLocked()
-        val locked = isKeyguardLockedLocked()
-        val fgPkg = if (active) topForegroundPackageLocked() else ""
-        return JSONObject()
-            .put("protocol", 1)
-            .put("uid", Process.myUid())
-            .put("pid", Process.myPid())
-            .put("active", active)
-            .put("generation", generation)
-            .put("displayId", Display.DEFAULT_DISPLAY)
-            .put("tier", grabber.activeTier.name)
-            .put("tierCode", grabber.activeTier.code)
-            .put("width", width)
-            .put("height", height)
-            .put("rotation", rotation)
-            .put("geometryEpoch", geometryGuard.geometryEpoch)
-            .put("awaitingFreshFrame", geometryGuard.awaitingFreshFrame || latest == null)
-            .put("frames", frames.get())
-            .put("lastFrameAtMs", lastFrameAtMs)
-            .put("lastFrameWallMs", lastFrameWallMs)
-            .put("contacts", input?.contacts ?: 0)
-            .put("foregroundPkg", fgPkg)
-            .put("screenInteractive", interactive)
-            .put("screenLocked", locked)
-            .put("secureBlocked", secureBlocked)
-            .put("error", lastError)
-            .toString()
+    /**
+     * Queries PowerManager / KeyguardManager / ActivityTaskManager OUTSIDE `synchronized(this)` so
+     * status heartbeats never block concurrent [touch] calls.
+     */
+    private fun buildStatusJson(): String {
+        val identity = Binder.clearCallingIdentity()
+        try {
+            val isActiveSnapshot = synchronized(this) { active }
+            val interactive = readScreenInteractive()
+            val locked = readKeyguardLocked()
+            val fgPkg = if (isActiveSnapshot) readTopForegroundPackage() else ""
+            cachedScreenInteractive = interactive
+            cachedScreenLocked = locked
+            lastScreenCheckMonoMs = SystemClock.elapsedRealtime()
+            return synchronized(this) {
+                JSONObject()
+                    .put("protocol", 1)
+                    .put("uid", Process.myUid())
+                    .put("pid", Process.myPid())
+                    .put("active", active)
+                    .put("generation", generation)
+                    .put("displayId", Display.DEFAULT_DISPLAY)
+                    .put("tier", grabber.activeTier.name)
+                    .put("tierCode", grabber.activeTier.code)
+                    .put("width", width)
+                    .put("height", height)
+                    .put("rotation", rotation)
+                    .put("geometryEpoch", geometryGuard.geometryEpoch)
+                    .put("awaitingFreshFrame", geometryGuard.awaitingFreshFrame || latest == null)
+                    .put("frames", frames.get())
+                    .put("lastFrameAtMs", lastFrameAtMs)
+                    .put("lastFrameWallMs", lastFrameWallMs)
+                    .put("contacts", input?.contacts ?: 0)
+                    .put("foregroundPkg", fgPkg)
+                    .put("screenInteractive", interactive)
+                    .put("screenLocked", locked)
+                    .put("secureBlocked", secureBlocked)
+                    .put("error", lastError)
+                    .toString()
+            }
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+        }
     }
 
-    private fun releaseLocked() {
+    /** Clears in-memory state under `synchronized(this)`; caller MUST release [grabber] under [captureLock]. */
+    private fun releaseStateLocked() {
         active = false
         runCatching { displayManager?.unregisterDisplayListener(displayListener) }
         cancelActiveTouchesLocked()
@@ -527,7 +772,6 @@ class LocalShizukuService(private val context: Context) : ILocalShizukuService.S
         latest = null
         writers.toList().forEach { it.cancel("Local Shizuku capture stopped") }
         writers.clear()
-        runCatching { grabber.release() }
         width = 0
         height = 0
         rotation = 0
@@ -535,5 +779,9 @@ class LocalShizukuService(private val context: Context) : ILocalShizukuService.S
         frames.set(0)
         lastFrameAtMs = 0L
         lastFrameWallMs = 0L
+    }
+
+    companion object {
+        private const val TOUCH_SCREEN_CHECK_CACHE_MS = 400L
     }
 }
