@@ -186,6 +186,9 @@ export const ugcEnUS = {
       regionGroupAria: 'Filter by server',
       typeGroupAria: 'Filter by type',
       moduleGroupAria: 'Filter by module',
+      aiAdaptParty: 'AI Adapt to My Box',
+      aiAdaptShort: 'AI Adapt',
+      aiAdaptChaldeaTeam: 'AI Adapt Team',
     },
     sanitizer: {
       redactedPath: '[REDACTED_PATH]',

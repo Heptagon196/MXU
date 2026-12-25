@@ -138,6 +138,13 @@ pub(crate) fn set_maa_library_directory(dir: &std::path::Path) -> Result<(), Str
     call_bridge_string_method("setMaaLibraryDirectory", &dir.to_string_lossy())
 }
 
+pub(crate) fn set_avatar_vision_directory(dir: Option<&std::path::Path>) -> Result<(), String> {
+    let payload = dir
+        .map(|d| d.to_string_lossy().to_string())
+        .unwrap_or_default();
+    call_bridge_string_method("setAvatarVisionDirectory", &payload)
+}
+
 fn call_bridge_json_query(method: &str) -> Result<String, String> {
     let bridge = BRIDGE.get().ok_or("FGA Android bridge is not initialized")?;
     let mut env = bridge.vm.attach_current_thread().map_err(|e| e.to_string())?;
@@ -632,8 +639,34 @@ pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_emit(
     if let Err(error) = result { log::error!("FGA Android event failed: {error}"); }
 }
 
+#[no_mangle]
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_effectiveAvatarVisionDir(
+    env: jni::JNIEnv,
+    _object: JObject,
+) -> jni::sys::jstring {
+    crate::avatar_vision_ota::resolve_effective_avatar_vision_dir_default()
+        .and_then(|p| env.new_string(p.to_string_lossy().to_string()).ok())
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_heptagon196_fgaa_NativeFgaBridge_bundledAvatarVisionDir(
+    env: jni::JNIEnv,
+    _object: JObject,
+) -> jni::sys::jstring {
+    crate::avatar_vision_ota::resolve_bundled_avatar_vision_dir_default()
+        .and_then(|p| env.new_string(p.to_string_lossy().to_string()).ok())
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
 fn run(instance: &str, context: &maa_framework::context::Context,
        args: &maa_framework::custom::ActionArgs) -> Result<bool, String> {
+    let _avatar_pin = crate::avatar_vision_ota::AvatarVisionPinGuard::acquire_default(format!(
+        "android-run:{instance}:{}",
+        args.task_id
+    ));
     let bridge = BRIDGE.get().ok_or("FGA Android bridge is not initialized")?;
     let mut env = bridge.vm.attach_current_thread().map_err(|e| e.to_string())?;
     let result = (|| -> jni::errors::Result<bool> {

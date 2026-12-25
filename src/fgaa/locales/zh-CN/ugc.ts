@@ -186,6 +186,9 @@ export const ugcZhCN = {
       regionGroupAria: '按区服筛选',
       typeGroupAria: '按类型筛选',
       moduleGroupAria: '按模块筛选',
+      aiAdaptParty: 'AI 按我的练度平替适配',
+      aiAdaptShort: 'AI 平替适配',
+      aiAdaptChaldeaTeam: 'AI 帮我平替适配',
     },
     sanitizer: {
       redactedPath: '[已脱敏路径]',

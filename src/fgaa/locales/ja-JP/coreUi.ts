@@ -321,6 +321,22 @@ export const coreUiJaJP = {
   logsExtra: {
     incidentsTitle: '中断記録',
     incidentsCompact: '中断',
+    aiAnalyzeLogs: 'AI で異常ログを分析',
+    aiAnalyzeLogsShort: 'AI 分析',
+    aiAnalyzeEntryAria: 'この異常ログを AI で分析',
+    aiAnalyzeDisabledHint: '分析可能な実行ログがありません',
+  },
+  automationAiLoop: {
+    reviewFailureBtn: 'AI で失敗原因を分析',
+    syncToPlanBtn: '育成プランに同期',
+    statsActionsAria: '周回統計の AI 操作',
+    recalcBannerTitle: '直近の周回記録を検出しました（プラン再計算可能）',
+    recalcBannerDescWithDrops: '直近 {{runs}} 周（累計 {{drops}} ドロップ）を「{{plan}}」{{extra}}と照合できます',
+    recalcBannerDescNoDrops: '直近 {{runs}} 周を「{{plan}}」{{extra}}と照合できます',
+    recalcBannerExtraPlans: 'ほか {{count}} 件',
+    recalcBannerAction: 'AI で照合してプランを再計算',
+    recalcBannerDismiss: '今は表示しない',
+    recalcBannerAria: '周回ドロップのプラン再計算案内',
   },
   deviceExtra: {
     connectFailed: '接続に失敗しました',

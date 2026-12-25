@@ -2,6 +2,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getCurrentSystemPrompt, getCurrentTools, type AssistantMessage, type Message, type ToolResultMessage } from '@earendil-works/pi-ai';
 import type { ArtifactStore } from './artifactStore';
 import { estimateTokensRough, type HostProxyTransport } from './hostProxyStream';
+import { inferProviderPreset, lookupModelMetadata } from './modelCatalog';
 import type { AiProviderConfig, ProfileScope } from './types';
 import { tai } from './aiLocaleText';
 
@@ -72,9 +73,45 @@ interface AtomicGroup {
 }
 
 const IMAGE_TOKEN_ESTIMATE = 768;
-const LARGE_TOOL_RESULT_CHAR_THRESHOLD = 1400;
-const ACTIVE_TOOL_RESULT_HARD_CHAR_CAP = 16_000;
-const ACTIVE_TOOL_RESULT_PREVIEW_CHARS = 3_600;
+const LARGE_TOOL_RESULT_MIN_CHAR_THRESHOLD = 1_400;
+const LARGE_TOOL_RESULT_MAX_CHAR_THRESHOLD = 12_000;
+const ACTIVE_TOOL_RESULT_HARD_CHAR_CAP = 120_000;
+const ACTIVE_TOOL_RESULT_PREVIEW_MAX_CHARS = 24_000;
+const DEFAULT_FALLBACK_CONTEXT_WINDOW = 65_536;
+
+/**
+ * Resolves the effective context window for a provider+model:
+ * 1. Explicit user override on `provider.contextWindowTokens`
+ * 2. Real model context window from `modelCatalog` (e.g. 64K / 128K / 200K / 1M)
+ * 3. Configured `defaultWindow` (falling back to 65,536 for modern LLMs)
+ */
+export function resolveEffectiveContextWindow(
+  provider: Pick<AiProviderConfig, 'contextWindowTokens' | 'baseUrl' | 'name' | 'model'>,
+  modelId: string | undefined,
+  defaultWindow = DEFAULT_FALLBACK_CONTEXT_WINDOW,
+): number {
+  if (
+    typeof provider.contextWindowTokens === 'number' &&
+    Number.isFinite(provider.contextWindowTokens) &&
+    provider.contextWindowTokens > 0
+  ) {
+    return Math.max(512, Math.floor(provider.contextWindowTokens));
+  }
+  const effectiveModel = (modelId ?? provider.model ?? '').trim();
+  if (effectiveModel) {
+    const preset = inferProviderPreset(provider);
+    const meta = lookupModelMetadata(effectiveModel, preset?.id);
+    if (
+      meta &&
+      typeof meta.contextWindow === 'number' &&
+      Number.isFinite(meta.contextWindow) &&
+      meta.contextWindow > 0
+    ) {
+      return Math.max(512, Math.floor(meta.contextWindow));
+    }
+  }
+  return Math.max(512, Math.floor(defaultWindow || DEFAULT_FALLBACK_CONTEXT_WINDOW));
+}
 const CONSTRAINT_PATTERN = /(不吃苹果|禁[用止]|绝不|不要|只刷|硬限制|不消耗圣晶石|六加成|6加成|no_sq|no_apple)/i;
 const COMPLETED_ACTION_PATTERN = /(已完成换人|换人已完成|已确认换人|orderChange.*confirmed|已结算|completed_do_not_replay)/i;
 const ARTIFACT_REF_PATTERN = /\bart_[a-z]+_\d+_[0-9a-f]{8}\b/g;
@@ -283,12 +320,21 @@ function applyLocalReduction(
     }
   }
   const activeToolCharCap = opts.budgetTokens
-    ? Math.max(480, Math.min(ACTIVE_TOOL_RESULT_HARD_CHAR_CAP, Math.floor(opts.budgetTokens * 0.85)))
+    ? opts.budgetTokens <= 4_000
+      ? Math.max(480, Math.floor(opts.budgetTokens * 0.85))
+      : Math.max(4_000, Math.min(ACTIVE_TOOL_RESULT_HARD_CHAR_CAP, Math.floor(opts.budgetTokens * 1.5)))
     : ACTIVE_TOOL_RESULT_HARD_CHAR_CAP;
   const activeToolPreviewChars = Math.min(
-    ACTIVE_TOOL_RESULT_PREVIEW_CHARS,
+    ACTIVE_TOOL_RESULT_PREVIEW_MAX_CHARS,
     Math.max(180, Math.floor(activeToolCharCap * 0.45)),
   );
+  const largeToolResultCharThreshold =
+    opts.budgetTokens && opts.budgetTokens > 8_000
+      ? Math.min(
+          LARGE_TOOL_RESULT_MAX_CHAR_THRESHOLD,
+          Math.max(LARGE_TOOL_RESULT_MIN_CHAR_THRESHOLD, Math.floor(opts.budgetTokens * 0.15)),
+        )
+      : LARGE_TOOL_RESULT_MIN_CHAR_THRESHOLD;
 
   // Find latest skills.open index so earlier spent skill instructions can be trimmed
   let latestSkillOpenIdx = -1;
@@ -427,7 +473,7 @@ function applyLocalReduction(
       }
 
       // 2c. Compact historical oversized simulation/inventory/board/log payloads into summary + ArtifactRef
-      if (fullText.length > LARGE_TOOL_RESULT_CHAR_THRESHOLD) {
+      if (fullText.length > largeToolResultCharThreshold) {
         let summary = `${tr.toolName} 返回大体积结果 (${fullText.length} chars)`;
         let refId: string | undefined;
         try {
@@ -566,9 +612,12 @@ export class ContextCompactor {
     return this.checkpoint ? structuredClone(this.checkpoint) : null;
   }
 
-  resolveWindowTokens(provider: AiProviderConfig, defaultWindow: number): number {
-    const raw = provider.contextWindowTokens ?? defaultWindow;
-    return Math.max(512, Math.floor(raw));
+  resolveWindowTokens(
+    provider: AiProviderConfig,
+    defaultWindow: number,
+    modelId?: string,
+  ): number {
+    return resolveEffectiveContextWindow(provider, modelId ?? provider.model, defaultWindow);
   }
 
   resolveInputBudget(opts: ContextCompactionOptions): {
@@ -577,11 +626,15 @@ export class ContextCompactor {
     reserveOutput: number;
     safetyMargin: number;
   } {
-    const windowTokens = this.resolveWindowTokens(opts.provider, opts.defaultContextWindowTokens);
+    const windowTokens = this.resolveWindowTokens(
+      opts.provider,
+      opts.defaultContextWindowTokens,
+      opts.modelId,
+    );
     const reserveOutput =
-      opts.reserveOutputTokens ?? Math.min(2048, Math.max(128, Math.floor(windowTokens * 0.2)));
+      opts.reserveOutputTokens ?? Math.min(8192, Math.max(128, Math.floor(windowTokens * 0.2)));
     const safetyMargin =
-      opts.safetyMarginTokens ?? Math.min(512, Math.max(64, Math.floor(windowTokens * 0.08)));
+      opts.safetyMarginTokens ?? Math.min(2048, Math.max(64, Math.floor(windowTokens * 0.08)));
     const budgetTokens = Math.max(256, windowTokens - reserveOutput - safetyMargin);
     return { windowTokens, budgetTokens, reserveOutput, safetyMargin };
   }

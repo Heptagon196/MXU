@@ -242,6 +242,13 @@ export const laplaceJaJPDict: Record<string, string> = {
   'common.loading': '読み込み中…',
   'common.battlePreview': 'バトルプレビュー',
   'common.targets': '対象',
+  'ai.askOptimize': 'AI に不足改善・調整を相談',
+  'ai.askOptimizeTooltip': '現在の編成・クエスト・シミュレーション履歴を AI に送り、火力や NP 不足を改善',
+  'ai.shortfallTitle': 'この Wave で火力または NP 不足を検出',
+  'ai.shortfallFailed': 'シミュレーション失敗',
+  'ai.shortfallRemainHp': '敵残 HP {{hp}}（残り {{count}} 体）',
+  'ai.shortfallNp': '{{name}} NP {{np}}%（不足 {{deficit}}%）',
+  'ai.shortfallOverTurn': '目標ターンを超過（W{{wave}}/{{totalWaves}} · T{{turn}}）',
 };
 
 export const laplaceJaJP = buildNestedBundle('laplace', laplaceJaJPDict);

@@ -186,6 +186,9 @@ export const ugcJaJP = {
       regionGroupAria: 'サーバーで絞り込み',
       typeGroupAria: '種類で絞り込み',
       moduleGroupAria: 'モジュールで絞り込み',
+      aiAdaptParty: 'AI で手持ちに合わせて代用調整',
+      aiAdaptShort: 'AI 代用調整',
+      aiAdaptChaldeaTeam: 'AI に代用編成を相談',
     },
     sanitizer: {
       redactedPath: '[マスク済みパス]',

@@ -3,6 +3,14 @@ export const globalDefaults = defaults;
 export type GlobalSettings = typeof defaults;
 export type GlobalKey = keyof GlobalSettings;
 export const globalKeys = Object.keys(defaults) as GlobalKey[];
+export const inventoryFullActions = ['stop', 'archive', 'archive_then_burn', 'burn'] as const;
+export type InventoryFullAction = (typeof inventoryFullActions)[number];
+const inventoryFullActionSet = new Set<string>(inventoryFullActions);
+const inventoryFullActionKeys = new Set<GlobalKey>([
+  'inventory_full_servant_action',
+  'inventory_full_ce_action',
+]);
+
 // Follow FGA MoreOptions and FineTune page order. Each persisted field appears once.
 export const globalGroups: Record<string, GlobalKey[]> = {
   battle: [
@@ -18,6 +26,13 @@ export const globalGroups: Record<string, GlobalKey[]> = {
     'skip_servant_face_card_check',
     'treat_support_like_own_servant',
   ],
+  inventory: [
+    'inventory_full_servant_action',
+    'inventory_full_ember_max_rarity',
+    'inventory_full_max_clear_count',
+    'inventory_full_ce_action',
+    'inventory_full_archive_bond_ce',
+  ],
   advanced: ['debug_mode', 'record_screen', 'stage_counter_new'],
   support: ['support_swipes_per_update_x', 'support_max_updates_x'],
   recognition: ['min_similarity', 'mlb_similarity', 'stage_counter_similarity'],
@@ -30,9 +45,13 @@ export const settingsKey = 'fgaa.global-settings.v1';
 export function bounds(key: GlobalKey): [number, number] {
   return key === 'selected_boost_item'
     ? [-1, 3]
-    : key.includes('similarity')
-      ? [0, 100]
-      : [0, 2147483647];
+    : key === 'inventory_full_ember_max_rarity'
+      ? [1, 5]
+      : key === 'inventory_full_max_clear_count'
+        ? [1, 999]
+        : key.includes('similarity')
+          ? [0, 100]
+          : [0, 2147483647];
 }
 export function validateGlobals(value: unknown): GlobalSettings {
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -48,6 +67,9 @@ export function validateGlobals(value: unknown): GlobalSettings {
       const [min, max] = bounds(key);
       if (!Number.isInteger(item) || item < min || item > max)
         throw new Error(`Invalid setting: ${key}`);
+    }
+    if (inventoryFullActionKeys.has(key) && (typeof item !== 'string' || !inventoryFullActionSet.has(item))) {
+      throw new Error(`Invalid setting: ${key}`);
     }
   }
   return merged as GlobalSettings;
@@ -91,7 +113,7 @@ export function validateGlobalOverride(value: unknown): GlobalSettingsOverride {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('Invalid global settings override');
   const data = value as Record<string, unknown>;
-  const cleaned: Record<string, boolean | number> = {};
+  const cleaned: Record<string, boolean | number | string> = {};
   for (const [key, item] of Object.entries(data)) {
     if (item === undefined) continue;
     if (!globalKeys.includes(key as GlobalKey)) throw new Error('Unknown global setting');
@@ -102,7 +124,10 @@ export function validateGlobalOverride(value: unknown): GlobalSettingsOverride {
       if (!Number.isInteger(item) || item < min || item > max)
         throw new Error(`Invalid setting: ${key}`);
     }
-    cleaned[key] = item as boolean | number;
+    if (inventoryFullActionKeys.has(typedKey) && (typeof item !== 'string' || !inventoryFullActionSet.has(item))) {
+      throw new Error(`Invalid setting: ${key}`);
+    }
+    cleaned[key] = item as boolean | number | string;
   }
   return cleaned as GlobalSettingsOverride;
 }

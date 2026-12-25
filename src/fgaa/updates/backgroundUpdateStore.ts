@@ -56,6 +56,7 @@ export function createInitialBackgroundUpdateItems(): Record<
   return {
     chaldea_data: createInitialItemState('chaldea_data'),
     automation_component: createInitialItemState('automation_component'),
+    avatar_vision: createInitialItemState('avatar_vision'),
     models_dev: createInitialItemState('models_dev'),
     ugc_collections: createInitialItemState('ugc_collections'),
     ugc_skills: createInitialItemState('ugc_skills'),

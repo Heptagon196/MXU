@@ -1,9 +1,14 @@
 import type {
+  BattleObservationSnapshot,
   CardColor,
+  CardPickResult,
   CardPickRule,
   CardSlotRequirement,
   MemberRef,
+  ObservedCard,
   PickCardsInstruction,
+  PickedCardChoice,
+  ServantCombatMeta,
 } from './conditionalBattle';
 import type { Formation } from './formation';
 import {
@@ -1826,5 +1831,172 @@ export function buildMaxDamageCardPickForStage(
     primaryAttackerSlot,
     summaryLabel: top1?.order.label ?? 'B → B → B',
     ruleCount: rules.length,
+  };
+}
+
+/**
+ * Runtime Auto-Max-Damage card picker executed inside `evaluateConditionalTurn` when a
+ * `PickCardsInstruction` hits `defaultPick: { kind: 'auto_max_damage', ... }`.
+ *
+ * Evaluates all legal 3-card permutations `P(M, 3)` on the ACTUAL observed dealt hand + usable NPs,
+ * honoring battle-level `forceGrandScore` (and per-member `servantMeta` classId/npColor/isGrand),
+ * card crit rates, and observed class effectiveness (`effective` / `resist`)!
+ */
+export function solveAutoMaxDamageFromObservation(params: {
+  obs: BattleObservationSnapshot;
+  forceGrandScore: boolean;
+  servantMeta?: Record<string, ServantCombatMeta>;
+  /** Optional explicit frontline slots (0..2) whose NPs should be fired; when empty/omitted, auto-uses usable NPs. */
+  explicitNpFrontSlots?: readonly number[];
+  objective?: 'max_min_damage' | 'max_avg_damage';
+}): CardPickResult & { summaryLabel?: string; grandClassApplied?: GrandClassScoreKind | null } {
+  const { obs, forceGrandScore, servantMeta } = params;
+  const objective = params.objective ?? 'max_min_damage';
+  const rawCards = obs.cards;
+  if (!rawCards || rawCards.length === 0) {
+    return { ok: false, picks: [], reason: 'auto_max_damage_missing_hand_cards' };
+  }
+
+  const usableFaceCards = rawCards.filter((c) => c.usable !== false);
+  const frontline = obs.roster.frontline;
+
+  const frontSlotByInstanceId = new Map<string, 0 | 1 | 2>();
+  for (let i = 0; i < 3; i++) {
+    const m = frontline[i];
+    if (m) frontSlotByInstanceId.set(m.instanceId, i as 0 | 1 | 2);
+  }
+
+  // Determine which frontline actors have usable NPs to include
+  const usableNpSlots: (0 | 1 | 2)[] = [];
+  if (params.explicitNpFrontSlots && params.explicitNpFrontSlots.length > 0) {
+    for (const slotIdx of params.explicitNpFrontSlots) {
+      if (slotIdx < 0 || slotIdx > 2) continue;
+      const m = frontline[slotIdx];
+      if (!m) continue;
+      if (obs.npUsable[m.instanceId] === false) continue;
+      if (!usableNpSlots.includes(slotIdx as 0 | 1 | 2)) {
+        usableNpSlots.push(slotIdx as 0 | 1 | 2);
+      }
+    }
+  } else {
+    for (let i = 0; i < 3; i++) {
+      const m = frontline[i];
+      if (m && obs.npUsable[m.instanceId] === true) {
+        usableNpSlots.push(i as 0 | 1 | 2);
+      }
+    }
+  }
+
+  if (usableFaceCards.length + usableNpSlots.length < 3) {
+    return { ok: false, picks: [], reason: 'auto_max_damage_insufficient_usable_cards' };
+  }
+
+  // Build per-frontline analytical servant profiles from servantMeta + observed effectiveness
+  const profiles: AnalyticalServantProfile[] = ([0, 1, 2] as const).map((slotIdx) => {
+    const m = frontline[slotIdx];
+    const meta = m ? servantMeta?.[m.instanceId] : undefined;
+    const actorCards = usableFaceCards.filter((c) => c.ownerInstanceId && frontSlotByInstanceId.get(c.ownerInstanceId) === slotIdx);
+    const hasEffective = actorCards.some((c) => c.effective === true);
+    const hasResist = actorCards.some((c) => c.resist === true);
+    const classAdv = hasEffective ? 2.0 : hasResist ? 0.5 : 1.0;
+
+    const grandActive = Boolean(forceGrandScore || meta?.isGrand);
+    const grandClass = grandActive ? classIdToGrandClass(meta?.classId) : undefined;
+    const npColor: CardColor = meta?.npColor && meta.npColor !== 'unknown' ? meta.npColor : 'buster';
+    const npType = colorToCardType(npColor) || 2;
+    return {
+      actor: slotIdx,
+      name: m?.instanceId ?? `S${slotIdx + 1}`,
+      ...(grandClass ? { grandClass } : {}),
+      atk: grandClass ? 16000 : 14000,
+      classAttackCorrection: classIdToAttackCorrection(meta?.classId),
+      classAdvantage: classAdv,
+      attributeAdvantage: 1.0,
+      attackBuff: 0.4,
+      busterBuff: grandClass ? 0.5 : 0.2,
+      artsBuff: grandClass ? 0.5 : 0.2,
+      quickBuff: grandClass ? 0.5 : 0.2,
+      extraBuff: grandClass ? 2.0 : 0.0,
+      critDamageBuff: 0.5,
+      npDamageBuff: 0.3,
+      npMultiplier: npType === 2 ? 6.0 : npType === 1 ? 9.0 : 12.0,
+      npColor,
+    };
+  });
+
+  // Map observed face cards (keeping exact screen position `card: pos`) + usable NPs
+  const faceByPosition = new Map<number, ObservedCard>();
+  const cardInputs: AnalyticalCardInput[] = [];
+  let anyObservedCrit = false;
+  let allCrit100 = usableFaceCards.length > 0;
+  for (const fc of usableFaceCards) {
+    faceByPosition.set(fc.position, fc);
+    const actor = fc.ownerInstanceId ? (frontSlotByInstanceId.get(fc.ownerInstanceId) ?? 0) : 0;
+    const critRate = typeof fc.critRate === 'number' && Number.isFinite(fc.critRate) ? fc.critRate : 0;
+    if (critRate > 0) anyObservedCrit = true;
+    if (critRate < 100) allCrit100 = false;
+    cardInputs.push({
+      actor,
+      card: fc.position,
+      color: fc.color !== 'unknown' ? fc.color : 'buster',
+      critRate,
+    });
+  }
+  for (const npSlot of usableNpSlots) {
+    cardInputs.push({
+      actor: npSlot,
+      card: 'np',
+      color: profiles[npSlot].npColor ?? 'buster',
+    });
+  }
+
+  const grandBattle = forceGrandScore || profiles.some((p) => Boolean(p.grandClass));
+  const critMode: CardOrderCritMode = !anyObservedCrit
+    ? 'none'
+    : objective === 'max_avg_damage'
+      ? 'expected_crit'
+      : allCrit100
+        ? 'guaranteed_only'
+        : 'expected_crit';
+
+  const report = rankCardOrdersAnalytical({
+    servants: profiles,
+    cards: cardInputs,
+    starsAvailable: allCrit100 ? 50 : undefined,
+    grandBattle,
+    objective,
+    critMode,
+    minNpCount: Math.min(3, usableNpSlots.length),
+    topK: 1,
+  });
+
+  const best = report.topOrders[0];
+  if (!best) {
+    return { ok: false, picks: [], reason: 'auto_max_damage_no_valid_permutation' };
+  }
+
+  const picks: PickedCardChoice[] = [];
+  for (const chosen of best.cards) {
+    if (chosen.card === 'np') {
+      const m = frontline[chosen.actor];
+      if (!m) return { ok: false, picks: [], reason: 'auto_max_damage_missing_np_member' };
+      picks.push({ kind: 'np', frontSlot: chosen.actor, member: m });
+    } else {
+      const fc = faceByPosition.get(chosen.card);
+      if (!fc) return { ok: false, picks: [], reason: 'auto_max_damage_missing_face_card' };
+      picks.push({ kind: 'face', position: fc.position, card: fc });
+    }
+  }
+
+  const primaryGrand =
+    (usableNpSlots[0] !== undefined ? profiles[usableNpSlots[0]]?.grandClass : null) ??
+    profiles.find((p) => p.grandClass)?.grandClass ??
+    null;
+
+  return {
+    ok: picks.length === 3,
+    picks,
+    summaryLabel: best.label,
+    grandClassApplied: primaryGrand,
   };
 }

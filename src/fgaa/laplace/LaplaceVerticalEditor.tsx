@@ -26,10 +26,15 @@ import {
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { CheckboxInput, SwitchInput } from '@/components/FormControls';
 import { ModalDialog, ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
+import {
+  buildLaplaceShortfallPrompt,
+  detectLaplaceShortfalls,
+} from '../ai/aiContextPrompts';
 import type { FgaConfig } from '../battleLibrary';
 import { chaldeaConfigKey, readChaldeaConfig } from '../chaldeaConfig';
 import { CARD_META, FgoAssetImage } from '../FgoAssetImage';
 import { partyEditorConfigKey } from '../partyEditorConfig';
+import { useShellNavigationStore } from '../shellNavigationStore';
 import {
   buildChaldeaShareDeepLink,
   convertBattleTraceToDraft,
@@ -584,6 +589,28 @@ export function LaplaceVerticalEditor({
   const hasCritInTrace = trace.some(
     (entry) => entry.action.kind === 'attack' && entry.action.cards.some((c) => c.critical),
   );
+  const shortfall = useMemo(
+    () => detectLaplaceShortfalls(snapshot, trace),
+    [snapshot, trace],
+  );
+  const hasShortfallOrError = shortfall.hasShortfall || Boolean(error);
+  const handleAskAi = (focus: 'general' | 'shortfall') => {
+    const prompt = buildLaplaceShortfallPrompt({
+      snapshot,
+      formation: store.formation,
+      questRef: store.questRef,
+      region: store.region,
+      environment,
+      trace,
+      configName: name,
+      errorMessage: error,
+      focus,
+    });
+    if (asModal) {
+      onClose?.();
+    }
+    useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
+  };
   const subModalZIndex = asModal ? 'z-[1320]' : 'z-50';
 
   const content = (
@@ -677,6 +704,20 @@ export function LaplaceVerticalEditor({
             <span>{t('laplace.writeback.savePhase3')}</span>
           </button>
         )}
+
+        {/* Ask AI to fix gap / optimize current Laplace simulation */}
+        <button
+          type="button"
+          data-testid="laplace-toolbar-ask-ai-btn"
+          disabled={!active && !snapshot && !store.formation}
+          aria-label={t('laplace.ai.askOptimize')}
+          title={t('laplace.ai.askOptimizeTooltip')}
+          onClick={() => handleAskAi(hasShortfallOrError ? 'shortfall' : 'general')}
+          className="inline-flex min-h-[40px] sm:min-h-[32px] min-w-[40px] sm:min-w-0 items-center justify-center gap-1.5 rounded-lg border border-accent/40 bg-accent/12 px-2.5 py-1.5 text-xs font-semibold text-accent hover:bg-accent/20 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <Sparkles size={14} className="shrink-0" />
+          <span className="hidden sm:inline">{t('laplace.ai.askOptimize')}</span>
+        </button>
 
         {/* Open in Chaldea App (Deep Link) */}
         <button
@@ -1225,15 +1266,81 @@ export function LaplaceVerticalEditor({
               aria-label={t('laplace.recorder.title')}
               data-testid="laplace-recorder-panel"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="flex items-center gap-1.5 text-xs font-bold text-text-primary">
                   <History size={14} className="text-accent" />
                   <span>{t('laplace.recorder.title')}</span>
                 </h3>
-                <span className="text-[11px] text-text-muted">
-                  {t('laplace.recorder.stepCount', { count: store.traceLength })}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] text-text-muted">
+                    {t('laplace.recorder.stepCount', { count: store.traceLength })}
+                  </span>
+                  {!hasShortfallOrError && (
+                    <button
+                      type="button"
+                      data-testid="laplace-result-ask-ai-btn"
+                      onClick={() => handleAskAi('general')}
+                      className="inline-flex min-h-[40px] sm:min-h-[30px] items-center justify-center gap-1 rounded-lg border border-accent/35 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent transition hover:bg-accent/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      <Sparkles size={13} className="shrink-0" />
+                      <span>{t('laplace.ai.askOptimize')}</span>
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {hasShortfallOrError && (
+                <div
+                  data-testid="laplace-shortfall-ai-banner"
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-200">
+                      <AlertTriangle size={14} className="shrink-0" />
+                      <span>{t('laplace.ai.shortfallTitle')}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] text-text-secondary">
+                      {shortfall.failed && <span>{t('laplace.ai.shortfallFailed')}</span>}
+                      {shortfall.survivingEnemies.length > 0 && (
+                        <span>
+                          {t('laplace.ai.shortfallRemainHp', {
+                            hp: shortfall.totalRemainingHp.toLocaleString(),
+                            count: shortfall.survivingEnemies.length,
+                          })}
+                        </span>
+                      )}
+                      {shortfall.npShortfalls.map((npItem) => (
+                        <span key={`np-gap-${npItem.slot}`}>
+                          {t('laplace.ai.shortfallNp', {
+                            name: npItem.name,
+                            np: npItem.npPercent.toFixed(2),
+                            deficit: npItem.deficitPercent.toFixed(2),
+                          })}
+                        </span>
+                      ))}
+                      {shortfall.overWaveTurn && (
+                        <span>
+                          {t('laplace.ai.shortfallOverTurn', {
+                            wave: snapshot.wave,
+                            totalWaves: snapshot.totalWaves,
+                            turn: snapshot.turn,
+                          })}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="laplace-result-ask-ai-btn"
+                    onClick={() => handleAskAi('shortfall')}
+                    className="inline-flex min-h-[40px] sm:min-h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-xl accent-action px-3.5 py-1.5 text-xs font-semibold shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <Sparkles size={14} className="shrink-0" />
+                    <span>{t('laplace.ai.askOptimize')}</span>
+                  </button>
+                </div>
+              )}
 
               {snapshot.recorder.length === 0 ? (
                 <p className="text-xs text-text-muted">{t('laplace.recorder.empty')}</p>

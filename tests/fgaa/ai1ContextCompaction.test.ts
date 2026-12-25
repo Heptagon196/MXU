@@ -6,6 +6,7 @@ import { FgaaAiOrchestrator } from '../../src/fgaa/ai/agentOrchestrator';
 import {
   ContextCompactor,
   ContextOverflowPausedError,
+  resolveEffectiveContextWindow,
 } from '../../src/fgaa/ai/contextCompactor';
 import { createOpenAiHttpTransport } from '../../src/fgaa/ai/hostProxyStream';
 import { registerVerifyBattleTools } from '../../src/fgaa/ai/verifyBattleTools';
@@ -813,4 +814,76 @@ test('AI-1 compaction regression: empty summarizer response never commits empty 
     JSON.stringify(recoveredOut).includes('重要历史消息_0'),
     'corrupted empty-summary checkpoint must be ignored so earlier raw messages are preserved',
   );
+});
+
+test('AI-1 compaction: resolves real modelCatalog context window when provider.contextWindowTokens is null and preserves large tool results without artificial 16K truncation', async () => {
+  const deepseekProvider: AiProviderConfig = {
+    id: 'p_ds',
+    name: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-flash',
+    models: ['deepseek-flash'],
+    allowAccountSummary: false,
+    supportsTools: true,
+    supportsVision: null,
+    contextWindowTokens: null,
+    hasApiKey: true,
+    apiKeyHint: '****1234',
+  };
+
+  // Must automatically resolve real catalog window (1,048,576) instead of throttling to legacy 16,384
+  const resolved = resolveEffectiveContextWindow(deepseekProvider, 'deepseek-flash', 16384);
+  assert(resolved >= 128_000, `expected real catalog window >= 128k, got ${resolved}`);
+
+  // Explicit user override must still win
+  assert.equal(
+    resolveEffectiveContextWindow({ ...deepseekProvider, contextWindowTokens: 32768 }, 'deepseek-flash', 65536),
+    32768,
+  );
+
+  // Unknown custom model falls back to configured defaultWindow (65536)
+  assert.equal(
+    resolveEffectiveContextWindow(
+      { ...deepseekProvider, name: 'CustomLocal', baseUrl: 'http://127.0.0.1:11434/v1', model: 'my-unknown-model' },
+      'my-unknown-model',
+      65536,
+    ),
+    65536,
+  );
+
+  // A 22 KB active tool result + prior 6 KB tool result must pass completely untouched under 1M window
+  const scope: ProfileScope = { profileId: 'acc_real_win', region: 'CN' };
+  const orchestrator = new FgaaAiOrchestrator();
+  const compactor = new ContextCompactor();
+  const payload22k = JSON.stringify({ status: 'ok', data: { events: Array.from({ length: 80 }, (_, i) => ({ id: i, name: `活动_${i}_${'x'.repeat(220)}` })) } });
+  const msgs: AgentMessage[] = [
+    { role: 'system', content: 'sys', timestamp: 0 },
+    { role: 'user', content: '未来最值得刷的活动是什么？', timestamp: 1 },
+    {
+      role: 'toolResult',
+      toolCallId: 'tc_cal_1',
+      toolName: 'calendar.search',
+      content: [{ type: 'text', text: payload22k }],
+      isError: false,
+      timestamp: 2,
+    } as AgentMessage,
+  ];
+  const out = await compactor.transform(msgs, {
+    enabled: true,
+    scope,
+    provider: deepseekProvider,
+    modelId: 'deepseek-flash',
+    defaultContextWindowTokens: 16384,
+    allowImages: false,
+    artifacts: orchestrator.artifacts,
+    transport: {
+      chat: async () => {
+        throw new Error('must not summarize under 1M window');
+      },
+    },
+  });
+  assert.equal(compactor.stats.localReductionsApplied, 0);
+  assert.equal(compactor.stats.summaryCalls, 0);
+  assert(compactor.stats.lastBudgetTokens > 100_000);
+  assert(JSON.stringify(out).includes('活动_79_'), 'full 22KB tool result must remain intact');
 });

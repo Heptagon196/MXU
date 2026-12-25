@@ -11,6 +11,14 @@ import {
 import { ArtifactStore } from '../src/fgaa/ai/artifactStore';
 import { HostToolRegistry } from '../src/fgaa/ai/toolRegistry';
 import { registerVerifyBattleTools } from '../src/fgaa/ai/verifyBattleTools';
+import {
+  CONDITIONAL_BATTLE_VERSION,
+  evaluateConditionalTurn,
+  readConditionalBattlePlan,
+  type BattleObservationSnapshot,
+  type ConditionalBattlePlan,
+} from '../src/fgaa/conditionalBattle';
+import { evaluateConditionalPlanSuccessRate } from '../src/fgaa/handProbability';
 import type { LaplaceWorkerClient } from '../src/fgaa/laplace/laplaceWorkerClient';
 import type { BattleSnapshot, BattleStepAction } from '../src/fgaa/laplace/types';
 
@@ -574,4 +582,118 @@ test('buildMaxDamageCardPickForStage works with zero battle map and respects for
     liveRes.liveSelectedCards?.map((c) => `${c.actor}:${c.card}`),
     ['1:3', '1:4'],
   );
+});
+
+test('runtime PickCards node defaultPick=auto_max_damage dynamically solves dealt hands and obeys battle-wide forceGrandScore', () => {
+  const basePlan: ConditionalBattlePlan = {
+    version: CONDITIONAL_BATTLE_VERSION,
+    forceGrandScore: true,
+    servantMeta: {
+      'slot-1': { classId: 1, npColor: 'arts', isGrand: false },
+      'slot-2': { classId: 1, npColor: 'quick', isGrand: false },
+      'slot-3': { classId: 1, npColor: 'arts', isGrand: false },
+    },
+    turns: [
+      {
+        id: 't1',
+        wave: 1,
+        turn: 1,
+        actions: [
+          {
+            id: 'pick-runtime-max',
+            type: 'pickCards',
+            rules: [],
+            defaultPick: {
+              kind: 'auto_max_damage',
+              nps: [{ kind: 'frontSlot', slot: 2 }],
+              objective: 'max_min_damage',
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  // Schema reader validates forceGrandScore + servantMeta + auto_max_damage cleanly
+  const parsed = readConditionalBattlePlan(basePlan);
+  assert.equal(parsed.kind, 'ready');
+
+  const makeObs = (cards: BattleObservationSnapshot['cards']): BattleObservationSnapshot => ({
+    progress: { totalTurn: 1, waveTurn: 1, wave: 1, justChangedWave: true, stillInPrevWave: false, followUpTurn: false },
+    roster: {
+      frontline: [
+        { instanceId: 'slot-1', svtId: 105400, memberType: 'own', isSupport: false, identityKnown: true, isOccupied: true, initialSlot: 0 },
+        { instanceId: 'slot-2', svtId: 105600, memberType: 'player_support', isSupport: true, identityKnown: true, isOccupied: true, initialSlot: 1 },
+        { instanceId: 'slot-3', svtId: 103600, memberType: 'own', isSupport: false, identityKnown: true, isOccupied: true, initialSlot: 2 },
+      ],
+      backline: [null, null, null],
+      retreated: [],
+    },
+    orderChanged: false,
+    cards,
+    npUsable: { 'slot-1': false, 'slot-2': true, 'slot-3': false },
+    executionLog: {
+      executedGroups: {},
+      lastBranchHit: {},
+      confirmedSkills: {},
+      followUpCount: 0,
+      shuffleCountBattle: 0,
+      shuffleCountWave: 0,
+    },
+  });
+
+  // Hand 1: Medusa has A (pos 1) + B (pos 3) -> with battle-wide forceGrandScore=true, runtime MUST pick A -> B -> NP(Q)!
+  const abHand = [
+    { position: 0, ownerInstanceId: 'slot-1', color: 'arts' as const, usable: true, critRate: 100 },
+    { position: 1, ownerInstanceId: 'slot-2', color: 'arts' as const, usable: true, critRate: 100 },
+    { position: 2, ownerInstanceId: 'slot-3', color: 'arts' as const, usable: true, critRate: 100 },
+    { position: 3, ownerInstanceId: 'slot-2', color: 'buster' as const, usable: true, critRate: 100 },
+    { position: 4, ownerInstanceId: 'slot-1', color: 'quick' as const, usable: true, critRate: 100 },
+  ];
+  const grandRes = evaluateConditionalTurn(basePlan, 0, makeObs(abHand));
+  assert.equal(grandRes.status, 'completed');
+  assert.equal(grandRes.pickedCards?.length, 3);
+  assert.equal(grandRes.pickedCards![0].kind, 'face');
+  assert.equal((grandRes.pickedCards![0] as { kind: 'face'; position: number }).position, 1); // A
+  assert.equal(grandRes.pickedCards![1].kind, 'face');
+  assert.equal((grandRes.pickedCards![1] as { kind: 'face'; position: number }).position, 3); // B
+  assert.equal(grandRes.pickedCards![2].kind, 'np'); // NP 3rd!
+
+  // Flip ONLY battle-wide forceGrandScore=false -> exact same runtime node switches to NP(Q) -> A -> B!
+  const normalPlan: ConditionalBattlePlan = { ...basePlan, forceGrandScore: false };
+  const normalRes = evaluateConditionalTurn(normalPlan, 0, makeObs(abHand));
+  assert.equal(normalRes.status, 'completed');
+  assert.equal(normalRes.pickedCards![0].kind, 'np'); // NP 1st!
+  assert.equal((normalRes.pickedCards![1] as { kind: 'face'; position: number }).position, 1); // A
+  assert.equal((normalRes.pickedCards![2] as { kind: 'face'; position: number }).position, 3); // B
+
+  // Hand 2: Medusa has Q (pos 2) + A (pos 4) with forceGrandScore=true -> runtime picks Q -> A -> NP(Q)!
+  const aqHand = [
+    { position: 0, ownerInstanceId: 'slot-1', color: 'arts' as const, usable: true, critRate: 100 },
+    { position: 1, ownerInstanceId: 'slot-3', color: 'buster' as const, usable: true, critRate: 100 },
+    { position: 2, ownerInstanceId: 'slot-2', color: 'quick' as const, usable: true, critRate: 100 },
+    { position: 3, ownerInstanceId: 'slot-1', color: 'quick' as const, usable: true, critRate: 100 },
+    { position: 4, ownerInstanceId: 'slot-2', color: 'arts' as const, usable: true, critRate: 100 },
+  ];
+  const aqGrand = evaluateConditionalTurn(basePlan, 0, makeObs(aqHand));
+  assert.equal(aqGrand.status, 'completed');
+  assert.equal((aqGrand.pickedCards![0] as { kind: 'face'; position: number }).position, 2); // Q
+  assert.equal((aqGrand.pickedCards![1] as { kind: 'face'; position: number }).position, 4); // A
+  assert.equal(aqGrand.pickedCards![2].kind, 'np'); // NP 3rd!
+
+  // Full 3,003-hand enumeration works cleanly with runtime auto_max_damage node (100% hand coverage)!
+  const enumReport = evaluateConditionalPlanSuccessRate({
+    plan: basePlan,
+    turnIndex: 0,
+    roster: makeObs(abHand).roster,
+    servantDecks: {
+      'slot-1': ['quick', 'arts', 'arts', 'buster', 'buster'],
+      'slot-2': ['quick', 'quick', 'quick', 'arts', 'buster'],
+      'slot-3': ['quick', 'arts', 'arts', 'buster', 'buster'],
+    },
+    npUsable: { 'slot-1': false, 'slot-2': true, 'slot-3': false },
+  });
+  assert.equal(enumReport.totalHands, 3003);
+  assert.equal(enumReport.completedHands, 3003);
+  assert.equal(enumReport.handCoverageRate, 1);
 });

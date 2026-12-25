@@ -5,6 +5,7 @@ import {
   type MemberInstance,
   type RosterSnapshot,
 } from './actionRoster';
+import { solveAutoMaxDamageFromObservation } from './cardOrderOptimizer';
 import type { PartySlotMeta } from './partyEditorConfig';
 
 type JsonObject = { [key: string]: JsonValue };
@@ -200,6 +201,13 @@ export type CardPickRule = JsonObject & {
 export type CardPickDefault =
   | (JsonObject & { kind: 'pick'; pick: CardPickSelection })
   | (JsonObject & { kind: 'standard_auto' })
+  | (JsonObject & {
+      kind: 'auto_max_damage';
+      /** Optional explicit NPs to include; omitted/empty means auto-use usable NPs (or face cards). */
+      nps?: MemberRef[];
+      /** Optional optimization target (default 'max_min_damage'). */
+      objective?: 'max_min_damage' | 'max_avg_damage';
+    })
   | (JsonObject & { kind: 'pause'; reason?: string });
 
 export type PickCardsInstruction = JsonObject & {
@@ -348,6 +356,12 @@ export type ConditionalTurnBlock = JsonObject & {
   merges?: ConditionalBranchMerge[];
 };
 
+export type ServantCombatMeta = JsonObject & {
+  classId?: number | null;
+  npColor?: CardColor;
+  isGrand?: boolean;
+};
+
 export type ConditionalBattlePlan = JsonObject & {
   version: 1;
   groups?: Record<string, ConditionalActionGroup>;
@@ -355,6 +369,10 @@ export type ConditionalBattlePlan = JsonObject & {
   maxTotalTurns?: number | null;
   /** Optional user-configured total wave count (1..15) used when no Chaldea quest wave count is bound. */
   totalWaves?: number | null;
+  /** Battle-wide global option: force Grand Class Score (冠位星图) calculation even without a configured battle map. */
+  forceGrandScore?: boolean;
+  /** Optional per-member combat metadata (keyed by instanceId, e.g. 'slot-1'..'slot-6') for runtime auto_max_damage solver. */
+  servantMeta?: Record<string, ServantCombatMeta>;
 };
 
 export type ConditionalBattlePlanState =
@@ -809,6 +827,25 @@ function validateInstructionListShape(
         if ('reason' in inst.defaultPick && inst.defaultPick.reason !== undefined && typeof inst.defaultPick.reason !== 'string') {
           return `${p}.defaultPick.reason`;
         }
+      } else if (inst.defaultPick.kind === 'auto_max_damage') {
+        if ('nps' in inst.defaultPick && inst.defaultPick.nps !== undefined) {
+          if (!Array.isArray(inst.defaultPick.nps) || inst.defaultPick.nps.length > 3) {
+            return `${p}.defaultPick.nps`;
+          }
+          for (let ni = 0; ni < inst.defaultPick.nps.length; ni++) {
+            if (!validateMemberRefShape(inst.defaultPick.nps[ni])) {
+              return `${p}.defaultPick.nps.${ni}`;
+            }
+          }
+        }
+        if (
+          'objective' in inst.defaultPick &&
+          inst.defaultPick.objective !== undefined &&
+          inst.defaultPick.objective !== 'max_min_damage' &&
+          inst.defaultPick.objective !== 'max_avg_damage'
+        ) {
+          return `${p}.defaultPick.objective`;
+        }
       } else if (inst.defaultPick.kind !== 'standard_auto') {
         return `${p}.defaultPick.kind`;
       }
@@ -944,6 +981,33 @@ export function readConditionalBattlePlan(raw: JsonValue | null | undefined): Co
     (!isPosInt(cloned.totalWaves) || cloned.totalWaves > 15)
   ) {
     return invalid('totalWaves');
+  }
+  if (
+    'forceGrandScore' in cloned &&
+    cloned.forceGrandScore !== undefined &&
+    cloned.forceGrandScore !== null &&
+    typeof cloned.forceGrandScore !== 'boolean'
+  ) {
+    return invalid('forceGrandScore');
+  }
+  if ('servantMeta' in cloned && cloned.servantMeta !== undefined && cloned.servantMeta !== null) {
+    if (!isObject(cloned.servantMeta)) return invalid('servantMeta');
+    for (const [k, v] of Object.entries(cloned.servantMeta)) {
+      if (!isObject(v)) return invalid(`servantMeta.${k}`);
+      if ('classId' in v && v.classId !== undefined && v.classId !== null && !isPosInt(v.classId)) {
+        return invalid(`servantMeta.${k}.classId`);
+      }
+      if (
+        'npColor' in v &&
+        v.npColor !== undefined &&
+        (typeof v.npColor !== 'string' || !KNOWN_CARD_COLORS.has(v.npColor))
+      ) {
+        return invalid(`servantMeta.${k}.npColor`);
+      }
+      if ('isGrand' in v && v.isGrand !== undefined && typeof v.isGrand !== 'boolean') {
+        return invalid(`servantMeta.${k}.isGrand`);
+      }
+    }
   }
   return { kind: 'ready', value: cloned as ConditionalBattlePlan };
 }
@@ -1843,6 +1907,10 @@ function collectPickCardsFrontlineInstanceIds(inst: PickCardsInstruction): strin
   }
   if (inst.defaultPick.kind === 'pick') {
     addSelection(inst.defaultPick.pick);
+  } else if (inst.defaultPick.kind === 'auto_max_damage' && Array.isArray(inst.defaultPick.nps)) {
+    for (const ref of inst.defaultPick.nps) {
+      if (ref.kind === 'instance') ids.add(ref.instanceId);
+    }
   }
   return [...ids];
 }
@@ -2708,6 +2776,11 @@ export function requiredHandAspectsForPickCards(
   }
   if (inst.defaultPick.kind === 'pick') {
     for (const a of requiredHandAspectsForCardPickSelection(inst.defaultPick.pick)) aspects.add(a);
+  } else if (inst.defaultPick.kind === 'auto_max_damage') {
+    aspects.add('owners');
+    aspects.add('colors');
+    aspects.add('usable');
+    aspects.add('np_usable');
   }
   return aspects;
 }
@@ -3069,6 +3142,43 @@ export function evaluateConditionalTurn(
                 instructionId: inst.id,
                 type: 'pickCards',
                 detail: { picks: pickedCards, defaultKind: 'standard_auto' },
+              });
+            } else if (def.kind === 'auto_max_damage') {
+              const explicitNpFrontSlots: number[] | undefined =
+                Array.isArray(def.nps) && def.nps.length > 0
+                  ? def.nps
+                      .map((ref) => {
+                        const id = resolveMemberRefInstanceId(ref, obs.roster);
+                        if (!id) return -1;
+                        return obs.roster.frontline.findIndex((m) => m?.instanceId === id);
+                      })
+                      .filter((idx) => idx >= 0)
+                  : undefined;
+              const result = solveAutoMaxDamageFromObservation({
+                obs,
+                forceGrandScore: Boolean(plan.forceGrandScore),
+                servantMeta: plan.servantMeta,
+                explicitNpFrontSlots,
+                objective: def.objective ?? 'max_min_damage',
+              });
+              if (!result.ok) {
+                status = 'paused_error';
+                pauseReason = result.reason ?? `pickCards_${inst.id}_auto_max_damage_failed`;
+                return;
+              }
+              pickedCards = result.picks;
+              turnEnded = true;
+              branchHits[inst.id] = 'default:auto_max_damage';
+              obs.executionLog.lastBranchHit[inst.id] = 'default:auto_max_damage';
+              executedSteps.push({
+                instructionId: inst.id,
+                type: 'pickCards',
+                detail: {
+                  picks: result.picks,
+                  defaultKind: 'auto_max_damage',
+                  forceGrandScore: Boolean(plan.forceGrandScore),
+                  ...(result.summaryLabel ? { summaryLabel: result.summaryLabel } : {}),
+                },
               });
             } else if (def.kind === 'pause') {
               branchHits[inst.id] = 'default:pause';

@@ -1716,7 +1716,7 @@ async fn handle_chaldea_servant_detail(
     axum::extract::Path(id): axum::extract::Path<i64>,
     axum::extract::Query(q): axum::extract::Query<ChaldeaDetailQuery>,
 ) -> impl IntoResponse {
-    match crate::chaldea_data::chaldea_get_servant_detail(id, q.region, q.lang) {
+    match crate::chaldea_data::chaldea_get_servant_detail(id, q.region, q.lang).await {
         Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
     }
@@ -1743,7 +1743,7 @@ async fn handle_chaldea_ce_detail(
     axum::extract::Path(id): axum::extract::Path<i64>,
     axum::extract::Query(q): axum::extract::Query<ChaldeaDetailQuery>,
 ) -> impl IntoResponse {
-    match crate::chaldea_data::chaldea_get_ce_detail(id, q.region, q.lang) {
+    match crate::chaldea_data::chaldea_get_ce_detail(id, q.region, q.lang).await {
         Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
     }
@@ -1753,7 +1753,7 @@ async fn handle_chaldea_item_detail(
     axum::extract::Path(id): axum::extract::Path<i64>,
     axum::extract::Query(q): axum::extract::Query<ChaldeaDetailQuery>,
 ) -> impl IntoResponse {
-    match crate::chaldea_data::chaldea_get_item_detail(id, q.region, q.lang) {
+    match crate::chaldea_data::chaldea_get_item_detail(id, q.region, q.lang).await {
         Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
     }
@@ -1763,7 +1763,7 @@ async fn handle_chaldea_mc_detail(
     axum::extract::Path(id): axum::extract::Path<i64>,
     axum::extract::Query(q): axum::extract::Query<ChaldeaDetailQuery>,
 ) -> impl IntoResponse {
-    match crate::chaldea_data::chaldea_get_mystic_code_detail(id, q.region, q.lang) {
+    match crate::chaldea_data::chaldea_get_mystic_code_detail(id, q.region, q.lang).await {
         Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
     }
@@ -1773,7 +1773,7 @@ async fn handle_chaldea_cc_detail(
     axum::extract::Path(id): axum::extract::Path<i64>,
     axum::extract::Query(q): axum::extract::Query<ChaldeaDetailQuery>,
 ) -> impl IntoResponse {
-    match crate::chaldea_data::chaldea_get_command_code_detail(id, q.region, q.lang) {
+    match crate::chaldea_data::chaldea_get_command_code_detail(id, q.region, q.lang).await {
         Ok(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap_or_default())).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
     }

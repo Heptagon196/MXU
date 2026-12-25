@@ -1,6 +1,7 @@
 pub mod app_lang;
 pub mod atlas_cache;
 pub mod automation_component;
+pub mod avatar_vision_ota;
 pub mod battle_bundle;
 pub mod chaldea_account;
 pub mod chaldea_data;
@@ -826,6 +827,11 @@ pub fn run() {
             navigation_ota::navigation_ota_check_only,
             navigation_ota::navigation_ota_check_and_install,
             navigation_ota::navigation_ota_rollback,
+            // Phase 2 Avatar Vision v2 OTA commands
+            avatar_vision_ota::avatar_vision_ota_status,
+            avatar_vision_ota::avatar_vision_ota_check_only,
+            avatar_vision_ota::avatar_vision_ota_check_and_install,
+            avatar_vision_ota::avatar_vision_ota_rollback,
             // Native Rust Chaldea Wiki & Data Engine commands
             chaldea_data::chaldea_data_status,
             chaldea_data::chaldea_check_update,

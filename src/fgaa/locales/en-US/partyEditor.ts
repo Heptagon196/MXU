@@ -424,4 +424,8 @@ export const partyEditorEnUS = {
       },
     },
   },
+  battleAi: {
+    diagnoseButton: 'AI Diagnose & Tune',
+    diagnoseTooltip: 'Ask AI to diagnose and optimize this quest, party, and skill script',
+  },
 };

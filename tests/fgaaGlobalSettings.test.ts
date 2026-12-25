@@ -105,3 +105,41 @@ test('per-server global overrides persist alongside shared defaults and resolve 
   assert.equal(jpPayload.globals.skill_delay, 900);
   assert.equal(jpPayload.globals.min_similarity, 85);
 });
+
+test('inventory full action globals validate allowed modes and support per-server overrides', () => {
+  assert.equal(globalDefaults.inventory_full_servant_action, 'stop');
+  assert.equal(globalDefaults.inventory_full_ce_action, 'stop');
+  assert.equal(globalDefaults.inventory_full_archive_bond_ce, true);
+
+  const valid = validateGlobals({
+    ...globalDefaults,
+    inventory_full_servant_action: 'archive_then_burn',
+    inventory_full_ce_action: 'burn',
+    inventory_full_archive_bond_ce: true,
+  });
+  assert.equal(valid.inventory_full_servant_action, 'archive_then_burn');
+  assert.equal(valid.inventory_full_ce_action, 'burn');
+  assert.equal(valid.inventory_full_archive_bond_ce, true);
+
+  assert.throws(() =>
+    validateGlobals({ ...globalDefaults, inventory_full_servant_action: 'delete_all' }),
+  );
+  assert.throws(() =>
+    validateGlobals({ ...globalDefaults, inventory_full_ce_action: 'burn_5star' }),
+  );
+  assert.throws(() =>
+    validateServerOverrides({ Cn: { inventory_full_ce_action: 'invalid_mode' } }),
+  );
+
+  const overrides = validateServerOverrides({
+    Cn: {
+      inventory_full_servant_action: 'archive',
+      inventory_full_ce_action: 'archive_then_burn',
+      inventory_full_archive_bond_ce: true,
+    },
+  });
+  const resolvedCn = resolveGlobalsForServer(globalDefaults, 'Cn', overrides);
+  assert.equal(resolvedCn.inventory_full_servant_action, 'archive');
+  assert.equal(resolvedCn.inventory_full_ce_action, 'archive_then_burn');
+  assert.equal(resolvedCn.inventory_full_archive_bond_ce, true);
+});

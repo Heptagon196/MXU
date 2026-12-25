@@ -15,6 +15,15 @@ export interface EventScheduleItem {
   startAt: string | null;
   endAt: string | null;
   exchangeEndAt?: string | null;
+  jpStartAt?: string | null;
+  jpEndAt?: string | null;
+  raidStartAt?: string | null;
+  jpRaidStartAt?: string | null;
+  raidQuestCount?: number;
+  raidBosses?: string[];
+  isPermanent?: boolean;
+  eventTags?: string[];
+  lotteryMaterials?: string[];
   confidence: ScheduleConfidence;
   sourceRef: string;
   dataVersion: string;

@@ -108,6 +108,10 @@ export const updatesEnUS = {
         title: 'Automation Runtime (MaaFramework & OCR)',
         desc: 'Core vision engine, OCR models, and automation runtime components',
       },
+      avatar_vision: {
+        title: 'Avatar Vision Model & Index',
+        desc: 'Servant, Craft Essence & Command Card visual recognition model and 5-partition vector index (OTA)',
+      },
       models_dev: {
         title: 'AI Model Catalog (models.dev)',
         desc: 'Sync built-in AI provider presets, model lists, and context/capability metadata',
@@ -128,6 +132,10 @@ export const updatesEnUS = {
         title: 'Navigation & Recognition OTA',
         desc: 'Hot-update quest navigation maps and image recognition resource packs',
       },
+    },
+    summary: {
+      avatar_vision_model_and_index: 'Model + Index update',
+      avatar_vision_index_only: 'Index-only incremental update',
     },
     modelsDev: {
       checkUpdate: 'Check Updates',

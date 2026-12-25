@@ -394,9 +394,9 @@ export const DEFAULT_AI_HOST_CONFIG: AiHostConfig = {
   providers: [],
   plannerModel: null,
   executorModel: null,
-  maxToolRounds: 12,
+  maxToolRounds: 20,
   maxSimulationsPerRequest: 320,
   autoCompactionEnabled: true,
-  defaultContextWindowTokens: 16384,
+  defaultContextWindowTokens: 65536,
   enableExternalMcp: false,
 };

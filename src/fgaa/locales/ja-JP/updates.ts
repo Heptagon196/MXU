@@ -108,6 +108,10 @@ export const updatesJaJP = {
         title: '自動化コンポーネント (MaaFramework & OCR)',
         desc: '画像認識コア、OCR モデル、タスク実行ランタイム',
       },
+      avatar_vision: {
+        title: '視覚認識モデル・インデックス',
+        desc: 'サーヴァント顔画像・概念礼装・コマンドカード認識モデルと 5 分割ベクトルインデックス (OTA)',
+      },
       models_dev: {
         title: 'AI モデルカタログ (models.dev)',
         desc: '組み込み AI プロバイダープリセット、最新モデル一覧、能力メタデータを同期',
@@ -128,6 +132,10 @@ export const updatesJaJP = {
         title: 'ナビゲーション・認識リソース (OTA)',
         desc: 'クエスト移動マップと画像認識ルールリソースをホットアップデート',
       },
+    },
+    summary: {
+      avatar_vision_model_and_index: 'モデル＋インデックス更新',
+      avatar_vision_index_only: 'インデックスのみ差分更新',
     },
     modelsDev: {
       checkUpdate: '更新を確認',

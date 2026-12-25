@@ -321,6 +321,22 @@ export const coreUiEnUS = {
   logsExtra: {
     incidentsTitle: 'Incidents',
     incidentsCompact: 'Incidents',
+    aiAnalyzeLogs: 'AI Analyze Logs',
+    aiAnalyzeLogsShort: 'AI Analyze',
+    aiAnalyzeEntryAria: 'Analyze this log entry with AI',
+    aiAnalyzeDisabledHint: 'No runtime logs available to analyze',
+  },
+  automationAiLoop: {
+    reviewFailureBtn: 'AI Review Failure',
+    syncToPlanBtn: 'Sync to Growth Plan',
+    statsActionsAria: 'Run statistics AI actions',
+    recalcBannerTitle: 'Recent farming runs detected — recalibrate your plan',
+    recalcBannerDescWithDrops: '{{runs}} recent run(s) ({{drops}} drops logged) ready to reconcile with "{{plan}}"{{extra}}',
+    recalcBannerDescNoDrops: '{{runs}} recent run(s) ready to reconcile with "{{plan}}"{{extra}}',
+    recalcBannerExtraPlans: ' (+{{count}} more)',
+    recalcBannerAction: 'Reconcile & Recalculate with AI',
+    recalcBannerDismiss: 'Dismiss',
+    recalcBannerAria: 'Post-run plan recalibration suggestion',
   },
   deviceExtra: {
     connectFailed: 'Connection failed',

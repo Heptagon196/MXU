@@ -108,6 +108,10 @@ export const updatesKoKR = {
         title: '자동화 구성 요소 (MaaFramework & OCR)',
         desc: '이미지 인식 코어, OCR 모델 및 자동화 런타임 구성 요소',
       },
+      avatar_vision: {
+        title: '시각 인식 모델 및 인덱스',
+        desc: '서번트 초상화·개념예장·커맨드 카드 인식 모델 및 5분할 벡터 인덱스 (OTA)',
+      },
       models_dev: {
         title: 'AI 모델 카탈로그 (models.dev)',
         desc: '기본 제공 AI 공급자 프리셋, 최신 모델 목록 및 기능 메타데이터 동기화',
@@ -128,6 +132,10 @@ export const updatesKoKR = {
         title: '내비게이션 및 인식 리소스 (OTA)',
         desc: '퀘스트 이동 맵 및 이미지 인식 규칙 리소스 핫 업데이트',
       },
+    },
+    summary: {
+      avatar_vision_model_and_index: '모델 + 인덱스 업데이트',
+      avatar_vision_index_only: '인덱스 전용 증분 업데이트',
     },
     modelsDev: {
       checkUpdate: '업데이트 확인',

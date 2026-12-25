@@ -11,10 +11,11 @@ import {
 } from 'lucide-react';
 import { CheckboxInput, formInputClass } from '@/components/FormControls';
 import { SelectInput } from '@/components/ui/SelectInput';
-import type {
-  AccountScanDraft,
-  AccountScanReviewStore,
-  AccountScanScope,
+import {
+  isAccountScanReadOnlySafe,
+  type AccountScanDraft,
+  type AccountScanReviewStore,
+  type AccountScanScope,
 } from './accountScanBridge';
 import type { AccountSnapshotStore } from './accountSnapshot';
 import type { ArtifactStore } from './artifactStore';
@@ -97,10 +98,26 @@ export function AccountScanReviewCard({
     for (const [rowKey, rawVal] of Object.entries(editsRaw)) {
       const trimmed = rawVal.trim();
       if (!trimmed) continue;
-      const numeric = Number(trimmed);
-      editedFieldsByRowKey[rowKey] = {
-        quantity: Number.isFinite(numeric) ? Math.max(0, Math.round(numeric)) : trimmed,
-      };
+      if (draft.scope === 'class_boards' || draft.scope === 'grand_class_boards') {
+        if (/^\d+\s*\/\s*\d+$/.test(trimmed)) {
+          editedFieldsByRowKey[rowKey] = { ratio: trimmed };
+        } else {
+          const numeric = Number(trimmed);
+          editedFieldsByRowKey[rowKey] = {
+            unlocked: Number.isFinite(numeric) ? Math.max(0, Math.round(numeric)) : trimmed,
+          };
+        }
+      } else if (draft.scope === 'servants') {
+        const numeric = Number(trimmed);
+        editedFieldsByRowKey[rowKey] = {
+          level: Number.isFinite(numeric) ? Math.max(1, Math.round(numeric)) : trimmed,
+        };
+      } else {
+        const numeric = Number(trimmed);
+        editedFieldsByRowKey[rowKey] = {
+          quantity: Number.isFinite(numeric) ? Math.max(0, Math.round(numeric)) : trimmed,
+        };
+      }
     }
 
     const res = reviewStore.confirmApply({
@@ -202,7 +219,8 @@ export function AccountScanReviewCard({
           {drafts.map((draft) => {
             const acceptedKeys = acceptedPendingByDraft[draft.draftId] ?? [];
             const edits = editedQtyByDraft[draft.draftId] ?? {};
-            const readOnlySafe = draft.readOnlyEnforced && draft.tapsEmitted === 0;
+            const readOnlySafe = isAccountScanReadOnlySafe(draft);
+            const navTaps = draft.navigationTapsEmitted ?? 0;
             return (
               <div
                 key={draft.draftId}
@@ -226,7 +244,9 @@ export function AccountScanReviewCard({
                     >
                       <ShieldCheck className="h-3 w-3" />
                       {readOnlySafe
-                        ? t('ai.accountScan.readOnlyVerified')
+                        ? navTaps > 0
+                          ? t('ai.accountScan.readOnlyVerifiedWithNav', { navTaps })
+                          : t('ai.accountScan.readOnlyVerified')
                         : t('ai.accountScan.readOnlyViolated')}
                     </span>
                   </div>
@@ -246,7 +266,12 @@ export function AccountScanReviewCard({
                     {draft.pendingReviewRows.slice(0, 12).map((row) => {
                       const checked = acceptedKeys.includes(row.rowKey);
                       const initialVal =
-                        row.fields.quantity ?? row.fields.count ?? row.fields.level ?? '';
+                        row.fields.quantity ??
+                        row.fields.count ??
+                        row.fields.ratio ??
+                        row.fields.unlocked ??
+                        row.fields.level ??
+                        '';
                       return (
                         <div
                           key={row.rowKey}

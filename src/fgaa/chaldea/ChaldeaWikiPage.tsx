@@ -153,6 +153,8 @@ export function ChaldeaWikiPage({
   const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
   const chaldeaRoute = useShellNavigationStore((s) => s.chaldeaRoute);
   const setChaldeaRoute = useShellNavigationStore((s) => s.setChaldeaRoute);
+  const pendingWikiTarget = useShellNavigationStore((s) => s.pendingWikiTarget);
+  const clearPendingWikiTarget = useShellNavigationStore((s) => s.clearPendingWikiTarget);
   const setPage = useShellNavigationStore((s) => s.setPage);
   const pushMobileSubHeader = useShellNavigationStore((s) => s.pushMobileSubHeader);
   const removeMobileSubHeader = useShellNavigationStore((s) => s.removeMobileSubHeader);
@@ -269,8 +271,29 @@ export function ChaldeaWikiPage({
   // Sync external drawer navigation (`chaldeaRoute`) into local tab
   useEffect(() => {
     setTab(chaldeaRoute);
-    setDetailStack([]);
+    if (!useShellNavigationStore.getState().pendingWikiTarget) {
+      setDetailStack([]);
+    }
   }, [chaldeaRoute]);
+
+  // Consume deep-link jumps from AI Assistant or other pages (e.g. Servant/CE/Item detail or search)
+  useEffect(() => {
+    if (!pendingWikiTarget) return;
+    if (pendingWikiTarget.route) {
+      setTab(pendingWikiTarget.route);
+    }
+    if (pendingWikiTarget.search !== undefined) {
+      setSearch(pendingWikiTarget.search);
+      setVisibleCount(PAGE_STEP);
+    }
+    if (pendingWikiTarget.detail) {
+      prewarmWikiDetailViews();
+      setDetailStack([pendingWikiTarget.detail]);
+    } else if (pendingWikiTarget.route || pendingWikiTarget.search !== undefined) {
+      setDetailStack([]);
+    }
+    clearPendingWikiTarget();
+  }, [pendingWikiTarget, clearPendingWikiTarget]);
 
   const activeTabSection = wikiSectionForTab(tab);
   // Lazily fetch domain section chunks (craftEssences / items / misc) on demand when switching tabs.
@@ -575,18 +598,40 @@ export function ChaldeaWikiPage({
     return [...list].sort((a, b) => (sortDesc ? b.collectionNo - a.collectionNo : a.collectionNo - b.collectionNo));
   }, [wikiIndex, search, sortDesc]);
 
-  // Record startup mark as soon as first visible Wiki rows paint!
+  // Record startup mark as soon as first visible Wiki rows paint, and quietly prewarm the
+  // slim WikiDetailViews chunk during idle so touch users (Android, no hover) get zero JS parse
+  // stutter on their very first Servant tap.
   useEffect(() => {
-    if (active && filteredServants.length > 0) {
-      const frame = requestAnimationFrame(() => {
-        markStartup('chaldea_first_visible_rows', {
-          once: true,
-          detail: { count: filteredServants.length, nativeReact: true },
-        });
+    if (!active || filteredServants.length === 0) return undefined;
+    const frame = requestAnimationFrame(() => {
+      markStartup('chaldea_first_visible_rows', {
+        once: true,
+        detail: { count: filteredServants.length, nativeReact: true },
       });
-      return () => cancelAnimationFrame(frame);
-    }
-    return undefined;
+    });
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | null = null;
+    const timer = window.setTimeout(() => {
+      if (typeof win.requestIdleCallback === 'function') {
+        idleId = win.requestIdleCallback(
+          () => {
+            idleId = null;
+            prewarmWikiDetailViews();
+          },
+          { timeout: 1200 },
+        );
+      } else {
+        prewarmWikiDetailViews();
+      }
+    }, 350);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      if (idleId !== null) win.cancelIdleCallback?.(idleId);
+    };
   }, [active, filteredServants.length]);
 
   const activeTotalCount =

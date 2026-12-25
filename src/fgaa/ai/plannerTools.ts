@@ -142,14 +142,28 @@ export function registerPlannerTools(
     name: 'calendar.search',
     label: tai('ai.tools.plan.calendarLabel', '检索区服活动档期'),
     description:
-      'Search current and future events for the bound region with explicit confidence labels. Returns concise summaries by default (limit 15) to avoid context bloat; pass fromDate/toDate, itemId, or includeDetails=true when needed.',
+      'Search current and upcoming events (including JP-based Clairvoyance projections for CN/NA/TW/KR) with farming mechanic tags (lottery/raid/treasure_box/point/mission), lottery box materials, and JP reference dates. Excludes permanent/ongoing 2030-12-31 entries by default (set includePermanent=true to include them). Also returns `farmingHighlights` covering high-value lottery/raid/treasure_box events across the full horizon.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
     parameters: {
       type: 'object',
       properties: {
+        region: {
+          type: 'string',
+          enum: ['CN', 'JP', 'NA', 'TW', 'KR'],
+          description: 'Optional server region to query (defaults to player active region; pass "JP" to inspect JP live/historical schedule directly)',
+        },
         itemId: { type: 'string', description: 'Optional material item ID to filter matching events' },
+        tag: {
+          type: 'string',
+          enum: ['lottery', 'raid', 'treasure_box', 'digging', 'tower', 'point', 'mission', 'grand_duel', 'anniversary'],
+          description: 'Optional farming mechanic tag filter',
+        },
         onlyToday: { type: 'boolean', description: 'Only include events active today' },
+        includePermanent: {
+          type: 'boolean',
+          description: 'Include permanent/ongoing entries (e.g. main story, advanced quests, permanent grand duels). Defaults to false so timed events are shown first.',
+        },
         limit: { type: 'number', description: 'Max events returned (1..50, default 15)' },
         fromDate: { type: 'string', description: 'Optional inclusive lower bound date (YYYY-MM-DD or ISO)' },
         toDate: { type: 'string', description: 'Optional inclusive upper bound date (YYYY-MM-DD or ISO)' },
@@ -161,7 +175,11 @@ export function registerPlannerTools(
       additionalProperties: false,
     },
     execute: async (params, ctx): Promise<StructuredToolOutput> => {
-      const dataset = await resolveDataset(ctx.scope.region);
+      const requestedRegion =
+        typeof params.region === 'string' && ['CN', 'JP', 'NA', 'TW', 'KR'].includes(params.region.toUpperCase())
+          ? (params.region.toUpperCase() as AiRegion)
+          : ctx.scope.region;
+      const dataset = await resolveDataset(requestedRegion);
       const nowMs = Date.parse(nowIso());
       const fromMs =
         typeof params.fromDate === 'string' && params.fromDate.trim()
@@ -180,64 +198,181 @@ export function registerPlannerTools(
         Math.min(50, Math.floor(typeof params.limit === 'number' && Number.isFinite(params.limit) ? params.limit : 15)),
       );
       const includeDetails = params.includeDetails === true;
+      const includePermanent = params.includePermanent === true;
       const itemIdFilter = params.itemId ? String(params.itemId).trim() : '';
+      const tagFilter = typeof params.tag === 'string' ? params.tag.trim().toLowerCase() : '';
 
-      const matched = dataset.events.filter((e) => {
-        if (e.region !== ctx.scope.region) return false;
-        const startMs = e.startAt ? Date.parse(e.startAt) : Number.NaN;
-        const endMs = e.endAt ? Date.parse(e.endAt) : Number.NaN;
-        if (Number.isFinite(endMs) && endMs < nowMs) return false;
-        if (params.onlyToday && Number.isFinite(startMs) && startMs > nowMs) return false;
-        if (Number.isFinite(fromMs)) {
-          const refMs = Number.isFinite(endMs) ? endMs : startMs;
-          if (Number.isFinite(refMs) && refMs < fromMs) return false;
-        }
-        if (Number.isFinite(toMs) && Number.isFinite(startMs) && startMs > toMs) return false;
-        if (itemIdFilter) {
-          return (
-            e.shopItems.some((s) => s.itemId === itemIdFilter) ||
-            e.farmingQuests.some((q) => (q.dropsPerRun[itemIdFilter] ?? 0) > 0)
-          );
-        }
-        return true;
-      });
+      const isEventPermanent = (e: EventScheduleItem): boolean => {
+        if (e.isPermanent === true) return true;
+        if (e.eventTags?.includes('permanent')) return true;
+        const sMs = e.startAt ? Date.parse(e.startAt) : Number.NaN;
+        const eMs = e.endAt ? Date.parse(e.endAt) : Number.NaN;
+        if (Number.isFinite(eMs) && eMs >= Date.parse('2029-12-01T00:00:00Z')) return true;
+        if (Number.isFinite(sMs) && Number.isFinite(eMs) && eMs - sMs > 365 * 86_400_000) return true;
+        return false;
+      };
+      const isActiveOrUpcomingPermanentRaid = (e: EventScheduleItem): boolean => {
+        if (!isEventPermanent(e)) return false;
+        const hasRaid = (e.eventTags ?? []).includes('raid') || (e.raidQuestCount ?? 0) > 0;
+        if (!hasRaid) return false;
+        const raidRefIso = e.raidStartAt ?? e.startAt;
+        const raidRefMs = raidRefIso ? Date.parse(raidRefIso) : Number.NaN;
+        // Include permanent-wrapper chapters (e.g. Final Chapter / Grand Proxy Raids) whose live raid
+        // phase opens within the last 10 days or anytime in the future.
+        return Number.isFinite(raidRefMs) && raidRefMs >= nowMs - 10 * 86_400_000;
+      };
+      const formatRegionalDateTime = (iso: string | null | undefined, region: AiRegion): string | null => {
+        if (!iso) return null;
+        const ms = Date.parse(iso);
+        if (!Number.isFinite(ms)) return iso;
+        const offsetHours = region === 'JP' || region === 'KR' ? 9 : region === 'NA' ? -7 : 8;
+        const label = region === 'JP' || region === 'KR' ? 'UTC+9' : region === 'NA' ? 'UTC-7' : 'UTC+8';
+        const d = new Date(ms + offsetHours * 3_600_000);
+        const pad = (n: number) => String(n).padStart(2, '0');
+        return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} (${label})`;
+      };
+
+      let omittedPermanentCount = 0;
+      const matched = dataset.events
+        .filter((e) => {
+          if (e.region !== requestedRegion) return false;
+          const startMs = e.startAt ? Date.parse(e.startAt) : Number.NaN;
+          const raidStartMs = e.raidStartAt ? Date.parse(e.raidStartAt) : Number.NaN;
+          const endMs = e.endAt ? Date.parse(e.endAt) : Number.NaN;
+          if (Number.isFinite(endMs) && endMs < nowMs) return false;
+          if (params.onlyToday) {
+            const raidToday =
+              Number.isFinite(raidStartMs) &&
+              raidStartMs <= nowMs + 24 * 3_600_000 &&
+              raidStartMs >= nowMs - 10 * 86_400_000;
+            if (!raidToday && Number.isFinite(startMs) && startMs > nowMs) return false;
+          }
+          if (Number.isFinite(fromMs)) {
+            const refMs = Number.isFinite(raidStartMs)
+              ? raidStartMs
+              : Number.isFinite(endMs)
+                ? endMs
+                : startMs;
+            if (Number.isFinite(refMs) && refMs < fromMs) return false;
+          }
+          if (Number.isFinite(toMs)) {
+            const effStartMs = Number.isFinite(raidStartMs) ? raidStartMs : startMs;
+            if (Number.isFinite(effStartMs) && effStartMs > toMs) return false;
+          }
+          if (tagFilter && !(e.eventTags ?? []).some((t) => t.toLowerCase() === tagFilter)) {
+            return false;
+          }
+          if (itemIdFilter) {
+            const hasItem =
+              e.shopItems.some((s) => s.itemId === itemIdFilter) ||
+              e.farmingQuests.some((q) => (q.dropsPerRun[itemIdFilter] ?? 0) > 0);
+            if (!hasItem) return false;
+          }
+          if (!includePermanent && isEventPermanent(e) && !isActiveOrUpcomingPermanentRaid(e)) {
+            omittedPermanentCount += 1;
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          const aMs = Date.parse(a.raidStartAt ?? a.startAt ?? '') || 0;
+          const bMs = Date.parse(b.raidStartAt ?? b.startAt ?? '') || 0;
+          return aMs - bMs;
+        });
+
+      const compactDate = (iso: string | null | undefined): string | null =>
+        typeof iso === 'string' && iso.length >= 10 ? iso.slice(0, 10) : (iso ?? null);
+      const HIGH_VALUE_TAGS = new Set(['lottery', 'raid', 'treasure_box', 'digging', 'grand_duel']);
+      const farmingHighlights = matched
+        .filter((e) => (e.eventTags ?? []).some((t) => HIGH_VALUE_TAGS.has(t)))
+        .slice(0, 12)
+        .map((e) => {
+          const cleanName = e.name.replace(/\s+/g, ' ').trim();
+          return {
+            eventId: e.eventId,
+            name: cleanName,
+            startAt: compactDate(e.startAt),
+            endAt: compactDate(e.endAt),
+            ...(e.raidStartAt
+              ? {
+                  raidStartAt: e.raidStartAt,
+                  raidStartLocal: formatRegionalDateTime(e.raidStartAt, requestedRegion),
+                }
+              : {}),
+            ...(e.raidQuestCount && e.raidQuestCount > 0 ? { raidQuestCount: e.raidQuestCount } : {}),
+            ...(e.raidBosses && e.raidBosses.length > 0 ? { raidBosses: e.raidBosses } : {}),
+            ...(isActiveOrUpcomingPermanentRaid(e)
+              ? {
+                  raidPhaseNote:
+                    '常驻章节内置全服限时柱子战/击退战（全服讨伐血量归零即结束，通常仅持续数小时至数日），请按 raidStartLocal 开刷！',
+                }
+              : {}),
+            eventTags: e.eventTags ?? [],
+            ...(e.lotteryMaterials && e.lotteryMaterials.length > 0
+              ? { lotteryMaterials: e.lotteryMaterials }
+              : {}),
+            ...(e.openFarmingDifficulties && e.openFarmingDifficulties.length > 0
+              ? { openFarmingDifficulties: e.openFarmingDifficulties }
+              : {}),
+          };
+        });
 
       const sliced = matched.slice(0, limit);
+      const anyInferred = sliced.some((e) => e.confidence === 'inferred_other_region');
       const projected = includeDetails
         ? sliced
         : sliced.map((e) => {
             const relevantShop = itemIdFilter
               ? e.shopItems.filter((s) => s.itemId === itemIdFilter)
-              : e.shopItems.slice(0, 5);
+              : [];
             const relevantQuests = itemIdFilter
               ? e.farmingQuests.filter((q) => (q.dropsPerRun[itemIdFilter] ?? 0) > 0)
-              : e.farmingQuests.slice(0, 3);
+              : [];
+            const cleanName = e.name.replace(/\s+/g, ' ').trim();
             return {
               eventId: e.eventId,
-              region: e.region,
-              name: e.name,
-              startAt: e.startAt,
-              endAt: e.endAt,
-              ...(e.exchangeEndAt !== undefined ? { exchangeEndAt: e.exchangeEndAt } : {}),
+              name: cleanName,
+              startAt: compactDate(e.startAt),
+              endAt: compactDate(e.endAt),
+              ...(e.raidStartAt
+                ? {
+                    raidStartLocal: formatRegionalDateTime(e.raidStartAt, requestedRegion),
+                  }
+                : {}),
+              ...(e.raidQuestCount && e.raidQuestCount > 0 ? { raidQuestCount: e.raidQuestCount } : {}),
+              ...(e.exchangeEndAt && compactDate(e.exchangeEndAt) !== compactDate(e.endAt)
+                ? { exchangeEndAt: compactDate(e.exchangeEndAt) }
+                : {}),
+              ...(e.jpStartAt && requestedRegion !== 'JP' ? { jpStartAt: compactDate(e.jpStartAt) } : {}),
+              ...(e.isPermanent ? { isPermanent: true } : {}),
+              ...(e.eventTags && e.eventTags.length > 0 ? { eventTags: e.eventTags } : {}),
+              ...(e.lotteryMaterials && e.lotteryMaterials.length > 0
+                ? { lotteryMaterials: e.lotteryMaterials }
+                : {}),
+              ...(e.openFarmingDifficulties && e.openFarmingDifficulties.length > 0
+                ? { openFarmingDifficulties: e.openFarmingDifficulties }
+                : {}),
               confidence: e.confidence,
-              sourceRef: e.sourceRef,
-              dataVersion: e.dataVersion,
-              checkedAt: e.checkedAt,
-              ...(e.inferenceNote ? { inferenceNote: e.inferenceNote } : {}),
               shopItemCount: e.shopItems.length,
               farmingQuestCount: e.farmingQuests.length,
-              shopPreview: relevantShop.map((s) => ({
-                itemId: s.itemId,
-                name: s.name,
-                quantity: s.quantity,
-              })),
-              questPreview: relevantQuests.map((q) => ({
-                questId: q.questId,
-                phase: q.phase,
-                name: q.name,
-                apCost: q.apCost,
-                routeSupported: q.routeSupported,
-              })),
+              ...(relevantShop.length > 0
+                ? {
+                    matchedShop: relevantShop.map((s) => ({
+                      itemId: s.itemId,
+                      name: s.name,
+                      quantity: s.quantity,
+                    })),
+                  }
+                : {}),
+              ...(relevantQuests.length > 0
+                ? {
+                    matchedQuests: relevantQuests.slice(0, 3).map((q) => ({
+                      questId: q.questId,
+                      name: q.name,
+                      apCost: q.apCost,
+                    })),
+                  }
+                : {}),
             };
           });
 
@@ -245,13 +380,23 @@ export function registerPlannerTools(
         status: 'ok',
         summary: tai('ai.tools.plan.calendarSummary', '检索到 {{count}} 项区服 {{region}} 档期记录', {
           count: matched.length,
-          region: ctx.scope.region,
+          region: requestedRegion,
         }),
         data: {
+          region: requestedRegion,
           dataVersion: dataset.dataVersion,
+          ...(sliced[0]?.checkedAt ? { checkedAt: sliced[0].checkedAt } : {}),
+          ...(anyInferred
+            ? {
+                clairvoyanceNote:
+                  '标记为 inferred_other_region 的活动时间基于日服同期进度推算，具体开启与兑换时间以本服官方公告为准。',
+              }
+            : {}),
           totalMatched: matched.length,
           returnedCount: projected.length,
           truncated: matched.length > projected.length,
+          ...(omittedPermanentCount > 0 ? { omittedPermanentCount } : {}),
+          ...(farmingHighlights.length > 0 ? { farmingHighlights } : {}),
           events: projected,
         },
       };

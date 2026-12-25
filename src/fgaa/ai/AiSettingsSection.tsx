@@ -828,7 +828,7 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
                 min={0}
                 max={2000000}
                 step={1024}
-                placeholder={String(defaultMeta?.contextWindow ?? config.defaultContextWindowTokens ?? 16384)}
+                placeholder={String(defaultMeta?.contextWindow ?? config.defaultContextWindowTokens ?? 65536)}
                 className={`${settingsInputClass} !w-32 text-right font-mono`}
                 value={provider.contextWindowTokens ?? ''}
                 onChange={(e) => {
@@ -999,14 +999,14 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
               <input
                 type="number"
                 min={2048}
-                max={1000000}
+                max={2000000}
                 step={1024}
                 className={`${settingsInputClass} !w-28 text-right font-mono`}
-                value={config.defaultContextWindowTokens ?? 16384}
+                value={config.defaultContextWindowTokens ?? 65536}
                 onChange={(e) =>
                   patchConfig((prev) => ({
                     ...prev,
-                    defaultContextWindowTokens: Math.max(2048, Number(e.target.value) || 16384),
+                    defaultContextWindowTokens: Math.max(2048, Number(e.target.value) || 65536),
                   }))
                 }
               />

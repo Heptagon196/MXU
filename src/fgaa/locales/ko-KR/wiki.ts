@@ -609,5 +609,11 @@ export const wikiKoKR = {
       modelManagerDialogAria: '로컬 음성 전사 모델 관리',
       batchDialogAria: '일괄 음성 전사',
     },
+    aiEntry: {
+      servantGrowthPlan: 'AI 육성 계획에 추가',
+      servantTeamAdvice: 'AI에게 편성·보강 문의',
+      itemFarmPlan: 'AI에게 최속 파밍처 문의',
+      ceAdaptation: 'AI에게 예장 궁합 문의',
+    },
   },
 };

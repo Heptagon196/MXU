@@ -1250,7 +1250,7 @@ async function runRecoveryPipeline(
     allowAccountSummary: false,
     supportsTools: request.provider.supportsTools ?? true,
     supportsVision: request.provider.supportsVision ?? false,
-    contextWindowTokens: request.provider.contextWindowTokens ?? 16384,
+    contextWindowTokens: request.provider.contextWindowTokens ?? null,
     hasApiKey: true,
     apiKeyHint: 'host_managed',
   };
@@ -1264,7 +1264,7 @@ async function runRecoveryPipeline(
     maxToolRounds: session.maxSteps,
     maxSimulationsPerRequest: 0,
     autoCompactionEnabled: true,
-    defaultContextWindowTokens: providerConfig.contextWindowTokens ?? 16384,
+    defaultContextWindowTokens: providerConfig.contextWindowTokens ?? 65536,
     enableExternalMcp: false,
   };
 

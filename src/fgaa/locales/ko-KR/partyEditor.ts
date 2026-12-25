@@ -424,4 +424,8 @@ export const partyEditorKoKR = {
       },
     },
   },
+  battleAi: {
+    diagnoseButton: 'AI 진단 및 튜닝',
+    diagnoseTooltip: '현재 퀘스트·편성·스킬 스크립트를 담아 AI에게 진단과 최적화를 요청',
+  },
 };

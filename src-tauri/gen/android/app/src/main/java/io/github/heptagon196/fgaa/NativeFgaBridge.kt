@@ -18,6 +18,7 @@ object NativeFgaBridge {
     init { System.loadLibrary("mxu_lib") }
     private lateinit var nativeDirectory: File
     @Volatile private var maaLibraryDirectory: File? = null
+    @Volatile private var avatarVisionDirectory: String? = null
     private lateinit var applicationContext: Context
     private val running = AtomicBoolean(false)
     @Volatile private var activeInstance: String? = null
@@ -77,6 +78,44 @@ object NativeFgaBridge {
     }
 
     @Suppress("unused")
+    fun setAvatarVisionDirectory(path: String): String = try {
+        val trimmed = path.trim()
+        avatarVisionDirectory = trimmed.ifEmpty { null }
+        if (trimmed.isNotEmpty()) {
+            System.setProperty("fgaa.avatarVisionDir", trimmed)
+        } else {
+            System.clearProperty("fgaa.avatarVisionDir")
+        }
+        ""
+    } catch (error: Exception) {
+        error.message ?: error.javaClass.simpleName
+    }
+
+    private fun syncAvatarVisionSystemProperties() {
+        val effective = try {
+            effectiveAvatarVisionDir()?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
+        } ?: avatarVisionDirectory
+        if (effective != null) {
+            avatarVisionDirectory = effective
+            System.setProperty("fgaa.avatarVisionDir", effective)
+        } else {
+            System.clearProperty("fgaa.avatarVisionDir")
+        }
+        val bundled = try {
+            bundledAvatarVisionDir()?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
+        }
+        if (bundled != null) {
+            System.setProperty("fgaa.avatarVisionBundledDir", bundled)
+        } else {
+            System.clearProperty("fgaa.avatarVisionBundledDir")
+        }
+    }
+
+    @Suppress("unused")
     fun readBundledResource(path: String): ByteArray? {
         if (!path.startsWith("/fga/") || path.contains("..") || path.contains('\\')) return null
         return NativeFgaBridge::class.java.getResourceAsStream(path)?.use { it.readBytes() }
@@ -108,6 +147,8 @@ object NativeFgaBridge {
     external fun aiProxyCancel(requestId: String): Boolean
     external fun aiRegisterLoopbackTestProvider(payloadJson: String): String
     external fun activeInputGeneration(session: Int): Long
+    external fun effectiveAvatarVisionDir(): String?
+    external fun bundledAvatarVisionDir(): String?
     private val detectionResults = OverlayDetectionResults()
     fun detectionResult(taskId: Long): String? = detectionResults.get(taskId)
 
@@ -454,6 +495,7 @@ object NativeFgaBridge {
         }
         BackgroundPiRecoveryManager.initialize(applicationContext)
         check(bind()) { "Could not initialize the FGA native bridge" }
+        syncAvatarVisionSystemProperties()
         installed = true
     }
 
@@ -461,6 +503,7 @@ object NativeFgaBridge {
     fun run(instanceId: String, context: Long, taskId: Long, node: String,
             name: String, parameter: String, recognitionId: Long): Boolean {
         if (context == 0L || !running.compareAndSet(false, true)) return false
+        syncAvatarVisionSystemProperties()
         LocalShizukuCapture.wakePumpIfActive()
         activeInstance = instanceId
         lastTaskPhase = "running"
@@ -506,7 +549,7 @@ object NativeFgaBridge {
                 io.github.fgaa.host.RecordingWorker.start(source = source, sink = { width, height, fps ->
                     AndroidVideoRecording(directory, width, height, fps)
                 })
-            }) { event ->
+            }, maaDirectory = effectiveMaaDirectory()) { event ->
                 val eventName = (event["event"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 val payload = event["payload"] as? JsonObject
                 if (detection && eventName == "finished") {

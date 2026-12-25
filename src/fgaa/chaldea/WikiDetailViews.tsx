@@ -1,4 +1,15 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  createContext,
+  lazy,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import i18n from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -25,8 +36,15 @@ import {
 } from 'lucide-react';
 import { ModalDialog, ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
 import { FgoAssetImage } from '../FgoAssetImage';
-import { sharedLongTaskCenter } from '../ai/aiHostBridge';
+import {
+  buildCeAdaptationPrompt,
+  buildItemFarmingPrompt,
+  buildServantGrowthPlanPrompt,
+  buildServantTeamAdvicePrompt,
+} from '../ai/aiContextPrompts';
+import { sharedLongTaskCenter } from '../ai/longTaskCenterSingleton';
 import type { LongTaskRecord } from '../ai/types';
+import { useShellNavigationStore } from '../shellNavigationStore';
 import {
   deleteAiTranslation,
   fetchAiTranslation,
@@ -88,7 +106,9 @@ import {
   getSharedVoiceBatchRunner,
   planVoiceBatch,
 } from './voice/voiceBatchRunner';
-import { VoiceModelPanel } from './voice/VoiceModelPanel';
+const LazyVoiceModelPanel = lazy(() =>
+  import('./voice/VoiceModelPanel').then((m) => ({ default: m.VoiceModelPanel })),
+);
 import {
   VoiceAsrTopBar,
   VoiceBatchModal,
@@ -5695,6 +5715,62 @@ export function ServantDetailView({
               )}
             </div>
           </div>
+          <div className="flex flex-wrap items-center gap-2 border-t border-border/80 bg-bg-tertiary/30 px-4 py-2.5">
+            <button
+              type="button"
+              data-testid="wiki-servant-ai-growth-btn"
+              onClick={() => {
+                const primaryNp = displayedNps[displayedNps.length - 1] ?? data.noblePhantasms[0];
+                const prompt = buildServantGrowthPlanPrompt({
+                  servantId: data.id,
+                  name: shownSvtName,
+                  collectionNo: data.collectionNo,
+                  rarity: data.rarity,
+                  className: classNameDisplay(data.className),
+                  region: wikiRegion,
+                  npCard: primaryNp?.card ?? null,
+                  npType: primaryNp?.npCategory ?? null,
+                  totalQp: data.totalQp,
+                  topMaterials: data.totalAscensionSkillMaterials.slice(0, 6).map((m) => ({
+                    itemId: m.itemId,
+                    name: m.name,
+                    amount: m.amount,
+                  })),
+                  formLabel: activeCombatForm?.label ?? null,
+                });
+                useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
+              }}
+              className="inline-flex min-h-[40px] sm:min-h-[34px] items-center justify-center gap-1.5 rounded-xl accent-action px-3.5 py-1.5 text-xs font-semibold shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Sparkles size={14} className="shrink-0" />
+              <span>{t('wiki.aiEntry.servantGrowthPlan')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="wiki-servant-ai-team-btn"
+              onClick={() => {
+                const primaryNp = displayedNps[displayedNps.length - 1] ?? data.noblePhantasms[0];
+                const prompt = buildServantTeamAdvicePrompt({
+                  servantId: data.id,
+                  name: shownSvtName,
+                  collectionNo: data.collectionNo,
+                  rarity: data.rarity,
+                  className: classNameDisplay(data.className),
+                  region: wikiRegion,
+                  npCard: primaryNp?.card ?? null,
+                  npType: primaryNp?.npCategory ?? null,
+                  atkMax: data.atkMax,
+                  hpMax: data.hpMax,
+                  formLabel: activeCombatForm?.label ?? null,
+                });
+                useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
+              }}
+              className="inline-flex min-h-[40px] sm:min-h-[34px] items-center justify-center gap-1.5 rounded-xl border border-accent/35 bg-accent/10 px-3.5 py-1.5 text-xs font-semibold text-accent transition hover:bg-accent/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Swords size={14} className="shrink-0" />
+              <span>{t('wiki.aiEntry.servantTeamAdvice')}</span>
+            </button>
+          </div>
         </section>
 
         {/* Section Switcher (scrolls away naturally; form switcher below sticks instead when present) */}
@@ -6166,15 +6242,21 @@ export function ServantDetailView({
                   {t('wiki.servant.mooncellEntryLabel', 'Mooncell 词条：')}
                   <strong className="text-text-primary">{data.mcLink}</strong>
                 </span>
-                <a
-                  href={`https://fgo.wiki/w/${encodeURIComponent(data.mcLink)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                <button
+                  type="button"
+                  onClick={() =>
+                    useShellNavigationStore
+                      .getState()
+                      .openInAppWebViewer(
+                        `https://fgo.wiki/w/${encodeURIComponent(data.mcLink!)}`,
+                        `Mooncell · ${data.mcLink}`,
+                      )
+                  }
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2 py-1 font-medium text-accent transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <span>{t('wiki.servant.openExternalWiki', '打开外部词条')}</span>
-                  <ExternalLink size={12} />
-                </a>
+                  <ExternalLink size={12} aria-hidden="true" />
+                </button>
               </section>
             )}
 
@@ -6441,22 +6523,32 @@ export function ServantDetailView({
         />
       )}
 
-      <ModalDialog
-        open={voiceModelPanelOpen}
-        onClose={() => setVoiceModelPanelOpen(false)}
-        ariaLabel={t('wiki.voiceModal.modelManagerDialogAria')}
-        backdropClassName="bg-black/65"
-        panelClassName="max-w-4xl max-h-[88vh] bg-bg-primary"
-      >
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
-          <VoiceModelPanel
-            initialStatus={voiceAsrStatus}
-            selfTestCandidates={voiceSelfTestCandidates}
-            onStatusChange={(next) => setVoiceAsrStatus(next)}
-            onClose={() => setVoiceModelPanelOpen(false)}
-          />
-        </div>
-      </ModalDialog>
+      {voiceModelPanelOpen && (
+        <ModalDialog
+          open={voiceModelPanelOpen}
+          onClose={() => setVoiceModelPanelOpen(false)}
+          ariaLabel={t('wiki.voiceModal.modelManagerDialogAria')}
+          backdropClassName="bg-black/65"
+          panelClassName="max-w-4xl max-h-[88vh] bg-bg-primary"
+        >
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+            <Suspense
+              fallback={
+                <div className="flex items-center justify-center py-10 text-text-secondary">
+                  <Loader2 className="h-5 w-5 animate-spin text-accent" aria-hidden="true" />
+                </div>
+              }
+            >
+              <LazyVoiceModelPanel
+                initialStatus={voiceAsrStatus}
+                selfTestCandidates={voiceSelfTestCandidates}
+                onStatusChange={(next) => setVoiceAsrStatus(next)}
+                onClose={() => setVoiceModelPanelOpen(false)}
+              />
+            </Suspense>
+          </div>
+        </ModalDialog>
+      )}
 
       {voiceBatchModalOpen && lore && data && (
         <VoiceBatchModal
@@ -6901,6 +6993,42 @@ export function CeDetailView({
                 <div className="break-words text-text-primary">{data.illustrator || '—'}</div>
               </div>
             </div>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                data-testid="wiki-ce-ai-adapt-btn"
+                onClick={() => {
+                  const effectSummary = data.skills
+                    .map((sk) => {
+                      const prefix = sk.isMlb ? '[MLB] ' : '';
+                      const detail = pick(`ce:skill:${sk.id}:detail`, sk.detail);
+                      return detail ? `${prefix}${detail}` : '';
+                    })
+                    .filter(Boolean)
+                    .join(' / ');
+                  const prompt = buildCeAdaptationPrompt({
+                    ceId: data.id,
+                    name: shownCeName,
+                    collectionNo: data.collectionNo,
+                    rarity: data.rarity,
+                    cost: data.cost,
+                    atkMax: data.atkMax,
+                    hpMax: data.hpMax,
+                    region: wikiRegion,
+                    category: ceCategoryLabel(data.category),
+                    effectSummary,
+                    bondServant: data.bondSvtId
+                      ? { id: data.bondSvtId, name: shownBondSvtName }
+                      : null,
+                  });
+                  useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
+                }}
+                className="inline-flex min-h-[40px] sm:min-h-[34px] items-center justify-center gap-1.5 rounded-xl accent-action px-3.5 py-1.5 text-xs font-semibold shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <Sparkles size={14} className="shrink-0" />
+                <span>{t('wiki.aiEntry.ceAdaptation')}</span>
+              </button>
+            </div>
           </div>
         </section>
 
@@ -7148,6 +7276,36 @@ export function ItemDetailView({
               {shownItemDetail}
             </p>
           )}
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <button
+              type="button"
+              data-testid="wiki-item-ai-farm-btn"
+              onClick={() => {
+                const topServants = data.usedBy.slice(0, 4).map((u) => {
+                  const idxSvt = servantById.get(u.svtId);
+                  return {
+                    svtId: u.svtId,
+                    name: idxSvt ? pickLocalizedEntityName(idxSvt, displayLang) : u.nameCn,
+                    total: u.total,
+                  };
+                });
+                const prompt = buildItemFarmingPrompt({
+                  itemId: data.id,
+                  name: shownItemName,
+                  region: wikiRegion,
+                  category: itemCategoryLabel(data.category),
+                  demandServantCount: data.usedBy.length,
+                  totalDemand: grandTotal,
+                  topServants,
+                });
+                useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
+              }}
+              className="inline-flex min-h-[40px] sm:min-h-[34px] items-center justify-center gap-1.5 rounded-xl accent-action px-3.5 py-1.5 text-xs font-semibold shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Sparkles size={14} className="shrink-0" />
+              <span>{t('wiki.aiEntry.itemFarmPlan')}</span>
+            </button>
+          </div>
         </section>
 
         {data.usedBy.length > 0 && (

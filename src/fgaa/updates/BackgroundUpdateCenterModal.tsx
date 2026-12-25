@@ -15,6 +15,7 @@ import {
   Loader2,
   RefreshCw,
   RotateCcw,
+  ScanEye,
   Signal,
   SlidersHorizontal,
   Sparkles,
@@ -47,6 +48,7 @@ const PROVIDER_ICONS: Record<
 > = {
   chaldea_data: BookOpen,
   automation_component: Cpu,
+  avatar_vision: ScanEye,
   models_dev: Sparkles,
   ugc_collections: Swords,
   ugc_skills: Blocks,
@@ -66,6 +68,11 @@ const KNOWN_REVIEW_REASON_CODES = new Set([
   'collection_conflicts',
   'skill_permission_reapproval',
   'wiki_loc_notify_only',
+]);
+
+const KNOWN_SUMMARY_CODES = new Set([
+  'avatar_vision_model_and_index',
+  'avatar_vision_index_only',
 ]);
 
 function isActionableStatus(status: BackgroundUpdateItemState['status']): boolean {
@@ -162,6 +169,7 @@ export function BackgroundUpdateCenterModal() {
         nav.setPage('chaldea');
         break;
       case 'automation_component':
+      case 'avatar_vision':
         useAppStore.getState().setSettingsTargetSection('maintenance');
         nav.setPage('settings');
         break;
@@ -344,7 +352,13 @@ export function BackgroundUpdateCenterModal() {
                       {t('updates.meta.size', { size: sizeLabel })}
                     </span>
                   )}
-                  {item.summary && <span className="break-words">{item.summary}</span>}
+                  {item.summary && (
+                    <span className="break-words">
+                      {KNOWN_SUMMARY_CODES.has(item.summary)
+                        ? t(`updates.summary.${item.summary}`)
+                        : item.summary}
+                    </span>
+                  )}
                 </div>
               )}
             </div>

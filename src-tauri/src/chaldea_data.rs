@@ -1358,6 +1358,7 @@ static STATUS_STORE: OnceLock<RwLock<ChaldeaDataStatus>> = OnceLock::new();
 static INDEX_STORE: OnceLock<RwLock<Option<Arc<CompiledWikiIndex>>>> = OnceLock::new();
 static CORE_SECTION_BYTES_STORE: OnceLock<RwLock<Option<Arc<Vec<u8>>>>> = OnceLock::new();
 static LOOKUP_STORE: OnceLock<RwLock<Option<Arc<RawLookupCache>>>> = OnceLock::new();
+static LOOKUP_INIT_MUTEX: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
 static SETTINGS_STORE: OnceLock<RwLock<Option<ChaldeaSettings>>> = OnceLock::new();
 
 const SYNC_CANCELLED_ERR: &str = "下载已取消";
@@ -1842,7 +1843,13 @@ fn prewarm_from_disk_with_root(
 
 pub fn prewarm_async(app: AppHandle) {
     std::thread::spawn(move || {
-        let _ = prewarm_from_disk(Some(&app));
+        let st = prewarm_from_disk(Some(&app));
+        // Once index.v8.bin + wiki-core are ready and startup boot gate is unblocked,
+        // warm RawLookupCache in the background so the very first tap on any Servant/CE/Item
+        // hits RAM directly instead of parsing ~45 MB of raw JSON shards on demand.
+        if st.ready {
+            let _ = ensure_raw_lookup();
+        }
     });
 }
 
@@ -5115,70 +5122,119 @@ pub(crate) fn ensure_raw_lookup() -> Result<Arc<RawLookupCache>, String> {
         }
     }
 
+    // Single-flight guard: if background prewarm and the user's first tap race, wait for the
+    // in-flight build instead of parsing ~45 MB of raw JSON shards twice concurrently.
+    let _init_guard = LOOKUP_INIT_MUTEX
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = lookup_lock().read().unwrap_or_else(|e| e.into_inner()).clone() {
+        if cached.data_version == idx.data_version {
+            return Ok(cached);
+        }
+    }
+
     let root = chaldea_root_dir()?;
     let raw_dir = root.join("raw");
 
-    let mut base_skills = HashMap::new();
-    if let Ok(Value::Array(arr)) = read_json_file(&raw_dir.join("baseSkills.json")) {
-        for v in arr {
-            if let Some(id) = v.get("id").and_then(|x| x.as_i64()) {
-                base_skills.insert(id, v);
-            }
-        }
-    }
-    let mut base_tds = HashMap::new();
-    if let Ok(Value::Array(arr)) = read_json_file(&raw_dir.join("baseTds.json")) {
-        for v in arr {
-            if let Some(id) = v.get("id").and_then(|x| x.as_i64()) {
-                base_tds.insert(id, v);
-            }
-        }
-    }
-    let mut base_functions = HashMap::new();
-    if let Ok(Value::Array(arr)) = read_json_file(&raw_dir.join("baseFunctions.json")) {
-        for v in arr {
-            if let Some(id) = v.get("funcId").and_then(|x| x.as_i64()) {
-                base_functions.insert(id, v);
-            }
-        }
-    }
-    let mappings = load_mappings(&raw_dir);
-    let const_data = read_json_file(&raw_dir.join("constData.json")).unwrap_or(Value::Null);
-    let class_boards = read_json_file(&raw_dir.join("classBoards.json"))
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-    let grand_graphs = read_json_file(&raw_dir.join("grandGraphs.json"))
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-
-    let mut wiki_servants = HashMap::new();
-    for (_, p) in collect_shard_files(&raw_dir, "wiki.servants.") {
-        if let Ok(Value::Array(arr)) = read_json_file(&p) {
-            for v in arr {
-                if let Some(no) = v.get("collectionNo").and_then(|x| x.as_i64()) {
-                    wiki_servants.insert(no, v);
+    // Stage 1: Parse independent heavy JSON shards in parallel across CPU cores (~3-4x faster).
+    let (
+        (base_skills, base_tds, base_functions),
+        (mappings, const_data, class_boards, grand_graphs),
+        (wiki_servants, wiki_ces, wiki_ccs, quest_release, skill_priority, td_priority),
+    ) = std::thread::scope(|s| {
+        let h_base = s.spawn(|| {
+            let mut base_skills = HashMap::new();
+            if let Ok(Value::Array(arr)) = read_json_file(&raw_dir.join("baseSkills.json")) {
+                for v in arr {
+                    if let Some(id) = v.get("id").and_then(|x| x.as_i64()) {
+                        base_skills.insert(id, v);
+                    }
                 }
             }
-        }
-    }
-    let mut wiki_ces = HashMap::new();
-    for (_, p) in collect_shard_files(&raw_dir, "wiki.craftEssences.") {
-        if let Ok(Value::Array(arr)) = read_json_file(&p) {
-            for v in arr {
-                if let Some(no) = v.get("collectionNo").and_then(|x| x.as_i64()) {
-                    wiki_ces.insert(no, v);
+            let mut base_tds = HashMap::new();
+            if let Ok(Value::Array(arr)) = read_json_file(&raw_dir.join("baseTds.json")) {
+                for v in arr {
+                    if let Some(id) = v.get("id").and_then(|x| x.as_i64()) {
+                        base_tds.insert(id, v);
+                    }
                 }
             }
-        }
-    }
-    let wiki_ccs = load_wiki_ccs(&raw_dir);
-    let items_by_indiv = load_items_by_indiv(&raw_dir, &mappings);
+            let mut base_functions = HashMap::new();
+            if let Ok(Value::Array(arr)) = read_json_file(&raw_dir.join("baseFunctions.json")) {
+                for v in arr {
+                    if let Some(id) = v.get("funcId").and_then(|x| x.as_i64()) {
+                        base_functions.insert(id, v);
+                    }
+                }
+            }
+            (base_skills, base_tds, base_functions)
+        });
 
-    let battle_point_names = build_battle_point_names(&base_skills, &base_tds, &base_functions, &mappings);
-    let (mut quest_names, quest_names_untranslated, quest_opened_at) =
-        load_quest_names_from_wars(&raw_dir, &mappings);
+        let h_mappings = s.spawn(|| {
+            let mappings = load_mappings(&raw_dir);
+            let const_data = read_json_file(&raw_dir.join("constData.json")).unwrap_or(Value::Null);
+            let class_boards = read_json_file(&raw_dir.join("classBoards.json"))
+                .ok()
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            let grand_graphs = read_json_file(&raw_dir.join("grandGraphs.json"))
+                .ok()
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            (mappings, const_data, class_boards, grand_graphs)
+        });
+
+        let h_wiki = s.spawn(|| {
+            let mut wiki_servants = HashMap::new();
+            for (_, p) in collect_shard_files(&raw_dir, "wiki.servants.") {
+                if let Ok(Value::Array(arr)) = read_json_file(&p) {
+                    for v in arr {
+                        if let Some(no) = v.get("collectionNo").and_then(|x| x.as_i64()) {
+                            wiki_servants.insert(no, v);
+                        }
+                    }
+                }
+            }
+            let mut wiki_ces = HashMap::new();
+            for (_, p) in collect_shard_files(&raw_dir, "wiki.craftEssences.") {
+                if let Ok(Value::Array(arr)) = read_json_file(&p) {
+                    for v in arr {
+                        if let Some(no) = v.get("collectionNo").and_then(|x| x.as_i64()) {
+                            wiki_ces.insert(no, v);
+                        }
+                    }
+                }
+            }
+            let wiki_ccs = load_wiki_ccs(&raw_dir);
+            let quest_release = load_quest_release(&raw_dir);
+            let (skill_priority, td_priority) = load_region_priorities(&raw_dir);
+            (wiki_servants, wiki_ces, wiki_ccs, quest_release, skill_priority, td_priority)
+        });
+
+        (
+            h_base.join().expect("raw_lookup base thread panicked"),
+            h_mappings.join().expect("raw_lookup mappings thread panicked"),
+            h_wiki.join().expect("raw_lookup wiki thread panicked"),
+        )
+    });
+
+    // Stage 2: Parse heavy wars.* (13.4 MB) and events.* (15.4 MB) + derived tables in parallel.
+    let (items_by_indiv, battle_point_names, (mut quest_names, quest_names_untranslated, quest_opened_at), event_meta) =
+        std::thread::scope(|s| {
+            let h_wars = s.spawn(|| load_quest_names_from_wars(&raw_dir, &mappings));
+            let h_events = s.spawn(|| load_event_meta(&raw_dir, &mappings));
+            let h_items = s.spawn(|| load_items_by_indiv(&raw_dir, &mappings));
+            let battle_point_names =
+                build_battle_point_names(&base_skills, &base_tds, &base_functions, &mappings);
+            (
+                h_items.join().expect("raw_lookup items thread panicked"),
+                battle_point_names,
+                h_wars.join().expect("raw_lookup wars thread panicked"),
+                h_events.join().expect("raw_lookup events thread panicked"),
+            )
+        });
+
     if quest_names.is_empty() {
         for q in &idx.quests {
             let nm = if !q.name_cn.is_empty() {
@@ -5191,7 +5247,6 @@ pub(crate) fn ensure_raw_lookup() -> Result<Arc<RawLookupCache>, String> {
             }
         }
     }
-    let quest_release = load_quest_release(&raw_dir);
     let mut servants_by_id: HashMap<i64, (String, String)> = HashMap::with_capacity(idx.servants.len());
     for s in &idx.servants {
         let nm = if !s.name_cn.is_empty() {
@@ -5203,8 +5258,6 @@ pub(crate) fn ensure_raw_lookup() -> Result<Arc<RawLookupCache>, String> {
             servants_by_id.insert(s.id, (nm, s.class_name.clone()));
         }
     }
-    let event_meta = load_event_meta(&raw_dir, &mappings);
-    let (skill_priority, td_priority) = load_region_priorities(&raw_dir);
 
     let mut entity_trait_ids: HashSet<i64> = HashSet::new();
     for s in &idx.servants {
@@ -19797,51 +19850,63 @@ pub fn chaldea_get_wiki_section(section: String) -> Result<tauri::ipc::Response,
 }
 
 #[tauri::command]
-pub fn chaldea_get_servant_detail(
+pub async fn chaldea_get_servant_detail(
     id: i64,
     region: Option<String>,
     lang: Option<String>,
 ) -> Result<WikiServantDetail, String> {
     let resolved_lang = resolve_request_wiki_lang(lang.as_deref());
-    with_wiki_lang(resolved_lang, || {
-        get_servant_detail_impl(id, region.as_deref().unwrap_or("cn"))
+    let reg = region.unwrap_or_else(|| "cn".to_string());
+    tokio::task::spawn_blocking(move || {
+        with_wiki_lang(resolved_lang, || get_servant_detail_impl(id, &reg))
     })
+    .await
+    .map_err(|e| format!("servant_detail_task_join_error: {e}"))?
 }
 
 #[tauri::command]
-pub fn chaldea_get_ce_detail(
+pub async fn chaldea_get_ce_detail(
     id: i64,
     region: Option<String>,
     lang: Option<String>,
 ) -> Result<WikiCeDetail, String> {
     let resolved_lang = resolve_request_wiki_lang(lang.as_deref());
-    with_wiki_lang(resolved_lang, || {
-        get_ce_detail_impl(id, region.as_deref().unwrap_or("cn"))
+    let reg = region.unwrap_or_else(|| "cn".to_string());
+    tokio::task::spawn_blocking(move || {
+        with_wiki_lang(resolved_lang, || get_ce_detail_impl(id, &reg))
     })
+    .await
+    .map_err(|e| format!("ce_detail_task_join_error: {e}"))?
 }
 
 #[tauri::command]
-pub fn chaldea_get_item_detail(
+pub async fn chaldea_get_item_detail(
     id: i64,
     region: Option<String>,
     lang: Option<String>,
 ) -> Result<WikiItemDetail, String> {
     let resolved_lang = resolve_request_wiki_lang(lang.as_deref());
-    with_wiki_lang(resolved_lang, || {
-        get_item_detail_impl(id, region.as_deref().unwrap_or("cn"))
+    let reg = region.unwrap_or_else(|| "cn".to_string());
+    tokio::task::spawn_blocking(move || {
+        with_wiki_lang(resolved_lang, || get_item_detail_impl(id, &reg))
     })
+    .await
+    .map_err(|e| format!("item_detail_task_join_error: {e}"))?
 }
 
 #[tauri::command]
-pub fn chaldea_get_mystic_code_detail(
+pub async fn chaldea_get_mystic_code_detail(
     id: i64,
     region: Option<String>,
     lang: Option<String>,
 ) -> Result<WikiMysticCodeDetail, String> {
     let resolved_lang = resolve_request_wiki_lang(lang.as_deref());
-    with_wiki_lang(resolved_lang, || {
-        get_mystic_code_detail_impl(id, region.as_deref().unwrap_or("cn"))
+    let reg = region.unwrap_or_else(|| "cn".to_string());
+    tokio::task::spawn_blocking(move || {
+        with_wiki_lang(resolved_lang, || get_mystic_code_detail_impl(id, &reg))
     })
+    .await
+    .map_err(|e| format!("mystic_code_detail_task_join_error: {e}"))?
 }
 
 pub fn get_skill_detail_impl(id: i64, region: &str) -> Result<WikiSkillDetail, String> {
@@ -19852,32 +19917,40 @@ pub fn get_skill_detail_impl(id: i64, region: &str) -> Result<WikiSkillDetail, S
 }
 
 #[tauri::command]
-pub fn chaldea_get_command_code_detail(
+pub async fn chaldea_get_command_code_detail(
     id: i64,
     region: Option<String>,
     lang: Option<String>,
 ) -> Result<WikiCommandCodeDetail, String> {
     let resolved_lang = resolve_request_wiki_lang(lang.as_deref());
-    with_wiki_lang(resolved_lang, || {
-        get_command_code_detail_impl(id, region.as_deref().unwrap_or("cn"))
+    let reg = region.unwrap_or_else(|| "cn".to_string());
+    tokio::task::spawn_blocking(move || {
+        with_wiki_lang(resolved_lang, || get_command_code_detail_impl(id, &reg))
     })
+    .await
+    .map_err(|e| format!("command_code_detail_task_join_error: {e}"))?
 }
 
 #[tauri::command]
-pub fn chaldea_get_skill_detail(
+pub async fn chaldea_get_skill_detail(
     id: i64,
     region: Option<String>,
     lang: Option<String>,
 ) -> Result<WikiSkillDetail, String> {
     let resolved_lang = resolve_request_wiki_lang(lang.as_deref());
-    with_wiki_lang(resolved_lang, || {
-        get_skill_detail_impl(id, region.as_deref().unwrap_or("cn"))
+    let reg = region.unwrap_or_else(|| "cn".to_string());
+    tokio::task::spawn_blocking(move || {
+        with_wiki_lang(resolved_lang, || get_skill_detail_impl(id, &reg))
     })
+    .await
+    .map_err(|e| format!("skill_detail_task_join_error: {e}"))?
 }
 
 #[tauri::command]
-pub fn chaldea_query_catalog(query: CatalogQueryRequest) -> Result<Value, String> {
-    query_catalog_impl(query)
+pub async fn chaldea_query_catalog(query: CatalogQueryRequest) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || query_catalog_impl(query))
+        .await
+        .map_err(|e| format!("catalog_query_task_join_error: {e}"))?
 }
 
 /// Normalize CJK/fullwidth brackets (`〔〕`, `（）`, `【】`, `［］`, `「」` -> `()`),
@@ -19971,6 +20044,24 @@ pub struct AiPlannerEventItem {
     pub end_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exchange_end_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jp_start_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jp_end_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raid_start_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jp_raid_start_at: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub raid_quest_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raid_bosses: Vec<String>,
+    #[serde(default)]
+    pub is_permanent: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub event_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lottery_materials: Vec<String>,
     pub confidence: String,
     pub source_ref: String,
     pub data_version: String,
@@ -20536,9 +20627,57 @@ pub(crate) fn build_ai_planner_dataset_from_dir(
             .or_insert_with(|| waves.clone());
     }
 
+    #[derive(Default)]
+    struct WarRaidMeta {
+        min_opened_at: Option<i64>,
+        quest_count: usize,
+        boss_names: Vec<String>,
+    }
+
+    let extract_raid_boss_label = |qname: &str, spot_name: &str| -> String {
+        let mut s = qname.trim().replace('\n', " ");
+        for marker in [
+            " 追忆战",
+            " 追憶戦",
+            " 迎击战",
+            " 迎撃戦",
+            " 击退战",
+            " 撃退戦",
+            " 决断战",
+            " 決断戦",
+            " 伐采战",
+            " 伐採戦",
+            " 讨伐战",
+            " 討伐戦",
+            " ぷにぷに戦",
+            "〔",
+        ] {
+            if let Some(pos) = s.find(marker) {
+                s = s[..pos].trim().to_owned();
+                break;
+            }
+        }
+        // Strip trailing stage numeral suffixes (I, II, III, IV, V, Ⅰ..Ⅶ, Π, ΠI)
+        for suffix in [
+            " IIII", " III", " II", " IV", " VI", " VII", " I", " V", " ΠI", " Π",
+            " Ⅰ", " Ⅱ", " Ⅲ", " Ⅳ", " Ⅴ", " Ⅵ", " Ⅶ",
+        ] {
+            if let Some(stripped) = s.strip_suffix(suffix) {
+                s = stripped.trim().to_owned();
+                break;
+            }
+        }
+        if !s.is_empty() {
+            s
+        } else {
+            spot_name.trim().replace('\n', " ")
+        }
+    };
+
     let mut permanent_quests: Vec<AiPlannerFarmingQuest> = Vec::new();
     let mut event_quests_by_war: HashMap<i64, Vec<(AiPlannerFarmingQuest, Option<&'static str>)>> =
         HashMap::new();
+    let mut raid_meta_by_war: HashMap<i64, WarRaidMeta> = HashMap::new();
 
     for (_, p) in collect_shard_files(raw_dir, "wars.") {
         let Ok(Value::Array(wars_arr)) = read_json_file(&p) else {
@@ -20570,7 +20709,38 @@ pub(crate) fn build_ai_planner_dataset_from_dir(
                 };
                 for q in quests {
                     let qtype = q.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                    if qtype != "free" {
+                    let q_flags: Vec<&str> = q
+                        .get("flags")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                        .unwrap_or_default();
+                    let is_raid_quest = q_flags.contains(&"raid");
+                    let qname_jp = q.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let (qname, _) =
+                        translate_for_region(&lookup.mappings, "quest_names", qname_jp, region_lower);
+
+                    if is_raid_quest {
+                        let meta = raid_meta_by_war.entry(war_id).or_default();
+                        meta.quest_count += 1;
+                        if let Some(opened_at) = q
+                            .get("openedAt")
+                            .and_then(|v| v.as_i64())
+                            .filter(|&ts| ts >= MIN_VALID_FGO_RELEASE_TS)
+                        {
+                            meta.min_opened_at = Some(match meta.min_opened_at {
+                                Some(cur) => cur.min(opened_at),
+                                None => opened_at,
+                            });
+                        }
+                        if meta.boss_names.len() < 12 {
+                            let label = extract_raid_boss_label(&qname, &spot_name);
+                            if !label.is_empty() && !meta.boss_names.iter().any(|x| x == &label) {
+                                meta.boss_names.push(label);
+                            }
+                        }
+                    }
+
+                    if qtype != "free" && !is_raid_quest {
                         continue;
                     }
                     let after_clear = q.get("afterClear").and_then(|v| v.as_str()).unwrap_or("");
@@ -20587,9 +20757,6 @@ pub(crate) fn build_ai_planner_dataset_from_dir(
                         .and_then(|v| v.as_array())
                         .and_then(|a| a.iter().filter_map(|x| x.as_i64()).max())
                         .unwrap_or(1);
-                    let qname_jp = q.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    let (qname, _) =
-                        translate_for_region(&lookup.mappings, "quest_names", qname_jp, region_lower);
                     let recommend_lv = q.get("recommendLv").and_then(|v| v.as_str()).unwrap_or("");
                     let difficulty = detect_farming_difficulty(&qname, recommend_lv)
                         .or_else(|| detect_farming_difficulty(qname_jp, recommend_lv));
@@ -20620,11 +20787,11 @@ pub(crate) fn build_ai_planner_dataset_from_dir(
                         sample_count,
                         drops_per_run,
                         repeatable: true,
-                        route_supported: is_main_story && war_id < 500,
+                        route_supported: is_main_story && !is_raid_quest && war_id < 500,
                         waves,
                     };
 
-                    if is_main_story {
+                    if is_main_story && !is_raid_quest {
                         let allowed_in_region = region_upper == "JP"
                             || released_wars_for_region.is_none_or(|set| set.is_empty() || set.contains(&war_id));
                         if allowed_in_region {
@@ -20671,9 +20838,114 @@ pub(crate) fn build_ai_planner_dataset_from_dir(
             let jp_finish = ev.get("finishedAt").and_then(|v| v.as_i64()).unwrap_or(jp_end);
             let duration = (jp_end - jp_start).max(0);
             let exch_extra = (jp_finish - jp_end).max(0);
+            // JP raw data encodes permanent/ongoing entries (main story, advanced quests, ongoing grand duels)
+            // with endedAt = 2029-12-31 (1893455999) or durations exceeding a full year.
+            const PERMANENT_END_THRESHOLD_TS: i64 = 1_861_920_000; // 2029-01-01 UTC
+            let is_permanent = jp_end >= PERMANENT_END_THRESHOLD_TS || duration > 365 * 86_400;
 
             let orig_name = ev.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let (name, _) = translate_event_name_for_region(&lookup.mappings, orig_name, region_lower);
+
+            let event_detail_flags: Vec<&str> = ev
+                .get("eventDetail")
+                .and_then(|d| d.get("flags"))
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                .unwrap_or_default();
+            let has_lotteries_field = ev
+                .get("lotteries")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty());
+            let mut event_tags: Vec<String> = Vec::new();
+            let mut push_tag = |tag: &str| {
+                if !event_tags.iter().any(|t| t == tag) {
+                    event_tags.push(tag.to_owned());
+                }
+            };
+            if has_lotteries_field || event_detail_flags.contains(&"typeBoxGacha") {
+                push_tag("lottery");
+            }
+            if event_detail_flags.contains(&"typeRaid")
+                || event_detail_flags.contains(&"raidDefeatCount")
+            {
+                push_tag("raid");
+            }
+            if event_detail_flags.contains(&"treasureBox")
+                || ev
+                    .get("treasureBoxes")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| !a.is_empty())
+            {
+                push_tag("treasure_box");
+            }
+            if event_detail_flags.contains(&"digging")
+                || ev
+                    .get("digging")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| !a.is_empty())
+            {
+                push_tag("digging");
+            }
+            if event_detail_flags.contains(&"typeTower")
+                || ev
+                    .get("towers")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| !a.is_empty())
+            {
+                push_tag("tower");
+            }
+            if event_detail_flags.contains(&"eventPoint") {
+                push_tag("point");
+            }
+            if event_detail_flags.contains(&"typeMission") {
+                push_tag("mission");
+            }
+            if orig_name.contains("冠位戴冠戦")
+                || orig_name.contains("冠位名代戦")
+                || name.contains("冠位戴冠战")
+                || name.contains("冠位名代战")
+            {
+                push_tag("grand_duel");
+            }
+            if orig_name.contains("Anniversary") || name.contains("周年") {
+                push_tag("anniversary");
+            }
+            if is_permanent {
+                push_tag("permanent");
+            }
+
+            let mut lottery_materials: Vec<String> = Vec::new();
+            if let Some(first_lot) = ev
+                .get("lotteries")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+            {
+                if let Some(boxes) = first_lot.get("boxes").and_then(|v| v.as_array()) {
+                    let max_box_idx = boxes
+                        .iter()
+                        .filter_map(|b| b.get("boxIndex").and_then(|v| v.as_i64()))
+                        .max()
+                        .unwrap_or(0);
+                    let mut seen_ids: HashSet<i64> = HashSet::new();
+                    for b in boxes {
+                        if b.get("boxIndex").and_then(|v| v.as_i64()).unwrap_or(0) != max_box_idx {
+                            continue;
+                        }
+                        if let Some(gifts) = b.get("gifts").and_then(|v| v.as_array()) {
+                            for g in gifts {
+                                if let Some(oid) = g.get("objectId").and_then(|v| v.as_i64()) {
+                                    // Ascension & skill materials sit in 6500..6599
+                                    if (6500..6600).contains(&oid) && seen_ids.insert(oid) {
+                                        if let Some(mat_name) = item_name_by_id.get(&oid) {
+                                            lottery_materials.push(mat_name.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             let war_ids: Vec<i64> = ev
                 .get("warIds")
@@ -20684,8 +20956,25 @@ pub(crate) fn build_ai_planner_dataset_from_dir(
             let mut farming_quests = Vec::new();
             let mut difficulties: Vec<String> = Vec::new();
             let mut confirmed_region_start: Option<i64> = None;
+            let mut jp_raid_start_ts: Option<i64> = None;
+            let mut raid_quest_count: usize = 0;
+            let mut raid_bosses: Vec<String> = Vec::new();
 
             for wid in &war_ids {
+                if let Some(rm) = raid_meta_by_war.get(wid) {
+                    raid_quest_count += rm.quest_count;
+                    if let Some(ts) = rm.min_opened_at {
+                        jp_raid_start_ts = Some(match jp_raid_start_ts {
+                            Some(cur) => cur.min(ts),
+                            None => ts,
+                        });
+                    }
+                    for b in &rm.boss_names {
+                        if raid_bosses.len() < 12 && !raid_bosses.iter().any(|x| x == b) {
+                            raid_bosses.push(b.clone());
+                        }
+                    }
+                }
                 if let Some(qlist) = event_quests_by_war.get(wid) {
                     for (q, diff) in qlist {
                         if let Some(d) = diff {
@@ -20707,6 +20996,9 @@ pub(crate) fn build_ai_planner_dataset_from_dir(
                         farming_quests.push(q.clone());
                     }
                 }
+            }
+            if raid_quest_count > 0 && !event_tags.iter().any(|t| t == "raid") {
+                event_tags.push("raid".to_owned());
             }
 
             let (start_ts, end_ts, finish_ts, confidence, inference_note) = if region_upper == "JP" {
@@ -20730,6 +21022,15 @@ pub(crate) fn build_ai_planner_dataset_from_dir(
                     ),
                 )
             };
+            let raid_start_ts: Option<i64> = jp_raid_start_ts.map(|jp_rs| {
+                if region_upper == "JP" {
+                    jp_rs
+                } else if let Some(real_start) = confirmed_region_start {
+                    real_start + (jp_rs - jp_start).max(0)
+                } else {
+                    jp_rs + region_offset_secs
+                }
+            });
 
             let mut shop_totals: BTreeMap<i64, (String, i64)> = BTreeMap::new();
             if let Some(shop_arr) = ev.get("shop").and_then(|v| v.as_array()) {
@@ -20771,7 +21072,7 @@ pub(crate) fn build_ai_planner_dataset_from_dir(
                 .collect();
 
             all_events.push((
-                start_ts,
+                raid_start_ts.unwrap_or(start_ts),
                 end_ts,
                 AiPlannerEventItem {
                     event_id: eid.to_string(),
@@ -20780,6 +21081,15 @@ pub(crate) fn build_ai_planner_dataset_from_dir(
                     start_at: unix_ts_to_iso_utc(start_ts),
                     end_at: unix_ts_to_iso_utc(end_ts),
                     exchange_end_at: unix_ts_to_iso_utc(finish_ts),
+                    jp_start_at: unix_ts_to_iso_utc(jp_start),
+                    jp_end_at: unix_ts_to_iso_utc(jp_end),
+                    raid_start_at: raid_start_ts.and_then(unix_ts_to_iso_utc),
+                    jp_raid_start_at: jp_raid_start_ts.and_then(unix_ts_to_iso_utc),
+                    raid_quest_count,
+                    raid_bosses,
+                    is_permanent,
+                    event_tags,
+                    lottery_materials,
                     confidence,
                     source_ref: format!("chaldea-data:event:{eid}"),
                     data_version: data_version.clone(),
@@ -20793,15 +21103,44 @@ pub(crate) fn build_ai_planner_dataset_from_dir(
         }
     }
 
-    all_events.sort_by_key(|(start_ts, _, _)| *start_ts);
+    all_events.sort_by_key(|(eff_start_ts, _, _)| *eff_start_ts);
+    // Cover a full Clairvoyance horizon (~12.5 months ahead + 30 days recent) and separate
+    // timed events (plus permanent-wrapper chapters whose live raid phase opens inside the window,
+    // e.g. Final Chapter / Grand Proxy Raids) from pure permanent entries.
     let window_start = now_ts - 30 * 86_400;
-    let window_end = now_ts + 210 * 86_400;
-    let mut events: Vec<AiPlannerEventItem> = all_events
+    let window_end = now_ts + 380 * 86_400;
+    let is_active_window_permanent_raid = |eff_start: i64, item: &AiPlannerEventItem| -> bool {
+        item.is_permanent
+            && item.event_tags.iter().any(|t| t == "raid")
+            && eff_start >= window_start
+            && eff_start <= window_end
+    };
+    let mut timed_in_window: Vec<AiPlannerEventItem> = all_events
         .iter()
-        .filter(|(s, e, _)| *e >= window_start && *s <= window_end)
+        .filter(|(s, e, item)| {
+            (!item.is_permanent && *e >= window_start && *s <= window_end)
+                || is_active_window_permanent_raid(*s, item)
+        })
         .map(|(_, _, item)| item.clone())
-        .take(40)
+        .take(80)
         .collect();
+    let mut recent_permanent: Vec<(i64, AiPlannerEventItem)> = all_events
+        .iter()
+        .filter(|(s, e, item)| {
+            item.is_permanent
+                && !is_active_window_permanent_raid(*s, item)
+                && *e >= window_start
+                && *s <= window_end
+        })
+        .map(|(s, _, item)| (*s, item.clone()))
+        .collect();
+    // Keep only the newest permanent entries (e.g. recent Grand Duels / Final Chapter)
+    recent_permanent.sort_by(|a, b| b.0.cmp(&a.0));
+    recent_permanent.truncate(15);
+    recent_permanent.sort_by_key(|(s, _)| *s);
+    timed_in_window.extend(recent_permanent.into_iter().map(|(_, item)| item));
+
+    let mut events = timed_in_window;
     if events.is_empty() && !all_events.is_empty() {
         let start_idx = all_events.len().saturating_sub(25);
         events = all_events[start_idx..]
@@ -20924,10 +21263,12 @@ pub fn get_ai_planner_dataset_impl(
 }
 
 #[tauri::command]
-pub fn chaldea_get_ai_planner_dataset(
+pub async fn chaldea_get_ai_planner_dataset(
     request: Option<AiPlannerDatasetRequest>,
 ) -> Result<AiPlannerDatasetPayload, String> {
-    get_ai_planner_dataset_impl(request)
+    tokio::task::spawn_blocking(move || get_ai_planner_dataset_impl(request))
+        .await
+        .map_err(|e| format!("ai_planner_dataset_task_join_error: {e}"))?
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -26006,6 +26347,307 @@ mod tests {
         // Stage 9 lore item 6999 omitted so TS computeServantGrowthCost doesn't double-count
         assert!(growth.skill_stages[1].items.is_empty());
         assert!(growth.append_skill_stages[1].items.is_empty());
+    }
+
+    #[test]
+    fn ai_planner_dataset_separates_permanent_events_and_tags_lottery_raid_clairvoyance() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let raw_dir = dir.path().join("raw");
+        fs::create_dir_all(&raw_dir).expect("mkdir raw");
+
+        // Simulate 2026-12-23 UTC
+        let now_ts: i64 = 1_798_000_000;
+        let permanent_end: i64 = 1_893_455_999; // 2029-12-31 JP placeholder (+1y CN -> 2030-12-31)
+
+        // Create 45 old permanent entries that previously crowded out the 40-event cap
+        let mut raw_events: Vec<Value> = (0..45)
+            .map(|i| {
+                json!({
+                    "id": 80000 + i,
+                    "type": "eventQuest",
+                    "name": format!("常驻关卡 {}", i),
+                    "startedAt": now_ts - 800 * 86_400 + i * 86_400,
+                    "endedAt": permanent_end,
+                    "finishedAt": permanent_end,
+                    "warIds": [],
+                    "shop": []
+                })
+            })
+            .collect();
+
+        // Add upcoming JP-1y-ago Raid (~4 months ahead for CN) and Lottery (~11.5 months ahead for CN)
+        raw_events.push(json!({
+            "id": 80608,
+            "type": "eventQuest",
+            "name": "剽滅十字前線 アンティオキア",
+            "startedAt": now_ts - 245 * 86_400,
+            "endedAt": now_ts - 224 * 86_400,
+            "finishedAt": now_ts - 217 * 86_400,
+            "eventDetail": { "flags": ["typeRaid", "typeMission"] },
+            "warIds": [],
+            "shop": []
+        }));
+        raw_events.push(json!({
+            "id": 80646,
+            "type": "eventQuest",
+            "name": "清麗の夜は仄かな淡雪のようで",
+            "startedAt": now_ts - 10 * 86_400,
+            "endedAt": now_ts + 4 * 86_400,
+            "finishedAt": now_ts + 11 * 86_400,
+            "eventDetail": { "flags": ["typeBoxGacha"] },
+            "lotteries": [{
+                "id": 1,
+                "boxes": [
+                    { "boxIndex": 1, "gifts": [{ "objectId": 6503, "num": 1 }] },
+                    { "boxIndex": 10, "gifts": [{ "objectId": 6505, "num": 1 }, { "objectId": 6503, "num": 1 }] }
+                ]
+            }],
+            "warIds": [],
+            "shop": []
+        }));
+
+        fs::write(
+            raw_dir.join("events.0.json"),
+            serde_json::to_vec(&raw_events).unwrap(),
+        )
+        .unwrap();
+
+        let idx = CompiledWikiIndex {
+            schema_version: INDEX_SCHEMA_VERSION,
+            data_version: 1797936325,
+            updated_utc: "2026-12-22T00:00:00Z".into(),
+            servants: vec![],
+            enemies: vec![],
+            trait_catalog: vec![],
+            craft_essences: vec![],
+            items: vec![
+                WikiItemSummary {
+                    id: 6503,
+                    name_cn: "凶骨".into(),
+                    name_tw: String::new(),
+                    name_jp: "凶骨".into(),
+                    name_en: "Evil Bone".into(),
+                    name_kr: String::new(),
+                    aliases: vec![],
+                    rarity: 1,
+                    item_type: "skillLvUp".into(),
+                    category: "bronze".into(),
+                    icon: None,
+                    detail: String::new(),
+                    priority: 1,
+                },
+                WikiItemSummary {
+                    id: 6505,
+                    name_cn: "世界树之种".into(),
+                    name_tw: String::new(),
+                    name_jp: "世界樹の種".into(),
+                    name_en: "Seed of Yggdrasil".into(),
+                    name_kr: String::new(),
+                    aliases: vec![],
+                    rarity: 2,
+                    item_type: "skillLvUp".into(),
+                    category: "silver".into(),
+                    icon: None,
+                    detail: String::new(),
+                    priority: 2,
+                },
+            ],
+            mystic_codes: vec![],
+            command_codes: vec![],
+            quests: vec![],
+            class_names: BTreeMap::new(),
+            item_usage: HashMap::new(),
+        };
+
+        let lookup = RawLookupCache {
+            data_version: 1797936325,
+            base_skills: HashMap::new(),
+            base_tds: HashMap::new(),
+            base_functions: HashMap::new(),
+            mappings: HashMap::new(),
+            const_data: json!({}),
+            class_boards: vec![],
+            grand_graphs: vec![],
+            wiki_servants: HashMap::new(),
+            wiki_ces: HashMap::new(),
+            wiki_ccs: HashMap::new(),
+            items_by_indiv: HashMap::new(),
+            battle_point_names: HashMap::new(),
+            quest_names: HashMap::new(),
+            quest_names_untranslated: HashSet::new(),
+            quest_opened_at: HashMap::new(),
+            quest_release: HashMap::new(),
+            servants_by_id: HashMap::new(),
+            event_meta: HashMap::new(),
+            skill_priority: HashMap::new(),
+            td_priority: HashMap::new(),
+            entity_trait_ids: HashSet::new(),
+            field_trait_ids: HashSet::new(),
+        };
+
+        let dataset = build_ai_planner_dataset_from_dir(
+            &raw_dir,
+            &idx,
+            &lookup,
+            Some("CN"),
+            None,
+            now_ts,
+        );
+
+        let timed: Vec<&AiPlannerEventItem> = dataset.events.iter().filter(|e| !e.is_permanent).collect();
+        let perm: Vec<&AiPlannerEventItem> = dataset.events.iter().filter(|e| e.is_permanent).collect();
+        assert_eq!(timed.len(), 2, "upcoming timed raid & lottery must never be crowded out by permanent events");
+        assert!(perm.len() <= 15, "permanent entries should be capped to newest subset");
+
+        let raid = timed.iter().find(|e| e.event_id == "80608").expect("raid event present");
+        assert!(raid.event_tags.contains(&"raid".to_string()));
+        assert!(raid.jp_start_at.is_some());
+
+        let lottery = timed.iter().find(|e| e.event_id == "80646").expect("lottery event ~12mo ahead present");
+        assert!(lottery.event_tags.contains(&"lottery".to_string()));
+        assert!(lottery.lottery_materials.contains(&"世界树之种".to_string()));
+        assert!(lottery.lottery_materials.contains(&"凶骨".to_string()));
+    }
+
+    #[test]
+    fn planner_dataset_surfaces_permanent_chapter_live_raids_with_raid_start_and_bosses() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw_dir = dir.path().join("raw");
+        std::fs::create_dir_all(&raw_dir).unwrap();
+
+        let day = 86_400_i64;
+        // Simulate 2026-12-23 02:00 UTC (10:00 CST) -> 1 year after JP 2025-12-23
+        let now_ts: i64 = 1_797_991_200;
+        let jp_chap_start = now_ts - 365 * day - 3 * day;
+        let jp_raid_open = now_ts - 365 * day + 7 * 3600; // today 17:00 CST in CN projection
+
+        let raw_wars = json!([
+            {
+                "id": 407,
+                "name": "終章",
+                "flags": ["mainScenario"],
+                "spots": [
+                    {
+                        "id": 40712,
+                        "name": "ロストベルト-No.1",
+                        "quests": [
+                            {
+                                "id": 4000806,
+                                "name": "オロチ・フロストレルム 追憶戦α",
+                                "type": "event",
+                                "afterClear": "repeatLast",
+                                "consume": 40,
+                                "openedAt": jp_raid_open,
+                                "closedAt": 1_893_423_600_i64,
+                                "flags": ["raid", "raidConnection"],
+                                "phases": [1]
+                            }
+                        ]
+                    },
+                    {
+                        "id": 40719,
+                        "name": "ロストベルト-NO_No.",
+                        "quests": [
+                            {
+                                "id": 4000848,
+                                "name": "Ｍ・スペクトラム 追憶戦α",
+                                "type": "event",
+                                "afterClear": "repeatLast",
+                                "consume": 40,
+                                "openedAt": jp_raid_open,
+                                "closedAt": 1_893_423_600_i64,
+                                "flags": ["raid", "raidConnection"],
+                                "phases": [1]
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]);
+        std::fs::write(
+            raw_dir.join("wars.1.json"),
+            serde_json::to_vec(&raw_wars).unwrap(),
+        )
+        .unwrap();
+
+        let raw_events = json!([
+            {
+                "id": 80593,
+                "type": "eventQuest",
+                "name": "終章",
+                "startedAt": jp_chap_start,
+                "endedAt": 1_893_423_600_i64,
+                "finishedAt": 1_893_423_600_i64,
+                "warIds": [407],
+                "eventDetail": { "flags": ["typeBonusSkill", "typeRaid", "raidDefeatCount"] }
+            }
+        ]);
+        std::fs::write(
+            raw_dir.join("events.1.json"),
+            serde_json::to_vec(&raw_events).unwrap(),
+        )
+        .unwrap();
+
+        let idx = CompiledWikiIndex {
+            schema_version: INDEX_SCHEMA_VERSION,
+            data_version: 1797936325,
+            updated_utc: "2026-12-23T00:00:00Z".into(),
+            servants: vec![],
+            enemies: vec![],
+            trait_catalog: vec![],
+            craft_essences: vec![],
+            items: vec![],
+            mystic_codes: vec![],
+            command_codes: vec![],
+            quests: vec![],
+            class_names: BTreeMap::new(),
+            item_usage: HashMap::new(),
+        };
+        let lookup = RawLookupCache {
+            data_version: 1797936325,
+            base_skills: HashMap::new(),
+            base_tds: HashMap::new(),
+            base_functions: HashMap::new(),
+            mappings: HashMap::new(),
+            const_data: json!({}),
+            class_boards: vec![],
+            grand_graphs: vec![],
+            wiki_servants: HashMap::new(),
+            wiki_ces: HashMap::new(),
+            wiki_ccs: HashMap::new(),
+            items_by_indiv: HashMap::new(),
+            battle_point_names: HashMap::new(),
+            quest_names: HashMap::new(),
+            quest_names_untranslated: HashSet::new(),
+            quest_opened_at: HashMap::new(),
+            quest_release: HashMap::new(),
+            servants_by_id: HashMap::new(),
+            event_meta: HashMap::new(),
+            skill_priority: HashMap::new(),
+            td_priority: HashMap::new(),
+            entity_trait_ids: HashSet::new(),
+            field_trait_ids: HashSet::new(),
+        };
+
+        let dataset = build_ai_planner_dataset_from_dir(
+            &raw_dir,
+            &idx,
+            &lookup,
+            Some("CN"),
+            None,
+            now_ts,
+        );
+        let final_ch = dataset
+            .events
+            .iter()
+            .find(|e| e.event_id == "80593")
+            .expect("Final Chapter raid event must be included");
+        assert!(final_ch.event_tags.contains(&"raid".to_string()));
+        assert_eq!(final_ch.raid_quest_count, 2);
+        assert!(final_ch.raid_start_at.is_some());
+        assert_eq!(final_ch.raid_bosses.len(), 2);
+        assert!(final_ch.raid_bosses.contains(&"オロチ・フロストレルム".to_string()));
+        assert_eq!(final_ch.farming_quests.len(), 2);
     }
 
     #[tokio::test]

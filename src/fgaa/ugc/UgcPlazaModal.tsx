@@ -12,6 +12,7 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -25,7 +26,13 @@ import {
 import { SelectInput } from '@/components/ui/SelectInput';
 import { validateFga, type BattleEntry, type FgaConfig } from '../battleLibrary';
 import { useBattleStore } from '../battleStore';
+import { readChaldeaConfig } from '../chaldeaConfig';
 import { ConfigSubpage } from '../ConfigSubpage';
+import { useShellNavigationStore } from '../shellNavigationStore';
+import {
+  buildUgcPartyAdaptPrompt,
+  type UgcPartyAdaptPromptInput,
+} from '../ai/battleGenerationAndTuning';
 import { useBattleCollectionsStore } from './battleCollectionsStore';
 import {
   buildCollectionDiscussionTitle,
@@ -60,6 +67,7 @@ import type {
   OnlineAiSkillMeta,
   OnlineLocalizationRepoMeta,
   OnlinePartyCollectionMeta,
+  OnlinePartyMeta,
   UgcDiscussionKind,
   UgcDiscussionSummary,
   UgcLoadedDiscussion,
@@ -102,6 +110,137 @@ export interface UgcPlazaModalProps {
   onSubscribeLocalizationRepo?(repoRef: GitHubRepoRef, discussionUrl: string): void;
   /** Called after a single-servant localization pack is installed from the plaza. */
   onInstalledLocalizationPack?(svtId: number): void;
+}
+
+export { buildUgcPartyAdaptPrompt };
+
+function buildAdaptInputFromSummary(item: UgcDiscussionSummary): UgcPartyAdaptPromptInput {
+  const isCollection = item.itemType === 'collection';
+  const rawMeta =
+    item.meta && typeof item.meta === 'object'
+      ? (item.meta as Partial<OnlinePartyMeta> & Partial<OnlinePartyCollectionMeta>)
+      : null;
+  const resolvedRegion = resolveDiscussionRegion(item);
+  return {
+    title: rawMeta?.displayName || item.title,
+    author: item.authorLogin,
+    kind: isCollection ? 'collection' : 'party',
+    region: resolvedRegion ?? rawMeta?.region ?? null,
+    questId: typeof rawMeta?.questId === 'number' ? rawMeta.questId : null,
+    questName: typeof rawMeta?.questName === 'string' ? rawMeta.questName : null,
+    tags: item.tags.length > 0 ? item.tags : (rawMeta?.tags ?? []),
+    servantIds: Array.isArray(rawMeta?.servantIds) ? rawMeta.servantIds : undefined,
+    craftEssenceIds: Array.isArray(rawMeta?.craftEssenceIds) ? rawMeta.craftEssenceIds : undefined,
+    hasConditionalBattle: Boolean(rawMeta?.hasConditionalBattle),
+    previewItems: Array.isArray(rawMeta?.previewItems) ? rawMeta.previewItems : undefined,
+    notes: typeof rawMeta?.description === 'string' ? rawMeta.description : null,
+    originUrl: item.url,
+    discussionNumber: item.number,
+  };
+}
+
+function buildAdaptInputFromDetail(detail: UgcLoadedDiscussion): UgcPartyAdaptPromptInput {
+  const isCollection = detail.marker === 'collection';
+  const rawMeta =
+    detail.meta && typeof detail.meta === 'object'
+      ? (detail.meta as Partial<OnlinePartyMeta> & Partial<OnlinePartyCollectionMeta>)
+      : null;
+  const region =
+    rawMeta?.region ??
+    resolveDiscussionRegion({ region: rawMeta?.region ?? null, title: detail.title });
+
+  let questId: number | null = typeof rawMeta?.questId === 'number' ? rawMeta.questId : null;
+  let phase: number | null = null;
+  let mysticCodeId: number | null = null;
+  let slotsSummary: string[] | undefined;
+  let payloadNotes = '';
+  let previewItems = Array.isArray(rawMeta?.previewItems) ? rawMeta.previewItems : undefined;
+
+  if (!isCollection && detail.payload && typeof detail.payload === 'object') {
+    const fgaData = detail.payload as FgaConfig;
+    const chaldeaState = readChaldeaConfig(fgaData);
+    if (chaldeaState.kind === 'ready') {
+      const chaldea = chaldeaState.value;
+      if (!questId && chaldea.quest?.id) questId = chaldea.quest.id;
+      if (chaldea.quest?.phase) phase = chaldea.quest.phase;
+      if (chaldea.formation?.mysticCode?.id) mysticCodeId = chaldea.formation.mysticCode.id;
+      if (chaldea.formation) {
+        const supportSlot = chaldea.formation.supportSlot;
+        slotsSummary = chaldea.formation.slots.slice(0, 6).map((slot, idx) => {
+          const pos = idx + 1;
+          if (!slot.svtId && !slot.ceId) return `${pos}号位: 空位`;
+          const role = idx === supportSlot ? '助战' : '自有';
+          const parts: string[] = [];
+          if (slot.svtId) parts.push(`fgaa://servant/${slot.svtId}`);
+          if (slot.lv) parts.push(`Lv${slot.lv}`);
+          if (slot.tdLv) parts.push(`NP${slot.tdLv}`);
+          if (slot.skillLvs.some((v) => typeof v === 'number' && v > 0)) {
+            parts.push(
+              `技能 ${slot.skillLvs.map((v) => (typeof v === 'number' && v > 0 ? String(v) : '?')).join('/')}`,
+            );
+          }
+          const cePart = slot.ceId
+            ? ` | 礼装 fgaa://ce/${slot.ceId}${slot.ceLimitBreak ? ' (满破)' : ''}`
+            : '';
+          return `${pos}号位[${role}]: ${parts.join(', ') || '未指定'}${cePart}`;
+        });
+      }
+    }
+    if (typeof fgaData.autoskill_notes === 'string' && fgaData.autoskill_notes.trim()) {
+      payloadNotes = fgaData.autoskill_notes.trim();
+    }
+  } else if (isCollection && detail.payload && typeof detail.payload === 'object') {
+    try {
+      const archive = parsePartyCollectionArchive(JSON.stringify(detail.payload));
+      if (archive.entries.length > 0) {
+        previewItems = archive.entries.slice(0, 8).map((entry) => {
+          const c = readChaldeaConfig(entry.data);
+          const svtIds =
+            c.kind === 'ready' && c.value.formation
+              ? c.value.formation.slots
+                  .map((s) => s.svtId)
+                  .filter((id): id is number => typeof id === 'number' && id > 0)
+              : undefined;
+          return {
+            title: entry.title || String(entry.data.autoskill_name || ''),
+            questId: c.kind === 'ready' ? (c.value.quest?.id ?? null) : null,
+            servantIds: svtIds,
+          };
+        });
+      }
+    } catch {
+      // Keep metadata previewItems fallback when payload is a repo ref or non-archive
+    }
+  }
+
+  const combinedNotes = [
+    detail.introduction?.trim(),
+    typeof rawMeta?.description === 'string' ? rawMeta.description.trim() : '',
+    payloadNotes,
+  ]
+    .filter((s): s is string => Boolean(s))
+    .filter((s, idx, arr) => arr.indexOf(s) === idx)
+    .join('\n\n');
+
+  return {
+    title: rawMeta?.displayName || detail.title,
+    author: detail.authorLogin,
+    kind: isCollection ? 'collection' : 'party',
+    region,
+    questId,
+    questName: typeof rawMeta?.questName === 'string' ? rawMeta.questName : null,
+    phase,
+    tags: rawMeta?.tags ?? [],
+    servantIds: Array.isArray(rawMeta?.servantIds) ? rawMeta.servantIds : undefined,
+    craftEssenceIds: Array.isArray(rawMeta?.craftEssenceIds) ? rawMeta.craftEssenceIds : undefined,
+    slotsSummary,
+    mysticCodeId,
+    hasConditionalBattle: Boolean(rawMeta?.hasConditionalBattle),
+    previewItems,
+    notes: combinedNotes || null,
+    originUrl: detail.url,
+    discussionNumber: detail.number,
+  };
 }
 
 function downloadBase64Attachment(fileName: string, base64: string): void {
@@ -313,6 +452,18 @@ export function UgcPlazaModal({
     } finally {
       setLoadingDetail(false);
     }
+  };
+
+  const handleAiAdaptSummary = (item: UgcDiscussionSummary) => {
+    const prompt = buildUgcPartyAdaptPrompt(buildAdaptInputFromSummary(item));
+    onClose();
+    useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
+  };
+
+  const handleAiAdaptDetail = (detail: UgcLoadedDiscussion) => {
+    const prompt = buildUgcPartyAdaptPrompt(buildAdaptInputFromDetail(detail));
+    onClose();
+    useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
   };
 
   const handleDeleteDiscussion = async (discussionId: string) => {
@@ -1047,11 +1198,22 @@ export function UgcPlazaModal({
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {kind === 'party' && (
+                      <button
+                        type="button"
+                        data-testid="ugc-plaza-ai-adapt-detail"
+                        onClick={() => handleAiAdaptDetail(selectedDetail)}
+                        className={`${formButtonClass} min-h-[40px] border-accent/40 bg-accent/10 text-accent enabled:hover:bg-accent/15`}
+                      >
+                        <Sparkles size={14} />
+                        <span>{t('ugc.plaza.aiAdaptParty')}</span>
+                      </button>
+                    )}
                     <a
                       href={selectedDetail.url}
                       target="_blank"
                       rel="noreferrer"
-                      className={formButtonClass}
+                      className={`${formButtonClass} min-h-[40px]`}
                     >
                       <ExternalLink size={13} />
                       <span>{t('ugc.plaza.originalPost')}</span>
@@ -1060,7 +1222,7 @@ export function UgcPlazaModal({
                       type="button"
                       disabled={downloadingDetail}
                       onClick={() => void handleDownloadDetail()}
-                      className={primaryButtonClass}
+                      className={`${primaryButtonClass} min-h-[40px]`}
                     >
                       {downloadingDetail ? (
                         <Loader2 size={14} className="animate-spin" />
@@ -1149,11 +1311,24 @@ export function UgcPlazaModal({
                         {item.tags.length > 0 ? ` · ${item.tags.join(' / ')}` : ''}
                       </div>
                     </button>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {kind === 'party' && (
+                        <button
+                          type="button"
+                          data-testid={`ugc-plaza-ai-adapt-card-${item.id}`}
+                          aria-label={t('ugc.plaza.aiAdaptParty')}
+                          title={t('ugc.plaza.aiAdaptParty')}
+                          onClick={() => handleAiAdaptSummary(item)}
+                          className={`${formButtonClass} min-h-[40px] border-accent/40 bg-accent/10 text-accent enabled:hover:bg-accent/15`}
+                        >
+                          <Sparkles size={14} />
+                          <span>{t('ugc.plaza.aiAdaptShort')}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => void handleOpenDetail(item)}
-                        className={formButtonClass}
+                        className={`${formButtonClass} min-h-[40px]`}
                       >
                         {t('ugc.plaza.viewPost')}
                       </button>

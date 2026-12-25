@@ -321,6 +321,22 @@ export const coreUiKoKR = {
   logsExtra: {
     incidentsTitle: '중단 기록',
     incidentsCompact: '중단',
+    aiAnalyzeLogs: 'AI 이상 로그 분석',
+    aiAnalyzeLogsShort: 'AI 분석',
+    aiAnalyzeEntryAria: '이 이상 로그를 AI로 분석',
+    aiAnalyzeDisabledHint: '분석할 실행 로그가 없습니다',
+  },
+  automationAiLoop: {
+    reviewFailureBtn: 'AI 실패 원인 분석',
+    syncToPlanBtn: '육성 계획에 동기화',
+    statsActionsAria: '주회 통계 AI 작업',
+    recalcBannerTitle: '최근 주회 기록 감지됨 — 육성 계획 보정 가능',
+    recalcBannerDescWithDrops: '최근 {{runs}}회 완료(누적 {{drops}}개 드롭) — 「{{plan}}」{{extra}}에 정산 가능',
+    recalcBannerDescNoDrops: '최근 {{runs}}회 완료 — 「{{plan}}」{{extra}}에 정산 가능',
+    recalcBannerExtraPlans: ' 외 {{count}}개',
+    recalcBannerAction: 'AI로 정산 및 계획 재계산',
+    recalcBannerDismiss: '나중에',
+    recalcBannerAria: '주회 드롭 계획 재계산 안내',
   },
   deviceExtra: {
     connectFailed: '연결 실패',

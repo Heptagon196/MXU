@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { lazy, startTransition, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { Toaster } from 'sonner';
@@ -83,6 +83,10 @@ const loadBackgroundUpdateCenterModal = () =>
   import('./updates/BackgroundUpdateCenterModal').then((m) => ({
     default: m.BackgroundUpdateCenterModal,
   }));
+const loadInAppWebViewerModal = () =>
+  import('./InAppWebViewerModal').then((m) => ({
+    default: m.InAppWebViewerModal,
+  }));
 
 const LazyChaldeaPage = lazy(loadChaldeaPage);
 const LazyBattleLibraryPage = lazy(loadBattleLibraryPage);
@@ -91,6 +95,7 @@ const LazyAiAssistantPage = lazy(loadAiAssistantPage);
 const LazyLogsPanel = lazy(loadLogsPanel);
 const LazyAutomationComponentPromptModal = lazy(loadAutomationComponentPromptModal);
 const LazyBackgroundUpdateCenterModal = lazy(loadBackgroundUpdateCenterModal);
+const LazyInAppWebViewerModal = lazy(loadInAppWebViewerModal);
 
 const prefetchedPageChunks = new Set<ProductPage>();
 function preloadPageChunk(target: ProductPage): void {
@@ -366,17 +371,30 @@ export function ProductShell({
     );
   }, [android, drawerOpen]);
 
-  // Quietly warm lazy JS module caches one chunk at a time after the first-interaction window
-  // without mounting hidden React trees or running their mount effects.
+  // Stage 1: Quietly warm lazy JS module caches one chunk at a time after first paint.
+  // Stage 2: Once idle (past the first-click window), stagger-mount the primary switching tabs
+  // (`battle`, then `assistant`) one at a time inside React.startTransition so switching tabs is
+  // instantaneous (0ms spinner-free) without ever blocking or interrupting user taps.
   useEffect(() => {
-    const queue: ProductPage[] = android
-      ? ['battle', 'settings', 'assistant', 'logs']
-      : ['chaldea', 'battle', 'settings', 'assistant'];
+    const chunkQueue: ProductPage[] = android
+      ? ['battle', 'assistant', 'settings', 'logs']
+      : ['battle', 'assistant', 'settings', 'chaldea'];
     const cleanups: Array<() => void> = [];
-    queue.forEach((target, idx) => {
+    chunkQueue.forEach((target, idx) => {
       cleanups.push(
-        scheduleDeferredIdleWork(1800 + idx * 700, () => {
+        scheduleDeferredIdleWork(450 + idx * 450, () => {
           preloadPageChunk(target);
+        }),
+      );
+    });
+    const premountTargets: ProductPage[] = ['battle', 'assistant'];
+    premountTargets.forEach((target, idx) => {
+      cleanups.push(
+        scheduleDeferredIdleWork(950 + idx * 700, () => {
+          preloadPageChunk(target);
+          startTransition(() => {
+            setMountedPages((prev) => (prev[target] ? prev : { ...prev, [target]: true }));
+          });
         }),
       );
     });
@@ -475,6 +493,7 @@ export function ProductShell({
   const automationBootGateActive = useAutomationComponentStore((state) => state.bootGateActive);
   const automationPromptOpen = useAutomationComponentStore((state) => state.promptOpen);
   const backgroundUpdateModalOpen = useBackgroundUpdateStore((state) => state.modalOpen);
+  const inAppWebViewerOpen = useShellNavigationStore((state) => Boolean(state.inAppWebViewer));
   const bootGateActive = resolveUnifiedBootGate({
     chaldeaGateActive: chaldeaBootGateActive,
     automationGateActive: automationBootGateActive,
@@ -1407,6 +1426,11 @@ export function ProductShell({
       {backgroundUpdateModalOpen && (
         <Suspense fallback={null}>
           <LazyBackgroundUpdateCenterModal />
+        </Suspense>
+      )}
+      {inAppWebViewerOpen && (
+        <Suspense fallback={null}>
+          <LazyInAppWebViewerModal />
         </Suspense>
       )}
       <Toaster

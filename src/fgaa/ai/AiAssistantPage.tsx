@@ -54,6 +54,7 @@ import { ModalDialog } from '@/components/ui/Modal';
 import { SelectInput } from '@/components/ui/SelectInput';
 import { useAppStore } from '@/stores/appStore';
 import { useAndroidServerStore } from '@/stores/androidServerStore';
+import { maaService } from '@/services/maaService';
 import { isTauri } from '@/utils/paths';
 import { SchedulePolicyEditor } from '@/components/SchedulePanel';
 import { useShellNavigationStore, type AssistantSubTab } from '../shellNavigationStore';
@@ -75,6 +76,8 @@ import {
   triggerLiveAccountScan,
 } from './aiHostBridge';
 import { AccountScanReviewCard } from './AccountScanReviewCard';
+import { deriveAccountScanScopesFromInteraction } from './accountScanBridge';
+import { PostRunRecalcBanner } from './PostRunRecalcBanner';
 import { SandboxWorkspacePanel } from './SandboxWorkspacePanel';
 import type { ChatAttachmentItem, ChatBranchNode, ChatSessionRecord } from './chatSessionStore';
 import { HostInteractionCard } from './HostInteractionCard';
@@ -188,6 +191,8 @@ export function AiAssistantPage() {
   const startNewChat = useShellNavigationStore((s) => s.startNewChat);
   const openChatSession = useShellNavigationStore((s) => s.openChatSession);
   const setShellPage = useShellNavigationStore((s) => s.setPage);
+  const pendingAiPrompt = useShellNavigationStore((s) => s.pendingAiPrompt);
+  const clearPendingAiPrompt = useShellNavigationStore((s) => s.clearPendingAiPrompt);
   const chaldeaData = useShellNavigationStore((s) => s.chaldeaData);
   const setSettingsTargetSection = useAppStore((s) => s.setSettingsTargetSection);
 
@@ -240,9 +245,7 @@ export function AiAssistantPage() {
   const [sandboxCount, setSandboxCount] = useState(
     () => sharedSandboxManager.listWorkspaces(activeScope).length,
   );
-  const [externalSkillCount, setExternalSkillCount] = useState(
-    () => getSharedAiRuntime().orchestrator.catalog.listExternalPackages().length,
-  );
+  const [externalSkillCount, setExternalSkillCount] = useState(0);
 
   // Scroll stickiness state
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -287,9 +290,34 @@ export function AiAssistantPage() {
     const unsubTasks = sharedLongTaskCenter.subscribe((all) => setTasks(all));
     const unsubSessions = sharedChatSessionStore.subscribe(() => setSessionVersion((v) => v + 1));
     const unsubInt = sharedInteractionManager.subscribe(setPendingInteractions);
-    const unsubCatalog = getSharedAiRuntime().orchestrator.catalog.subscribe(() => {
-      setExternalSkillCount(getSharedAiRuntime().orchestrator.catalog.listExternalPackages().length);
-    });
+    let cancelled = false;
+    let unsubCatalog: (() => void) | null = null;
+    const attachCatalog = () => {
+      if (cancelled) return;
+      const catalog = getSharedAiRuntime().orchestrator.catalog;
+      setExternalSkillCount(catalog.listExternalPackages().length);
+      unsubCatalog = catalog.subscribe(() => {
+        setExternalSkillCount(catalog.listExternalPackages().length);
+      });
+    };
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | null = null;
+    const catalogTimer = window.setTimeout(() => {
+      if (typeof win.requestIdleCallback === 'function') {
+        idleId = win.requestIdleCallback(
+          () => {
+            idleId = null;
+            attachCatalog();
+          },
+          { timeout: 1000 },
+        );
+      } else {
+        attachCatalog();
+      }
+    }, 150);
     const unsubSandbox = sharedSandboxManager.subscribe(() => {
       const nextCount = sharedSandboxManager.listWorkspaces(activeScope).length;
       setSandboxCount((prev) => {
@@ -298,11 +326,14 @@ export function AiAssistantPage() {
       });
     });
     return () => {
+      cancelled = true;
+      window.clearTimeout(catalogTimer);
+      if (idleId !== null) win.cancelIdleCallback?.(idleId);
       unsubCfg();
       unsubTasks();
       unsubSessions();
       unsubInt();
-      unsubCatalog();
+      unsubCatalog?.();
       unsubSandbox();
     };
   }, [activeScope]);
@@ -878,6 +909,22 @@ export function AiAssistantPage() {
     });
   };
 
+  const handleSendTextRef = useRef<((text: string) => Promise<void>) | null>(null);
+  handleSendTextRef.current = handleSendText;
+
+  useEffect(() => {
+    if (!pendingAiPrompt) return;
+    const { text, autoSend } = pendingAiPrompt;
+    clearPendingAiPrompt();
+    if (!text.trim()) return;
+    if (autoSend && !runningRunId) {
+      void handleSendTextRef.current?.(text);
+    } else {
+      handleInputChange(text);
+      composerRef.current?.focus();
+    }
+  }, [pendingAiPrompt, clearPendingAiPrompt, runningRunId, handleInputChange]);
+
   const handleResolveInteraction = async (
     node: ChatBranchNode,
     answer: UserInteractionAnswer,
@@ -893,12 +940,97 @@ export function AiAssistantPage() {
       status: 'completed',
     });
     if (answer.action === 'confirm') {
+      let scanOutcomeLine = '';
+      const wantsLiveScan =
+        resolved.interaction.registeredAction === 'scan_account' &&
+        (answer.selectedOptionIds.includes('connected_game') ||
+          answer.selectedOptionIds.includes('background_instance'));
+
+      if (wantsLiveScan) {
+        const launchGame = answer.selectedOptionIds.includes('background_instance');
+        const scopes = deriveAccountScanScopesFromInteraction(resolved.interaction, answer);
+        const scanRes = await triggerLiveAccountScan({
+          scopes,
+          region: activeScope.region,
+          launchGame,
+          autoNavigate: true,
+          instanceId: activeInstanceId ?? undefined,
+        });
+        const scopesLabel = scopes.join(', ');
+        if (scanRes.ok) {
+          const targetInstanceId = scanRes.instanceId ?? activeInstanceId ?? undefined;
+          const scanTask = sharedLongTaskCenter.createTask({
+            jobType: 'account_scan',
+            title: t('ai.accountScan.longTaskTitle', { scopes: scopesLabel }),
+            scope: activeScope,
+            sessionScope: 'chat',
+            modelLabel: t('ai.accountScan.longTaskExecutor'),
+            dataScopeSummary: t('ai.accountScan.longTaskDataScope', {
+              scopes: scopesLabel,
+              region: activeScope.region,
+            }),
+            sourceSessionId: activeSessionId,
+            requiresGame: true,
+            targetDeviceLabel: scanRes.instanceName ?? resolved.interaction.targetDeviceLabel,
+            pendingGameAction: launchGame
+              ? 'FGAA_StartGame + FGAA_AccountScan'
+              : 'FGAA_AccountScan',
+            inputSnapshot: {
+              scopes,
+              launchGame,
+              instanceId: targetInstanceId,
+              scanTaskIds: scanRes.taskParams.map((p) => p.taskId),
+              maaTaskIds: scanRes.taskIds ?? [],
+            },
+            total: scopes.length,
+            unit: t('ai.accountScan.longTaskUnit'),
+            onCancel: targetInstanceId
+              ? () => {
+                  void maaService.stopTask(targetInstanceId).catch(() => {});
+                }
+              : undefined,
+          });
+          sharedLongTaskCenter.emitProgress({
+            taskId: scanTask.taskId,
+            stepId: 'dispatch',
+            attempt: 1,
+            seq: 1,
+            timestamp: new Date().toISOString(),
+            skillId: 'account_scan',
+            stageLabel: launchGame
+              ? t('ai.accountScan.longTaskLaunchingGame')
+              : t('ai.accountScan.longTaskScanning'),
+            status: 'running',
+            completed: 0,
+            total: scopes.length,
+            unit: t('ai.accountScan.longTaskUnit'),
+            summary: t('ai.accountScan.longTaskDispatchedSummary', {
+              scopes: scopesLabel,
+              count: scanRes.tasks.length,
+            }),
+          });
+          toast.success(t('ai.accountScan.triggeredNotice'));
+          scanOutcomeLine = t('ai.interaction.scanDispatchedStatus', {
+            scopes: scopesLabel,
+            taskId: scanTask.taskId,
+          });
+        } else {
+          const reason = scanRes.reason ?? t('ai.accountScan.triggerFailed');
+          toast.error(`${t('ai.accountScan.triggerFailed')}: ${reason}`);
+          scanOutcomeLine = t('ai.interaction.scanDispatchFailedStatus', {
+            scopes: scopesLabel,
+            reason,
+          });
+        }
+      }
+
       const choiceText = [
         t('ai.interaction.confirmedHeader', { title: resolved.interaction.title }),
         t('ai.interaction.confirmedChoices', { choices: answer.selectedOptionIds.join(', ') }),
         answer.dataDestination
           ? t('ai.interaction.confirmedDestination', { destination: answer.dataDestination })
           : '',
+        scanOutcomeLine,
         answer.freeText ? t('ai.interaction.confirmedNote', { note: answer.freeText }) : '',
         resolved.interaction.resumeContext?.originalPrompt
           ? t('ai.interaction.confirmedResumePrompt', {
@@ -1311,7 +1443,7 @@ export function AiAssistantPage() {
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Android compact top bar (PC uses left sidebar) */}
           {android && (
-            <div className="flex items-center justify-between gap-2 border-b border-border bg-bg-secondary px-3 py-2">
+            <div className="flex items-center justify-between gap-1.5 border-b border-border bg-bg-secondary px-2 py-1.5">
               <div
                 role="tablist"
                 aria-label={t('ai.chat.navAriaLabel')}
@@ -1327,7 +1459,7 @@ export function AiAssistantPage() {
                       aria-selected={active}
                       id={`fgaa-ai-tab-${item.id}`}
                       onClick={() => setSubTab(item.id)}
-                      className={`min-h-[40px] shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      className={`min-h-[40px] shrink-0 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
                         active ? 'accent-action' : 'text-text-secondary hover:bg-bg-hover'
                       }`}
                     >
@@ -1342,7 +1474,7 @@ export function AiAssistantPage() {
                   aria-selected={subTab === 'skills'}
                   id="fgaa-ai-tab-skills"
                   onClick={() => setSubTab('skills')}
-                  className={`min-h-[40px] shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  className={`min-h-[40px] shrink-0 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
                     subTab === 'skills'
                       ? 'accent-action'
                       : 'text-text-secondary hover:bg-bg-hover'
@@ -1352,7 +1484,7 @@ export function AiAssistantPage() {
                   {externalSkillCount > 0 ? ` (+${externalSkillCount})` : ''}
                 </button>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1">
                 <select
                   aria-label={t('ai.chat.activeRegion')}
                   data-testid="fgaa-android-ai-region-select"
@@ -1361,7 +1493,7 @@ export function AiAssistantPage() {
                     const next = e.target.value as GameRegion;
                     setAndroidRegion(next);
                   }}
-                  className={`${settingsSelectClass} px-2 py-1 text-xs font-medium`}
+                  className={`${settingsSelectClass} px-1.5 py-1 text-xs font-medium`}
                 >
                   {ALL_GAME_REGIONS.map((r) => (
                     <option key={r} value={r}>
@@ -1425,7 +1557,7 @@ export function AiAssistantPage() {
 
                 {/* Pending host interactions banner if any */}
                 {sandboxCount > 0 && !sandboxOpen && (
-                  <div className="mx-auto w-full max-w-3xl px-4 pt-3">
+                  <div className="mx-auto w-full max-w-4xl px-2 pt-2 sm:px-4 sm:pt-3">
                     <button
                       type="button"
                       onClick={() => setSandboxOpen(true)}
@@ -1439,7 +1571,7 @@ export function AiAssistantPage() {
                   </div>
                 )}
                 {pendingInteractions.length > 0 && activeThread.length === 0 && (
-                  <div className="mx-auto w-full max-w-3xl px-4 pt-3">
+                  <div className="mx-auto w-full max-w-4xl px-2 pt-2 sm:px-4 sm:pt-3">
                     <div
                       role="alert"
                       className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
@@ -1449,15 +1581,25 @@ export function AiAssistantPage() {
                   </div>
                 )}
 
-                {/* Centered message stream */}
+                <PostRunRecalcBanner
+                  scope={activeScope}
+                  activePlans={plans}
+                  activeInstanceId={activeInstanceId}
+                  busy={Boolean(runningRunId)}
+                  onTriggerPrompt={(prompt) => {
+                    void handleSendText(prompt);
+                  }}
+                />
+
+                {/* Centered message stream (edge-efficient on Android/mobile, readable max-w-4xl on desktop) */}
                 <div
                   ref={scrollContainerRef}
                   onScroll={handleScroll}
-                  className="flex-1 overflow-y-auto px-4 py-4"
+                  className="flex-1 overflow-y-auto px-2 py-2.5 sm:px-4 sm:py-4"
                 >
                   <div
                     data-allow-text-select="true"
-                    className="mx-auto w-full max-w-3xl space-y-4 pb-6"
+                    className="mx-auto w-full max-w-4xl space-y-3 sm:space-y-4 pb-5"
                   >
                     {activeThread.length === 0 ? (
                       <div className="py-10 text-center space-y-4">
@@ -1524,10 +1666,10 @@ export function AiAssistantPage() {
                             }`}
                           >
                             <div
-                              className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3 text-sm ${
+                              className={`min-w-0 text-sm ${
                                 node.role === 'user'
-                                  ? 'bg-accent text-on-accent'
-                                  : 'w-full border border-border bg-bg-secondary text-text-primary'
+                                  ? 'max-w-[88%] sm:max-w-[78%] rounded-2xl bg-accent px-3 py-2 sm:px-4 sm:py-2.5 text-on-accent'
+                                  : 'w-full rounded-xl sm:rounded-2xl border border-border bg-bg-secondary px-2.5 py-2.5 sm:px-4 sm:py-3 text-text-primary'
                               }`}
                             >
                               {isEditing ? (
@@ -1607,7 +1749,12 @@ export function AiAssistantPage() {
                                           <span>{t('ai.chat.thinkingAndTools')}</span>
                                         </div>
                                       ) : (
-                                        <SafeMarkdown content={node.content} />
+                                        <SafeMarkdown
+                                          content={node.content}
+                                          onAskPrompt={(prompt) => {
+                                            if (!runningRunId) void handleSendText(prompt);
+                                          }}
+                                        />
                                       )}
 
                                       {node.interactionSnapshot && (
@@ -1761,8 +1908,8 @@ export function AiAssistantPage() {
                 )}
 
                 {/* Floating multi-line composer with IME protection & attachments */}
-                <div className="border-t border-border bg-bg-primary/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-                  <div className="mx-auto w-full max-w-3xl space-y-2">
+                <div className="border-t border-border bg-bg-primary/95 px-2 py-2 sm:px-4 sm:py-3 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+                  <div className="mx-auto w-full max-w-4xl space-y-2">
                     {attachments.length > 0 && (
                       <div className="flex flex-wrap gap-2">
                         {attachments.map((att) => (
@@ -1807,7 +1954,7 @@ export function AiAssistantPage() {
                       </div>
                     )}
 
-                    <div className="flex items-end gap-2 rounded-2xl border border-border bg-bg-secondary p-2 focus-within:border-accent">
+                    <div className="flex items-end gap-1.5 sm:gap-2 rounded-2xl border border-border bg-bg-secondary p-1.5 sm:p-2 focus-within:border-accent">
                       <input
                         ref={fileInputRef}
                         type="file"
@@ -1939,8 +2086,8 @@ export function AiAssistantPage() {
 
           {/* 2. HISTORY VIEW */}
           {subTab === 'history' && (
-            <div className="flex-1 overflow-y-auto p-4">
-              <div className="mx-auto max-w-3xl space-y-4">
+            <div className="flex-1 overflow-y-auto px-2.5 py-3 sm:p-4">
+              <div className="mx-auto max-w-4xl space-y-4">
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-base font-semibold">{t('ai.history.title')}</h2>
@@ -2157,9 +2304,9 @@ export function AiAssistantPage() {
 
           {/* 3. LONG-TERM PLANS & SCHEDULED REMINDERS VIEW */}
           {subTab === 'plans' && (
-            <div className="flex-1 overflow-y-auto p-4">
-              <div className="mx-auto max-w-3xl space-y-5">
-                <section className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-3">
+            <div className="flex-1 overflow-y-auto px-2.5 py-3 sm:p-4">
+              <div className="mx-auto max-w-4xl space-y-4 sm:space-y-5">
+                <section className="rounded-2xl border border-border bg-bg-secondary p-3 sm:p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h2 className="text-sm font-semibold text-text-primary">
@@ -2191,7 +2338,7 @@ export function AiAssistantPage() {
                   )}
                 </section>
 
-                <section className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-3">
+                <section className="rounded-2xl border border-border bg-bg-secondary p-3 sm:p-4 space-y-3">
                   <div>
                     <h2 className="text-sm font-semibold text-text-primary">
                       {t('ai.plans.planSectionTitle')}
@@ -2304,8 +2451,8 @@ export function AiAssistantPage() {
 
           {/* 4. LONG TASK CENTER VIEW */}
           {subTab === 'tasks' && (
-            <div className="flex-1 overflow-y-auto p-4">
-              <div className="mx-auto max-w-3xl space-y-5">
+            <div className="flex-1 overflow-y-auto px-2.5 py-3 sm:p-4">
+              <div className="mx-auto max-w-4xl space-y-4 sm:space-y-5">
                 <div>
                   <h2 className="text-base font-semibold">{t('ai.tabs.tasks')}</h2>
                   <p className="text-xs text-text-secondary">{t('ai.tasks.subtitle')}</p>
@@ -2320,6 +2467,7 @@ export function AiAssistantPage() {
                     triggerLiveAccountScan({
                       scope: scanScope,
                       region: activeScope.region,
+                      autoNavigate: true,
                       instanceId: activeInstanceId ?? undefined,
                     })
                   }

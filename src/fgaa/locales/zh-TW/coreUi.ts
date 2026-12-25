@@ -321,6 +321,22 @@ export const coreUiZhTW = {
   logsExtra: {
     incidentsTitle: '中斷紀錄',
     incidentsCompact: '中斷',
+    aiAnalyzeLogs: 'AI 分析異常日誌',
+    aiAnalyzeLogsShort: 'AI 分析',
+    aiAnalyzeEntryAria: '使用 AI 分析此筆異常日誌',
+    aiAnalyzeDisabledHint: '暫無可分析的執行日誌',
+  },
+  automationAiLoop: {
+    reviewFailureBtn: 'AI 覆盤翻車原因',
+    syncToPlanBtn: '同步至養成計畫',
+    statsActionsAria: '周回統計 AI 操作',
+    recalcBannerTitle: '偵測到近期周回紀錄，可校準養成計畫',
+    recalcBannerDescWithDrops: '近期完成 {{runs}} 場（累計 {{drops}} 件掉落），可對帳至「{{plan}}」{{extra}}',
+    recalcBannerDescNoDrops: '近期完成 {{runs}} 場，可對帳至「{{plan}}」{{extra}}',
+    recalcBannerExtraPlans: '等 {{count}} 個計畫',
+    recalcBannerAction: '讓 AI 對帳並重算計畫',
+    recalcBannerDismiss: '暫不提示',
+    recalcBannerAria: '周回掉落回流校準提示',
   },
   deviceExtra: {
     connectFailed: '連線失敗',

@@ -74,6 +74,11 @@ async function main() {
     publicDir: false,
     configFile: false,
     logLevel: 'warn',
+    resolve: {
+      alias: {
+        '@': resolve(mxuRoot, 'src'),
+      },
+    },
     plugins: [createHeadlessSandboxPlugin()],
     define: {
       'process.env.NODE_ENV': JSON.stringify('production'),

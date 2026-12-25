@@ -108,6 +108,10 @@ export const updatesZhCN = {
         title: '自动化组件 (MaaFramework & OCR)',
         desc: '图像识别核心、OCR 模型与任务执行运行时组件',
       },
+      avatar_vision: {
+        title: '视觉识别模型与索引',
+        desc: '从者头像、礼装与指令卡识别模型及五分区向量索引（OTA 增量更新）',
+      },
       models_dev: {
         title: 'AI 模型目录 (models.dev)',
         desc: '同步内置 AI 服务商预设、最新模型列表与上下文/能力元数据',
@@ -128,6 +132,10 @@ export const updatesZhCN = {
         title: '导航与识别资源 (OTA)',
         desc: '热更新关卡导航地图与图像识别规则资源包',
       },
+    },
+    summary: {
+      avatar_vision_model_and_index: '模型 + 索引更新',
+      avatar_vision_index_only: '仅索引增量更新',
     },
     modelsDev: {
       checkUpdate: '检查更新',

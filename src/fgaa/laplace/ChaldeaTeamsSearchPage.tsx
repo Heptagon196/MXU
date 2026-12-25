@@ -11,6 +11,7 @@ import {
   Loader2,
   Play,
   Search,
+  Sparkles,
   ThumbsUp,
   UserCheck,
   WifiOff,
@@ -20,10 +21,12 @@ import { CheckboxInput, formInputClass } from '@/components/FormControls';
 import { settingsSelectClass } from '@/components/settings/SettingsPrimitives';
 import { ModalDialog } from '@/components/ui/Modal';
 import type { ProfileAccountSnapshot } from '../ai/accountSnapshot';
+import { buildChaldeaTeamAdaptPrompt } from '../ai/battleGenerationAndTuning';
 import type { FgaConfig } from '../battleLibrary';
 import type { ChaldeaRegion } from '../chaldeaConfig';
 import { FgoAssetImage } from '../FgoAssetImage';
 import { emptyFormation, type Formation } from '../formation';
+import { useShellNavigationStore } from '../shellNavigationStore';
 import {
   buildDraftPreviewFromDecodedTeam,
   parseShareInput,
@@ -42,6 +45,8 @@ import type {
   TeamBoxDeficit,
   TeamSearchMode,
 } from './types';
+
+export { buildChaldeaTeamAdaptPrompt };
 
 export interface LocalTeamFilterState {
   includeServantIds: number[];
@@ -398,6 +403,29 @@ export function ChaldeaTeamsSearchPage({
       }),
     );
     setReviewingTeam(null);
+  };
+
+  const handleAiAdapt = (team: DecodedTeamSummary, deficits: TeamBoxDeficit[]) => {
+    const prompt = buildChaldeaTeamAdaptPrompt({
+      teamId: team.id,
+      questId: team.questId,
+      phase: team.phase,
+      region,
+      questName: team.questName,
+      enemyHash: team.enemyHash,
+      author: team.username || team.author || t('laplace.teams.card.anonymous'),
+      likes: team.up,
+      turnCount: team.turnCount,
+      hasOrderChange: team.hasOrderChange,
+      hasCrit: team.hasCrit,
+      mysticCodeId: team.mysticCodeId,
+      mysticCodeName: team.mysticCodeName,
+      slots: team.slots,
+      notes: team.notes,
+      boxDeficits: deficits,
+    });
+    onClose?.();
+    useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
   };
 
   const connectAccountButton = (
@@ -807,7 +835,7 @@ export function ChaldeaTeamsSearchPage({
                       type="button"
                       data-testid={`team-replay-btn-${team.id}`}
                       onClick={() => void handleReplay(team)}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl accent-action px-3 py-1.5 font-semibold"
+                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl accent-action px-3 py-1.5 font-semibold"
                     >
                       <Play size={13} />
                       <span>{t('laplace.teams.card.replayBtn')}</span>
@@ -816,10 +844,19 @@ export function ChaldeaTeamsSearchPage({
                       type="button"
                       data-testid={`team-import-btn-${team.id}`}
                       onClick={() => handleOpenImportReview(team)}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3 py-1.5 font-semibold hover:bg-bg-hover"
+                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3 py-1.5 font-semibold hover:bg-bg-hover"
                     >
                       <Download size={13} />
                       <span>{t('laplace.teams.card.importBtn')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`team-ai-adapt-btn-${team.id}`}
+                      onClick={() => handleAiAdapt(team, deficits)}
+                      className="inline-flex min-h-[40px] flex-1 basis-full sm:basis-auto items-center justify-center gap-1.5 rounded-xl border border-accent/40 bg-accent/10 px-3 py-1.5 font-semibold text-accent transition-colors hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      <Sparkles size={14} />
+                      <span>{t('ugc.plaza.aiAdaptChaldeaTeam')}</span>
                     </button>
                   </div>
                 </article>

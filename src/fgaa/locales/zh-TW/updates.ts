@@ -108,6 +108,10 @@ export const updatesZhTW = {
         title: '自動化元件 (MaaFramework & OCR)',
         desc: '圖像辨識核心、OCR 模型與任務執行執行期元件',
       },
+      avatar_vision: {
+        title: '視覺辨識模型與索引',
+        desc: '從者頭像、禮裝與指令卡辨識模型及五分區向量索引（OTA 增量更新）',
+      },
       models_dev: {
         title: 'AI 模型目錄 (models.dev)',
         desc: '同步內建 AI 服務商預設、最新模型清單與上下文／能力中繼資料',
@@ -128,6 +132,10 @@ export const updatesZhTW = {
         title: '導航與辨識資源 (OTA)',
         desc: '熱更新關卡導航地圖與圖像辨識規則資源包',
       },
+    },
+    summary: {
+      avatar_vision_model_and_index: '模型 + 索引更新',
+      avatar_vision_index_only: '僅索引增量更新',
     },
     modelsDev: {
       checkUpdate: '檢查更新',

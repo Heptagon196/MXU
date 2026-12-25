@@ -111,7 +111,7 @@ pub struct AiHostConfig {
 }
 
 fn default_max_tool_rounds() -> u32 {
-    12
+    20
 }
 
 fn default_max_simulations() -> u32 {
@@ -123,7 +123,7 @@ fn default_auto_compaction() -> bool {
 }
 
 fn default_context_window_tokens() -> u32 {
-    16384
+    65536
 }
 
 impl Default for AiHostConfig {

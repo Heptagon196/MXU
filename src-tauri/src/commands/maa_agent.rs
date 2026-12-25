@@ -465,6 +465,7 @@ fn spawn_agent_exit_watcher(
                         "agent_index": agent_index,
                         "exit_status": status,
                     });
+                    crate::avatar_vision_ota::unpin_run(&format!("agent:{instance_id}"));
                     emit_callback_event(
                         &app,
                         &instance_id,
@@ -622,6 +623,41 @@ async fn start_single_agent(
             .stderr(Stdio::piped());
         if args.iter().any(|arg| arg == "io.github.fgaa.host.FgaAgentMainKt") {
             cmd.stdin(Stdio::piped());
+        }
+
+        // Phase 2 Avatar Vision v2 path handoff (host-trusted env vars, separate from PI_* user envs).
+        let bundled_resource_candidate = {
+            let cwd_res = Path::new(&cwd).join("resource");
+            if cwd_res.join("model").join("avatar").is_dir() {
+                Some(cwd_res)
+            } else {
+                super::utils::get_exe_directory()
+                    .ok()
+                    .map(|d| d.join("resource"))
+            }
+        };
+        let bundled_avatar_dir = crate::avatar_vision_ota::resolve_bundled_avatar_vision_dir(
+            bundled_resource_candidate.as_deref(),
+        );
+        let effective_avatar_dir = super::utils::get_app_data_dir()
+            .ok()
+            .and_then(|data_dir| {
+                crate::avatar_vision_ota::resolve_effective_avatar_vision_dir(
+                    &data_dir,
+                    bundled_resource_candidate.as_deref(),
+                )
+            })
+            .or_else(|| bundled_avatar_dir.clone());
+        if let Some(ref effective_dir) = effective_avatar_dir {
+            info!(
+                "[agent#{}] Injecting FGAA_AVATAR_VISION_DIR={}",
+                agent_index,
+                effective_dir.display()
+            );
+            cmd.env("FGAA_AVATAR_VISION_DIR", effective_dir);
+        }
+        if let Some(ref bundled_dir) = bundled_avatar_dir {
+            cmd.env("FGAA_AVATAR_VISION_BUNDLED_DIR", bundled_dir);
         }
 
         // PI v2.5.0: 仅允许注入 PI_* 环境变量，避免覆盖宿主进程关键环境。
@@ -904,6 +940,15 @@ pub async fn start_tasks_impl(
             );
             let pi_envs = Arc::new(pi_envs);
 
+            // Pin the active Avatar Vision OTA version for the lifetime of this desktop agent run.
+            let avatar_pin_key = format!("agent:{instance_id}");
+            if let Ok(app_data_dir) = super::utils::get_app_data_dir() {
+                let _ = crate::avatar_vision_ota::pin_run(
+                    &crate::avatar_vision_ota::avatar_vision_root(&app_data_dir),
+                    &avatar_pin_key,
+                );
+            }
+
             // 用于收集所有成功启动的 agent，失败时需要回滚清理
             let mut new_clients = Vec::new();
             let mut new_children = Vec::new();
@@ -949,6 +994,7 @@ pub async fn start_tasks_impl(
                             let _ = child.kill();
                             let _ = child.wait();
                         }
+                        crate::avatar_vision_ota::unpin_run(&avatar_pin_key);
                         return Err(format!("Agent start failed: {}", e));
                     }
                 }
@@ -970,6 +1016,7 @@ pub async fn start_tasks_impl(
             };
             if !attached {
                 stop_agent_resources(new_clients, new_children);
+                crate::avatar_vision_ota::unpin_run(&avatar_pin_key);
                 return Err("INSTANCE_REPLACED".to_string());
             }
 
@@ -1203,6 +1250,7 @@ pub fn stop_agent_impl(maa_state: &Arc<MaaState>, instance_id: &str) -> Result<(
     };
 
     stop_agent_resources(clients, children);
+    crate::avatar_vision_ota::unpin_run(&format!("agent:{instance_id}"));
     Ok(())
 }
 

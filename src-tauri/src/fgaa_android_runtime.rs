@@ -726,6 +726,18 @@ pub(crate) async fn set_stop_after_run(app: &tauri::AppHandle, instance_id: &str
     invoke_input(app, "setFgaStopAfterRun", serde_json::json!({"instanceId":instance_id,"nativeTaskId":native_task_id,"enabled":enabled})).await.map(|_| ())
 }
 
+/// Propagate the currently effective Avatar Vision directory (OTA active or bundled fallback)
+/// into Android `NativeFgaBridge` so `System.getProperty("fgaa.avatarVisionDir")` stays current.
+pub(crate) fn sync_avatar_vision_directory() {
+    #[cfg(target_os = "android")]
+    {
+        let effective = crate::avatar_vision_ota::resolve_effective_avatar_vision_dir_default();
+        if let Err(err) = crate::fgaa_android_host::set_avatar_vision_directory(effective.as_deref()) {
+            log::debug!("Deferred Android avatar vision dir sync: {err}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

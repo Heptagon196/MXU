@@ -10,7 +10,7 @@ import {
   useLayoutEffect,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eraser, Copy, ChevronUp, ChevronDown, Archive, Trash2 } from 'lucide-react';
+import { Eraser, Copy, ChevronUp, ChevronDown, Archive, Trash2, Sparkles } from 'lucide-react';
 import clsx from 'clsx';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore, type LogType } from '@/stores/appStore';
@@ -28,6 +28,193 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { LogDivider, LogLine } from './LogLine';
 import { RunHistoryView } from './RunHistoryView';
 import { IncidentLogView } from '@/fgaa/ai/IncidentLogView';
+import { sanitizeIncidentText, type RedactionContext } from '@/fgaa/ai/incidentRecorder';
+import { useShellNavigationStore } from '@/fgaa/shellNavigationStore';
+
+export interface LogSnippetEntry {
+  id?: string;
+  timestamp: Date | string;
+  type: LogType;
+  message: string;
+}
+
+const LOG_EXTRA_SENSITIVE_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
+  {
+    pattern: /\b(https?:\/\/)[^/\s@]+:[^/\s@]+@/gi,
+    replacement: '$1[REDACTED_CREDENTIAL]@',
+  },
+  {
+    pattern: /([?&](?:token|key|secret|auth|apikey|api_key|sig|signature|password)=)[^&\s"']+/gi,
+    replacement: '$1[REDACTED]',
+  },
+  {
+    pattern: /\b(?:sk|pk|ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_\-]{8,}\b/g,
+    replacement: '[REDACTED_TOKEN]',
+  },
+  {
+    pattern:
+      /\b(api[_-]?key|token|secret|password|passwd|authorization|cookie|cdk|pat)\s*[:=]\s*["']?[^\s"',;}{}]+["']?/gi,
+    replacement: '$1=[REDACTED]',
+  },
+  {
+    pattern: /[A-Za-z]:\\(?:Users|Documents and Settings)\\[^\\\s"']+(?:\\[^\s"']*)*/gi,
+    replacement: '[REDACTED_LOCAL_PATH]',
+  },
+  {
+    pattern: /\b[A-Za-z]:\\[^\s"';,|<>]+/g,
+    replacement: '[REDACTED_LOCAL_PATH]',
+  },
+  {
+    pattern: /\/(?:Users|home)\/[^/\s"']+(?:\/[^\s"']*)*/g,
+    replacement: '[REDACTED_LOCAL_PATH]',
+  },
+  {
+    pattern: /\/(?:data\/user\/\d+|storage\/emulated\/\d+|sdcard)\/[^\s"']*/gi,
+    replacement: '[REDACTED_APP_PATH]',
+  },
+  {
+    pattern: /\badb\s+-s\s+[A-Za-z0-9._:@\-]+/gi,
+    replacement: 'adb -s [REDACTED_DEVICE_SERIAL]',
+  },
+  {
+    pattern: /\bemulator-\d{4,5}\b/gi,
+    replacement: '[REDACTED_DEVICE_SERIAL]',
+  },
+  {
+    pattern: /\b(?:adb|serial|device[_-]?id|udid)\s*[:=]\s*["']?[A-Za-z0-9._:@\-]+["']?/gi,
+    replacement: '[REDACTED_DEVICE_SERIAL]',
+  },
+  {
+    pattern: /\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b/g,
+    replacement: '[REDACTED_ADB_ADDR]',
+  },
+  {
+    pattern: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
+    replacement: '[REDACTED_IP]',
+  },
+];
+
+export function sanitizeLogLine(raw: string, ctx?: RedactionContext): string {
+  let out = sanitizeIncidentText(raw, ctx);
+  for (const { pattern, replacement } of LOG_EXTRA_SENSITIVE_PATTERNS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function formatSnippetTimestamp(ts: Date | string): string {
+  const date = ts instanceof Date ? ts : new Date(ts);
+  if (Number.isNaN(date.getTime())) return '--:--:--';
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+export function extractSanitizedAnomalyLogLines(
+  logs: readonly LogSnippetEntry[],
+  options?: {
+    maxLines?: number;
+    redaction?: RedactionContext;
+    focusEntryId?: string;
+  },
+): {
+  lines: string[];
+  errorCount: number;
+  warningCount: number;
+  usedFallbackRecent: boolean;
+} {
+  const maxLines = Math.max(1, options?.maxLines ?? 20);
+  if (logs.length === 0) {
+    return { lines: [], errorCount: 0, warningCount: 0, usedFallbackRecent: false };
+  }
+
+  let errorCount = 0;
+  let warningCount = 0;
+  const anomalyIndices: number[] = [];
+
+  for (let i = 0; i < logs.length; i += 1) {
+    const t = logs[i].type;
+    if (t === 'error') {
+      errorCount += 1;
+      anomalyIndices.push(i);
+    } else if (t === 'warning') {
+      warningCount += 1;
+      anomalyIndices.push(i);
+    }
+  }
+
+  const selectedIndices = new Set<number>();
+  let usedFallbackRecent = false;
+
+  if (options?.focusEntryId) {
+    const focusIdx = logs.findIndex((entry) => entry.id === options.focusEntryId);
+    if (focusIdx >= 0) {
+      const start = Math.max(0, focusIdx - 2);
+      const end = Math.min(logs.length - 1, focusIdx + 4);
+      for (let i = start; i <= end; i += 1) {
+        selectedIndices.add(i);
+      }
+    }
+  }
+
+  if (anomalyIndices.length > 0) {
+    for (let i = anomalyIndices.length - 1; i >= 0 && selectedIndices.size < maxLines; i -= 1) {
+      selectedIndices.add(anomalyIndices[i]);
+    }
+    // Add immediate preceding line before the most recent anomaly for step context if room remains.
+    const latestAnomalyIdx = anomalyIndices[anomalyIndices.length - 1];
+    if (latestAnomalyIdx > 0 && selectedIndices.size < maxLines) {
+      selectedIndices.add(latestAnomalyIdx - 1);
+    }
+  } else if (selectedIndices.size === 0) {
+    usedFallbackRecent = true;
+    const recentCount = Math.min(maxLines, 15, logs.length);
+    for (let i = logs.length - recentCount; i < logs.length; i += 1) {
+      selectedIndices.add(i);
+    }
+  }
+
+  const ordered = [...selectedIndices].sort((a, b) => a - b).slice(-maxLines);
+  const lines = ordered.map((idx) => {
+    const entry = logs[idx];
+    const level = entry.type.toUpperCase();
+    const cleaned = sanitizeLogLine(entry.message, options?.redaction);
+    const truncated = cleaned.length > 320 ? `${cleaned.slice(0, 320)}…` : cleaned;
+    return `[${formatSnippetTimestamp(entry.timestamp)}] [${level}] ${truncated}`;
+  });
+
+  return {
+    lines,
+    errorCount,
+    warningCount,
+    usedFallbackRecent,
+  };
+}
+
+export function buildAnomalyLogAnalysisPrompt(
+  logs: readonly LogSnippetEntry[],
+  options?: {
+    maxLines?: number;
+    redaction?: RedactionContext;
+    focusEntryId?: string;
+  },
+): string | null {
+  const extracted = extractSanitizedAnomalyLogLines(logs, options);
+  if (extracted.lines.length === 0) return null;
+
+  const summaryHeader = extracted.usedFallbackRecent
+    ? `请帮我分析以下 FGAA 最近运行日志（已脱敏，共截取 ${extracted.lines.length} 行，未见显式错误级别但请排查潜在异常或卡顿点）：`
+    : `请帮我分析以下 FGAA 运行异常日志（已脱敏，累计错误 ${extracted.errorCount} 条、警告 ${extracted.warningCount} 条，截取关键 ${extracted.lines.length} 行）：`;
+
+  return [
+    summaryHeader,
+    '```text',
+    ...extracted.lines,
+    '```',
+    '请定位最可能的故障根因（如设备连接/ADB、OCR 或图像识别、导航路径、战斗脚本分歧等）；如涉及周回翻车请调用 runs.review 或 battle.traceDiff 进一步核对，并给出明确可执行的排查与修复步骤。',
+  ].join('\n');
+}
 
 const DEFAULT_VISIBLE_LOG_LIMIT = 500;
 const EXPANDED_LOG_LIMIT = 2000;
@@ -55,6 +242,8 @@ export function LogsPanel() {
     sidePanelExpanded,
     toggleSidePanelExpanded,
     activeInstanceId,
+    instances,
+    cachedAdbDevices,
     instanceLogs,
     clearLogs,
     setMaxLogsPerInstance,
@@ -65,6 +254,43 @@ export function LogsPanel() {
   // 获取当前实例的日志
   const logs = activeInstanceId ? instanceLogs[activeInstanceId] || [] : [];
   const visibleLogs = useMemo(() => logs.slice(-visibleLogLimit), [logs, visibleLogLimit]);
+  const anomalySummary = useMemo(() => {
+    let errorCount = 0;
+    let warningCount = 0;
+    for (const entry of logs) {
+      if (entry.type === 'error') errorCount += 1;
+      else if (entry.type === 'warning') warningCount += 1;
+    }
+    return { errorCount, warningCount, hasAnomaly: errorCount > 0 || warningCount > 0 };
+  }, [logs]);
+
+  const logRedactionContext = useMemo<RedactionContext>(() => {
+    const activeInst = instances.find((i) => i.id === activeInstanceId);
+    const serials = new Set<string>();
+    const saved = activeInst?.savedDevice;
+    if (saved?.adbDeviceAddress) serials.add(saved.adbDeviceAddress);
+    if (saved?.iosUdid) serials.add(saved.iosUdid);
+    if (saved?.playcoverAddress) serials.add(saved.playcoverAddress);
+    if (saved?.harmonyos?.hdc_serial) serials.add(saved.harmonyos.hdc_serial);
+    for (const dev of cachedAdbDevices) {
+      if (dev.address) serials.add(dev.address);
+    }
+    return {
+      deviceSerials: [...serials],
+    };
+  }, [activeInstanceId, cachedAdbDevices, instances]);
+
+  const handleAnalyzeLogs = useCallback(
+    (focusEntryId?: string) => {
+      const prompt = buildAnomalyLogAnalysisPrompt(logs, {
+        focusEntryId,
+        redaction: logRedactionContext,
+      });
+      if (!prompt) return;
+      useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
+    },
+    [logRedactionContext, logs],
+  );
   const canShowMoreLogs =
     visibleLogLimit === DEFAULT_VISIBLE_LOG_LIMIT &&
     visibleLogs.length === DEFAULT_VISIBLE_LOG_LIMIT;
@@ -181,6 +407,13 @@ export function LogsPanel() {
 
       const menuItems: MenuItem[] = [
         {
+          id: 'ai-analyze-logs',
+          label: t('fgaa:logsExtra.aiAnalyzeLogs'),
+          icon: Sparkles,
+          disabled: logs.length === 0,
+          onClick: () => handleAnalyzeLogs(),
+        },
+        {
           id: 'export-logs',
           label: t('debug.exportLogs'),
           icon: Archive,
@@ -218,6 +451,7 @@ export function LogsPanel() {
       logs.length,
       sidePanelExpanded,
       handleExportLogs,
+      handleAnalyzeLogs,
       handleCopyAll,
       handleClear,
       toggleSidePanelExpanded,
@@ -321,6 +555,34 @@ export function LogsPanel() {
               </button>
             ) : (
               <>
+                {view === 'logs' && (
+                  <button
+                    type="button"
+                    data-testid="fgaa-logs-ai-analyze-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleAnalyzeLogs();
+                    }}
+                    disabled={logs.length === 0}
+                    aria-label={t('fgaa:logsExtra.aiAnalyzeLogs')}
+                    title={
+                      logs.length === 0
+                        ? t('fgaa:logsExtra.aiAnalyzeDisabledHint')
+                        : t('fgaa:logsExtra.aiAnalyzeLogs')
+                    }
+                    className={clsx(
+                      'inline-flex min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                      logs.length === 0
+                        ? 'text-text-muted cursor-not-allowed opacity-50'
+                        : anomalySummary.hasAnomaly
+                          ? 'accent-action'
+                          : 'border border-border bg-bg-primary text-text-primary hover:bg-bg-hover hover:border-accent/50',
+                    )}
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">{t('fgaa:logsExtra.aiAnalyzeLogsShort')}</span>
+                  </button>
+                )}
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
@@ -404,13 +666,37 @@ export function LogsPanel() {
             )}
             {visibleLogs.map((entry, index) => (
               <Fragment key={entry.id}>
-                <LogLine
-                  type={entry.type}
-                  timestamp={entry.timestamp}
-                  message={entry.message}
-                  html={entry.html}
-                  locale={i18n.language}
-                />
+                {entry.type === 'error' || entry.type === 'warning' ? (
+                  <div className="flex items-start gap-1 min-w-0">
+                    <div className="min-w-0 flex-1">
+                      <LogLine
+                        type={entry.type}
+                        timestamp={entry.timestamp}
+                        message={entry.message}
+                        html={entry.html}
+                        locale={i18n.language}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="fgaa-log-entry-ai-btn"
+                      onClick={() => handleAnalyzeLogs(entry.id)}
+                      aria-label={t('fgaa:logsExtra.aiAnalyzeEntryAria')}
+                      title={t('fgaa:logsExtra.aiAnalyzeEntryAria')}
+                      className="shrink-0 inline-flex min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 items-center justify-center rounded-md p-1.5 sm:p-1 text-text-secondary hover:bg-bg-hover hover:text-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    </button>
+                  </div>
+                ) : (
+                  <LogLine
+                    type={entry.type}
+                    timestamp={entry.timestamp}
+                    message={entry.message}
+                    html={entry.html}
+                    locale={i18n.language}
+                  />
+                )}
                 {index < visibleLogs.length - 1 && <LogDivider />}
               </Fragment>
             ))}

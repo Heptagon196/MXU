@@ -186,6 +186,9 @@ export const ugcKoKR = {
       regionGroupAria: '서버별 필터',
       typeGroupAria: '유형별 필터',
       moduleGroupAria: '모듈별 필터',
+      aiAdaptParty: 'AI 내 육성 기준 대체 편성',
+      aiAdaptShort: 'AI 대체 편성',
+      aiAdaptChaldeaTeam: 'AI 대체 편성 요청',
     },
     sanitizer: {
       redactedPath: '[마스킹된 경로]',

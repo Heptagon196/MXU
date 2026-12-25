@@ -21,7 +21,7 @@ async function dismissBootOverlayIfPresent(page: Page) {
   }
 }
 
-test('Desktop Wave 2: Wiki-home always-visible trigger, non-Wiki zero-noise, 7-provider grouped modal, filters, policy drawer, restart notice, light & dark modes', async ({
+test('Desktop Wave 2: Wiki-home always-visible trigger, non-Wiki zero-noise, 8-provider grouped modal, filters, policy drawer, restart notice, light & dark modes', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -32,13 +32,14 @@ test('Desktop Wave 2: Wiki-home always-visible trigger, non-Wiki zero-noise, 7-p
   await dismissBootOverlayIfPresent(page);
   await page.waitForFunction(() => Boolean(window.__FGAA_BG_UPDATES__));
 
-  // Set all 7 providers idle / up_to_date
+  // Set all 8 providers idle / up_to_date
   await page.evaluate(() => {
     window.__FGAA_BG_UPDATES__!.reset();
     window.__FGAA_BG_UPDATES__!.setTestState({
       items: {
         chaldea_data: { status: 'up_to_date', currentVersion: 'v20261222' },
         automation_component: { status: 'up_to_date', currentVersion: 'v6.2.0' },
+        avatar_vision: { status: 'up_to_date', currentVersion: 'icon-embed-v2.0.0__20261224' },
         models_dev: { status: 'up_to_date', currentVersion: '2026-12-22' },
         ugc_collections: { status: 'up_to_date' },
         ugc_skills: { status: 'up_to_date' },
@@ -133,6 +134,9 @@ test('Desktop Wave 2: Wiki-home always-visible trigger, non-Wiki zero-noise, 7-p
       models_dev: {
         check: async () => ({ hasUpdate: false, currentVersion: '2026-12-22' }),
       },
+      avatar_vision: {
+        check: async () => ({ hasUpdate: false, currentVersion: 'icon-embed-v2.0.0__20261224' }),
+      },
       ugc_collections: {
         check: async () => ({ hasUpdate: false }),
       },
@@ -193,11 +197,11 @@ test('Desktop Wave 2: Wiki-home always-visible trigger, non-Wiki zero-noise, 7-p
 
   // Verify all 4 filter tabs & counts
   await expect(modal.getByTestId('bg-update-filter-all')).toContainText('全部');
-  await expect(modal.getByTestId('bg-update-filter-all')).toContainText('(7)');
+  await expect(modal.getByTestId('bg-update-filter-all')).toContainText('(8)');
   await expect(modal.getByTestId('bg-update-filter-actionable')).toContainText('有更新');
   await expect(modal.getByTestId('bg-update-filter-actionable')).toContainText('3');
   await expect(modal.getByTestId('bg-update-filter-core')).toContainText('核心数据');
-  await expect(modal.getByTestId('bg-update-filter-core')).toContainText('(2)');
+  await expect(modal.getByTestId('bg-update-filter-core')).toContainText('(3)');
   await expect(modal.getByTestId('bg-update-filter-extension')).toContainText('目录与社区');
   await expect(modal.getByTestId('bg-update-filter-extension')).toContainText('(5)');
 
@@ -236,6 +240,7 @@ test('Desktop Wave 2: Wiki-home always-visible trigger, non-Wiki zero-noise, 7-p
   await modal.getByTestId('bg-update-filter-core').click();
   await expect(chaldeaCard).toBeVisible();
   await expect(autoCard).toBeVisible();
+  await expect(modal.getByTestId('bg-update-card-avatar_vision')).toBeVisible();
   await expect(modal.getByTestId('bg-update-card-models_dev')).toHaveCount(0);
 
   await modal.getByTestId('bg-update-filter-extension').click();
@@ -313,13 +318,14 @@ test('Android Mobile Wave 2: Wiki-home always-visible inside single topbar, non-
   await dismissBootOverlayIfPresent(page);
   await page.waitForFunction(() => Boolean(window.__FGAA_BG_UPDATES__));
 
-  // Set all 7 providers idle / up_to_date
+  // Set all 8 providers idle / up_to_date
   await page.evaluate(() => {
     window.__FGAA_BG_UPDATES__!.reset();
     window.__FGAA_BG_UPDATES__!.setTestState({
       items: {
         chaldea_data: { status: 'up_to_date', currentVersion: 'v20261222' },
         automation_component: { status: 'up_to_date', currentVersion: 'v6.2.0' },
+        avatar_vision: { status: 'up_to_date', currentVersion: 'icon-embed-v2.0.0__20261224' },
         models_dev: { status: 'up_to_date', currentVersion: '2026-12-22' },
         ugc_collections: { status: 'up_to_date' },
         ugc_skills: { status: 'up_to_date' },
@@ -418,6 +424,9 @@ test('Android Mobile Wave 2: Wiki-home always-visible inside single topbar, non-
       },
       ugc_collections: {
         check: async () => ({ hasUpdate: false }),
+      },
+      avatar_vision: {
+        check: async () => ({ hasUpdate: false, currentVersion: 'icon-embed-v2.0.0__20261224' }),
       },
       wiki_localization: {
         check: async () => ({ hasUpdate: false }),

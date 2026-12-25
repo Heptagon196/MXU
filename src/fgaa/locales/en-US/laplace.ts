@@ -242,6 +242,13 @@ export const laplaceEnUSDict: Record<string, string> = {
   'common.loading': 'Loading…',
   'common.battlePreview': 'Battle Preview',
   'common.targets': 'Targets',
+  'ai.askOptimize': 'Ask AI Fix Gap / Tune',
+  'ai.askOptimizeTooltip': 'Send current party, quest, and simulation trace to AI to close damage/NP gaps',
+  'ai.shortfallTitle': 'Damage or NP shortfall detected',
+  'ai.shortfallFailed': 'Simulation failed',
+  'ai.shortfallRemainHp': 'Remaining enemy HP {{hp}} ({{count}} left)',
+  'ai.shortfallNp': '{{name}} NP {{np}}% (-{{deficit}}%)',
+  'ai.shortfallOverTurn': 'Exceeded wave turn target (W{{wave}}/{{totalWaves}} · T{{turn}})',
 };
 
 export const laplaceEnUS = buildNestedBundle('laplace', laplaceEnUSDict);

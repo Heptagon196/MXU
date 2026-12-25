@@ -424,4 +424,8 @@ export const partyEditorZhTW = {
       },
     },
   },
+  battleAi: {
+    diagnoseButton: 'AI 診斷與調優',
+    diagnoseTooltip: '攜帶目前關卡、編隊與技能軸向 AI 請求診斷與最佳化建議',
+  },
 };

@@ -242,6 +242,13 @@ export const laplaceKoKRDict: Record<string, string> = {
   'common.loading': '불러오는 중…',
   'common.battlePreview': '전투 미리보기',
   'common.targets': '대상',
+  'ai.askOptimize': 'AI에게 부족분 보강/튜닝 문의',
+  'ai.askOptimizeTooltip': '현재 파티·퀘스트·시뮬레이션 기록을 AI에 보내 대미지/NP 부족분 해결',
+  'ai.shortfallTitle': '현재 웨이브에서 대미지 또는 NP 부족 감지',
+  'ai.shortfallFailed': '시뮬레이션 실패',
+  'ai.shortfallRemainHp': '남은 적 HP {{hp}} ({{count}}기 남음)',
+  'ai.shortfallNp': '{{name}} NP {{np}}% ({{deficit}}% 부족)',
+  'ai.shortfallOverTurn': '목표 턴 수 초과 (W{{wave}}/{{totalWaves}} · T{{turn}})',
 };
 
 export const laplaceKoKR = buildNestedBundle('laplace', laplaceKoKRDict);

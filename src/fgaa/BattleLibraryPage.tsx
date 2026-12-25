@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom';
 import { CheckboxInput, formButtonClass, formInputClass, primaryButtonClass } from '@/components/FormControls';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowDown,
@@ -20,20 +20,23 @@ import {
   Save,
   Share2,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   Undo2,
   Upload,
 } from 'lucide-react';
 import { SettingsStickySaveBar } from '@/components/settings/SettingsPrimitives';
 import { useAppStore } from '@/stores/appStore';
+import { buildBattleConfigDiagnosisPrompt } from './ai/aiContextPrompts';
 import { resolveActiveProfileScope } from './ai/profileScopeResolver';
+import { useChaldeaDataStore } from './chaldea/chaldeaDataStore';
+import { pickLocalizedEntityName } from './chaldea/wikiHelpers';
 import type { ChaldeaRegion } from './chaldeaConfig';
 import { summarizeConditionalBattle } from './conditionalBattleSummary';
 import { useShellNavigationStore } from './shellNavigationStore';
 import { BattleIdentity } from './BattleIdentity';
 import { exportFga, importFga } from './battleLibrary';
 import { useBattleStore } from './battleStore';
-import { SkillEditor } from './SkillEditor';
 import { enterSkillDisplay } from './skillDisplay';
 import { BattleSettings } from './BattleSettings';
 import { exportBattleFile, exportBattleFiles, type BatchExportResult } from './exportBattle';
@@ -45,18 +48,37 @@ import {
   sanitizePartyForSharing,
 } from './ugc/partySanitizer';
 import { ugcExportCollectionRepoBundle } from './ugc/ugcBridge';
-import { CollectionRepoSubscribeModal } from './ugc/CollectionRepoSubscribeModal';
-import { UgcPlazaModal } from './ugc/UgcPlazaModal';
 import type { BattleCollectionRecord, GitHubRepoRef } from './ugc/types';
-import { ChaldeaTeamsSearchPage } from './laplace/ChaldeaTeamsSearchPage';
-import { LaplaceVerticalEditor } from './laplace/LaplaceVerticalEditor';
 import { ModalDialog } from '@/components/ui/Modal';
+
+const LazySkillEditor = lazy(() =>
+  import('./SkillEditor').then((m) => ({ default: m.SkillEditor })),
+);
+const LazyCollectionRepoSubscribeModal = lazy(() =>
+  import('./ugc/CollectionRepoSubscribeModal').then((m) => ({
+    default: m.CollectionRepoSubscribeModal,
+  })),
+);
+const LazyUgcPlazaModal = lazy(() =>
+  import('./ugc/UgcPlazaModal').then((m) => ({ default: m.UgcPlazaModal })),
+);
+const LazyChaldeaTeamsSearchPage = lazy(() =>
+  import('./laplace/ChaldeaTeamsSearchPage').then((m) => ({
+    default: m.ChaldeaTeamsSearchPage,
+  })),
+);
+const LazyLaplaceVerticalEditor = lazy(() =>
+  import('./laplace/LaplaceVerticalEditor').then((m) => ({
+    default: m.LaplaceVerticalEditor,
+  })),
+);
 
 const button = formButtonClass;
 const serverOrder = ['', 'En', 'En BFGO', 'Jp', 'Jp BFGO', 'Cn', 'Tw', 'Kr'];
 
 export function BattleLibraryPage({ active: _active = true }: { active?: boolean }) {
-  const { t } = useTranslation('fgaa');
+  const { t, i18n } = useTranslation('fgaa');
+  const wikiIndex = useChaldeaDataStore((s) => s.wikiIndex);
   const [chaldeaTeamsOpen, setChaldeaTeamsOpen] = useState(false);
   const [laplaceReplayOpen, setLaplaceReplayOpen] = useState(false);
   const state = useBattleStore();
@@ -179,6 +201,34 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
   const selected = state.library.entries.find((entry) => entry.id === state.selectedId);
   const data = selected?.data;
   const field = (key: string) => String(data?.[key] ?? '');
+  const handleAskAiDiagnose = () => {
+    if (!selected || !data) return;
+    const lang = i18n.language;
+    const servantNameById = new Map<number, string>();
+    const ceNameById = new Map<number, string>();
+    const mcNameById = new Map<number, string>();
+    if (wikiIndex) {
+      for (const svt of wikiIndex.servants) {
+        servantNameById.set(svt.id, pickLocalizedEntityName(svt, lang));
+      }
+      for (const ce of wikiIndex.craftEssences) {
+        ceNameById.set(ce.id, pickLocalizedEntityName(ce, lang));
+      }
+      for (const mc of wikiIndex.mysticCodes) {
+        mcNameById.set(mc.id, pickLocalizedEntityName(mc, lang));
+      }
+    }
+    const prompt = buildBattleConfigDiagnosisPrompt({
+      configId: selected.id,
+      name: field('autoskill_name') || t('newName'),
+      data,
+      regionFallback: defaultNewRegion,
+      servantNameById,
+      ceNameById,
+      mcNameById,
+    });
+    useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
+  };
   const exportSelected = async () => {
     if (!data || exporting) return;
     setExporting(true);
@@ -634,19 +684,21 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
         }}
       />
       {editing && selected && (
-        <SkillEditor
-          key={selected.id}
-          name={field('autoskill_name')}
-          command={field('autoskill_cmd')}
-          configuration={selected.data}
-          onChanged={(value) => state.update({ autoskill_cmd: value })}
-          onUpdateConfig={state.update}
-          onClose={closeEditor}
-          onUndo={state.undo}
-          onRedo={state.redo}
-          canUndo={Boolean(state.undoStacks[selected.id]?.length)}
-          canRedo={Boolean(state.redoStacks[selected.id]?.length)}
-        />
+        <Suspense fallback={null}>
+          <LazySkillEditor
+            key={selected.id}
+            name={field('autoskill_name')}
+            command={field('autoskill_cmd')}
+            configuration={selected.data}
+            onChanged={(value) => state.update({ autoskill_cmd: value })}
+            onUpdateConfig={state.update}
+            onClose={closeEditor}
+            onUndo={state.undo}
+            onRedo={state.redo}
+            canUndo={Boolean(state.undoStacks[selected.id]?.length)}
+            canRedo={Boolean(state.redoStacks[selected.id]?.length)}
+          />
+        </Suspense>
       )}
       {!android && (
         <header className="flex flex-wrap items-center gap-2 border-b border-border bg-bg-secondary/60 px-4 py-2.5">
@@ -934,7 +986,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
             </div>
           ) : (
             <div className="mx-auto max-w-3xl space-y-4">
-              <div className="flex items-center justify-between gap-2 rounded-2xl border border-border bg-bg-secondary px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-bg-secondary px-3 py-2">
                 <div className="min-w-0 flex-1 pl-1">
                   <div className="truncate text-sm font-semibold text-text-primary">
                     {field('autoskill_name') || t('newName')}
@@ -945,7 +997,19 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     </div>
                   )}
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex flex-wrap shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="battle-library-ai-diagnose-btn"
+                    aria-label={t('battleAi.diagnoseButton')}
+                    title={t('battleAi.diagnoseTooltip')}
+                    className="inline-flex min-h-[40px] sm:min-h-[32px] items-center justify-center gap-1.5 rounded-xl border border-accent/35 bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    onClick={handleAskAiDiagnose}
+                  >
+                    <Sparkles size={14} className="shrink-0" />
+                    <span>{t('battleAi.diagnoseButton')}</span>
+                  </button>
+                  <span className="mx-0.5 hidden h-4 w-px bg-border sm:inline-block" aria-hidden="true" />
                   <button
                     type="button"
                     aria-label={t('skill.undo')}
@@ -1258,52 +1322,56 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
       />
 
       {repoModalState && (
-        <CollectionRepoSubscribeModal
-          mode={repoModalState.mode}
-          initialUrl={repoModalState.initialUrl}
-          discussionUrl={repoModalState.discussionUrl}
-          collectionId={repoModalState.collectionId}
-          updatePreview={
-            repoModalState.collectionId
-              ? collectionsState.updatePreviews[repoModalState.collectionId] ?? null
-              : null
-          }
-          onClose={() => setRepoModalState(null)}
-          onCompleted={(colId) => {
-            collectionsState.setActiveCollectionId(colId);
-            setUgcStatusMessage(
-              repoModalState.mode === 'subscribe'
-                ? t('battleLibrary.repoSubscribed')
-                : t('battleLibrary.repoUpdated'),
-            );
-          }}
-        />
+        <Suspense fallback={null}>
+          <LazyCollectionRepoSubscribeModal
+            mode={repoModalState.mode}
+            initialUrl={repoModalState.initialUrl}
+            discussionUrl={repoModalState.discussionUrl}
+            collectionId={repoModalState.collectionId}
+            updatePreview={
+              repoModalState.collectionId
+                ? collectionsState.updatePreviews[repoModalState.collectionId] ?? null
+                : null
+            }
+            onClose={() => setRepoModalState(null)}
+            onCompleted={(colId) => {
+              collectionsState.setActiveCollectionId(colId);
+              setUgcStatusMessage(
+                repoModalState.mode === 'subscribe'
+                  ? t('battleLibrary.repoSubscribed')
+                  : t('battleLibrary.repoUpdated'),
+              );
+            }}
+          />
+        </Suspense>
       )}
 
       {plazaState && (
-        <UgcPlazaModal
-          kind="party"
-          initialTab={plazaState.tab}
-          initialShareParty={
-            plazaState.sharePartyId
-              ? state.library.entries.find((e) => e.id === plazaState.sharePartyId) ?? null
-              : null
-          }
-          initialShareCollection={
-            plazaState.shareCollectionId
-              ? collectionsState.collections.find((c) => c.id === plazaState.shareCollectionId) ??
-                null
-              : null
-          }
-          onClose={() => setPlazaState(null)}
-          onSubscribePartyRepo={(repoRef: GitHubRepoRef, discussionUrl: string) => {
-            setRepoModalState({
-              mode: 'subscribe',
-              initialUrl: repoRef.canonicalUrl,
-              discussionUrl,
-            });
-          }}
-        />
+        <Suspense fallback={null}>
+          <LazyUgcPlazaModal
+            kind="party"
+            initialTab={plazaState.tab}
+            initialShareParty={
+              plazaState.sharePartyId
+                ? state.library.entries.find((e) => e.id === plazaState.sharePartyId) ?? null
+                : null
+            }
+            initialShareCollection={
+              plazaState.shareCollectionId
+                ? collectionsState.collections.find((c) => c.id === plazaState.shareCollectionId) ??
+                  null
+                : null
+            }
+            onClose={() => setPlazaState(null)}
+            onSubscribePartyRepo={(repoRef: GitHubRepoRef, discussionUrl: string) => {
+              setRepoModalState({
+                mode: 'subscribe',
+                initialUrl: repoRef.canonicalUrl,
+                discussionUrl,
+              });
+            }}
+          />
+        </Suspense>
       )}
 
       {android && (
@@ -1323,39 +1391,45 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
         />
       )}
 
-      <ModalDialog
-        open={chaldeaTeamsOpen}
-        onClose={() => setChaldeaTeamsOpen(false)}
-        ariaLabel={t('laplace.teams.title')}
-        zIndexClass="z-50"
-        backdropClassName="p-0 sm:p-4"
-        panelClassName="h-[100dvh] sm:h-[90vh] max-h-[100dvh] sm:max-h-[90vh] max-w-6xl rounded-none sm:rounded-2xl bg-bg-primary"
-      >
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <ChaldeaTeamsSearchPage
-            region={defaultNewRegion}
-            onClose={() => setChaldeaTeamsOpen(false)}
-            onReplayTeamInVerticalEditor={() => {
-              setChaldeaTeamsOpen(false);
-              setLaplaceReplayOpen(true);
-            }}
-            onImportDraftToLibrary={(draft) => {
-              state.add(draft);
-              setChaldeaTeamsOpen(false);
-            }}
-          />
-        </div>
-      </ModalDialog>
+      {chaldeaTeamsOpen && (
+        <ModalDialog
+          open={chaldeaTeamsOpen}
+          onClose={() => setChaldeaTeamsOpen(false)}
+          ariaLabel={t('laplace.teams.title')}
+          zIndexClass="z-50"
+          backdropClassName="p-0 sm:p-4"
+          panelClassName="h-[100dvh] sm:h-[90vh] max-h-[100dvh] sm:max-h-[90vh] max-w-6xl rounded-none sm:rounded-2xl bg-bg-primary"
+        >
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <Suspense fallback={null}>
+              <LazyChaldeaTeamsSearchPage
+                region={defaultNewRegion}
+                onClose={() => setChaldeaTeamsOpen(false)}
+                onReplayTeamInVerticalEditor={() => {
+                  setChaldeaTeamsOpen(false);
+                  setLaplaceReplayOpen(true);
+                }}
+                onImportDraftToLibrary={(draft) => {
+                  state.add(draft);
+                  setChaldeaTeamsOpen(false);
+                }}
+              />
+            </Suspense>
+          </div>
+        </ModalDialog>
+      )}
 
       {laplaceReplayOpen && (
-        <LaplaceVerticalEditor
-          asModal
-          onClose={() => setLaplaceReplayOpen(false)}
-          onSaveExtendedDraft={(draft) => {
-            state.add(draft);
-            setLaplaceReplayOpen(false);
-          }}
-        />
+        <Suspense fallback={null}>
+          <LazyLaplaceVerticalEditor
+            asModal
+            onClose={() => setLaplaceReplayOpen(false)}
+            onSaveExtendedDraft={(draft) => {
+              state.add(draft);
+              setLaplaceReplayOpen(false);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

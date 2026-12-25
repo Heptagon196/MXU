@@ -321,6 +321,22 @@ export const coreUiZhCN = {
   logsExtra: {
     incidentsTitle: '中断记录',
     incidentsCompact: '中断',
+    aiAnalyzeLogs: 'AI 分析异常日志',
+    aiAnalyzeLogsShort: 'AI 分析',
+    aiAnalyzeEntryAria: '使用 AI 分析此条异常日志',
+    aiAnalyzeDisabledHint: '暂无可分析的运行日志',
+  },
+  automationAiLoop: {
+    reviewFailureBtn: 'AI 复盘翻车原因',
+    syncToPlanBtn: '同步到养成计划',
+    statsActionsAria: '周回统计 AI 操作',
+    recalcBannerTitle: '检测到近期周回记录，可校准养成计划',
+    recalcBannerDescWithDrops: '近期完成 {{runs}} 场（累计 {{drops}} 件掉落），可对账至「{{plan}}」{{extra}}',
+    recalcBannerDescNoDrops: '近期完成 {{runs}} 场，可对账至「{{plan}}」{{extra}}',
+    recalcBannerExtraPlans: '等 {{count}} 个计划',
+    recalcBannerAction: '让 AI 对账并重算计划',
+    recalcBannerDismiss: '暂不提示',
+    recalcBannerAria: '周回掉落回流校准提示',
   },
   deviceExtra: {
     connectFailed: '连接失败',

@@ -609,5 +609,11 @@ export const wikiJaJP = {
       modelManagerDialogAria: 'ローカル音声書き起こしモデル管理',
       batchDialogAria: '一括音声書き起こし',
     },
+    aiEntry: {
+      servantGrowthPlan: 'AI 育成計画に追加',
+      servantTeamAdvice: 'AI に編成・補強を相談',
+      itemFarmPlan: 'AI に最速周回先を聞く',
+      ceAdaptation: 'AI に礼装の相性を相談',
+    },
   },
 };

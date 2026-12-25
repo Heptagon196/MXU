@@ -424,4 +424,8 @@ export const partyEditorJaJP = {
       },
     },
   },
+  battleAi: {
+    diagnoseButton: 'AI 診断・調整',
+    diagnoseTooltip: '現在のクエスト・編成・スキル手順を添えて AI に診断と最適化を相談',
+  },
 };

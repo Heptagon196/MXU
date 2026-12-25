@@ -32,14 +32,26 @@ export interface RegionCatalogLookup {
   errorMessage?: string;
 }
 
+export interface ServantNicknameResolution {
+  canonicalId: number;
+  canonicalNameCn: string;
+  className: string;
+  matchedAlias: string;
+  /** Optional disambiguation note when a nickname is commonly confused with another servant. */
+  disambiguationNote?: string;
+}
+
 export interface DualRegionCatalogLookup {
   queriedRegions: AiRegion[];
   deduped: boolean;
   byRegion: Partial<Record<AiRegion, RegionCatalogLookup>>;
+  /** Present when `search` matched a verified FGO CN servant nickname/alias table entry. */
+  resolvedNickname?: ServantNicknameResolution;
   /** Entries aligned by entity ID across queried regions for side-by-side comparison. */
   alignedEntities: Array<{
     id: number;
     kind: CatalogKind;
+    resolvedNickname?: ServantNicknameResolution;
     regions: Partial<
       Record<
         AiRegion,
@@ -161,6 +173,279 @@ export function createLiveChaldeaDataProvider(): ChaldeaDataProvider {
   };
 }
 
+interface ServantNicknameDefinition {
+  canonicalId: number;
+  canonicalNameCn: string;
+  className: string;
+  aliases: readonly string[];
+  disambiguationNote?: string;
+}
+
+/**
+ * Verified FGO CN community nickname/alias resolution table (IDs verified against `wiki-core.v8.json`).
+ * Prevents cross-servant hallucinations (e.g. "水提妈" = Archer 幼体／提亚马特 205400, NOT "水雨神"
+ * Moon Cancer 特诺奇蒂特兰 2301000) and avoids returning unplayable enemy bosses for playable nicknames
+ * (e.g. "所长" -> 4000100 Ｕ－奥尔加玛丽, "提妈" -> 1001600 Alter Ego 幼体／提亚马特).
+ */
+const CN_SERVANT_NICKNAME_DEFINITIONS: readonly ServantNicknameDefinition[] = [
+  {
+    canonicalId: 205400,
+    canonicalNameCn: '幼体／提亚马特',
+    className: 'Archer',
+    aliases: [
+      '水提妈',
+      '泳装提亚马特',
+      '泳装提妈',
+      '泳装幼体提亚马特',
+      '泳装幼体/提亚马特',
+      '弓提妈',
+      '弓提亚马特',
+      '弓阶提亚马特',
+    ],
+    disambiguationNote:
+      '「水提妈」为 Archer 泳装幼体／提亚马特（ID 205400），并非 Moon Cancer 泳装特拉洛克／特诺奇蒂特兰（水雨神，ID 2301000），也不同于 Alter Ego 幼体／提亚马特（提妈，ID 1001600）。',
+  },
+  {
+    canonicalId: 1001600,
+    canonicalNameCn: '幼体／提亚马特',
+    className: 'Alter Ego',
+    aliases: ['提妈', '小提妈', '幼提妈', '丑阶提妈', '丑提妈', 'ae提妈'],
+    disambiguationNote:
+      '「提妈」为 Alter Ego 幼体／提亚马特（ID 1001600）；泳装 Archer 形态请区分「水提妈」（ID 205400）。',
+  },
+  {
+    canonicalId: 2301000,
+    canonicalNameCn: '特诺奇蒂特兰',
+    className: 'Moon Cancer',
+    aliases: [
+      '水雨神',
+      '泳装雨神',
+      '泳装特拉洛克',
+      '泳装特诺奇蒂特兰',
+      '月雨神',
+      '月阶雨神',
+      '水特拉洛克',
+      '水特诺奇蒂特兰',
+    ],
+    disambiguationNote:
+      '「水雨神」为 Moon Cancer 泳装特诺奇蒂特兰／特拉洛克（ID 2301000），与「水提妈」（Archer 泳装幼体／提亚马特，ID 205400）完全不同。',
+  },
+  {
+    canonicalId: 2800500,
+    canonicalNameCn: '特诺奇蒂特兰',
+    className: 'Pretender',
+    aliases: ['特拉洛克', '伪阶雨神', '常驻雨神', '旧雨神'],
+    disambiguationNote:
+      '「特拉洛克」本体为 Pretender 特诺奇蒂特兰（ID 2800500）；泳装 Moon Cancer 形态为「水雨神」（ID 2301000）。',
+  },
+  {
+    canonicalId: 4000100,
+    canonicalNameCn: 'Ｕ－奥尔加玛丽',
+    className: 'UnBeast',
+    aliases: ['所长', 'u-奥尔加玛丽', 'u奥尔加玛丽', '奥尔加玛丽', 'u所长', '大总统'],
+    disambiguationNote: '「所长」对应可实装 UnBeast Ｕ－奥尔加玛丽（ID 4000100），非剧情敌方四形态玛丽。',
+  },
+  {
+    canonicalId: 2300900,
+    canonicalNameCn: '谜之代行者C.I.E.L',
+    className: 'Moon Cancer',
+    aliases: ['希耶尔', '泳装希耶尔', '水希耶尔', '咖喱学姐', '星之希耶尔', '学姐', '水学姐', 'ciel', 'c.i.e.l'],
+    disambiguationNote: '「希耶尔／学姐」对应 Moon Cancer 谜之代行者C.I.E.L（ID 2300900）。',
+  },
+  {
+    canonicalId: 704700,
+    canonicalNameCn: '阿尔托莉雅·卡斯特',
+    className: 'Berserker',
+    aliases: [
+      '汇呆',
+      '水c呆',
+      '泳装c呆',
+      '泳装术呆',
+      '泳装阿尔托莉雅·卡斯特',
+      '泳装阿尔托莉雅卡斯特',
+      '狂c呆',
+      '狂术呆',
+      '狂呆',
+      '呆b',
+    ],
+    disambiguationNote:
+      '「汇呆／水C呆」为 Berserker 阿尔托莉雅·卡斯特（ID 704700），不同于 Caster 形态「C呆／术呆」（ID 504500）。',
+  },
+  {
+    canonicalId: 504500,
+    canonicalNameCn: '阿尔托莉雅·卡斯特',
+    className: 'Caster',
+    aliases: ['c呆', '术呆', 'caber', '术阶c呆', '术阶阿尔托莉雅·卡斯特', '术阶阿尔托莉雅卡斯特'],
+    disambiguationNote: '「C呆／术呆」为 Caster 阿尔托莉雅·卡斯特（ID 504500）。',
+  },
+  {
+    canonicalId: 604200,
+    canonicalNameCn: '光之高扬斯卡娅',
+    className: 'Assassin',
+    aliases: ['杀狐', '光狐', '光兔', '杀兔', '光高扬'],
+  },
+  {
+    canonicalId: 2500900,
+    canonicalNameCn: '暗之高扬斯卡娅',
+    className: 'Foreigner',
+    aliases: ['暗狐', '暗兔', '暗高扬'],
+  },
+  {
+    canonicalId: 704300,
+    canonicalNameCn: '伊吹童子',
+    className: 'Berserker',
+    aliases: ['水伊吹', '泳装伊吹', '泳装伊吹童子', '狂伊吹', '狂阶伊吹童子'],
+    disambiguationNote: '「水伊吹」为 Berserker 伊吹童子（ID 704300），不同于 Saber 形态（ID 104600）。',
+  },
+  {
+    canonicalId: 2300600,
+    canonicalNameCn: 'ＢＢ迪拜',
+    className: 'Moon Cancer',
+    aliases: ['bb迪拜', '迪拜bb', '黄金bb', 'bb宇宙', '宇宙bb', '泳装bb迪拜', '水bb迪拜'],
+    disambiguationNote:
+      '「BB迪拜」为 Moon Cancer ＢＢ迪拜（ID 2300600），不同于 5★ 水BB（ID 2300200）与 Pretender Phantasmoon（月批／月披，ID 2800900）。',
+  },
+  {
+    canonicalId: 2300200,
+    canonicalNameCn: 'BB',
+    className: 'Moon Cancer',
+    aliases: ['水bb', '水b', '泳装bb', '科b', '黑bb', '锁卡bb', '五星bb'],
+    disambiguationNote: '「水BB／水B」为 5★ Moon Cancer 泳装 BB（ID 2300200），不同于 ＢＢ迪拜（ID 2300600）。',
+  },
+  {
+    canonicalId: 2800900,
+    canonicalNameCn: 'Phantasmoon',
+    className: 'Pretender',
+    aliases: ['月批', '月披', '幻月', '白月姬', '白公主', '魔法少女爱尔奎特'],
+    disambiguationNote:
+      '「月批／月披／幻月」为 Pretender Phantasmoon（ID 2800900），并非 ＢＢ迪拜（ID 2300600）或 Moon Cancer 公主（ID 2300500）。',
+  },
+  {
+    canonicalId: 2800100,
+    canonicalNameCn: '奥伯龙',
+    className: 'Pretender',
+    aliases: ['奥宝', '奥伯隆', '奥博龙', '奥贝龙', '妖精王', '蛾子'],
+  },
+  {
+    canonicalId: 704000,
+    canonicalNameCn: '摩根',
+    className: 'Berserker',
+    aliases: ['摩根', '王姐', '狂摩根'],
+    disambiguationNote: '「摩根」为 Berserker 摩根（ID 704000）；Caster 形态请区分「雨之魔女梣／水摩根」（ID 505300）。',
+  },
+  {
+    canonicalId: 505300,
+    canonicalNameCn: '雨之魔女梣',
+    className: 'Caster',
+    aliases: ['梣', '救世主梣', '雨之魔女梣', '水摩根', '术摩根', '托内莉可', '雨之魔女托内莉可', '汪姐'],
+    disambiguationNote: '「梣／救世主梣／水摩根」为 Caster 雨之魔女梣（ID 505300）。',
+  },
+  {
+    canonicalId: 3300200,
+    canonicalNameCn: '埃列什基伽勒',
+    className: 'Beast',
+    aliases: ['兽艾蕾', '水艾蕾', '泳装艾蕾', '宇宙艾蕾', '太空艾蕾', '宇宙蕾', '安基艾蕾'],
+  },
+  {
+    canonicalId: 3300100,
+    canonicalNameCn: '所多玛之兽／德拉科',
+    className: 'Beast',
+    aliases: ['兽尼禄', '德拉科', '所多玛之兽'],
+  },
+  {
+    canonicalId: 901700,
+    canonicalNameCn: '梅柳齐娜',
+    className: 'Ruler',
+    aliases: ['水妖兰', '泳装妖兰', '泳装梅柳齐娜', '尺妖兰'],
+  },
+  {
+    canonicalId: 304800,
+    canonicalNameCn: '梅柳齐娜',
+    className: 'Lancer',
+    aliases: ['妖兰', '枪妖兰', '妖精骑士兰斯洛特', '美露莘'],
+  },
+  {
+    canonicalId: 503900,
+    canonicalNameCn: '斯卡哈·斯卡蒂',
+    className: 'Caster',
+    aliases: ['cba', '术斯卡蒂', '术师匠', 'c师匠'],
+  },
+  {
+    canonicalId: 901400,
+    canonicalNameCn: '斯卡哈·斯卡蒂',
+    className: 'Ruler',
+    aliases: ['rba', '水斯卡蒂', '泳装斯卡蒂', '尺斯卡蒂', '泳装cba', '水cba'],
+  },
+  {
+    canonicalId: 2800300,
+    canonicalNameCn: '阿瓦隆女士',
+    className: 'Pretender',
+    aliases: ['旧梅', '旧梅林', '水梅', '水梅林', '女梅林', '泳装梅林', '梅莉'],
+  },
+  {
+    canonicalId: 2300500,
+    canonicalNameCn: 'Archetype：Earth',
+    className: 'Moon Cancer',
+    aliases: ['公主', '地球姬', '爱尔奎特', '爱尔奎特·布伦史塔德'],
+  },
+  {
+    canonicalId: 2301100,
+    canonicalNameCn: '玉兔',
+    className: 'Moon Cancer',
+    aliases: ['水式姐', '泳装式姐', '泳装两仪式', '水两仪式', '月式姐'],
+  },
+  {
+    canonicalId: 1101600,
+    canonicalNameCn: '克洛伊·冯·爱因兹贝伦',
+    className: 'Avenger',
+    aliases: ['水小黑', '泳装小黑', '仇小黑'],
+  },
+  {
+    canonicalId: 106500,
+    canonicalNameCn: '领主洛格雷斯',
+    className: 'Saber',
+    aliases: ['冠呆毛', '冠呆', '洛格雷斯'],
+  },
+];
+
+function normalizeServantNicknameKey(raw: string): string {
+  return raw
+    .normalize('NFKC')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s·・•．.＿_／/－-]+/g, '');
+}
+
+const CN_SERVANT_NICKNAME_INDEX: ReadonlyMap<string, ServantNicknameDefinition> = (() => {
+  const map = new Map<string, ServantNicknameDefinition>();
+  for (const def of CN_SERVANT_NICKNAME_DEFINITIONS) {
+    for (const alias of def.aliases) {
+      map.set(normalizeServantNicknameKey(alias), def);
+    }
+  }
+  return map;
+})();
+
+/**
+ * Resolves exact FGO CN community servant nicknames/aliases to their verified canonical servant ID.
+ * Uses exact normalized-key lookup only (never substring matching) so genuinely ambiguous queries
+ * like "尼禄" or "BB" continue returning all candidates for disambiguation.
+ */
+export function resolveServantCnNickname(query?: string): ServantNicknameResolution | null {
+  if (!query) return null;
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+  const def = CN_SERVANT_NICKNAME_INDEX.get(normalizeServantNicknameKey(trimmed));
+  if (!def) return null;
+  return {
+    canonicalId: def.canonicalId,
+    canonicalNameCn: def.canonicalNameCn,
+    className: def.className,
+    matchedAlias: trimmed,
+    ...(def.disambiguationNote ? { disambiguationNote: def.disambiguationNote } : {}),
+  };
+}
+
 /**
  * Query Chaldea catalog across the active region and JP in parallel (deduped when activeRegion === 'JP'),
  * or across explicitly requested regions. Never mutates personal profile scope.
@@ -184,6 +469,12 @@ export async function queryChaldeaDualRegion(
     params.explicitRegions,
   );
   const freshness = await provider.getDataFreshness?.();
+  const nicknameMatch =
+    params.kind === 'servant' &&
+    params.search &&
+    (!params.ids || params.ids.length === 0)
+      ? resolveServantCnNickname(params.search)
+      : null;
 
   const settled = await Promise.all(
     regions.map(async (region): Promise<RegionCatalogLookup> => {
@@ -198,21 +489,47 @@ export async function queryChaldeaDualRegion(
         };
       }
       try {
-        const res = await provider.queryCatalog(
-          {
-            kind: params.kind,
-            region: aiRegionToChaldeaRegion(region),
-            search: params.search,
-            ids: params.ids,
-            limit: params.limit ?? 20,
-          },
-          params.signal,
-        );
-        let entries = res.entries;
+        let res: CatalogResult | null = null;
+        let entries: CatalogEntry[] = [];
+        let queriedByCanonicalId = false;
+
+        if (nicknameMatch) {
+          const byIdRes = await provider.queryCatalog(
+            {
+              kind: params.kind,
+              region: aiRegionToChaldeaRegion(region),
+              ids: [nicknameMatch.canonicalId],
+              limit: 1,
+            },
+            params.signal,
+          );
+          const exactMatches = byIdRes.entries.filter((e) => e.id === nicknameMatch.canonicalId);
+          if (exactMatches.length > 0) {
+            res = byIdRes;
+            entries = exactMatches;
+            queriedByCanonicalId = true;
+          }
+        }
+
+        if (!res) {
+          res = await provider.queryCatalog(
+            {
+              kind: params.kind,
+              region: aiRegionToChaldeaRegion(region),
+              search: params.search,
+              ids: params.ids,
+              limit: params.limit ?? 20,
+            },
+            params.signal,
+          );
+          entries = res.entries;
+        }
+
         // Optionally hydrate detail payload (skillChoices / npChoices / classBoards) for top matches
         if (
           params.includeDetails &&
           entries.length > 0 &&
+          !queriedByCanonicalId &&
           (!params.ids || params.ids.length === 0) &&
           (params.kind === 'servant' || params.kind === 'craftEssence' || params.kind === 'mysticCode')
         ) {
@@ -271,6 +588,9 @@ export async function queryChaldeaDualRegion(
         aligned = {
           id: entry.id,
           kind: params.kind,
+          ...(nicknameMatch && entry.id === nicknameMatch.canonicalId
+            ? { resolvedNickname: nicknameMatch }
+            : {}),
           regions: {},
           jpOnlyRelease: false,
           versionDiffNotes: [],
@@ -343,6 +663,7 @@ export async function queryChaldeaDualRegion(
     queriedRegions: regions,
     deduped,
     byRegion,
+    ...(nicknameMatch ? { resolvedNickname: nicknameMatch } : {}),
     alignedEntities: [...idMap.values()],
     source: 'chaldea_catalog',
     queriedAt,

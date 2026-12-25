@@ -60,9 +60,9 @@ test('Region context: resolves actual server from active instance and injects ON
   assert.equal(overridden.detectedRegion, 'JP');
   assert.equal(overridden.scope.region, 'TW');
 
-  const envLine = buildNonPrivateEnvironmentContext('JP', '2026-12-20T03:00:00+08:00');
+  const envLine = buildNonPrivateEnvironmentContext('JP', new Date(2026, 11, 20, 3, 0, 0));
   assert(envLine.includes('区服=JP'));
-  assert(envLine.includes('2026-12-20'));
+  assert(envLine.includes('2026-12-20 03:00:00'));
   assert(!envLine.includes('inst_jp_secret_uid_8848'));
 
   // End-to-end check: orchestrator injects region/date into system prompt while NEVER leaking profileId

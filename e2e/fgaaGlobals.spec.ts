@@ -141,3 +141,42 @@ test('fine tune sliders and resets preserve other settings and imported custom v
   ).toMatchObject({ skill_delay: 500, click_duration: 50, story_skip: true, debug_mode: true });
   await page.screenshot({ path: 'test-results/fgaa-fine-tune-sliders.png', fullPage: true });
 });
+
+test('inventory full auto-handling settings persist cleanly without horizontal overflow on mobile and desktop', async ({
+  page,
+}) => {
+  await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+  await page.locator('#settings-cat-fgaa-fga').click();
+
+  const servantSelect = page.getByLabel('满从者时的操作', { exact: true });
+  const ceSelect = page.getByLabel('满礼装时的操作', { exact: true });
+  const bondCeSwitch = page.getByLabel('自动将 4★ 羁绊礼装存入灵基保管室', { exact: true });
+
+  await servantSelect.scrollIntoViewIfNeeded();
+  await expect(servantSelect).toHaveValue('stop');
+  await expect(ceSelect).toHaveValue('stop');
+  await expect(bondCeSwitch).toBeChecked();
+
+  await servantSelect.selectOption('archive_then_burn');
+  await ceSelect.selectOption('burn');
+  await page.getByRole('button', { name: '保存全局设置' }).click();
+  await expect(page.getByRole('status')).toHaveText('已保存');
+
+  const mobileOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(mobileOverflow).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: 'test-results/fgaa-inventory-settings-mobile.png', fullPage: false });
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.reload();
+  await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+  await expect(page.getByLabel('满从者时的操作', { exact: true })).toHaveValue('archive_then_burn');
+  await expect(page.getByLabel('满礼装时的操作', { exact: true })).toHaveValue('burn');
+  await expect(page.getByLabel('自动将 4★ 羁绊礼装存入灵基保管室', { exact: true })).toBeChecked();
+  await page.getByLabel('满从者时的操作', { exact: true }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/fgaa-inventory-settings-desktop.png', fullPage: false });
+});

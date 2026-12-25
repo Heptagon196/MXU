@@ -313,6 +313,8 @@ export function CardPickProgramModal({
     switch (def.kind) {
       case 'pick':
         return t('conditionalBattle.cardPick.defaultPickCustom');
+      case 'auto_max_damage':
+        return t('conditionalBattle.cardPick.defaultPickAutoMaxDamage');
       case 'standard_auto':
         return t('conditionalBattle.cardPick.defaultPickStandardAuto');
       case 'pause':
@@ -324,6 +326,8 @@ export function CardPickProgramModal({
     switch (def.kind) {
       case 'pick':
         return formatSelectionSummary(def.pick);
+      case 'auto_max_damage':
+        return t('conditionalBattle.attackAdvanced.autoMaxDamageRuntimeHint');
       case 'standard_auto':
         return t('conditionalBattle.readable.pickCardsStandardAuto');
       case 'pause':
@@ -393,9 +397,11 @@ export function CardPickProgramModal({
       const nextDefault: CardPickDefault =
         kind === 'pick'
           ? { kind: 'pick', pick: structuredClone(cachedDefaultSelection) }
-          : kind === 'pause'
-            ? { kind: 'pause' }
-            : { kind: 'standard_auto' };
+          : kind === 'auto_max_damage'
+            ? { kind: 'auto_max_damage', objective: 'max_min_damage' }
+            : kind === 'pause'
+              ? { kind: 'pause' }
+              : { kind: 'standard_auto' };
       return {
         ...prev,
         defaultPick: nextDefault,
@@ -523,6 +529,10 @@ export function CardPickProgramModal({
             [
               { kind: 'pick' as const, label: t('conditionalBattle.cardPick.defaultPickCustom') },
               {
+                kind: 'auto_max_damage' as const,
+                label: t('conditionalBattle.cardPick.defaultPickAutoMaxDamage'),
+              },
+              {
                 kind: 'standard_auto' as const,
                 label: t('conditionalBattle.cardPick.defaultPickStandardAuto'),
               },
@@ -567,6 +577,12 @@ export function CardPickProgramModal({
           region={region}
           compact
         />
+      )}
+
+      {draft.defaultPick.kind === 'auto_max_damage' && (
+        <p className="rounded-xl border border-accent/35 bg-accent/10 px-3 py-2 text-xs text-text-primary">
+          {t('conditionalBattle.attackAdvanced.autoMaxDamageRuntimeHint')}
+        </p>
       )}
 
       {draft.defaultPick.kind === 'standard_auto' && (

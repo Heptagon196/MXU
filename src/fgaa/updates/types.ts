@@ -1,6 +1,7 @@
 export type BackgroundUpdateProviderId =
   | 'chaldea_data'
   | 'automation_component'
+  | 'avatar_vision'
   | 'models_dev'
   | 'ugc_collections'
   | 'ugc_skills'
@@ -12,6 +13,7 @@ export type BackgroundUpdateGroup = 'core' | 'extension';
 export const BACKGROUND_UPDATE_PROVIDER_IDS: readonly BackgroundUpdateProviderId[] = [
   'chaldea_data',
   'automation_component',
+  'avatar_vision',
   'models_dev',
   'ugc_collections',
   'ugc_skills',
@@ -25,6 +27,7 @@ export const BACKGROUND_UPDATE_PROVIDER_GROUPS: Record<
 > = {
   chaldea_data: 'core',
   automation_component: 'core',
+  avatar_vision: 'core',
   models_dev: 'extension',
   ugc_collections: 'extension',
   ugc_skills: 'extension',

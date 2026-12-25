@@ -186,6 +186,9 @@ export const ugcZhTW = {
       regionGroupAria: '依區服篩選',
       typeGroupAria: '依類型篩選',
       moduleGroupAria: '依模組篩選',
+      aiAdaptParty: 'AI 依我的練度平替適配',
+      aiAdaptShort: 'AI 平替適配',
+      aiAdaptChaldeaTeam: 'AI 幫我平替適配',
     },
     sanitizer: {
       redactedPath: '[已去識別化路徑]',

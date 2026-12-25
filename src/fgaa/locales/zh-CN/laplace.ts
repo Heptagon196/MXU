@@ -242,6 +242,13 @@ export const laplaceZhCNDict: Record<string, string> = {
   'common.loading': '加载中…',
   'common.battlePreview': '战局预览',
   'common.targets': '目标',
+  'ai.askOptimize': '问 AI 补缺口/调优',
+  'ai.askOptimizeTooltip': '将当前队伍、关卡与模拟回合轨迹发送给 AI 排查伤害或 NP 缺口',
+  'ai.shortfallTitle': '检测到本波存在伤害或 NP 缺口',
+  'ai.shortfallFailed': '模拟失败',
+  'ai.shortfallRemainHp': '敌方残血 {{hp}} HP（剩 {{count}} 敌）',
+  'ai.shortfallNp': '{{name}} NP {{np}}%（差 {{deficit}}%）',
+  'ai.shortfallOverTurn': '已超出目标波次回合（W{{wave}}/{{totalWaves}} · T{{turn}}）',
 };
 
 export const laplaceZhCN = buildNestedBundle('laplace', laplaceZhCNDict);

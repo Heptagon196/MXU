@@ -36,6 +36,7 @@ import {
   globalGroups,
   fineTuneGroups,
   globalSettingServers,
+  inventoryFullActions,
   resolveGlobalsForServer,
   validateGlobals,
   type GlobalKey,
@@ -99,13 +100,13 @@ export function GlobalSettingsPage({
       ? effectiveBase
       : resolveGlobalsForServer(effectiveBase, scope, effectiveOverrides);
 
-  const updateField = (key: GlobalKey, nextValue: boolean | number) => {
+  const updateField = (key: GlobalKey, nextValue: boolean | number | string) => {
     if (scope === 'shared') {
       setDraftBase((prev) => ({ ...(prev ?? values), [key]: nextValue }));
     } else {
       setDraftOverrides((prev) => {
         const current = structuredClone(prev ?? serverOverrides);
-        const nextServer = { ...(current[scope] ?? {}) } as Record<string, boolean | number>;
+        const nextServer = { ...(current[scope] ?? {}) } as Record<string, boolean | number | string>;
         if (nextValue === effectiveBase[key]) {
           delete nextServer[key];
         } else {
@@ -277,12 +278,118 @@ export function GlobalSettingsPage({
       );
     }
 
+    if (key === 'inventory_full_servant_action' || key === 'inventory_full_ce_action') {
+      const hintKey =
+        key === 'inventory_full_servant_action'
+          ? 'globals.inventoryHints.servant'
+          : 'globals.inventoryHints.ce';
+      return (
+        <SettingsControlRow
+          key={`${scope}:${key}`}
+          stacked
+          title={titleLabel}
+          subtitle={t(hintKey)}
+          control={
+            <select
+              className={`${settingsSelectClass} w-full`}
+              name={key}
+              aria-label={titleLabel}
+              disabled={saving}
+              value={String(displayed[key])}
+              onChange={(e) => updateField(key, e.target.value)}
+            >
+              {inventoryFullActions.map((action) => (
+                <option key={action} value={action}>
+                  {t(`globals.inventoryActions.${action}`)}
+                </option>
+              ))}
+            </select>
+          }
+        />
+      );
+    }
+
+    if (key === 'inventory_full_ember_max_rarity') {
+      return (
+        <SettingsControlRow
+          key={`${scope}:${key}`}
+          stacked
+          title={titleLabel}
+          subtitle={t('globals.inventoryHints.emberMaxRarity')}
+          control={
+            <select
+              className={`${settingsSelectClass} w-full`}
+              name={key}
+              aria-label={titleLabel}
+              disabled={saving}
+              value={Number(displayed[key])}
+              onChange={(e) => updateField(key, Number(e.target.value))}
+            >
+              {[1, 2, 3, 4, 5].map((star) => (
+                <option key={star} value={star}>
+                  {t(`globals.inventoryEmberRarity.${star}`)}
+                </option>
+              ))}
+            </select>
+          }
+        />
+      );
+    }
+
+    if (key === 'inventory_full_max_clear_count') {
+      const [min, max] = bounds(key);
+      return (
+        <SettingsControlRow
+          key={`${scope}:${key}`}
+          title={titleLabel}
+          subtitle={t('globals.inventoryHints.maxClearCount')}
+          control={
+            <input
+              type="number"
+              name={key}
+              aria-label={titleLabel}
+              min={min}
+              max={max}
+              step={1}
+              disabled={saving}
+              defaultValue={Number(displayed[key])}
+              key={`${scope}:${key}:${resetVersion}`}
+              onBlur={(e) => {
+                const parsed = Number.parseInt(e.target.value, 10);
+                const clamped = Number.isNaN(parsed)
+                  ? Number(displayed[key])
+                  : Math.min(max, Math.max(min, parsed));
+                e.target.value = String(clamped);
+                if (clamped !== Number(displayed[key])) {
+                  updateField(key, clamped);
+                }
+              }}
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                if (!raw) return;
+                const parsed = Number.parseInt(raw, 10);
+                if (!Number.isNaN(parsed) && parsed >= min && parsed <= max) {
+                  updateField(key, parsed);
+                }
+              }}
+              className={`${settingsInputClass} w-28 text-right font-mono tabular-nums`}
+            />
+          }
+        />
+      );
+    }
+
     if (typeof values[key] === 'boolean') {
+      const subtitle =
+        key === 'inventory_full_archive_bond_ce'
+          ? t('globals.inventoryHints.archiveBondCe')
+          : undefined;
       return (
         <SettingsSwitchRow
           key={`${scope}:${key}`}
           name={key}
           title={titleLabel}
+          subtitle={subtitle}
           checked={Boolean(displayed[key])}
           disabled={saving}
           onChange={(checked) => updateField(key, checked)}
@@ -584,6 +691,7 @@ export function GlobalSettingsPage({
 
   // Level 2: FGA Automation Root (Core Battle settings + clean nested sub-categories)
   const battleKeys = (globalGroups.battle ?? []) as GlobalKey[];
+  const inventoryKeys = (globalGroups.inventory ?? []) as GlobalKey[];
 
   return (
     <SettingsPaneLayout footer={saveBar}>
@@ -597,6 +705,14 @@ export function GlobalSettingsPage({
         description={t('globals.detail')}
       >
         {battleKeys.map(renderFieldRow)}
+      </SettingsSectionBlock>
+
+      {/* Inventory Full Auto-Handling (Servant Embers / Craft Essences / 4★ Bond CEs) */}
+      <SettingsSectionBlock
+        title={t('globals.groups.inventory')}
+        description={t('globals.inventoryDetail')}
+      >
+        {inventoryKeys.map(renderFieldRow)}
       </SettingsSectionBlock>
 
       {/* Battle Editor Interface Preferences (stored independently of FGA engine parameters) */}

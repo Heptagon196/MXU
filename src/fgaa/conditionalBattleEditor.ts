@@ -1748,6 +1748,14 @@ export function formatInstructionReadable(
         const cards = inst.defaultPick.pick.slots.map((s) => formatCardSlotReadable(s, ctx)).join(' / ');
         return t('conditionalBattle.readable.pickCards', { cards });
       }
+      if (inst.defaultPick.kind === 'auto_max_damage') {
+        const npList =
+          Array.isArray(inst.defaultPick.nps) && inst.defaultPick.nps.length > 0
+            ? inst.defaultPick.nps.map((ref) => formatMemberRefReadable(ref, ctx)).join(' + ')
+            : '';
+        const base = t('conditionalBattle.attackAdvanced.autoMaxDamage');
+        return npList ? `${base} (${npList} ${t('conditionalBattle.card.np')})` : base;
+      }
       if (inst.defaultPick.kind === 'pause') {
         return t('conditionalBattle.readable.pause', { reason: inst.defaultPick.reason ?? 'pickCards' });
       }

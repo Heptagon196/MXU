@@ -62,12 +62,37 @@ export interface MobileSubHeader {
   };
 }
 
+export interface PendingWikiTarget {
+  route?: ChaldeaSubRoute;
+  detail?: {
+    kind: 'servant' | 'craftEssence' | 'item' | 'mysticCode' | 'commandCode';
+    id: number;
+  };
+  search?: string;
+  nonce: number;
+}
+
+export interface PendingAiPrompt {
+  text: string;
+  autoSend?: boolean;
+  nonce: number;
+}
+
+export interface InAppWebViewerState {
+  url: string;
+  title?: string;
+  nonce: number;
+}
+
 interface ShellNavigationState {
   page: ProductPage;
   assistantSubTab: AssistantSubTab;
   /** Currently opened chat session ID; null means blank new chat (persisted only on first send). */
   activeChatSessionId: string | null;
   chaldeaRoute: ChaldeaSubRoute;
+  pendingWikiTarget: PendingWikiTarget | null;
+  pendingAiPrompt: PendingAiPrompt | null;
+  inAppWebViewer: InAppWebViewerState | null;
   chaldeaData: ChaldeaDataState;
   chaldeaWarmupRequested: boolean;
   drawerOpen: boolean;
@@ -82,6 +107,12 @@ interface ShellNavigationState {
   openChatSession: (sessionId: string) => void;
   openScheduleTab: () => void;
   setChaldeaRoute: (route: ChaldeaSubRoute) => void;
+  navigateToWikiTarget: (target: Omit<PendingWikiTarget, 'nonce'>) => void;
+  clearPendingWikiTarget: () => void;
+  openAiWithPrompt: (text: string, opts?: { autoSend?: boolean; newChat?: boolean }) => void;
+  clearPendingAiPrompt: () => void;
+  openInAppWebViewer: (url: string, title?: string) => void;
+  closeInAppWebViewer: () => void;
   updateChaldeaData: (patch: Partial<ChaldeaDataState>) => void;
   skipChaldeaStartupDownload: () => void;
   requestChaldeaWarmup: () => void;
@@ -101,6 +132,9 @@ export const useShellNavigationStore = create<ShellNavigationState>((set) => ({
   assistantSubTab: 'chat',
   activeChatSessionId: null,
   chaldeaRoute: 'servants',
+  pendingWikiTarget: null,
+  pendingAiPrompt: null,
+  inAppWebViewer: null,
   chaldeaData: initialChaldeaData(),
   chaldeaWarmupRequested: false,
   drawerOpen: false,
@@ -136,6 +170,51 @@ export const useShellNavigationStore = create<ShellNavigationState>((set) => ({
     }),
   openScheduleTab: () => set({ page: 'assistant', assistantSubTab: 'plans', drawerOpen: false }),
   setChaldeaRoute: (chaldeaRoute) => set({ chaldeaRoute }),
+  navigateToWikiTarget: (target) =>
+    set((state) => {
+      const derivedRoute: ChaldeaSubRoute =
+        target.route ??
+        (target.detail?.kind === 'craftEssence'
+          ? 'craftEssences'
+          : target.detail?.kind === 'item'
+            ? 'items'
+            : target.detail?.kind === 'mysticCode'
+              ? 'mysticCodes'
+              : target.detail?.kind === 'commandCode'
+                ? 'commandCodes'
+                : 'servants');
+      return {
+        page: 'chaldea',
+        chaldeaRoute: derivedRoute,
+        pendingWikiTarget: { ...target, route: derivedRoute, nonce: Date.now() },
+        drawerOpen: false,
+        mobileSubHeaderStack: state.page === 'chaldea' ? state.mobileSubHeaderStack : [],
+      };
+    }),
+  clearPendingWikiTarget: () => set({ pendingWikiTarget: null }),
+  openAiWithPrompt: (text, opts) =>
+    set((state) => ({
+      page: 'assistant',
+      assistantSubTab: 'chat',
+      activeChatSessionId: opts?.newChat ? null : state.activeChatSessionId,
+      pendingAiPrompt: { text, autoSend: opts?.autoSend, nonce: Date.now() },
+      drawerOpen: false,
+      mobileSubHeaderStack: state.page === 'assistant' ? state.mobileSubHeaderStack : [],
+    })),
+  clearPendingAiPrompt: () => set({ pendingAiPrompt: null }),
+  openInAppWebViewer: (url, title) => {
+    const trimmed = url.trim();
+    if (!/^https?:\/\//i.test(trimmed)) return;
+    set({
+      inAppWebViewer: {
+        url: trimmed,
+        ...(title?.trim() ? { title: title.trim() } : {}),
+        nonce: Date.now(),
+      },
+      drawerOpen: false,
+    });
+  },
+  closeInAppWebViewer: () => set({ inAppWebViewer: null }),
   updateChaldeaData: (patch) =>
     set((state) => ({
       chaldeaData: {

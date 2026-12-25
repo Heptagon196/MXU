@@ -29,7 +29,7 @@ import { BranchConvergeModal } from './BranchConvergeModal';
 import { BranchRouterModal } from './BranchRouterModal';
 import { CardPickEditorPanel } from './CardPickEditorPanel';
 import { CardPickProgramModal } from './CardPickProgramModal';
-import { buildMaxDamageCardPickForStage } from './cardOrderOptimizer';
+import { buildMaxDamageCardPickForStage, cardTypeToColor } from './cardOrderOptimizer';
 import { readChaldeaConfig, type ChaldeaRegion } from './chaldeaConfig';
 import {
   CONDITIONAL_BATTLE_VERSION,
@@ -39,7 +39,9 @@ import {
   type ConditionalBranchInstruction,
   type ConditionalInstruction,
   type ConditionalTurnBlock,
+  type MemberRef,
   type PickCardsInstruction,
+  type ServantCombatMeta,
 } from './conditionalBattle';
 import {
   annotatePlanHandEffects,
@@ -250,9 +252,6 @@ export function FgoBattleStageEditor({
     buildDefaultPickProgram(),
   );
   const [cardPickModalOpen, setCardPickModalOpen] = useState(false);
-  const [forceGrandScore, setForceGrandScore] = useState(false);
-  const forceGrandTouchedRef = useRef(false);
-  const [autoOptimizeNote, setAutoOptimizeNote] = useState<string | null>(null);
   const [editingPickTarget, setEditingPickTarget] = useState<{
     segments: TreeBranchSegment[];
     index: number;
@@ -278,11 +277,6 @@ export function FgoBattleStageEditor({
     () => Boolean(formation?.slots.some((s) => s.grandSvt)),
     [formation],
   );
-  useEffect(() => {
-    if (!forceGrandTouchedRef.current) {
-      setForceGrandScore(hasGrandFormationSlot);
-    }
-  }, [hasGrandFormationSlot]);
   const region: ChaldeaRegion =
     chaldeaState.kind === 'ready' && chaldeaState.value.region ? chaldeaState.value.region : 'cn';
   const partyState = useMemo(
@@ -392,10 +386,39 @@ export function FgoBattleStageEditor({
     setTreeCursor(null);
   };
 
+  const buildServantCombatMetaMap = (): Record<string, ServantCombatMeta> | undefined => {
+    const out: Record<string, ServantCombatMeta> = {};
+    const allVisuals = [...snapshot.frontline, ...snapshot.backline];
+    for (const svt of allVisuals) {
+      if (!svt) continue;
+      const isGrand = Boolean(formation?.slots[svt.initialSlot]?.grandSvt);
+      const npColor =
+        svt.npInfo?.card && svt.npInfo.card >= 1 && svt.npInfo.card <= 3
+          ? cardTypeToColor(svt.npInfo.card)
+          : undefined;
+      const meta: ServantCombatMeta = {
+        ...(svt.classId ? { classId: svt.classId } : {}),
+        ...(npColor && npColor !== 'unknown' ? { npColor } : {}),
+        ...(isGrand ? { isGrand: true } : {}),
+      };
+      if (Object.keys(meta).length > 0) {
+        out[svt.instanceId] = meta;
+      }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
+
   const commitConditionalPlan = (nextPlan: ConditionalBattlePlan | null) => {
     if (!onUpdateConfig) return;
-    const annotated = nextPlan
-      ? annotatePlanHandEffects(nextPlan, formation, entries, slotMeta)
+    let enriched = nextPlan;
+    if (enriched) {
+      const servantMeta = buildServantCombatMetaMap();
+      if (servantMeta) {
+        enriched = { ...enriched, servantMeta };
+      }
+    }
+    const annotated = enriched
+      ? annotatePlanHandEffects(enriched, formation, entries, slotMeta)
       : null;
     const changes = updateConfigConditionalBattle(configuration ?? {}, annotated);
     if (Object.keys(changes).length > 0) {
@@ -430,6 +453,38 @@ export function FgoBattleStageEditor({
     planTotalWaves: condSummary.plan?.totalWaves ?? null,
   });
 
+  const forceGrandScore = Boolean(condSummary.plan?.forceGrandScore);
+
+  const handleToggleForceGrandScore = () => {
+    if (!onUpdateConfig) return;
+    const nextVal = !forceGrandScore;
+    const existing = condSummary.plan;
+    if (!existing) {
+      if (!nextVal) return;
+      commitConditionalPlan({
+        version: CONDITIONAL_BATTLE_VERSION,
+        forceGrandScore: true,
+        turns: [],
+      });
+      return;
+    }
+    const nextPlan = structuredClone(existing);
+    if (nextVal) {
+      nextPlan.forceGrandScore = true;
+    } else {
+      delete nextPlan.forceGrandScore;
+    }
+    if (
+      !nextPlan.forceGrandScore &&
+      (!nextPlan.totalWaves || nextPlan.totalWaves === 3) &&
+      nextPlan.turns.length === 0
+    ) {
+      commitConditionalPlan(null);
+      return;
+    }
+    commitConditionalPlan(nextPlan);
+  };
+
   const handleChangeTotalWaves = (nextVal: number) => {
     if (!onUpdateConfig) return;
     const clamped = Math.max(1, Math.min(9, Math.trunc(nextVal)));
@@ -443,7 +498,7 @@ export function FgoBattleStageEditor({
       });
       return;
     }
-    if (clamped === 3 && existing.turns.length === 0) {
+    if (clamped === 3 && !existing.forceGrandScore && existing.turns.length === 0) {
       commitConditionalPlan(null);
       return;
     }
@@ -836,72 +891,87 @@ export function FgoBattleStageEditor({
   const liveNormalCardsNeeded = Math.max(0, 3 - nps.length);
 
   const handleAutoMaxDamageCards = () => {
-    const frontlineInput = ([0, 1, 2] as const).map((slotIndex) => {
-      const svt = snapshot.frontline[slotIndex];
-      if (!svt) return null;
-      const isGrand = Boolean(formation?.slots[svt.initialSlot]?.grandSvt);
-      return {
-        slotIndex,
-        name: svt.name || t('skill.servant', { number: slotIndex + 1 }),
-        classId: svt.classId,
-        npCardType: svt.npInfo?.card ?? null,
-        cards: svt.cards,
-        isGrand,
-      };
-    });
-    const classAdvantageBySlot = ([0, 1, 2] as const).map((slotIndex) => {
-      const svt = snapshot.frontline[slotIndex];
-      const aff = getClassAffinity(svt?.classId, activeEnemyClassId);
-      return aff === 'advantage' ? 2.0 : aff === 'disadvantage' ? 0.5 : 1.0;
-    });
-    const liveCards =
-      liveSim?.active && liveSim.state
-        ? liveSim.state.cards
-            .filter((c): c is typeof c & { card: number } => c.card !== 'np')
-            .slice(0, 5)
-            .map((c) => ({
-              actor: c.actor,
-              card: c.card,
-              cardType: c.cardType,
-              available: c.available,
-            }))
-        : undefined;
-
-    const result = buildMaxDamageCardPickForStage({
-      frontline: frontlineInput,
-      selectedNps: nps,
-      forceGrandScore,
-      liveCards,
-      classAdvantageBySlot,
-      instructionId: attackPickProgram.id,
-      expectedNextWave: attackPickProgram.expectedNextWave,
-    });
-
-    setNps(result.selectedNps);
-    setCards(result.cardsBeforeNp);
-    if (result.liveSelectedCards) {
-      setSimSelectedCards(result.liveSelectedCards);
-    }
-    setAttackPickProgram(result.program);
-    if (result.ruleCount > 0) {
-      setAttackAdvancedOpen(true);
-    }
-
-    const modeTag = result.grandClassApplied
+    const effectiveGrand = forceGrandScore || hasGrandFormationSlot;
+    const modeTag = effectiveGrand
       ? t('conditionalBattle.attackAdvanced.autoMaxDamageGrandTag')
       : t('conditionalBattle.attackAdvanced.autoMaxDamageNormalTag');
-    const summaryText = result.liveSelectedCards
-      ? t('conditionalBattle.attackAdvanced.autoMaxDamageAppliedLive', {
+
+    // In active live simulation, immediately select the highest-damage 3 cards from the current dealt hand too.
+    if (liveSim?.active && liveSim.state) {
+      const frontlineInput = ([0, 1, 2] as const).map((slotIndex) => {
+        const svt = snapshot.frontline[slotIndex];
+        if (!svt) return null;
+        return {
+          slotIndex,
+          name: svt.name || t('skill.servant', { number: slotIndex + 1 }),
+          classId: svt.classId,
+          npCardType: svt.npInfo?.card ?? null,
+          cards: svt.cards,
+          isGrand: Boolean(formation?.slots[svt.initialSlot]?.grandSvt),
+        };
+      });
+      const classAdvantageBySlot = ([0, 1, 2] as const).map((slotIndex) => {
+        const svt = snapshot.frontline[slotIndex];
+        const aff = getClassAffinity(svt?.classId, activeEnemyClassId);
+        return aff === 'advantage' ? 2.0 : aff === 'disadvantage' ? 0.5 : 1.0;
+      });
+      const liveCards = liveSim.state.cards
+        .filter((c): c is typeof c & { card: number } => c.card !== 'np')
+        .slice(0, 5)
+        .map((c) => ({
+          actor: c.actor,
+          card: c.card,
+          cardType: c.cardType,
+          available: c.available,
+        }));
+      const liveResult = buildMaxDamageCardPickForStage({
+        frontline: frontlineInput,
+        selectedNps: nps,
+        forceGrandScore,
+        liveCards,
+        classAdvantageBySlot,
+        instructionId: attackPickProgram.id,
+        expectedNextWave: attackPickProgram.expectedNextWave,
+      });
+      setNps(liveResult.selectedNps);
+      setCards(liveResult.cardsBeforeNp);
+      if (liveResult.liveSelectedCards) {
+        setSimSelectedCards(liveResult.liveSelectedCards);
+      }
+      toast.success(
+        t('conditionalBattle.attackAdvanced.autoMaxDamageAppliedLive', {
           mode: modeTag,
-          summary: result.summaryLabel,
-        })
-      : t('conditionalBattle.attackAdvanced.autoMaxDamageApplied', {
-          mode: modeTag,
-          summary: result.summaryLabel,
-          count: result.ruleCount,
-        });
-    setAutoOptimizeNote(`${modeTag} · ${result.summaryLabel}`);
-    toast.success(summaryText);
+          summary: liveResult.summaryLabel,
+        }),
+      );
+      return;
+    }
+
+    // Standard editing: insert a RUNTIME `auto_max_damage` PickCards node!
+    // At runtime, the engine reads the actual 5 dealt cards + usable NPs and computes the optimal 3-card order dynamically.
+    const npRefs: MemberRef[] = [...new Set(nps)]
+      .map((code) => '456'.indexOf(code))
+      .filter((idx): idx is 0 | 1 | 2 => idx >= 0 && idx <= 2)
+      .map((slotIdx) => ({ kind: 'frontSlot' as const, slot: (slotIdx + 1) as 1 | 2 | 3 }));
+
+    const nextProgram: PickCardsInstruction = {
+      id: attackPickProgram.id || `pick-auto-max-damage-${Date.now()}`,
+      type: 'pickCards',
+      rules: [],
+      defaultPick: {
+        kind: 'auto_max_damage',
+        ...(npRefs.length > 0 ? { nps: npRefs } : {}),
+        objective: 'max_min_damage',
+      },
+      ...(attackPickProgram.expectedNextWave !== undefined
+        ? { expectedNextWave: attackPickProgram.expectedNextWave }
+        : {}),
+    };
+    setAttackPickProgram(nextProgram);
+    setAttackAdvancedOpen(true);
+    toast.success(
+      t('conditionalBattle.attackAdvanced.autoMaxDamageNodeInserted', { mode: modeTag }),
+    );
   };
 
   return (
@@ -1006,6 +1076,19 @@ export function FgoBattleStageEditor({
                     onClick={() => onSwitchView('laplace')}
                   >
                     <span>{t('laplace.view.laplace')}</span>
+                  </button>
+                )}
+                {onUpdateConfig && (
+                  <button
+                    type="button"
+                    data-testid="stage-global-force-grand-toggle"
+                    className="fgo-attack-grand-toggle"
+                    aria-pressed={forceGrandScore}
+                    title={t('conditionalBattle.attackAdvanced.forceGrandScoreHint')}
+                    onClick={handleToggleForceGrandScore}
+                  >
+                    <Crown size={13} className="shrink-0" />
+                    <span>{t('conditionalBattle.attackAdvanced.forceGrandScore')}</span>
                   </button>
                 )}
                 <div
@@ -1280,29 +1363,31 @@ export function FgoBattleStageEditor({
                       <button
                         type="button"
                         data-testid="stage-auto-max-damage-btn"
+                        aria-pressed={
+                          attackAdvancedOpen && attackPickProgram.defaultPick.kind === 'auto_max_damage'
+                        }
                         className="fgo-tool-btn accent-action fgo-attack-optimize-btn"
                         onClick={handleAutoMaxDamageCards}
                       >
                         <Zap size={13} className="shrink-0" />
                         <span>{t('conditionalBattle.attackAdvanced.autoMaxDamage')}</span>
                       </button>
-                      <button
-                        type="button"
-                        data-testid="stage-force-grand-score-toggle"
-                        className="fgo-attack-grand-toggle"
-                        aria-pressed={forceGrandScore}
-                        title={t('conditionalBattle.attackAdvanced.forceGrandScoreHint')}
-                        onClick={() => {
-                          forceGrandTouchedRef.current = true;
-                          setForceGrandScore((prev) => !prev);
-                        }}
-                      >
-                        <Crown size={13} className="shrink-0" />
-                        <span>{t('conditionalBattle.attackAdvanced.forceGrandScore')}</span>
-                      </button>
+                      {onUpdateConfig && (
+                        <button
+                          type="button"
+                          data-testid="stage-force-grand-score-toggle"
+                          className="fgo-attack-grand-toggle"
+                          aria-pressed={forceGrandScore}
+                          title={t('conditionalBattle.attackAdvanced.forceGrandScoreHint')}
+                          onClick={handleToggleForceGrandScore}
+                        >
+                          <Crown size={13} className="shrink-0" />
+                          <span>{t('conditionalBattle.attackAdvanced.forceGrandScore')}</span>
+                        </button>
+                      )}
                     </div>
                     <span className="fgo-attack-optimize-hint">
-                      {autoOptimizeNote || t('conditionalBattle.attackAdvanced.forceGrandScoreHint')}
+                      {t('conditionalBattle.attackAdvanced.autoMaxDamageRuntimeHint')}
                     </span>
                   </div>
 
@@ -1432,16 +1517,18 @@ export function FgoBattleStageEditor({
                                 ))}
                               </ul>
                             )}
-                            <div className="flex items-center gap-1.5 text-[11px] text-text-secondary">
+                              <div className="flex items-center gap-1.5 text-[11px] text-text-secondary">
                               <span className="font-semibold text-text-primary">
                                 {t('conditionalBattle.cardPick.defaultPickHeading')}:
                               </span>
                               <span className="truncate">
                                 {attackPickProgram.defaultPick.kind === 'standard_auto'
                                   ? t('conditionalBattle.cardPick.defaultPickStandardAuto')
-                                  : attackPickProgram.defaultPick.kind === 'pause'
-                                    ? t('conditionalBattle.cardPick.defaultPickPause')
-                                    : t('conditionalBattle.cardPick.defaultPickCustom')}
+                                  : attackPickProgram.defaultPick.kind === 'auto_max_damage'
+                                    ? t('conditionalBattle.cardPick.defaultPickAutoMaxDamage')
+                                    : attackPickProgram.defaultPick.kind === 'pause'
+                                      ? t('conditionalBattle.cardPick.defaultPickPause')
+                                      : t('conditionalBattle.cardPick.defaultPickCustom')}
                               </span>
                             </div>
                           </div>

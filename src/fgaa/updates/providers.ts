@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { isTauri } from '@/utils/paths';
 import {
   useAutomationComponentStore,
@@ -35,9 +36,14 @@ const isTauriRuntime = () =>
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 
+export const AVATAR_VISION_OTA_PROGRESS_EVENT = 'avatar-vision-ota-progress';
+export const AVATAR_VISION_SUMMARY_MODEL_AND_INDEX = 'avatar_vision_model_and_index';
+export const AVATAR_VISION_SUMMARY_INDEX_ONLY = 'avatar_vision_index_only';
+
 export const PROVIDER_COOLDOWN_MS: Record<BackgroundUpdateProviderId, number> = {
   chaldea_data: 30 * MINUTE_MS,
   automation_component: 60 * MINUTE_MS,
+  avatar_vision: 6 * HOUR_MS,
   models_dev: 24 * HOUR_MS,
   ugc_collections: 30 * MINUTE_MS,
   ugc_skills: 30 * MINUTE_MS,
@@ -101,6 +107,60 @@ interface NavigationOtaInstallResponse {
   previousVersion: string | null;
   reason: string | null;
   message: string;
+}
+
+export interface AvatarVisionOtaStatusResponse {
+  activeVersion: string | null;
+  previousVersion: string | null;
+  activeRoot: string | null;
+  source: 'ota' | 'bundled' | 'unavailable';
+  modelVersion: string | null;
+  modelSha256: string | null;
+  indexVersion: string | null;
+  manifestUrl: string;
+  pinnedRuns: string[];
+  canRollback: boolean;
+  lastError: string | null;
+}
+
+export interface AvatarVisionOtaCheckOnlyResponse {
+  configured: boolean;
+  hasUpdate: boolean;
+  currentVersion: string | null;
+  availableVersion: string | null;
+  currentIndexVersion: string | null;
+  availableIndexVersion: string | null;
+  requiresModelDownload: boolean;
+  estimatedBytes: number | null;
+  manifestUrl: string;
+  reason: string | null;
+  message: string;
+}
+
+export interface AvatarVisionOtaInstallResponse {
+  status: 'installed' | 'up_to_date' | 'rejected';
+  activeVersion: string | null;
+  previousVersion: string | null;
+  indexVersion: string | null;
+  modelSha256: string | null;
+  reason: string | null;
+  message: string;
+}
+
+export interface AvatarVisionOtaRollbackResponse {
+  ok: boolean;
+  activeVersion: string | null;
+  previousVersion: string | null;
+  reason: string | null;
+  message: string;
+}
+
+export interface AvatarVisionOtaProgressEvent {
+  phase: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number | null;
+  detail: string;
 }
 
 function createChaldeaDataProvider(): BackgroundUpdateProvider {
@@ -792,12 +852,129 @@ function createNavigationOtaProvider(): BackgroundUpdateProvider {
   };
 }
 
+export function createAvatarVisionProvider(): BackgroundUpdateProvider {
+  let cachedManifestUrl: string | null = null;
+
+  return {
+    id: 'avatar_vision',
+    group: 'core',
+    cooldownMs: PROVIDER_COOLDOWN_MS.avatar_vision,
+    async check(): Promise<BackgroundUpdateCheckResult> {
+      if (!isTauriRuntime()) {
+        cachedManifestUrl = null;
+        return { hasUpdate: false };
+      }
+
+      const res = await invoke<AvatarVisionOtaCheckOnlyResponse>('avatar_vision_ota_check_only', {
+        manifestUrl: null,
+      });
+
+      if (!res.configured) {
+        cachedManifestUrl = null;
+        return {
+          hasUpdate: false,
+          currentVersion: res.currentVersion ?? res.currentIndexVersion ?? null,
+        };
+      }
+
+      cachedManifestUrl = res.manifestUrl || null;
+
+      if (!res.hasUpdate && res.reason && res.reason !== 'up_to_date') {
+        throw new Error(res.message || res.reason);
+      }
+
+      if (!res.hasUpdate) {
+        return {
+          hasUpdate: false,
+          currentVersion: res.currentVersion ?? res.currentIndexVersion ?? null,
+        };
+      }
+
+      const summary = res.requiresModelDownload
+        ? AVATAR_VISION_SUMMARY_MODEL_AND_INDEX
+        : AVATAR_VISION_SUMMARY_INDEX_ONLY;
+
+      return {
+        hasUpdate: true,
+        currentVersion: res.currentVersion ?? res.currentIndexVersion ?? null,
+        availableVersion: res.availableVersion ?? res.availableIndexVersion ?? null,
+        estimatedBytes:
+          typeof res.estimatedBytes === 'number' &&
+          Number.isFinite(res.estimatedBytes) &&
+          res.estimatedBytes > 0
+            ? res.estimatedBytes
+            : null,
+        summary,
+      };
+    },
+    async apply(onProgress): Promise<BackgroundUpdateApplyResult> {
+      if (!isTauriRuntime()) {
+        return { updated: false };
+      }
+
+      let unlisten: UnlistenFn | null = null;
+      try {
+        unlisten = await listen<AvatarVisionOtaProgressEvent>(
+          AVATAR_VISION_OTA_PROGRESS_EVENT,
+          (event) => {
+            const payload = event.payload;
+            if (!payload) return;
+
+            let pct: number | null = null;
+            if (typeof payload.percent === 'number' && Number.isFinite(payload.percent)) {
+              pct = Math.round(Math.max(0, Math.min(100, payload.percent)));
+            } else if (
+              typeof payload.totalBytes === 'number' &&
+              Number.isFinite(payload.totalBytes) &&
+              payload.totalBytes > 0 &&
+              typeof payload.downloadedBytes === 'number' &&
+              Number.isFinite(payload.downloadedBytes)
+            ) {
+              pct = Math.round(
+                Math.max(0, Math.min(1, payload.downloadedBytes / payload.totalBytes)) * 100,
+              );
+            }
+
+            onProgress({
+              progress: pct,
+              detail: payload.detail || payload.phase || undefined,
+            });
+          },
+        );
+
+        const res = await invoke<AvatarVisionOtaInstallResponse>(
+          'avatar_vision_ota_check_and_install',
+          {
+            manifestUrl: cachedManifestUrl,
+          },
+        );
+
+        if (res.status === 'rejected') {
+          throw new Error(res.message || res.reason || 'Avatar vision OTA update rejected');
+        }
+
+        onProgress({ progress: 100, detail: res.message || undefined });
+        return {
+          updated: res.status === 'installed',
+          currentVersion: res.activeVersion ?? res.indexVersion ?? null,
+          summary: res.indexVersion ?? res.activeVersion ?? res.message ?? null,
+        };
+      } finally {
+        if (unlisten) {
+          unlisten();
+        }
+      }
+    },
+  };
+}
+
 let defaultProvidersSingleton: BackgroundUpdateProvider[] | null = null;
 
 export function createDefaultBackgroundUpdateProviders(): BackgroundUpdateProvider[] {
   return [
     createChaldeaDataProvider(),
     createAutomationComponentProvider(),
+    createAvatarVisionProvider(),
     createModelsDevProvider(),
     createUgcCollectionsProvider(),
     createUgcSkillsProvider(),

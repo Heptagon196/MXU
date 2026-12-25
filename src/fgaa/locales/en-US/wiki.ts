@@ -609,5 +609,11 @@ export const wikiEnUS = {
       modelManagerDialogAria: 'Local Voice ASR Model Manager',
       batchDialogAria: 'Batch Voice Transcription',
     },
+    aiEntry: {
+      servantGrowthPlan: 'Add to AI Growth Plan',
+      servantTeamAdvice: 'Ask AI Team & Upgrades',
+      itemFarmPlan: 'Ask AI Best Farming Route',
+      ceAdaptation: 'Ask AI CE Fit & Teams',
+    },
   },
 };

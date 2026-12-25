@@ -166,8 +166,8 @@ test('Step 1: per-turn HH:mm:ss timestamp injection, FGO identity, runId/jobId s
     const cfg = makeMockConfig(baseUrl);
     const runIds = new Set<string>();
     const clocks = [
-      new Date('2026-12-20T13:29:30+08:00'),
-      new Date('2026-12-20T13:31:45+08:00'),
+      new Date(2026, 11, 20, 13, 29, 30),
+      new Date(2026, 11, 20, 13, 31, 45),
     ];
 
     for (let i = 0; i < 2; i += 1) {

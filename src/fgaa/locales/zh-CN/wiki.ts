@@ -609,5 +609,11 @@ export const wikiZhCN = {
       modelManagerDialogAria: '本地语音转写模型管理',
       batchDialogAria: '批量语音转写',
     },
+    aiEntry: {
+      servantGrowthPlan: '加入 AI 养成规划',
+      servantTeamAdvice: '问 AI 配队与补强',
+      itemFarmPlan: '问 AI 哪里刷最快',
+      ceAdaptation: '问 AI 礼装适配',
+    },
   },
 };

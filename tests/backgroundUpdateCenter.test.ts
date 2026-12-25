@@ -751,10 +751,11 @@ async function withMockTauriHost<T>(
   }
 }
 
-test('7-provider order, core vs extension grouping, and summary counters behave accurately', () => {
+test('8-provider order, core vs extension grouping, and summary counters behave accurately', () => {
   assert.deepEqual(BACKGROUND_UPDATE_PROVIDER_IDS, [
     'chaldea_data',
     'automation_component',
+    'avatar_vision',
     'models_dev',
     'ugc_collections',
     'ugc_skills',
@@ -763,12 +764,13 @@ test('7-provider order, core vs extension grouping, and summary counters behave 
   ]);
 
   const providers = createDefaultBackgroundUpdateProviders();
-  assert.equal(providers.length, 7);
+  assert.equal(providers.length, 8);
   assert.deepEqual(
     providers.map((p) => [p.id, p.group]),
     [
       ['chaldea_data', 'core'],
       ['automation_component', 'core'],
+      ['avatar_vision', 'core'],
       ['models_dev', 'extension'],
       ['ugc_collections', 'extension'],
       ['ugc_skills', 'extension'],

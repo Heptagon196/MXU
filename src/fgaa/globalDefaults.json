@@ -27,5 +27,10 @@
   "swipe_duration": 300,
   "swipe_multiplier": 100,
   "skip_servant_face_card_check": false,
-  "treat_support_like_own_servant": false
+  "treat_support_like_own_servant": false,
+  "inventory_full_servant_action": "stop",
+  "inventory_full_ce_action": "stop",
+  "inventory_full_archive_bond_ce": true,
+  "inventory_full_ember_max_rarity": 4,
+  "inventory_full_max_clear_count": 100
 }

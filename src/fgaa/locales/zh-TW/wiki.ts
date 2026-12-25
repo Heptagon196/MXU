@@ -609,5 +609,11 @@ export const wikiZhTW = {
       modelManagerDialogAria: '本機語音轉寫模型管理',
       batchDialogAria: '批次語音轉寫',
     },
+    aiEntry: {
+      servantGrowthPlan: '加入 AI 養成規劃',
+      servantTeamAdvice: '問 AI 配隊與補強',
+      itemFarmPlan: '問 AI 哪裡刷最快',
+      ceAdaptation: '問 AI 禮裝適配',
+    },
   },
 };

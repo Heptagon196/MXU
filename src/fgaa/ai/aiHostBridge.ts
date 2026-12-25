@@ -1,8 +1,31 @@
 import { invoke } from '@tauri-apps/api/core';
+import { getInterfaceLangKey } from '@/i18n';
+import { maaService } from '@/services/maaService';
 import { isTauri } from '@/utils/paths';
 import { useAppStore } from '@/stores/appStore';
+import { getCurrentControllerAndResource } from '@/stores/helpers';
+import type { AppState } from '@/stores/types';
 import { useFgaaRuntimeStore } from '@/stores/fgaaRuntimeStore';
-import type { SchedulePolicy } from '@/types/interface';
+import {
+  normalizeAgentConfigs,
+  type Instance,
+  type SchedulePolicy,
+} from '@/types/interface';
+import type { ControllerConfig, TaskConfig } from '@/types/maa';
+import {
+  buildDesktopWindowControllerConfig,
+  findMatchingAdbDevice,
+  getDesktopWindowFilters,
+  isDesktopWindowControllerType,
+} from '@/utils/controller';
+import { getControllerDisplayOptions } from '@/utils/controllerDisplay';
+import { buildPiEnvVars } from '@/utils/piEnv';
+import { computeResourcePaths } from '@/utils/resourcePath';
+import {
+  startGlobalCallbackListener,
+  waitForCtrlResult,
+  waitForResResult,
+} from '@/components/connection/callbackCache';
 import { useShellNavigationStore } from '../shellNavigationStore';
 import { notifySyncDirty } from '../sync/syncCoordinator';
 import { useBattleStore } from '../battleStore';
@@ -16,9 +39,12 @@ import {
 import type { OnlinePartyMeta } from '../ugc/types';
 import {
   AccountScanReviewStore,
-  buildAccountScanTaskParams,
+  buildAccountScanPipelineTasks,
+  type AccountScanDraft,
   type AccountScanScope,
+  type AccountScanTaskParamPayload,
 } from './accountScanBridge';
+import type { RuntimeRun } from '../runtimeEvents';
 import { resolveActiveProfileScope } from './profileScopeResolver';
 import {
   buildPublicTeamRecordFromBattleEntry,
@@ -26,7 +52,7 @@ import {
   type CommunityTeamsProvider,
   type PublicTeamRecord,
 } from './battleGenerationAndTuning';
-import { createDefaultAiPersistenceAdapter, type AiPersistenceAdapter } from './aiPersistence';
+import { sharedAiPersistence, sharedLongTaskCenter } from './longTaskCenterSingleton';
 import { tai } from './aiLocaleText';
 import { ArtifactStore } from './artifactStore';
 import { ChatSessionStore } from './chatSessionStore';
@@ -38,7 +64,6 @@ import {
 import { createFgaaAiRuntime, type FgaaAiRuntimeBundle } from './createFgaaAiRuntime';
 import { IncidentRecorder } from './incidentRecorder';
 import { HostInteractionManager, type DeviceCapabilityContext } from './interactionTools';
-import { LongTaskCenter } from './longTaskCenter';
 import { LongTermPlanStore, type EventScheduleItem } from './longTermPlanner';
 import type { PlannerDataset, SchedulePolicyAdapter } from './plannerTools';
 import { SandboxWorkspaceManager } from './sandboxWorkspace';
@@ -84,9 +109,8 @@ export function subscribeAiHostConfig(listener: (config: AiHostConfig) => void):
   };
 }
 
-export const sharedAiPersistence: AiPersistenceAdapter = createDefaultAiPersistenceAdapter();
+export { sharedAiPersistence, sharedLongTaskCenter };
 export const sharedArtifactStore = new ArtifactStore();
-export const sharedLongTaskCenter = new LongTaskCenter({ persistence: sharedAiPersistence });
 export const sharedSandboxManager = new SandboxWorkspaceManager();
 export const sharedPlanStore = new LongTermPlanStore({ persistence: sharedAiPersistence });
 export const sharedIncidentRecorder = new IncidentRecorder();
@@ -204,51 +228,395 @@ export async function probeChaldeaLocalReadiness(deps?: {
   };
 }
 
-/**
- * Triggers a strictly read-only `FGAA_RUN` `mode: "AccountScan"` job on the active connected
- * instance (or returns an explicit reason if offline / no instance connected).
- */
-export async function triggerLiveAccountScan(params: {
-  scope: AccountScanScope;
+export interface TriggerLiveAccountScanParams {
+  scope?: AccountScanScope;
+  scopes?: readonly AccountScanScope[];
   region: AiRegion;
   maxScreens?: number;
+  launchGame?: boolean;
+  autoNavigate?: boolean;
   instanceId?: string;
-}): Promise<{ ok: boolean; taskParam: ReturnType<typeof buildAccountScanTaskParams>; reason?: string }> {
-  const taskParam = buildAccountScanTaskParams(params);
-  if (!isTauri()) {
+  gamePackage?: string;
+}
+
+export interface TriggerLiveAccountScanResult {
+  ok: boolean;
+  taskParam: AccountScanTaskParamPayload;
+  taskParams: AccountScanTaskParamPayload[];
+  tasks: TaskConfig[];
+  taskIds?: number[];
+  instanceId?: string;
+  instanceName?: string;
+  reason?: string;
+}
+
+export interface TriggerLiveAccountScanDeps {
+  isTauriEnv?: () => boolean;
+  getAppState?: () => Pick<
+    AppState,
+    | 'instances'
+    | 'getActiveInstance'
+    | 'projectInterface'
+    | 'selectedController'
+    | 'selectedResource'
+    | 'instanceConnectionStatus'
+    | 'instanceResourceLoaded'
+    | 'cachedAdbDevices'
+    | 'cachedWin32Windows'
+    | 'basePath'
+    | 'tcpCompatMode'
+    | 'language'
+    | 'interfaceTranslations'
+    | 'maaVersion'
+    | 'updateInstance'
+    | 'setInstanceConnectionStatus'
+    | 'setInstanceResourceLoaded'
+    | 'setInstanceTaskStatus'
+    | 'registerTaskIdName'
+    | 'registerEntryTaskName'
+  >;
+  maa?: Pick<
+    typeof maaService,
+    | 'createInstance'
+    | 'getInstanceState'
+    | 'findAdbDevices'
+    | 'findWin32Windows'
+    | 'connectController'
+    | 'loadResource'
+    | 'startTasks'
+  >;
+  startCallbackListener?: () => Promise<void>;
+  waitForCtrl?: (ctrlId: number) => Promise<'succeeded' | 'failed'>;
+  waitForRes?: (resId: number, timeoutMs?: number) => Promise<'succeeded' | 'failed'>;
+}
+
+function isInstanceConnected(
+  store: Pick<AppState, 'instanceConnectionStatus'>,
+  inst: Instance | undefined | null,
+): boolean {
+  if (!inst) return false;
+  return store.instanceConnectionStatus[inst.id] === 'Connected' || Boolean(inst.controllerId);
+}
+
+function hasConfiguredControllerInstance(
+  inst: Instance,
+  store: Pick<
+    AppState,
+    | 'instanceConnectionStatus'
+    | 'selectedController'
+    | 'projectInterface'
+    | 'cachedAdbDevices'
+    | 'cachedWin32Windows'
+  >,
+): boolean {
+  if (isInstanceConnected(store, inst)) return true;
+  const sd = inst.savedDevice;
+  if (
+    sd &&
+    Boolean(
+      sd.adbDeviceAddress ||
+        sd.adbDeviceName ||
+        sd.windowName ||
+        sd.playcoverAddress ||
+        sd.iosUdid ||
+        sd.wlrSocketPath ||
+        sd.harmonyos ||
+        sd.browser,
+    )
+  ) {
+    return true;
+  }
+  const ctrlName =
+    store.selectedController[inst.id] ||
+    inst.controllerName ||
+    store.projectInterface?.controller[0]?.name;
+  const ctrlDef = store.projectInterface?.controller.find((c) => c.name === ctrlName);
+  if (ctrlDef?.type === 'Adb') {
+    return Boolean(
+      inst.controllerName ||
+        store.selectedController[inst.id] ||
+        store.cachedAdbDevices.length > 0,
+    );
+  }
+  if (
+    ctrlDef?.type === 'Win32' ||
+    ctrlDef?.type === 'Win32ChildSession'
+  ) {
+    return Boolean(
+      inst.controllerName ||
+        store.selectedController[inst.id] ||
+        store.cachedWin32Windows.length > 0,
+    );
+  }
+  return false;
+}
+
+/**
+ * Triggers strictly read-only `FGAA_AccountScan` (plus optional `FGAA_StartGame`) pipeline tasks
+ * via real `maaService.startTasks(...)`, ensuring controller connection and resource loading.
+ */
+export async function triggerLiveAccountScan(
+  params: TriggerLiveAccountScanParams,
+  deps?: TriggerLiveAccountScanDeps,
+): Promise<TriggerLiveAccountScanResult> {
+  const requestedScopes: AccountScanScope[] =
+    params.scopes && params.scopes.length > 0
+      ? [...params.scopes]
+      : [params.scope ?? 'materials'];
+  const { tasks, taskParams } = buildAccountScanPipelineTasks({
+    scopes: requestedScopes,
+    region: params.region,
+    maxScreens: params.maxScreens,
+    autoNavigate: params.autoNavigate ?? true,
+    launchGame: Boolean(params.launchGame),
+    gamePackage: params.gamePackage,
+  });
+  const primaryTaskParam = taskParams[0];
+
+  const inTauri = deps?.isTauriEnv ? deps.isTauriEnv() : isTauri();
+  if (!inTauri) {
     return {
       ok: false,
-      taskParam,
+      taskParam: primaryTaskParam,
+      taskParams,
+      tasks,
       reason: 'HOST_REQUIRED: AccountScan requires desktop or Android native host',
     };
   }
-  const store = useAppStore.getState();
-  const target =
+
+  const store = deps?.getAppState ? deps.getAppState() : useAppStore.getState();
+  const maa = deps?.maa ?? maaService;
+  const startCb = deps?.startCallbackListener ?? startGlobalCallbackListener;
+  const waitCtrl = deps?.waitForCtrl ?? waitForCtrlResult;
+  const waitRes = deps?.waitForRes ?? waitForResResult;
+
+  const activeOrFirst = store.getActiveInstance() ?? store.instances[0];
+  let target: Instance | undefined =
     (params.instanceId ? store.instances.find((i) => i.id === params.instanceId) : undefined) ??
-    store.getActiveInstance() ??
-    store.instances[0];
-  if (!target || !target.controllerId) {
+    undefined;
+  if (!target && params.launchGame) {
+    target =
+      store.instances.find(
+        (i) => !i.isRunning && hasConfiguredControllerInstance(i, store),
+      ) ?? activeOrFirst;
+  } else if (!target) {
+    target =
+      (activeOrFirst && isInstanceConnected(store, activeOrFirst) ? activeOrFirst : undefined) ??
+      store.instances.find((i) => isInstanceConnected(store, i)) ??
+      activeOrFirst;
+  }
+
+  if (!target) {
     return {
       ok: false,
-      taskParam,
-      reason: 'DEVICE_NOT_CONNECTED: Connect a game device before starting read-only AccountScan',
+      taskParam: primaryTaskParam,
+      taskParams,
+      tasks,
+      reason: 'DEVICE_NOT_CONNECTED: No configured instance found for read-only AccountScan',
     };
   }
-  try {
-    await invoke('run_single_task', {
-      instanceId: target.id,
-      entry: 'FGAA_RUN',
-      pipelineOverride: {
-        FGAA_RUN: {
-          custom_action_param: taskParam,
-        },
-      },
-    });
-    return { ok: true, taskParam };
-  } catch (err) {
+
+  if (target.isRunning) {
     return {
       ok: false,
-      taskParam,
+      taskParam: primaryTaskParam,
+      taskParams,
+      tasks,
+      instanceId: target.id,
+      instanceName: target.name,
+      reason: `INSTANCE_BUSY: Instance "${target.name}" is currently running another task`,
+    };
+  }
+
+  const pi = store.projectInterface;
+  const { controllerName, resourceName } = getCurrentControllerAndResource(
+    {
+      projectInterface: pi,
+      instances: store.instances,
+      selectedController: store.selectedController,
+      selectedResource: store.selectedResource,
+    },
+    target.id,
+  );
+  const controller = pi?.controller.find((c) => c.name === controllerName);
+  const resource = pi?.resource.find((r) => r.name === resourceName);
+
+  try {
+    let backendState = await maa.getInstanceState(target.id);
+    let createdFreshInstance = false;
+    if (!backendState) {
+      await maa.createInstance(target.id);
+      createdFreshInstance = true;
+      backendState = await maa.getInstanceState(target.id);
+    }
+    const alreadyConnected =
+      !createdFreshInstance &&
+      (backendState?.connectionStatus === 'Connected' ||
+        (backendState == null && isInstanceConnected(store, target)));
+
+    if (!alreadyConnected) {
+      let config: ControllerConfig | undefined;
+      if (controller?.type === 'Adb' || (!controller && target.savedDevice?.adbDeviceAddress)) {
+        const devices = await maa.findAdbDevices();
+        const matched =
+          target.savedDevice &&
+          (target.savedDevice.adbDeviceAddress || target.savedDevice.adbDeviceName)
+            ? findMatchingAdbDevice(devices, target.savedDevice)
+            : devices.length === 1
+              ? devices[0]
+              : undefined;
+        if (matched) {
+          config = {
+            type: 'Adb',
+            adb_path: matched.adb_path,
+            address: matched.address,
+            screencap_methods: matched.screencap_methods,
+            input_methods: matched.input_methods,
+            config: matched.config,
+            ...(controller ? getControllerDisplayOptions(controller) : {}),
+          };
+        }
+      } else if (
+        controller &&
+        isDesktopWindowControllerType(controller.type) &&
+        target.savedDevice?.windowName
+      ) {
+        const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
+        const windows = await maa.findWin32Windows(classRegex, titleRegex);
+        const matchedWindow = windows.find((w) => w.window_name === target.savedDevice?.windowName);
+        if (matchedWindow) {
+          config = buildDesktopWindowControllerConfig(controller, matchedWindow.handle) ?? undefined;
+        }
+      }
+
+      if (!config) {
+        return {
+          ok: false,
+          taskParam: primaryTaskParam,
+          taskParams,
+          tasks,
+          instanceId: target.id,
+          instanceName: target.name,
+          reason: 'DEVICE_NOT_CONNECTED: Connect a game device before starting read-only AccountScan',
+        };
+      }
+
+      await startCb();
+      const ctrlId = await maa.connectController(target.id, config);
+      const ctrlOutcome = await waitCtrl(ctrlId);
+      if (ctrlOutcome !== 'succeeded') {
+        return {
+          ok: false,
+          taskParam: primaryTaskParam,
+          taskParams,
+          tasks,
+          instanceId: target.id,
+          instanceName: target.name,
+          reason: 'CONTROLLER_CONNECT_FAILED: Failed to connect configured device for AccountScan',
+        };
+      }
+      store.setInstanceConnectionStatus(target.id, 'Connected');
+      backendState = await maa.getInstanceState(target.id);
+    }
+
+    const isResourceLoaded = backendState
+      ? backendState.resourceLoaded
+      : (store.instanceResourceLoaded[target.id] ?? false);
+
+    if (!isResourceLoaded && resource && store.basePath) {
+      await startCb();
+      const resourcePaths = computeResourcePaths(resource, controller, store.basePath);
+      const resIds = await maa.loadResource(target.id, resourcePaths);
+      const resOutcomes = await Promise.all(resIds.map((resId) => waitRes(resId, 60_000)));
+      if (!resOutcomes.every((r) => r === 'succeeded')) {
+        return {
+          ok: false,
+          taskParam: primaryTaskParam,
+          taskParams,
+          tasks,
+          instanceId: target.id,
+          instanceName: target.name,
+          reason: 'RESOURCE_LOAD_FAILED: Failed to load MaaFramework resources before AccountScan',
+        };
+      }
+      store.setInstanceResourceLoaded(target.id, true);
+    }
+
+    const agentConfigs = normalizeAgentConfigs(pi?.agent);
+    const langKey = getInterfaceLangKey(store.language);
+    const translations = store.interfaceTranslations[langKey];
+    const piEnvs = agentConfigs?.length
+      ? buildPiEnvVars({
+          projectInterface: pi,
+          controllerName,
+          resourceName,
+          translations,
+          language: store.language,
+          maaVersion: store.maaVersion,
+        })
+      : undefined;
+
+    await startCb();
+    store.updateInstance(target.id, { isRunning: true });
+    store.setInstanceTaskStatus(target.id, 'Running');
+
+    tasks.forEach((task) => {
+      store.registerEntryTaskName(task.entry, task.task_name ?? task.entry);
+    });
+
+    const taskIds = await maa.startTasks(
+      target.id,
+      tasks,
+      agentConfigs,
+      store.basePath,
+      store.tcpCompatMode,
+      piEnvs,
+      {
+        name: controllerName,
+        type: controller?.type,
+      },
+    );
+
+    if (!Array.isArray(taskIds) || taskIds.length === 0) {
+      store.updateInstance(target.id, { isRunning: false });
+      store.setInstanceTaskStatus(target.id, 'Failed');
+      return {
+        ok: false,
+        taskParam: primaryTaskParam,
+        taskParams,
+        tasks,
+        instanceId: target.id,
+        instanceName: target.name,
+        reason: 'TASK_SUBMISSION_EMPTY: MaaFramework accepted 0 tasks for AccountScan',
+      };
+    }
+
+    taskIds.forEach((maaTaskId, idx) => {
+      const task = tasks[idx];
+      if (task) {
+        store.registerTaskIdName(maaTaskId, task.task_name ?? task.entry);
+      }
+    });
+
+    return {
+      ok: true,
+      taskParam: primaryTaskParam,
+      taskParams,
+      tasks,
+      taskIds,
+      instanceId: target.id,
+      instanceName: target.name,
+    };
+  } catch (err) {
+    store.updateInstance(target.id, { isRunning: false });
+    store.setInstanceTaskStatus(target.id, 'Failed');
+    return {
+      ok: false,
+      taskParam: primaryTaskParam,
+      taskParams,
+      tasks,
+      instanceId: target.id,
+      instanceName: target.name,
       reason: err instanceof Error ? err.message : String(err),
     };
   }
@@ -323,22 +691,64 @@ function createAppStoreScheduleAdapter(): SchedulePolicyAdapter {
   };
 }
 
-function resolveLiveDeviceCapabilities(scope: ProfileScope): DeviceCapabilityContext {
-  const store = useAppStore.getState();
+export interface HostDeviceCapabilities extends DeviceCapabilityContext {
+  canScanConnectedGame: boolean;
+  hasAvailableBackgroundInstance: boolean;
+}
+
+export function buildHostCapabilities(
+  scope: ProfileScope,
+  deps?: {
+    store?: Pick<
+      AppState,
+      | 'instances'
+      | 'getActiveInstance'
+      | 'instanceConnectionStatus'
+      | 'selectedController'
+      | 'projectInterface'
+      | 'cachedAdbDevices'
+      | 'cachedWin32Windows'
+    >;
+    isAndroid?: boolean;
+    runtimeCaps?: AiRuntimeCapabilities | null;
+    hasPreviousSnapshot?: boolean;
+    previousSnapshotTime?: string;
+  },
+): HostDeviceCapabilities {
+  const store = deps?.store ?? useAppStore.getState();
   const target =
     store.instances.find((i) => i.id === scope.profileId) ??
     store.getActiveInstance() ??
     store.instances[0];
-  const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
-  const hasConnectedGame = Boolean(target?.controllerId);
-  const isBusyFarming = Boolean(target?.isRunning);
-  const snap = sharedRuntime?.snapshotStore.getOrCreate(scope);
-  const androidBgReady = Boolean(android && cachedCapabilities?.backgroundHeadlessPiReady);
+  const android =
+    deps?.isAndroid ?? (typeof window !== 'undefined' && '__FGAA_ANDROID__' in window);
+  const connectedTarget =
+    (target && isInstanceConnected(store, target) ? target : undefined) ??
+    store.instances.find((i) => isInstanceConnected(store, i));
+  const hasConnectedGame = Boolean(connectedTarget);
+  const isBusyFarming = Boolean((connectedTarget ?? target)?.isRunning);
+  const snap =
+    deps?.hasPreviousSnapshot === undefined
+      ? sharedRuntime?.snapshotStore.getOrCreate(scope)
+      : undefined;
+  const effectiveCaps = deps?.runtimeCaps !== undefined ? deps.runtimeCaps : cachedCapabilities;
+  const androidBgReady = Boolean(android && effectiveCaps?.backgroundHeadlessPiReady);
+  const hasConfiguredDesktopBg = store.instances.some((inst) =>
+    hasConfiguredControllerInstance(inst, store),
+  );
+  const supportsBackgroundInstance = android ? androidBgReady : hasConfiguredDesktopBg;
+  const activeDevice = connectedTarget ?? target;
   return {
     hasConnectedGame,
-    connectedDeviceLabel: target?.name ?? target?.controllerName ?? undefined,
-    deviceId: target?.controllerId ?? target?.id,
-    supportsBackgroundInstance: android ? androidBgReady : store.instances.length > 1,
+    canScanConnectedGame: hasConnectedGame,
+    connectedDeviceLabel:
+      activeDevice?.name ??
+      activeDevice?.savedDevice?.adbDeviceName ??
+      activeDevice?.controllerName ??
+      undefined,
+    deviceId: activeDevice?.controllerId ?? activeDevice?.id,
+    supportsBackgroundInstance,
+    hasAvailableBackgroundInstance: supportsBackgroundInstance,
     backgroundUnavailableReason: android
       ? androidBgReady
         ? undefined
@@ -346,21 +756,29 @@ function resolveLiveDeviceCapabilities(scope: ProfileScope): DeviceCapabilityCon
             'ai.rt.host.androidBgUnavailable',
             'Android 端无界面后台 AI 暂未就绪，请检查系统 WebView / JavaScriptSandbox 支持状态',
           )
-      : tai(
-          'ai.rt.host.noBgInstance',
-          '未配置独立的后台可用实例，可使用当前已连接实例或手填导入',
-        ),
-    hasPreviousSnapshot: Boolean(
-      snap && (Object.keys(snap.servants).length > 0 || Object.keys(snap.inventory).length > 0),
-    ),
-    previousSnapshotTime: snap?.updatedAt,
+      : supportsBackgroundInstance
+        ? undefined
+        : tai(
+            'ai.rt.host.noBgInstance',
+            '未配置独立的后台可用实例，可使用当前已连接实例或手填导入',
+          ),
+    hasPreviousSnapshot:
+      deps?.hasPreviousSnapshot ??
+      Boolean(
+        snap && (Object.keys(snap.servants).length > 0 || Object.keys(snap.inventory).length > 0),
+      ),
+    previousSnapshotTime: deps?.previousSnapshotTime ?? snap?.updatedAt,
     isBusyFarming,
     activeFarmingLabel: isBusyFarming
       ? tai('ai.rt.host.busyFarming', '{{name}} 刷本中', {
-          name: target?.name ?? tai('ai.rt.host.currentInstance', '当前实例'),
+          name: activeDevice?.name ?? tai('ai.rt.host.currentInstance', '当前实例'),
         })
       : undefined,
   };
+}
+
+function resolveLiveDeviceCapabilities(scope: ProfileScope): DeviceCapabilityContext {
+  return buildHostCapabilities(scope);
 }
 
 export interface AiPlannerDatasetPayload {
@@ -621,6 +1039,51 @@ function createLiveCommunityTeamsProvider(): CommunityTeamsProvider {
 let sharedRuntime: FgaaAiRuntimeBundle | null = null;
 let runtimeStoreUnsubscribe: (() => void) | null = null;
 
+function syncAccountScanLongTaskFromRun(run: RuntimeRun, staged: AccountScanDraft): void {
+  const activeScanTasks = sharedLongTaskCenter
+    .listAll()
+    .filter(
+      (task) =>
+        task.jobType === 'account_scan' &&
+        task.status !== 'completed' &&
+        task.status !== 'cancelled' &&
+        task.status !== 'failed',
+    );
+  for (const task of activeScanTasks) {
+    const expectedIds = Array.isArray(task.inputSnapshot?.scanTaskIds)
+      ? (task.inputSnapshot.scanTaskIds as string[])
+      : [];
+    if (expectedIds.length > 0 && run.taskId && !expectedIds.includes(run.taskId)) {
+      continue;
+    }
+    const nextCompleted = Math.min(task.total ?? 1, (task.completed ?? 0) + 1);
+    const total = task.total ?? Math.max(1, expectedIds.length || 1);
+    const isFinished = nextCompleted >= total;
+    sharedLongTaskCenter.emitProgress({
+      taskId: task.taskId,
+      stepId: `scan_${staged.scope}`,
+      attempt: 1,
+      seq: (task.lastEventSeq ?? 0) + 1,
+      timestamp: staged.capturedAt,
+      skillId: 'account_scan',
+      stageLabel: staged.scope,
+      status: isFinished ? 'completed' : 'running',
+      completed: nextCompleted,
+      total,
+      unit: task.unit,
+      summary: tai(
+        'ai.accountScan.longTaskCompletedSummary',
+        '已完成 {{scope}} 扫描（{{verified}} 项已验证 · {{pending}} 项待确认）',
+        {
+          scope: staged.scope,
+          verified: staged.verifiedRows.length,
+          pending: staged.pendingReviewRows.length,
+        },
+      ),
+    });
+  }
+}
+
 function ensureRuntimeEventSubscriptions(rt: FgaaAiRuntimeBundle): void {
   if (runtimeStoreUnsubscribe) return;
   runtimeStoreUnsubscribe = useFgaaRuntimeStore.subscribe((state) => {
@@ -633,7 +1096,10 @@ function ensureRuntimeEventSubscriptions(rt: FgaaAiRuntimeBundle): void {
       });
       for (const run of runs) {
         if (run.mode === 'AccountScan') {
-          sharedAccountScanReviewStore.ingestRuntimeRun(run, scope);
+          const staged = sharedAccountScanReviewStore.ingestRuntimeRun(run, scope);
+          if (staged) {
+            syncAccountScanLongTaskFromRun(run, staged);
+          }
         }
         if (run.details?.battle) {
           rt.dailyManager.ingestRuntimeRunSettlement(run, scope);

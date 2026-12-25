@@ -745,6 +745,226 @@ test('A3-2: calendar.search defaults to concise summary + limit 15 + fromDate/to
   assert.equal(filteredData.events.length, 4);
 });
 
+test('A3-2b: calendar.search excludes permanent events by default, surfaces farmingHighlights across horizon, and supports region override', async () => {
+  const cnEvents: EventScheduleItem[] = [
+    ...Array.from({ length: 20 }, (_, i) => ({
+      eventId: `perm_${i}`,
+      region: 'CN',
+      name: `常驻关卡 ${i}`,
+      startAt: `2024-01-${String(i + 1).padStart(2, '0')}T00:00:00Z`,
+      endAt: '2030-12-31T23:59:59Z',
+      isPermanent: true,
+      eventTags: ['permanent'],
+      confidence: 'inferred_other_region' as const,
+      sourceRef: `chaldea:perm_${i}`,
+      dataVersion: '2026.12',
+      checkedAt: '2026-12-22T00:00:00Z',
+      shopItems: [],
+      farmingQuests: [],
+    })),
+    ...Array.from({ length: 16 }, (_, i) => ({
+      eventId: `timed_${i}`,
+      region: 'CN',
+      name: `常规活动 ${i}`,
+      startAt: `2027-${String(Math.floor(i / 2) + 1).padStart(2, '0')}-05T00:00:00Z`,
+      endAt: `2027-${String(Math.floor(i / 2) + 1).padStart(2, '0')}-20T00:00:00Z`,
+      isPermanent: false,
+      eventTags: ['point'],
+      confidence: 'inferred_other_region' as const,
+      sourceRef: `chaldea:timed_${i}`,
+      dataVersion: '2026.12',
+      checkedAt: '2026-12-22T00:00:00Z',
+      shopItems: [],
+      farmingQuests: [],
+    })),
+    {
+      eventId: 'ev_lottery_2027',
+      region: 'CN',
+      name: '清丽之夜犹如飘渺烟雪',
+      startAt: '2027-12-17T00:00:00Z',
+      endAt: '2027-12-31T00:00:00Z',
+      jpStartAt: '2026-12-17T00:00:00Z',
+      isPermanent: false,
+      eventTags: ['lottery'],
+      lotteryMaterials: ['世界树之种', '虚影之尘'],
+      confidence: 'inferred_other_region',
+      sourceRef: 'chaldea:80646',
+      dataVersion: '2026.12',
+      checkedAt: '2026-12-22T00:00:00Z',
+      shopItems: [],
+      farmingQuests: [],
+    },
+  ];
+  const jpEvents: EventScheduleItem[] = [
+    {
+      eventId: 'jp_live_xmas',
+      region: 'JP',
+      name: '清麗の夜は仄かな淡雪のようで',
+      startAt: '2026-12-17T00:00:00Z',
+      endAt: '2026-12-31T00:00:00Z',
+      isPermanent: false,
+      eventTags: ['lottery'],
+      lotteryMaterials: ['世界树之种'],
+      confidence: 'confirmed_region',
+      sourceRef: 'chaldea:80646',
+      dataVersion: '2026.12',
+      checkedAt: '2026-12-22T00:00:00Z',
+      shopItems: [],
+      farmingQuests: [],
+    },
+  ];
+
+  const rt = createFgaaAiRuntime({
+    plannerDataset: {
+      events: [],
+      permanentQuests: [],
+      dataVersion: '2026.12',
+      nowIso: () => '2026-12-23T00:00:00Z',
+    },
+    plannerDatasetProvider: async (region) => ({
+      events: region === 'JP' ? jpEvents : cnEvents,
+      permanentQuests: [],
+      dataVersion: '2026.12',
+      nowIso: () => '2026-12-23T00:00:00Z',
+    }),
+  });
+  const ctx = {
+    scope: SCOPE_CN,
+    sessionScope: 'chat' as const,
+    allowedTools: new Set(['calendar.search']),
+    allowNetworkPublicRead: false,
+    artifacts: rt.orchestrator.artifacts,
+  };
+
+  // Default call omits 20 permanent entries, returns first 15 timed events, and surfaces Dec lottery in farmingHighlights
+  const res = await rt.orchestrator.registry.invoke('calendar.search', {}, ctx);
+  assert.equal(res.status, 'ok');
+  const d = res.data as {
+    totalMatched: number;
+    returnedCount: number;
+    omittedPermanentCount: number;
+    farmingHighlights: Array<{ eventId: string; lotteryMaterials?: string[] }>;
+    events: Array<{ eventId: string }>;
+  };
+  assert.equal(d.omittedPermanentCount, 20);
+  assert.equal(d.totalMatched, 17);
+  assert.equal(d.returnedCount, 15);
+  assert.equal(d.events.every((e) => !e.eventId.startsWith('perm_')), true);
+  assert.equal(d.farmingHighlights.some((h) => h.eventId === 'ev_lottery_2027'), true);
+  assert.deepEqual(d.farmingHighlights[0].lotteryMaterials, ['世界树之种', '虚影之尘']);
+
+  // includePermanent=true includes permanent entries
+  const withPerm = await rt.orchestrator.registry.invoke(
+    'calendar.search',
+    { includePermanent: true, limit: 50 },
+    ctx,
+  );
+  assert.equal((withPerm.data as { totalMatched: number }).totalMatched, 37);
+
+  // Explicit region='JP' + onlyToday=true queries JP live event directly
+  const jpRes = await rt.orchestrator.registry.invoke(
+    'calendar.search',
+    { region: 'JP', onlyToday: true },
+    ctx,
+  );
+  const jpData = jpRes.data as { region: string; events: Array<{ eventId: string }> };
+  assert.equal(jpData.region, 'JP');
+  assert.equal(jpData.events.length, 1);
+  assert.equal(jpData.events[0].eventId, 'jp_live_xmas');
+});
+
+test('A3-2c: calendar.search surfaces permanent-chapter live raids (Final Chapter) ahead of later events with raidStartLocal and raidBosses', async () => {
+  const cnEvents: EventScheduleItem[] = [
+    {
+      eventId: '80593',
+      region: 'CN',
+      name: '终章',
+      startAt: '2026-12-20T09:00:00Z',
+      endAt: '2030-12-31T15:00:00Z',
+      raidStartAt: '2026-12-23T09:00:00Z',
+      raidQuestCount: 48,
+      raidBosses: ['大蛇·冰封领域', '阔边帽·启示录', 'Ｍ·光谱'],
+      isPermanent: true,
+      eventTags: ['raid', 'permanent'],
+      confidence: 'inferred_other_region',
+      sourceRef: 'chaldea:80593',
+      dataVersion: '2026.12',
+      checkedAt: '2026-12-23T00:00:00Z',
+      shopItems: [],
+      farmingQuests: [],
+    },
+    {
+      eventId: '80584',
+      region: 'CN',
+      name: '冠位戴冠战：Archer',
+      startAt: '2026-11-14T09:00:00Z',
+      endAt: '2030-12-31T15:00:00Z',
+      isPermanent: true,
+      eventTags: ['grand_duel', 'permanent'],
+      confidence: 'inferred_other_region',
+      sourceRef: 'chaldea:80584',
+      dataVersion: '2026.12',
+      checkedAt: '2026-12-23T00:00:00Z',
+      shopItems: [],
+      farmingQuests: [],
+    },
+    {
+      eventId: '80608',
+      region: 'CN',
+      name: '剽灭十字前线 安条克',
+      startAt: '2027-04-25T11:00:00Z',
+      endAt: '2027-05-16T03:59:00Z',
+      raidStartAt: '2027-04-29T09:00:00Z',
+      raidQuestCount: 6,
+      isPermanent: false,
+      eventTags: ['raid'],
+      confidence: 'inferred_other_region',
+      sourceRef: 'chaldea:80608',
+      dataVersion: '2026.12',
+      checkedAt: '2026-12-23T00:00:00Z',
+      shopItems: [],
+      farmingQuests: [],
+    },
+  ];
+
+  const rt = createFgaaAiRuntime({
+    plannerDataset: {
+      events: cnEvents,
+      permanentQuests: [],
+      dataVersion: '2026.12',
+      nowIso: () => '2026-12-23T02:00:00Z', // 2026-12-23 10:00 UTC+8
+    },
+  });
+  const ctx = {
+    scope: SCOPE_CN,
+    sessionScope: 'chat' as const,
+    allowedTools: new Set(['calendar.search']),
+    allowNetworkPublicRead: false,
+    artifacts: rt.orchestrator.artifacts,
+  };
+
+  const res = await rt.orchestrator.registry.invoke('calendar.search', {}, ctx);
+  assert.equal(res.status, 'ok');
+  const d = res.data as {
+    omittedPermanentCount: number;
+    farmingHighlights: Array<{
+      eventId: string;
+      raidStartLocal?: string;
+      raidQuestCount?: number;
+      raidBosses?: string[];
+      raidPhaseNote?: string;
+    }>;
+    events: Array<{ eventId: string }>;
+  };
+  assert.equal(d.omittedPermanentCount, 1, 'pure permanent event 80584 still omitted by default');
+  assert.equal(d.events[0].eventId, '80593', 'Final Chapter raid opening today afternoon ranks first');
+  assert.equal(d.farmingHighlights[0].eventId, '80593');
+  assert.equal(d.farmingHighlights[0].raidStartLocal, '2026-12-23 17:00 (UTC+8)');
+  assert.equal(d.farmingHighlights[0].raidQuestCount, 48);
+  assert.deepEqual(d.farmingHighlights[0].raidBosses, ['大蛇·冰封领域', '阔边帽·启示录', 'Ｍ·光谱']);
+  assert.equal(Boolean(d.farmingHighlights[0].raidPhaseNote), true);
+});
+
 test('A3-2: catalog.resolve multi-candidate disambiguation omits full skill/NP payloads', async () => {
   const provider: ChaldeaDataProvider = {
     isWindowBound: () => true,
@@ -1141,8 +1361,12 @@ test('A3-5: SandboxWorkspaceManager reactive list/subscribe + dependency validat
 
 test('A3-6: AccountScan report parsing, read-only enforcement, pending edits, and snapshot writeback', () => {
   const param = buildAccountScanTaskParams({ scope: 'materials', region: 'CN', maxScreens: 6 });
+  assert.equal(param.protocol, 1);
   assert.equal(param.mode, 'AccountScan');
-  assert.equal(param.accountScan.readOnly, true);
+  assert.equal(param.server, 'Cn');
+  assert.equal(param.launcher.scope, 'materials');
+  assert.equal(param.launcher.maxScreens, 6);
+  assert.equal(param.launcher.autoNavigate, true);
 
   const mockRun: RuntimeRun = {
     runId: '11111111-2222-3333-4444-555555555555',

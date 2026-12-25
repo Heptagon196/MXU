@@ -500,19 +500,78 @@ export function registerAccountAndMemoryTools(
     execute: (params, ctx): StructuredToolOutput => {
       const fields = (params.missingFields as string[]) ?? [];
       const pages = new Set<string>();
-      for (const f of fields) {
-        if (f.startsWith('inventory:')) pages.add(tai('ai.tools.acct.pageInventory', '素材持有列表'));
-        else if (f.startsWith('servant:'))
+      for (const rawField of fields) {
+        const f = String(rawField ?? '').trim();
+        if (!f) continue;
+        const lower = f.toLowerCase();
+
+        if (
+          lower.startsWith('inventory:') ||
+          lower === 'inventory' ||
+          lower === 'materials' ||
+          lower === 'material' ||
+          lower === 'items' ||
+          lower === 'item' ||
+          lower === 'qp' ||
+          /(素材|道具|库存|庫存|材料|持有道具|所持|アイテム|재료)/i.test(f)
+        ) {
+          pages.add(tai('ai.tools.acct.pageInventory', '素材持有列表'));
+        }
+
+        if (
+          lower.startsWith('servant:') ||
+          lower === 'servant' ||
+          lower === 'servants' ||
+          lower === 'servants_detail' ||
+          lower === 'servants_skill_list' ||
+          lower === 'servant_roster' ||
+          lower === 'roster' ||
+          /(从者|從者|灵基|靈基|练度|練度|技能|サーヴァント|서번트)/i.test(f)
+        ) {
           pages.add(
             tai(
               'ai.tools.acct.pageServantSkills',
               '强化 → 技能强化 → 从者列表（缺项交叉核对从者一览）',
             ),
           );
-        else if (f.startsWith('board_node:grand') || f.startsWith('board:grand'))
+        }
+
+        const isGrandBoard =
+          lower.startsWith('board_node:grand') ||
+          lower.startsWith('board:grand') ||
+          lower === 'grand_boards' ||
+          lower === 'grand_board' ||
+          lower === 'grand_class_boards' ||
+          lower === 'grand_class_board' ||
+          /(冠位星图|冠位星圖|冠位|grand\s*score|グランドスコア|그랜드\s*스코어)/i.test(f);
+        if (isGrandBoard) {
           pages.add(tai('ai.tools.acct.pageGrandBoard', '冠位星图'));
-        else if (f.startsWith('board')) pages.add(tai('ai.tools.acct.pageClassBoard', '职阶星图'));
-        else if (f.startsWith('ce:')) pages.add(tai('ai.tools.acct.pageCeList', '礼装一览'));
+        }
+
+        const strippedGrandLower = lower.replace(
+          /board_node:grand[^\s,、]*|board:grand[^\s,、]*|grand_class_boards?|grand_boards?|grand\s*score|冠位星图|冠位星圖|冠位/gi,
+          '',
+        );
+        if (
+          strippedGrandLower.startsWith('board') ||
+          /\b(?:class_boards?|class_board|boards?)\b/.test(strippedGrandLower) ||
+          /(职阶星图|職階星圖|星图|星圖|class\s*score|クラススコア|클래스\s*스코어)/i.test(
+            strippedGrandLower,
+          )
+        ) {
+          pages.add(tai('ai.tools.acct.pageClassBoard', '职阶星图'));
+        }
+
+        if (
+          lower.startsWith('ce:') ||
+          lower === 'ce' ||
+          lower === 'craft_essences' ||
+          lower === 'craft_essence' ||
+          lower === 'equipment' ||
+          /(礼装|禮裝|概念礼装|概念禮裝|개념예장)/i.test(f)
+        ) {
+          pages.add(tai('ai.tools.acct.pageCeList', '礼装一览'));
+        }
       }
       if (pages.size === 0) pages.add(tai('ai.tools.acct.pageInventory', '素材持有列表'));
       return {
