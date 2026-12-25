@@ -5,6 +5,7 @@ export interface BattleTraceStats {
   screenshotCount: number;
   totalBytes: number;
   directory: string;
+  usingCustomDirectory?: boolean;
 }
 
 export interface BattleTraceClearResult {
@@ -34,4 +35,9 @@ export async function getBattleTraceStats(): Promise<BattleTraceStats | null> {
 
 export async function clearBattleTraceLogs(): Promise<BattleTraceClearResult> {
   return invoke<BattleTraceClearResult>('fgaa_clear_battle_trace_logs');
+}
+
+export async function chooseBattleTraceDirectory(reset = false): Promise<boolean> {
+  if (!isBattleTraceNativeAvailable()) return false;
+  return invoke<boolean>('fgaa_choose_data_directory', { reset });
 }

@@ -47,6 +47,15 @@ export const coreUiZhCN = {
       clearCancel: '取消',
       clearedToast: '已清理 {{count}} 个文件，释放 {{size}}',
       clearFailedToast: '清理战斗追踪日志失败，请稍后重试。',
+      directoryLabel: '目录：{{path}}',
+      chooseDirectoryButton: '选择目录',
+      dirSelectedToast: '已更新 FGA 数据与日志目录',
+      dirSelectFailedToast: '无法设置数据与日志目录，请确认已停止运行任务并授予目录写入权限。',
+      dirPromptTitle: '选择日志与 FGA 数据目录',
+      dirPromptDesc:
+        '战斗追踪日志将输出到 FGA 数据目录下的 logs/battle-trace。当前使用应用私有目录（正式版无法在文件管理器中直接查看），是否顺手授权一个公开文件夹（例如 Download/FGAA）？',
+      dirPromptConfirm: '选择文件夹',
+      dirPromptLater: '暂不，使用私有目录',
     },
   },
   shell: {

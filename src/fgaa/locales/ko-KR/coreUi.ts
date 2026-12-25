@@ -47,6 +47,15 @@ export const coreUiKoKR = {
       clearCancel: '취소',
       clearedToast: '파일 {{count}}개를 정리하여 {{size}}를 확보했습니다',
       clearFailedToast: '전투 추적 로그 정리에 실패했습니다. 다시 시도해 주세요.',
+      directoryLabel: '폴더: {{path}}',
+      chooseDirectoryButton: '폴더 선택',
+      dirSelectedToast: 'FGA 데이터 및 로그 폴더를 업데이트했습니다',
+      dirSelectFailedToast: '폴더를 설정할 수 없습니다. 실행 중인 작업을 중지하고 쓰기 권한을 허용해 주세요.',
+      dirPromptTitle: '로그 및 FGA 데이터 폴더 선택',
+      dirPromptDesc:
+        '전투 추적 로그는 FGA 데이터 폴더의 logs/battle-trace에 저장됩니다. 현재 앱 전용 저장소를 사용 중이라 정식(Release) 빌드에서는 파일 관리자에서 직접 열 수 없습니다. Download/FGAA 같은 공용 폴더 접근 권한을 허용할까요?',
+      dirPromptConfirm: '폴더 선택',
+      dirPromptLater: '나중에 (전용 저장소 유지)',
     },
   },
   shell: {

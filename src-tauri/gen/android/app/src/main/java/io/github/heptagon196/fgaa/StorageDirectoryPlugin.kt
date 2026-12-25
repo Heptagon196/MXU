@@ -90,6 +90,21 @@ class StorageDirectoryPlugin(private val activity: Activity) : Plugin(activity) 
                             storage.createNoMediaFile()
                             copied
                         }
+                        "battleTraceStats" -> {
+                            val summary = storage.battleTraceStats()
+                            JSObject()
+                                .put("traceFileCount", summary.traceFileCount)
+                                .put("screenshotCount", summary.screenshotCount)
+                                .put("totalBytes", summary.totalBytes)
+                                .put("directory", summary.directory)
+                                .put("usingCustomDirectory", true)
+                        }
+                        "clearBattleTrace" -> {
+                            val (deletedFiles, freedBytes) = storage.clearBattleTrace()
+                            JSObject()
+                                .put("deletedFiles", deletedFiles)
+                                .put("freedBytes", freedBytes)
+                        }
                         else -> error("Unknown storage operation")
                     }
                     invoke.resolve(JSObject().put("active", true).put("value", value))

@@ -47,6 +47,15 @@ export const coreUiJaJP = {
       clearCancel: 'キャンセル',
       clearedToast: '{{count}} 件のファイルを削除しました（{{size}} 解放）',
       clearFailedToast: 'バトル追跡ログの削除に失敗しました。時間をおいて再試行してください。',
+      directoryLabel: '保存先：{{path}}',
+      chooseDirectoryButton: 'フォルダを選択',
+      dirSelectedToast: 'FGA データおよびログ保存先フォルダを更新しました',
+      dirSelectFailedToast: 'フォルダを設定できませんでした。実行中のタスクを停止し、書き込み権限を許可してください。',
+      dirPromptTitle: 'ログと FGA データの保存先を選択',
+      dirPromptDesc:
+        'バトル追跡ログは FGA データフォルダ内の logs/battle-trace に保存されます。現在はアプリ専用領域を使用しているため、リリース版ではファイル管理アプリから直接参照できません。Download/FGAA などの共有フォルダへのアクセスを許可しますか？',
+      dirPromptConfirm: 'フォルダを選択',
+      dirPromptLater: '今は専用領域のまま',
     },
   },
   shell: {

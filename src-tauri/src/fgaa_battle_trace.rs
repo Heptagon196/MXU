@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const TRACE_PREFIX: &str = "trace-";
 const TRACE_SUFFIX: &str = ".jsonl";
@@ -24,16 +24,18 @@ fn is_screenshot_artifact_file(name: &str) -> bool {
     lower.ends_with(SCREENSHOT_IMAGE_SUFFIX) || lower.ends_with(SCREENSHOT_CONTEXT_SUFFIX)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BattleTraceStats {
     pub trace_file_count: u64,
     pub screenshot_count: u64,
     pub total_bytes: u64,
     pub directory: String,
+    #[serde(default)]
+    pub using_custom_directory: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BattleTraceClearResult {
     pub deleted_files: u64,
@@ -88,6 +90,7 @@ fn stats_for_dir(base_dir: &Path) -> Result<BattleTraceStats, String> {
                 screenshot_count: 0,
                 total_bytes: 0,
                 directory,
+                using_custom_directory: false,
             });
         }
         Err(e) => return Err(e.to_string()),
@@ -101,6 +104,7 @@ fn stats_for_dir(base_dir: &Path) -> Result<BattleTraceStats, String> {
             screenshot_count: 0,
             total_bytes: 0,
             directory,
+            using_custom_directory: false,
         });
     }
 
@@ -158,6 +162,7 @@ fn stats_for_dir(base_dir: &Path) -> Result<BattleTraceStats, String> {
         screenshot_count,
         total_bytes,
         directory,
+        using_custom_directory: false,
     })
 }
 
@@ -263,25 +268,83 @@ fn clear_dir(base_dir: &Path) -> Result<BattleTraceClearResult, String> {
 }
 
 #[tauri::command]
-pub async fn fgaa_get_battle_trace_stats() -> Result<BattleTraceStats, String> {
+pub async fn fgaa_get_battle_trace_stats(app: tauri::AppHandle) -> Result<BattleTraceStats, String> {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(mut saf_stats) = crate::fgaa_document_storage::route::<BattleTraceStats>(
+            &app,
+            serde_json::json!({ "operation": "battleTraceStats" }),
+        )
+        .await?
+        {
+            saf_stats.using_custom_directory = true;
+            // Include any leftover private-dir logs so stats and Clear stay consistent.
+            if let Ok(local_stats) = tauri::async_runtime::spawn_blocking(|| {
+                let root = crate::fgaa_storage::storage_root()?;
+                let dir = battle_trace_dir(&root)?;
+                stats_for_dir(&dir)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            {
+                saf_stats.trace_file_count = saf_stats
+                    .trace_file_count
+                    .saturating_add(local_stats.trace_file_count);
+                saf_stats.screenshot_count = saf_stats
+                    .screenshot_count
+                    .saturating_add(local_stats.screenshot_count);
+                saf_stats.total_bytes = saf_stats.total_bytes.saturating_add(local_stats.total_bytes);
+            }
+            return Ok(saf_stats);
+        }
+    }
+    let _ = app;
     tauri::async_runtime::spawn_blocking(|| {
         let root = crate::fgaa_storage::storage_root()?;
+        let default_dir = root.join("data/fga");
+        let selected_dir = resolve_fga_data_dir(&root)?;
         let dir = battle_trace_dir(&root)?;
-        stats_for_dir(&dir)
+        let mut stats = stats_for_dir(&dir)?;
+        stats.using_custom_directory = selected_dir != default_dir;
+        Ok(stats)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn fgaa_clear_battle_trace_logs() -> Result<BattleTraceClearResult, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+pub async fn fgaa_clear_battle_trace_logs(app: tauri::AppHandle) -> Result<BattleTraceClearResult, String> {
+    #[allow(unused_mut)]
+    let mut deleted_files = 0u64;
+    #[allow(unused_mut)]
+    let mut freed_bytes = 0u64;
+
+    #[cfg(target_os = "android")]
+    {
+        if let Some(saf_result) = crate::fgaa_document_storage::route::<BattleTraceClearResult>(
+            &app,
+            serde_json::json!({ "operation": "clearBattleTrace" }),
+        )
+        .await?
+        {
+            deleted_files = deleted_files.saturating_add(saf_result.deleted_files);
+            freed_bytes = freed_bytes.saturating_add(saf_result.freed_bytes);
+        }
+    }
+    let _ = app;
+
+    let local_result = tauri::async_runtime::spawn_blocking(|| {
         let root = crate::fgaa_storage::storage_root()?;
         let dir = battle_trace_dir(&root)?;
         clear_dir(&dir)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+
+    Ok(BattleTraceClearResult {
+        deleted_files: deleted_files.saturating_add(local_result.deleted_files),
+        freed_bytes: freed_bytes.saturating_add(local_result.freed_bytes),
+    })
 }
 
 #[cfg(test)]

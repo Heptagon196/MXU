@@ -47,6 +47,15 @@ export const coreUiEnUS = {
       clearCancel: 'Cancel',
       clearedToast: 'Cleared {{count}} files ({{size}} freed)',
       clearFailedToast: 'Failed to clear battle trace logs. Please try again.',
+      directoryLabel: 'Folder: {{path}}',
+      chooseDirectoryButton: 'Choose Folder',
+      dirSelectedToast: 'Updated FGA data & battle trace folder',
+      dirSelectFailedToast: 'Failed to select folder. Make sure no task is running and write access is granted.',
+      dirPromptTitle: 'Choose Folder for Logs & FGA Data',
+      dirPromptDesc:
+        'Battle trace logs are saved under logs/battle-trace inside the FGA data folder. The app is currently using private storage (not directly browsable in Release builds). Would you like to grant access to a shared folder such as Download/FGAA?',
+      dirPromptConfirm: 'Choose Folder',
+      dirPromptLater: 'Keep Private Storage',
     },
   },
   shell: {

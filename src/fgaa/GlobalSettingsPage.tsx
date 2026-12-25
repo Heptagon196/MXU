@@ -92,6 +92,7 @@ export function GlobalSettingsPage({
   } | null>(null);
   const [dirty, setDirty] = useState(false);
   const [status, setStatus] = useState('');
+  const [debugEnableNonce, setDebugEnableNonce] = useState(0);
 
   const effectiveBase = draftBase ?? values;
   const effectiveOverrides = draftOverrides ?? serverOverrides;
@@ -396,7 +397,13 @@ export function GlobalSettingsPage({
           subtitle={subtitle}
           checked={Boolean(displayed[key])}
           disabled={saving}
-          onChange={(checked) => updateField(key, checked)}
+          onChange={(checked) => {
+            const prev = Boolean(displayed[key]);
+            updateField(key, checked);
+            if (key === 'debug_mode' && checked && !prev) {
+              setDebugEnableNonce((n) => n + 1);
+            }
+          }}
         />
       );
     }
@@ -692,7 +699,7 @@ export function GlobalSettingsPage({
             key === 'debug_mode' ? (
               <div key={`${scope}:${key}:debug-group`} className="divide-y divide-border/70">
                 {renderFieldRow(key)}
-                <BattleTraceLogControl />
+                <BattleTraceLogControl android={android} debugEnableNonce={debugEnableNonce} />
               </div>
             ) : (
               renderFieldRow(key)

@@ -47,6 +47,15 @@ export const coreUiZhTW = {
       clearCancel: '取消',
       clearedToast: '已清理 {{count}} 個檔案，釋放 {{size}}',
       clearFailedToast: '清理戰鬥追蹤日誌失敗，請稍後重試。',
+      directoryLabel: '目錄：{{path}}',
+      chooseDirectoryButton: '選擇目錄',
+      dirSelectedToast: '已更新 FGA 資料與日誌目錄',
+      dirSelectFailedToast: '無法設定資料與日誌目錄，請確認已停止執行任務並授予目錄寫入權限。',
+      dirPromptTitle: '選擇日誌與 FGA 資料目錄',
+      dirPromptDesc:
+        '戰鬥追蹤日誌將輸出至 FGA 資料目錄下的 logs/battle-trace。目前使用應用私有目錄（正式版無法在檔案管理員中直接查看），是否順手授權一個公開資料夾（例如 Download/FGAA）？',
+      dirPromptConfirm: '選擇資料夾',
+      dirPromptLater: '暫不，使用私有目錄',
     },
   },
   shell: {

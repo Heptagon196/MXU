@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import io.github.fate_grand_automata.SupportImageKind
 import io.github.fate_grand_automata.scripts.enums.GameServer
+import io.github.fgaa.host.BattleTraceSink
 import io.github.fgaa.host.JvmStorageProvider
 import io.github.fgaa.host.RunStorage
 import io.github.fgaa.host.ScriptOutcome
@@ -25,7 +26,14 @@ class DocumentRunStorage(
 ) : RunStorage {
     private val temporary = JvmStorageProvider(temporaryRoot)
     private val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-    private data class Entry(val name: String, val uri: Uri, val directory: Boolean)
+    private data class Entry(val name: String, val uri: Uri, val directory: Boolean, val size: Long = 0L)
+
+    data class BattleTraceSummary(
+        val traceFileCount: Long,
+        val screenshotCount: Long,
+        val totalBytes: Long,
+        val directory: String,
+    )
 
     override fun forServer(server: GameServer): RunStorage =
         DocumentRunStorage(resolver, tree, temporaryRoot, server.simple)
@@ -34,16 +42,37 @@ class DocumentRunStorage(
 
     private fun children(directory: Uri): List<Entry> {
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(directory))
-        val projection = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+        )
         return checkNotNull(resolver.query(uri, projection, null, null, null)) { "Cannot read data directory" }.use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
-                    add(Entry(cursor.getString(1), DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0)),
-                        cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR))
+                    add(
+                        Entry(
+                            name = cursor.getString(1),
+                            uri = DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0)),
+                            directory = cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR,
+                            size = if (cursor.isNull(3)) 0L else cursor.getLong(3).coerceAtLeast(0L),
+                        ),
+                    )
                 }
             }
         }
+    }
+
+    /** Navigates an existing subfolder chain WITHOUT creating missing directories (read-only). */
+    private fun findExistingFolder(path: String): Uri? {
+        var current = root
+        for (part in parts(path)) {
+            val existing = children(current).find { it.name == part } ?: return null
+            if (!existing.directory) return null
+            current = existing.uri
+        }
+        return current
     }
 
     private fun parts(path: String): List<String> = path.split('/').also { parts ->
@@ -267,6 +296,129 @@ class DocumentRunStorage(
         checkNotNull(resolver.openOutputStream(document("support/.nomedia", "application/octet-stream"), "wa")) {
             "Cannot create support media marker"
         }.close()
+    }
+
+    fun battleTraceDisplayDirectory(): String {
+        val treeId = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull().orEmpty()
+        val readableRoot = when {
+            treeId.startsWith("primary:", ignoreCase = true) -> treeId.substringAfter(':').trim('/')
+            treeId.contains(':') -> treeId.replace(':', '/').trim('/')
+            treeId.isNotBlank() -> treeId.trim('/')
+            else -> tree.toString()
+        }
+        return if (readableRoot.isEmpty()) "logs/battle-trace" else "$readableRoot/logs/battle-trace"
+    }
+
+    override fun battleTraceSink(): BattleTraceSink = object : BattleTraceSink {
+        private val sinkLock = Any()
+        private var traceDirUri: Uri? = null
+        private var screenshotsDirUri: Uri? = null
+        private var cachedTraceName: String? = null
+        private var cachedTraceUri: Uri? = null
+
+        private fun ensureTraceDir(): Uri = traceDirUri ?: folder("logs/battle-trace").also { traceDirUri = it }
+
+        private fun ensureScreenshotsDir(): Uri =
+            screenshotsDirUri ?: folder("logs/battle-trace/screenshots").also { screenshotsDirUri = it }
+
+        override fun appendTraceLine(fileName: String, utf8Line: ByteArray) = synchronized(sinkLock) {
+            require(isBattleTraceFileName(fileName)) { "Invalid battle trace filename: $fileName" }
+            val uri = if (cachedTraceName == fileName && cachedTraceUri != null) {
+                cachedTraceUri!!
+            } else {
+                val parent = ensureTraceDir()
+                val existing = children(parent).find { it.name == fileName && !it.directory }?.uri
+                val resolved = existing ?: checkNotNull(
+                    DocumentsContract.createDocument(resolver, parent, "application/x-ndjson", fileName),
+                ) { "Cannot create battle trace file: $fileName" }
+                cachedTraceName = fileName
+                cachedTraceUri = resolved
+                resolved
+            }
+            checkNotNull(resolver.openOutputStream(uri, "wa")) { "Cannot append battle trace file" }.use { output ->
+                output.write(utf8Line)
+                output.flush()
+            }
+        }
+
+        override fun writeScreenshotArtifact(fileName: String, mimeType: String, bytes: ByteArray) = synchronized(sinkLock) {
+            require(isBattleTraceScreenshotArtifact(fileName)) { "Invalid screenshot artifact filename: $fileName" }
+            val parent = ensureScreenshotsDir()
+            val existing = children(parent).find { it.name == fileName && !it.directory }?.uri
+            val uri = existing ?: checkNotNull(
+                DocumentsContract.createDocument(resolver, parent, mimeType, fileName),
+            ) { "Cannot create battle trace screenshot artifact: $fileName" }
+            checkNotNull(resolver.openOutputStream(uri, "wt")) { "Cannot write battle trace screenshot artifact" }.use { output ->
+                output.write(bytes)
+                output.flush()
+            }
+        }
+    }
+
+    /** Read-only battle trace stats for this SAF tree (never creates missing folders). */
+    fun battleTraceStats(): BattleTraceSummary {
+        val displayDir = battleTraceDisplayDirectory()
+        val traceDir = findExistingFolder("logs/battle-trace")
+            ?: return BattleTraceSummary(0L, 0L, 0L, displayDir)
+        var traceFileCount = 0L
+        var screenshotCount = 0L
+        var totalBytes = 0L
+        for (entry in children(traceDir)) {
+            if (!entry.directory && isBattleTraceFileName(entry.name)) {
+                traceFileCount++
+                totalBytes += entry.size
+            }
+        }
+        val ssDir = findExistingFolder("logs/battle-trace/screenshots")
+        if (ssDir != null) {
+            for (entry in children(ssDir)) {
+                if (!entry.directory && isBattleTraceScreenshotArtifact(entry.name)) {
+                    if (entry.name.lowercase(Locale.ROOT).endsWith(".png")) {
+                        screenshotCount++
+                    }
+                    totalBytes += entry.size
+                }
+            }
+        }
+        return BattleTraceSummary(traceFileCount, screenshotCount, totalBytes, displayDir)
+    }
+
+    /** Deletes ONLY recognized battle-trace files (`trace-*.jsonl` and screenshot `.png`/`.context.json` files). */
+    fun clearBattleTrace(): Pair<Long, Long> {
+        val traceDir = findExistingFolder("logs/battle-trace") ?: return 0L to 0L
+        var deletedFiles = 0L
+        var freedBytes = 0L
+        val ssDir = findExistingFolder("logs/battle-trace/screenshots")
+        if (ssDir != null) {
+            for (entry in children(ssDir)) {
+                if (!entry.directory && isBattleTraceScreenshotArtifact(entry.name)) {
+                    if (runCatching { DocumentsContract.deleteDocument(resolver, entry.uri) }.getOrDefault(false)) {
+                        deletedFiles++
+                        freedBytes += entry.size
+                    }
+                }
+            }
+        }
+        for (entry in children(traceDir)) {
+            if (!entry.directory && isBattleTraceFileName(entry.name)) {
+                if (runCatching { DocumentsContract.deleteDocument(resolver, entry.uri) }.getOrDefault(false)) {
+                    deletedFiles++
+                    freedBytes += entry.size
+                }
+            }
+        }
+        return deletedFiles to freedBytes
+    }
+
+    companion object {
+        internal fun isBattleTraceFileName(name: String): Boolean =
+            name.startsWith("trace-") && name.endsWith(".jsonl") && !name.contains('/') && !name.contains('\\')
+
+        internal fun isBattleTraceScreenshotArtifact(name: String): Boolean {
+            if (name.contains('/') || name.contains('\\')) return false
+            val lower = name.lowercase(Locale.ROOT)
+            return lower.endsWith(".png") || lower.endsWith(".context.json")
+        }
     }
 }
 
