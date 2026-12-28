@@ -9,19 +9,26 @@ import android.os.IBinder
 
 /** Context.startActivity retains the app attribution package in a Shizuku process. */
 object VirtualGameLauncher {
-    /** Snapshot running tasks with displayId so GameTaskGuard can verify task identity & drift. */
+    /** Snapshot running tasks with displayId/focus/activityType so foreground & GameTaskGuard stay accurate on all ROMs. */
     @Suppress("DEPRECATION")
     fun inspectRunningTasks(context: Context): List<ObservedTask> {
         requirePrivilegedProcess()
         val manager = context.getSystemService(ActivityManager::class.java) ?: return emptyList()
         return manager.getRunningTasks(100).map { info ->
             val taskDisplayId = if (Build.VERSION.SDK_INT >= 29) {
-                runCatching { info.javaClass.getField("displayId").getInt(info) }.getOrDefault(-1)
+                runCatching { info.javaClass.getField("displayId").getInt(info) }.getOrElse {
+                    runCatching { info.javaClass.getMethod("getDisplayId").invoke(info) as? Int ?: -1 }.getOrDefault(-1)
+                }
             } else {
                 0
             }
             val taskVisible = if (Build.VERSION.SDK_INT >= 29) {
                 runCatching { info.javaClass.getField("isVisible").getBoolean(info) }.getOrNull()
+            } else {
+                null
+            }
+            val taskFocused = if (Build.VERSION.SDK_INT >= 29) {
+                runCatching { info.javaClass.getField("isFocused").getBoolean(info) }.getOrNull()
             } else {
                 null
             }
@@ -31,6 +38,17 @@ object VirtualGameLauncher {
                     val winConfig = config?.javaClass?.getField("windowConfiguration")?.get(config)
                     winConfig?.javaClass?.getMethod("getWindowingMode")?.invoke(winConfig) as? Int ?: 0
                 }.getOrDefault(0)
+            } else {
+                0
+            }
+            val taskActivityType = if (Build.VERSION.SDK_INT >= 29) {
+                runCatching { info.javaClass.getField("topActivityType").getInt(info) }.getOrElse {
+                    runCatching {
+                        val config = info.javaClass.getField("configuration").get(info)
+                        val winConfig = config?.javaClass?.getField("windowConfiguration")?.get(config)
+                        winConfig?.javaClass?.getMethod("getActivityType")?.invoke(winConfig) as? Int ?: 0
+                    }.getOrDefault(0)
+                }
             } else {
                 0
             }
@@ -44,8 +62,80 @@ object VirtualGameLauncher {
                 numActivities = info.numActivities,
                 isVisible = taskVisible,
                 windowingMode = taskWindowingMode,
+                isFocused = taskFocused,
+                activityType = taskActivityType,
             )
         }
+    }
+
+    /**
+     * Queries the single authoritative focused root task directly from `IActivityTaskManager`
+     * (`getFocusedRootTaskInfo` on API 31+ / `getFocusedStackInfo` on API 29-30).
+     * Eliminates OEM `getRunningTasks()` ordering quirks where Launcher or translucent system tasks
+     * appear ahead of a fullscreen focused game on HyperOS / ColorOS / OriginOS / OneUI.
+     */
+    @android.annotation.SuppressLint("BlockedPrivateApi")
+    fun inspectFocusedDefaultDisplayTask(): ObservedTask? {
+        requirePrivilegedProcess()
+        if (Build.VERSION.SDK_INT < 29) return null
+        return runCatching {
+            val atm = Class.forName("android.app.ActivityTaskManager")
+                .getDeclaredMethod("getService")
+                .invoke(null) ?: return@runCatching null
+            val info = if (Build.VERSION.SDK_INT >= 31) {
+                runCatching { atm.javaClass.getMethod("getFocusedRootTaskInfo").invoke(atm) }.getOrNull()
+                    ?: runCatching { atm.javaClass.getMethod("getFocusedStackInfo").invoke(atm) }.getOrNull()
+            } else {
+                runCatching { atm.javaClass.getMethod("getFocusedStackInfo").invoke(atm) }.getOrNull()
+            } ?: return@runCatching null
+
+            val displayId = runCatching { info.javaClass.getField("displayId").getInt(info) }.getOrElse {
+                runCatching { info.javaClass.getMethod("getDisplayId").invoke(info) as? Int ?: -1 }.getOrDefault(-1)
+            }
+            if (displayId != 0) return@runCatching null
+
+            val topComponent = runCatching {
+                info.javaClass.getField("topActivity").get(info) as? android.content.ComponentName
+            }.getOrNull()
+            val baseComponent = runCatching {
+                info.javaClass.getField("baseActivity").get(info) as? android.content.ComponentName
+            }.getOrNull()
+            val topPkg = topComponent?.packageName
+            val basePkg = baseComponent?.packageName
+            if (topPkg.isNullOrBlank() && basePkg.isNullOrBlank()) return@runCatching null
+
+            val visible = runCatching { info.javaClass.getField("visible").getBoolean(info) }.getOrElse {
+                runCatching { info.javaClass.getField("isVisible").getBoolean(info) }.getOrNull()
+            }
+            val windowingMode = runCatching {
+                val config = info.javaClass.getField("configuration").get(info)
+                val winConfig = config?.javaClass?.getField("windowConfiguration")?.get(config)
+                winConfig?.javaClass?.getMethod("getWindowingMode")?.invoke(winConfig) as? Int ?: 0
+            }.getOrDefault(0)
+            val activityType = runCatching { info.javaClass.getField("topActivityType").getInt(info) }.getOrElse {
+                runCatching {
+                    val config = info.javaClass.getField("configuration").get(info)
+                    val winConfig = config?.javaClass?.getField("windowConfiguration")?.get(config)
+                    winConfig?.javaClass?.getMethod("getActivityType")?.invoke(winConfig) as? Int ?: 0
+                }.getOrDefault(0)
+            }
+            val taskId = runCatching { info.javaClass.getField("taskId").getInt(info) }.getOrElse {
+                runCatching { info.javaClass.getField("stackId").getInt(info) }.getOrDefault(-1)
+            }
+            ObservedTask(
+                taskId = taskId,
+                displayId = displayId,
+                basePackage = basePkg,
+                baseClass = baseComponent?.className,
+                topPackage = topPkg,
+                topClass = topComponent?.className,
+                numActivities = 1,
+                isVisible = visible ?: true,
+                windowingMode = windowingMode,
+                isFocused = true,
+                activityType = activityType,
+            )
+        }.getOrNull()
     }
 
     /** SDK login overlays can make a game task temporarily ineligible for moving. */

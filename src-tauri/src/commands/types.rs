@@ -5,10 +5,11 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Child;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use super::run_completion::TaskOutcome;
+pub(crate) use super::run_completion::TaskOutcome;
 use serde::{Deserialize, Serialize};
 
 use maa_framework::agent_client::AgentClient;
@@ -672,6 +673,316 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn terminal_task_cache_and_cancelled_ids_are_bounded_fifo_512() {
+        let mut instance = InstanceRuntime::default();
+        for id in 1..=600_i64 {
+            instance.record_terminal_task(
+                id,
+                super::TaskStatus::Succeeded,
+                Some("FGAA_Battle".into()),
+                Some("callback_succeeded"),
+                Some(true),
+            );
+            instance.task_run_state.record_fgaa_cancelled_id(id);
+            instance.task_run_state.record_user_cancelled_id(id);
+        }
+        assert_eq!(
+            instance.terminal_task_cache.len(),
+            super::MAX_TERMINAL_TASK_RECORDS
+        );
+        assert_eq!(
+            instance.task_run_state.fgaa_cancelled_ids.len(),
+            super::MAX_CANCELLED_TASK_IDS
+        );
+        assert_eq!(
+            instance.task_run_state.user_cancelled_ids.len(),
+            super::MAX_CANCELLED_TASK_IDS
+        );
+        // Oldest 88 entries evicted FIFO; newest 512 entries retained.
+        assert!(instance.terminal_task_cache.get(1).is_none());
+        assert!(instance.terminal_task_cache.get(88).is_none());
+        assert_eq!(
+            instance.terminal_task_cache.get(89).map(|r| r.status),
+            Some(super::TaskStatus::Succeeded)
+        );
+        assert_eq!(
+            instance.terminal_task_cache.get(600).map(|r| r.status),
+            Some(super::TaskStatus::Succeeded)
+        );
+        assert_eq!(instance.task_run_state.fgaa_cancelled_ids[0], 89);
+        assert_eq!(*instance.task_run_state.fgaa_cancelled_ids.last().unwrap(), 600);
+        assert_eq!(instance.task_run_state.user_cancelled_ids[0], 89);
+        assert_eq!(*instance.task_run_state.user_cancelled_ids.last().unwrap(), 600);
+    }
+
+    #[test]
+    fn task_status_priority_and_late_reads_survive_simulated_cache_clear() {
+        use super::{NativeTaskSnapshot, TaskStatus};
+        use maa_framework::MaaStatus;
+
+        let mut instance = InstanceRuntime::default();
+        instance.prepare_submission(false).unwrap();
+        instance.task_run_state.overall_status = Some("Running".into());
+        instance.task_run_state.pending_task_ids = vec![101, 102, 103, 104, 105];
+        instance.record_task_submitted(101, "ordinary");
+        instance.record_task_submitted(102, "FGAA_Battle");
+        instance.record_task_submitted(103, "ordinary");
+        instance.record_task_submitted(104, "FGAA_Lottery");
+        instance.record_task_submitted(105, "ordinary");
+
+        // Priority 1: user_cancelled_ids beats everything (even fgaa_cancelled + Cancelled + native Succeeded).
+        instance.task_run_state.record_user_cancelled_id(101);
+        instance.task_run_state.record_fgaa_cancelled_id(101);
+        instance.task_results.insert(101, TaskOutcome::Cancelled);
+        assert_eq!(
+            instance.resolve_task_status_with(101, || Ok(Some(NativeTaskSnapshot {
+                status: MaaStatus::SUCCEEDED,
+                entry: "ordinary".into(),
+                fgaa_completed: true,
+            }))),
+            Ok(TaskStatus::Stopped)
+        );
+
+        // Priority 2: fgaa_cancelled_ids beats task_results Cancelled and native Succeeded.
+        instance.task_run_state.record_fgaa_cancelled_id(102);
+        instance.task_results.insert(102, TaskOutcome::Cancelled);
+        assert_eq!(
+            instance.resolve_task_status_with(102, || Ok(Some(NativeTaskSnapshot {
+                status: MaaStatus::SUCCEEDED,
+                entry: "FGAA_Battle".into(),
+                fgaa_completed: true,
+            }))),
+            Ok(TaskStatus::Failed)
+        );
+
+        // Priority 3: task_results == Cancelled beats older native Succeeded.
+        instance.task_results.insert(103, TaskOutcome::Cancelled);
+        assert_eq!(
+            instance.resolve_task_status_with(103, || Ok(Some(NativeTaskSnapshot {
+                status: MaaStatus::SUCCEEDED,
+                entry: "ordinary".into(),
+                fgaa_completed: true,
+            }))),
+            Ok(TaskStatus::Cancelled)
+        );
+
+        // Priority 4: FGAA_* && !completed => Failed even when native status is SUCCEEDED.
+        assert_eq!(
+            instance.resolve_task_status_with(104, || Ok(Some(NativeTaskSnapshot {
+                status: MaaStatus::SUCCEEDED,
+                entry: "FGAA_Lottery".into(),
+                fgaa_completed: false,
+            }))),
+            Ok(TaskStatus::Failed)
+        );
+
+        // Priority 5: native Running when not yet terminal.
+        assert_eq!(
+            instance.resolve_task_status_with(105, || Ok(Some(NativeTaskSnapshot {
+                status: MaaStatus::RUNNING,
+                entry: "ordinary".into(),
+                fgaa_completed: false,
+            }))),
+            Ok(TaskStatus::Running)
+        );
+
+        // Now mark 105 succeeded and snapshot all pending tasks BEFORE simulated clear_cache().
+        instance.task_results.insert(105, TaskOutcome::Succeeded);
+        instance.snapshot_pending_terminal_tasks(None, |tid| match tid {
+            104 => Some(NativeTaskSnapshot {
+                status: MaaStatus::SUCCEEDED,
+                entry: "FGAA_Lottery".into(),
+                fgaa_completed: false,
+            }),
+            105 => Some(NativeTaskSnapshot {
+                status: MaaStatus::SUCCEEDED,
+                entry: "ordinary".into(),
+                fgaa_completed: true,
+            }),
+            _ => None,
+        });
+
+        // Simulate next run clearing task_results and cancelled IDs + Tasker::clear_cache() returning None.
+        instance.task_results.clear();
+        instance.task_run_state.user_cancelled_ids.clear();
+        instance.task_run_state.fgaa_cancelled_ids.clear();
+        assert_eq!(instance.resolve_task_status_with(101, || Ok(None)), Ok(TaskStatus::Stopped));
+        assert_eq!(instance.resolve_task_status_with(102, || Ok(None)), Ok(TaskStatus::Failed));
+        assert_eq!(instance.resolve_task_status_with(103, || Ok(None)), Ok(TaskStatus::Cancelled));
+        assert_eq!(instance.resolve_task_status_with(104, || Ok(None)), Ok(TaskStatus::Failed));
+        assert_eq!(instance.resolve_task_status_with(105, || Ok(None)), Ok(TaskStatus::Succeeded));
+        // Unknown ID falls back to Failed (matching MaaStatus::INVALID).
+        assert_eq!(instance.resolve_task_status_with(999, || Ok(None)), Ok(TaskStatus::Failed));
+    }
+
+    #[test]
+    fn user_stop_snapshots_both_mapped_and_unmapped_tasks_without_flipping_to_failed() {
+        use super::TaskStatus;
+
+        let mut instance = InstanceRuntime::default();
+        instance.prepare_submission(false).unwrap();
+        instance.task_run_state.overall_status = Some("Running".into());
+        // 1: mapped & succeeded, 2: mapped & running, 3: unmapped & pending (e.g. overlay/raw /tasks/run).
+        instance.task_run_state.pending_task_ids = vec![1, 2, 3];
+        instance.task_ids = vec![1, 2, 3];
+        instance.task_run_state.mappings.insert(1, "row-a".into());
+        instance.task_run_state.mappings.insert(2, "row-b".into());
+        instance.task_run_state.statuses.insert("row-a".into(), "succeeded".into());
+        instance.task_run_state.statuses.insert("row-b".into(), "running".into());
+        instance.task_results.insert(1, TaskOutcome::Succeeded);
+        instance.record_terminal_task(1, TaskStatus::Succeeded, Some("A".into()), Some("callback_succeeded"), None);
+        instance.record_task_submitted(2, "B");
+        instance.record_task_submitted(3, "FGAA_Detect");
+
+        let newly_cancelled = crate::task_cancellation::mark_requested_with_results(
+            &mut instance.task_run_state,
+            &instance.task_results,
+        );
+        assert_eq!(newly_cancelled, vec![2, 3]);
+        for id in newly_cancelled {
+            instance.record_terminal_task(id, TaskStatus::Stopped, None, Some("user_stop"), None);
+        }
+        let (_, completion) = instance.begin_stop().unwrap();
+        completion.finish_when_idle(|| false, || {}, || {});
+
+        // Simulate next run reset + clear_cache (native returns None).
+        instance.prepare_submission(true).unwrap();
+        instance.task_run_state.user_cancelled_ids.clear();
+        assert_eq!(instance.resolve_task_status_with(1, || Ok(None)), Ok(TaskStatus::Succeeded));
+        assert_eq!(instance.resolve_task_status_with(2, || Ok(None)), Ok(TaskStatus::Stopped));
+        assert_eq!(instance.resolve_task_status_with(3, || Ok(None)), Ok(TaskStatus::Stopped));
+    }
+
+    #[test]
+    fn fgaa_abort_schedules_run_completion_for_mapped_and_unmapped_tasks() {
+        use super::TaskStatus;
+
+        for mapped in [true, false] {
+            let mut instance = InstanceRuntime::default();
+            instance.prepare_submission(false).unwrap();
+            instance.task_run_state.overall_status = Some("Running".into());
+            instance.task_run_state.pending_task_ids = vec![10, 11];
+            instance.task_ids = vec![10, 11];
+            instance.record_task_submitted(10, "FGAA_Battle");
+            instance.record_task_submitted(11, "FGAA_Lottery");
+            if mapped {
+                instance.task_run_state.mappings.insert(10, "t10".into());
+                instance.task_run_state.mappings.insert(11, "t11".into());
+                instance.task_run_state.statuses.insert("t10".into(), "running".into());
+                instance.task_run_state.statuses.insert("t11".into(), "pending".into());
+            }
+
+            let (_, completion) = instance
+                .abort_fgaa_queue_state(10, Some("FGAA_Battle".into()), Some(false))
+                .expect("abort must schedule RunCompletion instead of bypassing it");
+            assert!(instance.needs_cache_clear);
+            assert!(completion.is_completion_pending());
+            assert_eq!(instance.task_run_state.overall_status.as_deref(), Some("Failed"));
+            assert_eq!(instance.task_results.get(&10), Some(&TaskOutcome::Failed));
+            assert!(instance.task_run_state.fgaa_cancelled_ids.contains(&10));
+            assert!(instance.task_run_state.fgaa_cancelled_ids.contains(&11));
+
+            completion.finish_when_idle(|| false, || {}, || {});
+            // After clear_cache + subsequent run reset, both IDs remain Failed in bounded host cache.
+            instance.prepare_submission(true).unwrap();
+            instance.task_run_state.fgaa_cancelled_ids.clear();
+            assert_eq!(instance.resolve_task_status_with(10, || Ok(None)), Ok(TaskStatus::Failed));
+            assert_eq!(instance.resolve_task_status_with(11, || Ok(None)), Ok(TaskStatus::Failed));
+        }
+    }
+
+    #[test]
+    fn poll_detection_reads_host_terminal_cache_first_and_never_cancels_newer_task() {
+        use super::{NativeTaskSnapshot, TaskStatus};
+        use maa_framework::MaaStatus;
+
+        let mut instance = InstanceRuntime::default();
+        instance.prepare_submission(false).unwrap();
+        instance.task_run_state.overall_status = Some("Running".into());
+        instance.task_run_state.pending_task_ids = vec![501];
+        instance.task_ids = vec![501];
+        instance.record_task_submitted(501, "FGAA_Detect");
+
+        // 1. Active detection returns Ok(true) without cancelling when cancel == false.
+        let mut stop_calls = 0usize;
+        let active = instance
+            .poll_detection_with(
+                501,
+                false,
+                || {
+                    Ok(Some(NativeTaskSnapshot {
+                        status: MaaStatus::RUNNING,
+                        entry: "FGAA_Detect".into(),
+                        fgaa_completed: false,
+                    }))
+                },
+                || {
+                    stop_calls += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(active);
+        assert_eq!(stop_calls, 0);
+
+        // 2. Timeout cancellation cancels exact active FGAA_Detect task and records Stopped.
+        let active = instance
+            .poll_detection_with(
+                501,
+                true,
+                || {
+                    Ok(Some(NativeTaskSnapshot {
+                        status: MaaStatus::RUNNING,
+                        entry: "FGAA_Detect".into(),
+                        fgaa_completed: false,
+                    }))
+                },
+                || {
+                    stop_calls += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(active);
+        assert_eq!(stop_calls, 1);
+        assert_eq!(
+            instance.resolve_task_status_with(501, || Ok(None)),
+            Ok(TaskStatus::Stopped)
+        );
+
+        // 3. Subsequent poll (even after a newer task 502 starts) reads terminal cache -> Ok(false),
+        //    never touches native query or cancels 502.
+        instance.task_ids = vec![502];
+        let active = instance
+            .poll_detection_with(
+                501,
+                true,
+                || panic!("finished/cancelled detection must not hit native Tasker"),
+                || panic!("late poll must never cancel a newer task"),
+            )
+            .unwrap();
+        assert!(!active);
+
+        // 4. Finished detection whose cache was cleared also returns Ok(false) cleanly.
+        instance.record_terminal_task(
+            503,
+            TaskStatus::Succeeded,
+            Some("FGAA_Detect".into()),
+            Some("callback_succeeded"),
+            Some(true),
+        );
+        let active = instance
+            .poll_detection_with(
+                503,
+                true,
+                || Ok(None),
+                || panic!("completed detection must not call post_stop"),
+            )
+            .unwrap();
+        assert!(!active);
+    }
 }
 
 /// 连接状态
@@ -684,7 +995,7 @@ pub enum ConnectionStatus {
 }
 
 /// 任务状态
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskStatus {
     Pending,
     Running,
@@ -692,6 +1003,183 @@ pub enum TaskStatus {
     Failed,
     Stopped,
     Cancelled,
+}
+
+/// Bounded capacity for host-side terminal task status cache per instance.
+pub const MAX_TERMINAL_TASK_RECORDS: usize = 512;
+
+/// Bounded capacity for `TaskRunState.fgaa_cancelled_ids` and `user_cancelled_ids`.
+pub const MAX_CANCELLED_TASK_IDS: usize = 512;
+
+fn push_bounded_id(ids: &mut Vec<i64>, id: i64, cap: usize) {
+    if !ids.contains(&id) {
+        ids.push(id);
+    }
+    trim_bounded_ids(ids, cap);
+}
+
+fn trim_bounded_ids(ids: &mut Vec<i64>, cap: usize) {
+    if ids.len() > cap {
+        let excess = ids.len() - cap;
+        ids.drain(..excess);
+    }
+}
+
+/// Lightweight snapshot of native `TaskDetail` fields needed for status resolution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeTaskSnapshot {
+    pub status: maa_framework::MaaStatus,
+    pub entry: String,
+    pub fgaa_completed: bool,
+}
+
+impl NativeTaskSnapshot {
+    pub fn from_detail(detail: &maa_framework::common::TaskDetail) -> Self {
+        Self {
+            status: detail.status,
+            entry: detail.entry.clone(),
+            fgaa_completed: crate::fgaa_queue::completed(detail),
+        }
+    }
+}
+
+/// Bounded host-authoritative terminal task status record that survives `Tasker::clear_cache()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalTaskRecord {
+    pub task_id: i64,
+    pub status: TaskStatus,
+    pub entry: Option<String>,
+    pub reason: Option<String>,
+    pub fgaa_completed: Option<bool>,
+    pub generation: u64,
+}
+
+impl TerminalTaskRecord {
+    fn precedence(&self) -> u8 {
+        match self.status {
+            // Priority 1: explicit user stop (`user_cancelled_ids`).
+            TaskStatus::Stopped => 5,
+            // Priority 2 & 4: FGAA queue failure / incomplete `FGAA_*` action.
+            TaskStatus::Failed
+                if self.fgaa_completed == Some(false)
+                    || self.reason.as_deref().is_some_and(|r| {
+                        matches!(r, "fgaa_cancelled" | "fgaa_aborted" | "fgaa_incomplete")
+                    }) =>
+            {
+                4
+            }
+            // Priority 3: authoritative cancellation (`task_results == Cancelled` / native Cancelled).
+            TaskStatus::Cancelled if self.reason.as_deref() != Some("stop_requested") => 3,
+            // Priority 5: authoritative terminal outcome (`Succeeded` / `Failed`).
+            TaskStatus::Succeeded | TaskStatus::Failed => 2,
+            // Provisional fallback snapshot for unconfirmed tasks during `begin_stop`.
+            TaskStatus::Cancelled => 1,
+            TaskStatus::Pending | TaskStatus::Running => 0,
+        }
+    }
+
+    pub fn resolved_status(&self) -> TaskStatus {
+        if self.status == TaskStatus::Succeeded
+            && self
+                .entry
+                .as_deref()
+                .is_some_and(crate::fgaa_queue::is_fgaa_entry)
+            && self.fgaa_completed == Some(false)
+        {
+            TaskStatus::Failed
+        } else {
+            self.status
+        }
+    }
+}
+
+/// FIFO-bounded per-instance store of terminal task records (`HashMap` + `VecDeque`).
+#[derive(Debug, Clone)]
+pub struct TerminalTaskCache {
+    records: HashMap<i64, TerminalTaskRecord>,
+    order: VecDeque<i64>,
+    capacity: usize,
+}
+
+impl Default for TerminalTaskCache {
+    fn default() -> Self {
+        Self::with_capacity(MAX_TERMINAL_TASK_RECORDS)
+    }
+}
+
+impl TerminalTaskCache {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            records: HashMap::new(),
+            order: VecDeque::new(),
+            capacity: capacity.max(1),
+        }
+    }
+
+    pub fn record(&mut self, record: TerminalTaskRecord) {
+        if matches!(record.status, TaskStatus::Pending | TaskStatus::Running) {
+            return;
+        }
+        let task_id = record.task_id;
+        if let Some(existing) = self.records.get_mut(&task_id) {
+            let new_prec = record.precedence();
+            let old_prec = existing.precedence();
+            if new_prec > old_prec {
+                let merged_entry = record.entry.or_else(|| existing.entry.clone());
+                let merged_fgaa = record.fgaa_completed.or(existing.fgaa_completed);
+                *existing = TerminalTaskRecord {
+                    entry: merged_entry,
+                    fgaa_completed: merged_fgaa,
+                    ..record
+                };
+            } else if new_prec == old_prec {
+                if existing.entry.is_none() && record.entry.is_some() {
+                    existing.entry = record.entry;
+                }
+                if existing.reason.is_none() && record.reason.is_some() {
+                    existing.reason = record.reason;
+                }
+                if existing.fgaa_completed.is_none() && record.fgaa_completed.is_some() {
+                    existing.fgaa_completed = record.fgaa_completed;
+                }
+            }
+            return;
+        }
+
+        self.order.push_back(task_id);
+        self.records.insert(task_id, record);
+        while self.order.len() > self.capacity {
+            if let Some(oldest) = self.order.pop_front() {
+                self.records.remove(&oldest);
+            }
+        }
+    }
+
+    pub fn get(&self, task_id: i64) -> Option<&TerminalTaskRecord> {
+        self.records.get(&task_id)
+    }
+
+    pub fn contains(&self, task_id: i64) -> bool {
+        self.records.contains_key(&task_id)
+    }
+
+    pub fn remove(&mut self, task_id: i64) -> Option<TerminalTaskRecord> {
+        let removed = self.records.remove(&task_id);
+        if removed.is_some() {
+            if let Some(pos) = self.order.iter().position(|&id| id == task_id) {
+                self.order.remove(pos);
+            }
+        }
+        removed
+    }
+
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
 }
 
 /// 任务运行状态（后端管理，作为单一真相来源）
@@ -713,6 +1201,21 @@ pub struct TaskRunState {
     pub current_task_index: usize,
     /// 实例级整体状态（None/"Running"/"Succeeded"/"Failed"/"Stopped"）
     pub overall_status: Option<String>,
+}
+
+impl TaskRunState {
+    pub fn record_fgaa_cancelled_id(&mut self, task_id: i64) {
+        push_bounded_id(&mut self.fgaa_cancelled_ids, task_id, MAX_CANCELLED_TASK_IDS);
+    }
+
+    pub fn record_user_cancelled_id(&mut self, task_id: i64) {
+        push_bounded_id(&mut self.user_cancelled_ids, task_id, MAX_CANCELLED_TASK_IDS);
+    }
+
+    pub fn trim_cancelled_ids(&mut self) {
+        trim_bounded_ids(&mut self.fgaa_cancelled_ids, MAX_CANCELLED_TASK_IDS);
+        trim_bounded_ids(&mut self.user_cancelled_ids, MAX_CANCELLED_TASK_IDS);
+    }
 }
 
 /// 实例运行时状态（用于前端查询）
@@ -740,6 +1243,150 @@ pub struct AllInstanceStates {
     pub cached_gamescope_instances: Vec<GamescopeInstance>,
 }
 
+/// Deterministic 128-bit raw pixel fingerprint used to detect unchanged screenshots
+/// before invoking `MaaImageBufferGetEncoded` (`cv::imencode(".png")`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RawFrameFingerprint {
+    pub width: i32,
+    pub height: i32,
+    pub channels: i32,
+    pub image_type: i32,
+    pub len: usize,
+    pub hash_a: u64,
+    pub hash_b: u64,
+}
+
+/// Compute a fast 128-bit full-frame fingerprint over raw pixels using 8-byte chunked
+/// FNV-1a + SplitMix64 mixing so any single-pixel change triggers a fresh PNG encode.
+pub(crate) fn compute_raw_frame_fingerprint(
+    width: i32,
+    height: i32,
+    channels: i32,
+    image_type: i32,
+    raw: &[u8],
+) -> RawFrameFingerprint {
+    const FNV_OFFSET_A: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME_A: u64 = 0x0000_0100_0000_01b3;
+    const SEED_B: u64 = 0x9e37_79b9_7f4a_7c15;
+    const MUL_B: u64 = 0xbf58_476d_1ce4_e5b9;
+
+    let mut h_a = FNV_OFFSET_A;
+    let mut h_b = SEED_B;
+
+    let meta = ((width as u64) << 32)
+        ^ ((height as u64) << 16)
+        ^ ((channels as u64) << 8)
+        ^ (image_type as u64);
+    h_a = (h_a ^ meta).wrapping_mul(FNV_PRIME_A);
+    h_b = (h_b ^ (raw.len() as u64)).wrapping_mul(MUL_B);
+
+    let mut chunks = raw.chunks_exact(8);
+    for chunk in &mut chunks {
+        let word = u64::from_le_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+        h_a = (h_a ^ word).wrapping_mul(FNV_PRIME_A);
+        h_b = (h_b.rotate_left(27) ^ word).wrapping_mul(MUL_B);
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut tail = [0u8; 8];
+        tail[..rem.len()].copy_from_slice(rem);
+        let word = u64::from_le_bytes(tail);
+        h_a = (h_a ^ word).wrapping_mul(FNV_PRIME_A);
+        h_b = (h_b.rotate_left(27) ^ word ^ (rem.len() as u64)).wrapping_mul(MUL_B);
+    }
+
+    h_a ^= h_a >> 33;
+    h_b ^= h_b >> 30;
+    h_b = h_b.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h_b ^= h_b >> 31;
+
+    RawFrameFingerprint {
+        width,
+        height,
+        channels,
+        image_type,
+        len: raw.len(),
+        hash_a: h_a,
+        hash_b: h_b,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedPngFrame {
+    fingerprint: RawFrameFingerprint,
+    png_bytes: Vec<u8>,
+}
+
+/// Strictly bounded (1 frame per instance) PNG cache keyed by raw-pixel fingerprint.
+#[derive(Default)]
+pub(crate) struct CachedPngSlot {
+    inner: Mutex<Option<CachedPngFrame>>,
+}
+
+impl CachedPngSlot {
+    pub(crate) fn clear(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_populated(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    fn get_if_matching(&self, fingerprint: RawFrameFingerprint) -> Option<Vec<u8>> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .filter(|entry| entry.fingerprint == fingerprint)
+            .map(|entry| entry.png_bytes.clone())
+    }
+
+    fn store(&self, fingerprint: RawFrameFingerprint, png_bytes: Vec<u8>) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(CachedPngFrame {
+            fingerprint,
+            png_bytes,
+        });
+    }
+
+    /// Return cached PNG bytes when the raw frame fingerprint matches; otherwise invoke `encode`
+    /// and cache the newly encoded PNG (bounded to 1 frame). If raw pixel data is unavailable,
+    /// clear any stale cache entry and fall back directly to `encode`.
+    pub(crate) fn get_or_encode_with<FEncode>(
+        &self,
+        raw_frame: Option<(i32, i32, i32, i32, &[u8])>,
+        encode: FEncode,
+    ) -> Result<Vec<u8>, String>
+    where
+        FEncode: FnOnce() -> Result<Vec<u8>, String>,
+    {
+        if let Some((width, height, channels, image_type, raw_bytes)) = raw_frame {
+            if width > 0 && height > 0 && channels > 0 && !raw_bytes.is_empty() {
+                let fp =
+                    compute_raw_frame_fingerprint(width, height, channels, image_type, raw_bytes);
+                if let Some(cached) = self.get_if_matching(fp) {
+                    return Ok(cached);
+                }
+                let encoded = encode()?;
+                if !encoded.is_empty() {
+                    self.store(fp, encoded.clone());
+                } else {
+                    self.clear();
+                }
+                return Ok(encoded);
+            }
+        }
+        self.clear();
+        encode()
+    }
+}
+
 /// 实例运行时状态（持有 MaaFramework 对象句柄）
 #[derive(Default)]
 pub struct InstanceRuntime {
@@ -749,10 +1396,14 @@ pub struct InstanceRuntime {
     pub controller_request: super::callback_lifecycle::CallbackGuard,
     pub resource: Option<Resource>,
     pub controller: Option<Controller>,
+    /// Bounded 1-frame PNG cache for `maa_get_cached_image` (cleared on disconnect/replace/destroy).
+    pub(crate) cached_png_frame: Arc<CachedPngSlot>,
     /// 此实例订阅的控制器事件。独立保存句柄，以便池条目替换后仍能解除旧订阅。
     pub controller_subscribers: Option<Arc<ControllerEventSubscribers>>,
     /// 当前控制器的配置（用于 ControllerPool 引用管理）
     pub controller_config: Option<ControllerConfig>,
+    /// Android 原生控制器绑定时的捕获后端标识（`LOCAL_SHIZUKU` / `LOCAL_ACCESSIBILITY` / `VIRTUAL_SHIZUKU`）
+    pub android_native_backend: Option<String>,
     pub tasker: Option<Tasker>,
     pub agent_clients: Vec<AgentClient>,
     pub agent_children: Vec<Child>,
@@ -768,11 +1419,348 @@ pub struct InstanceRuntime {
     pub run_completion: Arc<super::run_completion::RunCompletion>,
     /// MaaTaskId → 终态；不依赖可选的 UI selected_task_id 映射。
     pub task_results: HashMap<i64, TaskOutcome>,
+    /// MaaTaskId → 提交时的 entry 名（覆盖有映射和无映射任务，供终态缓存使用）。
+    pub task_entries: HashMap<i64, String>,
+    /// Bounded host-side terminal task status cache that survives `Tasker::clear_cache()`.
+    pub terminal_task_cache: TerminalTaskCache,
+    /// Marks that the current `Tasker` has executed/posted tasks whose native history should be cleared when idle.
+    pub needs_cache_clear: bool,
+    /// Ordered bundle paths successfully posted onto `self.resource` via `load_resource_impl`.
+    /// Re-posted lazily after idle `Resource::clear()` to evict PaddleOCR/ONNX sessions while
+    /// preserving pipeline JSON and custom actions/recognitions.
+    pub loaded_resource_bundle_paths: Vec<String>,
+    /// Suppresses internal `Resource.Loading.*` callback forwarding during silent idle OCR eviction.
+    pub suppress_resource_reload_events: Arc<std::sync::atomic::AtomicBool>,
+    /// Prevents overlapping idle OCR eviction attempts on the same instance.
+    pub ocr_eviction_in_progress: Arc<std::sync::atomic::AtomicBool>,
+    /// Marks that at least one task was submitted since the last idle OCR session eviction.
+    pub needs_ocr_eviction: bool,
+    /// Count of successful `Tasker::clear_cache()` executions on this instance.
+    pub cache_clear_count: AtomicU64,
+    /// Count of skipped `Tasker::clear_cache()` attempts (e.g. non-idle / stale generation / replaced Tasker).
+    pub cache_clear_skipped_count: AtomicU64,
+    /// Count of failed `Tasker::clear_cache()` calls (never fails business outcome, never retried in a loop).
+    pub cache_clear_failed_count: AtomicU64,
+    /// Count of successful idle `Resource::clear()` + lazy `post_bundle()` OCR session evictions.
+    pub ocr_eviction_count: AtomicU64,
+    /// Count of skipped idle OCR eviction attempts (e.g. non-idle / stale generation / missing paths).
+    pub ocr_eviction_skipped_count: AtomicU64,
+    /// Count of failed idle OCR eviction attempts (clear / post_bundle / wait failure).
+    pub ocr_eviction_failed_count: AtomicU64,
     /// A rejected post_task is part of this queue's result even without an ID.
     pub submission_failed: bool,
 }
 
 impl InstanceRuntime {
+    /// Record successfully posted resource bundle paths in load precedence order
+    /// (deduplicated so later re-posts keep the exact highest override precedence).
+    pub fn record_loaded_resource_bundles(&mut self, paths: &[String]) {
+        for path in paths {
+            let trimmed = path.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(existing_pos) = self
+                .loaded_resource_bundle_paths
+                .iter()
+                .position(|p| p == trimmed)
+            {
+                self.loaded_resource_bundle_paths.remove(existing_pos);
+            }
+            self.loaded_resource_bundle_paths
+                .push(trimmed.to_string());
+        }
+    }
+
+    /// Record metadata for a freshly accepted framework task ID.
+    pub fn record_task_submitted(&mut self, task_id: i64, entry: &str) {
+        self.terminal_task_cache.remove(task_id);
+        self.task_entries.insert(task_id, entry.to_string());
+        self.needs_cache_clear = true;
+        self.needs_ocr_eviction = true;
+    }
+
+    /// Record a resolved terminal status into the bounded host cache.
+    pub fn record_terminal_task(
+        &mut self,
+        task_id: i64,
+        status: TaskStatus,
+        entry: Option<String>,
+        reason: Option<&str>,
+        fgaa_completed: Option<bool>,
+    ) {
+        let entry = entry.or_else(|| self.task_entries.get(&task_id).cloned());
+        let generation = self.run_completion.generation();
+        self.terminal_task_cache.record(TerminalTaskRecord {
+            task_id,
+            status,
+            entry,
+            reason: reason.map(str::to_owned),
+            fgaa_completed,
+            generation,
+        });
+    }
+
+    /// True if host-authoritative state already knows `task_id` reached a terminal status.
+    pub fn has_terminal_task_status(&self, task_id: i64) -> bool {
+        self.task_run_state.user_cancelled_ids.contains(&task_id)
+            || self.task_run_state.fgaa_cancelled_ids.contains(&task_id)
+            || self.task_results.contains_key(&task_id)
+            || self.terminal_task_cache.contains(task_id)
+    }
+
+    /// Snapshot terminal statuses for every tracked ID in `pending_task_ids` / `task_ids`
+    /// (crucially including unmapped tasks with no `selected_task_id`) before `clear_cache()`
+    /// or fresh queue reset.
+    pub fn snapshot_pending_terminal_tasks<F>(
+        &mut self,
+        fallback_status: Option<(TaskStatus, &'static str)>,
+        mut query_native: F,
+    ) where
+        F: FnMut(i64) -> Option<NativeTaskSnapshot>,
+    {
+        let mut ids: Vec<i64> = self.task_run_state.pending_task_ids.clone();
+        for &id in &self.task_ids {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        for task_id in ids {
+            // Priority 1: explicit user stop (`user_cancelled_ids`) -> Stopped
+            if self.task_run_state.user_cancelled_ids.contains(&task_id) {
+                self.record_terminal_task(
+                    task_id,
+                    TaskStatus::Stopped,
+                    None,
+                    Some("user_cancelled"),
+                    None,
+                );
+                continue;
+            }
+            // Priority 2: FGAA queue failure (`fgaa_cancelled_ids`) -> Failed
+            if self.task_run_state.fgaa_cancelled_ids.contains(&task_id) {
+                self.record_terminal_task(
+                    task_id,
+                    TaskStatus::Failed,
+                    None,
+                    Some("fgaa_cancelled"),
+                    Some(false),
+                );
+                continue;
+            }
+            // Priority 3: authoritative Cancelled in `task_results`
+            if self.task_results.get(&task_id) == Some(&TaskOutcome::Cancelled) {
+                self.record_terminal_task(
+                    task_id,
+                    TaskStatus::Cancelled,
+                    None,
+                    Some("task_cancelled"),
+                    None,
+                );
+                continue;
+            }
+            // Priority 4 & 5: inspect native detail when available before `clear_cache()`
+            if let Some(native) = query_native(task_id) {
+                let is_fgaa = crate::fgaa_queue::is_fgaa_entry(&native.entry);
+                match native.status {
+                    maa_framework::MaaStatus::SUCCEEDED if is_fgaa && !native.fgaa_completed => {
+                        self.record_terminal_task(
+                            task_id,
+                            TaskStatus::Failed,
+                            Some(native.entry),
+                            Some("fgaa_incomplete"),
+                            Some(false),
+                        );
+                        continue;
+                    }
+                    maa_framework::MaaStatus::SUCCEEDED => {
+                        self.record_terminal_task(
+                            task_id,
+                            TaskStatus::Succeeded,
+                            Some(native.entry),
+                            Some("native_succeeded"),
+                            is_fgaa.then_some(true),
+                        );
+                        continue;
+                    }
+                    maa_framework::MaaStatus::CANCELLED => {
+                        self.record_terminal_task(
+                            task_id,
+                            TaskStatus::Cancelled,
+                            Some(native.entry),
+                            Some("native_cancelled"),
+                            None,
+                        );
+                        continue;
+                    }
+                    maa_framework::MaaStatus::FAILED => {
+                        self.record_terminal_task(
+                            task_id,
+                            TaskStatus::Failed,
+                            Some(native.entry),
+                            Some("native_failed"),
+                            is_fgaa.then_some(false),
+                        );
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            // Fallback to host-recorded `task_results`
+            if let Some(outcome) = self.task_results.get(&task_id).copied() {
+                let (status, reason) = match outcome {
+                    TaskOutcome::Succeeded => (TaskStatus::Succeeded, "recorded_succeeded"),
+                    TaskOutcome::Failed => (TaskStatus::Failed, "recorded_failed"),
+                    TaskOutcome::Cancelled => (TaskStatus::Cancelled, "recorded_cancelled"),
+                };
+                self.record_terminal_task(task_id, status, None, Some(reason), None);
+                continue;
+            }
+            // Optional fallback for remaining pending/running tasks during stop/cleanup.
+            if let Some((status, reason)) = fallback_status {
+                self.record_terminal_task(task_id, status, None, Some(reason), None);
+            }
+        }
+    }
+
+    /// Resolve a task's status preserving exact 5-step priority and reading bounded host
+    /// terminal cache first so late queries after `Tasker::clear_cache()` stay accurate.
+    pub fn resolve_task_status_with<F>(
+        &self,
+        task_id: i64,
+        query_native: F,
+    ) -> Result<TaskStatus, String>
+    where
+        F: FnOnce() -> Result<Option<NativeTaskSnapshot>, String>,
+    {
+        // Priority 1: `user_cancelled_ids` -> Stopped
+        if self.task_run_state.user_cancelled_ids.contains(&task_id) {
+            return Ok(TaskStatus::Stopped);
+        }
+        // Priority 2: `fgaa_cancelled_ids` -> Failed
+        if self.task_run_state.fgaa_cancelled_ids.contains(&task_id) {
+            return Ok(TaskStatus::Failed);
+        }
+        // Priority 3: `task_results[id] == Cancelled` -> Cancelled
+        if self.task_results.get(&task_id) == Some(&TaskOutcome::Cancelled) {
+            return Ok(TaskStatus::Cancelled);
+        }
+        // Bounded host terminal cache survives `Tasker::clear_cache()` and consecutive runs.
+        if let Some(record) = self.terminal_task_cache.get(task_id) {
+            return Ok(record.resolved_status());
+        }
+        // Priority 4 & 5: native detail (or fallback to recorded `task_results` if native cleared).
+        let detail = query_native()?;
+        let status = detail
+            .as_ref()
+            .map(|d| d.status)
+            .unwrap_or(maa_framework::MaaStatus::INVALID);
+        let result = match status {
+            maa_framework::MaaStatus::PENDING => TaskStatus::Pending,
+            maa_framework::MaaStatus::RUNNING => TaskStatus::Running,
+            maa_framework::MaaStatus::SUCCEEDED
+                if detail.as_ref().is_some_and(|d| {
+                    crate::fgaa_queue::is_fgaa_entry(&d.entry) && !d.fgaa_completed
+                }) =>
+            {
+                TaskStatus::Failed
+            }
+            maa_framework::MaaStatus::SUCCEEDED => TaskStatus::Succeeded,
+            maa_framework::MaaStatus::CANCELLED => TaskStatus::Cancelled,
+            _ => match self.task_results.get(&task_id) {
+                Some(TaskOutcome::Succeeded) => TaskStatus::Succeeded,
+                Some(TaskOutcome::Cancelled) => TaskStatus::Cancelled,
+                Some(TaskOutcome::Failed) | None => TaskStatus::Failed,
+            },
+        };
+        Ok(result)
+    }
+
+    /// Poll or cancel an Android overlay `FGAA_Detect` task.
+    /// Reads bounded host terminal cache first so finished/cleared tasks return `Ok(false)` cleanly
+    /// and never cancel a subsequent task.
+    pub fn poll_detection_with<FDetail, FStop>(
+        &mut self,
+        task_id: i64,
+        cancel: bool,
+        query_native: FDetail,
+        post_stop: FStop,
+    ) -> Result<bool, String>
+    where
+        FDetail: FnOnce() -> Result<Option<NativeTaskSnapshot>, String>,
+        FStop: FnOnce() -> Result<(), String>,
+    {
+        if self.has_terminal_task_status(task_id) {
+            return Ok(false);
+        }
+        let detail = query_native()?;
+        let active = detail.as_ref().is_some_and(|d| {
+            d.status == maa_framework::MaaStatus::PENDING
+                || d.status == maa_framework::MaaStatus::RUNNING
+        });
+        if cancel
+            && active
+            && detail.as_ref().is_some_and(|d| d.entry == "FGAA_Detect")
+            && self.task_ids.last() == Some(&task_id)
+        {
+            post_stop()?;
+            crate::task_cancellation::mark_single_requested(&mut self.task_run_state, task_id);
+            self.record_terminal_task(
+                task_id,
+                TaskStatus::Stopped,
+                Some("FGAA_Detect".to_string()),
+                Some("detection_cancelled"),
+                None,
+            );
+            self.needs_cache_clear = true;
+        }
+        Ok(active)
+    }
+
+    /// Apply FGAA failure-propagation abort state after `post_stop()`, snapshot terminal records
+    /// into the bounded host cache, mark `needs_cache_clear`, and schedule `RunCompletion`.
+    pub(super) fn abort_fgaa_queue_state(
+        &mut self,
+        task_id: i64,
+        entry: Option<String>,
+        fgaa_completed: Option<bool>,
+    ) -> Option<(Option<Tasker>, Arc<super::run_completion::RunCompletion>)> {
+        let aborted_ids = crate::fgaa_queue::abort_with_results(
+            &mut self.task_run_state,
+            &self.task_results,
+            task_id,
+        );
+        if aborted_ids.is_empty() {
+            return None;
+        }
+        self.task_results.insert(task_id, TaskOutcome::Failed);
+        let reason = if fgaa_completed == Some(false) {
+            "fgaa_incomplete"
+        } else {
+            "fgaa_aborted"
+        };
+        self.record_terminal_task(
+            task_id,
+            TaskStatus::Failed,
+            entry,
+            Some(reason),
+            fgaa_completed.or(Some(false)),
+        );
+        for aborted_id in aborted_ids {
+            if aborted_id != task_id {
+                self.record_terminal_task(
+                    aborted_id,
+                    TaskStatus::Failed,
+                    None,
+                    Some("fgaa_cancelled"),
+                    Some(false),
+                );
+            }
+        }
+        self.needs_cache_clear = true;
+        self.begin_completion(false)
+    }
+
     /// Start a new framework queue after idle, including raw tasks and appends
     /// admitted only after the previous completion worker finished.
     pub fn prepare_submission(&mut self, reset_state: bool) -> Result<bool, String> {
@@ -796,10 +1784,13 @@ impl InstanceRuntime {
             }
             return Ok(false);
         }
+        // Preserve already-resolved terminal statuses before clearing the previous queue's state.
+        self.snapshot_pending_terminal_tasks(None, |_| None);
         self.stop_in_progress = false;
         self.stop_started_at = None;
         self.task_ids.clear();
         self.task_results.clear();
+        self.task_entries.clear();
         self.submission_failed = false;
         self.task_run_state.pending_task_ids.clear();
         self.task_run_state.mappings.clear();
@@ -850,6 +1841,13 @@ impl InstanceRuntime {
                 *status = "cancelled".to_string();
             }
         }
+        self.snapshot_pending_terminal_tasks(
+            Some((TaskStatus::Cancelled, "stop_requested")),
+            |_| None,
+        );
+        if self.tasker.is_some() {
+            self.needs_cache_clear = true;
+        }
         self.begin_completion(false)
     }
 
@@ -859,6 +1857,10 @@ impl InstanceRuntime {
         &mut self,
         succeeded: bool,
     ) -> Option<(Option<Tasker>, Arc<super::run_completion::RunCompletion>)> {
+        self.snapshot_pending_terminal_tasks(None, |_| None);
+        if self.tasker.is_some() && !self.task_run_state.pending_task_ids.is_empty() {
+            self.needs_cache_clear = true;
+        }
         self.task_run_state.overall_status =
             Some(if succeeded { "Succeeded" } else { "Failed" }.to_string());
         self.task_ids.clear();
@@ -887,7 +1889,7 @@ impl InstanceRuntime {
     pub fn validate_native_capture(&self) -> Result<(), String> {
         #[cfg(target_os = "android")]
         if let Some(ControllerConfig::AndroidNative { capture_session, .. }) = &self.controller_config {
-            if crate::fgaa_android_frames::native_snapshot().map(|(session, _, _, _, _)| session) != Some(*capture_session) {
+            if crate::fgaa_android_frames::native_snapshot().map(|snap| snap.session) != Some(*capture_session) {
                 return Err("Android capture stopped or session changed; reconnect the controller".into());
             }
         }
@@ -902,6 +1904,15 @@ impl InstanceRuntime {
         #[cfg(target_os = "android")]
         if let Some(ControllerConfig::AndroidNative { capture_session, .. }) = &self.controller_config {
             let _ = crate::fgaa_android_runtime::revoke_input(*capture_session);
+        }
+    }
+
+    /// RC-08: Fence in-flight native input touches on task stop/cancel without clearing
+    /// `bound_session`, keeping `validate_native_capture()` and `controller_connected()` true.
+    pub fn fence_native_input(&self) {
+        #[cfg(target_os = "android")]
+        if let Some(ControllerConfig::AndroidNative { capture_session, .. }) = &self.controller_config {
+            let _ = crate::fgaa_android_runtime::fence_input(*capture_session);
         }
     }
 }
@@ -938,6 +1949,7 @@ impl Drop for InstanceRuntime {
         if let Some(tasker) = self.tasker.take() {
             drop(tasker);
         }
+        self.cached_png_frame.clear();
         if let Some(controller) = self.controller.take() {
             drop(controller);
         }

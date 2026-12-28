@@ -13,8 +13,14 @@ use tauri::{
 /// 全局设置：关闭时是否最小化到托盘
 static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(false);
 
+/// 主窗口当前是否处于隐藏到系统托盘状态（用于桌面端后台日志合批节流）
+static MAIN_WINDOW_HIDDEN_TO_TRAY: AtomicBool = AtomicBool::new(false);
+
 /// 全局托盘图标引用，用于动态更新图标
 static TRAY_ICON: OnceLock<Mutex<Option<TrayIcon>>> = OnceLock::new();
+
+/// 前端宿主窗口可见性同步事件（弥补 Windows WebView2 `SetIsVisible(false)` 不稳定触发 `document.visibilityState` 的限制）
+pub(crate) const HOST_VISIBILITY_EVENT: &str = "mxu-host-visibility";
 
 /// 设置最小化到托盘选项
 pub fn set_minimize_to_tray(enabled: bool) {
@@ -24,6 +30,16 @@ pub fn set_minimize_to_tray(enabled: bool) {
 /// 获取最小化到托盘选项
 pub fn get_minimize_to_tray() -> bool {
     MINIMIZE_TO_TRAY.load(Ordering::SeqCst)
+}
+
+/// 更新主窗口隐藏到托盘状态
+pub(crate) fn set_main_window_hidden_to_tray(hidden: bool) {
+    MAIN_WINDOW_HIDDEN_TO_TRAY.store(hidden, Ordering::Release);
+}
+
+/// 查询主窗口当前是否隐藏到托盘
+pub(crate) fn is_main_window_hidden_to_tray() -> bool {
+    MAIN_WINDOW_HIDDEN_TO_TRAY.load(Ordering::Acquire)
 }
 
 pub(crate) fn tray_menu_labels(lang: AppLang) -> (&'static str, &'static str, &'static str, &'static str) {
@@ -129,12 +145,28 @@ pub fn init_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn set_windows_webview_visible(window: &tauri::WebviewWindow, visible: bool) {
+    let webview: &tauri::Webview<Wry> = window.as_ref();
+    let res = if visible {
+        webview.show()
+    } else {
+        webview.hide()
+    };
+    if let Err(err) = res {
+        log::warn!("[tray] WebView2 set_visible({visible}) failed: {err}");
+    }
+}
+
 /// 显示主窗口
 pub(crate) fn show_main_window(app: &AppHandle) {
+    set_main_window_hidden_to_tray(false);
     let Some(window) = app.get_webview_window("main") else {
         log::warn!("Cannot restore main window: window not found");
         return;
     };
+    #[cfg(target_os = "windows")]
+    set_windows_webview_visible(&window, true);
     // One failed operation must not prevent the remaining restore steps.
     if let Err(error) = window.show() {
         log::warn!("Failed to show main window: {error}");
@@ -145,15 +177,45 @@ pub(crate) fn show_main_window(app: &AppHandle) {
     if let Err(error) = window.set_focus() {
         log::warn!("Failed to focus main window: {error}");
     }
+    let _ = window.emit(HOST_VISIBILITY_EVENT, true);
 }
 
 /// 处理窗口关闭请求，返回 true 表示应该阻止关闭（最小化到托盘）
 pub fn handle_close_requested(app: &AppHandle) -> bool {
     if get_minimize_to_tray() {
+        set_main_window_hidden_to_tray(true);
         // 最小化到托盘而不是关闭
         if let Some(window) = app.get_webview_window("main") {
+            // PC-#10: On Windows WebView2, Win32 SW_HIDE (and even SetIsVisible(false) alone)
+            // does not reliably transition `document.visibilityState` to `"hidden"`.
+            // Emit `mxu-host-visibility(false)` first (unsubscribing preview streams, pausing
+            // visibility-gated timers & CSS animations while keeping Tauri IPC and
+            // `runHistoryService` 100% live), hide the top-level window BEFORE hiding the child
+            // WebView2 HWND (hiding the child HWND first shifts Win32 focus back to the parent
+            // HWND and triggers a spurious `WindowEvent::Focused(true)`), then hide WebView2.
+            let _ = window.emit(HOST_VISIBILITY_EVENT, false);
             let _ = window.hide();
+            #[cfg(target_os = "windows")]
+            set_windows_webview_visible(&window, false);
         }
+        // B3 + PC-#5 + PC-#6: Release idle ~163 MiB Chaldea RawLookupCache and ~15-25 MiB
+        // INDEX_STORE/CORE_SECTION_BYTES_STORE off the UI thread when minimized to tray,
+        // then trim the Windows working set (rate-limited).
+        std::thread::spawn(|| {
+            let evicted_lookup =
+                crate::chaldea_data::evict_raw_lookup_if_idle("desktop_minimize_to_tray");
+            let evicted_index =
+                crate::chaldea_data::evict_index_and_core_if_idle("desktop_minimize_to_tray");
+            if evicted_lookup || evicted_index {
+                log::info!(
+                    "[tray] Minimized-to-tray eviction: raw_lookup={evicted_lookup} index_and_core={evicted_index}"
+                );
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let _ = crate::commands::utils::trim_windows_working_set_if_due();
+            }
+        });
         true // 阻止关闭
     } else {
         false // 允许关闭

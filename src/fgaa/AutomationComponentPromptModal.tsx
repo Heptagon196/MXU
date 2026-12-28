@@ -1,6 +1,6 @@
-import { Download, Loader2, Settings2, X } from 'lucide-react';
+import { Download, Loader2, Settings2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { ModalDialog } from '@/components/ui/Modal';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import {
   formatBytesMiB,
   formatSpeed,
@@ -35,32 +35,20 @@ export function AutomationComponentPromptModal({
       open={promptOpen}
       onClose={closePrompt}
       ariaLabelledBy="automation-component-prompt-title"
+      mobileVariant="sheet"
       panelClassName="max-w-md"
     >
-      <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2
-              id="automation-component-prompt-title"
-              className="text-base font-semibold text-text-primary"
-            >
-              {t('automationComponent.promptTitle')}
-            </h2>
-            <p className="mt-1 text-xs text-text-secondary">
-              {promptReason || t('automationComponent.promptDefaultReason')}
-            </p>
-          </div>
-          <button
-            type="button"
-            aria-label={t('skill.cancel')}
-            onClick={closePrompt}
-            className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 items-center justify-center rounded-lg p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+      <ModalHeader
+        icon={<Download className="h-4 w-4" aria-hidden="true" />}
+        title={t('automationComponent.promptTitle')}
+        titleId="automation-component-prompt-title"
+        subtitle={promptReason || t('automationComponent.promptDefaultReason')}
+        onClose={closePrompt}
+        closeLabel={t('skill.cancel')}
+      />
 
-        <dl className="grid grid-cols-2 gap-2 rounded-xl bg-bg-primary p-3 text-xs">
+      <ModalBody className="space-y-4">
+        <dl className="grid grid-cols-2 gap-2 rounded-xl border border-border/70 bg-bg-primary p-3 text-xs">
           <div>
             <dt className="text-text-muted">{t('automationComponent.estimatedDownload')}</dt>
             <dd className="mt-0.5 font-mono font-medium text-text-primary">
@@ -104,56 +92,58 @@ export function AutomationComponentPromptModal({
         {lastMessage && (
           <p
             role="status"
-            className="max-h-28 overflow-y-auto rounded-lg bg-bg-primary px-3 py-2 text-xs text-text-secondary [overflow-wrap:anywhere]"
+            className="max-h-28 overflow-y-auto rounded-xl border border-border/70 bg-bg-primary px-3 py-2 text-xs text-text-secondary [overflow-wrap:anywhere]"
           >
             {lastMessage}
           </p>
         )}
+      </ModalBody>
 
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-          {!busy ? (
-            <>
-              <button
-                type="button"
-                onClick={closePrompt}
-                className="min-h-[40px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-bg-hover"
-              >
-                {t('automationComponent.later')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  closePrompt();
-                  onOpenSettings();
-                }}
-                className="min-h-[40px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover"
-              >
-                <Settings2 className="mr-1 inline h-3.5 w-3.5" />
-                {t('automationComponent.offlineOrAccelSettings')}
-              </button>
-              <button
-                type="button"
-                onClick={() => void startInstall()}
-                className="min-h-[40px] sm:min-h-0 rounded-lg accent-action px-3.5 py-1.5 text-xs font-medium"
-              >
-                <Download className="mr-1 inline h-3.5 w-3.5" />
+      <ModalFooter className="flex-wrap">
+        {!busy ? (
+          <>
+            <button
+              type="button"
+              onClick={closePrompt}
+              className="min-h-[40px] sm:min-h-[36px] rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              {t('automationComponent.later')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                closePrompt();
+                onOpenSettings();
+              }}
+              className="inline-flex min-h-[40px] sm:min-h-[36px] items-center gap-1 rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Settings2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('automationComponent.offlineOrAccelSettings')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void startInstall()}
+              className="inline-flex min-h-[40px] sm:min-h-[36px] items-center gap-1 rounded-xl accent-action px-3.5 py-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>
                 {status?.hasResumableCache
                   ? t('automationComponent.resumeDownload')
                   : t('automationComponent.downloadNow')}
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void cancelInstall()}
-              className="min-h-[40px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover"
-            >
-              <Loader2 className="mr-1 inline h-3.5 w-3.5 animate-spin" />
-              {t('automationComponent.cancelKeepBreakpoint')}
+              </span>
             </button>
-          )}
-        </div>
-      </div>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void cancelInstall()}
+            className="inline-flex min-h-[40px] sm:min-h-[36px] items-center gap-1 rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+            <span>{t('automationComponent.cancelKeepBreakpoint')}</span>
+          </button>
+        )}
+      </ModalFooter>
     </ModalDialog>
   );
 }

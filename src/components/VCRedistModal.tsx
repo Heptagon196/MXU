@@ -1,8 +1,9 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { X, AlertTriangle, Loader2, CheckCircle, XCircle } from 'lucide-react';
+import { AlertTriangle, Loader2, CheckCircle, XCircle } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import { getCacheDir, joinPath } from '@/utils/paths';
 import { loggers } from '@/utils/logger';
 
@@ -47,6 +48,7 @@ interface VCRedistModalProps {
 
 export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
   const { t } = useTranslation();
+  const titleId = useId();
   const [status, setStatus] = useState<Status>('downloading');
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -168,162 +170,148 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
     }
   }, [show]);
 
-  if (!show) return null;
-
   const isProcessing = status === 'downloading' || status === 'installing' || status === 'retrying';
   const canClose = !isProcessing;
+  const showFooter = status === 'download_failed' || status === 'success' || status === 'failed';
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm animate-in fade-in duration-200"
-      onClick={canClose ? onClose : undefined}
+    <ModalDialog
+      open={show}
+      onClose={onClose}
+      ariaLabelledBy={titleId}
+      closeOnBackdrop={canClose}
+      closeOnEscape={canClose}
+      panelClassName="max-w-md"
     >
-      <div
-        className="mxu-overlay-surface w-full max-w-md mx-4 bg-bg-secondary rounded-xl shadow-2xl border border-border overflow-hidden animate-in zoom-in-95 duration-200"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* 标题栏 */}
-        <div className="flex items-center justify-between px-4 py-3 bg-bg-tertiary border-b border-border">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-warning" />
-            <span className="text-sm font-medium text-text-primary">
-              {t('vcredist.title', '缺少运行库')}
+      <ModalHeader
+        titleId={titleId}
+        title={t('vcredist.title', '缺少运行库')}
+        icon={<AlertTriangle className="h-4 w-4" />}
+        iconClassName="bg-warning/15 text-warning"
+        onClose={canClose ? onClose : undefined}
+        closeLabel={t('common.close')}
+      />
+
+      <ModalBody className="space-y-4">
+        <div className="text-sm text-text-secondary">
+          <p>
+            {t(
+              'vcredist.description',
+              'MaaFramework 需要 Microsoft Visual C++ 运行库才能正常工作。',
+            )}
+          </p>
+        </div>
+
+        {status === 'downloading' && (
+          <div role="status" className="space-y-3">
+            <div className="flex items-center gap-2 text-sm text-text-primary">
+              <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+              <span>{t('vcredist.downloading', '正在下载运行库...')}</span>
+            </div>
+            {downloadProgress && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs text-text-muted">
+                  <span className="font-mono">
+                    {formatSize(downloadProgress.downloaded_size)} /{' '}
+                    {formatSize(downloadProgress.total_size)}
+                  </span>
+                  <span className="font-mono">{formatSpeed(downloadProgress.speed)}</span>
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-bg-tertiary">
+                  <div
+                    className="h-full bg-accent transition-all duration-300"
+                    style={{ width: `${downloadProgress.progress}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {status === 'download_failed' && error && (
+          <div role="alert" className="space-y-3">
+            <div className="flex items-center gap-2 rounded-xl border border-error/30 bg-error/10 p-3 text-error">
+              <XCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <span className="text-sm">{t('vcredist.downloadFailed', '下载失败')}</span>
+            </div>
+            <p className="break-words text-xs text-text-muted">{error}</p>
+          </div>
+        )}
+
+        {status === 'installing' && (
+          <div role="status" className="flex items-center gap-2 text-sm text-text-primary">
+            <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+            <span>
+              {t('vcredist.waitingInstall', '正在等待安装完成，请在弹出的安装程序中完成安装...')}
             </span>
           </div>
-          {canClose && (
-            <button
-              onClick={onClose}
-              className="p-1.5 rounded-lg hover:bg-bg-hover transition-colors"
-            >
-              <X className="w-4 h-4 text-text-muted" />
-            </button>
-          )}
-        </div>
+        )}
 
-        {/* 内容区 */}
-        <div className="p-4 space-y-4">
-          {/* 说明文字 */}
-          <div className="text-sm text-text-secondary">
-            <p>
-              {t(
-                'vcredist.description',
-                'MaaFramework 需要 Microsoft Visual C++ 运行库才能正常工作。',
-              )}
+        {status === 'retrying' && (
+          <div role="status" className="flex items-center gap-2 text-sm text-text-primary">
+            <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+            <span>{t('vcredist.retrying', '正在重新加载...')}</span>
+          </div>
+        )}
+
+        {status === 'success' && (
+          <div
+            role="status"
+            className="flex items-center gap-2 rounded-xl bg-success/10 p-3 text-success"
+          >
+            <CheckCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
+            <span className="text-sm">{t('vcredist.success', '运行库安装成功！')}</span>
+          </div>
+        )}
+
+        {status === 'failed' && (
+          <div role="alert" className="space-y-3">
+            <div className="flex items-center gap-2 rounded-xl border border-warning/30 bg-warning/10 p-3 text-warning">
+              <AlertTriangle className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <span className="text-sm">{error}</span>
+            </div>
+            <p className="text-xs text-text-muted">
+              {t('vcredist.restartHint', '如果问题仍然存在，请重启电脑后再试。')}
             </p>
           </div>
+        )}
+      </ModalBody>
 
-          {/* 下载中 */}
-          {status === 'downloading' && (
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 text-sm text-text-primary">
-                <Loader2 className="w-4 h-4 animate-spin text-accent" />
-                <span>{t('vcredist.downloading', '正在下载运行库...')}</span>
-              </div>
-              {downloadProgress && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs text-text-muted">
-                    <span>
-                      {formatSize(downloadProgress.downloaded_size)} /{' '}
-                      {formatSize(downloadProgress.total_size)}
-                    </span>
-                    <span>{formatSpeed(downloadProgress.speed)}</span>
-                  </div>
-                  <div className="h-2 bg-bg-tertiary rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-accent transition-all duration-300"
-                      style={{ width: `${downloadProgress.progress}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* 下载失败 */}
-          {status === 'download_failed' && error && (
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 p-3 bg-error/10 text-error rounded-lg">
-                <XCircle className="w-5 h-5 shrink-0" />
-                <span className="text-sm">{t('vcredist.downloadFailed', '下载失败')}</span>
-              </div>
-              <p className="text-xs text-text-muted">{error}</p>
-            </div>
-          )}
-
-          {/* 等待安装 */}
-          {status === 'installing' && (
-            <div className="flex items-center gap-2 text-sm text-text-primary">
-              <Loader2 className="w-4 h-4 animate-spin text-accent" />
-              <span>
-                {t('vcredist.waitingInstall', '正在等待安装完成，请在弹出的安装程序中完成安装...')}
-              </span>
-            </div>
-          )}
-
-          {/* 重试加载 */}
-          {status === 'retrying' && (
-            <div className="flex items-center gap-2 text-sm text-text-primary">
-              <Loader2 className="w-4 h-4 animate-spin text-accent" />
-              <span>{t('vcredist.retrying', '正在重新加载...')}</span>
-            </div>
-          )}
-
-          {/* 成功 */}
-          {status === 'success' && (
-            <div className="flex items-center gap-2 p-3 bg-success/10 text-success rounded-lg">
-              <CheckCircle className="w-5 h-5" />
-              <span className="text-sm">{t('vcredist.success', '运行库安装成功！')}</span>
-            </div>
-          )}
-
-          {/* 最终失败 */}
-          {status === 'failed' && (
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 p-3 bg-warning/10 text-warning rounded-lg">
-                <AlertTriangle className="w-5 h-5 shrink-0" />
-                <span className="text-sm">{error}</span>
-              </div>
-              <p className="text-xs text-text-muted">
-                {t('vcredist.restartHint', '如果问题仍然存在，请重启电脑后再试。')}
-              </p>
-            </div>
-          )}
-        </div>
-
-        {/* 底部按钮 */}
-        <div className="flex items-center justify-end gap-2 px-4 py-3 bg-bg-tertiary border-t border-border">
-          {/* 下载失败 - 重试按钮 */}
+      {showFooter && (
+        <ModalFooter>
           {status === 'download_failed' && (
             <>
               <button
+                type="button"
                 onClick={onClose}
-                className="px-4 py-2 text-sm text-text-secondary hover:bg-bg-hover rounded-lg transition-colors"
+                className="min-h-[38px] rounded-xl border border-border bg-bg-primary/80 px-4 py-2 text-sm font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
               >
                 {t('common.close', '关闭')}
               </button>
               <button
+                type="button"
                 onClick={() => {
                   hasStarted.current = false;
-                  runAutoProcess();
+                  void runAutoProcess();
                 }}
-                className="px-4 py-2 text-sm accent-action rounded-lg transition-colors"
+                className="accent-action min-h-[38px] rounded-xl px-4 py-2 text-sm font-medium transition-colors"
               >
                 {t('vcredist.retry', '重试')}
               </button>
             </>
           )}
 
-          {/* 成功或最终失败 - 关闭按钮 */}
           {(status === 'success' || status === 'failed') && (
             <button
+              type="button"
               onClick={onClose}
-              className="px-4 py-2 text-sm accent-action rounded-lg transition-colors"
+              className="accent-action min-h-[38px] rounded-xl px-4 py-2 text-sm font-medium transition-colors"
             >
               {t('common.confirm', '确定')}
             </button>
           )}
-        </div>
-      </div>
-    </div>
+        </ModalFooter>
+      )}
+    </ModalDialog>
   );
 }

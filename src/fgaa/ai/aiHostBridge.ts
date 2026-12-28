@@ -27,6 +27,14 @@ import {
   waitForResResult,
 } from '@/components/connection/callbackCache';
 import { useShellNavigationStore } from '../shellNavigationStore';
+import {
+  useChaldeaDataStore,
+  type WikiIndexSection,
+} from '../chaldea/chaldeaDataStore';
+import {
+  subscribeNavigationCatalog,
+  useNavigationCatalogStore,
+} from '../navigation/navigationCatalogStore';
 import { notifySyncDirty } from '../sync/syncCoordinator';
 import { useBattleStore } from '../battleStore';
 import { useBattleCollectionsStore } from '../ugc/battleCollectionsStore';
@@ -57,11 +65,17 @@ import { tai } from './aiLocaleText';
 import { ArtifactStore } from './artifactStore';
 import { ChatSessionStore } from './chatSessionStore';
 import {
+  notifyReclaimGuardChange,
+  registerActiveAiStreamProbe,
+  registerMemoryTrimHandler,
+} from '@/utils/memoryTrim';
+import {
   aiRegionToChaldeaRegion,
   createLiveChaldeaDataProvider,
   type ServantGrowthTable,
 } from './chaldeaDataAdapter';
 import { createFgaaAiRuntime, type FgaaAiRuntimeBundle } from './createFgaaAiRuntime';
+import type { WikiIndexProvider } from './wikiFilterTools';
 import { IncidentRecorder } from './incidentRecorder';
 import { HostInteractionManager, type DeviceCapabilityContext } from './interactionTools';
 import { LongTermPlanStore, type EventScheduleItem } from './longTermPlanner';
@@ -121,6 +135,29 @@ export const sharedChatSessionStore = new ChatSessionStore({
   persistence: sharedAiPersistence,
 });
 export const sharedAccountScanReviewStore = new AccountScanReviewStore();
+
+registerActiveAiStreamProbe(() => sharedChatSessionStore.hasActiveStreams());
+let lastReportedAiStreamActive = sharedChatSessionStore.hasActiveStreams();
+sharedChatSessionStore.subscribe(() => {
+  const nextActive = sharedChatSessionStore.hasActiveStreams();
+  if (nextActive !== lastReportedAiStreamActive) {
+    lastReportedAiStreamActive = nextActive;
+    notifyReclaimGuardChange();
+  }
+});
+registerMemoryTrimHandler(({ android, battleRunning }) => {
+  sharedArtifactStore.trim(android || battleRunning ? 32 : 64);
+  const store = useAppStore.getState();
+  const { scope } = resolveActiveProfileScope({
+    instances: store.instances,
+    activeInstanceId: store.activeInstanceId,
+  });
+  sharedChatSessionStore.trimMemory({
+    keepScope: scope,
+    maxTotalPreviewBytes: 0,
+    maxSessions: android || battleRunning ? 24 : 48,
+  });
+});
 
 export interface ChaldeaLocalReadinessPayload {
   ready: boolean;
@@ -1038,6 +1075,7 @@ function createLiveCommunityTeamsProvider(): CommunityTeamsProvider {
 
 let sharedRuntime: FgaaAiRuntimeBundle | null = null;
 let runtimeStoreUnsubscribe: (() => void) | null = null;
+let navCatalogUnsubscribe: (() => void) | null = null;
 
 function syncAccountScanLongTaskFromRun(run: RuntimeRun, staged: AccountScanDraft): void {
   const activeScanTasks = sharedLongTaskCenter
@@ -1109,6 +1147,59 @@ function ensureRuntimeEventSubscriptions(rt: FgaaAiRuntimeBundle): void {
   });
 }
 
+function createLiveWikiIndexProvider(): WikiIndexProvider {
+  return {
+    ensureWikiIndex: async (sections: readonly WikiIndexSection[], signal?: AbortSignal) => {
+      if (signal?.aborted) {
+        return {
+          index: null,
+          status: 'service_unavailable',
+          errorMessage: tai('ai.rt.tool.cancelled', '工具调用已取消'),
+        };
+      }
+      const uniqueSections: WikiIndexSection[] = ['core'];
+      for (const sec of sections) {
+        if (!uniqueSections.includes(sec)) uniqueSections.push(sec);
+      }
+      const store = useChaldeaDataStore.getState();
+      try {
+        if (!store.wikiIndex || !store.loadedSections.core) {
+          await store.ensureSection('core');
+        }
+        if (signal?.aborted) {
+          return {
+            index: null,
+            status: 'service_unavailable',
+            errorMessage: tai('ai.rt.tool.cancelled', '工具调用已取消'),
+          };
+        }
+        for (const sec of uniqueSections) {
+          if (sec === 'core') continue;
+          const cur = useChaldeaDataStore.getState();
+          if (!cur.loadedSections[sec]) {
+            await cur.ensureSection(sec);
+          }
+        }
+      } catch {
+        // Handled cleanly below based on store state & local readiness probe.
+      }
+      const latest = useChaldeaDataStore.getState();
+      if (latest.wikiIndex && (latest.loadedSections.core || latest.wikiIndex.servants.length > 0)) {
+        return { index: latest.wikiIndex, status: 'ok' };
+      }
+      const readiness = await probeChaldeaLocalReadiness().catch(() => ({
+        downloaded: false,
+        stale: false,
+      }));
+      return {
+        index: null,
+        status: readiness.downloaded ? 'service_unavailable' : 'not_downloaded',
+        errorMessage: latest.sectionErrors.core ?? undefined,
+      };
+    },
+  };
+}
+
 export function getSharedAiRuntime(): FgaaAiRuntimeBundle {
   if (!sharedRuntime) {
     setDefaultCommunityTeamsProvider(createLiveCommunityTeamsProvider());
@@ -1124,6 +1215,7 @@ export function getSharedAiRuntime(): FgaaAiRuntimeBundle {
       interactionManager: sharedInteractionManager,
       persistence: sharedAiPersistence,
       chaldeaProvider: liveChaldea,
+      wikiIndexProvider: createLiveWikiIndexProvider(),
       plannerDatasetProvider: async (region) => {
         const loaded = await loadLiveAiPlannerDataset(region);
         return loaded?.dataset ?? null;
@@ -1138,6 +1230,18 @@ export function getSharedAiRuntime(): FgaaAiRuntimeBundle {
     });
     sharedRuntime.memoryStore.attachPersistence(sharedAiPersistence);
     sharedRuntime.snapshotStore.attachPersistence(sharedAiPersistence);
+    sharedRuntime.dailyManager.attachNavigationCatalogProvider(
+      () => useNavigationCatalogStore.getState().snapshot,
+    );
+    const existingCatalog = useNavigationCatalogStore.getState().snapshot;
+    if (existingCatalog) {
+      sharedRuntime.dailyManager.syncFromNavigationCatalog(existingCatalog);
+    }
+    if (!navCatalogUnsubscribe) {
+      navCatalogUnsubscribe = subscribeNavigationCatalog((snapshot) => {
+        sharedRuntime?.dailyManager.syncFromNavigationCatalog(snapshot);
+      });
+    }
     ensureRuntimeEventSubscriptions(sharedRuntime);
     void syncExternalSkillsToCatalog(sharedRuntime.orchestrator.catalog);
   }

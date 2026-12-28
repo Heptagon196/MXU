@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 pub const COMPONENT_ID: &str = "automation-core";
 pub const MAA_VERSION: &str = "v6.1.0-rc.1";
@@ -1262,20 +1262,25 @@ fn verify_version_dir(version_dir: &Path) -> (bool, Vec<String>, Vec<String>) {
     (ok, missing, corrupt)
 }
 
-/// Resolve the active Automation Component's `maafw` library directory using fast `<5ms`
-/// structural/size checks (safe for `tauri::setup()` main-thread startup path).
-pub fn resolve_active_maafw_dir() -> Option<PathBuf> {
+/// Resolve the active Automation Component's verified root directory (`versions/<active>`)
+/// using fast `<5ms` structural/size checks (safe for `tauri::setup()` main-thread startup path).
+pub fn resolve_active_component_root() -> Option<PathBuf> {
     let data_dir = crate::commands::utils::get_app_data_dir().ok()?;
     let pointer = read_active_pointer(&data_dir)?;
     let version_dir = versions_dir(&data_dir).join(&pointer.active_version);
     let (ok, _, _) = verify_version_dir_fast(&version_dir);
-    if ok {
-        let dir = version_dir.join("maafw");
-        if dir.is_dir() {
-            return Some(dir);
-        }
+    if ok && version_dir.is_dir() {
+        Some(version_dir)
+    } else {
+        None
     }
-    None
+}
+
+/// Resolve the active Automation Component's `maafw` library directory using fast `<5ms`
+/// structural/size checks (safe for `tauri::setup()` main-thread startup path).
+pub fn resolve_active_maafw_dir() -> Option<PathBuf> {
+    let dir = resolve_active_component_root()?.join("maafw");
+    dir.is_dir().then_some(dir)
 }
 
 /// Resolve the active Automation Component's `resource` overlay directory
@@ -1469,7 +1474,11 @@ fn emit_progress(app: Option<&AppHandle>, progress: AutomationComponentProgress)
         *slot = Some(progress.clone());
     }
     if let Some(handle) = app {
-        let _ = handle.emit("automation-component-progress", &progress);
+        let _ = crate::commands::utils::emit_to_webview_if_ready(
+            handle,
+            "automation-component-progress",
+            progress,
+        );
     }
 }
 
@@ -2273,6 +2282,7 @@ async fn run_post_install_self_check(app: &AppHandle, installed_dir: &Path) -> R
                 tr("创建 MaaResource 失败", "建立 MaaResource 失敗", "Failed to create MaaResource", "MaaResource の作成に失敗", "MaaResource 생성 실패")
             )
         })?;
+        crate::commands::maa_core::configure_desktop_resource_ocr_provider(&res);
         if let Some(base) = base_res_dir {
             let job = res.post_bundle(&base.to_string_lossy()).map_err(|e| {
                 format!(

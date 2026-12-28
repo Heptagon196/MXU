@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Loader2, Sparkles, X } from 'lucide-react';
+import { Loader2, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '@/stores/appStore';
 import {
@@ -10,7 +10,7 @@ import {
 } from '@/services/contentResolver';
 import { getInterfaceLangKey } from '@/i18n';
 import { loggers } from '@/utils/logger';
-import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import { getWelcomeContentHash, resolveWelcomeEntries } from '@/utils/welcomeContent';
 
 type WelcomeContentState =
@@ -117,73 +117,55 @@ function useWelcomeContent() {
 function WelcomeDialogView({ html, isLoading = false, onClose, title }: WelcomeDialogViewProps) {
   const { t } = useTranslation();
   const titleId = useId();
-  const panelRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
 
-  useModalFocusTrap({
-    containerRef: panelRef,
-    initialFocusRef: closeButtonRef,
-    onEscape: onClose,
-  });
-
   return (
-    <ModalPortal>
-      <div className="fixed inset-0 z-50 flex items-center justify-center">
-        <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+    <ModalDialog
+      open
+      onClose={onClose}
+      ariaLabelledBy={titleId}
+      mobileVariant="sheet"
+      initialFocusRef={closeButtonRef}
+      panelClassName="max-w-lg"
+    >
+      <ModalHeader
+        titleId={titleId}
+        title={title}
+        icon={<Sparkles className="h-4 w-4" />}
+        onClose={onClose}
+        closeLabel={t('common.close')}
+        closeButtonRef={closeButtonRef}
+      />
 
-        <div
-          ref={panelRef}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={titleId}
-          className="relative bg-bg-secondary rounded-2xl shadow-2xl w-full max-w-lg mx-4 max-h-[80vh] flex flex-col animate-in fade-in zoom-in-95 duration-200"
-        >
-          <div className="flex items-center justify-between px-6 py-4 border-b border-border">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-5 h-5 text-accent" />
-              <h2 id={titleId} className="text-lg font-semibold text-text-primary">
-                {title}
-              </h2>
-            </div>
-            <button
-              ref={closeButtonRef}
-              type="button"
-              onClick={onClose}
-              aria-label={t('common.close')}
-              className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
-            >
-              <X className="w-5 h-5 text-text-secondary" />
-            </button>
+      <ModalBody>
+        {isLoading ? (
+          <div
+            role="status"
+            className="flex min-h-32 items-center justify-center gap-2 text-text-secondary"
+          >
+            <Loader2 className="h-5 w-5 animate-spin text-accent" aria-hidden="true" />
+            <span className="text-sm">{t('common.loading')}</span>
           </div>
+        ) : (
+          <div
+            className="prose prose-sm max-w-none text-text-secondary"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        )}
+      </ModalBody>
 
-          <div className="flex-1 overflow-y-auto px-6 py-4">
-            {isLoading ? (
-              <div className="min-h-32 flex items-center justify-center gap-2 text-text-secondary">
-                <Loader2 className="w-5 h-5 animate-spin text-accent" />
-                <span className="text-sm">{t('common.loading')}</span>
-              </div>
-            ) : (
-              <div
-                className="prose prose-sm max-w-none text-text-secondary"
-                dangerouslySetInnerHTML={{ __html: html }}
-              />
-            )}
-          </div>
-
-          {!isLoading && (
-            <div className="px-6 py-4 border-t border-border">
-              <button
-                type="button"
-                onClick={onClose}
-                className="w-full px-4 py-2.5 accent-action rounded-lg font-medium transition-colors"
-              >
-                {t('welcome.dismiss')}
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-    </ModalPortal>
+      {!isLoading && (
+        <ModalFooter>
+          <button
+            type="button"
+            onClick={onClose}
+            className="accent-action min-h-[40px] w-full rounded-xl px-4 py-2.5 text-sm font-medium transition-colors"
+          >
+            {t('welcome.dismiss')}
+          </button>
+        </ModalFooter>
+      )}
+    </ModalDialog>
   );
 }
 

@@ -1,18 +1,19 @@
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Command } from 'cmdk';
-import { ChevronRight, Globe, Home, Loader2, RefreshCw, Search, Sparkles, Wrench, X } from 'lucide-react';
+import { ChevronRight, Home, Loader2, RefreshCw, Search, Sparkles, Wrench, X } from 'lucide-react';
 import clsx from 'clsx';
-import { ModalDialog } from '@/components/ui/Modal';
+import { ModalDialog, ModalHeader } from '@/components/ui/Modal';
 import { AiProviderBadgeIcon } from './AiBrandIcon';
 import {
+  getProviderPresetGroup,
   useModelsDevCatalog,
-  type AiPresetRegion,
+  type AiPresetGroup,
   type AiProviderPreset,
 } from './modelCatalog';
 import { useBackgroundUpdateStore } from '../updates/backgroundUpdateStore';
 
-type RegionFilter = 'all' | AiPresetRegion;
+type PresetGroupFilter = 'all' | AiPresetGroup;
 
 export function AiProviderPresetModal({
   open,
@@ -35,7 +36,7 @@ export function AiProviderPresetModal({
   const checkOneUpdate = useBackgroundUpdateStore((state) => state.checkOne);
   const openUpdateCenter = useBackgroundUpdateStore((state) => state.openModal);
   const [search, setSearch] = useState('');
-  const [region, setRegion] = useState<RegionFilter>('all');
+  const [group, setGroup] = useState<PresetGroupFilter>('all');
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const isCheckingCatalog =
@@ -63,7 +64,7 @@ export function AiProviderPresetModal({
   const filteredPresets = useMemo(() => {
     const q = search.trim().toLowerCase();
     return presets.filter((preset) => {
-      if (region !== 'all' && preset.region !== region) return false;
+      if (group !== 'all' && getProviderPresetGroup(preset) !== group) return false;
       if (!q) return true;
       return (
         preset.name.toLowerCase().includes(q) ||
@@ -72,24 +73,23 @@ export function AiProviderPresetModal({
         preset.models.some((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q))
       );
     });
-  }, [presets, region, search]);
+  }, [presets, group, search]);
 
-  const regionTabs: Array<{ id: RegionFilter; label: string }> = [
+  const groupTabs: Array<{ id: PresetGroupFilter; label: string }> = [
     { id: 'all', label: t('ai.settings.presetFilterAll') },
-    { id: 'cn', label: t('ai.settings.presetFilterCn') },
-    { id: 'global', label: t('ai.settings.presetFilterGlobal') },
+    { id: 'cloud', label: t('ai.settings.presetFilterCloud') },
     { id: 'local', label: t('ai.settings.presetFilterLocal') },
   ];
 
   const handleClose = () => {
     setSearch('');
-    setRegion('all');
+    setGroup('all');
     onClose();
   };
 
   const handlePick = (preset: AiProviderPreset | null) => {
     setSearch('');
-    setRegion('all');
+    setGroup('all');
     onSelectPreset(preset);
   };
 
@@ -102,26 +102,23 @@ export function AiProviderPresetModal({
           ? t('ai.settings.switchPresetTitle')
           : t('ai.settings.addProviderPresetTitle')
       }
+      mobileVariant="sheet"
       initialFocusRef={searchInputRef}
       panelClassName="max-w-xl"
       data-testid="ai-provider-preset-modal"
     >
       {/* Header */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-3">
-        <div className="min-w-0">
-          <h3 className="truncate text-sm font-semibold text-text-primary">
-            {mode === 'switch'
-              ? t('ai.settings.switchPresetTitle')
-              : t('ai.settings.addProviderPresetTitle')}
-          </h3>
-          <p className="mt-0.5 truncate text-xs text-text-secondary">
-            {t('ai.settings.modelsDevAttribution', {
-              count: presets.length,
-              date: catalog.generatedAt,
-            })}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+      <ModalHeader
+        title={
+          mode === 'switch'
+            ? t('ai.settings.switchPresetTitle')
+            : t('ai.settings.addProviderPresetTitle')
+        }
+        subtitle={t('ai.settings.modelsDevAttribution', {
+          count: presets.length,
+          date: catalog.generatedAt,
+        })}
+        rightSlot={
           <button
             type="button"
             disabled={isCheckingCatalog}
@@ -129,7 +126,7 @@ export function AiProviderPresetModal({
             aria-label={t('updates.modelsDev.checkUpdateAria')}
             data-testid="ai-preset-check-update-btn"
             className={clsx(
-              'inline-flex min-h-[40px] sm:min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60',
+              'inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60',
               hasCatalogUpdate
                 ? 'border-accent/40 bg-accent/12 text-accent hover:bg-accent/18'
                 : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary',
@@ -150,16 +147,10 @@ export function AiProviderPresetModal({
                     : t('updates.modelsDev.checkUpdate')}
             </span>
           </button>
-          <button
-            type="button"
-            onClick={handleClose}
-            aria-label={t('translation:common.cancel')}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
+        }
+        onClose={handleClose}
+        closeLabel={t('translation:common.cancel')}
+      />
 
       <Command shouldFilter={false} className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {/* Search & Region Filter */}
@@ -193,15 +184,15 @@ export function AiProviderPresetModal({
             aria-label={t('ai.settings.presetFilterAria')}
             className="fgaa-no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5"
           >
-            {regionTabs.map((tab) => {
-              const active = region === tab.id;
+            {groupTabs.map((tab) => {
+              const active = group === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setRegion(tab.id)}
+                  onClick={() => setGroup(tab.id)}
                   className={clsx(
                     'shrink-0 rounded-full px-3 py-1.5 text-xs font-medium transition-colors',
                     active
@@ -273,12 +264,6 @@ export function AiProviderPresetModal({
                           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                             <Home className="h-3 w-3" />
                             <span>{t('ai.settings.localNoKeyTag')}</span>
-                          </span>
-                        )}
-                        {preset.region === 'global' && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-medium text-text-secondary">
-                            <Globe className="h-3 w-3" />
-                            <span>{t('ai.settings.presetFilterGlobal')}</span>
                           </span>
                         )}
                         {isCurrent && (

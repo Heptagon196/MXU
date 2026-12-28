@@ -80,6 +80,25 @@ const FORBIDDEN_SECRET_KEYS = new Set([
   'webServerEnabled',
   'webServerPort',
   'allowLanAccess',
+  'agentConsoleEnabled',
+  'agentConsolePort',
+  'agentConsoleScope',
+  'agentConsoleSettings',
+  'agentConsoleSessions',
+  'agentConsoleMcpClients',
+  'agentConsoleAudit',
+  'agentConsole',
+  'agent-console',
+  'trustedPeers',
+  'trusted-peers',
+  'remotePeers',
+  'remote-peers',
+  'agentDrafts',
+  'agent-drafts',
+  'agentStaged',
+  'agent-staged',
+  'peerToken',
+  'csrfToken',
   'tcpCompatMode',
   'minimizeToTray',
   'singleInstance',
@@ -562,7 +581,7 @@ export function exportPortableAiSettings(
       baseUrl: p.baseUrl,
       model: p.model,
       models: [...p.models],
-      allowAccountSummary: Boolean(p.allowAccountSummary),
+      allowAccountSummary: p.allowAccountSummary ?? true,
       supportsTools: p.supportsTools,
       supportsVision: p.supportsVision,
       ...(p.contextWindowTokens !== undefined ? { contextWindowTokens: p.contextWindowTokens } : {}),
@@ -670,7 +689,8 @@ export function validateRemoteGlobalSettingsPayload(raw: unknown): SyncedGlobalS
         models: Array.isArray(p.models)
           ? p.models.filter((m): m is string => typeof m === 'string')
           : [],
-        allowAccountSummary: Boolean(p.allowAccountSummary),
+        allowAccountSummary:
+          typeof p.allowAccountSummary === 'boolean' ? p.allowAccountSummary : true,
         supportsTools: typeof p.supportsTools === 'boolean' ? p.supportsTools : null,
         supportsVision: typeof p.supportsVision === 'boolean' ? p.supportsVision : null,
         ...(typeof p.contextWindowTokens === 'number' || p.contextWindowTokens === null
@@ -1553,6 +1573,40 @@ export function threeWayMergeLongTermPlan(params: {
 // 6. Long-Task Leakage Assertion Helper (for runtime guard & tests)
 // ============================================================================
 
+export function isForbiddenSyncPath(relativePath: string): boolean {
+  const normalized = relativePath
+    .replace(/\\/g, '/')
+    .replace(/^\.?\//, '')
+    .toLowerCase();
+  const trimmed = normalized.startsWith('data/fgaa/')
+    ? normalized.slice('data/fgaa/'.length)
+    : normalized;
+  return (
+    trimmed === 'agent-console' ||
+    trimmed.startsWith('agent-console/') ||
+    trimmed === 'agent-staged' ||
+    trimmed.startsWith('agent-staged/') ||
+    trimmed === 'agent-drafts' ||
+    trimmed.startsWith('agent-drafts/') ||
+    trimmed === 'trusted-peers' ||
+    trimmed.startsWith('trusted-peers')
+  );
+}
+
+function isForbiddenAgentConsoleKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  return (
+    lower.startsWith('agentconsole') ||
+    lower === 'agent-console' ||
+    lower === 'trusted-peers' ||
+    lower === 'trustedpeers' ||
+    lower === 'agent-drafts' ||
+    lower === 'agentdrafts' ||
+    lower === 'agent-staged' ||
+    lower === 'agentstaged'
+  );
+}
+
 export function findForbiddenSyncKeys(payload: unknown): string[] {
   const hits: string[] = [];
   const walk = (node: unknown, path: string): void => {
@@ -1563,7 +1617,11 @@ export function findForbiddenSyncKeys(payload: unknown): string[] {
     }
     for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
       const nextPath = path ? `${path}.${key}` : key;
-      if (FORBIDDEN_LONG_TASK_KEYS.has(key) || FORBIDDEN_SECRET_KEYS.has(key)) {
+      if (
+        FORBIDDEN_LONG_TASK_KEYS.has(key) ||
+        FORBIDDEN_SECRET_KEYS.has(key) ||
+        isForbiddenAgentConsoleKey(key)
+      ) {
         hits.push(nextPath);
       }
       walk(val, nextPath);

@@ -1,7 +1,7 @@
 import { useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, CheckCircle, XCircle, Archive, FolderOpen, Copy, Check } from 'lucide-react';
-import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 
 type ExportStatus = 'exporting' | 'success' | 'error';
 
@@ -27,15 +27,6 @@ export function ExportLogsModal({
   const panelRef = useRef<HTMLDivElement>(null);
   const canClose = status !== 'exporting';
 
-  useModalFocusTrap({
-    active: show,
-    containerRef: panelRef,
-    initialFocusRef: panelRef,
-    onEscape: () => {
-      if (canClose) onClose();
-    },
-  });
-
   const handleCopy = useCallback(async () => {
     if (!zipPath) return;
     try {
@@ -47,57 +38,61 @@ export function ExportLogsModal({
     }
   }, [zipPath]);
 
-  if (!show) return null;
-
-  const dialog = (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm animate-in fade-in duration-200"
-      onClick={canClose ? onClose : undefined}
+  return (
+    <ModalDialog
+      open={show}
+      onClose={onClose}
+      ariaLabel={t('debug.exportLogs')}
+      closeOnBackdrop={canClose}
+      closeOnEscape={canClose}
+      panelRef={panelRef}
+      initialFocusRef={panelRef}
+      panelTabIndex={-1}
+      panelClassName="max-w-sm"
     >
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('debug.exportLogs')}
-        tabIndex={-1}
-        className="mxu-overlay-surface w-full max-w-sm mx-4 bg-bg-secondary rounded-xl shadow-2xl border border-border overflow-hidden animate-in zoom-in-95 duration-200"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* 标题栏 */}
-        <div className="flex items-center justify-between px-4 py-3 bg-bg-tertiary border-b border-border">
-          <div className="flex items-center gap-2">
-            <Archive className="w-5 h-5 text-accent" />
-            <span className="text-sm font-medium text-text-primary">{t('debug.exportLogs')}</span>
-          </div>
-        </div>
+      <ModalHeader
+        title={t('debug.exportLogs')}
+        icon={<Archive className="h-4 w-4" />}
+        onClose={canClose ? onClose : undefined}
+        closeLabel={t('common.close')}
+      />
 
-        {/* 内容区 */}
-        <div className="p-4 space-y-4" aria-live="polite">
+      <ModalBody className="space-y-4">
+        <div aria-live="polite" className="space-y-4">
           {status === 'exporting' && (
-            <div className="flex items-center gap-3 text-sm text-text-primary">
-              <Loader2 className="w-5 h-5 animate-spin text-accent" />
+            <div role="status" className="flex items-center gap-3 text-sm text-text-primary">
+              <Loader2 className="h-5 w-5 animate-spin text-accent" aria-hidden="true" />
               <span>{t('debug.exportingLogs')}</span>
             </div>
           )}
 
           {status === 'success' && (
             <div className="space-y-3">
-              <div className="flex items-center gap-2 p-3 bg-success/10 text-success rounded-lg">
-                <CheckCircle className="w-5 h-5 shrink-0" />
+              <div
+                role="status"
+                className="flex items-center gap-2 rounded-xl bg-success/10 p-3 text-success"
+              >
+                <CheckCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
                 <span className="text-sm">{t('debug.logsExported')}</span>
               </div>
               {zipPath && (
-                <div className="flex items-center gap-2">
-                  <p className="flex-1 text-xs text-text-muted break-all">{zipPath}</p>
+                <div className="flex items-center gap-2 rounded-xl border border-border/70 bg-bg-tertiary/50 px-3 py-2">
+                  <p className="min-w-0 flex-1 break-all font-mono text-xs text-text-muted">
+                    {zipPath}
+                  </p>
                   <button
-                    onClick={handleCopy}
-                    className="shrink-0 p-1 rounded hover:bg-bg-hover transition-colors"
+                    type="button"
+                    onClick={() => {
+                      void handleCopy();
+                    }}
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary"
+                    aria-label={t('logs.copyAll')}
                     title={t('logs.copyAll')}
                   >
                     {copied ? (
-                      <Check className="w-3.5 h-3.5 text-success" />
+                      <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
                     ) : (
-                      <Copy className="w-3.5 h-3.5 text-text-muted" />
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
                   </button>
                 </div>
@@ -106,39 +101,38 @@ export function ExportLogsModal({
           )}
 
           {status === 'error' && (
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 p-3 bg-error/10 text-error rounded-lg">
-                <XCircle className="w-5 h-5 shrink-0" />
+            <div role="alert" className="space-y-3">
+              <div className="flex items-center gap-2 rounded-xl border border-error/30 bg-error/10 p-3 text-error">
+                <XCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
                 <span className="text-sm">{t('debug.exportLogsFailed')}</span>
               </div>
-              {error && <p className="text-xs text-text-muted break-all">{error}</p>}
+              {error && <p className="break-all text-xs text-text-muted">{error}</p>}
             </div>
           )}
         </div>
+      </ModalBody>
 
-        {/* 底部按钮 */}
-        {canClose && (
-          <div className="flex items-center justify-end gap-2 px-4 py-3 bg-bg-tertiary border-t border-border">
-            {status === 'success' && onOpen && (
-              <button
-                onClick={onOpen}
-                className="flex items-center gap-1.5 px-4 py-2 text-sm accent-action rounded-lg transition-colors"
-              >
-                <FolderOpen className="w-4 h-4" />
-                {t('common.open')}
-              </button>
-            )}
+      {canClose && (
+        <ModalFooter>
+          {status === 'success' && onOpen && (
             <button
-              onClick={onClose}
-              className="px-4 py-2 text-sm bg-bg-tertiary hover:bg-bg-hover text-text-primary border border-border rounded-lg transition-colors"
+              type="button"
+              onClick={onOpen}
+              className="accent-action flex min-h-[38px] items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium transition-colors"
             >
-              {t('common.close')}
+              <FolderOpen className="h-4 w-4" aria-hidden="true" />
+              {t('common.open')}
             </button>
-          </div>
-        )}
-      </div>
-    </div>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[38px] rounded-xl border border-border bg-bg-primary/80 px-4 py-2 text-sm font-medium text-text-primary transition-colors hover:bg-bg-hover"
+          >
+            {t('common.close')}
+          </button>
+        </ModalFooter>
+      )}
+    </ModalDialog>
   );
-
-  return <ModalPortal>{dialog}</ModalPortal>;
 }

@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { FgaConfig } from './battleLibrary';
+import { chaldeaRegionForFga, type ChaldeaRegion } from './chaldeaConfig';
 import type { CatalogEntry, CatalogKind } from './chaldeaCatalog';
 import type { Formation } from './formation';
 import { FormationChoicePills, FormationSliderControl } from './FormationTouchControls';
+import { SupportLiquidityBar } from './telemetry/SupportLiquidityBar';
+import type { TelemetryServer, TelemetrySupportClassTab } from './telemetry/types';
 import {
   MAX_SUPPORT_CE_CANDIDATES,
   SUPPORT_SCORE_MAX,
@@ -31,12 +34,50 @@ import {
   type SupportCriteriaSource,
 } from './partyEditorConfig';
 
+function regionToTelemetryServer(region: ChaldeaRegion | null | undefined): TelemetryServer {
+  switch (region) {
+    case 'jp':
+      return 'JP';
+    case 'na':
+      return 'NA';
+    case 'tw':
+      return 'TW';
+    case 'kr':
+      return 'KR';
+    case 'cn':
+    default:
+      return 'CN';
+  }
+}
+
+function classIdToSupportTab(classId: number | undefined): TelemetrySupportClassTab | undefined {
+  switch (classId) {
+    case 1:
+      return 'SABER';
+    case 2:
+      return 'ARCHER';
+    case 3:
+      return 'LANCER';
+    case 4:
+      return 'RIDER';
+    case 5:
+      return 'CASTER';
+    case 6:
+      return 'ASSASSIN';
+    case 7:
+      return 'BERSERKER';
+    default:
+      return typeof classId === 'number' && classId > 0 ? 'EXTRA' : undefined;
+  }
+}
+
 export function FormationSupportFilter({
   slotIndex,
   formation,
   partyEditor,
   legacyConfig,
   entries,
+  region,
   onCommit,
   onPickSupportServant,
   onPickSupportCe,
@@ -46,6 +87,7 @@ export function FormationSupportFilter({
   partyEditor: PartyEditorConfig;
   legacyConfig?: FgaConfig;
   entries: Record<string, CatalogEntry>;
+  region?: ChaldeaRegion | null;
   onCommit(change: (value: { formation: Formation; partyEditor: PartyEditorConfig }) => void): void;
   onPickSupportServant(): void;
   onPickSupportCe(slot: 'normal' | 'extra'): void;
@@ -624,6 +666,27 @@ export function FormationSupportFilter({
               t('formation.supportFilter.extraCeSlot'),
               activeCriteria.extraCeCandidates,
             )}
+
+          <SupportLiquidityBar
+            criteria={activeCriteria}
+            server={regionToTelemetryServer(
+              region ?? chaldeaRegionForFga(String(legacyConfig?.battle_config_server ?? '')),
+            )}
+            resolvedClassTab={
+              activeCriteria.servantId !== null
+                ? classIdToSupportTab(entries[`servant:${activeCriteria.servantId}`]?.classId)
+                : undefined
+            }
+            onApplyPatch={(patch) =>
+              updateCriteria((c) => {
+                for (const [k, v] of Object.entries(patch)) {
+                  if (v !== undefined) {
+                    (c as Record<string, unknown>)[k] = v;
+                  }
+                }
+              })
+            }
+          />
         </section>
       )}
     </div>

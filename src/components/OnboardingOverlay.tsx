@@ -2,6 +2,7 @@ import { useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '@/stores/appStore';
 import { loggers } from '@/utils/logger';
+import { isPageVisible, startVisibilityAwarePolling } from '@/utils/visibilityPolling';
 import { isDebugVersion } from '@/services/updateService';
 import type {
   Driver as DriverInstance,
@@ -31,15 +32,72 @@ async function loadDriverFactory(): Promise<DriverFactory> {
   return driverFactoryPromise;
 }
 
+function isOverlayCandidateVisible(element: Element): boolean {
+  if (typeof element !== 'object' || element === null) return true;
+
+  const maybeHasAttr =
+    typeof (element as { hasAttribute?: unknown }).hasAttribute === 'function'
+      ? (name: string) => element.hasAttribute(name)
+      : () => false;
+  const maybeGetAttr =
+    typeof (element as { getAttribute?: unknown }).getAttribute === 'function'
+      ? (name: string) => element.getAttribute(name)
+      : () => null;
+  const maybeMatches =
+    typeof (element as { matches?: unknown }).matches === 'function'
+      ? (selector: string) => element.matches(selector)
+      : () => false;
+  const maybeClosest =
+    typeof (element as { closest?: unknown }).closest === 'function'
+      ? (selector: string) => element.closest(selector)
+      : () => null;
+
+  if (maybeHasAttr('hidden') || maybeClosest('[hidden], [inert]')) {
+    return false;
+  }
+
+  // WelcomeDialog 的 Suspense 加载占位符有意使用 `.fixed.inset-0.z-50` + `aria-hidden`
+  // 阻塞新用户引导，因此仅对非该占位的语义模态元素排除 aria-hidden="true"。
+  const isFixedZ50Placeholder = maybeMatches('.fixed.inset-0.z-50');
+  if (!isFixedZ50Placeholder && maybeGetAttr('aria-hidden') === 'true') {
+    return false;
+  }
+
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    try {
+      const style = window.getComputedStyle(element);
+      if (
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        style.visibility === 'collapse'
+      ) {
+        return false;
+      }
+    } catch {
+      // 忽略测试桩元素
+    }
+  }
+
+  if (
+    !isFixedZ50Placeholder &&
+    typeof (element as { getClientRects?: unknown }).getClientRects === 'function'
+  ) {
+    return element.getClientRects().length > 0;
+  }
+
+  return true;
+}
+
 /**
- * 检查当前是否有任何模态弹窗（z-50 级别的 fixed 遮罩）正在显示。
- * 涵盖 WelcomeDialog、InstallConfirmModal、VCRedistModal、
- * BadPathModal、VersionWarningModal 等所有全局遮罩。
+ * 检查当前是否有任何模态弹窗正在显示。
+ * 涵盖所有可见的原生 `dialog[open]`、`[aria-modal="true"]`（含 dialog/alertdialog）
+ * 以及 z-50 级 fixed 遮罩（如 WelcomeDialog 加载占位）。
  */
-function hasActiveModal(): boolean {
-  // 所有模态弹窗都使用 fixed inset-0 z-50 的模式
-  const overlays = document.querySelectorAll('.fixed.inset-0.z-50');
-  return overlays.length > 0;
+export function hasActiveModal(root: Pick<Document, 'querySelectorAll'> = document): boolean {
+  const overlays = root.querySelectorAll(
+    'dialog[open], [aria-modal="true"], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"], .fixed.inset-0.z-50',
+  );
+  return Array.from(overlays).some((element) => isOverlayCandidateVisible(element));
 }
 
 /**
@@ -58,7 +116,6 @@ export function OnboardingOverlay() {
   );
 
   const driverRef = useRef<DriverInstance | null>(null);
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const startedRef = useRef(false);
   const lifecycleRef = useRef(0);
   // 仅合法完成路径置 true；组件卸载触发的 destroy 走 false 分支，下次重新弹出
@@ -169,37 +226,88 @@ export function OnboardingOverlay() {
     const generation = ++lifecycleRef.current;
     if (onboardingCompleted || startedRef.current) return;
 
-    // 先等一个初始延迟，让界面和可能的模态弹窗都渲染完成
-    const initialDelay = setTimeout(() => {
+    let initialDelay: ReturnType<typeof setTimeout> | null = null;
+    let startDelay: ReturnType<typeof setTimeout> | null = null;
+    let stopModalPoll: (() => void) | null = null;
+    let waitingVisibilityForInitial = false;
+
+    const clearPendingTimers = () => {
+      if (initialDelay !== null) {
+        clearTimeout(initialDelay);
+        initialDelay = null;
+      }
+      if (startDelay !== null) {
+        clearTimeout(startDelay);
+        startDelay = null;
+      }
+      if (stopModalPoll) {
+        stopModalPoll();
+        stopModalPoll = null;
+      }
+    };
+
+    const scheduleStartTour = (delayMs: number) => {
+      if (startDelay !== null) {
+        clearTimeout(startDelay);
+      }
+      startDelay = setTimeout(() => {
+        startDelay = null;
+        if (!isPageVisible()) {
+          waitingVisibilityForInitial = true;
+          return;
+        }
+        void startTour(generation);
+      }, delayMs);
+    };
+
+    const beginModalCheck = () => {
+      if (!isPageVisible()) {
+        waitingVisibilityForInitial = true;
+        return;
+      }
+      waitingVisibilityForInitial = false;
+
       // 如果此时没有模态弹窗，直接启动
       if (!hasActiveModal()) {
         void startTour(generation);
         return;
       }
 
-      // 否则轮询等待模态弹窗关闭
-      pollTimerRef.current = setInterval(() => {
-        if (!hasActiveModal()) {
-          if (pollTimerRef.current) {
-            clearInterval(pollTimerRef.current);
-            pollTimerRef.current = null;
+      // 否则在页面可见时轮询等待模态弹窗关闭（后台暂停，回前台立即复检）
+      if (stopModalPoll) return;
+      stopModalPoll = startVisibilityAwarePolling({
+        intervalMs: 200,
+        runImmediately: false,
+        refreshOnFocus: false,
+        onPoll: () => {
+          if (!hasActiveModal()) {
+            stopModalPoll?.();
+            stopModalPoll = null;
+            // 模态弹窗关闭后再延迟一小段时间，让退出动画完成
+            scheduleStartTour(300);
           }
-          // 模态弹窗关闭后再延迟一小段时间，让退出动画完成
-          setTimeout(() => {
-            void startTour(generation);
-          }, 300);
-        }
-      }, 200);
+        },
+      });
+    };
+
+    const handleVisibility = () => {
+      if (waitingVisibilityForInitial && isPageVisible()) {
+        beginModalCheck();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    // 先等一个初始延迟，让界面和可能的模态弹窗都渲染完成
+    initialDelay = setTimeout(() => {
+      initialDelay = null;
+      beginModalCheck();
     }, 600);
 
     return () => {
       lifecycleRef.current++;
       startedRef.current = false;
-      clearTimeout(initialDelay);
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
+      document.removeEventListener('visibilitychange', handleVisibility);
+      clearPendingTimers();
       if (driverRef.current?.isActive()) {
         driverRef.current.destroy();
       }

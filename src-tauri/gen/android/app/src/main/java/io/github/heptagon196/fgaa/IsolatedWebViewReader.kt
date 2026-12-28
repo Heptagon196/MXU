@@ -21,7 +21,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
@@ -29,14 +28,15 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.random.Random
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -53,10 +53,10 @@ import kotlinx.serialization.json.put
  * Isolation & foreground non-interference guarantees:
  * - Instantiated against `applicationContext` and NEVER attached to `MainActivity` or any window.
  * - Zero `addJavascriptInterface` bridges (no Tauri IPC, no game input, no native privileges).
- * - Uses an ephemeral `androidx.webkit` Multi-Profile when supported by the system WebView so
- *   cookies, storage, and cache are completely isolated from the foreground Tauri WebView and
- *   wiped on teardown; when Multi-Profile is unavailable, disables DOM storage and third-party
- *   cookies without touching the default profile's cookies.
+ * - Uses a persistent, dedicated `androidx.webkit` Multi-Profile (never the foreground profile) so
+ *   anonymous engine cookies/cache survive between searches like a normal browser; when
+ *   Multi-Profile is unavailable, disables DOM storage and third-party cookies without touching the
+ *   default profile's cookies.
  * - Silently cancels all JS dialogs, popups, downloads, fullscreen views, permission prompts, and
  *   media autoplay so foreground UI is never interrupted.
  * - Enforces strict SSRF / private-network / local-file / credential blocking on both navigation
@@ -68,16 +68,19 @@ object IsolatedWebViewReader {
     private const val DEFAULT_TIMEOUT_MS = 10_000L
     private const val MIN_TIMEOUT_MS = 2_000L
     private const val MAX_TIMEOUT_MS = 20_000L
-    private const val WARMUP_SETTLE_DELAY_MS = 250L
-    private const val WARMUP_CAP_MS = 2_800L
+    private const val WARMUP_SETTLE_MIN_MS = 1_200L
+    private const val WARMUP_SETTLE_JITTER_MS = 1_800L
+    private const val WARMUP_CAP_MS = 4_800L
     private const val INITIAL_SETTLE_DELAY_MS = 350L
-    private const val HYDRATION_RETRY_DELAY_MS = 650L
+    private const val HYDRATION_RETRY_DELAY_MS = 400L
+    private const val MAX_HYDRATION_RETRIES = 8
     private const val MIN_HYDRATED_TEXT_LEN = 80
     private const val MAX_EXTRACTED_HTML_CHARS = 350_000
     private const val DNS_CACHE_TTL_MS = 60_000L
     private const val MAX_DNS_CACHE_ENTRIES = 256
+    private const val ISOLATED_PROFILE_NAME = "fgaa_iso_wv_public_v1"
 
-    private val concurrencyGate = Semaphore(2, true)
+    private val concurrencyGate = Semaphore(1, true)
     private val dnsValidationCache = ConcurrentHashMap<String, Pair<Long, Boolean>>()
 
     internal const val READ_ONLY_EXTRACT_JS: String = """(function(){
@@ -98,13 +101,12 @@ object IsolatedWebViewReader {
       }
     }
     var host = String(window.location.hostname || '').toLowerCase();
+    var isSearchHost = host.indexOf('bing.com') !== -1 || host.indexOf('baidu.com') !== -1;
     var rootEl = null;
     if (host.indexOf('bing.com') !== -1) {
       rootEl = document.querySelector('#b_results');
     } else if (host.indexOf('baidu.com') !== -1) {
       rootEl = document.querySelector('#content_left');
-    } else if (host.indexOf('sogou.com') !== -1) {
-      rootEl = document.querySelector('#main .results') || document.querySelector('#main');
     }
     var useOuter = !!rootEl;
     var target = rootEl || document.body;
@@ -116,17 +118,147 @@ object IsolatedWebViewReader {
     var html = clone ? (useOuter ? clone.outerHTML : clone.innerHTML) : '';
     if (html.length > 350000) { html = html.slice(0, 350000); }
     var title = String(document.title || '');
+    var needsWait = (isSearchHost && !rootEl) || textLen < 80;
     return {
       ok: true,
       title: title,
       url: String(window.location.href || ''),
       textLen: textLen,
+      needsWait: needsWait,
       html: '<!DOCTYPE html><html><head>' + metaTags + '<title>' + esc(title) + '</title></head><body>' + html + '</body></html>'
     };
   } catch (e) {
     return { ok: false, error: String(e && e.message ? e.message : e) };
   }
 })();"""
+
+    /** Parse `cookies` payload entries (`[[name, value], ...]`), rejecting unsafe cookie syntax. */
+    internal fun parsePayloadCookies(raw: JsonArray?): List<Pair<String, String>> {
+        if (raw == null) return emptyList()
+        return raw.mapNotNull { element ->
+            val pair = element as? JsonArray ?: return@mapNotNull null
+            val name = (pair.getOrNull(0) as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            if (name.isEmpty()) return@mapNotNull null
+            if (name.any { it == ';' || it == '=' || it == '\n' || it == '\r' }) return@mapNotNull null
+            val value = (pair.getOrNull(1) as? JsonPrimitive)?.contentOrNull.orEmpty()
+            if (value.any { it == ';' || it == '\n' || it == '\r' }) return@mapNotNull null
+            name to value
+        }
+    }
+
+    /** Build the JS snippet that seeds engine cookies on the matching host before navigation. */
+    internal fun buildCookieBootstrapScript(
+        cookies: List<Pair<String, String>>,
+        domain: String?,
+    ): String {
+        if (cookies.isEmpty() || domain.isNullOrBlank()) return ""
+        if (!domain.all { it.isLetterOrDigit() || it == '.' || it == '-' }) return ""
+        val domainLiteral = JsonPrimitive(domain).toString()
+        val setters = buildString {
+            for ((name, value) in cookies) {
+                append("document.cookie=")
+                append(JsonPrimitive(name).toString())
+                append("+'='+")
+                append(JsonPrimitive(value).toString())
+                append("+'; path=/; domain=.'+")
+                append(domainLiteral)
+                append(';')
+            }
+        }
+        return "(function(){try{var h=String(location.hostname||'').toLowerCase();var d=$domainLiteral;" +
+            "if(!(h===d||h.endsWith('.'+d)))return;$setters}catch(_){}})();"
+    }
+
+    /**
+     * Build the JS that navigates from the warmup homepage to the target results page.
+     *
+     * Bing searches submit the homepage's real search form (typing + submit) instead of
+     * `location.assign(searchUrl)`; Bing's risk control degrades scripted direct-URL navigations
+     * into single-keyword SERPs. Non-Bing targets (or any failure) fall back to plain navigation.
+     */
+    internal fun buildWarmupNavigationScript(targetUrl: String): String {
+        val encodedTarget = JsonPrimitive(targetUrl).toString()
+        val fallback = "window.location.assign($encodedTarget);"
+        val hostPath = parseHostAndPath(targetUrl) ?: return fallback
+        val (host, path) = hostPath
+        val isBingSearch =
+            (host == "bing.com" || host.endsWith(".bing.com")) && path.startsWith("/search")
+        if (!isBingSearch) return fallback
+        val query = queryParameter(targetUrl, "q")?.takeIf { it.isNotBlank() } ?: return fallback
+        val queryLiteral = JsonPrimitive(query).toString()
+        return buildString {
+            append("(function(){try{")
+            append("var q=").append(queryLiteral).append(';')
+            append("var input=document.getElementById('sb_form_q')||document.querySelector('input[name=\"q\"]');")
+            append("var form=document.getElementById('sb_form')||(input?input.form:null);")
+            append("if(input&&form){input.focus();input.value=q;")
+            append("try{input.dispatchEvent(new Event('input',{bubbles:true}));}catch(_){}")
+            append("try{input.dispatchEvent(new Event('change',{bubbles:true}));}catch(_){}")
+            append("var btn=document.getElementById('sb_form_go');")
+            append("if(btn&&typeof btn.click==='function'){btn.click();}")
+            append("else if(typeof form.requestSubmit==='function'){form.requestSubmit();}")
+            append("else{form.submit();}return;}")
+            append("}catch(_){}")
+            append(fallback)
+            append("})();")
+        }
+    }
+
+    private fun parseHostAndPath(rawUrl: String): Pair<String, String>? {
+        val schemeIdx = rawUrl.indexOf("://")
+        if (schemeIdx < 0) return null
+        val rest = rawUrl.substring(schemeIdx + 3)
+        val pathIdx = rest.indexOf('/')
+        val authority = if (pathIdx >= 0) rest.substring(0, pathIdx) else rest
+        val host = authority.substringAfterLast('@').substringBefore(':').lowercase()
+        if (host.isEmpty()) return null
+        val path = if (pathIdx >= 0) {
+            rest.substring(pathIdx).substringBefore('?').substringBefore('#')
+        } else {
+            ""
+        }
+        return host to path
+    }
+
+    private fun queryParameter(rawUrl: String, name: String): String? {
+        val qIdx = rawUrl.indexOf('?')
+        if (qIdx < 0) return null
+        val query = rawUrl.substring(qIdx + 1).substringBefore('#')
+        for (pair in query.split('&')) {
+            val eq = pair.indexOf('=')
+            val key = if (eq >= 0) pair.substring(0, eq) else pair
+            if (key == name) {
+                val value = if (eq >= 0) pair.substring(eq + 1) else ""
+                return decodeQueryComponent(value)
+            }
+        }
+        return null
+    }
+
+    private fun decodeQueryComponent(raw: String): String {
+        val out = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (c == '+') {
+                out.write(' '.code)
+                i += 1
+            } else if (c == '%' && i + 2 < raw.length) {
+                val decoded = raw.substring(i + 1, i + 3).toIntOrNull(16)
+                if (decoded != null) {
+                    out.write(decoded)
+                    i += 3
+                } else {
+                    out.write(c.code)
+                    i += 1
+                }
+            } else {
+                out.write(c.toString().toByteArray(Charsets.UTF_8))
+                i += 1
+            }
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
 
     internal fun validatePublicWebUrlSyntax(rawUrl: String): Boolean {
         val trimmed = rawUrl.trim()
@@ -316,10 +448,13 @@ object IsolatedWebViewReader {
         }
         val timeoutMs = ((parsed["timeoutMs"] as? JsonPrimitive)?.longOrNull ?: DEFAULT_TIMEOUT_MS)
             .coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+        val cookieDomain = (parsed["cookieDomain"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val safeCookieDomain = cookieDomain.takeIf { it.isNotEmpty() && it.all { ch -> ch.isLetterOrDigit() || ch == '.' || ch == '-' } }
+        val cookies = parsePayloadCookies(parsed["cookies"] as? JsonArray)
         if (!validatePublicWebUrlSyntax(url)) {
             return buildResultJson(ok = false, error = "ISOLATED_WEBVIEW_URL_BLOCKED")
         }
-        return fetch(context.applicationContext, url, timeoutMs, warmupUrl)
+        return fetch(context.applicationContext, url, timeoutMs, warmupUrl, cookies, safeCookieDomain)
     }
 
     private fun fetch(
@@ -327,6 +462,8 @@ object IsolatedWebViewReader {
         targetUrl: String,
         timeoutMs: Long,
         warmupUrl: String? = null,
+        cookies: List<Pair<String, String>> = emptyList(),
+        cookieDomain: String? = null,
     ): String {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             return buildResultJson(ok = false, error = "ISOLATED_WEBVIEW_MUST_NOT_BLOCK_MAIN_THREAD")
@@ -341,10 +478,10 @@ object IsolatedWebViewReader {
         val inWarmup = AtomicBoolean(warmupUrl != null)
         val resultRef = AtomicReference<String?>(null)
         val webViewRef = AtomicReference<WebView?>(null)
-        val profileNameRef = AtomicReference<String?>(null)
         val pendingTaskRef = AtomicReference<Runnable?>(null)
         val warmupTaskRef = AtomicReference<Runnable?>(null)
         val softDeadlineTaskRef = AtomicReference<Runnable?>(null)
+        val cookieBootstrapScript = buildCookieBootstrapScript(cookies, cookieDomain)
 
         fun complete(json: String) {
             if (finished.compareAndSet(false, true)) {
@@ -372,14 +509,13 @@ object IsolatedWebViewReader {
 
                     var usedMultiProfile = false
                     if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                        val ephemeralProfile =
-                            "fgaa_iso_wv_${UUID.randomUUID().toString().replace("-", "").take(12)}"
                         try {
-                            WebViewCompat.setProfile(webView, ephemeralProfile)
-                            profileNameRef.set(ephemeralProfile)
+                            // Persistent dedicated profile (never the foreground Tauri profile): keeps
+                            // anonymous engine cookies/cache between searches while isolating the user's
+                            // real browsing state.
+                            WebViewCompat.setProfile(webView, ISOLATED_PROFILE_NAME)
                             usedMultiProfile = true
                         } catch (_: Throwable) {
-                            profileNameRef.set(null)
                             usedMultiProfile = false
                         }
                     }
@@ -400,9 +536,10 @@ object IsolatedWebViewReader {
                     settings.javaScriptCanOpenWindowsAutomatically = false
                     settings.setSupportMultipleWindows(false)
                     settings.mediaPlaybackRequiresUserGesture = true
-                    settings.loadsImagesAutomatically = false
-                    settings.blockNetworkImage = true
-                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                    // Behave like a normal browsing context (images + cache on) within the isolated
+                    // profile; images-off/no-cache is a strong automation fingerprint.
+                    settings.loadsImagesAutomatically = true
+                    settings.cacheMode = WebSettings.LOAD_DEFAULT
                     settings.userAgentString = WEB_USER_AGENT
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         settings.safeBrowsingEnabled = true
@@ -488,7 +625,7 @@ object IsolatedWebViewReader {
                         }
                     }
 
-                    fun runExtraction(view: WebView, allowHydrationRetry: Boolean) {
+                    fun runExtraction(view: WebView, hydrationAttempts: Int) {
                         if (finished.get()) return
                         view.evaluateJavascript(READ_ONLY_EXTRACT_JS) { raw ->
                             if (finished.get()) return@evaluateJavascript
@@ -502,10 +639,13 @@ object IsolatedWebViewReader {
                                 return@evaluateJavascript
                             }
                             val textLen = (payload["textLen"] as? JsonPrimitive)?.intOrNull ?: 0
-                            if (allowHydrationRetry && textLen < MIN_HYDRATED_TEXT_LEN) {
+                            val needsWait =
+                                (payload["needsWait"] as? JsonPrimitive)?.booleanOrNull == true ||
+                                    textLen < MIN_HYDRATED_TEXT_LEN
+                            if (needsWait && hydrationAttempts < MAX_HYDRATION_RETRIES) {
                                 val retryTask = Runnable {
                                     if (!finished.get()) {
-                                        runExtraction(view, allowHydrationRetry = false)
+                                        runExtraction(view, hydrationAttempts + 1)
                                     }
                                 }
                                 pendingTaskRef.set(retryTask)
@@ -541,17 +681,18 @@ object IsolatedWebViewReader {
                         if (finished.get()) return
                         if (!inWarmup.compareAndSet(true, false)) return
                         warmupTaskRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
+                        val settleMs = WARMUP_SETTLE_MIN_MS + Random.nextLong(WARMUP_SETTLE_JITTER_MS + 1)
+                        val navScript = cookieBootstrapScript + buildWarmupNavigationScript(targetUrl)
                         val navTask = Runnable {
                             if (finished.get()) return@Runnable
-                            val quotedTarget = JsonPrimitive(targetUrl).toString()
                             try {
-                                view.evaluateJavascript("window.location.assign($quotedTarget);", null)
+                                view.evaluateJavascript(navScript, null)
                             } catch (_: Throwable) {
                                 view.loadUrl(targetUrl)
                             }
                         }
                         pendingTaskRef.set(navTask)
-                        mainHandler.postDelayed(navTask, WARMUP_SETTLE_DELAY_MS)
+                        mainHandler.postDelayed(navTask, settleMs)
                     }
 
                     webView.webViewClient = object : WebViewClient() {
@@ -603,7 +744,7 @@ object IsolatedWebViewReader {
                             pendingTaskRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
                             val extractTask = Runnable {
                                 if (!finished.get()) {
-                                    runExtraction(view, allowHydrationRetry = true)
+                                    runExtraction(view, 0)
                                 }
                             }
                             pendingTaskRef.set(extractTask)
@@ -678,7 +819,7 @@ object IsolatedWebViewReader {
                     val softDelayMs = (timeoutMs - 2_000L).coerceAtLeast(3_500L)
                     val softDeadlineTask = Runnable {
                         if (!finished.get() && !inWarmup.get()) {
-                            runExtraction(webView, allowHydrationRetry = false)
+                            runExtraction(webView, MAX_HYDRATION_RETRIES)
                         }
                     }
                     softDeadlineTaskRef.set(softDeadlineTask)
@@ -711,18 +852,11 @@ object IsolatedWebViewReader {
                             wv.webViewClient = WebViewClient()
                             wv.loadUrl("about:blank")
                             wv.clearHistory()
-                            wv.clearCache(true)
                             wv.removeAllViews()
+                            // Keep the isolated profile's cookies/cache across searches (normal browser
+                            // behaviour); only the per-session WebView instance is destroyed.
                             wv.destroy()
                         } catch (_: Throwable) {
-                        }
-                    }
-                    profileNameRef.getAndSet(null)?.let { profileName ->
-                        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                            try {
-                                ProfileStore.getInstance().deleteProfile(profileName)
-                            } catch (_: Throwable) {
-                            }
                         }
                     }
                 } finally {

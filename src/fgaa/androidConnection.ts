@@ -1,9 +1,55 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import i18next from 'i18next';
-import type { ControllerConfig } from '@/types/maa';
+import type { ConnectionStatus, ControllerConfig } from '@/types/maa';
 
 export const useAndroidConnectionStore = create<{ ownerId: string | null }>(() => ({ ownerId: null }));
+
+export const VIRTUAL_DISPLAY_RESOLUTION_STORAGE_KEY = 'fgaa-android-display-mode';
+export const DEFAULT_VIRTUAL_DISPLAY_RESOLUTION = '1280x720';
+export const VIRTUAL_DISPLAY_RESOLUTION_PRESETS = ['1280x720', '1920x1080', 'auto'] as const;
+export type VirtualDisplayResolutionPreset = (typeof VIRTUAL_DISPLAY_RESOLUTION_PRESETS)[number];
+
+const CUSTOM_VIRTUAL_RESOLUTION_RE = /^(\d{3,4})x(\d{3,4})$/;
+
+export function isPresetVirtualDisplayResolution(
+  value: string,
+): value is VirtualDisplayResolutionPreset {
+  return (VIRTUAL_DISPLAY_RESOLUTION_PRESETS as readonly string[]).includes(value);
+}
+
+/**
+ * Resolves the virtual display resolution preference:
+ * - Unset/empty/invalid configs default to `1280x720` (low-overhead 720p tier, no `1600x720` bloat).
+ * - Explicit saved presets (`1280x720`, `1920x1080`, `auto`) and valid custom `WxH` overrides
+ *   are preserved intact.
+ */
+export function resolveVirtualDisplayResolution(saved: string | null | undefined): string {
+  const trimmed = typeof saved === 'string' ? saved.trim() : '';
+  if (!trimmed) return DEFAULT_VIRTUAL_DISPLAY_RESOLUTION;
+  if (isPresetVirtualDisplayResolution(trimmed)) return trimmed;
+  const match = CUSTOM_VIRTUAL_RESOLUTION_RE.exec(trimmed);
+  if (match) {
+    const width = Number(match[1]);
+    const height = Number(match[2]);
+    if (width >= 320 && height >= 320 && width <= 8192 && height <= 8192) {
+      return `${width}x${height}`;
+    }
+  }
+  return DEFAULT_VIRTUAL_DISPLAY_RESOLUTION;
+}
+
+export function parseVirtualDisplayResolution(resolution: string): {
+  width: number;
+  height: number;
+} {
+  const resolved = resolveVirtualDisplayResolution(resolution);
+  if (resolved === 'auto') {
+    return { width: 0, height: 0 };
+  }
+  const [width, height] = resolved.split('x').map((part) => Number(part));
+  return { width, height };
+}
 
 export const isAndroidNativeHost = () =>
   typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
@@ -55,6 +101,7 @@ export type LocalShizukuStatus = {
   active: boolean;
   starting: boolean;
   draining: boolean;
+  awaitingFreshFrame?: boolean;
   session: number;
   display_id: number;
   width: number;
@@ -169,6 +216,7 @@ export function isLocalShizukuReady(status: LocalShizukuStatus | null | undefine
       status.active &&
       !status.starting &&
       !status.draining &&
+      !status.awaitingFreshFrame &&
       status.session >= 0 &&
       status.display_id === 0 &&
       status.width > 0 &&
@@ -204,6 +252,190 @@ export function resolveActiveAndroidBackend(state: {
   }
   if (state.capture?.active || state.capture?.requesting) return 'LOCAL_ACCESSIBILITY';
   return 'NONE';
+}
+
+export interface AndroidConnectionSessionMemory {
+  backend: ActiveAndroidBackend;
+  session: number;
+  settlingSinceMs: number | null;
+  attemptedRebindKey: string | null;
+}
+
+export const INITIAL_ANDROID_CONNECTION_MEMORY: AndroidConnectionSessionMemory = {
+  backend: 'NONE',
+  session: -1,
+  settlingSinceMs: null,
+  attemptedRebindKey: null,
+};
+
+export type AndroidConnectionPollDecision =
+  | {
+      kind: 'connected';
+      nextMemory: AndroidConnectionSessionMemory;
+    }
+  | {
+      kind: 'settling';
+      retryDelayMs: number;
+      nextMemory: AndroidConnectionSessionMemory;
+    }
+  | {
+      kind: 'rebind';
+      rebindKey: string;
+      nextMemory: AndroidConnectionSessionMemory;
+    }
+  | {
+      kind: 'disconnected';
+      nextMemory: AndroidConnectionSessionMemory;
+    };
+
+export const ROTATION_SETTLE_GRACE_MS = 2500;
+export const ROTATION_SETTLE_RETRY_MS = 250;
+
+/**
+ * Pure state reconciliation for `AndroidNativeConnection` status polling across Android
+ * Portrait <-> Landscape switches (FGAA <-> FGO):
+ * - Preserves cold-start disconnected behavior (`memory.backend === 'NONE'` never auto-rebinds).
+ * - While a previously-connected capture backend is transiently settling after an orientation
+ *   change (`awaitingFreshFrame` or `0x0` pre-frame resize), holds `connected` steady for up to
+ *   `settleGraceMs` and schedules a fast retry instead of flickering to "Ready" / wiping `ownerId`.
+ * - If the same previously-connected backend rotated to a fresh ready session while idle and the
+ *   Rust status check still saw `Disconnected`, requests a single-flight silent rebind per
+ *   `(backend, session)` pair without retry loops.
+ */
+export function reconcileAndroidConnectionPoll(params: {
+  connectionStatus: ConnectionStatus | string;
+  virtual: VirtualCapture | null;
+  localShizuku: LocalShizukuStatus | null;
+  capture: NativeCapture | null;
+  input: NativeInput | null;
+  running: boolean;
+  memory: AndroidConnectionSessionMemory;
+  nowMs: number;
+  settleGraceMs?: number;
+}): AndroidConnectionPollDecision {
+  const {
+    connectionStatus,
+    virtual,
+    localShizuku,
+    capture,
+    input,
+    running,
+    memory,
+    nowMs,
+    settleGraceMs = ROTATION_SETTLE_GRACE_MS,
+  } = params;
+
+  const activeBackend = resolveActiveAndroidBackend({ virtual, localShizuku, capture });
+
+  const activeSession =
+    activeBackend === 'VIRTUAL_SHIZUKU'
+      ? (virtual?.session ?? -1)
+      : activeBackend === 'LOCAL_SHIZUKU'
+        ? (localShizuku?.session ?? -1)
+        : activeBackend === 'LOCAL_ACCESSIBILITY'
+          ? (capture?.session ?? -1)
+          : -1;
+
+  const backendAlive =
+    activeBackend === 'VIRTUAL_SHIZUKU'
+      ? Boolean(virtual?.active && !virtual.draining)
+      : activeBackend === 'LOCAL_SHIZUKU'
+        ? Boolean(localShizuku?.active && !localShizuku.draining)
+        : activeBackend === 'LOCAL_ACCESSIBILITY'
+          ? Boolean(capture?.active && input?.enabled && !input.fault)
+          : false;
+
+  if (connectionStatus === 'Connected' && backendAlive) {
+    return {
+      kind: 'connected',
+      nextMemory: {
+        backend: activeBackend,
+        session: activeSession,
+        settlingSinceMs: null,
+        attemptedRebindKey: null,
+      },
+    };
+  }
+
+  if (!backendAlive || memory.backend === 'NONE' || memory.backend !== activeBackend) {
+    return {
+      kind: 'disconnected',
+      nextMemory: INITIAL_ANDROID_CONNECTION_MEMORY,
+    };
+  }
+
+  const isSettlingFrame =
+    activeBackend === 'LOCAL_SHIZUKU'
+      ? Boolean(
+          localShizuku?.active &&
+            !localShizuku.draining &&
+            (localShizuku.awaitingFreshFrame ||
+              localShizuku.starting ||
+              localShizuku.width <= 0 ||
+              localShizuku.height <= 0),
+        )
+      : activeBackend === 'LOCAL_ACCESSIBILITY'
+        ? Boolean(
+            capture?.active &&
+              !capture.requesting &&
+              input?.enabled &&
+              !input.fault &&
+              (capture.width <= 0 || capture.height <= 0),
+          )
+        : activeBackend === 'VIRTUAL_SHIZUKU'
+          ? Boolean(virtual?.active && !virtual.draining && (virtual.width <= 0 || virtual.height <= 0))
+          : false;
+
+  if (isSettlingFrame) {
+    const since = memory.settlingSinceMs ?? nowMs;
+    if (nowMs - since < settleGraceMs) {
+      return {
+        kind: 'settling',
+        retryDelayMs: ROTATION_SETTLE_RETRY_MS,
+        nextMemory: {
+          ...memory,
+          settlingSinceMs: since,
+        },
+      };
+    }
+    return {
+      kind: 'disconnected',
+      nextMemory: INITIAL_ANDROID_CONNECTION_MEMORY,
+    };
+  }
+
+  const backendReady =
+    activeBackend === 'VIRTUAL_SHIZUKU'
+      ? isVirtualCaptureReady(virtual)
+      : activeBackend === 'LOCAL_SHIZUKU'
+        ? isLocalShizukuReady(localShizuku)
+        : activeBackend === 'LOCAL_ACCESSIBILITY'
+          ? isLocalAccessibilityReady(capture, input)
+          : false;
+
+  const sessionChangedOrSettled =
+    activeSession >= 0 && (activeSession !== memory.session || memory.settlingSinceMs !== null);
+
+  if (backendReady && !running && sessionChangedOrSettled) {
+    const rebindKey = `${activeBackend}:${activeSession}`;
+    if (memory.attemptedRebindKey !== rebindKey) {
+      return {
+        kind: 'rebind',
+        rebindKey,
+        nextMemory: {
+          backend: activeBackend,
+          session: memory.session,
+          settlingSinceMs: null,
+          attemptedRebindKey: rebindKey,
+        },
+      };
+    }
+  }
+
+  return {
+    kind: 'disconnected',
+    nextMemory: INITIAL_ANDROID_CONNECTION_MEMORY,
+  };
 }
 
 export function isShizukuUsable(shizuku: ShizukuAccess | null | undefined): boolean {
@@ -263,10 +495,81 @@ export function getShizukuStatus(
   return call<ShizukuAccess>('fgaa_android_shizuku_status');
 }
 
+export type ShizukuOpenResult = {
+  opened: boolean;
+  installed: boolean;
+};
+
 export function requestShizukuPermission(
   call: AndroidConnectionInvoker = defaultInvoker,
 ): Promise<ShizukuAccess> {
   return call<ShizukuAccess>('fgaa_android_shizuku_request');
+}
+
+export function openShizukuApp(
+  call: AndroidConnectionInvoker = defaultInvoker,
+): Promise<ShizukuOpenResult> {
+  return call<ShizukuOpenResult>('fgaa_android_open_shizuku_app');
+}
+
+const activeResourcePrewarms = new Map<string, Promise<boolean>>();
+
+/**
+ * Best-effort, single-flight resource prewarm after Android device connect (Issue #23).
+ *
+ * - Never blocks or fails controller connection if already loaded or if resource loading
+ *   is unsupported in a test mock.
+ * - Deduplicates concurrent prewarm calls per `instanceId`.
+ */
+export function prewarmAndroidInstanceResource(params: {
+  instanceId: string;
+  resourcePaths: readonly string[];
+  isResourceLoaded: (instanceId: string) => Promise<boolean>;
+  loadResource: (instanceId: string, paths: string[]) => Promise<number[]>;
+  waitForResourceResult?: (resId: number) => Promise<'succeeded' | 'failed' | string>;
+  onLoaded?: () => void;
+}): Promise<boolean> {
+  const { instanceId, resourcePaths } = params;
+  if (!instanceId || resourcePaths.length === 0) {
+    return Promise.resolve(false);
+  }
+  const existing = activeResourcePrewarms.get(instanceId);
+  if (existing) {
+    return existing;
+  }
+
+  let run: Promise<boolean> | undefined;
+  run = (async () => {
+    try {
+      const alreadyLoaded = await params.isResourceLoaded(instanceId).catch(() => false);
+      if (alreadyLoaded) {
+        params.onLoaded?.();
+        return true;
+      }
+      const resIds = await params.loadResource(instanceId, [...resourcePaths]);
+      if (!Array.isArray(resIds) || resIds.length === 0) {
+        return false;
+      }
+      if (params.waitForResourceResult) {
+        const results = await Promise.all(resIds.map((id) => params.waitForResourceResult!(id)));
+        const ok = results.every((r) => r === 'succeeded');
+        if (ok) {
+          params.onLoaded?.();
+        }
+        return ok;
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (activeResourcePrewarms.get(instanceId) === run) {
+        activeResourcePrewarms.delete(instanceId);
+      }
+    }
+  })();
+
+  activeResourcePrewarms.set(instanceId, run);
+  return run;
 }
 
 /**
@@ -533,10 +836,7 @@ export async function orchestrateVirtualShizukuConnect(params: {
 
     if (!service.display || service.display.displayId < 0) {
       onStep?.('creatingDisplay');
-      const [width, height] =
-        params.resolution === 'auto'
-          ? [0, 0]
-          : params.resolution.split('x').map((part) => Number(part));
+      const { width, height } = parseVirtualDisplayResolution(params.resolution);
       const createArgs: Record<string, unknown> = { width, height, density: 0 };
       if (params.compatibleOnly) {
         createArgs.compatibleOnly = true;
@@ -666,6 +966,13 @@ export function classifyAndroidConnectionError(raw: unknown): ClassifiedAndroidE
   if (lower.includes('screen_locked') || lower.includes('keyguard')) {
     return {
       messageKey: 'connectionModal.errors.screenLocked',
+      fallbackText: text,
+      repairAction: null,
+    };
+  }
+  if (text.includes('SHIZUKU_NOT_INSTALLED')) {
+    return {
+      messageKey: 'connectionModal.shizukuNotInstalled',
       fallbackText: text,
       repairAction: null,
     };

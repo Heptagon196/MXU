@@ -217,38 +217,24 @@ body {
   transform-origin: top center;
 }
 
-/* Task running indicator pulse animation with glow */
-@keyframes taskRunningPulse {
-  0%,
-  100% {
-    opacity: 1;
-    box-shadow: 0 0 8px 1px var(--color-accent);
-  }
-  50% {
-    opacity: 0.6;
-    box-shadow: 0 0 4px 0 var(--color-accent);
-  }
-}
-
+/* Task running indicator (static accent dot + subtle glow; avoids 60 FPS WebView2
+   compositor wakeups that burn ~35% CPU across gpu-process + renderer during multi-hour farming) */
 .task-running-indicator {
-  animation: taskRunningPulse 3s ease-in-out infinite;
+  box-shadow: 0 0 6px 0 color-mix(in srgb, var(--color-accent) 55%, transparent);
 }
 
-/* Running task card border breathing animation */
-@keyframes taskCardBreathing {
-  0%,
-  100% {
-    border-color: var(--color-accent);
-    box-shadow: 0 0 8px 0 color-mix(in srgb, var(--color-accent) 40%, transparent);
-  }
-  50% {
-    border-color: color-mix(in srgb, var(--color-accent) 50%, transparent);
-    box-shadow: 0 0 2px 0 color-mix(in srgb, var(--color-accent) 20%, transparent);
-  }
-}
-
+/* Running task card accent highlight (static border + glow; avoids per-frame full-card repaint) */
 .task-item-running {
-  animation: taskCardBreathing 3s ease-in-out infinite;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 6px 0 color-mix(in srgb, var(--color-accent) 28%, transparent);
+}
+
+/* Pause all CSS animations/transitions while desktop window is minimized to system tray */
+html.mxu-window-hidden *,
+html.mxu-window-hidden *::before,
+html.mxu-window-hidden *::after {
+  animation-play-state: paused !important;
+  transition-duration: 0s !important;
 }
 
 /* Fade in animation for tooltips and bubbles */
@@ -559,7 +545,8 @@ body {
     --mxu-bg-tertiary: var(--color-bg-tertiary);
     --mxu-bg-hover: var(--color-bg-hover);
   }
-  .mxu-overlay-surface {
+  .mxu-overlay-surface,
+  .has-background-image .mxu-overlay-surface {
     backdrop-filter: none;
   }
 }

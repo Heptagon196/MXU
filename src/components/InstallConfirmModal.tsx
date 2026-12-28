@@ -1,7 +1,7 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import clsx from 'clsx';
 import {
-  X,
   Download,
   RefreshCw,
   CheckCircle,
@@ -20,6 +20,7 @@ import {
   UpdateInstallError,
 } from '@/services/updateService';
 import type { TFunction } from 'i18next';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import { ReleaseNotes, DownloadProgressBar, useOpenUpdateSettings } from './UpdateInfoCard';
 import { loggers } from '@/utils/logger';
 
@@ -36,6 +37,7 @@ function formatInstallError(error: unknown, t: TFunction): string {
 
 export function InstallConfirmModal() {
   const { t } = useTranslation();
+  const titleId = useId();
   const [installStage, setInstallStage] = useState<string>('');
   // 重启失败（安装已完成）时不提供重试：更新包已移走，重新安装没有意义
   const [restartFailed, setRestartFailed] = useState(false);
@@ -288,7 +290,7 @@ export function InstallConfirmModal() {
   }, [installStatus, isJustUpdatedMode, handleRestart, isExeInstaller, updateInfo, currentVersion]);
 
   // 如果没有打开模态框，或者既没有更新信息也没有刚更新完成信息，则不渲染
-  if (!showInstallConfirmModal || (!updateInfo && !justUpdatedInfo)) return null;
+  const isOpen = showInstallConfirmModal && Boolean(updateInfo || justUpdatedInfo);
 
   // 获取显示用的版本信息（优先使用刚更新完成信息）
   const displayVersionName = justUpdatedInfo?.newVersion || updateInfo?.versionName || '';
@@ -306,155 +308,169 @@ export function InstallConfirmModal() {
   const showReleaseNotes =
     isJustUpdatedMode || (!isInstallComplete && !isInstallFailed && !isInstalling);
 
+  const showFooter = isJustUpdatedMode || !isInstallComplete || Boolean(isExeInstaller);
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm animate-in fade-in duration-200"
-      onClick={handleClose}
+    <ModalDialog
+      open={isOpen}
+      onClose={handleClose}
+      ariaLabelledBy={titleId}
+      mobileVariant="sheet"
+      closeOnBackdrop={!isInstalling}
+      closeOnEscape={!isInstalling}
+      panelClassName={clsx('max-w-2xl', showReleaseNotes && 'h-[80dvh] sm:h-[80vh]')}
     >
-      <div
-        className={`mxu-overlay-surface w-[50vw] min-w-[500px] bg-bg-secondary rounded-xl shadow-2xl border border-border overflow-hidden animate-in zoom-in-95 duration-200 flex flex-col ${showReleaseNotes ? 'h-[80vh]' : 'max-h-[80vh]'}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* 标题栏 */}
-        <div className="flex items-center justify-between px-4 py-3 bg-bg-tertiary border-b border-border shrink-0">
-          <div className="flex items-center gap-2">
-            {isJustUpdatedMode ? (
-              <PartyPopper className="w-4 h-4 text-success" />
-            ) : (
-              <Download className="w-4 h-4 text-accent" />
+      <ModalHeader
+        titleId={titleId}
+        icon={
+          isJustUpdatedMode ? (
+            <PartyPopper className="h-4 w-4" />
+          ) : (
+            <Download className="h-4 w-4" />
+          )
+        }
+        iconClassName={isJustUpdatedMode ? 'bg-success/15 text-success' : 'bg-accent/12 text-accent'}
+        title={
+          isJustUpdatedMode
+            ? t('mirrorChyan.updateCompleteTitle')
+            : isInstallComplete
+              ? t('mirrorChyan.installComplete')
+              : t('mirrorChyan.releaseNotes')
+        }
+        badge={
+          <div className="flex flex-wrap items-center gap-1.5">
+            {displayVersionName && (
+              <span className="font-mono text-xs font-semibold text-accent">
+                {displayVersionName}
+              </span>
             )}
-            <span className="text-sm font-medium text-text-primary">
-              {isJustUpdatedMode
-                ? t('mirrorChyan.updateCompleteTitle')
-                : isInstallComplete
-                  ? t('mirrorChyan.installComplete')
-                  : t('mirrorChyan.releaseNotes')}
-            </span>
-            <span className="font-mono text-sm text-accent font-semibold">
-              {displayVersionName}
-            </span>
             {displayChannel && displayChannel !== 'stable' && (
-              <span className="px-1.5 py-0.5 bg-warning/20 text-warning text-xs rounded font-medium">
+              <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
                 {displayChannel}
               </span>
             )}
           </div>
-          {!isInstalling && (
-            <button
-              onClick={handleClose}
-              className="p-1.5 rounded-lg hover:bg-bg-hover transition-colors"
-            >
-              <X className="w-4 h-4 text-text-muted" />
-            </button>
-          )}
-        </div>
+        }
+        onClose={!isInstalling ? handleClose : undefined}
+        closeLabel={t('common.close')}
+      />
 
-        {/* 内容区 */}
-        <div className="flex-1 overflow-hidden p-4 min-h-0 flex flex-col">
-          {/* 刚更新完成模式 - 显示更新成功信息和更新日志 */}
-          {isJustUpdatedMode && (
-            <div className="flex-1 flex flex-col min-h-0">
-              <div className="flex flex-col items-center gap-3 py-4 shrink-0">
-                <CheckCircle className="w-12 h-12 text-success" />
-                <p className="text-sm text-text-primary font-medium">
-                  {t('mirrorChyan.updateCompleteMessage')}
-                </p>
-              </div>
+      <ModalBody className={clsx(showReleaseNotes && 'flex flex-col overflow-hidden')}>
+        {/* 刚更新完成模式 - 显示更新成功信息和更新日志 */}
+        {isJustUpdatedMode && (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="flex shrink-0 flex-col items-center gap-3 py-4">
+              <CheckCircle className="h-12 w-12 text-success" aria-hidden="true" />
+              <p className="text-sm font-medium text-text-primary">
+                {t('mirrorChyan.updateCompleteMessage')}
+              </p>
+            </div>
 
-              <ReleaseNotes releaseNote={displayReleaseNote} fillHeight className="flex-1" />
+            <ReleaseNotes releaseNote={displayReleaseNote} fillHeight className="flex-1" />
+          </div>
+        )}
+
+        {/* 安装完成状态（正在重启）- 对于可执行安装程序不显示 */}
+        {!isJustUpdatedMode && isInstallComplete && !isExeInstaller && (
+          <div role="status" className="flex flex-col items-center gap-4 py-4">
+            <Loader2 className="h-12 w-12 animate-spin text-accent" aria-hidden="true" />
+            <p className="text-sm font-medium text-text-primary">{t('mirrorChyan.restarting')}</p>
+          </div>
+        )}
+
+        {/* 可执行安装程序已打开状态 - 提示用户手动操作 */}
+        {!isJustUpdatedMode && isInstallComplete && isExeInstaller && (
+          <div role="status" className="flex flex-col items-center gap-4 py-4">
+            <CheckCircle className="h-12 w-12 text-success" aria-hidden="true" />
+            <div className="space-y-2 text-center">
+              <p className="text-sm font-medium text-text-primary">
+                {t('mirrorChyan.installerOpened')}
+              </p>
+              <p className="text-xs text-text-muted">{t('mirrorChyan.installerOpenedHint')}</p>
+            </div>
+          </div>
+        )}
+
+        {/* 安装失败状态 */}
+        {isInstallFailed && (
+          <div role="alert" className="flex flex-col items-center gap-4 py-4">
+            <AlertCircle className="h-12 w-12 text-error" aria-hidden="true" />
+            <div className="space-y-2 text-center">
+              <p className="text-sm font-medium text-text-primary">
+                {t('mirrorChyan.installFailed')}
+              </p>
+              {installError && <p className="break-words text-xs text-error">{installError}</p>}
+            </div>
+          </div>
+        )}
+
+        {/* 安装中状态 */}
+        {isInstalling && (
+          <div role="status" className="flex flex-col items-center gap-4 py-4">
+            <Loader2 className="h-12 w-12 animate-spin text-accent" aria-hidden="true" />
+            <div className="space-y-2 text-center">
+              <p className="text-sm font-medium text-text-primary">{t('mirrorChyan.installing')}</p>
+              {installStage && <p className="text-xs text-text-muted">{installStage}</p>}
+            </div>
+          </div>
+        )}
+
+        {/* 常规状态 - 显示更新日志 */}
+        {!isJustUpdatedMode &&
+          !isInstallComplete &&
+          !isInstallFailed &&
+          !isInstalling &&
+          updateInfo && (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <ReleaseNotes releaseNote={updateInfo.releaseNote} fillHeight className="flex-1" />
+
+              {/* 下载进度 */}
+              {downloadStatus !== 'idle' && (
+                <div className="mt-4 shrink-0 border-t border-border pt-2">
+                  <DownloadProgressBar
+                    downloadStatus={downloadStatus}
+                    downloadProgress={downloadProgress}
+                    fileSize={updateInfo.fileSize}
+                    downloadSource={updateInfo.downloadSource}
+                    showActions={false}
+                    onSlowDownloadHintClick={handleOpenUpdateSettings}
+                  />
+                </div>
+              )}
             </div>
           )}
+      </ModalBody>
 
-          {/* 安装完成状态（正在重启）- 对于可执行安装程序不显示 */}
-          {!isJustUpdatedMode && isInstallComplete && !isExeInstaller && (
-            <div className="flex flex-col items-center gap-4 py-4">
-              <Loader2 className="w-12 h-12 text-accent animate-spin" />
-              <p className="text-sm text-text-primary font-medium">{t('mirrorChyan.restarting')}</p>
-            </div>
-          )}
-
-          {/* 可执行安装程序已打开状态 - 提示用户手动操作 */}
-          {!isJustUpdatedMode && isInstallComplete && isExeInstaller && (
-            <div className="flex flex-col items-center gap-4 py-4">
-              <CheckCircle className="w-12 h-12 text-success" />
-              <div className="text-center space-y-2">
-                <p className="text-sm text-text-primary font-medium">
-                  {t('mirrorChyan.installerOpened')}
-                </p>
-                <p className="text-xs text-text-muted">{t('mirrorChyan.installerOpenedHint')}</p>
-              </div>
-            </div>
-          )}
-
-          {/* 安装失败状态 */}
-          {isInstallFailed && (
-            <div className="flex flex-col items-center gap-4 py-4">
-              <AlertCircle className="w-12 h-12 text-error" />
-              <div className="text-center space-y-2">
-                <p className="text-sm text-text-primary font-medium">
-                  {t('mirrorChyan.installFailed')}
-                </p>
-                {installError && <p className="text-xs text-error">{installError}</p>}
-              </div>
-            </div>
-          )}
-
-          {/* 安装中状态 */}
-          {isInstalling && (
-            <div className="flex flex-col items-center gap-4 py-4">
-              <Loader2 className="w-12 h-12 text-accent animate-spin" />
-              <div className="text-center space-y-2">
-                <p className="text-sm text-text-primary font-medium">
-                  {t('mirrorChyan.installing')}
-                </p>
-                {installStage && <p className="text-xs text-text-muted">{installStage}</p>}
-              </div>
-            </div>
-          )}
-
-          {/* 常规状态 - 显示更新日志 */}
-          {!isJustUpdatedMode &&
-            !isInstallComplete &&
-            !isInstallFailed &&
-            !isInstalling &&
-            updateInfo && (
-              <div className="flex-1 flex flex-col min-h-0">
-                <ReleaseNotes releaseNote={updateInfo.releaseNote} fillHeight className="flex-1" />
-
-                {/* 下载进度 */}
-                {downloadStatus !== 'idle' && (
-                  <div className="pt-2 mt-4 border-t border-border shrink-0">
-                    <DownloadProgressBar
-                      downloadStatus={downloadStatus}
-                      downloadProgress={downloadProgress}
-                      fileSize={updateInfo.fileSize}
-                      downloadSource={updateInfo.downloadSource}
-                      showActions={false}
-                      onSlowDownloadHintClick={handleOpenUpdateSettings}
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-        </div>
-
-        {/* 底部按钮 */}
-        <div className="flex items-center justify-end gap-2 px-4 py-3 bg-bg-tertiary border-t border-border shrink-0">
+      {showFooter && (
+        <ModalFooter>
           {/* 刚更新完成模式 - 只显示关闭按钮 */}
           {isJustUpdatedMode && (
             <button
+              type="button"
               onClick={handleClose}
-              className="px-4 py-2 text-sm accent-action rounded-lg transition-colors"
+              className="accent-action min-h-[38px] rounded-xl px-4 py-2 text-sm font-medium transition-colors"
             >
               {t('mirrorChyan.gotIt')}
+            </button>
+          )}
+
+          {/* 可执行安装程序已打开 - 提供关闭按钮 */}
+          {!isJustUpdatedMode && isInstallComplete && isExeInstaller && (
+            <button
+              type="button"
+              onClick={handleClose}
+              className="accent-action min-h-[38px] rounded-xl px-4 py-2 text-sm font-medium transition-colors"
+            >
+              {t('common.close')}
             </button>
           )}
 
           {/* 关闭/取消按钮（安装失败时由下方单独处理，避免重复） */}
           {!isJustUpdatedMode && !isInstalling && !isInstallComplete && !isInstallFailed && (
             <button
+              type="button"
               onClick={handleClose}
-              className="px-4 py-2 text-sm text-text-secondary hover:bg-bg-hover rounded-lg transition-colors"
+              className="min-h-[38px] rounded-xl border border-border bg-bg-primary/80 px-4 py-2 text-sm font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
             >
               {t('common.close')}
             </button>
@@ -463,10 +479,11 @@ export function InstallConfirmModal() {
           {/* 正在下载 */}
           {!isJustUpdatedMode && isDownloading && (
             <button
+              type="button"
               disabled
-              className="flex items-center gap-2 px-4 py-2 text-sm bg-bg-tertiary text-text-muted rounded-lg cursor-not-allowed"
+              className="flex min-h-[38px] cursor-not-allowed items-center gap-2 rounded-xl bg-bg-active px-4 py-2 text-sm font-medium text-text-muted"
             >
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
               {t('mirrorChyan.downloading')}
             </button>
           )}
@@ -474,10 +491,13 @@ export function InstallConfirmModal() {
           {/* 下载完成，可以安装 */}
           {!isJustUpdatedMode && isDownloadComplete && installStatus === 'idle' && (
             <button
-              onClick={handleInstall}
-              className="flex items-center gap-2 px-4 py-2 text-sm accent-action rounded-lg transition-colors"
+              type="button"
+              onClick={() => {
+                void handleInstall();
+              }}
+              className="accent-action flex min-h-[38px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition-colors"
             >
-              <Download className="w-4 h-4" />
+              <Download className="h-4 w-4" aria-hidden="true" />
               {t('mirrorChyan.installNow')}
             </button>
           )}
@@ -485,10 +505,11 @@ export function InstallConfirmModal() {
           {/* 正在安装 */}
           {!isJustUpdatedMode && isInstalling && (
             <button
+              type="button"
               disabled
-              className="flex items-center gap-2 px-4 py-2 text-sm bg-bg-tertiary text-text-muted rounded-lg cursor-not-allowed"
+              className="flex min-h-[38px] cursor-not-allowed items-center gap-2 rounded-xl bg-bg-active px-4 py-2 text-sm font-medium text-text-muted"
             >
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
               {t('mirrorChyan.installing')}
             </button>
           )}
@@ -497,27 +518,29 @@ export function InstallConfirmModal() {
           {!isJustUpdatedMode && isInstallFailed && (
             <>
               <button
+                type="button"
                 onClick={handleClose}
-                className="px-4 py-2 text-sm text-text-secondary hover:bg-bg-hover rounded-lg transition-colors"
+                className="min-h-[38px] rounded-xl border border-border bg-bg-primary/80 px-4 py-2 text-sm font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
               >
                 {t('common.close')}
               </button>
               {!restartFailed && (
                 <button
+                  type="button"
                   onClick={() => {
                     resetInstallState();
-                    handleInstall();
+                    void handleInstall();
                   }}
-                  className="flex items-center gap-2 px-4 py-2 text-sm accent-action rounded-lg transition-colors"
+                  className="accent-action flex min-h-[38px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition-colors"
                 >
-                  <RefreshCw className="w-4 h-4" />
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
                   {t('mirrorChyan.retry')}
                 </button>
               )}
             </>
           )}
-        </div>
-      </div>
-    </div>
+        </ModalFooter>
+      )}
+    </ModalDialog>
   );
 }

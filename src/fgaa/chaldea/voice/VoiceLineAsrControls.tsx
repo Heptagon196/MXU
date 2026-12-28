@@ -24,7 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { CheckboxInput } from '@/components/FormControls';
-import { ModalDialog } from '@/components/ui/Modal';
+import { ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import type { LongTaskRecord } from '../../ai/types';
 import {
   normalizeWikiAiTargetLang,
@@ -1081,31 +1081,20 @@ export function VoiceBatchModal({
       open
       onClose={onClose}
       ariaLabel={t('wiki.voiceModal.batchDialogAria')}
-      backdropClassName="bg-black/65"
+      mobileVariant="sheet"
       panelClassName="max-w-xl"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <div>
-          <h3 className="text-sm font-bold text-text-primary">
-            {t('voiceAsr.batch.title')} · {servantName}
-          </h3>
-          <p className="text-[11px] text-text-secondary">
-            {t('voiceAsr.batch.previewSummary', {
-              missingCount: plan.missingJpItems.length,
-              runnableCount: plan.runnableMissingJpItems.length,
-              noAudioCount: plan.missingAudioItems.length,
-            })}
-          </p>
-        </div>
-        <button
-          type="button"
-          aria-label={t('wiki.voiceModal.closeBatchModalAria')}
-          onClick={onClose}
-          className="rounded-lg p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary"
-        >
-          <X size={16} />
-        </button>
-      </div>
+      <ModalHeader
+        icon={<Layers size={16} aria-hidden="true" />}
+        title={`${t('voiceAsr.batch.title')} · ${servantName}`}
+        subtitle={t('voiceAsr.batch.previewSummary', {
+          missingCount: plan.missingJpItems.length,
+          runnableCount: plan.runnableMissingJpItems.length,
+          noAudioCount: plan.missingAudioItems.length,
+        })}
+        onClose={onClose}
+        closeLabel={t('wiki.voiceModal.closeBatchModalAria')}
+      />
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
         {/* Resumable paused task notice */}
@@ -1265,7 +1254,7 @@ export function VoiceBatchModal({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
+        <ModalFooter>
           <button
             type="button"
             onClick={onClose}
@@ -1285,7 +1274,7 @@ export function VoiceBatchModal({
             <Layers size={13} />
             <span>{t('voiceAsr.batch.start')}</span>
           </button>
-        </div>
+        </ModalFooter>
     </ModalDialog>
   );
 }

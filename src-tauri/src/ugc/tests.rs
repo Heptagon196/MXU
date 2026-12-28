@@ -11,7 +11,8 @@ use crate::ugc::collections::{
 use crate::ugc::discussions::{
     build_manual_submission_plan, delete_discussion_service, gzip_bytes, list_discussions_service,
     load_discussion_by_url_service, load_discussion_service, publish_discussion_service,
-    UgcPublishPayload, UgcStorageManifest,
+    sanitize_verification_in_meta, sanitize_verification_meta, sanitize_verification_value,
+    UgcPublishPayload, UgcStorageManifest, UgcVerificationMeta,
 };
 use crate::ugc::github::{
     clear_token_from_root, default_ugc_settings, get_token_status_from_root,
@@ -554,6 +555,7 @@ async fn ugc_pat_isolation_log_redaction_and_settings_persistence() {
         party_category: "Parties".into(),
         skill_category: "Skills".into(),
         localization_category: "图鉴汉化".into(),
+        navigation_category: "导航适配".into(),
         enabled: true,
         readonly: false,
     }];
@@ -1263,6 +1265,7 @@ async fn ugc_collections_repo_discovery_incremental_sha_sync_and_export() {
             notes: Some("6加成".into()),
             tags: vec!["90++".into()],
             data: party_a_v1,
+            verification: None,
         }],
         Some(bundle_dir.to_str().unwrap()),
     )
@@ -2988,4 +2991,571 @@ fn public_discussions_html_parser_supports_org_redirected_and_repo_links() {
     assert_eq!(items[0].created_at, "2026-12-21T05:58:13Z");
     assert!(has_next);
     assert_eq!(next_page, Some(2));
+}
+
+#[test]
+fn ugc_verification_sanitizer_strips_pii_clamps_rates_and_preserves_legacy() {
+    // 1. Legacy meta without `verification` stays untouched
+    let mut legacy_meta = json!({
+        "schemaVersion": 1,
+        "kind": "fgaa.onlineParty",
+        "id": "legacy-1",
+        "displayName": "Legacy Team",
+        "region": "cn",
+        "tags": ["90++"]
+    });
+    let legacy_before = legacy_meta.clone();
+    sanitize_verification_in_meta(&mut legacy_meta);
+    assert_eq!(legacy_meta, legacy_before);
+    assert!(legacy_meta.get("verification").is_none());
+
+    // 2. Full verification with forbidden PII, local paths, out-of-range rates, and long strings
+    let long_note = format!(
+        "Boss gimmick C:\\Users\\Alice\\Desktop\\secret.json /home/bob/key.txt /storage/emulated/0/fgaa/uid.txt github_pat_1234567890abcdef123456 {}",
+        "x".repeat(400)
+    );
+    let mut dirty_meta = json!({
+        "schemaVersion": 1,
+        "kind": "fgaa.onlineParty",
+        "id": "party-ver-1",
+        "verification": {
+            "schemaVersion": 1,
+            "chaldeaDataVersion": "2026-12-20-cn",
+            "capabilityVersion": "fgaa-cond-v1",
+            "runId": "run-secret-1",
+            "profileId": "prof-secret-1",
+            "friendName": "AliceFriend",
+            "uid": "100,200,300",
+            "localPath": "C:\\Users\\Alice\\fgaa\\data.json",
+            "simulationProof": {
+                "profile": "standard_0.9",
+                "sampleCount": 1000,
+                "passRate": 1.42,
+                "execSafePassRate": -0.25,
+                "assumedRequirements": {
+                    "classBoardMin": { "saber": 12000, "caster": 500, "bad key!": 100 },
+                    "grandBoardMin": 15000,
+                    "usesCritLuck": false,
+                    "requiresOrderChange": true,
+                    "friendName": "ShouldStrip"
+                },
+                "planFingerprint": "sha256:abc123",
+                "proofDigest": "sha256:def456",
+                "runId": "should-drop"
+            },
+            "waiver": {
+                "reason": "unsupported_mechanic",
+                "note": long_note,
+                "uid": "999999"
+            },
+            "telemetrySummary": {
+                "runsCompleted": 142,
+                "actual3TRate": 1.35,
+                "medianDurationSec": 104.26,
+                "avgSupportRefreshes": 0.426,
+                "deviceClass": "windows_emu",
+                "server": "en",
+                "runId": "secret-run-id",
+                "profileId": "secret-profile-id",
+                "friendName": "SecretFriend",
+                "uid": "123456789",
+                "startedAt": 1766700000000i64,
+                "timestamps": [1766700000000i64],
+                "localPath": "/Users/alice/runs.jsonl"
+            }
+        }
+    });
+
+    sanitize_verification_in_meta(&mut dirty_meta);
+    let ver_val = dirty_meta.get("verification").expect("verification must remain");
+    let ver_str = serde_json::to_string(ver_val).unwrap();
+    for forbidden in [
+        "runId",
+        "profileId",
+        "friendName",
+        "uid",
+        "startedAt",
+        "timestamps",
+        "localPath",
+        "Alice",
+        "/home/bob",
+        "/storage/emulated",
+        "github_pat_",
+        "SecretFriend",
+    ] {
+        assert!(
+            !ver_str.contains(forbidden),
+            "Sanitized verification leaked forbidden string '{forbidden}': {ver_str}"
+        );
+    }
+
+    let typed: UgcVerificationMeta = serde_json::from_value(ver_val.clone()).unwrap();
+    assert_eq!(typed.schema_version, 1);
+    assert_eq!(typed.chaldea_data_version, "2026-12-20-cn");
+    assert_eq!(typed.capability_version, "fgaa-cond-v1");
+
+    let proof = typed.simulation_proof.expect("simulationProof");
+    assert_eq!(proof.sample_count, 1000);
+    assert_eq!(proof.pass_rate, 1.0);
+    assert_eq!(proof.exec_safe_pass_rate, 0.0);
+    assert_eq!(proof.assumed_requirements.class_board_min.get("saber"), Some(&9999));
+    assert_eq!(proof.assumed_requirements.class_board_min.get("caster"), Some(&500));
+    assert_eq!(proof.assumed_requirements.grand_board_min, 9999);
+    assert!(proof.assumed_requirements.requires_order_change);
+    assert!(!proof.assumed_requirements.uses_crit_luck);
+
+    let waiver = typed.waiver.expect("waiver");
+    assert_eq!(waiver.reason, "unsupported_mechanic");
+    let note = waiver.note.expect("note");
+    assert!(note.chars().count() <= 240);
+    assert!(note.contains("[REDACTED_PATH]"));
+    assert!(note.contains("[REDACTED]"));
+
+    let tel = typed.telemetry_summary.expect("telemetrySummary");
+    assert_eq!(tel.runs_completed, 142);
+    assert_eq!(tel.actual_3t_rate, 1.0);
+    assert_eq!(tel.median_duration_sec, 104.3);
+    assert_eq!(tel.avg_support_refreshes, 0.43);
+    assert_eq!(tel.device_class, "windows_emu");
+    assert_eq!(tel.server, "NA");
+    assert_eq!(ver_val["telemetrySummary"]["actual3TRate"], json!(1.0));
+
+    // 3. Invalid waiver reason & invalid schemaVersion rejected cleanly
+    let invalid_waiver = json!({
+        "schemaVersion": 1,
+        "chaldeaDataVersion": "2026-12-20-cn",
+        "capabilityVersion": "fgaa-cond-v1",
+        "waiver": { "reason": "just_trust_me" }
+    });
+    assert!(sanitize_verification_meta(&invalid_waiver).is_none());
+
+    let wrong_version = json!({
+        "schemaVersion": 99,
+        "chaldeaDataVersion": "2026-12-20-cn",
+        "capabilityVersion": "fgaa-cond-v1",
+        "waiver": { "reason": "unsupported_mechanic" }
+    });
+    assert!(sanitize_verification_value(&wrong_version).is_none());
+}
+
+#[tokio::test]
+async fn ugc_verification_meta_discussion_roundtrip_proof_waiver_and_legacy() {
+    let tmp = TempDir::new().unwrap();
+    let pat = "github_pat_VERIFICATION_ROUNDTRIP_9999";
+    let state = Arc::new(Mutex::new(MockGitHubState {
+        valid_token: pat.into(),
+        viewer_login: "VerifierAuthor".into(),
+        ..Default::default()
+    }));
+    let (_base, endpoints) = start_mock_github(state).await;
+
+    save_and_verify_token(tmp.path(), pat, None, endpoints.clone())
+        .await
+        .unwrap();
+
+    // (a) Party with simulationProof + telemetrySummary (containing extra PII that must be stripped)
+    let proof_payload = UgcPublishPayload {
+        marker: "party".into(),
+        meta: json!({
+            "schemaVersion": 1,
+            "kind": "fgaa.onlineParty",
+            "id": "party-verified-1",
+            "displayName": "Verified Saber 3T",
+            "region": "cn",
+            "tags": ["90++", "6加成"],
+            "verification": {
+                "schemaVersion": 1,
+                "chaldeaDataVersion": "2026-12-20-cn",
+                "capabilityVersion": "fgaa-cond-v1",
+                "simulationProof": {
+                    "profile": "standard_0.9",
+                    "sampleCount": 1000,
+                    "passRate": 0.996,
+                    "execSafePassRate": 0.996,
+                    "assumedRequirements": {
+                        "classBoardMin": { "saber": 0 },
+                        "grandBoardMin": 0,
+                        "usesCritLuck": false,
+                        "requiresOrderChange": false
+                    },
+                    "planFingerprint": "sha256:plan111",
+                    "proofDigest": "sha256:proof222"
+                },
+                "telemetrySummary": {
+                    "runsCompleted": 142,
+                    "actual3TRate": 0.993,
+                    "medianDurationSec": 104.0,
+                    "avgSupportRefreshes": 0.4,
+                    "deviceClass": "windows_emu",
+                    "server": "CN",
+                    "runId": "must-strip-run",
+                    "profileId": "must-strip-profile",
+                    "friendName": "MustStripFriend"
+                }
+            }
+        }),
+        data: Some(json!({
+            "autoskill_name": "Verified Saber 3T",
+            "autoskill_cmd": "a1,b2,c3,4"
+        })),
+        repo_ref: None,
+        expected_repo_kind: None,
+    };
+
+    let pub_proof = publish_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        "[配队][CN][90++/6加成] Verified Saber 3T",
+        "0.9 乱数实测稳定",
+        &proof_payload,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+
+    // (b) Party with Option A Mario-Maker unsupported_mechanic waiver
+    let waiver_payload = UgcPublishPayload {
+        marker: "party".into(),
+        meta: json!({
+            "schemaVersion": 1,
+            "kind": "fgaa.onlineParty",
+            "id": "party-waived-2",
+            "displayName": "Gimmick Quest 3T",
+            "region": "jp",
+            "tags": ["90++"],
+            "verification": {
+                "schemaVersion": 1,
+                "chaldeaDataVersion": "2026-12-20-jp",
+                "capabilityVersion": "fgaa-cond-v1",
+                "waiver": {
+                    "reason": "unsupported_mechanic",
+                    "note": "特殊场地机制，详见 C:\\Users\\Tester\\note.txt"
+                }
+            }
+        }),
+        data: Some(json!({
+            "autoskill_name": "Gimmick Quest 3T",
+            "autoskill_cmd": "a1,4"
+        })),
+        repo_ref: None,
+        expected_repo_kind: None,
+    };
+
+    let pub_waiver = publish_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        "[配队][JP][90++] Gimmick Quest 3T",
+        "特殊机制豁免投稿",
+        &waiver_payload,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+
+    // (c) Legacy party without `verification`
+    let legacy_payload = UgcPublishPayload {
+        marker: "party".into(),
+        meta: json!({
+            "schemaVersion": 1,
+            "kind": "fgaa.onlineParty",
+            "id": "party-legacy-3",
+            "displayName": "Legacy Party",
+            "region": "cn",
+            "tags": ["周回"]
+        }),
+        data: Some(json!({
+            "autoskill_name": "Legacy Party",
+            "autoskill_cmd": "a1,b1,4"
+        })),
+        repo_ref: None,
+        expected_repo_kind: None,
+    };
+
+    let pub_legacy = publish_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        "[配队][CN] Legacy Party",
+        "旧版无验证字段",
+        &legacy_payload,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+
+    // List discussions via GraphQL: meta.verification is parsed cleanly for all 3 posts
+    let listed = list_discussions_service(
+        tmp.path(),
+        "official",
+        "party",
+        None,
+        None,
+        None,
+        false,
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed.items.len(), 3);
+
+    let item_proof = listed
+        .items
+        .iter()
+        .find(|i| i.number == pub_proof.number)
+        .unwrap();
+    let proof_ver = item_proof
+        .meta
+        .as_ref()
+        .unwrap()
+        .get("verification")
+        .expect("proof verification");
+    assert_eq!(proof_ver["simulationProof"]["passRate"], json!(0.996));
+    assert_eq!(proof_ver["telemetrySummary"]["actual3TRate"], json!(0.993));
+    assert!(proof_ver["telemetrySummary"].get("runId").is_none());
+    assert!(proof_ver["telemetrySummary"].get("profileId").is_none());
+    assert!(proof_ver["telemetrySummary"].get("friendName").is_none());
+
+    let item_waiver = listed
+        .items
+        .iter()
+        .find(|i| i.number == pub_waiver.number)
+        .unwrap();
+    let waiver_ver = item_waiver
+        .meta
+        .as_ref()
+        .unwrap()
+        .get("verification")
+        .expect("waiver verification");
+    assert_eq!(waiver_ver["waiver"]["reason"], json!("unsupported_mechanic"));
+    let waiver_note = waiver_ver["waiver"]["note"].as_str().unwrap();
+    assert!(waiver_note.contains("[REDACTED_PATH]"));
+    assert!(!waiver_note.contains("C:\\Users\\Tester"));
+
+    let item_legacy = listed
+        .items
+        .iter()
+        .find(|i| i.number == pub_legacy.number)
+        .unwrap();
+    assert!(item_legacy.meta.as_ref().unwrap().get("verification").is_none());
+
+    // Load discussions via GraphQL & Guest Public HTML
+    let loaded_proof = load_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        &pub_proof.discussion_id,
+        Some(pub_proof.number),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        loaded_proof.meta["verification"]["simulationProof"]["proofDigest"],
+        json!("sha256:proof222")
+    );
+
+    clear_token_from_root(tmp.path()).unwrap();
+    let loaded_waiver_html = load_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        &format!("html:Heptagon196/FGAA#{}", pub_waiver.number),
+        Some(pub_waiver.number),
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(loaded_waiver_html.mode, "public_html");
+    assert_eq!(
+        loaded_waiver_html.meta["verification"]["waiver"]["reason"],
+        json!("unsupported_mechanic")
+    );
+
+    let loaded_legacy_html = load_discussion_service(
+        tmp.path(),
+        "official",
+        "party",
+        &format!("html:Heptagon196/FGAA#{}", pub_legacy.number),
+        Some(pub_legacy.number),
+        None,
+        endpoints,
+    )
+    .await
+    .unwrap();
+    assert!(loaded_legacy_html.meta.get("verification").is_none());
+
+    // Manual submission plan also sanitizes verification
+    let manual = build_manual_submission_plan(
+        "[配队][CN] Manual Verified",
+        "说明",
+        &proof_payload,
+    )
+    .unwrap();
+    assert!(manual.body.contains("sha256:proof222"));
+    assert!(!manual.body.contains("MustStripFriend"));
+    assert!(!manual.body.contains("must-strip-run"));
+}
+
+#[tokio::test]
+async fn ugc_collections_verification_export_inspect_fetch_and_legacy_compat() {
+    let tmp = TempDir::new().unwrap();
+    let party_data = json!({
+        "autoskill_name": "Event 90++ 3T",
+        "autoskill_cmd": "a1,b2,c3,4",
+        "support_friend_names_list": []
+    });
+
+    // 1. Export bundle with one verified entry (containing PII to sanitize) and one legacy entry (no verification)
+    let export_dir = tmp.path().join("ver-collection-export");
+    let exported = export_collection_repo_bundle_to_root(
+        tmp.path(),
+        "col-ver",
+        &[
+            ExportCollectionEntryInput {
+                id: "p1".into(),
+                title: Some("Verified Team".into()),
+                notes: Some("0.90 verified".into()),
+                tags: vec!["90++".into()],
+                data: party_data.clone(),
+                verification: Some(json!({
+                    "schemaVersion": 1,
+                    "chaldeaDataVersion": "2026-12-20-cn",
+                    "capabilityVersion": "fgaa-cond-v1",
+                    "simulationProof": {
+                        "profile": "standard_0.9",
+                        "sampleCount": 1000,
+                        "passRate": 0.995,
+                        "execSafePassRate": 0.995,
+                        "assumedRequirements": {
+                            "classBoardMin": { "saber": 0 },
+                            "grandBoardMin": 0,
+                            "usesCritLuck": false,
+                            "requiresOrderChange": false
+                        },
+                        "planFingerprint": "sha256:colplan1",
+                        "proofDigest": "sha256:colproof1"
+                    },
+                    "telemetrySummary": {
+                        "runsCompleted": 50,
+                        "actual3TRate": 0.98,
+                        "medianDurationSec": 98.5,
+                        "avgSupportRefreshes": 0.2,
+                        "deviceClass": "android_local",
+                        "server": "CN",
+                        "runId": "leaked-run",
+                        "profileId": "leaked-prof",
+                        "friendName": "LeakedFriend"
+                    }
+                })),
+            },
+            ExportCollectionEntryInput {
+                id: "p2".into(),
+                title: Some("Legacy Unverified Team".into()),
+                notes: None,
+                tags: vec!["90+".into()],
+                data: party_data.clone(),
+                verification: None,
+            },
+        ],
+        Some(export_dir.to_str().unwrap()),
+    )
+    .unwrap();
+    assert_eq!(exported.mode, "directory");
+
+    let manifest_raw = std::fs::read_to_string(export_dir.join("fgaa-collection.json")).unwrap();
+    assert!(!manifest_raw.contains("leaked-run"));
+    assert!(!manifest_raw.contains("leaked-prof"));
+    assert!(!manifest_raw.contains("LeakedFriend"));
+    let manifest_json: Value = serde_json::from_str(&manifest_raw).unwrap();
+    let items = manifest_json["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        items[0]["verification"]["simulationProof"]["passRate"],
+        json!(0.995)
+    );
+    assert!(items[1].get("verification").is_none());
+
+    // 2. Serve exported manifest + files via mock GitHub repo and verify inspect + fetch round-trip
+    let state = Arc::new(Mutex::new(MockGitHubState {
+        default_branch: "main".into(),
+        ..Default::default()
+    }));
+    {
+        let mut st = state.lock().unwrap();
+        st.commits.insert(
+            "main".into(),
+            ("commit_ver_1".into(), "tree_ver_1".into(), "\"etag-ver-1\"".into()),
+        );
+        st.trees.insert(
+            "tree_ver_1".into(),
+            vec![
+                json!({ "path": "fgaa-collection.json", "type": "blob", "sha": "blob_manifest" }),
+                json!({ "path": "entries/verified-team.fga", "type": "blob", "sha": "blob_p1" }),
+                json!({ "path": "entries/legacy-unverified-team.fga", "type": "blob", "sha": "blob_p2" }),
+            ],
+        );
+        // Inject PII in remote manifest to verify inspect & fetch sanitize too
+        let mut remote_manifest = manifest_json.clone();
+        remote_manifest["items"][0]["verification"]["telemetrySummary"]["friendName"] =
+            json!("RemoteInjectedFriend");
+        remote_manifest["items"][0]["verification"]["runId"] = json!("remote-run-id");
+        st.raw_files.insert(
+            ("commit_ver_1".into(), "fgaa-collection.json".into()),
+            serde_json::to_vec(&remote_manifest).unwrap(),
+        );
+        let p1_bytes = std::fs::read(export_dir.join("entries/verified-team.fga")).unwrap();
+        let p2_bytes = std::fs::read(export_dir.join("entries/legacy-unverified-team.fga")).unwrap();
+        st.raw_files
+            .insert(("commit_ver_1".into(), "entries/verified-team.fga".into()), p1_bytes);
+        st.raw_files.insert(
+            ("commit_ver_1".into(), "entries/legacy-unverified-team.fga".into()),
+            p2_bytes,
+        );
+    }
+    let (_base, endpoints) = start_mock_github(state).await;
+
+    let inspected = inspect_github_repo_service(
+        tmp.path(),
+        "https://github.com/example/ver-repo",
+        "party_collection",
+        None,
+        endpoints.clone(),
+    )
+    .await
+    .unwrap();
+    let summary = inspected.collection_summary.expect("collection summary");
+    assert_eq!(summary.preview_items.len(), 2);
+    let pv0 = summary.preview_items[0]
+        .verification
+        .as_ref()
+        .expect("preview verification");
+    assert_eq!(pv0["simulationProof"]["passRate"], json!(0.995));
+    assert!(pv0.get("runId").is_none());
+    assert!(pv0["telemetrySummary"].get("friendName").is_none());
+    assert!(summary.preview_items[1].verification.is_none());
+
+    let fetched = fetch_github_collection_service(
+        tmp.path(),
+        &inspected.repo_ref,
+        None,
+        endpoints,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched.items.len(), 2);
+    let fv0 = fetched.items[0]
+        .verification
+        .as_ref()
+        .expect("fetched verification");
+    assert_eq!(fv0["simulationProof"]["proofDigest"], json!("sha256:colproof1"));
+    assert!(fv0["telemetrySummary"].get("friendName").is_none());
+    assert!(fetched.items[1].verification.is_none());
 }

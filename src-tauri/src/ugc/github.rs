@@ -50,6 +50,10 @@ pub fn default_localization_category() -> String {
     "图鉴汉化".into()
 }
 
+pub fn default_navigation_category() -> String {
+    "导航适配".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UgcSourceConfig {
@@ -62,6 +66,8 @@ pub struct UgcSourceConfig {
     pub skill_category: String,
     #[serde(default = "default_localization_category")]
     pub localization_category: String,
+    #[serde(default = "default_navigation_category")]
+    pub navigation_category: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -191,6 +197,7 @@ pub fn default_official_source() -> UgcSourceConfig {
         party_category: "配队".into(),
         skill_category: "AI 技能".into(),
         localization_category: default_localization_category(),
+        navigation_category: default_navigation_category(),
         enabled: true,
         readonly: true,
     }
@@ -444,18 +451,26 @@ pub fn validate_outbound_url(
     Ok(parsed)
 }
 
-/// Strictly validates attachment download URLs per §3.3 whitelist.
+/// Strictly validates attachment download URLs per §3.3 & P4-6c §7.2 allowlist.
 pub fn validate_attachment_url(raw_url: &str, allow_insecure_loopback: bool) -> Result<Url, String> {
     let parsed = validate_outbound_url(
         raw_url,
-        &["github.com", "user-attachments.githubusercontent.com"],
+        &[
+            "github.com",
+            "user-attachments.githubusercontent.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+        ],
         allow_insecure_loopback,
     )?;
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     if host == "github.com" {
-        if !parsed.path().starts_with("/user-attachments/") {
+        let path = parsed.path();
+        let is_user_attachment = path.starts_with("/user-attachments/");
+        let is_release_asset = path.contains("/releases/download/");
+        if !is_user_attachment && !is_release_asset {
             return Err(
-                "UGC_ATTACHMENT_NOT_ALLOWED: github.com attachment must be under /user-attachments/"
+                "UGC_ATTACHMENT_NOT_ALLOWED: github.com attachment must be under /user-attachments/ or /releases/download/"
                     .into(),
             );
         }
@@ -797,6 +812,11 @@ fn normalize_source(src: &UgcSourceConfig) -> Result<UgcSourceConfig, String> {
     } else {
         src.localization_category.trim().to_string()
     };
+    let navigation_category = if src.navigation_category.trim().is_empty() {
+        default_navigation_category()
+    } else {
+        src.navigation_category.trim().to_string()
+    };
     Ok(UgcSourceConfig {
         id,
         display_name,
@@ -806,6 +826,7 @@ fn normalize_source(src: &UgcSourceConfig) -> Result<UgcSourceConfig, String> {
         party_category,
         skill_category,
         localization_category,
+        navigation_category,
         enabled: src.enabled,
         readonly: false,
     })
@@ -1668,6 +1689,15 @@ impl GitHubClient {
     }
 
     pub async fn fetch_attachment_bytes(&self, raw_url: &str) -> Result<Vec<u8>, String> {
+        self.fetch_attachment_bytes_limited(raw_url, MAX_TOTAL_FETCH_BYTES)
+            .await
+    }
+
+    pub async fn fetch_attachment_bytes_limited(
+        &self,
+        raw_url: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, String> {
         validate_attachment_url(raw_url, self.endpoints.allow_insecure_loopback)?;
         let resp = self
             .http
@@ -1688,30 +1718,20 @@ impl GitHubClient {
             return Err(Self::map_http_status_error(status, "attachment", &text));
         }
         if let Some(cl) = resp.content_length() {
-            if cl as usize > MAX_TOTAL_FETCH_BYTES {
-                return Err(tr(
-                    "UGC_ATTACHMENT_TOO_LARGE: 附件大小超过 10 MiB 上限",
-                    "UGC_ATTACHMENT_TOO_LARGE: 附件大小超過 10 MiB 上限",
-                    "UGC_ATTACHMENT_TOO_LARGE: Attachment size exceeds 10 MiB limit",
-                    "UGC_ATTACHMENT_TOO_LARGE: 添付ファイルのサイズが 10 MiB 上限を超えています",
-                    "UGC_ATTACHMENT_TOO_LARGE: 첨부 파일 크기가 10 MiB 한도를 초과했습니다",
-                )
-                .into());
+            if cl as usize > max_bytes {
+                return Err(format!(
+                    "UGC_ATTACHMENT_TOO_LARGE: Attachment size exceeds {max_bytes} bytes limit"
+                ));
             }
         }
         let bytes = resp
             .bytes()
             .await
             .map_err(|e| format!("UGC_NETWORK_READ_ERROR: {e}"))?;
-        if bytes.len() > MAX_TOTAL_FETCH_BYTES {
-            return Err(tr(
-                "UGC_ATTACHMENT_TOO_LARGE: 附件大小超过 10 MiB 上限",
-                "UGC_ATTACHMENT_TOO_LARGE: 附件大小超過 10 MiB 上限",
-                "UGC_ATTACHMENT_TOO_LARGE: Attachment size exceeds 10 MiB limit",
-                "UGC_ATTACHMENT_TOO_LARGE: 添付ファイルのサイズが 10 MiB 上限を超えています",
-                "UGC_ATTACHMENT_TOO_LARGE: 첨부 파일 크기가 10 MiB 한도를 초과했습니다",
-            )
-            .into());
+        if bytes.len() > max_bytes {
+            return Err(format!(
+                "UGC_ATTACHMENT_TOO_LARGE: Attachment size exceeds {max_bytes} bytes limit"
+            ));
         }
         Ok(bytes.to_vec())
     }
@@ -1760,6 +1780,7 @@ pub async fn test_source_connection(
         "party" => source.party_category.as_str(),
         "skill" => source.skill_category.as_str(),
         "localization" => source.localization_category.as_str(),
+        "navigation" => source.navigation_category.as_str(),
         other => return Err(format!("UGC_INVALID_KIND: Unknown category kind '{other}'")),
     };
     let client = GitHubClient::from_root(root, inherited_proxy, endpoints)?;

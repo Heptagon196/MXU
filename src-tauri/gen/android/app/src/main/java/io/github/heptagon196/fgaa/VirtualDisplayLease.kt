@@ -1,6 +1,7 @@
 package io.github.heptagon196.fgaa
 
 import android.os.ParcelFileDescriptor
+import android.view.Surface
 import org.json.JSONObject
 
 /** Pins the exact Binder endpoint as well as its display generation. Never follows reconnects. */
@@ -31,13 +32,45 @@ class VirtualDisplayLease(
         return status
     }
 
-    fun frameWithStatus(): Pair<VirtualFrame, JSONObject> {
+    fun attachCaptureSurface(surface: Surface): JSONObject {
         validate()
-        val frame = ParcelFileDescriptor.AutoCloseInputStream(service.frame(generation)).use {
-            VirtualFrame.read(it, generation)
+        val status = JSONObject(service.attachCaptureSurface(generation, surface))
+        check(status.getLong("generation") == generation && status.getInt("displayId") == displayId) {
+            status.optString("error").ifEmpty { "Virtual display session changed" }
         }
-        val snapshot = statusSnapshot()
+        validate()
+        return status
+    }
+
+    fun detachCaptureSurface(): JSONObject {
+        val status = JSONObject(service.detachCaptureSurface(generation))
+        return status
+    }
+
+    /**
+     * Single Binder RTT combining status + static-frame sequence check BEFORE pipe transfer (C1/C4).
+     * Returns `(null, status)` when `lastSequence` is unchanged (zero pipe bytes transferred).
+     */
+    fun frameIfChanged(lastSequence: Long, reusable: ByteArray? = null): Pair<VirtualFrame?, JSONObject> {
+        validate()
+        val outStatus = arrayOfNulls<String>(1)
+        val descriptor = service.frameIfChanged(generation, lastSequence, outStatus)
+        val frame = descriptor?.let { pfd ->
+            ParcelFileDescriptor.AutoCloseInputStream(pfd).use {
+                VirtualFrame.read(it, generation, reusable)
+            }
+        }
+        val snapshot = outStatus[0]?.takeIf { it.isNotBlank() }?.let(::JSONObject) ?: statusSnapshot()
+        check(snapshot.getLong("generation") == generation && snapshot.getInt("displayId") > 0) {
+            snapshot.optString("error").ifEmpty { "Virtual display session changed" }
+        }
+        validate()
         return frame to snapshot
+    }
+
+    fun frameWithStatus(reusable: ByteArray? = null): Pair<VirtualFrame, JSONObject> {
+        val (frame, snapshot) = frameIfChanged(lastSequence = 0L, reusable = reusable)
+        return checkNotNull(frame) { "Virtual display has no frame yet" } to snapshot
     }
 
     fun frame(): VirtualFrame = frameWithStatus().first
@@ -60,6 +93,18 @@ class VirtualDisplayLease(
         )
         check(response.getLong("generation") == generation && response.getInt("displayId") == displayId) {
             "Virtual input acknowledgement belongs to another display"
+        }
+        validate()
+    }
+
+    fun pressKey(keyCode: Int) {
+        validate()
+        check(displayId > 0) { "Virtual input display changed" }
+        val response = JSONObject(
+            checkNotNull(service.pressKey(generation, keyCode)) { "Virtual key input returned no acknowledgement" },
+        )
+        check(response.getLong("generation") == generation && response.getInt("displayId") == displayId) {
+            "Virtual key input acknowledgement belongs to another display"
         }
         validate()
     }

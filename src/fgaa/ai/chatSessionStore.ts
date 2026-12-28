@@ -83,6 +83,9 @@ export function redactSensitiveText(text: string, profileId?: string): string {
   return out;
 }
 
+export const DEFAULT_MAX_IN_MEMORY_SESSIONS = 64;
+export const DEFAULT_MAX_PREVIEW_DATA_URL_BYTES = 8 * 1024 * 1024;
+
 /**
  * Host-owned persistent multi-session conversation repository with tree branching,
  * per-profile/region isolation, stream routing isolation, and desensitized export.
@@ -91,11 +94,33 @@ export class ChatSessionStore {
   private readonly sessions = new Map<string, ChatSessionRecord>();
   private readonly listeners = new Set<SessionStoreListener>();
   private readonly activeRunRoutes = new Map<string, { sessionId: string; messageId: string }>();
+  private readonly maxSessions: number;
+  private readonly maxTotalPreviewBytes: number;
   private persistence: AiPersistenceAdapter | null = null;
   private seq = 0;
 
-  constructor(options?: { persistence?: AiPersistenceAdapter | null }) {
+  constructor(options?: {
+    persistence?: AiPersistenceAdapter | null;
+    maxSessions?: number;
+    maxTotalPreviewBytes?: number;
+  }) {
     this.persistence = options?.persistence ?? null;
+    this.maxSessions = Math.max(
+      1,
+      Math.floor(options?.maxSessions ?? DEFAULT_MAX_IN_MEMORY_SESSIONS),
+    );
+    this.maxTotalPreviewBytes = Math.max(
+      0,
+      Math.floor(options?.maxTotalPreviewBytes ?? DEFAULT_MAX_PREVIEW_DATA_URL_BYTES),
+    );
+  }
+
+  get size(): number {
+    return this.sessions.size;
+  }
+
+  hasActiveStreams(): boolean {
+    return this.activeRunRoutes.size > 0;
   }
 
   attachPersistence(adapter: AiPersistenceAdapter | null): void {
@@ -131,7 +156,11 @@ export class ChatSessionStore {
           count += 1;
         }
       }
-      if (count > 0) this.emit();
+      if (count > 0) {
+        this.evictOverflowSessions(undefined, this.maxSessions);
+        this.enforcePreviewBudget({ maxBytes: this.maxTotalPreviewBytes });
+        this.emit();
+      }
     } catch {
       // Ignore corrupt file
     }
@@ -165,7 +194,9 @@ export class ChatSessionStore {
       activeChildByParent: {},
       compactionCheckpoint: null,
     };
+    this.sessions.delete(sessionId);
     this.sessions.set(sessionId, record);
+    this.evictOverflowSessions(sessionId, this.maxSessions);
     this.persistScope(params.scope);
     this.emit();
     return structuredClone(record);
@@ -177,6 +208,7 @@ export class ChatSessionStore {
   ): ChatBranchNode {
     const session = this.sessions.get(sessionId);
     if (!session) throw new Error(`SESSION_NOT_FOUND: ${sessionId}`);
+    this.touchSession(sessionId, session);
     const now = nodeInput.createdAt ?? new Date().toISOString();
     const id = nodeInput.id ?? `msg_${++this.seq}_${Date.now().toString(36)}`;
     const node: ChatBranchNode = {
@@ -194,6 +226,11 @@ export class ChatSessionStore {
     if (node.runId && node.status === 'streaming') {
       this.activeRunRoutes.set(node.runId, { sessionId, messageId: id });
     }
+    this.enforcePreviewBudget({
+      protectedSessionId: sessionId,
+      protectedNodeId: id,
+      maxBytes: this.maxTotalPreviewBytes,
+    });
     this.persistScope({ profileId: session.profileId, region: session.region });
     this.emit();
     return structuredClone(node);
@@ -433,7 +470,9 @@ export class ChatSessionStore {
 
   getSession(sessionId: string): ChatSessionRecord | null {
     const s = this.sessions.get(sessionId);
-    return s ? structuredClone(s) : null;
+    if (!s) return null;
+    this.touchSession(sessionId, s);
+    return structuredClone(s);
   }
 
   listSessions(
@@ -525,10 +564,188 @@ export class ChatSessionStore {
           node.status = 'interrupted';
         }
       }
+      this.sessions.delete(cloned.sessionId);
       this.sessions.set(cloned.sessionId, cloned);
     }
+    this.evictOverflowSessions(undefined, this.maxSessions);
+    this.enforcePreviewBudget({ maxBytes: this.maxTotalPreviewBytes });
     this.persistScope(scope);
     this.emit();
+  }
+
+  /**
+   * Strips base64 `data:` `previewUrl` strings from completed historical message attachments
+   * (never touching unsent `draftAttachments` or actively streaming nodes).
+   */
+  trimTransientMedia(options?: {
+    keepSessionId?: string | null;
+    maxTotalPreviewBytes?: number;
+  }): number {
+    const stripped = this.enforcePreviewBudget({
+      protectedSessionId: options?.keepSessionId ?? undefined,
+      maxBytes: options?.maxTotalPreviewBytes ?? 0,
+      stripProtectedWhenZero: true,
+    });
+    if (stripped > 0) this.emit();
+    return stripped;
+  }
+
+  /**
+   * Trims transient attachment previews and evicts least-recently-used non-pinned,
+   * non-streaming sessions when idle/backgrounded.
+   * When persistence is attached, never drops sessions belonging to `keepScope` below
+   * `this.maxSessions` so a subsequent `persistScope()` cannot lose older user sessions on disk.
+   */
+  trimMemory(options?: {
+    keepSessionId?: string | null;
+    keepScope?: ProfileScope | null;
+    maxSessions?: number;
+    maxTotalPreviewBytes?: number;
+  }): { strippedPreviews: number; evictedSessions: number } {
+    const strippedPreviews = this.enforcePreviewBudget({
+      protectedSessionId: options?.keepSessionId ?? undefined,
+      maxBytes: options?.maxTotalPreviewBytes ?? 0,
+      stripProtectedWhenZero: true,
+    });
+    const effectiveMax = this.persistence
+      ? Math.max(options?.maxSessions ?? this.maxSessions, options?.keepScope ? 1 : this.maxSessions)
+      : (options?.maxSessions ?? this.maxSessions);
+    const evictedSessions = this.evictOverflowSessions(
+      options?.keepSessionId ?? undefined,
+      effectiveMax,
+      this.persistence ? (options?.keepScope ?? null) : null,
+    );
+    if (strippedPreviews > 0 || evictedSessions > 0) {
+      this.emit();
+    }
+    return { strippedPreviews, evictedSessions };
+  }
+
+  private touchSession(sessionId: string, session: ChatSessionRecord): void {
+    this.sessions.delete(sessionId);
+    this.sessions.set(sessionId, session);
+  }
+
+  private isSessionStreaming(sessionId: string): boolean {
+    for (const route of this.activeRunRoutes.values()) {
+      if (route.sessionId === sessionId) return true;
+    }
+    return false;
+  }
+
+  private evictOverflowSessions(
+    protectedSessionId?: string,
+    limit = this.maxSessions,
+    preserveScope?: ProfileScope | null,
+  ): number {
+    const cap = Math.max(1, Math.floor(limit));
+    if (this.sessions.size <= cap) return 0;
+
+    let evicted = 0;
+    const isProtected = (sessionId: string, session: ChatSessionRecord): boolean =>
+      sessionId === protectedSessionId ||
+      session.pinned ||
+      this.isSessionStreaming(sessionId) ||
+      Boolean(
+        preserveScope &&
+          session.profileId === preserveScope.profileId &&
+          session.region === preserveScope.region,
+      );
+
+    // Pass 1: Evict oldest archived, non-protected sessions.
+    for (const [id, session] of [...this.sessions.entries()]) {
+      if (this.sessions.size <= cap) break;
+      if (!session.archived || isProtected(id, session)) continue;
+      this.sessions.delete(id);
+      evicted += 1;
+    }
+
+    // Pass 2: Evict oldest non-pinned, non-streaming sessions (LRU order).
+    for (const [id, session] of [...this.sessions.entries()]) {
+      if (this.sessions.size <= cap) break;
+      if (isProtected(id, session)) continue;
+      this.sessions.delete(id);
+      evicted += 1;
+    }
+
+    return evicted;
+  }
+
+  private enforcePreviewBudget(options: {
+    protectedSessionId?: string;
+    protectedNodeId?: string;
+    maxBytes: number;
+    stripProtectedWhenZero?: boolean;
+  }): number {
+    const maxBytes = Math.max(0, Math.floor(options.maxBytes));
+    const entries: Array<{
+      sessionId: string;
+      nodeId: string;
+      createdAt: string;
+      isProtectedSession: boolean;
+      attachment: ChatAttachmentItem;
+      bytes: number;
+    }> = [];
+    let totalBytes = 0;
+
+    for (const session of this.sessions.values()) {
+      const streamingSession = this.isSessionStreaming(session.sessionId);
+      for (const node of Object.values(session.nodes)) {
+        if (node.status === 'streaming') continue;
+        if (
+          streamingSession &&
+          options.protectedSessionId &&
+          session.sessionId === options.protectedSessionId
+        ) {
+          continue;
+        }
+        if (!node.attachments || node.attachments.length === 0) continue;
+        for (const attachment of node.attachments) {
+          const preview = attachment.previewUrl;
+          if (!preview || !preview.startsWith('data:')) continue;
+          const bytes = preview.length;
+          totalBytes += bytes;
+          entries.push({
+            sessionId: session.sessionId,
+            nodeId: node.id,
+            createdAt: node.createdAt,
+            isProtectedSession: session.sessionId === options.protectedSessionId,
+            attachment,
+            bytes,
+          });
+        }
+      }
+    }
+
+    if (totalBytes <= maxBytes) return 0;
+
+    // Evict non-protected sessions first, oldest createdAt first.
+    entries.sort((a, b) => {
+      if (a.isProtectedSession !== b.isProtectedSession) {
+        return a.isProtectedSession ? 1 : -1;
+      }
+      return a.createdAt.localeCompare(b.createdAt);
+    });
+
+    let stripped = 0;
+    for (const item of entries) {
+      if (totalBytes <= maxBytes) break;
+      if (
+        item.nodeId === options.protectedNodeId &&
+        item.sessionId === options.protectedSessionId &&
+        !(maxBytes === 0 && options.stripProtectedWhenZero)
+      ) {
+        continue;
+      }
+      if (item.isProtectedSession && maxBytes === 0 && !options.stripProtectedWhenZero) {
+        continue;
+      }
+      item.attachment.previewUrl = undefined;
+      totalBytes -= item.bytes;
+      stripped += 1;
+    }
+
+    return stripped;
   }
 
   private collectCompletedWriteOps(session: ChatSessionRecord): string[] {

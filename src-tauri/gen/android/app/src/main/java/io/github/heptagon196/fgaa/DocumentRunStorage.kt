@@ -6,6 +6,7 @@ import android.provider.DocumentsContract
 import io.github.fate_grand_automata.SupportImageKind
 import io.github.fate_grand_automata.scripts.enums.GameServer
 import io.github.fgaa.host.BattleTraceSink
+import io.github.fgaa.host.BattleScreenshotBudget
 import io.github.fgaa.host.JvmStorageProvider
 import io.github.fgaa.host.RunStorage
 import io.github.fgaa.host.ScriptOutcome
@@ -17,6 +18,98 @@ import java.nio.file.Files
 import java.util.Locale
 import java.util.UUID
 
+internal const val UNKNOWN_PNG_BUDGET_BYTES = 2L * 1024 * 1024
+internal const val UNKNOWN_CONTEXT_BUDGET_BYTES = 16L * 1024
+
+/**
+ * Resolves byte size charged against [BattleScreenshotBudget] for a SAF screenshot artifact.
+ * When a document provider omits `COLUMN_SIZE` (null / <= 0), charges a conservative estimate so
+ * rolling eviction still bounds total disk usage.
+ */
+internal fun budgetArtifactBytes(fileName: String, reportedSize: Long): Long =
+    reportedSize.takeIf { it > 0L }
+        ?: if (fileName.lowercase(Locale.ROOT).endsWith(".png")) UNKNOWN_PNG_BUDGET_BYTES else UNKNOWN_CONTEXT_BUDGET_BYTES
+
+/**
+ * Pure JVM-testable helper matching SAF single-document creation and write with orphan cleanup:
+ * if opening the stream or writing/flushing fails (revoked SAF permission, low storage, I/O error),
+ * deletes the newly created document so zero-byte or partial orphans are never left behind.
+ */
+internal fun <T : Any> writeSafDocumentOrDelete(
+    create: () -> T?,
+    openOutput: (T) -> OutputStream?,
+    delete: (T) -> Boolean,
+    bytes: ByteArray,
+    createErrorMessage: String,
+    openErrorMessage: String,
+): T {
+    val handle = checkNotNull(create()) { createErrorMessage }
+    try {
+        checkNotNull(openOutput(handle)) { openErrorMessage }.use { output ->
+            output.write(bytes)
+            output.flush()
+        }
+        return handle
+    } catch (error: Throwable) {
+        runCatching { delete(handle) }
+        throw error
+    }
+}
+
+internal data class BattleTraceDocumentEntry(
+    val name: String,
+    val directory: Boolean,
+    val reportedSize: Long?,
+)
+
+/**
+ * Pure JVM-testable battle-trace directory summary.
+ * `totalBytes` sums provider-reported non-negative sizes (reporting `0L` for entries whose provider
+ * omitted `COLUMN_SIZE`, staying consistent with [DocumentRunStorage.clearBattleTrace] freed bytes),
+ * while `unknownSizeFileCount` records how many matched files lacked a valid `COLUMN_SIZE`.
+ */
+internal fun summarizeBattleTraceEntries(
+    traceEntries: List<BattleTraceDocumentEntry>,
+    screenshotEntries: List<BattleTraceDocumentEntry>,
+    directory: String,
+): DocumentRunStorage.BattleTraceSummary {
+    var traceFileCount = 0L
+    var screenshotCount = 0L
+    var totalBytes = 0L
+    var unknownSizeFileCount = 0L
+    for (entry in traceEntries) {
+        if (!entry.directory && DocumentRunStorage.isBattleTraceFileName(entry.name)) {
+            traceFileCount++
+            val reported = entry.reportedSize
+            if (reported == null || reported < 0L) {
+                unknownSizeFileCount++
+            } else {
+                totalBytes += reported
+            }
+        }
+    }
+    for (entry in screenshotEntries) {
+        if (!entry.directory && DocumentRunStorage.isBattleTraceScreenshotArtifact(entry.name)) {
+            if (entry.name.lowercase(Locale.ROOT).endsWith(".png")) {
+                screenshotCount++
+            }
+            val reported = entry.reportedSize
+            if (reported == null || reported < 0L) {
+                unknownSizeFileCount++
+            } else {
+                totalBytes += reported
+            }
+        }
+    }
+    return DocumentRunStorage.BattleTraceSummary(
+        traceFileCount = traceFileCount,
+        screenshotCount = screenshotCount,
+        totalBytes = totalBytes,
+        directory = directory,
+        unknownSizeFileCount = unknownSizeFileCount,
+    )
+}
+
 /** SAF-backed FGA data; temporary captures remain private and recoverable after restart. */
 class DocumentRunStorage(
     private val resolver: ContentResolver,
@@ -26,13 +119,21 @@ class DocumentRunStorage(
 ) : RunStorage {
     private val temporary = JvmStorageProvider(temporaryRoot)
     private val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-    private data class Entry(val name: String, val uri: Uri, val directory: Boolean, val size: Long = 0L)
+    private data class Entry(
+        val name: String,
+        val uri: Uri,
+        val directory: Boolean,
+        val reportedSize: Long? = null,
+    ) {
+        val size: Long get() = (reportedSize ?: 0L).coerceAtLeast(0L)
+    }
 
     data class BattleTraceSummary(
         val traceFileCount: Long,
         val screenshotCount: Long,
         val totalBytes: Long,
         val directory: String,
+        val unknownSizeFileCount: Long = 0L,
     )
 
     override fun forServer(server: GameServer): RunStorage =
@@ -56,7 +157,7 @@ class DocumentRunStorage(
                             name = cursor.getString(1),
                             uri = DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0)),
                             directory = cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR,
-                            size = if (cursor.isNull(3)) 0L else cursor.getLong(3).coerceAtLeast(0L),
+                            reportedSize = if (cursor.isNull(3)) null else cursor.getLong(3),
                         ),
                     )
                 }
@@ -315,6 +416,17 @@ class DocumentRunStorage(
         private var screenshotsDirUri: Uri? = null
         private var cachedTraceName: String? = null
         private var cachedTraceUri: Uri? = null
+        private val budget = BattleScreenshotBudget(
+            list = {
+                children(ensureScreenshotsDir()).filterNot { it.directory }.map {
+                    // Some document providers omit COLUMN_SIZE. Charge an estimate so
+                    // those trees cannot accumulate an unlimited number of pairs.
+                    val size = budgetArtifactBytes(it.name, it.size)
+                    BattleScreenshotBudget.Artifact(it.name, size, it.uri)
+                }
+            },
+            delete = { uri -> DocumentsContract.deleteDocument(resolver, uri) },
+        )
 
         private fun ensureTraceDir(): Uri = traceDirUri ?: folder("logs/battle-trace").also { traceDirUri = it }
 
@@ -344,43 +456,41 @@ class DocumentRunStorage(
         override fun writeScreenshotArtifact(fileName: String, mimeType: String, bytes: ByteArray) = synchronized(sinkLock) {
             require(isBattleTraceScreenshotArtifact(fileName)) { "Invalid screenshot artifact filename: $fileName" }
             val parent = ensureScreenshotsDir()
-            val existing = children(parent).find { it.name == fileName && !it.directory }?.uri
-            val uri = existing ?: checkNotNull(
-                DocumentsContract.createDocument(resolver, parent, mimeType, fileName),
-            ) { "Cannot create battle trace screenshot artifact: $fileName" }
-            checkNotNull(resolver.openOutputStream(uri, "wt")) { "Cannot write battle trace screenshot artifact" }.use { output ->
-                output.write(bytes)
-                output.flush()
-            }
+            check(budget.reserve(fileName, bytes.size)) { "Battle trace screenshot budget exhausted" }
+            writeSafDocumentOrDelete(
+                create = { DocumentsContract.createDocument(resolver, parent, mimeType, fileName) },
+                openOutput = { uri -> resolver.openOutputStream(uri, "wt") },
+                delete = { uri -> DocumentsContract.deleteDocument(resolver, uri) },
+                bytes = bytes,
+                createErrorMessage = "Cannot create battle trace screenshot artifact: $fileName",
+                openErrorMessage = "Cannot write battle trace screenshot artifact",
+            )
+            Unit
         }
     }
 
-    /** Read-only battle trace stats for this SAF tree (never creates missing folders). */
+    /**
+     * Read-only battle trace stats for this SAF tree (never creates missing folders).
+     * Reports exact provider-reported byte sizes (0 for entries omitting `COLUMN_SIZE`), matching
+     * [clearBattleTrace] freed-byte accounting, while [BattleScreenshotBudget] independently applies
+     * conservative size estimates during rolling quota enforcement.
+     */
     fun battleTraceStats(): BattleTraceSummary {
         val displayDir = battleTraceDisplayDirectory()
         val traceDir = findExistingFolder("logs/battle-trace")
             ?: return BattleTraceSummary(0L, 0L, 0L, displayDir)
-        var traceFileCount = 0L
-        var screenshotCount = 0L
-        var totalBytes = 0L
-        for (entry in children(traceDir)) {
-            if (!entry.directory && isBattleTraceFileName(entry.name)) {
-                traceFileCount++
-                totalBytes += entry.size
-            }
+        val traceEntries = children(traceDir).map {
+            BattleTraceDocumentEntry(name = it.name, directory = it.directory, reportedSize = it.reportedSize)
         }
         val ssDir = findExistingFolder("logs/battle-trace/screenshots")
-        if (ssDir != null) {
-            for (entry in children(ssDir)) {
-                if (!entry.directory && isBattleTraceScreenshotArtifact(entry.name)) {
-                    if (entry.name.lowercase(Locale.ROOT).endsWith(".png")) {
-                        screenshotCount++
-                    }
-                    totalBytes += entry.size
-                }
+        val screenshotEntries = if (ssDir != null) {
+            children(ssDir).map {
+                BattleTraceDocumentEntry(name = it.name, directory = it.directory, reportedSize = it.reportedSize)
             }
+        } else {
+            emptyList()
         }
-        return BattleTraceSummary(traceFileCount, screenshotCount, totalBytes, displayDir)
+        return summarizeBattleTraceEntries(traceEntries, screenshotEntries, displayDir)
     }
 
     /** Deletes ONLY recognized battle-trace files (`trace-*.jsonl` and screenshot `.png`/`.context.json` files). */

@@ -19,6 +19,7 @@ import { isTauri } from '@/utils/paths';
 import { useExportLogs } from '@/utils/useExportLogs';
 import { ExportLogsModal } from './settings/ExportLogsModal';
 import { useIsMobile } from '@/hooks/useIsMobile';
+import { useDocumentVisibility } from '@/hooks/useDocumentVisibility';
 import { getCurrentLogFileName, loggers } from '@/utils/logger';
 import { getAllLogsFromBackend } from '@/utils/logStdout';
 import { mergeRuntimeLogs } from '@/utils/runtimeLogMerge';
@@ -219,14 +220,17 @@ export function buildAnomalyLogAnalysisPrompt(
 const DEFAULT_VISIBLE_LOG_LIMIT = 500;
 const EXPANDED_LOG_LIMIT = 2000;
 const BOTTOM_FOLLOW_THRESHOLD_PX = 24;
+const EMPTY_LOGS: LogEntry[] = [];
 
 const uiLog = loggers.ui;
 
 type LogsPanelView = 'logs' | 'history' | 'incidents';
 
-export function LogsPanel() {
+export function LogsPanel({ active = true }: { active?: boolean } = {}) {
   const { t, i18n } = useTranslation();
   const narrow = useIsMobile();
+  const isDocumentVisible = useDocumentVisibility();
+  const isPanelActive = active && isDocumentVisible;
   const android = '__FGAA_ANDROID__' in window;
   const isMobile = android || narrow;
   const logsContainerRef = useRef<HTMLDivElement>(null);
@@ -238,21 +242,41 @@ export function LogsPanel() {
   const [view, setView] = useState<LogsPanelView>('logs');
   const [showClearHistoryConfirm, setShowClearHistoryConfirm] = useState(false);
 
-  const {
-    sidePanelExpanded,
-    toggleSidePanelExpanded,
-    activeInstanceId,
-    instances,
-    cachedAdbDevices,
-    instanceLogs,
-    clearLogs,
-    setMaxLogsPerInstance,
-  } = useAppStore();
+  const sidePanelExpanded = useAppStore((s) => s.sidePanelExpanded);
+  const toggleSidePanelExpanded = useAppStore((s) => s.toggleSidePanelExpanded);
+  const activeInstanceId = useAppStore((s) => s.activeInstanceId);
+  const clearLogs = useAppStore((s) => s.clearLogs);
+  const setMaxLogsPerInstance = useAppStore((s) => s.setMaxLogsPerInstance);
   const { state: menuState, show: showMenu, hide: hideMenu } = useContextMenu();
   const { exportModal, handleExportLogs, closeExportModal, openExportedFile } = useExportLogs();
 
-  // 获取当前实例的日志
-  const logs = activeInstanceId ? instanceLogs[activeInstanceId] || [] : [];
+  // 仅在日志面板可见且处于日志视图时订阅 instanceLogs 变更，隐藏/后台时跳过 DOM 重渲染
+  const [logs, setLogs] = useState<LogEntry[]>(() =>
+    activeInstanceId ? (useAppStore.getState().instanceLogs[activeInstanceId] ?? EMPTY_LOGS) : EMPTY_LOGS,
+  );
+
+  useEffect(() => {
+    if (!activeInstanceId) {
+      setLogs(EMPTY_LOGS);
+      return;
+    }
+    if (!isPanelActive || view !== 'logs') {
+      return;
+    }
+    const syncLatest = () => {
+      const latest = useAppStore.getState().instanceLogs[activeInstanceId] ?? EMPTY_LOGS;
+      setLogs((prev) => (prev === latest ? prev : latest));
+    };
+    syncLatest();
+    return useAppStore.subscribe(
+      (state) => state.instanceLogs[activeInstanceId],
+      (nextLogs) => {
+        const resolved = nextLogs ?? EMPTY_LOGS;
+        setLogs((prev) => (prev === resolved ? prev : resolved));
+      },
+    );
+  }, [activeInstanceId, isPanelActive, view]);
+
   const visibleLogs = useMemo(() => logs.slice(-visibleLogLimit), [logs, visibleLogLimit]);
   const anomalySummary = useMemo(() => {
     let errorCount = 0;
@@ -264,32 +288,27 @@ export function LogsPanel() {
     return { errorCount, warningCount, hasAnomaly: errorCount > 0 || warningCount > 0 };
   }, [logs]);
 
-  const logRedactionContext = useMemo<RedactionContext>(() => {
-    const activeInst = instances.find((i) => i.id === activeInstanceId);
-    const serials = new Set<string>();
-    const saved = activeInst?.savedDevice;
-    if (saved?.adbDeviceAddress) serials.add(saved.adbDeviceAddress);
-    if (saved?.iosUdid) serials.add(saved.iosUdid);
-    if (saved?.playcoverAddress) serials.add(saved.playcoverAddress);
-    if (saved?.harmonyos?.hdc_serial) serials.add(saved.harmonyos.hdc_serial);
-    for (const dev of cachedAdbDevices) {
-      if (dev.address) serials.add(dev.address);
-    }
-    return {
-      deviceSerials: [...serials],
-    };
-  }, [activeInstanceId, cachedAdbDevices, instances]);
-
   const handleAnalyzeLogs = useCallback(
     (focusEntryId?: string) => {
+      const store = useAppStore.getState();
+      const activeInst = store.instances.find((i) => i.id === activeInstanceId);
+      const serials = new Set<string>();
+      const saved = activeInst?.savedDevice;
+      if (saved?.adbDeviceAddress) serials.add(saved.adbDeviceAddress);
+      if (saved?.iosUdid) serials.add(saved.iosUdid);
+      if (saved?.playcoverAddress) serials.add(saved.playcoverAddress);
+      if (saved?.harmonyos?.hdc_serial) serials.add(saved.harmonyos.hdc_serial);
+      for (const dev of store.cachedAdbDevices) {
+        if (dev.address) serials.add(dev.address);
+      }
       const prompt = buildAnomalyLogAnalysisPrompt(logs, {
         focusEntryId,
-        redaction: logRedactionContext,
+        redaction: { deviceSerials: [...serials] },
       });
       if (!prompt) return;
       useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
     },
-    [logRedactionContext, logs],
+    [activeInstanceId, logs],
   );
   const canShowMoreLogs =
     visibleLogLimit === DEFAULT_VISIBLE_LOG_LIMIT &&
@@ -303,10 +322,10 @@ export function LogsPanel() {
   }, [activeInstanceId]);
 
   useLayoutEffect(() => {
-    if (view !== 'logs' || !isFollowingTailRef.current) return;
+    if (!isPanelActive || view !== 'logs' || !isFollowingTailRef.current) return;
 
     logsEndRef.current?.scrollIntoView({ block: 'end' });
-  }, [lastLogId, visibleLogLimit, view]);
+  }, [lastLogId, visibleLogLimit, view, isPanelActive]);
 
   useEffect(() => {
     if (view === 'logs') isFollowingTailRef.current = true;

@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.os.Binder
 import android.os.Build
@@ -15,8 +16,10 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import android.view.Display
+import android.view.Surface
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** Shizuku-owned process. Only this app UID may control its leased display. */
 class VirtualDisplayService(private val context: Context) : IVirtualDisplayService.Stub() {
@@ -25,6 +28,7 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
     private var death: IBinder.DeathRecipient? = null
     private val worker = HandlerThread("FGAA virtual capture").apply { start() }
     private val workerHandler = Handler(worker.looper)
+    private val transferExecutor = VirtualFrameTransfer.newTransferExecutor("FGAA virtual frame")
     private var display: VirtualDisplay? = null
     @Volatile private var reader: ImageReader? = null
     private var generation = 0L
@@ -33,6 +37,9 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
     private var height = 0
     private var orientation = 0
     private var latest: VirtualFrame? = null
+    private var externalSurfaceAttached = false
+    private var externalCaptureSurface: Surface? = null
+    private val spare = AtomicReference<ByteArray?>()
     private val writers = mutableSetOf<VirtualFrameTransfer>()
     private var input: VirtualInput? = null
     private var gamePackage: String? = null
@@ -41,6 +48,7 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
 
     // M1 policy / guard components
     private val teardown = OrderedTeardownCoordinator()
+    private val imageGate = LazyImageGate<Image>(teardown)
     private val gameTaskGuard = GameTaskGuard()
     private val geometryGuard = CaptureGeometryGuard()
     private val healthTracker = CaptureHealthTracker()
@@ -59,7 +67,12 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
         // Our explicit owner Binder controls the lifetime, including app death.
         // Also reap a service whose client disappears before attach completes.
         workerHandler.postDelayed({ synchronized(this) {
-            if (owner == null) { release(); worker.quitSafely(); System.exit(0) }
+            if (owner == null) {
+                release()
+                runCatching { transferExecutor.shutdownNow() }
+                worker.quitSafely()
+                System.exit(0)
+            }
         } }, 15000)
     }
 
@@ -145,7 +158,10 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
         if (owner == null) {
             val listener = IBinder.DeathRecipient { synchronized(this) {
                 if (owner == token) {
-                    release(); worker.quitSafely(); System.exit(0)
+                    release()
+                    runCatching { transferExecutor.shutdownNow() }
+                    worker.quitSafely()
+                    System.exit(0)
                 }
             } }
             token.linkToDeath(listener, 0)
@@ -185,58 +201,116 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
         )
     }
 
+    private fun convertImageToBgr(image: Image): Triple<Int, Int, ByteArray> {
+        val plane = image.planes[0]
+        val w = image.width
+        val h = image.height
+        val pixels = CapturePixels.bgr(
+            buffer = plane.buffer,
+            width = w,
+            height = h,
+            rowStride = plane.rowStride,
+            pixelStride = plane.pixelStride,
+            reusable = spare.getAndSet(null),
+        )
+        return Triple(w, h, pixels)
+    }
+
+    private fun commitConvertedFrameLocked(
+        source: ImageReader,
+        captureGeneration: Long,
+        imageWidth: Int,
+        imageHeight: Int,
+        bgr: ByteArray,
+    ): Boolean {
+        if (!teardown.isFramePublishAllowed(captureGeneration) ||
+            reader !== source ||
+            generation != captureGeneration ||
+            externalSurfaceAttached
+        ) {
+            return false
+        }
+        val currentDisplay = display ?: return false
+        val observedRotation = runCatching { currentDisplay.display.rotation }.getOrDefault(orientation)
+        if (imageWidth != width || imageHeight != height || observedRotation != orientation) {
+            handleGeometryChangeLocked(currentDisplay.display.displayId, imageWidth, imageHeight, observedRotation)
+            return false
+        }
+        val seq = frames.incrementAndGet()
+        val nowMono = SystemClock.elapsedRealtime()
+        val nowWall = System.currentTimeMillis()
+        val key = ControllerSessionKey(captureGeneration.toInt(), currentDisplay.display.displayId, imageWidth, imageHeight, observedRotation)
+        geometryGuard.onFrameCaptured(key, geometryGuard.geometryEpoch, seq, nowMono, gamePackage)
+        lastFrameAtMs = nowMono
+        lastFrameWallMs = nowWall
+        val previous = latest
+        latest = VirtualFrame(captureGeneration, seq, imageWidth, imageHeight, bgr)
+        if (previous != null && writers.none { it.references(previous.bgr) }) {
+            spare.set(previous.bgr)
+        }
+        return true
+    }
+
     private fun createImageReader(requestWidth: Int, requestHeight: Int, captureGeneration: Long): ImageReader {
         val images = ImageReader.newInstance(requestWidth, requestHeight, PixelFormat.RGBA_8888, 2)
+        // Lazy on-demand conversion (C1): only convert frame 1 to clear awaitingFreshFrame,
+        // then unregister listener immediately so idle/animation compositor updates perform ZERO conversion.
         images.setOnImageAvailableListener({ source ->
-            // Step 1: Acquire an in-flight image permit BEFORE reading ImageReader.
-            // Release it BEFORE acquiring synchronized(this) so ordered teardown can never deadlock.
-            if (!teardown.tryEnterImageAcquisition(captureGeneration)) return@setOnImageAvailableListener
-            var framePixels: ByteArray? = null
-            var imageWidth = 0
-            var imageHeight = 0
-            try {
-                source.acquireLatestImage()?.use { image ->
-                    if (reader === source) {
-                        val plane = image.planes[0]
-                        imageWidth = image.width
-                        imageHeight = image.height
-                        framePixels = CapturePixels.bgr(
-                            plane.buffer,
-                            imageWidth,
-                            imageHeight,
-                            plane.rowStride,
-                            plane.pixelStride,
-                        )
-                    }
-                }
+            val converted = try {
+                imageGate.acquireAndConvertOnDemand(
+                    expectedEpoch = captureGeneration,
+                    acquire = { if (reader === source) source.acquireLatestImage() else null },
+                    convert = ::convertImageToBgr,
+                )
             } catch (error: Exception) {
                 if (reader === source) android.util.Log.w("FGAA", "Virtual capture failed", error)
-            } finally {
-                teardown.exitImageAcquisition()
-            }
+                null
+            } ?: return@setOnImageAvailableListener
 
-            val bgr = framePixels ?: return@setOnImageAvailableListener
-            synchronized(this) {
-                if (!teardown.isFramePublishAllowed(captureGeneration) || reader !== source || generation != captureGeneration) {
-                    return@synchronized
-                }
-                val currentDisplay = display ?: return@synchronized
-                val observedRotation = runCatching { currentDisplay.display.rotation }.getOrDefault(orientation)
-                if (imageWidth != width || imageHeight != height || observedRotation != orientation) {
-                    handleGeometryChangeLocked(currentDisplay.display.displayId, imageWidth, imageHeight, observedRotation)
-                    return@synchronized
-                }
-                val seq = frames.incrementAndGet()
-                val nowMono = SystemClock.elapsedRealtime()
-                val nowWall = System.currentTimeMillis()
-                val key = ControllerSessionKey(captureGeneration.toInt(), currentDisplay.display.displayId, imageWidth, imageHeight, observedRotation)
-                geometryGuard.onFrameCaptured(key, geometryGuard.geometryEpoch, seq, nowMono, gamePackage)
-                lastFrameAtMs = nowMono
-                lastFrameWallMs = nowWall
-                latest = VirtualFrame(captureGeneration, seq, imageWidth, imageHeight, bgr)
+            val committed = synchronized(this) {
+                commitConvertedFrameLocked(
+                    source = source,
+                    captureGeneration = captureGeneration,
+                    imageWidth = converted.first,
+                    imageHeight = converted.second,
+                    bgr = converted.third,
+                )
+            }
+            if (committed) {
+                runCatching { source.setOnImageAvailableListener(null, null) }
             }
         }, workerHandler)
         return images
+    }
+
+    /**
+     * Pulls and converts any newer frame from the Shizuku-side [ImageReader] strictly OUTSIDE
+     * `synchronized(this)` so [OrderedTeardownCoordinator] can never deadlock.
+     */
+    private fun refreshLatestFromReaderIfNeeded(expectedGeneration: Long) {
+        val source = synchronized(this) {
+            if (expectedGeneration == generation && !externalSurfaceAttached) reader else null
+        } ?: return
+        val converted = try {
+            imageGate.acquireAndConvertOnDemand(
+                expectedEpoch = expectedGeneration,
+                acquire = { if (reader === source) source.acquireLatestImage() else null },
+                convert = ::convertImageToBgr,
+            )
+        } catch (error: Exception) {
+            if (reader === source) android.util.Log.w("FGAA", "Virtual lazy capture failed", error)
+            null
+        } ?: return
+
+        synchronized(this) {
+            commitConvertedFrameLocked(
+                source = source,
+                captureGeneration = expectedGeneration,
+                imageWidth = converted.first,
+                imageHeight = converted.second,
+                bgr = converted.third,
+            )
+        }
     }
 
     private fun handleGeometryChangeLocked(displayId: Int, newWidth: Int, newHeight: Int, newRotation: Int) {
@@ -248,6 +322,7 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
         // Drop cached VirtualInput so post-rebuild touches bind to the new dimensions.
         input = null
         latest = null
+        spare.set(null)
         lastFrameAtMs = 0L
         lastFrameWallMs = 0L
         sessionStartedAtMs = SystemClock.elapsedRealtime()
@@ -288,6 +363,8 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
         val captureGeneration = generation
         gameError = ""
         gameExited = false
+        externalSurfaceAttached = false
+        spare.set(null)
         lastFrameAtMs = 0L
         lastFrameWallMs = 0L
         sessionStartedAtMs = SystemClock.elapsedRealtime()
@@ -348,7 +425,99 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
             android.util.Log.e("FGAA", "Virtual display creation failed", error)
             releaseAttemptResources()
             release()
+            if (Process.myUid() == 0 && hasRootPackageUidMismatch(error)) {
+                throw IllegalStateException(
+                    "Android 12/12L rejects independent VirtualDisplay creation when Shizuku runs as root (UID 0: packageName must match the calling uid). Start Shizuku via ADB/Wireless Debugging (shell UID 2000) or switch to Local Shizuku mode.",
+                    error,
+                )
+            }
             throw error
+        }
+        return describe()
+    }
+
+    private fun hasRootPackageUidMismatch(error: Throwable): Boolean {
+        val visited = HashSet<Throwable>()
+        var current: Throwable? = error
+        while (current != null && visited.add(current)) {
+            if (current is SecurityException &&
+                current.message?.contains("packageName must match the calling uid", ignoreCase = true) == true
+            ) {
+                return true
+            }
+            current = current.cause
+        }
+        return false
+    }
+
+    /**
+     * Attaches an App-process [ImageReader.getSurface] directly to the leased [VirtualDisplay] (C4),
+     * eliminating Shizuku pixel conversion and BGR pipe transfer completely.
+     * Takes ownership of the Binder-unparceled [surface] and deterministically releases it on
+     * rejection, replacement, detach, or display teardown.
+     */
+    @Synchronized override fun attachCaptureSurface(expectedGeneration: Long, surface: Surface?): String {
+        try {
+            checkCaller()
+            require(surface != null && surface.isValid) { "Capture Surface is missing or invalid" }
+            check(expectedGeneration == generation && display != null && teardown.isAcceptingInput(expectedGeneration)) {
+                gameError.ifEmpty { "Virtual display session changed" }
+            }
+        } catch (error: Throwable) {
+            runCatching { surface?.release() }
+            throw error
+        }
+        val currentDisplay = display!!
+        val oldReader = reader
+        val oldExternalSurface = externalCaptureSurface
+        reader = null
+        externalSurfaceAttached = true
+        externalCaptureSurface = surface
+        currentDisplay.surface = surface
+        if (oldExternalSurface != null && oldExternalSurface !== surface) {
+            runCatching { oldExternalSurface.release() }
+        }
+        runCatching { oldReader?.setOnImageAvailableListener(null, null) }
+        // Close old Shizuku-side reader strictly after any in-flight image acquisition releases imageLock.
+        workerHandler.post {
+            imageGate.runAfterInFlightReleased {
+                runCatching { oldReader?.close() }
+            }
+        }
+        latest = null
+        writers.toList().forEach { it.cancel("Switched to direct App capture surface") }
+        writers.clear()
+        spare.set(null)
+
+        val nowMono = SystemClock.elapsedRealtime()
+        val nowWall = System.currentTimeMillis()
+        val seq = frames.incrementAndGet()
+        lastFrameAtMs = nowMono
+        lastFrameWallMs = nowWall
+        val key = ControllerSessionKey(
+            expectedGeneration.toInt(),
+            currentDisplay.display.displayId,
+            width,
+            height,
+            orientation,
+        )
+        geometryGuard.onFrameCaptured(key, geometryGuard.geometryEpoch, seq, nowMono, gamePackage)
+        return describe()
+    }
+
+    /** Restores a lazy Shizuku-side [ImageReader] when App-side capture stops while the display lives on. */
+    @Synchronized override fun detachCaptureSurface(expectedGeneration: Long): String {
+        checkCaller()
+        if (expectedGeneration == generation && display != null && externalSurfaceAttached &&
+            teardown.isAcceptingInput(expectedGeneration)
+        ) {
+            val oldExternalSurface = externalCaptureSurface
+            externalCaptureSurface = null
+            externalSurfaceAttached = false
+            val replacement = createImageReader(width, height, expectedGeneration)
+            reader = replacement
+            runCatching { display?.surface = replacement.surface }
+            runCatching { oldExternalSurface?.release() }
         }
         return describe()
     }
@@ -452,7 +621,8 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
             height = requestHeight,
             orientation = observedRotation,
         )
-        if (geometryValidation is GeometryValidation.Rejected || latest == null) {
+        val hasFrameReady = latest != null || externalSurfaceAttached
+        if (geometryValidation is GeometryValidation.Rejected || !hasFrameReady) {
             cancelActiveTouchesLocked()
             val reason = (geometryValidation as? GeometryValidation.Rejected)?.reason
                 ?: "Waiting for a fresh virtual display frame before input"
@@ -512,24 +682,116 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
         return describe()
     }
 
-    @Synchronized override fun frame(expectedGeneration: Long): ParcelFileDescriptor {
+    @Synchronized override fun pressKey(expectedGeneration: Long, keyCode: Int): String {
         checkCaller()
+        require(keyCode > 0) { "Invalid key code: $keyCode" }
         check(expectedGeneration == generation && display != null && teardown.isAcceptingInput(expectedGeneration)) {
             gameError.ifEmpty { "Virtual display session changed" }
         }
-        val snapshot = checkNotNull(latest) { "Virtual display has no frame yet" }
-        check(snapshot.generation == expectedGeneration) { "Virtual display frame belongs to an expired session" }
-        check(writers.size < 2) { "Too many pending virtual frames" }
-        val transfer = VirtualFrameTransfer(snapshot, workerHandler) { completed ->
-            synchronized(this) { writers.remove(completed) }
+        val currentDisplay = display!!
+        val id = currentDisplay.display.displayId
+        check(id > 0) { "Refusing main-screen fallback on virtual key input" }
+
+        val observedRotation = runCatching { currentDisplay.display.rotation }.getOrDefault(orientation)
+        if (observedRotation != orientation) {
+            handleGeometryChangeLocked(id, width, height, observedRotation)
+            error("Display orientation changed; key input cancelled")
         }
-        writers.add(transfer)
-        transfer.start()
-        return transfer.input
+        val geometryValidation = geometryGuard.validateInput(
+            captureSession = expectedGeneration.toInt(),
+            displayId = id,
+            width = width,
+            height = height,
+            orientation = observedRotation,
+        )
+        val hasFrameReady = latest != null || externalSurfaceAttached
+        if (geometryValidation is GeometryValidation.Rejected || !hasFrameReady) {
+            cancelActiveTouchesLocked()
+            val reason = (geometryValidation as? GeometryValidation.Rejected)?.reason
+                ?: "Waiting for a fresh virtual display frame before input"
+            error(reason)
+        }
+
+        val identity = Binder.clearCallingIdentity()
+        try {
+            if (gameTaskGuard.isRegistered) {
+                val now = SystemClock.elapsedRealtime()
+                when (val decision = evaluateGameTaskLocked(expectedGeneration, id, now)) {
+                    is GameTaskDecision.AllowInput -> Unit
+                    is GameTaskDecision.BlockInputWait -> {
+                        cancelActiveTouchesLocked()
+                        error(decision.reason)
+                    }
+                    is GameTaskDecision.BlockInputAndMigrate -> {
+                        cancelActiveTouchesLocked()
+                        attemptTaskMigrationLocked(expectedGeneration, decision)
+                        error(decision.reason)
+                    }
+                    is GameTaskDecision.StopSession -> {
+                        stopDueToGameFaultLocked(decision.reason)
+                        error(decision.reason)
+                    }
+                }
+            }
+
+            val controller = input ?: VirtualInput(context, id, width, height).also { input = it }
+            controller.pressKey(keyCode)
+        } catch (failure: ReflectiveOperationException) {
+            throw IllegalStateException("Virtual input unavailable: ${failure.javaClass.name}: ${failure.message}", failure)
+        } catch (failure: LinkageError) {
+            throw IllegalStateException("Virtual input unavailable: ${failure.javaClass.name}: ${failure.message}", failure)
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+        }
+        return describe()
+    }
+
+    override fun frame(expectedGeneration: Long): ParcelFileDescriptor =
+        frameIfChanged(expectedGeneration, lastSequence = 0L, outStatus = null)
+            ?: error("Virtual display has no frame yet")
+
+    override fun frameIfChanged(
+        expectedGeneration: Long,
+        lastSequence: Long,
+        outStatus: Array<String>?,
+    ): ParcelFileDescriptor? {
+        checkCaller()
+        refreshLatestFromReaderIfNeeded(expectedGeneration)
+        return synchronized(this) {
+            check(expectedGeneration == generation && display != null && teardown.isAcceptingInput(expectedGeneration)) {
+                gameError.ifEmpty { "Virtual display session changed" }
+            }
+            if (externalSurfaceAttached) {
+                if (outStatus != null && outStatus.isNotEmpty()) outStatus[0] = describe()
+                return@synchronized null
+            }
+            val snapshot = checkNotNull(latest) { "Virtual display has no frame yet" }
+            check(snapshot.generation == expectedGeneration) { "Virtual display frame belongs to an expired session" }
+            if (outStatus != null && outStatus.isNotEmpty()) {
+                outStatus[0] = describe()
+            }
+            if (lastSequence > 0L && snapshot.sequence == lastSequence) {
+                // Sequence unchanged: skip pipe creation & full BGR transfer completely (C1).
+                return@synchronized null
+            }
+            check(writers.size < 2) { "Too many pending virtual frames" }
+            val transfer = VirtualFrameTransfer(snapshot, workerHandler, executor = transferExecutor) { completed ->
+                synchronized(this) {
+                    writers.remove(completed)
+                    if (latest?.bgr !== completed.bgr && writers.none { it.references(completed.bgr) }) {
+                        spare.set(completed.bgr)
+                    }
+                }
+            }
+            writers.add(transfer)
+            transfer.start()
+            transfer.input
+        }
     }
 
     private fun currentHealthReport(): CaptureHealthReport {
         val now = SystemClock.elapsedRealtime()
+        val hasFrameReady = latest != null || externalSurfaceAttached
         return healthTracker.evaluate(
             nowMs = now,
             input = CaptureHealthInput(
@@ -538,7 +800,7 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
                 serviceAlive = display != null,
                 gameExited = gameExited,
                 gameExitReason = gameError,
-                awaitingFreshFrame = geometryGuard.awaitingFreshFrame || latest == null,
+                awaitingFreshFrame = geometryGuard.awaitingFreshFrame || !hasFrameReady,
                 sessionStartedAtMs = sessionStartedAtMs,
                 lastFrameSequence = frames.get(),
                 lastFrameAtMs = lastFrameAtMs,
@@ -551,6 +813,7 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
 
     private fun describe(): String {
         val report = currentHealthReport()
+        val hasFrameReady = latest != null || externalSurfaceAttached
         return JSONObject()
             .put("protocol", 1)
             .put("uid", Process.myUid())
@@ -560,11 +823,13 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
             .put("width", width)
             .put("height", height)
             .put("orientation", orientation)
+            .put("surfaceDirect", externalSurfaceAttached)
             .put("geometryEpoch", geometryGuard.geometryEpoch)
-            .put("awaitingFreshFrame", geometryGuard.awaitingFreshFrame || latest == null)
+            .put("awaitingFreshFrame", geometryGuard.awaitingFreshFrame || !hasFrameReady)
             .put("frames", frames.get())
             .put("pendingFrames", writers.size)
             .put("contacts", input?.contacts ?: 0)
+            .put("inputFaulted", input?.isFaulted == true)
             .put("requestedFocusMode", requestedFocusMode.name)
             .put("focusMode", focusMode.name)
             .put("focusModeReason", focusModeReason)
@@ -587,6 +852,8 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
     private fun release() {
         val oldReader = reader
         val oldDisplay = display
+        val oldExternalSurface = externalCaptureSurface
+        externalCaptureSurface = null
         teardown.stopOrdered(
             onDisableInputAndFrames = {
                 // Step 1: disable new input & frame acquisition, abort pending game watch/migration,
@@ -601,19 +868,23 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
                 reader = null
                 display = null
                 latest = null
+                externalSurfaceAttached = false
                 writers.toList().forEach { it.cancel("Virtual display released") }
+                spare.set(null)
                 writers.clear()
             },
             onDetachListeners = {
                 // Step 2: detach ImageReader listener before waiting for in-flight images.
                 oldReader?.setOnImageAvailableListener(null, null)
+                imageGate.closeRetained()
             },
             // Step 3 (inside OrderedTeardownCoordinator): wait for in-flight image release.
             onCloseReaderAndDisplay = {
-                // Step 4: detach surface & release VirtualDisplay BEFORE closing ImageReader
-                // to avoid abandoned BufferQueue producer errors, then reset all counters.
+                // Step 4: detach surface & release VirtualDisplay BEFORE closing ImageReader /
+                // releasing Binder-owned external Surface to avoid abandoned BufferQueue errors.
                 runCatching { oldDisplay?.surface = null }
                 runCatching { oldDisplay?.release() }
+                runCatching { oldExternalSurface?.release() }
                 runCatching { oldReader?.close() }
                 width = 0
                 height = 0
@@ -630,6 +901,7 @@ class VirtualDisplayService(private val context: Context) : IVirtualDisplayServi
         check(caller == ownerUid || caller == 0 || caller == 2000) { "Unauthorized service shutdown" }
         release()
         death?.let { owner?.unlinkToDeath(it, 0) }; owner = null; death = null
+        runCatching { transferExecutor.shutdownNow() }
         worker.quitSafely()
         System.exit(0)
     }

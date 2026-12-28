@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Layers, Search, X } from 'lucide-react';
-import { ModalDialog } from '@/components/ui/Modal';
+import { ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import type { WikiTraitCatalogEntry } from './chaldeaDataStore';
 
 const COMMON_TRAIT_IDS = new Set<number>([
@@ -126,33 +126,26 @@ export function TraitPickerModal({
       open
       onClose={onClose}
       ariaLabel={t('wiki.traitFilter.addTraitAria', '添加特性条件')}
-      backdropClassName="items-end sm:items-center p-0 sm:p-4"
-      panelClassName="rounded-t-2xl sm:rounded-2xl max-w-2xl max-h-[85vh] bg-bg-primary"
+      mobileVariant="sheet"
+      surface="primary"
+      size="2xl"
     >
       {/* Header */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-bg-secondary px-4 py-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h3 className="text-sm font-semibold text-text-primary">
-            {t('wiki.traitFilter.pickTitle', '选择特性')}
-          </h3>
-          {targetLabel && (
+      <ModalHeader
+        title={t('wiki.traitFilter.pickTitle', '选择特性')}
+        badge={
+          targetLabel ? (
             <span className="truncate rounded-full border border-accent/35 bg-accent/12 px-2.5 py-0.5 text-xs font-medium text-accent">
               {t('wiki.traitFilter.pickerTargetPrefix', {
                 defaultValue: '添加到：{{target}}',
                 target: targetLabel,
               })}
             </span>
-          )}
-        </div>
-        <button
-          type="button"
-          aria-label={t('wiki.actions.close', '关闭')}
-          onClick={onClose}
-          className="inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-lg text-text-secondary transition hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:min-h-8 sm:min-w-8"
-        >
-          <X size={16} />
-        </button>
-      </div>
+          ) : undefined
+        }
+        onClose={onClose}
+        closeLabel={t('wiki.actions.close', '关闭')}
+      />
 
       {/* Search, Category tabs & Optional Class Presets */}
       <div className="shrink-0 space-y-2.5 border-b border-border/80 bg-bg-secondary/60 px-4 py-3">
@@ -320,7 +313,7 @@ export function TraitPickerModal({
       </div>
 
       {/* Sticky Footer */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-bg-secondary/95 px-4 py-3 backdrop-blur-xs">
+      <ModalFooter align="between" wrap>
         <div className="flex items-center gap-2.5 text-xs">
           <span className="font-semibold text-text-secondary">
             {t('wiki.traitFilter.pickerSelectedCount', {
@@ -361,7 +354,7 @@ export function TraitPickerModal({
               : t('wiki.traitFilter.pickerConfirmEmpty', '请先勾选特性')}
           </button>
         </div>
-      </div>
+      </ModalFooter>
     </ModalDialog>
   );
 }

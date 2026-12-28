@@ -16,6 +16,40 @@ pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 #[cfg(target_os = "android")]
 struct DisplayPlugin(tauri::plugin::PluginHandle<tauri::Wry>);
 
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayBurnInSettings {
+    pub enabled: bool,
+    pub edge_tuck: bool,
+}
+
+#[tauri::command]
+pub async fn fgaa_overlay_burn_in_settings(
+    app: tauri::AppHandle,
+    enabled: Option<bool>,
+    edge_tuck: Option<bool>,
+) -> Result<OverlayBurnInSettings, String> {
+    #[cfg(target_os = "android")]
+    {
+        app.state::<DisplayPlugin>()
+            .0
+            .run_mobile_plugin_async(
+                "overlayBurnIn",
+                serde_json::json!({ "enabled": enabled, "edgeTuck": edge_tuck }),
+            )
+            .await
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(OverlayBurnInSettings {
+            enabled: enabled.unwrap_or(true),
+            edge_tuck: edge_tuck.unwrap_or(true),
+        })
+    }
+}
+
 #[tauri::command]
 pub async fn fgaa_display_cutout(app: tauri::AppHandle, avoid: Option<bool>) -> Result<bool, String> {
     #[cfg(target_os = "android")]

@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   CloudDownload,
   Grid2x2,
+  Info,
   List,
   Search,
   Swords,
@@ -82,8 +83,9 @@ function EnemyTraitModal({
         defaultValue: '{{name}} 敌人特性',
         name: enemyDisplayName,
       })}
-      backdropClassName="items-end sm:items-center p-0 sm:p-4"
-      panelClassName="rounded-t-2xl sm:rounded-2xl max-w-lg bg-bg-primary"
+      mobileVariant="sheet"
+      surface="primary"
+      size="lg"
     >
       <div className="flex items-center gap-3 border-b border-border bg-bg-secondary px-4 py-3">
         <div className="relative h-12 w-12 shrink-0">
@@ -134,9 +136,9 @@ function EnemyTraitModal({
           type="button"
           aria-label={t('wiki.actions.close', '关闭')}
           onClick={onClose}
-          className="inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-lg text-text-secondary transition hover:bg-bg-hover hover:text-text-primary sm:min-h-8 sm:min-w-8"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border/80 bg-bg-primary/80 text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
-          <X size={16} />
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
 
@@ -173,6 +175,8 @@ function EnemyTraitModal({
 export function WikiTraitFilterView({
   initialExpr,
   initialTitle,
+  backLabel,
+  omittedFilters,
   onOpenServant,
   onBack,
   showDesktopBack = true,
@@ -180,6 +184,8 @@ export function WikiTraitFilterView({
 }: {
   initialExpr?: TraitExprNode | null;
   initialTitle?: string;
+  backLabel?: string;
+  omittedFilters?: Array<{ key: string; label: string; value: string }>;
   onOpenServant: (id: number) => void;
   onBack?: () => void;
   showDesktopBack?: boolean;
@@ -282,6 +288,25 @@ export function WikiTraitFilterView({
     }
     return m;
   }, [traitCatalog]);
+
+  // Hydrate placeholder `#id` token labels once traitCatalog loads (e.g. from AI deep links)
+  useEffect(() => {
+    if (traitNameMap.size === 0) return;
+    setTokens((prev) => {
+      let changed = false;
+      const next = prev.map((tok) => {
+        if (tok.kind === 'term' && tok.name === `#${tok.traitId}`) {
+          const resolved = traitNameMap.get(tok.traitId);
+          if (resolved && resolved !== tok.name) {
+            changed = true;
+            return { ...tok, name: resolved };
+          }
+        }
+        return tok;
+      });
+      return changed ? next : prev;
+    });
+  }, [traitNameMap]);
 
   const fieldTraitIdSet = useMemo(() => {
     const s = new Set<number>();
@@ -443,6 +468,7 @@ export function WikiTraitFilterView({
 
   const activeListLen =
     resultTab === 'servants' ? matchedServants.length : matchedEnemies.length;
+  const resolvedBackLabel = backLabel || t('wiki.actions.back', '返回');
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-bg-primary">
@@ -454,10 +480,11 @@ export function WikiTraitFilterView({
               <button
                 type="button"
                 onClick={onBack}
+                title={resolvedBackLabel}
                 className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-xl border border-border bg-bg-primary px-2.5 text-xs font-medium text-text-primary transition hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:min-h-8"
               >
-                <ArrowLeft size={14} />
-                <span>{t('wiki.actions.back', '返回')}</span>
+                <ArrowLeft size={14} className="shrink-0" aria-hidden="true" />
+                <span className="max-w-[200px] truncate">{resolvedBackLabel}</span>
               </button>
             )}
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -478,6 +505,33 @@ export function WikiTraitFilterView({
 
       {/* Minimalist Calculator Formula Editor + Result Controls */}
       <div className="shrink-0 border-b border-border bg-bg-secondary/40 px-3 py-2.5 sm:px-4">
+        {omittedFilters && omittedFilters.length > 0 && (
+          <div
+            role="status"
+            data-testid="wiki-trait-omitted-notice"
+            className="mb-2.5 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+          >
+            <Info size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+            <div className="min-w-0 flex-1 leading-relaxed">
+              <span className="font-medium">
+                {t(
+                  'wiki.traitFilter.omittedBannerTitle',
+                  '以下列表条件未带入高级特性表达式：',
+                )}
+              </span>
+              <span className="break-words">
+                {omittedFilters.map((item, idx) => (
+                  <span key={`${item.key}-${idx}`}>
+                    {idx > 0 ? ' · ' : ' '}
+                    <span>
+                      {item.label}: {item.value}
+                    </span>
+                  </span>
+                ))}
+              </span>
+            </div>
+          </div>
+        )}
         <TraitExprBuilder
           tokens={tokens}
           cursor={cursor}

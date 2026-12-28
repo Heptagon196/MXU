@@ -6,13 +6,12 @@ import { maaService } from '@/services/maaService';
 import * as wsService from '@/services/wsService';
 import { resolveFocusContent } from '@/utils/useMaaCallbackLogger';
 import { loggers } from '@/utils/logger';
-import { ModalPortal, useModalFocusTrap } from './ui/Modal';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from './ui/Modal';
 import type { FocusTemplate } from '@/types/interface';
 
 function FocusDialogView({ dialog }: { dialog: FocusDialog }) {
   const { t } = useTranslation();
   const titleId = useId();
-  const ref = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const confirm = async () => {
@@ -27,51 +26,50 @@ function FocusDialogView({ dialog }: { dialog: FocusDialog }) {
       setBusy(false);
     }
   };
-  useModalFocusTrap({
-    containerRef: ref,
-    initialFocusRef: buttonRef,
-    onEscape: () => {
-      void confirm();
-    },
-  });
+
   return (
-    <ModalPortal>
-      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50">
-        <div
-          ref={ref}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={titleId}
-          className="mx-4 flex max-h-[80vh] w-full max-w-lg flex-col rounded-xl bg-bg-secondary shadow-2xl border border-border"
+    <ModalDialog
+      open
+      onClose={() => {
+        if (!dialog.blocking) {
+          void confirm();
+        }
+      }}
+      ariaLabelledBy={titleId}
+      role={dialog.blocking ? 'alertdialog' : 'dialog'}
+      zIndexClass={dialog.blocking ? 'z-[1450]' : 'z-[150]'}
+      size="lg"
+      closeOnBackdrop={false}
+      closeOnEscape={!dialog.blocking && !busy}
+      initialFocusRef={buttonRef}
+      data-testid="focus-dialog"
+      panelClassName="max-h-[80vh]"
+    >
+      <ModalHeader titleId={titleId} title={t('focus.title')} />
+      <ModalBody className="text-sm text-text-secondary">
+        {dialog.html ? (
+          <div
+            className="prose prose-sm max-w-none"
+            dangerouslySetInnerHTML={{ __html: dialog.html }}
+          />
+        ) : (
+          <p className="break-words leading-relaxed">{dialog.message}</p>
+        )}
+      </ModalBody>
+      <ModalFooter>
+        <button
+          ref={buttonRef}
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            void confirm();
+          }}
+          className="accent-action min-h-[38px] rounded-xl px-5 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <h2 id={titleId} className="p-5 text-lg font-semibold text-text-primary">
-            {t('focus.title')}
-          </h2>
-          <div className="overflow-y-auto px-5 pb-5 text-text-secondary">
-            {dialog.html ? (
-              <div
-                className="prose prose-sm max-w-none"
-                dangerouslySetInnerHTML={{ __html: dialog.html }}
-              />
-            ) : (
-              dialog.message
-            )}
-          </div>
-          <div className="border-t border-border p-4 flex justify-end">
-            <button
-              ref={buttonRef}
-              disabled={busy}
-              onClick={() => {
-                void confirm();
-              }}
-              className="rounded-md bg-accent px-5 py-2 text-on-accent disabled:opacity-50"
-            >
-              {t('common.confirm')}
-            </button>
-          </div>
-        </div>
-      </div>
-    </ModalPortal>
+          {t('common.confirm')}
+        </button>
+      </ModalFooter>
+    </ModalDialog>
   );
 }
 

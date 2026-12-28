@@ -1,3 +1,8 @@
+import {
+  sharedTelemetryStore,
+  type TelemetryStore,
+} from '../telemetry/telemetryStore';
+import type { SupportLiquidityProfile } from '../telemetry/types';
 import { AccountMemoryStore } from './accountMemory';
 import { AccountSnapshotStore } from './accountSnapshot';
 import { registerAccountAndMemoryTools } from './accountTools';
@@ -13,6 +18,7 @@ import {
   DailyAutomationManager,
   registerDailyAutomationTools,
 } from './dailyAutomationManager';
+import { registerNavigationAuthoringTools } from './navigationAuthoringTools';
 import { ExternalMcpGateway } from './externalMcpBridge';
 import { IncidentRecorder } from './incidentRecorder';
 import {
@@ -37,6 +43,7 @@ import { ResumableJobScheduler } from './taskScheduler';
 import type { ProfileScope } from './types';
 import { registerVerifyBattleTools } from './verifyBattleTools';
 import { registerWebTools, type WebToolsHostBridge } from './webTools';
+import { registerWikiFilterTools, type WikiIndexProvider } from './wikiFilterTools';
 
 export interface FgaaAiRuntimeBundle {
   orchestrator: FgaaAiOrchestrator;
@@ -83,6 +90,7 @@ export function createFgaaAiRuntime(options?: {
   plannerDataset?: PlannerDataset;
   plannerDatasetProvider?: PlannerDatasetProvider;
   chaldeaProvider?: ChaldeaDataProvider;
+  wikiIndexProvider?: WikiIndexProvider;
   allowTestDatasetFallback?: boolean;
   gameController?: RecordingGameController;
   scheduleAdapter?: SchedulePolicyAdapter;
@@ -98,6 +106,8 @@ export function createFgaaAiRuntime(options?: {
   isWebOnline?: () => boolean;
   includeBingInAuto?: () => boolean;
   isBrowserForegroundAvailable?: () => boolean;
+  telemetryStore?: Pick<TelemetryStore, 'getRuns' | 'getLiquidityProfile'>;
+  liquidityProfileProvider?: () => SupportLiquidityProfile | null;
 }): FgaaAiRuntimeBundle {
   const orchestrator = new FgaaAiOrchestrator({
     artifacts: options?.artifacts,
@@ -109,7 +119,8 @@ export function createFgaaAiRuntime(options?: {
   const memoryStore = new AccountMemoryStore();
   const snapshotStore = new AccountSnapshotStore();
   const planStore = options?.planStore ?? new LongTermPlanStore();
-  const dailyManager = new DailyAutomationManager();
+  const telemetryStore = options?.telemetryStore ?? sharedTelemetryStore;
+  const dailyManager = new DailyAutomationManager({ telemetryStore });
   dailyManager.registerMappedRoutes();
   if (options?.plannerDataset) {
     for (const region of ['CN', 'JP', 'NA', 'TW', 'KR'] as const) {
@@ -139,6 +150,10 @@ export function createFgaaAiRuntime(options?: {
     chaldeaProvider: options?.chaldeaProvider,
     allowTestDatasetFallback: options?.allowTestDatasetFallback,
   });
+  registerWikiFilterTools(orchestrator.registry, {
+    wikiIndexProvider: options?.wikiIndexProvider,
+    snapshotStore,
+  });
   registerPlannerTools(orchestrator.registry, {
     snapshotStore,
     planStore,
@@ -150,8 +165,11 @@ export function createFgaaAiRuntime(options?: {
     plannerDatasetProvider: options?.plannerDatasetProvider,
     scheduleAdapter: options?.scheduleAdapter,
     chaldeaProvider: options?.chaldeaProvider,
+    telemetryStore,
+    liquidityProfileProvider: options?.liquidityProfileProvider,
   });
   registerDailyAutomationTools(orchestrator.registry, dailyManager);
+  registerNavigationAuthoringTools(orchestrator.registry);
   registerRecoveryAndTraceTools(orchestrator.registry, recoveryController);
   registerWebTools(orchestrator.registry, {
     bridge: options?.webToolsBridge,

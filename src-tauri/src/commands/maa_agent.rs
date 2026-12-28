@@ -8,11 +8,11 @@ use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use chrono::Local;
-use tauri::{Emitter, Manager, State};
+use tauri::{Manager, State};
 
 use maa_framework::agent_client::AgentClient;
 use maa_framework::controller::Controller;
@@ -33,9 +33,52 @@ pub struct AgentOutputEvent {
     pub line: String,
 }
 
+/// Dedicated stdin pipes detached from `InstanceRuntime.agent_children` so runtime control
+/// writes NEVER hold the global `MaaState.instances` mutex during potentially blocking I/O.
+#[cfg(not(target_os = "android"))]
+static FGA_CONTROL_CHANNELS: std::sync::OnceLock<
+    Mutex<HashMap<String, Vec<Arc<Mutex<std::process::ChildStdin>>>>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(not(target_os = "android"))]
+fn fga_control_channels(
+) -> &'static Mutex<HashMap<String, Vec<Arc<Mutex<std::process::ChildStdin>>>>> {
+    FGA_CONTROL_CHANNELS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(not(target_os = "android"))]
+fn register_fga_control_stdins(instance_id: &str, children: &mut [std::process::Child]) {
+    let mut extracted = Vec::new();
+    for child in children.iter_mut() {
+        if let Some(stdin) = child.stdin.take() {
+            extracted.push(Arc::new(Mutex::new(stdin)));
+        }
+    }
+    if extracted.is_empty() {
+        return;
+    }
+    let mut map = fga_control_channels()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry(instance_id.to_string())
+        .or_default()
+        .extend(extracted);
+}
+
+#[cfg(not(target_os = "android"))]
+pub(super) fn clear_fga_control_stdins(instance_id: &str) {
+    let mut map = fga_control_channels()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.remove(instance_id);
+}
+
 /// Requests a change; only the Agent's runState event confirms the boundary.
 #[tauri::command]
 pub async fn fgaa_set_paused(app: tauri::AppHandle, instance_id: String, native_task_id: i64, paused: bool) -> Result<(), String> {
+    if let Some(rt) = crate::agent_console::shared_runtime() {
+        rt.arbiter.set_local_paused(&instance_id, paused);
+    }
     #[cfg(target_os = "android")]
     { crate::fgaa_android_runtime::set_paused(&app, &instance_id, native_task_id, paused).await }
     #[cfg(not(target_os = "android"))]
@@ -56,19 +99,791 @@ pub async fn fgaa_set_stop_after_run(app: tauri::AppHandle, instance_id: String,
     }).await.map_err(|e| e.to_string())? }
 }
 
+/// Writes a compact (<512 bytes) JSON control line to the FGA Agent's detached `ChildStdin`
+/// WITHOUT holding `MaaState.instances` during stdin I/O (P4-7 Section 5.4).
 #[cfg(not(target_os = "android"))]
-fn send_fga_control(app: &tauri::AppHandle, instance_id: &str, native_task_id: i64, command: serde_json::Value) -> Result<(), String> {
+pub(crate) fn send_fga_control(
+    app: &tauri::AppHandle,
+    instance_id: &str,
+    native_task_id: i64,
+    command: serde_json::Value,
+) -> Result<(), String> {
+    let serialized = command.to_string();
+    if serialized.len() >= 512 {
+        return Err(format!(
+            "FGA control command exceeds 512-byte stdin frame limit ({} bytes)",
+            serialized.len()
+        ));
+    }
+
+    // 1. Validate task liveness under brief `instances` lock, then drop lock BEFORE any I/O.
+    {
         let state = app.state::<Arc<MaaState>>();
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
         let instance = instances.get_mut(instance_id).ok_or("Instance unavailable")?;
         if instance.stop_in_progress || !instance.task_ids.contains(&native_task_id) {
             return Err("Task is not available for runtime control".into());
         }
-        let mut channels = instance.agent_children.iter_mut().filter_map(|child| child.stdin.as_mut());
-        let input = channels.next().ok_or("FGA control channel unavailable; reconnect the device")?;
-        if channels.next().is_some() { return Err("Ambiguous FGA control channel".into()); }
-        writeln!(input, "{}", command).map_err(|e| e.to_string())?;
-        input.flush().map_err(|e| e.to_string())
+        // Fallback extraction if any child still holds its raw stdin handle.
+        register_fga_control_stdins(instance_id, &mut instance.agent_children);
+    }
+
+    // 2. Clone the detached `Arc<Mutex<ChildStdin>>` and drop map lock before writing.
+    let stdin_arc = {
+        let map = fga_control_channels()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let list = map
+            .get(instance_id)
+            .filter(|v| !v.is_empty())
+            .ok_or("FGA control channel unavailable; reconnect the device")?;
+        if list.len() > 1 {
+            return Err("Ambiguous FGA control channel".into());
+        }
+        Arc::clone(&list[0])
+    };
+
+    // 3. Perform stdin write strictly under the per-child pipe lock.
+    let mut input = stdin_arc.lock().map_err(|e| e.to_string())?;
+    writeln!(input, "{serialized}").map_err(|e| e.to_string())?;
+    input.flush().map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn send_fga_set_paused_v2(
+    app: &tauri::AppHandle,
+    instance_id: &str,
+    native_task_id: i64,
+    command_id: &str,
+    run_id: &str,
+    control_epoch: u64,
+    paused: bool,
+) -> Result<(), String> {
+    send_fga_control(
+        app,
+        instance_id,
+        native_task_id,
+        serde_json::json!({
+            "protocolVersion": 1,
+            "commandId": command_id,
+            "command": "setPaused",
+            "runId": run_id,
+            "nativeTaskId": native_task_id,
+            "controlEpoch": control_epoch,
+            "paused": paused,
+        }),
+    )
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn send_fga_set_stop_after_run_v2(
+    app: &tauri::AppHandle,
+    instance_id: &str,
+    native_task_id: i64,
+    command_id: &str,
+    run_id: &str,
+    control_epoch: u64,
+    enabled: bool,
+) -> Result<(), String> {
+    send_fga_control(
+        app,
+        instance_id,
+        native_task_id,
+        serde_json::json!({
+            "protocolVersion": 1,
+            "commandId": command_id,
+            "command": "setStopAfterRun",
+            "runId": run_id,
+            "nativeTaskId": native_task_id,
+            "controlEpoch": control_epoch,
+            "stopAfterRun": enabled,
+        }),
+    )
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn send_fga_stage_battle_patch(
+    app: &tauri::AppHandle,
+    instance_id: &str,
+    native_task_id: i64,
+    command_id: &str,
+    run_id: &str,
+    control_epoch: u64,
+    patch_id: &str,
+    sha256: &str,
+) -> Result<(), String> {
+    send_fga_control(
+        app,
+        instance_id,
+        native_task_id,
+        serde_json::json!({
+            "protocolVersion": 1,
+            "commandId": command_id,
+            "command": "stageBattlePatch",
+            "runId": run_id,
+            "nativeTaskId": native_task_id,
+            "controlEpoch": control_epoch,
+            "patchId": patch_id,
+            "sha256": sha256,
+        }),
+    )
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn send_fga_cancel_staged_patch(
+    app: &tauri::AppHandle,
+    instance_id: &str,
+    native_task_id: i64,
+    command_id: &str,
+    run_id: &str,
+    control_epoch: u64,
+    patch_id: &str,
+) -> Result<(), String> {
+    send_fga_control(
+        app,
+        instance_id,
+        native_task_id,
+        serde_json::json!({
+            "protocolVersion": 1,
+            "commandId": command_id,
+            "command": "cancelStagedPatch",
+            "runId": run_id,
+            "nativeTaskId": native_task_id,
+            "controlEpoch": control_epoch,
+            "patchId": patch_id,
+        }),
+    )
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn send_fga_adjust_batch_quota(
+    app: &tauri::AppHandle,
+    instance_id: &str,
+    native_task_id: i64,
+    command_id: &str,
+    run_id: &str,
+    control_epoch: u64,
+    limit_runs: Option<u32>,
+    refill_count: Option<u32>,
+) -> Result<(), String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("protocolVersion".into(), serde_json::json!(1));
+    payload.insert("commandId".into(), serde_json::json!(command_id));
+    payload.insert("command".into(), serde_json::json!("adjustBatchQuota"));
+    payload.insert("runId".into(), serde_json::json!(run_id));
+    payload.insert("nativeTaskId".into(), serde_json::json!(native_task_id));
+    payload.insert("controlEpoch".into(), serde_json::json!(control_epoch));
+    if let Some(runs) = limit_runs {
+        payload.insert("limitRuns".into(), serde_json::json!(runs));
+    }
+    if let Some(refills) = refill_count {
+        payload.insert("refillCount".into(), serde_json::json!(refills));
+    }
+    send_fga_control(
+        app,
+        instance_id,
+        native_task_id,
+        serde_json::Value::Object(payload),
+    )
+}
+
+/// Sends a compact (<512 bytes) `sceneEpoch`-bound enum recovery command (`dismiss_modal`,
+/// `continue_without_click`, `retry_support`, `withdraw_battle`) over the detached FGA stdin
+/// channel (P4-7d §5.5).
+#[cfg(not(target_os = "android"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn send_fga_recovery_action(
+    app: &tauri::AppHandle,
+    instance_id: &str,
+    native_task_id: i64,
+    command_id: &str,
+    run_id: &str,
+    control_epoch: u64,
+    expected_scene_epoch: u64,
+    action: &str,
+    button_index: Option<u32>,
+) -> Result<(), String> {
+    if !matches!(
+        action,
+        "dismiss_modal" | "retry_support" | "withdraw_battle" | "continue_without_click"
+    ) {
+        return Err(format!("Unsupported recovery action enum: '{action}'"));
+    }
+    let mut payload = serde_json::json!({
+        "protocolVersion": 1,
+        "commandId": command_id,
+        "command": "recoveryAction",
+        "runId": run_id,
+        "nativeTaskId": native_task_id,
+        "controlEpoch": control_epoch,
+        "expectedSceneEpoch": expected_scene_epoch,
+        "action": action,
+    });
+    if let (Some(idx), Some(obj)) = (button_index, payload.as_object_mut()) {
+        obj.insert("buttonIndex".into(), serde_json::json!(idx));
+    }
+    send_fga_control(app, instance_id, native_task_id, payload)
+}
+
+/// Resolves resource bundle paths from explicit `resource_dir`, `project_interface` (`resource[0].path`),
+/// or well-known FGAA relative bundle directories under `exe_dir`.
+fn resolve_resource_bundle_paths_from_candidates(
+    configured_resource_dir: Option<&Path>,
+    project_interface: Option<&serde_json::Value>,
+    base_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+) -> Result<Vec<PathBuf>, String> {
+    if let Some(dir) = configured_resource_dir {
+        if dir.is_dir() {
+            return Ok(vec![dir.to_path_buf()]);
+        }
+    }
+
+    let anchor_dir = base_dir
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+        .or_else(|| exe_dir.filter(|p| p.is_dir()));
+
+    if let (Some(pi), Some(anchor)) = (project_interface, anchor_dir) {
+        if let Some(paths_arr) = pi
+            .get("resource")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|res| res.get("path"))
+            .and_then(|v| v.as_array())
+        {
+            let mut resolved = Vec::new();
+            for item in paths_arr {
+                let Some(raw) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let expanded = raw.replace("{PROJECT_DIR}", &anchor.to_string_lossy());
+                let rel = expanded
+                    .trim_start_matches("./")
+                    .trim_start_matches(".\\");
+                let candidate = if Path::new(rel).is_absolute() {
+                    normalize_path(rel)
+                } else {
+                    normalize_path(&anchor.join(rel).to_string_lossy())
+                };
+                if candidate.is_dir() && !resolved.contains(&candidate) {
+                    resolved.push(candidate);
+                }
+            }
+            if !resolved.is_empty() {
+                return Ok(resolved);
+            }
+        }
+    }
+
+    if let Some(root) = anchor_dir {
+        let candidates = [
+            root.join("resource"),
+            root.join("resources").join("mxu").join("resource"),
+            root.to_path_buf(),
+        ];
+        for candidate in candidates {
+            if candidate.join("pipeline").is_dir() || (candidate.is_dir() && candidate != root) {
+                return Ok(vec![candidate]);
+            }
+        }
+    }
+
+    Err("RESOURCE_BUNDLE_NOT_FOUND: Unable to locate default FGAA resource directory".into())
+}
+
+/// Resolves the default Maa resource bundle paths for auto-prewarming an instance
+/// before overlay / task / declarative batch launch (eliminating Issue #23 "Resource not loaded").
+fn resolve_default_resource_bundle_paths(
+    app: &tauri::AppHandle,
+    maa_state: &MaaState,
+) -> Result<Vec<String>, String> {
+    let configured_dir = maa_state
+        .resource_dir
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    let (pi_opt, base_path_opt) = app
+        .try_state::<Arc<super::AppConfigState>>()
+        .map(|cfg| {
+            let pi = cfg.project_interface.lock().ok().and_then(|g| g.clone());
+            let base = cfg
+                .base_path
+                .lock()
+                .ok()
+                .map(|g| g.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            (pi, base)
+        })
+        .unwrap_or((None, None));
+    let exe_dir = super::utils::get_exe_directory().ok();
+    let paths = resolve_resource_bundle_paths_from_candidates(
+        configured_dir.as_deref(),
+        pi_opt.as_ref(),
+        base_path_opt.as_deref(),
+        exe_dir.as_deref(),
+    )?;
+    Ok(paths
+        .into_iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect())
+}
+
+static RESOURCE_PREWARM_LOCK: Mutex<()> = Mutex::new(());
+
+/// Non-blocking guard on `RESOURCE_PREWARM_LOCK` so idle OCR eviction never collides with
+/// an in-flight `auto_prewarm_resource_for_instance` and vice versa (strictly lock-order safe).
+pub(crate) fn try_lock_resource_prewarm(
+) -> Result<std::sync::MutexGuard<'static, ()>, std::sync::TryLockError<std::sync::MutexGuard<'static, ()>>>
+{
+    RESOURCE_PREWARM_LOCK.try_lock()
+}
+
+/// Ensures `instance.resource` is created and fully loaded before starting an overlay task,
+/// direct task, or declarative batch (P4-7d §5.5, fixes Issue #23).
+/// Returns `Ok(true)` if this call posted & loaded the bundle, `Ok(false)` if already warm
+/// (or finished loading from an in-flight prewarm).
+pub(crate) fn auto_prewarm_resource_for_instance(
+    app: &tauri::AppHandle,
+    maa_state: &Arc<MaaState>,
+    instance_id: &str,
+    explicit_paths: Option<&[String]>,
+) -> Result<bool, String> {
+    let (has_resource, already_loaded) = {
+        let instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances.get(instance_id).ok_or("Instance not found")?;
+        let loaded = instance.resource.as_ref().is_some_and(|r| r.loaded());
+        (instance.resource.is_some(), loaded)
+    };
+    if already_loaded {
+        return Ok(false);
+    }
+
+    let _prewarm_guard = RESOURCE_PREWARM_LOCK.lock().map_err(|e| e.to_string())?;
+
+    // Re-check under the prewarm lock in case a concurrent caller just finished loading.
+    let (has_resource_now, already_loaded_now) = {
+        let instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances.get(instance_id).ok_or("Instance not found")?;
+        let loaded = instance.resource.as_ref().is_some_and(|r| r.loaded());
+        (instance.resource.is_some(), loaded)
+    };
+    if already_loaded_now {
+        return Ok(false);
+    }
+
+    // If a background warm (e.g. from "开启悬浮按钮并连接") already created the Resource and posted
+    // its bundles, wait for it to finish rather than double-posting bundles.
+    if has_resource || has_resource_now {
+        let inflight_deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < inflight_deadline {
+            let loaded = {
+                let instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+                instances
+                    .get(instance_id)
+                    .and_then(|i| i.resource.as_ref())
+                    .is_some_and(|r| r.loaded())
+            };
+            if loaded {
+                super::utils::emit_state_changed(app, instance_id, "resource-loaded");
+                return Ok(false);
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    super::maa_core::ensure_maa_loaded()?;
+    let paths: Vec<String> = match explicit_paths.filter(|p| !p.is_empty()) {
+        Some(custom) => custom.to_vec(),
+        None => resolve_default_resource_bundle_paths(app, maa_state)?,
+    };
+
+    let app_cb = app.clone();
+    let inst_cb = instance_id.to_string();
+    let res_ids = super::maa_core::load_resource_impl(
+        maa_state,
+        instance_id,
+        &paths,
+        Arc::new(move |msg, detail| emit_callback_event(&app_cb, &inst_cb, msg, detail)),
+        Some(app),
+    )?;
+    if res_ids.is_empty() {
+        return Err("RESOURCE_PREWARM_EMPTY: No resource bundle jobs were posted".into());
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let (all_succeeded, failed_id, loaded) = {
+            let instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+            let Some(resource) = instances.get(instance_id).and_then(|i| i.resource.as_ref()) else {
+                return Err("RESOURCE_PREWARM_ABORTED: Instance resource was cleared during load".into());
+            };
+            let failed = res_ids
+                .iter()
+                .copied()
+                .find(|&id| resource.status(id) == maa_framework::MaaStatus::FAILED);
+            let all_ok = res_ids
+                .iter()
+                .all(|&id| resource.status(id) == maa_framework::MaaStatus::SUCCEEDED);
+            (all_ok, failed, resource.loaded())
+        };
+        if let Some(id) = failed_id {
+            return Err(format!(
+                "RESOURCE_PREWARM_FAILED: Resource bundle job {id} failed to load"
+            ));
+        }
+        if all_succeeded && loaded {
+            super::utils::emit_state_changed(app, instance_id, "resource-loaded");
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Err("RESOURCE_PREWARM_TIMEOUT: Resource bundle did not finish loading within 15s".into());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Optional desktop headless Laplace worker invocation via locally installed `node` binary
+/// (zero new Cargo/npm dependencies, bounded timeout, `CREATE_NO_WINDOW`).
+/// Returns `Err("SIMULATOR_UNAVAILABLE: ...")` when `node` or `laplace-worker.js` is absent.
+#[cfg(desktop)]
+pub(crate) fn invoke_node_laplace_simulation(
+    sim_payload: &serde_json::Value,
+    timeout_secs: u64,
+) -> Result<serde_json::Value, String> {
+    let exe_dir = super::utils::get_exe_directory().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let worker_candidates = [
+        exe_dir.join("laplace").join("laplace-worker.js"),
+        exe_dir.join("public").join("laplace").join("laplace-worker.js"),
+        cwd.join("public").join("laplace").join("laplace-worker.js"),
+        cwd.join("upstream")
+            .join("mxu")
+            .join("public")
+            .join("laplace")
+            .join("laplace-worker.js"),
+    ];
+    let worker_path = worker_candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            "SIMULATOR_UNAVAILABLE: laplace-worker.js not found on disk".to_string()
+        })?;
+
+    // Lightweight inline Node harness that loads the pure-Dart compiled `laplace-worker.js`
+    // in a minimal WebWorker shim (`self.postMessage` / `self.onmessage`) and executes
+    // `initKernel` + `runBatch` (or `createSession`) deterministically over stdin/stdout.
+    const NODE_HARNESS: &str = r#"
+const fs = require('fs');
+const vm = require('vm');
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => { input += chunk; });
+process.stdin.on('end', async () => {
+  try {
+    const req = JSON.parse(input);
+    const code = fs.readFileSync(req.workerPath, 'utf8');
+    let nextId = 1;
+    const pending = new Map();
+    const sandbox = {
+      console,
+      setTimeout,
+      clearTimeout,
+      URL,
+      TextEncoder,
+      TextDecoder,
+      Uint8Array,
+      ArrayBuffer,
+      DataView,
+      Math,
+      Date,
+      JSON,
+      Promise,
+      performance: globalThis.performance || { now: () => Date.now() },
+      postMessage(msg) {
+        if (msg && msg.id && pending.has(msg.id)) {
+          const { resolve, reject } = pending.get(msg.id);
+          pending.delete(msg.id);
+          if (msg.ok === false || msg.error) reject(new Error(JSON.stringify(msg.error || msg)));
+          else resolve(msg.result ?? msg.payload ?? msg);
+        }
+      },
+      addEventListener(type, fn) {
+        if (type === 'message') sandbox._listeners.push(fn);
+      },
+      removeEventListener() {},
+      _listeners: [],
+      onmessage: null,
+    };
+    sandbox.self = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(code, sandbox, { filename: 'laplace-worker.js' });
+    const callWorker = (op, payload) => new Promise((resolve, reject) => {
+      const id = String(nextId++);
+      pending.set(id, { resolve, reject });
+      const ev = { data: { id, op, payload } };
+      if (typeof sandbox.onmessage === 'function') sandbox.onmessage(ev);
+      for (const fn of sandbox._listeners) fn(ev);
+    });
+    const payload = req.payload || {};
+    if (payload.initPayload) {
+      await callWorker('initKernel', payload.initPayload);
+    }
+    const op = payload.op || 'runBatch';
+    const result = await callWorker(op, payload.opPayload || payload);
+    process.stdout.write(JSON.stringify({ ok: true, result }) + '\n');
+  } catch (err) {
+    process.stdout.write(JSON.stringify({ ok: false, error: String(err && err.message || err) }) + '\n');
+    process.exitCode = 1;
+  }
+});
+"#;
+
+    let mut process = Command::new("node");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        process.creation_flags(0x08000000);
+    }
+    let mut child = process
+        .args(["-e", NODE_HARNESS])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("SIMULATOR_UNAVAILABLE: node runtime not available ({e})"))?;
+
+    let envelope = serde_json::json!({
+        "workerPath": worker_path.to_string_lossy(),
+        "payload": sim_payload,
+    })
+    .to_string();
+
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(err) = stdin.write_all(envelope.as_bytes()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("SIMULATOR_UNAVAILABLE: failed to send payload ({err})"));
+        }
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs.clamp(5, 60));
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("SIMULATOR_TIMEOUT: headless Laplace simulation timed out".into());
+            }
+        }
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("SIMULATOR_UNAVAILABLE: {e}"))?;
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| {
+        "SIMULATOR_UNAVAILABLE: invalid JSON output from headless Laplace worker".to_string()
+    })?;
+    if parsed.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        Ok(parsed["result"].clone())
+    } else {
+        Err(format!(
+            "SIMULATOR_EXECUTION_ERROR: {}",
+            parsed
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown simulation error")
+        ))
+    }
+}
+
+#[cfg(not(desktop))]
+pub(crate) fn invoke_node_laplace_simulation(
+    _sim_payload: &serde_json::Value,
+    _timeout_secs: u64,
+) -> Result<serde_json::Value, String> {
+    Err("SIMULATOR_UNAVAILABLE: desktop headless node runner is unavailable on mobile".into())
+}
+
+/// Bounded JVM memory & GC flags for desktop `FgaAgentMainKt` (B2).
+/// Preserves C2 JIT so Avatar Vision vector dot-products stay at peak speed while bounding heap/CodeCache
+/// and returning idle regions via G1 periodic GC.
+pub(crate) const FGA_AGENT_JVM_FLAGS: &[&str] = &[
+    "-Xms32m",
+    "-Xmx384m",
+    "-XX:+UseG1GC",
+    "-XX:G1PeriodicGCInterval=30000",
+    "-XX:MinHeapFreeRatio=15",
+    "-XX:MaxHeapFreeRatio=30",
+    "-XX:ParallelGCThreads=2",
+    "-XX:ConcGCThreads=1",
+    "-XX:ReservedCodeCacheSize=64m",
+];
+
+/// Bounded short-lived JVM flags for `MainKt` validators/parsers (B2).
+#[cfg(any(desktop, test))]
+pub(crate) const MAIN_KT_VALIDATOR_JVM_FLAGS: &[&str] = &[
+    "-Xms16m",
+    "-Xmx128m",
+    "-XX:+UseSerialGC",
+    "-XX:TieredStopAtLevel=1",
+];
+
+fn has_equivalent_jvm_flag(jvm_args: &[String], flag: &str) -> bool {
+    if flag.starts_with("-Xms") {
+        return jvm_args.iter().any(|a| a.starts_with("-Xms"));
+    }
+    if flag.starts_with("-Xmx") {
+        return jvm_args.iter().any(|a| a.starts_with("-Xmx"));
+    }
+    if flag == "-XX:+UseG1GC" {
+        return jvm_args
+            .iter()
+            .any(|a| (a.starts_with("-XX:+Use") || a.starts_with("-XX:-Use")) && a.ends_with("GC"));
+    }
+    if let Some((key, _)) = flag.split_once('=') {
+        let prefix = format!("{key}=");
+        return jvm_args.iter().any(|a| a.starts_with(&prefix));
+    }
+    jvm_args.iter().any(|a| a == flag)
+}
+
+/// Ensures desktop `FgaAgentMainKt` spawns with bounded heap/GC/CodeCache flags placed before `-cp`
+/// without duplicating or overriding flags already specified in `interface.json`.
+pub(crate) fn inject_fga_agent_jvm_flags(args: &mut Vec<String>) {
+    let Some(main_idx) = args
+        .iter()
+        .position(|arg| arg == "io.github.fgaa.host.FgaAgentMainKt")
+    else {
+        return;
+    };
+    let jvm_args = &args[..main_idx];
+    let missing: Vec<String> = FGA_AGENT_JVM_FLAGS
+        .iter()
+        .filter(|flag| !has_equivalent_jvm_flag(jvm_args, flag))
+        .map(|flag| (*flag).to_string())
+        .collect();
+    if !missing.is_empty() {
+        args.splice(0..0, missing);
+    }
+}
+
+/// Runs Layer-4 full Kotlin `Main.kt` `validateBattlePatch` / `validateBattleConfig` on desktop
+/// with a bounded 15-second timeout and `CREATE_NO_WINDOW`.
+#[cfg(desktop)]
+pub(crate) fn invoke_jvm_validate_battle_patch(
+    candidate_battle_config: &serde_json::Value,
+    changed_fields: &[String],
+) -> Result<serde_json::Value, String> {
+    let root = super::utils::get_exe_directory()?;
+    let java = root.join(if cfg!(windows) {
+        "runtime/java/bin/java.exe"
+    } else {
+        "runtime/java/bin/java"
+    });
+    let libraries = root.join("agent/lib");
+    if !java.is_file() || !libraries.is_dir() {
+        return Err("ENGINE_VALIDATOR_UNAVAILABLE: Bundled JVM validator not found".into());
+    }
+
+    let mut process = Command::new(&java);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        process.creation_flags(0x08000000);
+    }
+    let mut child = process
+        .args(MAIN_KT_VALIDATOR_JVM_FLAGS)
+        .args(["-Dfile.encoding=UTF-8", "-cp"])
+        .arg(libraries.join("*"))
+        .arg("io.github.fgaa.host.MainKt")
+        .current_dir(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("ENGINE_VALIDATOR_UNAVAILABLE: {e}"))?;
+
+    let request = serde_json::json!({
+        "protocol": 1,
+        "id": "validate-patch",
+        "operation": "validateBattlePatch",
+        "configuration": candidate_battle_config,
+        "changedFields": changed_fields,
+    })
+    .to_string();
+
+    let sent = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Validator stdin unavailable".to_string())
+        .and_then(|mut stream| writeln!(stream, "{request}").map_err(|e| e.to_string()));
+    if let Err(error) = sent {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("ENGINE_VALIDATOR_TIMEOUT: JVM validator did not finish in 15s".into());
+            }
+        }
+    }
+
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "ENGINE_VALIDATOR_INVALID_RESPONSE".to_string())?;
+    if !output.status.success() || parsed["protocol"] != 1 || parsed["id"] != "validate-patch" {
+        return Err("ENGINE_VALIDATOR_INVALID_RESPONSE".into());
+    }
+    if parsed["ok"] != true {
+        return Err(parsed["error"]
+            .as_str()
+            .unwrap_or("Engine validator rejected candidate patch")
+            .to_string());
+    }
+    Ok(parsed["result"].clone())
+}
+
+const AGENT_OUTPUT_VISIBLE_BATCH_WINDOW: Duration = Duration::from_millis(1);
+const AGENT_OUTPUT_HIDDEN_BATCH_WINDOW: Duration = Duration::from_millis(250);
+
+/// Returns `true` for protocol-1 terminal or critical state lines that must flush immediately
+/// even while the desktop main window is hidden to the system tray.
+pub(crate) fn is_critical_agent_output_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with('{') || !trimmed.contains("\"event\"") {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return false;
+    };
+    if value.get("protocol").and_then(|v| v.as_u64()) != Some(1) {
+        return false;
+    }
+    matches!(
+        value.get("event").and_then(|v| v.as_str()),
+        Some(
+            "finished"
+                | "started"
+                | "modalBlocked"
+                | "modalResolved"
+                | "attention"
+                | "error"
+                | "stopped"
+        )
+    )
 }
 
 struct AgentOutputBatchState {
@@ -76,158 +891,239 @@ struct AgentOutputBatchState {
     first_stream: Option<String>,
     has_mixed_streams: bool,
     flush_deadline: Option<Instant>,
-    flush_running: bool,
+    flush_immediately: bool,
+    worker_started: bool,
+    shutdown: bool,
 }
 
-pub(crate) struct AgentOutputBatcher {
-    app: tauri::AppHandle,
-    instance_id: String,
+struct AgentOutputBatcherCore {
+    emit: Box<dyn Fn(&str, &str) + Send + Sync>,
+    is_hidden: Box<dyn Fn() -> bool + Send + Sync>,
     state: Mutex<AgentOutputBatchState>,
+    cv: Condvar,
     /// 串行化「取出批次 + 发送」，保证 flush 返回时之前入队的输出均已发出
     emit_lock: Mutex<()>,
+    #[cfg(test)]
+    worker_spawn_count: std::sync::atomic::AtomicUsize,
 }
 
-impl AgentOutputBatcher {
-    pub(crate) fn new(app: tauri::AppHandle, instance_id: String) -> Arc<Self> {
+impl AgentOutputBatcherCore {
+    fn new(
+        emit: Box<dyn Fn(&str, &str) + Send + Sync>,
+        is_hidden: Box<dyn Fn() -> bool + Send + Sync>,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            app,
-            instance_id,
+            emit,
+            is_hidden,
             state: Mutex::new(AgentOutputBatchState {
                 lines: Vec::new(),
                 first_stream: None,
                 has_mixed_streams: false,
                 flush_deadline: None,
-                flush_running: false,
+                flush_immediately: false,
+                worker_started: false,
+                shutdown: false,
             }),
+            cv: Condvar::new(),
             emit_lock: Mutex::new(()),
+            #[cfg(test)]
+            worker_spawn_count: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
-    pub(crate) fn enqueue(self: &Arc<Self>, stream: &str, line: &str) {
+    fn drain_locked(state: &mut AgentOutputBatchState) -> Option<(String, String)> {
+        if state.lines.is_empty() {
+            state.flush_deadline = None;
+            state.flush_immediately = false;
+            return None;
+        }
+        let merged_line = state.lines.join("\n");
+        state.lines.clear();
+        let stream = if state.has_mixed_streams {
+            "mixed".to_string()
+        } else {
+            state
+                .first_stream
+                .take()
+                .unwrap_or_else(|| "stdout".to_string())
+        };
+        state.has_mixed_streams = false;
+        state.flush_deadline = None;
+        state.flush_immediately = false;
+        Some((stream, merged_line))
+    }
+
+    fn enqueue(self: &Arc<Self>, stream: &str, line: &str) {
+        let critical = is_critical_agent_output_line(line);
+        let window = if critical {
+            Duration::ZERO
+        } else if (self.is_hidden)() {
+            AGENT_OUTPUT_HIDDEN_BATCH_WINDOW
+        } else {
+            AGENT_OUTPUT_VISIBLE_BATCH_WINDOW
+        };
+
         let should_spawn = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.lines.push(line.to_string());
             match state.first_stream.as_ref() {
                 None => state.first_stream = Some(stream.to_string()),
                 Some(existing) if existing != stream => state.has_mixed_streams = true,
                 _ => {}
             }
-            state.flush_deadline = Some(Instant::now() + Duration::from_millis(1));
+            if critical {
+                state.flush_immediately = true;
+                state.flush_deadline = None;
+            } else if !state.flush_immediately {
+                let candidate = Instant::now() + window;
+                state.flush_deadline = Some(match state.flush_deadline {
+                    Some(existing) if existing <= candidate => existing,
+                    _ => candidate,
+                });
+            }
 
-            if state.flush_running {
+            if state.worker_started || state.shutdown {
                 false
             } else {
-                state.flush_running = true;
+                state.worker_started = true;
                 true
             }
         };
 
         if should_spawn {
-            let batcher = Arc::clone(self);
-            thread::spawn(move || batcher.flush_loop());
+            #[cfg(test)]
+            self.worker_spawn_count
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let core = Arc::clone(self);
+            if let Err(err) = thread::Builder::new()
+                .name("mxu-agent-output".into())
+                .spawn(move || core.worker_loop())
+            {
+                warn!("[agent_output] Failed to spawn persistent flusher thread: {err}");
+                {
+                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.worker_started = false;
+                }
+                self.flush();
+            }
+        } else {
+            self.cv.notify_one();
         }
     }
 
-    fn flush_loop(self: Arc<Self>) {
+    fn worker_loop(self: Arc<Self>) {
         loop {
-            let deadline = {
-                let state = self.state.lock().unwrap();
-                match state.flush_deadline {
-                    Some(deadline) => deadline,
-                    None => {
-                        drop(state);
-                        self.finish_flush_loop();
-                        return;
+            {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if state.lines.is_empty() {
+                        if state.shutdown {
+                            return;
+                        }
+                        state = self.cv.wait(state).unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    }
+                    if state.shutdown || state.flush_immediately {
+                        break;
+                    }
+                    match state.flush_deadline {
+                        Some(deadline) => {
+                            let now = Instant::now();
+                            if deadline > now {
+                                let (guard, _) = self
+                                    .cv
+                                    .wait_timeout(state, deadline.duration_since(now))
+                                    .unwrap_or_else(|e| e.into_inner());
+                                state = guard;
+                            } else {
+                                break;
+                            }
+                        }
+                        None => break,
                     }
                 }
-            };
-
-            let now = Instant::now();
-            if deadline > now {
-                thread::sleep(deadline.duration_since(now));
-                continue;
             }
 
-            let _emit_guard = self.emit_lock.lock().unwrap();
+            let _emit_guard = self.emit_lock.lock().unwrap_or_else(|e| e.into_inner());
             let payload = {
-                let mut state = self.state.lock().unwrap();
-                match state.flush_deadline {
-                    Some(current_deadline) if Instant::now() >= current_deadline => {
-                        if state.lines.is_empty() {
-                            state.flush_deadline = None;
-                            state.flush_running = false;
-                            None
-                        } else {
-                            let merged_line = state.lines.join("\n");
-                            state.lines.clear();
-                            let stream = if state.has_mixed_streams {
-                                "mixed".to_string()
-                            } else {
-                                state
-                                    .first_stream
-                                    .take()
-                                    .unwrap_or_else(|| "stdout".to_string())
-                            };
-                            state.has_mixed_streams = false;
-                            state.flush_deadline = None;
-                            Some((stream, merged_line))
-                        }
-                    }
-                    Some(_) => continue,
-                    None => {
-                        state.flush_running = false;
-                        None
-                    }
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if state.lines.is_empty() {
+                    state.flush_deadline = None;
+                    state.flush_immediately = false;
+                    None
+                } else if state.shutdown
+                    || state.flush_immediately
+                    || state
+                        .flush_deadline
+                        .map_or(true, |deadline| Instant::now() >= deadline)
+                {
+                    Self::drain_locked(&mut state)
+                } else {
+                    None
                 }
             };
-
-            match payload {
-                Some((stream, merged_line)) => {
-                    emit_agent_output(&self.app, &self.instance_id, &stream, &merged_line);
-                }
-                None => {
-                    let should_exit = {
-                        let state = self.state.lock().unwrap();
-                        !state.flush_running
-                    };
-                    if should_exit {
-                        return;
-                    }
-                }
+            if let Some((stream, merged_line)) = payload {
+                (self.emit)(&stream, &merged_line);
             }
         }
     }
 
-    fn finish_flush_loop(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.flush_running = false;
+    fn flush(&self) {
+        let _emit_guard = self.emit_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let payload = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            Self::drain_locked(&mut state)
+        };
+        if let Some((stream, merged_line)) = payload {
+            (self.emit)(&stream, &merged_line);
+        }
+    }
+
+    fn shutdown(&self) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.shutdown = true;
+        }
+        self.cv.notify_all();
+    }
+}
+
+pub(crate) struct AgentOutputBatcher {
+    app: tauri::AppHandle,
+    instance_id: String,
+    core: Arc<AgentOutputBatcherCore>,
+}
+
+impl AgentOutputBatcher {
+    pub(crate) fn new(app: tauri::AppHandle, instance_id: String) -> Arc<Self> {
+        let emit_app = app.clone();
+        let emit_instance_id = instance_id.clone();
+        let core = AgentOutputBatcherCore::new(
+            Box::new(move |stream, merged_line| {
+                emit_agent_output(&emit_app, &emit_instance_id, stream, merged_line);
+            }),
+            Box::new(super::utils::is_desktop_main_window_hidden_to_tray),
+        );
+        Arc::new(Self {
+            app,
+            instance_id,
+            core,
+        })
+    }
+
+    pub(crate) fn enqueue(self: &Arc<Self>, stream: &str, line: &str) {
+        self.core.enqueue(stream, line);
     }
 
     /// 立即发送已排队的输出，用于进程结束时保证输出先于后续日志到达前端
     pub(crate) fn flush(&self) {
-        let _emit_guard = self.emit_lock.lock().unwrap();
-        let payload = {
-            let mut state = self.state.lock().unwrap();
-            if state.lines.is_empty() {
-                None
-            } else {
-                let merged_line = state.lines.join("\n");
-                state.lines.clear();
-                let stream = if state.has_mixed_streams {
-                    "mixed".to_string()
-                } else {
-                    state
-                        .first_stream
-                        .take()
-                        .unwrap_or_else(|| "stdout".to_string())
-                };
-                state.has_mixed_streams = false;
-                Some((stream, merged_line))
-            }
-        };
-        if let Some((stream, merged_line)) = payload {
-            emit_agent_output(&self.app, &self.instance_id, &stream, &merged_line);
-        }
+        self.core.flush();
+    }
+}
+
+impl Drop for AgentOutputBatcher {
+    fn drop(&mut self) {
+        self.core.shutdown();
     }
 }
 
@@ -284,7 +1180,11 @@ pub(crate) fn spawn_child_output_reader<R: Read + Send + 'static>(
                     let clean_line = super::log_secrets::redact(line.trim_end());
                     let clean_line = clean_line.as_str();
                     if stream == "stdout" {
-                        fgaa_run.observe(clean_line);
+                        fgaa_run.observe_for_instance_with_app(
+                            &batcher.instance_id,
+                            clean_line,
+                            Some(&batcher.app),
+                        );
                     }
                     log_file.write_line(stream, clean_line);
                     if stream == "stderr" {
@@ -330,14 +1230,21 @@ pub(crate) fn emit_agent_output(app: &tauri::AppHandle, instance_id: &str, strea
         });
     }
 
-    // 发送到 Tauri WebView
+    // 发送到 Tauri WebView（Android 回收/销毁态静默跳过）
     let event = AgentOutputEvent {
         instance_id: instance_id.to_string(),
         stream: stream.to_string(),
         line: clean_line,
     };
-    if let Err(e) = target_app.emit("maa-agent-output", event) {
-        log::error!("[agent_output] Failed to emit event: {}", e);
+    if let Err(e) = super::utils::emit_to_webview_if_ready(&target_app, "maa-agent-output", event) {
+        if super::utils::is_webview_emit_ready() {
+            log::error!("[agent_output] Failed to emit event: {}", e);
+        } else {
+            log::debug!(
+                "[agent_output] Suppressed event emit while WebView detached: {}",
+                e
+            );
+        }
     }
 }
 
@@ -466,6 +1373,12 @@ fn spawn_agent_exit_watcher(
                         "exit_status": status,
                     });
                     crate::avatar_vision_ota::unpin_run(&format!("agent:{instance_id}"));
+                    if let Ok(nav_root) = crate::navigation_packs::nav_root_dir() {
+                        let _ = crate::navigation_packs::leases::release_lease(
+                            &nav_root,
+                            &format!("agent-{instance_id}"),
+                        );
+                    }
                     emit_callback_event(
                         &app,
                         &instance_id,
@@ -565,6 +1478,7 @@ async fn start_single_agent(
 
         // 启动子进程
         let mut args = agent.child_args.clone().unwrap_or_default();
+        inject_fga_agent_jvm_flags(&mut args);
         // Slim Windows distribution: rewrite `--mxu ./maafw` when the legacy sibling folder is absent
         // so the JVM Agent loads MaaFramework.dll & MaaAgentServer.dll from the verified component dir.
         if let Some(mxu_idx) = args.iter().position(|a| a == "--mxu") {
@@ -658,6 +1572,19 @@ async fn start_single_agent(
         }
         if let Some(ref bundled_dir) = bundled_avatar_dir {
             cmd.env("FGAA_AVATAR_VISION_BUNDLED_DIR", bundled_dir);
+        }
+
+        // Phase 4 P4-6c Unified Navigation Storage Root handoff (alongside FGAA_AVATAR_VISION_DIR).
+        if let Ok(app_data_dir) = super::utils::get_app_data_dir() {
+            let nav_ota_dir = crate::navigation_packs::resolve_ota_dir_with_migration(&app_data_dir);
+            let nav_root = crate::navigation_packs::nav_root_from_app_data(&app_data_dir);
+            info!(
+                "[agent#{}] Injecting FGAA_NAVIGATION_ROOT={}",
+                agent_index,
+                nav_root.display()
+            );
+            cmd.env("FGAA_NAVIGATION_ROOT", &nav_root);
+            cmd.env("FGAA_NAVIGATION_OTA_DIR", &nav_ota_dir);
         }
 
         // PI v2.5.0: 仅允许注入 PI_* 环境变量，避免覆盖宿主进程关键环境。
@@ -801,6 +1728,21 @@ pub async fn start_tasks_impl(
     let start_state = Arc::clone(maa_state);
     let start_app = app.clone();
     let start_instance_id = instance_id.clone();
+    #[cfg(target_os = "android")]
+    {
+        if let Err(error) = crate::fgaa_android_host::maybe_rebind_rotated_android_native(
+            &app,
+            maa_state,
+            &instance_id,
+        )
+        .await
+        {
+            debug!(
+                "[start_tasks] Android rotated native capture rebind deferred for {}: {}",
+                instance_id, error
+            );
+        }
+    }
     let _start_permit = tauri::async_runtime::spawn_blocking(move || {
         super::utils::acquire_task_start(
             &start_state,
@@ -820,6 +1762,23 @@ pub async fn start_tasks_impl(
         agent_configs.as_ref().map_or(0, Vec::len)
     );
     info!("cwd: {}, tcp_compat_mode: {}", cwd, tcp_compat_mode);
+
+    let needs_resource_prewarm = {
+        let instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+        instances
+            .get(&instance_id)
+            .is_some_and(|inst| inst.resource.as_ref().is_none_or(|r| !r.loaded()))
+    };
+    if needs_resource_prewarm {
+        let prewarm_app = app.clone();
+        let prewarm_state = Arc::clone(maa_state);
+        let prewarm_instance = instance_id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            auto_prewarm_resource_for_instance(&prewarm_app, &prewarm_state, &prewarm_instance, None)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    }
 
     let (resource, controller, tasker) = {
         debug!("[start_tasks] Acquiring instances lock...");
@@ -855,6 +1814,7 @@ pub async fn start_tasks_impl(
                 instance.ensure_tasker_idle()?;
                 warn!("[start_tasks] Existing tasker is not initialized, discarding and rebuilding...");
                 instance.tasker = None;
+                instance.needs_cache_clear = false;
             }
 
             debug!("[start_tasks] Creating new tasker...");
@@ -940,12 +1900,21 @@ pub async fn start_tasks_impl(
             );
             let pi_envs = Arc::new(pi_envs);
 
-            // Pin the active Avatar Vision OTA version for the lifetime of this desktop agent run.
+            // Pin the active Avatar Vision OTA version and acquire a disk lease for the active
+            // Navigation catalog/packs for the lifetime of this desktop agent run.
             let avatar_pin_key = format!("agent:{instance_id}");
+            let nav_lease_run_id = format!("agent-{instance_id}");
             if let Ok(app_data_dir) = super::utils::get_app_data_dir() {
                 let _ = crate::avatar_vision_ota::pin_run(
                     &crate::avatar_vision_ota::avatar_vision_root(&app_data_dir),
                     &avatar_pin_key,
+                );
+                let _ = crate::navigation_packs::resolve_ota_dir_with_migration(&app_data_dir);
+                let nav_root = crate::navigation_packs::nav_root_from_app_data(&app_data_dir);
+                let _ = crate::navigation_packs::leases::acquire_lease(
+                    &nav_root,
+                    &nav_lease_run_id,
+                    None,
                 );
             }
 
@@ -995,6 +1964,12 @@ pub async fn start_tasks_impl(
                             let _ = child.wait();
                         }
                         crate::avatar_vision_ota::unpin_run(&avatar_pin_key);
+                        if let Ok(nav_root) = crate::navigation_packs::nav_root_dir() {
+                            let _ = crate::navigation_packs::leases::release_lease(
+                                &nav_root,
+                                &nav_lease_run_id,
+                            );
+                        }
                         return Err(format!("Agent start failed: {}", e));
                     }
                 }
@@ -1007,6 +1982,8 @@ pub async fn start_tasks_impl(
                     .get_mut(&instance_id)
                     .filter(|instance| Arc::ptr_eq(&instance.run_completion, &completion))
                 {
+                    #[cfg(not(target_os = "android"))]
+                    register_fga_control_stdins(&instance_id, &mut new_children);
                     instance.agent_clients.append(&mut new_clients);
                     instance.agent_children.append(&mut new_children);
                     true
@@ -1017,6 +1994,12 @@ pub async fn start_tasks_impl(
             if !attached {
                 stop_agent_resources(new_clients, new_children);
                 crate::avatar_vision_ota::unpin_run(&avatar_pin_key);
+                if let Ok(nav_root) = crate::navigation_packs::nav_root_dir() {
+                    let _ = crate::navigation_packs::leases::release_lease(
+                        &nav_root,
+                        &nav_lease_run_id,
+                    );
+                }
                 return Err("INSTANCE_REPLACED".to_string());
             }
 
@@ -1087,6 +2070,7 @@ pub async fn start_tasks_impl(
             // 首批：重置任务运行状态
             instance.task_ids.clear();
             instance.task_results.clear();
+            instance.task_entries.clear();
             let state = &mut instance.task_run_state;
             state.statuses.clear();
             state.mappings.clear();
@@ -1107,6 +2091,7 @@ pub async fn start_tasks_impl(
                 Ok(task_id) => {
                     info!("[start_tasks] post_task returned task_id: {}", task_id);
                     task_id_pairs.push((task_id, task.selected_task_id.clone()));
+                    instance.record_task_submitted(task_id, &task.entry);
                     // 立即登记，保证回调不会先于状态
                     let state = &mut instance.task_run_state;
                     state.pending_task_ids.push(task_id);
@@ -1243,6 +2228,8 @@ pub fn stop_agent_impl(maa_state: &Arc<MaaState>, instance_id: &str) -> Result<(
             return Err("INSTANCE_REPLACED".to_string());
         }
 
+        #[cfg(not(target_os = "android"))]
+        clear_fga_control_stdins(instance_id);
         (
             std::mem::take(&mut instance.agent_clients),
             std::mem::take(&mut instance.agent_children),
@@ -1251,6 +2238,12 @@ pub fn stop_agent_impl(maa_state: &Arc<MaaState>, instance_id: &str) -> Result<(
 
     stop_agent_resources(clients, children);
     crate::avatar_vision_ota::unpin_run(&format!("agent:{instance_id}"));
+    if let Ok(nav_root) = crate::navigation_packs::nav_root_dir() {
+        let _ = crate::navigation_packs::leases::release_lease(
+            &nav_root,
+            &format!("agent-{instance_id}"),
+        );
+    }
     Ok(())
 }
 
@@ -1313,4 +2306,349 @@ pub(super) fn stop_agent_resources(clients: Vec<AgentClient>, children: Vec<std:
 #[tauri::command]
 pub fn maa_stop_agent(state: State<'_, Arc<MaaState>>, instance_id: String) -> Result<(), String> {
     stop_agent_impl(&state, &instance_id)
+}
+
+#[cfg(test)]
+mod resource_prewarm_tests {
+    use super::resolve_resource_bundle_paths_from_candidates;
+
+    #[test]
+    fn resolves_configured_interface_and_fallback_resource_bundle_paths() {
+        let root = std::env::temp_dir().join(format!(
+            "fgaa-res-prewarm-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let explicit = root.join("explicit_res");
+        let bundled = root.join("bundle");
+        let bundled_res = bundled.join("resource");
+        let custom_pi_res = bundled.join("custom_pack");
+        std::fs::create_dir_all(explicit.join("pipeline")).unwrap();
+        std::fs::create_dir_all(bundled_res.join("pipeline")).unwrap();
+        std::fs::create_dir_all(custom_pi_res.join("pipeline")).unwrap();
+
+        // 1. Explicit resource_dir takes priority.
+        let paths = resolve_resource_bundle_paths_from_candidates(
+            Some(&explicit),
+            None,
+            None,
+            Some(&bundled),
+        )
+        .unwrap();
+        assert_eq!(paths, vec![explicit.clone()]);
+
+        // 2. ProjectInterface resource[0].path resolved against base/exe dir.
+        let pi = serde_json::json!({
+            "resource": [{ "name": "Cn", "path": ["./custom_pack", "./resource"] }]
+        });
+        let paths = resolve_resource_bundle_paths_from_candidates(
+            None,
+            Some(&pi),
+            Some(&bundled),
+            None,
+        )
+        .unwrap();
+        assert_eq!(paths, vec![custom_pi_res.clone(), bundled_res.clone()]);
+
+        // 3. Fallback to <exe_dir>/resource when no explicit dir or PI is set.
+        let paths = resolve_resource_bundle_paths_from_candidates(
+            None,
+            None,
+            None,
+            Some(&bundled),
+        )
+        .unwrap();
+        assert_eq!(paths, vec![bundled_res.clone()]);
+
+        // 4. Error when no valid directory exists.
+        let missing = root.join("does-not-exist");
+        assert!(resolve_resource_bundle_paths_from_candidates(
+            None,
+            None,
+            None,
+            Some(&missing),
+        )
+        .is_err());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn injects_bounded_jvm_flags_for_fga_agent_without_duplicating_or_touching_other_agents() {
+        let mut args: Vec<String> = vec![
+            "-cp".into(),
+            "./agent/lib/*".into(),
+            "io.github.fgaa.host.FgaAgentMainKt".into(),
+            "--mxu".into(),
+            "./maafw".into(),
+            "./data/fga".into(),
+        ];
+        super::inject_fga_agent_jvm_flags(&mut args);
+        let main_pos = args
+            .iter()
+            .position(|a| a == "io.github.fgaa.host.FgaAgentMainKt")
+            .unwrap();
+        assert_eq!(&args[..super::FGA_AGENT_JVM_FLAGS.len()], super::FGA_AGENT_JVM_FLAGS);
+        assert!(args.iter().position(|a| a == "-cp").unwrap() < main_pos);
+        assert!(!args.iter().any(|a| a.contains("TieredStopAtLevel")), "C2 JIT must stay enabled");
+
+        // Idempotent when already present, and preserves custom overrides.
+        let mut custom: Vec<String> = vec![
+            "-Xmx512m".into(),
+            "-XX:+UseSerialGC".into(),
+            "-cp".into(),
+            "./agent/lib/*".into(),
+            "io.github.fgaa.host.FgaAgentMainKt".into(),
+        ];
+        super::inject_fga_agent_jvm_flags(&mut custom);
+        assert_eq!(custom.iter().filter(|a| a.starts_with("-Xmx")).count(), 1);
+        assert!(custom.contains(&"-Xmx512m".to_string()));
+        assert_eq!(custom.iter().filter(|a| a.ends_with("GC")).count(), 1);
+        assert!(custom.contains(&"-XX:+UseSerialGC".to_string()));
+        assert!(custom.contains(&"-XX:ReservedCodeCacheSize=64m".to_string()));
+
+        // Non-FGA agents (e.g. Python) remain completely untouched.
+        let mut py_args: Vec<String> = vec!["agent/main.py".into()];
+        super::inject_fga_agent_jvm_flags(&mut py_args);
+        assert_eq!(py_args, vec!["agent/main.py".to_string()]);
+    }
+
+    #[test]
+    fn persistent_agent_output_batcher_spawns_once_across_idle_bursts() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+        use std::time::{Duration, Instant};
+
+        let emitted: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let emitted_cb = Arc::clone(&emitted);
+        let hidden = Arc::new(AtomicBool::new(false));
+        let hidden_cb = Arc::clone(&hidden);
+
+        let core = super::AgentOutputBatcherCore::new(
+            Box::new(move |stream, line| {
+                emitted_cb
+                    .lock()
+                    .unwrap()
+                    .push((stream.to_string(), line.to_string()));
+            }),
+            Box::new(move || hidden_cb.load(Ordering::Acquire)),
+        );
+
+        let wait_for_emits = |expected: usize, timeout: Duration| {
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline {
+                if emitted.lock().unwrap().len() >= expected {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            false
+        };
+
+        // 3 separated idle->active bursts must reuse the exact same single persistent worker thread.
+        core.enqueue("stdout", "burst-1");
+        assert!(wait_for_emits(1, Duration::from_secs(1)));
+        std::thread::sleep(Duration::from_millis(20));
+
+        core.enqueue("stdout", "burst-2");
+        assert!(wait_for_emits(2, Duration::from_secs(1)));
+        std::thread::sleep(Duration::from_millis(20));
+
+        core.enqueue("stderr", "burst-3");
+        assert!(wait_for_emits(3, Duration::from_secs(1)));
+
+        assert_eq!(core.worker_spawn_count.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *emitted.lock().unwrap(),
+            vec![
+                ("stdout".into(), "burst-1".into()),
+                ("stdout".into(), "burst-2".into()),
+                ("stderr".into(), "burst-3".into()),
+            ]
+        );
+        core.shutdown();
+    }
+
+    #[test]
+    fn hidden_window_widens_batching_but_flushes_critical_events_immediately() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+        use std::time::{Duration, Instant};
+
+        let emitted: Arc<Mutex<Vec<(String, String, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
+        let emitted_cb = Arc::clone(&emitted);
+        let hidden = Arc::new(AtomicBool::new(true));
+        let hidden_cb = Arc::clone(&hidden);
+
+        let core = super::AgentOutputBatcherCore::new(
+            Box::new(move |stream, line| {
+                emitted_cb
+                    .lock()
+                    .unwrap()
+                    .push((stream.to_string(), line.to_string(), Instant::now()));
+            }),
+            Box::new(move || hidden_cb.load(Ordering::Acquire)),
+        );
+
+        // Non-critical lines while hidden coalesce into a single ~250ms batch.
+        let t0 = Instant::now();
+        core.enqueue("stdout", "ordinary-1");
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(
+            emitted.lock().unwrap().is_empty(),
+            "non-critical lines while hidden should wait for the 250ms batch window"
+        );
+        core.enqueue("stderr", "ordinary-2");
+
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < wait_deadline && emitted.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        {
+            let rows = emitted.lock().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].0, "mixed");
+            assert_eq!(rows[0].1, "ordinary-1\nordinary-2");
+            assert!(
+                rows[0].2.duration_since(t0) >= Duration::from_millis(200),
+                "hidden batch should not fire at 1ms"
+            );
+        }
+
+        // Critical protocol-1 finished event flushes immediately even while hidden.
+        let critical_line = r#"{"protocol":1,"event":"finished","runId":"12345678-1234-1234-1234-123456789abc","nativeTaskId":9,"payload":{"status":"completed"}}"#;
+        assert!(super::is_critical_agent_output_line(critical_line));
+        assert!(!super::is_critical_agent_output_line("plain log line"));
+        assert!(!super::is_critical_agent_output_line(
+            r#"{"protocol":1,"event":"battleProgress","payload":{}}"#
+        ));
+
+        let t_crit = Instant::now();
+        core.enqueue("stdout", "queued-before-finished");
+        core.enqueue("stdout", critical_line);
+
+        let crit_deadline = Instant::now() + Duration::from_millis(150);
+        while Instant::now() < crit_deadline && emitted.lock().unwrap().len() < 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        {
+            let rows = emitted.lock().unwrap();
+            assert_eq!(rows.len(), 2, "critical event must flush immediately while hidden");
+            assert!(rows[1].1.contains("queued-before-finished"));
+            assert!(rows[1].1.contains("\"event\":\"finished\""));
+            assert!(
+                rows[1].2.duration_since(t_crit) < Duration::from_millis(150),
+                "critical event must not wait 250ms"
+            );
+        }
+
+        // Explicit flush drains synchronously even while hidden.
+        core.enqueue("stdout", "final-before-exit");
+        core.flush();
+        assert_eq!(emitted.lock().unwrap().len(), 3);
+        assert_eq!(emitted.lock().unwrap()[2].1, "final-before-exit");
+        assert_eq!(core.worker_spawn_count.load(Ordering::SeqCst), 1);
+
+        core.shutdown();
+    }
+
+    #[test]
+    fn critical_event_followed_by_non_critical_line_while_hidden_still_flushes_immediately() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+        use std::time::{Duration, Instant};
+
+        let emitted: Arc<Mutex<Vec<(String, String, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
+        let emitted_cb = Arc::clone(&emitted);
+        let hidden = Arc::new(AtomicBool::new(true));
+        let hidden_cb = Arc::clone(&hidden);
+
+        let core = super::AgentOutputBatcherCore::new(
+            Box::new(move |stream, line| {
+                emitted_cb
+                    .lock()
+                    .unwrap()
+                    .push((stream.to_string(), line.to_string(), Instant::now()));
+            }),
+            Box::new(move || hidden_cb.load(Ordering::Acquire)),
+        );
+
+        let critical_line = r#"{"protocol":1,"event":"finished","runId":"12345678-1234-1234-1234-123456789abc","nativeTaskId":12,"payload":{"status":"completed"}}"#;
+
+        // Deterministically force the race where a non-critical line arrives before the worker
+        // drains the critical line (by holding `emit_lock` while both lines are enqueued).
+        let t_start = {
+            let _hold_emit = core.emit_lock.lock().unwrap();
+            core.enqueue("stdout", critical_line);
+            core.enqueue("stdout", "trailing-non-critical-after-finished");
+            {
+                let state = core.state.lock().unwrap();
+                assert!(
+                    state.flush_immediately,
+                    "trailing non-critical line must not clear flush_immediately"
+                );
+                assert!(
+                    state.flush_deadline.is_none(),
+                    "trailing non-critical line must not arm a 250ms deadline"
+                );
+            }
+            Instant::now()
+        };
+
+        let deadline = Instant::now() + Duration::from_millis(100);
+        while Instant::now() < deadline && emitted.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        {
+            let rows = emitted.lock().unwrap();
+            assert_eq!(rows.len(), 1, "critical + trailing line must flush in <100ms");
+            assert!(rows[0].1.contains("\"event\":\"finished\""));
+            assert!(rows[0].1.contains("trailing-non-critical-after-finished"));
+            assert!(
+                rows[0].2.duration_since(t_start) < Duration::from_millis(100),
+                "critical event must not be delayed to 250ms by trailing non-critical output"
+            );
+        }
+
+        // Also test unblocked back-to-back enqueue while hidden: critical then non-critical.
+        let t_second = Instant::now();
+        let modal_line = r#"{"protocol":1,"event":"modalBlocked","runId":"12345678-1234-1234-1234-123456789abc","nativeTaskId":13,"payload":{}}"#;
+        core.enqueue("stdout", modal_line);
+        core.enqueue("stderr", "trailing-stderr-line");
+
+        let deadline2 = Instant::now() + Duration::from_millis(100);
+        while Instant::now() < deadline2
+            && !emitted
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, msg, _)| msg.contains("\"event\":\"modalBlocked\""))
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        {
+            let rows = emitted.lock().unwrap();
+            let modal_row = rows
+                .iter()
+                .find(|(_, msg, _)| msg.contains("\"event\":\"modalBlocked\""))
+                .expect("modalBlocked must flush in <100ms even when followed by non-critical stderr");
+            assert!(
+                modal_row.2.duration_since(t_second) < Duration::from_millis(100),
+                "modalBlocked must not wait 250ms"
+            );
+        }
+
+        assert_eq!(core.worker_spawn_count.load(Ordering::SeqCst), 1);
+        core.shutdown();
+    }
 }

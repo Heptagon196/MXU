@@ -35,7 +35,10 @@ fn run_parser(java: &std::path::Path, libraries: &std::path::Path, root: &std::p
         use std::os::windows::process::CommandExt;
         process.creation_flags(0x08000000);
     }
-    let mut child = process.args(["-Dfile.encoding=UTF-8", "-cp"]).arg(libraries.join("*"))
+    let mut child = process
+        .args(crate::commands::maa_agent::MAIN_KT_VALIDATOR_JVM_FLAGS)
+        .args(["-Dfile.encoding=UTF-8", "-cp"])
+        .arg(libraries.join("*"))
         .arg("io.github.fgaa.host.MainKt").current_dir(root)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|e| e.to_string())?;

@@ -12,6 +12,10 @@ import { wikiLocZhCN } from './zh-CN/wikiLoc';
 import { laplaceZhCN } from './zh-CN/laplace';
 import { coreUiZhCN } from './zh-CN/coreUi';
 import { updatesZhCN } from './zh-CN/updates';
+import { stressTestZhCN } from './zh-CN/stressTest';
+import { telemetryZhCN } from './zh-CN/telemetry';
+import { agentConsoleZhCN } from './zh-CN/agentConsole';
+import { navigationZhCN } from './zh-CN/navigation';
 
 const bundles: readonly Record<string, unknown>[] = [
   base,
@@ -28,6 +32,10 @@ const bundles: readonly Record<string, unknown>[] = [
   laplaceZhCN,
   coreUiZhCN,
   updatesZhCN,
+  stressTestZhCN,
+  telemetryZhCN,
+  agentConsoleZhCN,
+  navigationZhCN,
 ];
 
 export default bundles;

@@ -48,6 +48,7 @@ import {
   setAiProviderSecret,
   testAiConnection,
 } from './aiHostBridge';
+import { setWebViewReclaimBlockToken } from '@/utils/memoryTrim';
 import {
   CUSTOM_PROVIDER_PRESET_ID,
   createProviderFromPreset,
@@ -146,6 +147,11 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
       alive = false;
     };
   }, [t]);
+
+  useEffect(() => {
+    setWebViewReclaimBlockToken('ai-settings', dirty, 'ai_settings_dirty');
+    return () => setWebViewReclaimBlockToken('ai-settings', false);
+  }, [dirty]);
 
   useEffect(() => {
     if (!statusMessage || statusError || dirty) return;

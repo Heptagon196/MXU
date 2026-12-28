@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import java.lang.ref.WeakReference
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -66,6 +67,29 @@ data class ScreensaverSnapshot(
     }
 }
 
+/** Result returned by [ScreensaverRuntime.setEnabledDirect] / [NativeFgaBridge.setScreensaverDirectJson]. */
+data class ScreensaverDirectResult(
+    val ok: Boolean,
+    val enabled: Boolean,
+    val screensaverActive: Boolean,
+    val canActivate: Boolean,
+    val displayId: Int? = null,
+    val lastExitReason: String = ScreensaverExitReason.NONE.name,
+    val code: String? = null,
+    val message: String,
+) {
+    fun toJsonString(): String = buildJsonObject {
+        put("ok", ok)
+        put("enabled", enabled)
+        put("screensaverActive", screensaverActive)
+        put("canActivate", canActivate)
+        if (displayId != null) put("displayId", displayId) else put("displayId", JsonNull)
+        put("lastExitReason", lastExitReason)
+        code?.let { put("code", it) }
+        put("message", message)
+    }.toString()
+}
+
 /** Platform window abstraction for pure JVM testing and safe Android main-thread binding. */
 interface ScreensaverWindowAdapter {
     fun captureWindowState(): WindowVisualState
@@ -93,6 +117,7 @@ class ScreensaverController(
     }
 
     private val lock = Any()
+    private val stateListeners = java.util.concurrent.CopyOnWriteArrayList<(Boolean, ScreensaverExitReason) -> Unit>()
     private var active = false
     private var uiPreviewPaused = false
     private var blackOverlayVisible = false
@@ -103,6 +128,20 @@ class ScreensaverController(
 
     fun isActive(): Boolean = synchronized(lock) { active }
     fun isUiPreviewPaused(): Boolean = synchronized(lock) { uiPreviewPaused }
+
+    fun addStateListener(listener: (active: Boolean, reason: ScreensaverExitReason) -> Unit) {
+        stateListeners.addIfAbsent(listener)
+    }
+
+    fun removeStateListener(listener: (active: Boolean, reason: ScreensaverExitReason) -> Unit) {
+        stateListeners.remove(listener)
+    }
+
+    private fun notifyStateListeners(isActive: Boolean, reason: ScreensaverExitReason) {
+        for (listener in stateListeners) {
+            runCatching { listener(isActive, reason) }
+        }
+    }
 
     fun canActivate(eligibility: ScreensaverEligibility): Boolean = eligibility.canActivate
 
@@ -126,8 +165,9 @@ class ScreensaverController(
             currentBrightness = dimBrightness
             lastExitReason = ScreensaverExitReason.NONE
             refreshPreviewRequested = false
-            return true
         }
+        notifyStateListeners(true, ScreensaverExitReason.NONE)
+        return true
     }
 
     fun deactivate(reason: ScreensaverExitReason, adapter: ScreensaverWindowAdapter?): Boolean {
@@ -144,6 +184,7 @@ class ScreensaverController(
             refreshPreviewRequested = true
         }
         // Always attempt full restoration even if individual window operations fail.
+        notifyStateListeners(false, reason)
         runCatching { adapter?.setBlackOverlayVisible(false) }
         if (stateToRestore != null) {
             runCatching { adapter?.restoreWindowState(stateToRestore) }
@@ -257,11 +298,16 @@ internal class ActivityScreensaverAdapter(
             overlayView?.bringToFront()
         } else {
             overlayView?.let { cover ->
+                cover.setOnClickListener(null)
                 cover.visibility = View.GONE
                 (cover.parent as? ViewGroup)?.removeView(cover)
             }
             overlayView = null
         }
+    }
+
+    fun detachOverlay() {
+        runCatching { setBlackOverlayVisible(false) }
     }
 
     override fun requestImmediatePreviewRefresh() {
@@ -273,11 +319,13 @@ internal class ActivityScreensaverAdapter(
 object ScreensaverRuntime {
     val controller = ScreensaverController()
     @Volatile private var mainActivityVisible = false
-    @Volatile private var hostActivity: Activity? = null
+    @Volatile private var hostActivityRef: WeakReference<Activity>? = null
     @Volatile private var hostAdapter: ActivityScreensaverAdapter? = null
 
+    private fun currentHostActivity(): Activity? = hostActivityRef?.get()
+
     fun attachActivity(activity: Activity, onPreviewRefresh: () -> Unit = {}) {
-        hostActivity = activity
+        hostActivityRef = WeakReference(activity)
         hostAdapter = ActivityScreensaverAdapter(
             activity = activity,
             onWakeTap = { wakeOnMainThread(ScreensaverExitReason.USER_WAKE) },
@@ -285,25 +333,36 @@ object ScreensaverRuntime {
         )
     }
 
+    fun addStateListener(listener: (active: Boolean, reason: ScreensaverExitReason) -> Unit) {
+        controller.addStateListener(listener)
+    }
+
+    fun removeStateListener(listener: (active: Boolean, reason: ScreensaverExitReason) -> Unit) {
+        controller.removeStateListener(listener)
+    }
+
     fun onActivityResumed(activity: Activity) {
-        if (hostActivity === activity) {
+        if (currentHostActivity() === activity) {
             mainActivityVisible = true
         }
     }
 
     fun onActivityPaused(activity: Activity) {
-        if (hostActivity === activity) {
+        if (currentHostActivity() === activity) {
             mainActivityVisible = false
             controller.onActivityPaused(hostAdapter)
         }
     }
 
     fun onActivityDestroyed(activity: Activity) {
-        if (hostActivity === activity) {
+        val current = currentHostActivity()
+        if (current === activity || current == null) {
             mainActivityVisible = false
-            controller.onActivityDestroyed(hostAdapter)
+            val adapter = hostAdapter
+            controller.onActivityDestroyed(adapter)
+            adapter?.detachOverlay()
             hostAdapter = null
-            hostActivity = null
+            hostActivityRef = null
         }
     }
 
@@ -317,7 +376,7 @@ object ScreensaverRuntime {
     )
 
     fun activate(activity: Activity): ScreensaverSnapshot {
-        val adapter = if (hostActivity === activity && hostAdapter != null) {
+        val adapter = if (currentHostActivity() === activity && hostAdapter != null) {
             hostAdapter!!
         } else {
             attachActivity(activity)
@@ -349,9 +408,156 @@ object ScreensaverRuntime {
 
     fun statusJson(): JsonObject = controller.snapshot(eligibility()).toJson()
 
+    const val CODE_VIRTUAL_DISPLAY_NOT_ACTIVE = "VIRTUAL_DISPLAY_NOT_ACTIVE"
+    const val CODE_MAIN_ACTIVITY_NOT_VISIBLE = "MAIN_ACTIVITY_NOT_VISIBLE"
+    const val CODE_ACTIVE_FAULT = "ACTIVE_FAULT"
+    const val CODE_INVALID_PAYLOAD = "INVALID_PAYLOAD"
+
+    /** Direct JNI / remote screensaver toggle (API-06). */
+    fun setEnabledDirect(
+        enabled: Boolean,
+        runOnMainSync: (() -> Unit) -> Unit,
+    ): ScreensaverDirectResult {
+        val virtualActive = runCatching { VirtualNativeCapture.active() }.getOrDefault(false)
+        val virtualStatus = if (virtualActive) runCatching { VirtualNativeCapture.status() }.getOrNull() else null
+        val displayId = virtualStatus?.optInt("display_id", -1)?.takeIf { it > 0 }
+        val hasActiveFault = virtualStatus?.optString("error").orEmpty().isNotEmpty()
+        val host = currentHostActivity()
+        val activityVisible = mainActivityVisible && host != null && !host.isDestroyed
+
+        return setEnabledDirectInternal(
+            controller = controller,
+            enabled = enabled,
+            virtualDisplayRunning = virtualActive,
+            mainActivityVisible = activityVisible,
+            hasActiveFault = hasActiveFault,
+            displayId = displayId,
+            adapterProvider = {
+                val activity = currentHostActivity()
+                if (activity != null && !activity.isDestroyed) {
+                    hostAdapter ?: ActivityScreensaverAdapter(
+                        activity = activity,
+                        onWakeTap = { wakeOnMainThread(ScreensaverExitReason.USER_WAKE) },
+                    ).also { hostAdapter = it }
+                } else {
+                    null
+                }
+            },
+            runOnMainSync = runOnMainSync,
+        )
+    }
+
+    /** Pure JVM-testable core of [setEnabledDirect]. */
+    internal fun setEnabledDirectInternal(
+        controller: ScreensaverController,
+        enabled: Boolean,
+        virtualDisplayRunning: Boolean,
+        mainActivityVisible: Boolean,
+        hasActiveFault: Boolean,
+        displayId: Int?,
+        adapterProvider: () -> ScreensaverWindowAdapter?,
+        runOnMainSync: (() -> Unit) -> Unit,
+    ): ScreensaverDirectResult {
+        val currentEligibility = ScreensaverEligibility(
+            virtualDisplayRunning = virtualDisplayRunning,
+            mainActivityVisible = mainActivityVisible,
+            hasActiveFault = hasActiveFault,
+        )
+        if (!enabled) {
+            if (controller.isActive()) {
+                runOnMainSync {
+                    controller.deactivate(ScreensaverExitReason.USER_WAKE, adapterProvider())
+                }
+            }
+            val snap = controller.snapshot(currentEligibility)
+            return ScreensaverDirectResult(
+                ok = true,
+                enabled = false,
+                screensaverActive = snap.active,
+                canActivate = snap.canActivate,
+                displayId = displayId,
+                lastExitReason = snap.lastExitReason.name,
+                code = null,
+                message = "In-app screensaver disabled",
+            )
+        }
+
+        if (!virtualDisplayRunning) {
+            val snap = controller.snapshot(currentEligibility)
+            return ScreensaverDirectResult(
+                ok = false,
+                enabled = true,
+                screensaverActive = snap.active,
+                canActivate = false,
+                displayId = null,
+                lastExitReason = snap.lastExitReason.name,
+                code = CODE_VIRTUAL_DISPLAY_NOT_ACTIVE,
+                message = "In-app screensaver requires an active independent virtual display",
+            )
+        }
+        if (hasActiveFault) {
+            val snap = controller.snapshot(currentEligibility)
+            return ScreensaverDirectResult(
+                ok = false,
+                enabled = true,
+                screensaverActive = snap.active,
+                canActivate = false,
+                displayId = displayId,
+                lastExitReason = snap.lastExitReason.name,
+                code = CODE_ACTIVE_FAULT,
+                message = "Cannot enable screensaver while virtual display has an active fault",
+            )
+        }
+        if (!mainActivityVisible) {
+            val snap = controller.snapshot(currentEligibility)
+            return ScreensaverDirectResult(
+                ok = false,
+                enabled = true,
+                screensaverActive = snap.active,
+                canActivate = false,
+                displayId = displayId,
+                lastExitReason = snap.lastExitReason.name,
+                code = CODE_MAIN_ACTIVITY_NOT_VISIBLE,
+                message = "FGAA main activity must be visible to enable in-app screensaver",
+            )
+        }
+
+        var activated = false
+        runOnMainSync {
+            val adapter = adapterProvider()
+            if (adapter != null) {
+                activated = controller.activate(currentEligibility, adapter)
+            }
+        }
+        val snap = controller.snapshot(currentEligibility)
+        return if (activated && snap.active) {
+            ScreensaverDirectResult(
+                ok = true,
+                enabled = true,
+                screensaverActive = true,
+                canActivate = snap.canActivate,
+                displayId = displayId,
+                lastExitReason = snap.lastExitReason.name,
+                code = null,
+                message = "In-app screensaver enabled",
+            )
+        } else {
+            ScreensaverDirectResult(
+                ok = false,
+                enabled = true,
+                screensaverActive = snap.active,
+                canActivate = snap.canActivate,
+                displayId = displayId,
+                lastExitReason = snap.lastExitReason.name,
+                code = CODE_MAIN_ACTIVITY_NOT_VISIBLE,
+                message = "Unable to bind FGAA window to enable in-app screensaver",
+            )
+        }
+    }
+
     private fun wakeOnMainThread(reason: ScreensaverExitReason) {
         if (!controller.isActive()) return
-        val activity = hostActivity
+        val activity = currentHostActivity()
         val adapter = hostAdapter
         if (activity != null && !activity.isDestroyed) {
             activity.runOnUiThread { controller.deactivate(reason, adapter) }

@@ -1,6 +1,8 @@
+import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, FolderOpen } from 'lucide-react';
 import { exit } from '@tauri-apps/plugin-process';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 
 export type BadPathType = 'root' | 'temp' | 'missing_interface';
 
@@ -11,12 +13,11 @@ interface BadPathModalProps {
 
 export function BadPathModal({ show, type }: BadPathModalProps) {
   const { t } = useTranslation();
+  const titleId = useId();
 
   const handleExit = async () => {
     await exit(0);
   };
-
-  if (!show) return null;
 
   const { title, description } = {
     root: {
@@ -40,52 +41,54 @@ export function BadPathModal({ show, type }: BadPathModalProps) {
   }[type];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="mxu-overlay-surface w-full max-w-md mx-4 bg-bg-secondary rounded-xl shadow-2xl border border-border overflow-hidden animate-in zoom-in-95 duration-200">
-        {/* 标题栏 */}
-        <div className="flex items-center px-4 py-3 bg-bg-tertiary border-b border-border">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-warning" />
-            <span className="text-sm font-medium text-text-primary">
-              {t('badPath.title', '程序位置不对')}
-            </span>
+    <ModalDialog
+      open={show}
+      onClose={() => {}}
+      role="alertdialog"
+      ariaLabelledBy={titleId}
+      closeOnBackdrop={false}
+      closeOnEscape={false}
+      panelClassName="max-w-md"
+    >
+      <ModalHeader
+        titleId={titleId}
+        title={t('badPath.title', '程序位置不对')}
+        icon={<AlertTriangle className="h-4 w-4" />}
+        iconClassName="bg-warning/15 text-warning"
+      />
+
+      <ModalBody className="space-y-4">
+        <div className="flex flex-col items-center space-y-3 text-center">
+          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-warning/10">
+            <FolderOpen className="h-8 w-8 text-warning" aria-hidden="true" />
+          </div>
+          <div className="space-y-2">
+            <p className="font-medium text-text-primary">{title}</p>
+            <p className="text-sm leading-relaxed text-text-secondary">{description}</p>
           </div>
         </div>
 
-        {/* 内容区 */}
-        <div className="p-5 space-y-4">
-          {/* 图标和主要提示 */}
-          <div className="flex flex-col items-center text-center space-y-3">
-            <div className="w-16 h-16 rounded-full bg-warning/10 flex items-center justify-center">
-              <FolderOpen className="w-8 h-8 text-warning" />
-            </div>
-            <div className="space-y-2">
-              <p className="text-text-primary font-medium">{title}</p>
-              <p className="text-sm text-text-secondary">{description}</p>
-            </div>
-          </div>
-
-          {/* 小提示 */}
-          <div className="p-3 bg-bg-tertiary rounded-lg">
-            <p className="text-xs text-text-muted">
-              {t(
-                'badPath.hint',
-                '小提示：建议解压到一个专门的文件夹，比如「D:\\MaaXXX」，别放桌面或者下载文件夹，那样更方便管理。',
-              )}
-            </p>
-          </div>
+        <div className="rounded-xl border border-border/70 bg-bg-tertiary/60 p-3">
+          <p className="text-xs leading-relaxed text-text-muted">
+            {t(
+              'badPath.hint',
+              '小提示：建议解压到一个专门的文件夹，比如「D:\\MaaXXX」，别放桌面或者下载文件夹，那样更方便管理。',
+            )}
+          </p>
         </div>
+      </ModalBody>
 
-        {/* 底部按钮 */}
-        <div className="flex items-center justify-end gap-2 px-4 py-3 bg-bg-tertiary border-t border-border">
-          <button
-            onClick={handleExit}
-            className="px-4 py-2 text-sm accent-action rounded-lg transition-colors"
-          >
-            {t('badPath.exit', '退出程序')}
-          </button>
-        </div>
-      </div>
-    </div>
+      <ModalFooter>
+        <button
+          type="button"
+          onClick={() => {
+            void handleExit();
+          }}
+          className="accent-action min-h-[38px] rounded-xl px-4 py-2 text-sm font-medium transition-colors"
+        >
+          {t('badPath.exit', '退出程序')}
+        </button>
+      </ModalFooter>
+    </ModalDialog>
   );
 }

@@ -25,6 +25,19 @@ export function documentRepository(port: DocumentPort) {
       loaded = true;
       return result;
     },
+    async readRaw(): Promise<string | null> {
+      return port.read();
+    },
+    currentRevision(): string | null {
+      return revision;
+    },
+    isLoaded(): boolean {
+      return loaded;
+    },
+    adoptRevision(nextRevision: string | null): void {
+      revision = nextRevision;
+      loaded = true;
+    },
     async save(value: string) {
       if (!loaded || saving) throw new Error('FGA storage is not ready');
       saving = true;

@@ -97,12 +97,15 @@ import {
 import { SafeMarkdown } from './SafeMarkdown';
 import { SkillProgressCard } from './SkillProgressCard';
 import { ExternalSkillsPanel } from '../ugc/ExternalSkillsPanel';
+import { RemoteTargetSwitcher } from '../agentConsole/RemoteTargetSwitcher';
 import type { AiHostConfig, LongTaskRecord, PendingUserInteraction, SkillProgressCardModel } from './types';
 import type { AgentEvent, AgentMessage } from '@earendil-works/pi-agent-core';
 
 const ALWAYS_EXPOSED_CHAT_TOOLS = [
   'catalog.resolve',
   'catalog.effects',
+  'wiki.traits',
+  'wiki.filter',
   'account.coverage',
   'schedule.list',
   'schedule.upsert',
@@ -672,7 +675,7 @@ export function AiAssistantPage() {
 
         const dataAvail = [
           `Chaldea=${livePlannerCheckedAt || chaldeaData.readyOnce || chaldeaData.phase === 'ready' ? '已就绪' : '未同步'}`,
-          `联网=${typeof navigator !== 'undefined' && navigator.onLine === false ? '离线' : '在线(百度→Bing→搜狗)'}`,
+          `联网=${typeof navigator !== 'undefined' && navigator.onLine === false ? '离线' : '在线(百度→Bing)'}`,
           `已注册工具=${grantedTools.length}`,
         ].join(' · ');
 
@@ -1521,6 +1524,13 @@ export function AiAssistantPage() {
           {subTab === 'chat' && (
             <div className="flex min-h-0 flex-1">
               <div className="relative flex min-w-0 flex-1 flex-col">
+                <RemoteTargetSwitcher
+                  localScope={activeScope}
+                  onOpenConsoleSettings={() => {
+                    setSettingsTargetSection('fgaa-agent-console');
+                    setShellPage('settings');
+                  }}
+                />
                 {/* Status / quick-enable banner */}
                 {!isAiReady && (
                   <div

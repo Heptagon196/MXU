@@ -22,7 +22,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
+import { isTopMostModal, ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
 import { CheckboxInput } from '@/components/FormControls';
 import type { FgaConfig } from './battleLibrary';
 import { BranchConvergeModal } from './BranchConvergeModal';
@@ -585,7 +585,7 @@ export function FgoBattleStageEditor({
     else onClose();
   };
 
-  useModalFocusTrap({ containerRef: root, onEscape: back });
+  const { modalId } = useModalFocusTrap({ containerRef: root, onEscape: back, zIndex: 1300 });
 
   useEffect(() => {
     if (anyCondModalOpen) return;
@@ -986,6 +986,7 @@ export function FgoBattleStageEditor({
           data-stage-theme={stageTheme ?? editorPrefs.stageTheme}
           data-native-insets={'__FGAA_ANDROID__' in window ? 'true' : undefined}
           onContextMenu={(event) => {
+            if (event.defaultPrevented || !isTopMostModal(modalId)) return;
             event.preventDefault();
             event.stopPropagation();
             back();

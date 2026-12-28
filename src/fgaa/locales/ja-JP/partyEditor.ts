@@ -246,7 +246,7 @@ export const partyEditorJaJP = {
         jumpToIssue: '移動',
         liveCapabilitiesOk: '参照されている条件はすべて実機判定に対応しており、ホスト要件を満たしています。',
         liveCapabilitiesMissing: '{{count}} 件の条件はシミュレーション／サンプル専用のため実機では実行できません。',
-        hostRuntimeReady: 'ホストランタイム準備完了（拡張サポート／P0 条件バトル検証済み）',
+        hostRuntimeReady: 'ホストランタイム準備完了（拡張サポートと条件バトルの検証済み）',
       },
     },
     tabs: {

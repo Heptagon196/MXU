@@ -5,7 +5,6 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Maximize2,
-  X,
   Monitor,
   Play,
   Pause,
@@ -20,11 +19,13 @@ import { maaService } from '@/services/maaService';
 import { useAppStore } from '@/stores/appStore';
 import { isWin32ChildSession } from '@/stores/helpers';
 import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
+import { ModalBody, ModalDialog, ModalHeader } from './ui/Modal';
 import { getFrameInterval } from './FrameRateSelector';
 import { loggers } from '@/utils/logger';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { RuntimeHighlights } from '@/fgaa/RuntimeHighlights';
 import { useObjectUrl } from '@/hooks/useObjectUrl';
+import { useDocumentVisibility } from '@/hooks/useDocumentVisibility';
 import { useScreenshotStream } from '@/hooks/useScreenshotStream';
 
 const log = loggers.ui;
@@ -57,14 +58,17 @@ export function handleScreenshotModalKeyDown(
 export function ScreenshotPanel({
   modalMode = false,
   modalOpen = false,
+  automationVisible = true,
   onCloseModal,
 }: {
   modalMode?: boolean;
   modalOpen?: boolean;
+  automationVisible?: boolean;
   onCloseModal?: () => void;
 } = {}) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const isDocumentVisible = useDocumentVisibility();
   const state = useAppStore();
   const {
     activeInstanceId: selectedInstanceId,
@@ -80,10 +84,11 @@ export function ScreenshotPanel({
   const ownerId = useAndroidConnectionStore(s => s.ownerId);
   const activeInstanceId = '__FGAA_ANDROID__' in window && ownerId && useAppStore.getState().instances.some(item => item.id === ownerId) ? ownerId : selectedInstanceId;
 
-  // 在移动端弹窗模式下，仅在弹窗打开时可见并拉取实时截图；普通面板保持原有逻辑
-  const isPanelVisible = modalMode
-    ? modalOpen
-    : '__FGAA_ANDROID__' in window || isMobile || sidePanelExpanded;
+  // 面板仅在自动化页激活且文档前台可见时才允许拉取实时截图，避免切页或后台继续轮询
+  const isPanelVisible =
+    automationVisible &&
+    isDocumentVisible &&
+    (modalMode ? modalOpen : '__FGAA_ANDROID__' in window || isMobile || sidePanelExpanded);
   const effectiveExpanded = modalMode ? modalOpen : screenshotPanelExpanded;
 
   const [screenshot, setScreenshot] = useState<Blob | null>(null);
@@ -96,6 +101,7 @@ export function ScreenshotPanel({
   const fullscreenImgRef = useRef<HTMLImageElement>(null);
 
   const connectionVersion = useRef(0);
+  const userPausedByInstanceRef = useRef<Record<string, boolean>>({});
   const instanceId = activeInstanceId || '';
 
   const connectionStatus = instanceConnectionStatus[instanceId];
@@ -131,25 +137,8 @@ export function ScreenshotPanel({
   // 全屏模式切换
   const toggleFullscreen = (e?: React.MouseEvent) => {
     e?.stopPropagation();
-    setIsFullscreen(!isFullscreen);
+    setIsFullscreen((prev) => !prev);
   };
-
-  // ESC 键退出全屏
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isFullscreen) {
-        setIsFullscreen(false);
-      }
-    };
-
-    if (isFullscreen) {
-      document.addEventListener('keydown', handleKeyDown);
-    }
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isFullscreen]);
 
   const displayFrame = useCallback((frame: Blob) => {
     setScreenshot(frame);
@@ -180,11 +169,13 @@ export function ScreenshotPanel({
     (e?: React.MouseEvent) => {
       e?.stopPropagation();
       if (!instanceId || !connected) return;
-      if (!isStreaming) {
+      const nextStreaming = !isStreaming;
+      userPausedByInstanceRef.current[instanceId] = !nextStreaming;
+      if (nextStreaming) {
         if (!screenshotPanelExpanded) setScreenshotPanelExpanded(true);
         setCaptureFailed(false);
       }
-      setIsStreaming(!isStreaming);
+      setIsStreaming(nextStreaming);
     },
     [
       instanceId,
@@ -199,6 +190,9 @@ export function ScreenshotPanel({
   useEffect(() => {
     setScreenshot(null);
     setCaptureFailed(false);
+    if (!connected && instanceId) {
+      delete userPausedByInstanceRef.current[instanceId];
+    }
     return () => {
       connectionVersion.current++;
     };
@@ -214,15 +208,19 @@ export function ScreenshotPanel({
     }
   }, [connected, isResourceLoaded, keepExpanded, setScreenshotPanelExpanded]);
 
-  // Opening the panel or reconnecting resumes it; switching tabs preserves
-  // an explicit pause on the destination instance.
+  // Opening the panel or reconnecting resumes it; switching tabs or visibility changes
+  // preserve an explicit user pause on the instance.
   const previousInstance = useRef(instanceId);
   useEffect(() => {
     const switched = previousInstance.current !== instanceId;
     previousInstance.current = instanceId;
     const saved = useAppStore.getState().instanceScreenshotStreaming[instanceId];
+    const userPaused = Boolean(instanceId && userPausedByInstanceRef.current[instanceId]);
     const resume =
-      connected && effectiveExpanded && isPanelVisible && (modalMode || !switched || saved !== false);
+      connected &&
+      effectiveExpanded &&
+      isPanelVisible &&
+      (modalMode || (!userPaused && (!switched || saved !== false)));
     setIsStreaming(resume);
     if (resume) setCaptureFailed(false);
   }, [instanceId, connected, effectiveExpanded, isPanelVisible, modalMode, setIsStreaming]);
@@ -391,75 +389,67 @@ export function ScreenshotPanel({
     ],
   );
 
-  // ESC 关闭弹窗（必须 preventDefault，避免 Android MainActivity 误判为未消费返回键而退出应用）
-  useEffect(() => {
-    if (!modalMode || !modalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      handleScreenshotModalKeyDown(e, onCloseModal);
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [modalMode, modalOpen, onCloseModal]);
-
   if (modalMode) {
-    if (!modalOpen) return null;
     return (
-      <div
-        id="fgaa-mobile-screenshot-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('screenshot.title')}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm"
-        onClick={() => onCloseModal?.()}
-      >
-        <div
-          className="mxu-overlay-surface flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-bg-secondary shadow-2xl"
-          onClick={(e) => e.stopPropagation()}
-          onContextMenu={handleContextMenu}
+      <>
+        <ModalDialog
+          open={modalOpen}
+          onClose={() => onCloseModal?.()}
+          closeOnBackdrop={!menuState.isOpen}
+          onEscape={() => {
+            if (menuState.isOpen) {
+              hideMenu();
+              return;
+            }
+            onCloseModal?.();
+          }}
+          id="fgaa-mobile-screenshot-modal"
+          ariaLabel={t('screenshot.title')}
+          zIndexClass="z-50"
+          mobileVariant="sheet"
+          backdropClassName="bg-black/60"
+          panelClassName="max-w-2xl"
+          onPanelContextMenu={handleContextMenu}
         >
-          <div className="flex items-center justify-between border-b border-border px-4 py-3">
-            <div className="flex items-center gap-2">
-              <Monitor className="h-4 w-4 text-accent" />
-              <span className="text-sm font-semibold text-text-primary">
-                {t('screenshot.title')}
-              </span>
-              {isStreaming && (
-                <span className="inline-flex items-center gap-1 rounded bg-success px-1.5 py-0.5 text-[11px] font-medium text-on-accent">
-                  <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
+          <ModalHeader
+            title={t('screenshot.title')}
+            icon={<Monitor className="h-4 w-4" />}
+            badge={
+              isStreaming ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-success px-2 py-0.5 text-[11px] font-medium text-on-accent">
+                  <span className="h-1.5 w-1.5 rounded-full bg-current" />
                   LIVE
                 </span>
-              )}
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={toggleStreaming}
-                disabled={!instanceId || !connected}
-                className="rounded-lg p-2 text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:opacity-40"
-                title={isStreaming ? t('screenshot.stopStream') : t('screenshot.startStream')}
-              >
-                {isStreaming ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => void forceRefresh()}
-                disabled={!instanceId || !connected}
-                className="rounded-lg p-2 text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:opacity-40"
-                title={t('contextMenu.forceRefresh')}
-              >
-                <RefreshCw className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onCloseModal?.()}
-                className="rounded-lg p-2 text-text-secondary hover:bg-bg-hover hover:text-text-primary"
-                aria-label={t('fgaa:connectionBar.closeScreenshot')}
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-          </div>
-          <div className="flex flex-1 flex-col items-center justify-center overflow-auto bg-bg-primary p-3">
+              ) : undefined
+            }
+            rightSlot={
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={toggleStreaming}
+                  disabled={!instanceId || !connected}
+                  aria-label={isStreaming ? t('screenshot.stopStream') : t('screenshot.startStream')}
+                  title={isStreaming ? t('screenshot.stopStream') : t('screenshot.startStream')}
+                  className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-border/80 bg-bg-primary/80 text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 sm:h-9 sm:min-h-[36px] sm:w-9 sm:min-w-[36px]"
+                >
+                  {isStreaming ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void forceRefresh()}
+                  disabled={!instanceId || !connected}
+                  aria-label={t('contextMenu.forceRefresh')}
+                  title={t('contextMenu.forceRefresh')}
+                  className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-border/80 bg-bg-primary/80 text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 sm:h-9 sm:min-h-[36px] sm:w-9 sm:min-w-[36px]"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                </button>
+              </div>
+            }
+            onClose={() => onCloseModal?.()}
+            closeLabel={t('fgaa:connectionBar.closeScreenshot')}
+          />
+          <ModalBody className="flex flex-col items-center justify-center bg-bg-primary p-3">
             {screenshotUrl ? (
               <>
                 <div className="relative max-w-full">
@@ -480,14 +470,14 @@ export function ScreenshotPanel({
                 </div>
                 {connected && (
                   <div className="mt-2 flex items-center gap-1 text-xs text-text-muted">
-                    <MousePointerClick className="h-3.5 w-3.5" />
+                    <MousePointerClick className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{t('screenshot.clickHint')}</span>
                   </div>
                 )}
               </>
             ) : (
               <div className="flex aspect-video w-full flex-col items-center justify-center gap-2 rounded-lg bg-bg-tertiary text-text-muted">
-                <Monitor className="h-10 w-10 opacity-30" />
+                <Monitor className="h-10 w-10 opacity-30" aria-hidden="true" />
                 {captureFailed ? (
                   <span className="text-xs text-error">{t('screenshot.streamFailed')}</span>
                 ) : (
@@ -498,12 +488,12 @@ export function ScreenshotPanel({
                 )}
               </div>
             )}
-          </div>
-        </div>
+          </ModalBody>
+        </ModalDialog>
         {menuState.isOpen && (
           <ContextMenu items={menuState.items} position={menuState.position} onClose={hideMenu} />
         )}
-      </div>
+      </>
     );
   }
 
@@ -524,11 +514,13 @@ export function ScreenshotPanel({
             {' '}
             {/* 流模式开关按钮 */}
             <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 toggleStreaming();
               }}
               disabled={!instanceId || !connected}
+              aria-label={isStreaming ? t('screenshot.stopStream') : t('screenshot.startStream')}
               className={clsx(
                 'p-1 rounded-md transition-colors',
                 !instanceId || !connected
@@ -543,11 +535,13 @@ export function ScreenshotPanel({
             </button>
             {/* 全屏按钮 */}
             <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 toggleFullscreen();
               }}
               disabled={!screenshotUrl}
+              aria-label={t('screenshot.fullscreen')}
               className={clsx(
                 'p-1 rounded-md transition-colors',
                 !screenshotUrl
@@ -595,7 +589,7 @@ export function ScreenshotPanel({
                   {/* 流模式指示器 */}
                   {isStreaming && (
                     <div className="absolute top-2 right-2 flex items-center gap-1 px-1.5 py-0.5 bg-success rounded text-on-accent text-xs">
-                      <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
+                      <span className="w-1.5 h-1.5 bg-current rounded-full" />
                       LIVE
                     </div>
                   )}
@@ -622,63 +616,61 @@ export function ScreenshotPanel({
       </div>
 
       {/* 全屏模态框 */}
-      {isFullscreen && screenshotUrl && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-8"
-          onClick={toggleFullscreen}
-        >
-          {/* 卡片容器 */}
-          <div
-            className="mxu-overlay-surface relative bg-bg-secondary rounded-xl border border-border shadow-2xl max-w-[90vw] max-h-[90vh] flex flex-col overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-            onContextMenu={handleContextMenu}
-          >
-            {/* 卡片标题栏 */}
-            <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-bg-tertiary/50">
-              <div className="flex items-center gap-2">
-                <Monitor className="w-4 h-4 text-text-secondary" />
-                <span className="text-sm font-medium text-text-primary">
-                  {t('screenshot.title')}
-                </span>
-                {/* 流模式指示器 */}
-                {isStreaming && (
-                  <div className="flex items-center gap-1 px-2 py-0.5 bg-success rounded text-on-accent text-xs ml-2">
-                    <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
-                    LIVE
-                  </div>
-                )}
-              </div>
-              <button
-                onClick={toggleFullscreen}
-                className="p-1.5 rounded-md hover:bg-bg-hover text-text-secondary hover:text-text-primary transition-colors"
-                title={t('screenshot.exitFullscreen')}
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* 图片内容区 */}
-            <div className="p-4 pb-2 bg-bg-primary flex flex-col items-center justify-center overflow-auto">
+      <ModalDialog
+        open={isFullscreen && Boolean(screenshotUrl)}
+        onClose={() => setIsFullscreen(false)}
+        closeOnBackdrop={!menuState.isOpen}
+        onEscape={() => {
+          if (menuState.isOpen) {
+            hideMenu();
+            return;
+          }
+          setIsFullscreen(false);
+        }}
+        ariaLabel={t('screenshot.title')}
+        zIndexClass="z-[1500]"
+        backdropClassName="p-4 sm:p-8"
+        panelClassName="max-w-[90vw] max-h-[90vh]"
+        onPanelContextMenu={handleContextMenu}
+      >
+        <ModalHeader
+          title={t('screenshot.title')}
+          icon={<Monitor className="h-4 w-4" />}
+          badge={
+            isStreaming ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-success px-2 py-0.5 text-[11px] font-medium text-on-accent">
+                <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                LIVE
+              </span>
+            ) : undefined
+          }
+          onClose={() => setIsFullscreen(false)}
+          closeLabel={t('screenshot.exitFullscreen')}
+          closeTitle={t('screenshot.exitFullscreen')}
+        />
+        <ModalBody className="flex flex-col items-center justify-center bg-bg-primary p-4 pb-2">
+          {screenshotUrl && (
+            <>
               <div className="relative max-w-full">
-              <img
-                ref={fullscreenImgRef}
-                src={screenshotUrl}
-                alt="Screenshot"
-                className="max-w-full max-h-[calc(90vh-100px)] object-contain rounded-md cursor-crosshair"
-                onClick={handleFullscreenClick}
-              />
-              {isStreaming && <RuntimeHighlights instanceId={instanceId} {...imageSize} />}
+                <img
+                  ref={fullscreenImgRef}
+                  src={screenshotUrl}
+                  alt="Screenshot"
+                  className="max-h-[calc(90vh-100px)] max-w-full cursor-crosshair rounded-md object-contain"
+                  onClick={handleFullscreenClick}
+                />
+                {isStreaming && <RuntimeHighlights instanceId={instanceId} {...imageSize} />}
               </div>
               {connectionStatus === 'Connected' && (
-                <div className="flex items-center gap-1 mt-2 text-xs text-text-muted select-none">
-                  <MousePointerClick className="w-3 h-3" />
+                <div className="mt-2 flex select-none items-center gap-1 text-xs text-text-muted">
+                  <MousePointerClick className="h-3 w-3" aria-hidden="true" />
                   <span>{t('screenshot.clickHint')}</span>
                 </div>
               )}
-            </div>
-          </div>
-        </div>
-      )}
+            </>
+          )}
+        </ModalBody>
+      </ModalDialog>
 
       {/* 右键菜单 */}
       {menuState.isOpen && (

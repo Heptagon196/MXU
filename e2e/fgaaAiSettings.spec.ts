@@ -25,8 +25,10 @@ test('Desktop AI settings preset picker, model picker, dual model, light & dark 
   await expect(presetModal).toHaveAttribute('role', 'dialog');
   await expect(presetModal).toHaveAttribute('aria-modal', 'true');
 
-  // Filter by CN presets and select DeepSeek
-  await presetModal.getByRole('tab', { name: '国内推荐', exact: true }).click();
+  // Filter by merged Cloud presets (no domestic/international split) and select DeepSeek
+  await expect(presetModal.getByRole('tab', { name: '国内推荐', exact: true })).toHaveCount(0);
+  await expect(presetModal.getByRole('tab', { name: '国际主流', exact: true })).toHaveCount(0);
+  await presetModal.getByRole('tab', { name: '在线服务', exact: true }).click();
   await page.screenshot({ path: 'test-results/ai-settings-preset-modal-light.png' });
   await presetModal.locator('input').fill('DeepSeek');
   await presetModal.getByRole('option', { name: /DeepSeek/ }).first().click();
@@ -34,6 +36,7 @@ test('Desktop AI settings preset picker, model picker, dual model, light & dark 
   // Now in provider detail subpage
   await expect(presetModal).toBeHidden();
   await expect(root.getByText('POST https://api.deepseek.com/v1/chat/completions')).toBeVisible();
+  await expect(root.getByRole('switch', { name: '允许向此服务发送所选账号的养成摘要' })).toBeChecked();
   await checkNoHorizontalOverflow(page);
   await page.screenshot({ path: 'test-results/ai-settings-provider-detail-light.png' });
 

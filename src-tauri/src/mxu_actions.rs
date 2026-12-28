@@ -7,7 +7,7 @@ use log::{info, warn};
 use maa_framework::custom::FnAction;
 use maa_framework::resource::Resource;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 // ============================================================================
 // MXU_SLEEP Custom Action
@@ -406,7 +406,8 @@ fn mxu_notify_action_fn(
         .unwrap_or("")
         .to_string();
 
-    crate::commands::notification::send_notification(app_handle, &title, &body).is_ok()
+    let target = crate::commands::utils::active_app_handle(app_handle);
+    crate::commands::notification::send_notification(&target, &title, &body).is_ok()
 }
 
 // ============================================================================
@@ -425,16 +426,25 @@ struct SelfStopRequestedEvent {
 }
 
 fn emit_self_stop_requested(app_handle: &AppHandle, instance_id: &str) -> bool {
-    if let Err(e) = app_handle.emit(
+    match crate::commands::utils::emit_to_webview_if_ready(
+        app_handle,
         MXU_SELF_STOP_REQUESTED_EVENT,
         SelfStopRequestedEvent {
             instance_id: instance_id.to_string(),
         },
     ) {
-        log::error!("[MXU_KILLPROC] Failed to emit self-stop event: {}", e);
-        false
-    } else {
-        true
+        Ok(_) => true,
+        Err(e) => {
+            if crate::commands::utils::is_webview_emit_ready() {
+                log::error!("[MXU_KILLPROC] Failed to emit self-stop event: {}", e);
+            } else {
+                log::debug!(
+                    "[MXU_KILLPROC] Suppressed self-stop event emit while WebView detached: {}",
+                    e
+                );
+            }
+            false
+        }
     }
 }
 

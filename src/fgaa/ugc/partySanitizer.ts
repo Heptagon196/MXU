@@ -7,9 +7,20 @@ import type {
   OnlinePartyCollectionMeta,
   OnlinePartyMeta,
   PartyCollectionArchive,
+  UgcAssumedRequirements,
   UgcDiscussionSummary,
   UgcRegion,
+  UgcSimulationProof,
+  UgcTelemetrySummary,
+  UgcVerificationMeta,
+  UgcVerificationProfile,
+  UgcVerificationWaiver,
 } from './types';
+import type {
+  RunTelemetrySummary,
+  TelemetryDeviceClass,
+  TelemetryServer,
+} from '../telemetry/types';
 
 function tugc(key: string, fallback: string, options?: Record<string, unknown>): string {
   if (!i18n.isInitialized) return fallback;
@@ -238,6 +249,35 @@ export function sanitizePartyForSharing(
     validated.autoskill_notes = '';
   }
 
+  if (
+    validated.fgaa_chaldea &&
+    typeof validated.fgaa_chaldea === 'object' &&
+    !Array.isArray(validated.fgaa_chaldea)
+  ) {
+    const chaldeaObj = validated.fgaa_chaldea as Record<string, JsonValue>;
+    if (
+      chaldeaObj.recommendedNavPack &&
+      typeof chaldeaObj.recommendedNavPack === 'object' &&
+      !Array.isArray(chaldeaObj.recommendedNavPack)
+    ) {
+      const rec = chaldeaObj.recommendedNavPack as Record<string, JsonValue>;
+      if (typeof rec.sourceHint === 'string' && detectLocalPaths(rec.sourceHint).length > 0) {
+        warnings.push({
+          field: 'fgaa_chaldea.recommendedNavPack.sourceHint',
+          kind: 'local_path',
+          message: tugc(
+            'ugc.sanitizer.warnLocalPath',
+            'Field fgaa_chaldea.recommendedNavPack.sourceHint appears to contain a local absolute path',
+            { field: 'fgaa_chaldea.recommendedNavPack.sourceHint' },
+          ),
+          sample: rec.sourceHint.slice(0, 64),
+        });
+        rec.sourceHint = null;
+        strippedPathFields.push('fgaa_chaldea.recommendedNavPack.sourceHint');
+      }
+    }
+  }
+
   const sanitized = scanAndSanitizeValue(
     validated,
     '',
@@ -304,6 +344,12 @@ export function extractOnlinePartyMeta(
     servantIds: overrides?.servantIds ?? servantIds,
     craftEssenceIds: overrides?.craftEssenceIds ?? craftEssenceIds,
     hasConditionalBattle: overrides?.hasConditionalBattle ?? hasConditionalBattle,
+    ...(overrides?.telemetrySummary !== undefined
+      ? { telemetrySummary: sanitizeTelemetrySummary(overrides.telemetrySummary) }
+      : {}),
+    ...(overrides?.verification !== undefined
+      ? { verification: sanitizeVerificationMeta(overrides.verification) }
+      : {}),
     createdAt: overrides?.createdAt ?? now,
     updatedAt: overrides?.updatedAt ?? now,
   };
@@ -531,4 +577,210 @@ export async function computeCanonicalJsonSha256(value: unknown): Promise<string
     h1 = Math.imul(h1, 0x01000193);
   }
   return (h1 >>> 0).toString(16).padStart(8, '0');
+}
+
+const VALID_TELEMETRY_SERVERS = new Set<TelemetryServer>(['CN', 'JP', 'NA', 'TW', 'KR']);
+const VALID_TELEMETRY_DEVICE_CLASSES = new Set<TelemetryDeviceClass>([
+  'windows_emu',
+  'android_local',
+  'android_vdisplay',
+]);
+
+/**
+ * Strictly sanitizes a telemetry summary for Phase 4 P4-6 UGC verification badges.
+ * Whitelists ONLY the 6 aggregate fields (`runsCompleted`, `actual3TRate`, `medianDurationSec`,
+ * `avgSupportRefreshes`, `deviceClass`, `server`) and strips all `runId`, `profileId`,
+ * timestamps, friend PII, and local filesystem paths.
+ */
+export function sanitizeTelemetrySummary(raw: unknown): UgcTelemetrySummary | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+
+  const runsCompletedRaw = obj.runsCompleted;
+  if (
+    typeof runsCompletedRaw !== 'number' ||
+    !Number.isFinite(runsCompletedRaw) ||
+    runsCompletedRaw <= 0
+  ) {
+    return null;
+  }
+
+  const actual3TRateRaw = obj.actual3TRate;
+  const medianDurationSecRaw = obj.medianDurationSec;
+  const avgSupportRefreshesRaw = obj.avgSupportRefreshes;
+  const deviceClassRaw = obj.deviceClass;
+  const serverRaw = typeof obj.server === 'string' ? obj.server.trim().toUpperCase() : '';
+  const normalizedServer = serverRaw === 'EN' || serverRaw === 'US' ? 'NA' : serverRaw;
+
+  if (
+    typeof actual3TRateRaw !== 'number' ||
+    !Number.isFinite(actual3TRateRaw) ||
+    typeof medianDurationSecRaw !== 'number' ||
+    !Number.isFinite(medianDurationSecRaw) ||
+    medianDurationSecRaw < 0 ||
+    typeof avgSupportRefreshesRaw !== 'number' ||
+    !Number.isFinite(avgSupportRefreshesRaw) ||
+    avgSupportRefreshesRaw < 0 ||
+    typeof deviceClassRaw !== 'string' ||
+    !VALID_TELEMETRY_DEVICE_CLASSES.has(deviceClassRaw as TelemetryDeviceClass) ||
+    !VALID_TELEMETRY_SERVERS.has(normalizedServer as TelemetryServer)
+  ) {
+    return null;
+  }
+
+  return {
+    runsCompleted: Math.round(runsCompletedRaw),
+    actual3TRate: Math.round(Math.min(1, Math.max(0, actual3TRateRaw)) * 10000) / 10000,
+    medianDurationSec: Math.round(medianDurationSecRaw * 10) / 10,
+    avgSupportRefreshes: Math.round(avgSupportRefreshesRaw * 100) / 100,
+    deviceClass: deviceClassRaw as TelemetryDeviceClass,
+    server: normalizedServer as TelemetryServer,
+  };
+}
+
+/**
+ * Converts an aggregated `RunTelemetrySummary` into a strictly sanitized `UgcTelemetrySummary`.
+ */
+export function buildSanitizedUgcTelemetrySummary(
+  summary: RunTelemetrySummary | null | undefined,
+  fallbackServer?: TelemetryServer,
+): UgcTelemetrySummary | null {
+  if (!summary || summary.completedCount <= 0) return null;
+  const server = summary.server ?? fallbackServer;
+  if (!server) return null;
+  return sanitizeTelemetrySummary({
+    runsCompleted: summary.completedCount,
+    actual3TRate: summary.actual3TRate,
+    medianDurationSec: summary.medianDurationMs / 1000,
+    avgSupportRefreshes: summary.avgSupportRefreshes,
+    deviceClass: summary.deviceClass,
+    server,
+  });
+}
+
+const VALID_VERIFICATION_PROFILES = new Set<UgcVerificationProfile>([
+  'fast_0.9',
+  'standard_0.9',
+  'exhaustive_0.9',
+]);
+const SAFE_CLASS_KEY_RE = /^[a-z0-9_]{1,32}$/;
+const SAFE_SHA256_DIGEST_RE = /^sha256:[a-f0-9]{16,64}$/i;
+
+function clampRate4(value: number): number {
+  return Math.round(Math.min(1, Math.max(0, value)) * 10000) / 10000;
+}
+
+function sanitizeAssumedRequirements(raw: unknown): UgcAssumedRequirements | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const classBoardMin: Record<string, number> = {};
+  if (obj.classBoardMin && typeof obj.classBoardMin === 'object' && !Array.isArray(obj.classBoardMin)) {
+    for (const [k, v] of Object.entries(obj.classBoardMin as Record<string, unknown>)) {
+      const normalizedKey = k.trim().toLowerCase();
+      if (!SAFE_CLASS_KEY_RE.test(normalizedKey)) continue;
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        classBoardMin[normalizedKey] = Math.min(10000, Math.round(v));
+      }
+    }
+  }
+  const grandBoardMin =
+    typeof obj.grandBoardMin === 'number' && Number.isFinite(obj.grandBoardMin) && obj.grandBoardMin >= 0
+      ? Math.min(10000, Math.round(obj.grandBoardMin))
+      : 0;
+  return {
+    classBoardMin,
+    grandBoardMin,
+    usesCritLuck: Boolean(obj.usesCritLuck),
+    requiresOrderChange: Boolean(obj.requiresOrderChange),
+  };
+}
+
+function sanitizeSimulationProof(raw: unknown): UgcSimulationProof | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const profile = typeof obj.profile === 'string' ? obj.profile.trim() : '';
+  if (!VALID_VERIFICATION_PROFILES.has(profile as UgcVerificationProfile)) return null;
+
+  const sampleCount = obj.sampleCount;
+  const passRate = obj.passRate;
+  const execSafePassRate = obj.execSafePassRate;
+  if (
+    typeof sampleCount !== 'number' ||
+    !Number.isFinite(sampleCount) ||
+    sampleCount <= 0 ||
+    typeof passRate !== 'number' ||
+    !Number.isFinite(passRate) ||
+    typeof execSafePassRate !== 'number' ||
+    !Number.isFinite(execSafePassRate)
+  ) {
+    return null;
+  }
+
+  const planFingerprint = typeof obj.planFingerprint === 'string' ? obj.planFingerprint.trim().toLowerCase() : '';
+  const proofDigest = typeof obj.proofDigest === 'string' ? obj.proofDigest.trim().toLowerCase() : '';
+  if (!SAFE_SHA256_DIGEST_RE.test(planFingerprint) || !SAFE_SHA256_DIGEST_RE.test(proofDigest)) {
+    return null;
+  }
+
+  const assumedRequirements = sanitizeAssumedRequirements(obj.assumedRequirements);
+  if (!assumedRequirements) return null;
+
+  return {
+    profile: profile as UgcVerificationProfile,
+    sampleCount: Math.max(1, Math.min(100000, Math.round(sampleCount))),
+    passRate: clampRate4(passRate),
+    execSafePassRate: clampRate4(execSafePassRate),
+    assumedRequirements,
+    planFingerprint,
+    proofDigest,
+  };
+}
+
+function sanitizeVerificationWaiver(raw: unknown): UgcVerificationWaiver | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.reason !== 'unsupported_mechanic') return null;
+  const rawNote = typeof obj.note === 'string' ? obj.note.trim() : '';
+  const cleanNote = rawNote ? redactLocalPaths(redactSecrets(rawNote)).slice(0, 240) : '';
+  return cleanNote
+    ? { reason: 'unsupported_mechanic', note: cleanNote }
+    : { reason: 'unsupported_mechanic' };
+}
+
+/**
+ * Strictly sanitizes a `UgcVerificationMeta` payload for Phase 4 P4-6a.
+ * Whitelists exact verification fields, clamps pass rates to [0, 1], redacts paths/secrets
+ * from waiver notes, and delegates `telemetrySummary` to `sanitizeTelemetrySummary`.
+ */
+export function sanitizeVerificationMeta(raw: unknown): UgcVerificationMeta | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.schemaVersion !== 1) return null;
+
+  const rawDataVer = typeof obj.chaldeaDataVersion === 'string' ? obj.chaldeaDataVersion.trim() : '';
+  const chaldeaDataVersion = rawDataVer
+    ? redactLocalPaths(redactSecrets(rawDataVer)).slice(0, 64)
+    : '0';
+
+  const rawCapVer = typeof obj.capabilityVersion === 'string' ? obj.capabilityVersion.trim() : '';
+  const capabilityVersion = rawCapVer
+    ? redactLocalPaths(redactSecrets(rawCapVer)).slice(0, 64)
+    : 'fgaa-cond-v1';
+
+  const simulationProof = sanitizeSimulationProof(obj.simulationProof);
+  const waiver = sanitizeVerificationWaiver(obj.waiver);
+  const telemetrySummary = sanitizeTelemetrySummary(obj.telemetrySummary);
+
+  if (!simulationProof && !waiver && !telemetrySummary) {
+    return null;
+  }
+
+  return {
+    schemaVersion: 1,
+    chaldeaDataVersion,
+    capabilityVersion,
+    ...(simulationProof ? { simulationProof } : {}),
+    ...(waiver ? { waiver } : {}),
+    ...(telemetrySummary ? { telemetrySummary } : {}),
+  };
 }

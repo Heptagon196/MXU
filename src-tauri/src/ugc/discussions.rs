@@ -17,14 +17,16 @@ use flate2::Compression;
 use regex::Regex;
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::OnceLock;
 use url::Url;
 
 pub const INLINE_LIMIT: usize = 50_000;
 pub const COMMENT_PART_LIMIT: usize = 50_000;
 pub const MAX_COMMENT_PARTS: usize = 30;
+pub const MAX_INLINE_DISCUSSION_NAV_PACK_BYTES: usize = 153_600; // 150 KiB (§7.2)
 const BASE64_WRAP_COLS: usize = 76;
 
 pub const MARKER_PARTY: &str = "<!-- fgaa-ugc-party -->";
@@ -32,6 +34,7 @@ pub const MARKER_COLLECTION: &str = "<!-- fgaa-ugc-collection -->";
 pub const MARKER_SKILL: &str = "<!-- fgaa-ugc-skill -->";
 pub const MARKER_SERVANT_LOCALIZATION: &str = "<!-- fgaa-ugc-servant-loc -->";
 pub const MARKER_LOCALIZATION_REPO: &str = "<!-- fgaa-ugc-localization-repo -->";
+pub const MARKER_NAVIGATION_PACK: &str = "<!-- fgaa-ugc-navigation-pack -->";
 
 const META_BEGIN: &str = "FGAA-META-BEGIN";
 const META_END: &str = "FGAA-META-END";
@@ -204,6 +207,413 @@ pub struct UgcDeleteResult {
 }
 
 // ============================================================================
+// Phase 4 P4-6a: Reproducible UGC Verification Meta & Strict Sanitizer
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UgcAssumedRequirements {
+    #[serde(default)]
+    pub class_board_min: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub grand_board_min: u32,
+    #[serde(default)]
+    pub uses_crit_luck: bool,
+    #[serde(default)]
+    pub requires_order_change: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UgcSimulationProof {
+    pub profile: String,
+    pub sample_count: u32,
+    pub pass_rate: f64,
+    pub exec_safe_pass_rate: f64,
+    pub assumed_requirements: UgcAssumedRequirements,
+    pub plan_fingerprint: String,
+    pub proof_digest: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UgcVerificationWaiver {
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UgcTelemetrySummaryMeta {
+    pub runs_completed: u64,
+    #[serde(rename = "actual3TRate")]
+    pub actual_3t_rate: f64,
+    pub median_duration_sec: f64,
+    pub avg_support_refreshes: f64,
+    pub device_class: String,
+    pub server: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UgcVerificationMeta {
+    pub schema_version: u32,
+    pub chaldea_data_version: String,
+    pub capability_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulation_proof: Option<UgcSimulationProof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiver: Option<UgcVerificationWaiver>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_summary: Option<UgcTelemetrySummaryMeta>,
+}
+
+fn verification_local_path_regexes() -> &'static [Regex] {
+    static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
+    PATTERNS
+        .get_or_init(|| {
+            vec![
+                Regex::new(r#"(?i)[A-Za-z]:\\(?:Users|Documents and Settings|Program Files|Windows|Desktop|Downloads)[^\s"'`<>|]*"#).unwrap(),
+                Regex::new(r#"(?i)[A-Za-z]:/(?:Users|Desktop|Downloads)[^\s"'`<>|]*"#).unwrap(),
+                Regex::new(r#"/Users/[^\s"'`<>|]+"#).unwrap(),
+                Regex::new(r#"/home/[^\s"'`<>|]+"#).unwrap(),
+                Regex::new(r#"/storage/emulated/\d+/[^\s"'`<>|]+"#).unwrap(),
+                Regex::new(r#"/data/(?:data|user/\d+)/[^\s"'`<>|]+"#).unwrap(),
+                Regex::new(r#"(?i)file:///[^\s"'`<>|]+"#).unwrap(),
+            ]
+        })
+        .as_slice()
+}
+
+fn verification_secret_regexes() -> &'static [Regex] {
+    static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
+    PATTERNS
+        .get_or_init(|| {
+            vec![
+                Regex::new(r"\bgithub_pat_[A-Za-z0-9_]{16,}\b").unwrap(),
+                Regex::new(r"\bghp_[A-Za-z0-9]{20,}\b").unwrap(),
+                Regex::new(r"\bsk-[A-Za-z0-9_-]{20,}\b").unwrap(),
+                Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._-]{16,}\b").unwrap(),
+            ]
+        })
+        .as_slice()
+}
+
+fn sanitize_bounded_text(raw: &str, max_chars: usize) -> String {
+    let mut text = raw.to_string();
+    for rx in verification_secret_regexes() {
+        text = rx.replace_all(&text, "[REDACTED]").into_owned();
+    }
+    for rx in verification_local_path_regexes() {
+        text = rx.replace_all(&text, "[REDACTED_PATH]").into_owned();
+    }
+    text.trim().chars().take(max_chars).collect()
+}
+
+fn clamp_unit_rate(v: f64) -> Option<f64> {
+    if !v.is_finite() {
+        return None;
+    }
+    Some(v.clamp(0.0, 1.0))
+}
+
+/// Strictly whitelists the 6 aggregate telemetry fields (`runsCompleted`, `actual3TRate`,
+/// `medianDurationSec`, `avgSupportRefreshes`, `deviceClass`, `server`) and drops all
+/// PII/identifying keys (`runId`, `profileId`, `friendName`, `uid`, timestamps, local paths).
+pub fn sanitize_telemetry_summary_value(raw: &serde_json::Value) -> Option<UgcTelemetrySummaryMeta> {
+    let obj = raw.as_object()?;
+
+    let runs_completed_f64 = obj.get("runsCompleted").and_then(|v| v.as_f64())?;
+    if !runs_completed_f64.is_finite() || runs_completed_f64 <= 0.0 {
+        return None;
+    }
+    let runs_completed = (runs_completed_f64.round() as u64).clamp(1, 10_000_000);
+
+    let actual_3t_rate = obj
+        .get("actual3TRate")
+        .and_then(|v| v.as_f64())
+        .and_then(clamp_unit_rate)?;
+
+    let median_duration_sec = obj
+        .get("medianDurationSec")
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite() && *v >= 0.0)?
+        .min(86_400.0);
+
+    let avg_support_refreshes = obj
+        .get("avgSupportRefreshes")
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite() && *v >= 0.0)?
+        .min(1_000.0);
+
+    let device_class = obj.get("deviceClass").and_then(|v| v.as_str())?.trim();
+    if !matches!(
+        device_class,
+        "windows_emu" | "android_local" | "android_vdisplay"
+    ) {
+        return None;
+    }
+
+    let server_raw = obj
+        .get("server")
+        .and_then(|v| v.as_str())?
+        .trim()
+        .to_ascii_uppercase();
+    let server = match server_raw.as_str() {
+        "EN" | "US" => "NA",
+        "CN" => "CN",
+        "JP" => "JP",
+        "NA" => "NA",
+        "TW" => "TW",
+        "KR" => "KR",
+        _ => return None,
+    };
+
+    Some(UgcTelemetrySummaryMeta {
+        runs_completed,
+        actual_3t_rate: (actual_3t_rate * 10_000.0).round() / 10_000.0,
+        median_duration_sec: (median_duration_sec * 10.0).round() / 10.0,
+        avg_support_refreshes: (avg_support_refreshes * 100.0).round() / 100.0,
+        device_class: device_class.to_string(),
+        server: server.to_string(),
+    })
+}
+
+fn sanitize_assumed_requirements(raw: &serde_json::Value) -> UgcAssumedRequirements {
+    let Some(obj) = raw.as_object() else {
+        return UgcAssumedRequirements {
+            class_board_min: BTreeMap::new(),
+            grand_board_min: 0,
+            uses_crit_luck: false,
+            requires_order_change: false,
+        };
+    };
+
+    let mut class_board_min = BTreeMap::new();
+    if let Some(cb_map) = obj.get("classBoardMin").and_then(|v| v.as_object()) {
+        for (k, v) in cb_map.iter().take(32) {
+            let key_clean: String = k
+                .trim()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .take(32)
+                .collect();
+            if key_clean.is_empty() {
+                continue;
+            }
+            if let Some(num) = v.as_u64() {
+                class_board_min.insert(key_clean, num.min(9999) as u32);
+            } else if let Some(num_f) = v.as_f64().filter(|f| f.is_finite() && *f >= 0.0) {
+                class_board_min.insert(key_clean, (num_f.round() as u64).min(9999) as u32);
+            }
+        }
+    }
+
+    let grand_board_min = obj
+        .get("grandBoardMin")
+        .and_then(|v| {
+            v.as_u64().or_else(|| {
+                v.as_f64()
+                    .filter(|f| f.is_finite() && *f >= 0.0)
+                    .map(|f| f.round() as u64)
+            })
+        })
+        .unwrap_or(0)
+        .min(9999) as u32;
+
+    let uses_crit_luck = obj
+        .get("usesCritLuck")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let requires_order_change = obj
+        .get("requiresOrderChange")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    UgcAssumedRequirements {
+        class_board_min,
+        grand_board_min,
+        uses_crit_luck,
+        requires_order_change,
+    }
+}
+
+fn sanitize_simulation_proof(raw: &serde_json::Value) -> Option<UgcSimulationProof> {
+    let obj = raw.as_object()?;
+
+    let profile_raw = obj
+        .get("profile")
+        .and_then(|v| v.as_str())
+        .unwrap_or("standard_0.9");
+    let profile = sanitize_bounded_text(profile_raw, 32);
+    let profile = if profile.is_empty() {
+        "standard_0.9".to_string()
+    } else {
+        profile
+    };
+
+    let sample_count = obj
+        .get("sampleCount")
+        .and_then(|v| {
+            v.as_u64().or_else(|| {
+                v.as_f64()
+                    .filter(|f| f.is_finite() && *f > 0.0)
+                    .map(|f| f.round() as u64)
+            })
+        })
+        .filter(|n| *n >= 1)?
+        .min(100_000) as u32;
+
+    let pass_rate = obj
+        .get("passRate")
+        .and_then(|v| v.as_f64())
+        .and_then(clamp_unit_rate)?;
+
+    let exec_safe_pass_rate = obj
+        .get("execSafePassRate")
+        .and_then(|v| v.as_f64())
+        .and_then(clamp_unit_rate)?;
+
+    let assumed_requirements = obj
+        .get("assumedRequirements")
+        .map(sanitize_assumed_requirements)
+        .unwrap_or_else(|| sanitize_assumed_requirements(&serde_json::Value::Null));
+
+    let plan_fingerprint = sanitize_bounded_text(
+        obj.get("planFingerprint").and_then(|v| v.as_str())?,
+        128,
+    );
+    let proof_digest = sanitize_bounded_text(
+        obj.get("proofDigest").and_then(|v| v.as_str())?,
+        128,
+    );
+    if plan_fingerprint.is_empty() || proof_digest.is_empty() {
+        return None;
+    }
+
+    Some(UgcSimulationProof {
+        profile,
+        sample_count,
+        pass_rate,
+        exec_safe_pass_rate,
+        assumed_requirements,
+        plan_fingerprint,
+        proof_digest,
+    })
+}
+
+fn sanitize_verification_waiver(raw: &serde_json::Value) -> Option<UgcVerificationWaiver> {
+    let obj = raw.as_object()?;
+    let reason = obj.get("reason").and_then(|v| v.as_str())?.trim();
+    if reason != "unsupported_mechanic" {
+        return None;
+    }
+    let note = obj
+        .get("note")
+        .and_then(|v| v.as_str())
+        .map(|s| sanitize_bounded_text(s, 240))
+        .filter(|s| !s.is_empty());
+
+    Some(UgcVerificationWaiver {
+        reason: reason.to_string(),
+        note,
+    })
+}
+
+/// Strictly whitelists and sanitizes a `verification` JSON value into a typed `UgcVerificationMeta`.
+/// Returns `None` when the input is null, unsupported version, or contains no valid proof/waiver/telemetry.
+pub fn sanitize_verification_meta(raw: &serde_json::Value) -> Option<UgcVerificationMeta> {
+    let obj = raw.as_object()?;
+
+    let schema_version = obj.get("schemaVersion").and_then(|v| v.as_u64())?;
+    if schema_version != 1 {
+        return None;
+    }
+
+    let chaldea_data_version = obj
+        .get("chaldeaDataVersion")
+        .and_then(|v| v.as_str())
+        .map(|s| sanitize_bounded_text(s, 64))
+        .unwrap_or_default();
+
+    let capability_version_raw = obj
+        .get("capabilityVersion")
+        .and_then(|v| v.as_str())
+        .map(|s| sanitize_bounded_text(s, 64))
+        .unwrap_or_default();
+    let capability_version = if capability_version_raw.is_empty() {
+        "fgaa-cond-v1".to_string()
+    } else {
+        capability_version_raw
+    };
+
+    let simulation_proof = obj
+        .get("simulationProof")
+        .and_then(sanitize_simulation_proof);
+    let waiver = obj.get("waiver").and_then(sanitize_verification_waiver);
+    let telemetry_summary = obj
+        .get("telemetrySummary")
+        .and_then(sanitize_telemetry_summary_value);
+
+    if simulation_proof.is_none() && waiver.is_none() && telemetry_summary.is_none() {
+        return None;
+    }
+
+    Some(UgcVerificationMeta {
+        schema_version: 1,
+        chaldea_data_version,
+        capability_version,
+        simulation_proof,
+        waiver,
+        telemetry_summary,
+    })
+}
+
+/// Sanitizes an optional `verification` JSON value, returning `None` if absent or invalid.
+pub fn sanitize_verification_value(raw: &serde_json::Value) -> Option<serde_json::Value> {
+    let cleaned = sanitize_verification_meta(raw)?;
+    serde_json::to_value(cleaned).ok()
+}
+
+/// Sanitizes optional `verification` (and top-level `telemetrySummary` / `previewItems[].verification`)
+/// inside an `FGAA-META` JSON object while preserving full backward compatibility when absent.
+pub fn sanitize_verification_in_meta(meta: &mut serde_json::Value) {
+    let Some(obj) = meta.as_object_mut() else {
+        return;
+    };
+
+    if let Some(raw_ver) = obj.get("verification").cloned() {
+        if raw_ver.is_null() {
+            obj.remove("verification");
+        } else if let Some(clean_val) = sanitize_verification_value(&raw_ver) {
+            obj.insert("verification".to_string(), clean_val);
+        } else {
+            obj.remove("verification");
+        }
+    }
+
+    if let Some(raw_tel) = obj.get("telemetrySummary").cloned() {
+        if raw_tel.is_null() {
+            obj.remove("telemetrySummary");
+        } else if let Some(clean_tel) = sanitize_telemetry_summary_value(&raw_tel) {
+            if let Ok(clean_val) = serde_json::to_value(clean_tel) {
+                obj.insert("telemetrySummary".to_string(), clean_val);
+            }
+        } else {
+            obj.remove("telemetrySummary");
+        }
+    }
+
+    if let Some(preview_items) = obj.get_mut("previewItems").and_then(|v| v.as_array_mut()) {
+        for item in preview_items {
+            sanitize_verification_in_meta(item);
+        }
+    }
+}
+
+// ============================================================================
 // Encoding, Compression, Framing, and Integrity Verification
 // ============================================================================
 
@@ -214,12 +624,15 @@ fn marker_comment_for(marker: &str) -> Result<&'static str, String> {
         "skill" => Ok(MARKER_SKILL),
         "servant_localization" => Ok(MARKER_SERVANT_LOCALIZATION),
         "localization_repo" => Ok(MARKER_LOCALIZATION_REPO),
+        "navigation_pack" => Ok(MARKER_NAVIGATION_PACK),
         other => Err(format!("UGC_INVALID_MARKER: Unsupported marker '{other}'")),
     }
 }
 
 fn detect_marker(body: &str) -> Option<&'static str> {
-    if body.contains(MARKER_LOCALIZATION_REPO) {
+    if body.contains(MARKER_NAVIGATION_PACK) {
+        Some("navigation_pack")
+    } else if body.contains(MARKER_LOCALIZATION_REPO) {
         Some("localization_repo")
     } else if body.contains(MARKER_SERVANT_LOCALIZATION) {
         Some("servant_localization")
@@ -421,7 +834,9 @@ pub fn encode_submission_plan(
     payload: &UgcPublishPayload,
 ) -> Result<EncodedSubmissionPlan, String> {
     let marker_comment = marker_comment_for(&payload.marker)?;
-    let meta_json = serde_json::to_string_pretty(&payload.meta)
+    let mut sanitized_meta = payload.meta.clone();
+    sanitize_verification_in_meta(&mut sanitized_meta);
+    let meta_json = serde_json::to_string_pretty(&sanitized_meta)
         .map_err(|e| format!("UGC_SERIALIZE_ERROR: {e}"))?;
 
     if let Some(ref repo_ref) = payload.repo_ref {
@@ -432,6 +847,7 @@ pub fn encode_submission_plan(
             .unwrap_or(match payload.marker.as_str() {
                 "skill" => "ai_skill_single",
                 "localization_repo" => "wiki_localization_repo",
+                "navigation_pack" => "navigation_pack_collection",
                 _ => "party_collection",
             })
             .to_string();
@@ -441,6 +857,7 @@ pub fn encode_submission_plan(
                 | "ai_skill_single"
                 | "ai_skill_directory"
                 | "wiki_localization_repo"
+                | "navigation_pack_collection"
         ) {
             return Err(format!(
                 "UGC_INVALID_REPO_KIND: Unsupported expectedKind '{expected_kind}'"
@@ -482,8 +899,24 @@ pub fn encode_submission_plan(
     }
     let raw_sha256 = sha256_hex(raw_bytes);
 
-    // Tier 1: inline
-    if raw_json.len() <= INLINE_LIMIT {
+    // §7.2: navigation_pack Discussions data MUST conform to the `fgaa.navigationPackPayload` envelope
+    // (<= 150 KiB raw .fgaanav) and always encode via CompressedInline / CompressedComments (never plain Inline).
+    if payload.marker == "navigation_pack" {
+        let decoded = crate::ugc::navigation::extract_verified_nav_pack_bytes_from_envelope(
+            data,
+            Some(&sanitized_meta),
+        )?;
+        if decoded.len() > MAX_INLINE_DISCUSSION_NAV_PACK_BYTES {
+            return Err(format!(
+                "UGC_NAV_PACK_TOO_LARGE_FOR_DISCUSSION: .fgaanav size {} exceeds 150 KiB ({} bytes)",
+                decoded.len(),
+                MAX_INLINE_DISCUSSION_NAV_PACK_BYTES
+            ));
+        }
+    }
+
+    // Tier 1: inline (skipped for binary navigation_pack envelopes per §7.2)
+    if payload.marker != "navigation_pack" && raw_json.len() <= INLINE_LIMIT {
         let manifest = UgcStorageManifest::Inline {
             revision: 1,
             sha256: raw_sha256,
@@ -726,6 +1159,7 @@ fn extract_introduction(body: &str) -> String {
         body.find(MARKER_SKILL),
         body.find(MARKER_SERVANT_LOCALIZATION),
         body.find(MARKER_LOCALIZATION_REPO),
+        body.find(MARKER_NAVIGATION_PACK),
         body.find("<details>"),
         body.find(META_BEGIN),
     ]
@@ -752,6 +1186,7 @@ pub fn parse_title_hints(title: &str, fallback_kind: &str) -> (String, Option<St
     let mut item_type = match fallback_kind {
         "skill" => "skill".to_string(),
         "localization" => "servant_localization".to_string(),
+        "navigation" => "navigation_pack".to_string(),
         _ => "party".to_string(),
     };
     let mut region = None;
@@ -769,6 +1204,8 @@ pub fn parse_title_hints(title: &str, fallback_kind: &str) -> (String, Option<St
             item_type = "localization_repo".into();
         } else if token == "汉化" || lower == "servant_localization" || lower == "localization" {
             item_type = "servant_localization".into();
+        } else if token == "导航" || token == "导航适配" || lower == "nav" || lower == "navigation_pack" {
+            item_type = "navigation_pack".into();
         } else if matches!(lower.as_str(), "cn" | "jp" | "tw" | "na" | "kr") {
             region = Some(lower);
         } else {
@@ -899,6 +1336,7 @@ pub async fn decode_discussion_payload(
             Some("fgaa.onlineAiSkill") => "skill",
             Some("fgaa.onlineServantLocalization") => "servant_localization",
             Some("fgaa.onlineLocalizationRepo") => "localization_repo",
+            Some("fgaa.navigationPack") => "navigation_pack",
             _ => "party",
         })
         .to_string();
@@ -1018,6 +1456,18 @@ pub async fn decode_discussion_payload(
             }
             let payload: serde_json::Value = serde_json::from_slice(&raw_bytes)
                 .map_err(|e| format!("UGC_INVALID_PAYLOAD_JSON: {e}"))?;
+            if marker == "navigation_pack" {
+                let decoded = crate::ugc::navigation::extract_verified_nav_pack_bytes_from_envelope(
+                    &payload,
+                    Some(&meta),
+                )?;
+                if decoded.len() > MAX_INLINE_DISCUSSION_NAV_PACK_BYTES {
+                    return Err(format!(
+                        "UGC_NAV_PACK_TOO_LARGE_FOR_DISCUSSION: Decoded .fgaanav exceeds 150 KiB ({} bytes)",
+                        MAX_INLINE_DISCUSSION_NAV_PACK_BYTES
+                    ));
+                }
+            }
             Ok(UgcLoadedDiscussion {
                 mode: mode.into(),
                 kind: kind.into(),
@@ -1120,6 +1570,18 @@ pub async fn decode_discussion_payload(
             }
             let payload: serde_json::Value = serde_json::from_slice(&raw_bytes)
                 .map_err(|e| format!("UGC_INVALID_PAYLOAD_JSON: {e}"))?;
+            if marker == "navigation_pack" {
+                let decoded = crate::ugc::navigation::extract_verified_nav_pack_bytes_from_envelope(
+                    &payload,
+                    Some(&meta),
+                )?;
+                if decoded.len() > MAX_INLINE_DISCUSSION_NAV_PACK_BYTES {
+                    return Err(format!(
+                        "UGC_NAV_PACK_TOO_LARGE_FOR_DISCUSSION: Decoded .fgaanav exceeds 150 KiB ({} bytes)",
+                        MAX_INLINE_DISCUSSION_NAV_PACK_BYTES
+                    ));
+                }
+            }
             Ok(UgcLoadedDiscussion {
                 mode: mode.into(),
                 kind: kind.into(),
@@ -1147,6 +1609,61 @@ pub async fn decode_discussion_payload(
             ..
         } => {
             validate_attachment_url(attachment_url, client.endpoints.allow_insecure_loopback)?;
+            // §7.2: For `MARKER_NAVIGATION_PACK`, Attachment mode fetches raw `.fgaanav` ZIP bytes
+            // directly verified against `manifest.sha256 == meta.packSha256` (NEVER `unzip_first_json_limited`).
+            if marker == "navigation_pack" {
+                let raw_fgaanav = client
+                    .fetch_attachment_bytes_limited(
+                        attachment_url,
+                        crate::navigation_packs::staging::MAX_ARCHIVE_BYTES,
+                    )
+                    .await?;
+                let actual_sha = sha256_hex(&raw_fgaanav);
+                if !actual_sha.eq_ignore_ascii_case(sha256) {
+                    return Err(format!(
+                        "UGC_CHECKSUM_MISMATCH: Navigation pack attachment SHA-256 mismatch (expected {sha256}, actual {actual_sha})"
+                    ));
+                }
+                if let Some(meta_sha) = meta
+                    .get("packSha256")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    if !actual_sha.eq_ignore_ascii_case(meta_sha) {
+                        return Err(format!(
+                            "UGC_CHECKSUM_MISMATCH: Navigation pack attachment SHA-256 ({actual_sha}) != meta.packSha256 ({meta_sha})"
+                        ));
+                    }
+                }
+                let pack_b64 = base64::engine::general_purpose::STANDARD.encode(&raw_fgaanav);
+                let payload = serde_json::json!({
+                    "schemaVersion": 1,
+                    "kind": "fgaa.navigationPackPayload",
+                    "encoding": "base64",
+                    "packSha256": actual_sha,
+                    "byteLength": raw_fgaanav.len(),
+                    "packBase64": pack_b64,
+                });
+                return Ok(UgcLoadedDiscussion {
+                    mode: mode.into(),
+                    kind: kind.into(),
+                    id,
+                    number,
+                    title,
+                    url,
+                    author_login,
+                    created_at,
+                    updated_at,
+                    introduction,
+                    marker,
+                    meta,
+                    manifest,
+                    payload: Some(payload),
+                    repo_ref: None,
+                    expected_repo_kind: None,
+                    is_subscribable: false,
+                });
+            }
             let raw_downloaded = client.fetch_attachment_bytes(attachment_url).await?;
             let decoded_bytes = match compression.as_str() {
                 "none" => raw_downloaded,
@@ -1375,7 +1892,10 @@ pub fn parse_public_discussion_detail_html(html: &str) -> Result<ParsedPublicDis
         let raw_html = el.inner_html();
         let plain_text = el.text().collect::<Vec<_>>().join("");
         let mut combined = String::new();
-        if raw_html.contains(MARKER_LOCALIZATION_REPO) {
+        if raw_html.contains(MARKER_NAVIGATION_PACK) {
+            combined.push_str(MARKER_NAVIGATION_PACK);
+            combined.push('\n');
+        } else if raw_html.contains(MARKER_LOCALIZATION_REPO) {
             combined.push_str(MARKER_LOCALIZATION_REPO);
             combined.push('\n');
         } else if raw_html.contains(MARKER_SERVANT_LOCALIZATION) {
@@ -1453,6 +1973,7 @@ pub async fn list_discussions_service(
         "party" => source.party_category.as_str(),
         "skill" => source.skill_category.as_str(),
         "localization" => source.localization_category.as_str(),
+        "navigation" => source.navigation_category.as_str(),
         other => return Err(format!("UGC_INVALID_KIND: Unknown kind '{other}'")),
     };
     let client = GitHubClient::from_root(root, inherited_proxy, endpoints)?;
@@ -1962,6 +2483,7 @@ pub async fn publish_discussion_service(
         "party" => source.party_category.as_str(),
         "skill" => source.skill_category.as_str(),
         "localization" => source.localization_category.as_str(),
+        "navigation" => source.navigation_category.as_str(),
         other => return Err(format!("UGC_INVALID_KIND: Unknown kind '{other}'")),
     };
     let client = GitHubClient::from_root(root, inherited_proxy, endpoints)?;

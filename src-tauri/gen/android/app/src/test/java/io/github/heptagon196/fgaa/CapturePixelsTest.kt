@@ -6,6 +6,16 @@ import org.junit.Test
 import java.nio.ByteBuffer
 
 class CapturePixelsTest {
+    @Test fun reusesOnlyExactlySizedRetiredBuffers() {
+        val bytes = ByteArray(3)
+        val buffer = ByteBuffer.wrap(byteArrayOf(1, 2, 3, 4))
+        org.junit.Assert.assertSame(bytes, CapturePixels.bgr(buffer, 1, 1, 4, 4, bytes))
+        assertArrayEquals(byteArrayOf(3, 2, 1), bytes)
+        org.junit.Assert.assertSame(bytes, CapturePixels.bgrFromArgb(intArrayOf(0x030201), 1, 1, bytes))
+        assertArrayEquals(byteArrayOf(1, 2, 3), bytes)
+        assertEquals(3, CapturePixels.bgr(buffer, 1, 1, 4, 4, ByteArray(6)).size)
+    }
+
     @Test fun convertsReadOnlyDirectBufferWithWidePixelsAndShortFinalPadding() {
         val source = ByteBuffer.allocateDirect(29)
         source.put(byteArrayOf(88, 1,2,3,4,0,0, 5,6,7,8,0,0,0,0, 9,10,11,12,0,0, 13,14,15,16,0,0,0,0))
@@ -58,5 +68,57 @@ class CapturePixelsTest {
         val bad = ByteBuffer.allocate(20).order(java.nio.ByteOrder.LITTLE_ENDIAN)
             .putInt(2).putInt(2).putInt(1).putInt(0).array()
         CapturePixels.parseRawScreencap(bad)
+    }
+
+    private fun allocateStubMat(): org.opencv.core.Mat {
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val theUnsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        return allocateInstance.invoke(theUnsafe, org.opencv.core.Mat::class.java) as org.opencv.core.Mat
+    }
+
+    @Test
+    fun rgbaToMatAppFastValidatesInputsAndReturnsFalseGracefullyWhenNativeFastPathUnavailable() {
+        val stubMat = allocateStubMat()
+        // Non-direct heap buffer -> cleanly returns false for both gray and color without crashing.
+        val heapBuf = ByteBuffer.allocate(16)
+        org.junit.Assert.assertFalse(CapturePixels.rgbaToMatAppFast(heapBuf, 2, 2, 8, 4, color = false, dstMat = stubMat))
+        org.junit.Assert.assertFalse(CapturePixels.rgbaToMatAppFast(heapBuf, 2, 2, 8, 4, color = true, dstMat = stubMat))
+
+        // Non-zero position or pixelStride != 4 -> cleanly returns false.
+        val direct = ByteBuffer.allocateDirect(32)
+        direct.position(4)
+        org.junit.Assert.assertFalse(CapturePixels.rgbaToMatAppFast(direct, 2, 2, 8, 4, color = false, dstMat = stubMat))
+        direct.rewind()
+        org.junit.Assert.assertFalse(CapturePixels.rgbaToMatAppFast(direct, 2, 2, 16, 6, color = true, dstMat = stubMat))
+
+        // Truncated buffer / invalid dimensions still fail fast with IllegalArgumentException.
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            CapturePixels.rgbaToMatAppFast(ByteBuffer.allocate(7), 2, 1, 8, 4, color = false, dstMat = stubMat)
+        }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            CapturePixels.rgbaToMatAppFast(ByteBuffer.allocate(16), 2, 2, 4, 4, color = true, dstMat = stubMat)
+        }
+    }
+
+    @Test
+    fun blackFrameTrackerInspectsRgbaBufferZeroAllocWithoutMutatingPosition() {
+        val tracker = BlackFrameTracker(blackLumaThreshold = 8, consecutiveThreshold = 2, gridSize = 4)
+        // 4x2 RGBA with rowStride=20 (4 bytes padding per row), all black.
+        val black = ByteBuffer.allocateDirect(40)
+        for (i in 0 until 40) black.put(i, if (i % 4 == 3) (-1).toByte() else 2.toByte())
+        black.position(0)
+        org.junit.Assert.assertTrue(tracker.observeRgbaBuffer(black, 4, 2, 20, 4))
+        org.junit.Assert.assertEquals(0, black.position())
+        org.junit.Assert.assertFalse(tracker.blackFrameDetected)
+        org.junit.Assert.assertTrue(tracker.observeRgbaBuffer(black, 4, 2, 20, 4))
+        org.junit.Assert.assertTrue(tracker.blackFrameDetected)
+
+        // Bright pixel resets consecutive black count.
+        val bright = ByteBuffer.allocateDirect(40)
+        for (i in 0 until 40) bright.put(i, 120.toByte())
+        org.junit.Assert.assertFalse(tracker.observeRgbaBuffer(bright, 4, 2, 20, 4))
+        org.junit.Assert.assertFalse(tracker.blackFrameDetected)
+        org.junit.Assert.assertEquals(0, tracker.consecutiveBlackFrames)
     }
 }

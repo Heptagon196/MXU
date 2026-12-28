@@ -117,6 +117,20 @@ class LocalShizukuSessionService : Service() {
                     )
                 }
             }
+            "foreground-sync" -> {
+                if (token >= 0 && token == desiredToken && LocalShizukuCapture.active()) {
+                    val fg = intent.getStringExtra("foregroundPkg").orEmpty()
+                    val interactive = intent.getBooleanExtra("screenInteractive", true)
+                    val locked = intent.getBooleanExtra("screenLocked", false)
+                    LocalShizukuCapture.onPushedForegroundState(
+                        rawForegroundPkg = fg,
+                        interactive = interactive,
+                        locked = locked,
+                        generation = intent.getLongExtra("generation", -1L),
+                        observedAtNs = intent.getLongExtra("foregroundObservedAtNs", -1L),
+                    )
+                }
+            }
             "stop-task" -> if (token == desiredToken && token >= 0) {
                 NativeTaskSupervisorRuntime.requestCancel("notification_stop_task")
             }

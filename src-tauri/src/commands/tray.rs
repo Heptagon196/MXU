@@ -91,18 +91,24 @@ pub fn update_tray_tooltip(tooltip: String) -> Result<(), String> {
     }
 }
 
-/// 同步全局应用显示语言（同时动态更新桌面端系统托盘菜单）
+/// 同步全局应用显示语言（同时动态更新桌面端系统托盘菜单与 Agent 控制台语言）
 #[tauri::command]
 pub fn set_app_language(app: tauri::AppHandle, language: String) -> Result<String, String> {
+    use tauri::Manager;
     let resolved = crate::app_lang::set_active_app_lang(&language);
+    if let Some(loc) = crate::agent_console::l10n::ConsoleLocale::from_tag(&language) {
+        if let Some(host) =
+            app.try_state::<std::sync::Arc<crate::agent_console::commands::AgentConsoleHostState>>()
+        {
+            host.runtime.set_locale(loc);
+        }
+    }
     #[cfg(desktop)]
     {
         if let Err(err) = tray::update_tray_language(&app, resolved) {
             log::warn!("Failed to update tray language: {}", err);
         }
     }
-    #[cfg(mobile)]
-    let _ = app;
     Ok(resolved.code().to_string())
 }
 

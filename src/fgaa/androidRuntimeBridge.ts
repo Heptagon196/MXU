@@ -5,12 +5,14 @@ import {
   decodeResourceUpdateCheck,
   decodeScreensaverStatus,
   decodeVirtualCaptureDiagnostics,
+  decodeWebViewReclaimStatus,
   evaluateResourceRepairUiState,
   type AndroidComponentVersions,
   type AndroidDiagnosticsDecodeState,
   type ResourceUpdateCheckViewModel,
   type ScreensaverViewModel,
   type VirtualCaptureDiagnosticsViewModel,
+  type WebViewReclaimStatusViewModel,
 } from './androidRuntimeDiagnostics';
 
 export const tapTimingExperimentModes = [
@@ -174,6 +176,46 @@ export async function stopScreensaver(
   if (!android) return decodeScreensaverStatus(null);
   const raw = await call('fgaa_android_screensaver_stop');
   return decodeScreensaverStatus(raw);
+}
+
+/** Queries Android long-farming WebView reclaim status & persisted preference (`fgaa_android_webview_reclaim_status`). */
+export async function fetchWebViewReclaimStatus(
+  runtime?: AndroidBridgeRuntime,
+): Promise<WebViewReclaimStatusViewModel> {
+  const { android, call } = resolveRuntime(runtime);
+  if (!android) return decodeWebViewReclaimStatus(null);
+  const raw = await call('fgaa_android_webview_reclaim_status');
+  return decodeWebViewReclaimStatus(raw);
+}
+
+/** Persists the Android long-farming WebView reclaim switch (`fgaa_android_set_webview_reclaim_enabled`). */
+export async function setWebViewReclaimEnabled(
+  enabled: boolean,
+  runtime?: AndroidBridgeRuntime,
+): Promise<WebViewReclaimStatusViewModel> {
+  const { android, call } = resolveRuntime(runtime);
+  if (!android) return decodeWebViewReclaimStatus(null);
+  const raw = await call('fgaa_android_set_webview_reclaim_enabled', {
+    enabled: Boolean(enabled),
+  });
+  return decodeWebViewReclaimStatus(raw);
+}
+
+/** Reports frontend dirty-editor / AI-streaming reclaim guard state (`fgaa_android_set_webview_reclaim_blocked`). */
+export async function setWebViewReclaimBlocked(
+  blocked: boolean,
+  reason?: string,
+  runtime?: AndroidBridgeRuntime,
+): Promise<WebViewReclaimStatusViewModel> {
+  const { android, call } = resolveRuntime(runtime);
+  if (!android) return decodeWebViewReclaimStatus(null);
+  const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+  const args: Record<string, unknown> = { blocked: Boolean(blocked) };
+  if (trimmedReason) {
+    args.reason = trimmedReason;
+  }
+  const raw = await call('fgaa_android_set_webview_reclaim_blocked', args);
+  return decodeWebViewReclaimStatus(raw);
 }
 
 /**

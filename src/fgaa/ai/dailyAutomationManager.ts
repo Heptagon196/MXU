@@ -1,4 +1,21 @@
 import type { RuntimeRun } from '../runtimeEvents';
+import {
+  toRouteCapabilityInfo,
+  type NavCatalogEntryStatus,
+  type NavVerificationTier,
+  type NavigationCatalogSnapshot,
+} from '../navigation/types';
+import {
+  summarizeRunTelemetry,
+  type TelemetryStore,
+} from '../telemetry/telemetryStore';
+import type {
+  RunBreakdownRecord,
+  RunPhaseDurationsMs,
+  RunTelemetryFilter,
+  TelemetryDeviceClass,
+  TelemetryServer,
+} from '../telemetry/types';
 import type { PlannerDataset } from './plannerTools';
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
 import type { AiRegion, ProfileScope } from './types';
@@ -84,6 +101,12 @@ export interface RouteCapabilityInfo {
   autoNavSupported: boolean;
   expired?: boolean;
   apCost: number;
+  status?: NavCatalogEntryStatus;
+  verificationTier?: NavVerificationTier;
+  verifiedStarts?: string[];
+  winningPackId?: string;
+  halfApAllowed?: boolean;
+  hasConflict?: boolean;
   note?: string;
 }
 
@@ -133,6 +156,116 @@ export interface DailyDispatchDecision {
   remainingApples: number;
 }
 
+export type RunPhaseKey = keyof RunPhaseDurationsMs;
+
+export interface TelemetryBottleneckSummary {
+  phase: RunPhaseKey;
+  meanMs: number;
+  medianMs: number;
+  share: number;
+}
+
+export interface DeviceTelemetryReviewBreakdown {
+  deviceClass: TelemetryDeviceClass;
+  sampleCount: number;
+  cleanSampleCount: number;
+  completedCount: number;
+  contaminatedCount: number;
+  meanPhasesMs: RunPhaseDurationsMs;
+  medianPhasesMs: RunPhaseDurationsMs;
+  meanDurationMs: number;
+  medianDurationMs: number;
+  topBottleneckPhase: TelemetryBottleneckSummary | null;
+  avgSupportRefreshes: number;
+  avgSupportScrolls: number;
+  avgFollowupExtraMs: number;
+  actual3TRate: number;
+  unattendedRate: number;
+}
+
+export interface TelemetryRunsReviewBreakdown {
+  totalRuns: number;
+  cleanRuns: number;
+  contaminatedCount: number;
+  byDeviceClass: DeviceTelemetryReviewBreakdown[];
+  primaryDeviceClass: TelemetryDeviceClass | null;
+  topBottleneckPhase: TelemetryBottleneckSummary | null;
+  avgSupportRefreshes: number;
+  actual3TRate: number;
+  unattendedRate: number;
+}
+
+export interface RunsReviewResult {
+  totalRuns: number;
+  reconciledAfterSnapshotRuns: number;
+  avgDurationMs: number;
+  totalDrops: Record<string, number>;
+  reconciledDeltaDrops: Record<string, number>;
+  observedDropRatePerRun: number | null;
+  supportMisses: number;
+  estimatedRemainingRuns: number | null;
+  estimatedDaysToFinish: number | null;
+  dataSource: 'telemetry' | 'legacy_only';
+  telemetryBreakdown: TelemetryRunsReviewBreakdown | null;
+}
+
+const TELEMETRY_PHASE_KEYS: ReadonlyArray<RunPhaseKey> = [
+  'navigation',
+  'supportSearch',
+  'skillPhase',
+  'attackAndNp',
+  'followupExtra',
+  'settlement',
+];
+
+function toTelemetryServer(region: string): TelemetryServer | undefined {
+  const upper = region.trim().toUpperCase();
+  if (upper === 'EN') return 'NA';
+  if (upper === 'CN' || upper === 'JP' || upper === 'NA' || upper === 'TW' || upper === 'KR') {
+    return upper;
+  }
+  return undefined;
+}
+
+function extractQuestIdFromKey(questKey?: string): string | undefined {
+  if (!questKey) return undefined;
+  const trimmed = questKey.trim();
+  if (!trimmed) return undefined;
+  const parts = trimmed.split('/');
+  if (parts.length >= 2 && /^\d+$/.test(parts[1])) {
+    return parts[1];
+  }
+  return trimmed;
+}
+
+function computeTopBottleneckPhase(
+  meanPhasesMs: RunPhaseDurationsMs,
+  medianPhasesMs: RunPhaseDurationsMs,
+): TelemetryBottleneckSummary | null {
+  let totalMean = 0;
+  let bestPhase: RunPhaseKey | null = null;
+  let bestMean = -1;
+  for (const phase of TELEMETRY_PHASE_KEYS) {
+    const val = Math.max(0, meanPhasesMs[phase] ?? 0);
+    totalMean += val;
+    if (val > bestMean) {
+      bestMean = val;
+      bestPhase = phase;
+    }
+  }
+  if (!bestPhase || totalMean <= 0) return null;
+  return {
+    phase: bestPhase,
+    meanMs: Math.round(bestMean),
+    medianMs: Math.round(Math.max(0, medianPhasesMs[bestPhase] ?? 0)),
+    share: Math.round((bestMean / totalMean) * 10000) / 10000,
+  };
+}
+
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
 /**
  * Host-side daily automation batch controller & settlement reconciler.
  * - Never exceeds approved quests, teams, time window, or AP/apple/SQ budgets.
@@ -141,6 +274,9 @@ export interface DailyDispatchDecision {
  */
 export class DailyAutomationManager {
   private readonly routes = new Map<string, RouteCapabilityInfo>();
+  private readonly defaultSeededRouteKeys = new Set<string>();
+  private catalogSnapshot: NavigationCatalogSnapshot | null = null;
+  private catalogProvider?: () => NavigationCatalogSnapshot | null;
   private readonly authorizations = new Map<string, DailyBatchAuthorization>();
   private readonly settledBattleIds = new Set<string>();
   private readonly runLogs: BattleRunLogRecord[] = [];
@@ -148,15 +284,70 @@ export class DailyAutomationManager {
     string,
     { runs: number; apSpent: number; applesUsed: number; sqUsed: number; drops: Record<string, number>; retries: number }
   >();
+  private telemetryRunsProvider?: (filter?: RunTelemetryFilter) => RunBreakdownRecord[];
   private seq = 0;
 
+  constructor(options?: {
+    telemetryStore?: Pick<TelemetryStore, 'getRuns'>;
+    telemetryRunsProvider?: (filter?: RunTelemetryFilter) => RunBreakdownRecord[];
+    navigationCatalogProvider?: () => NavigationCatalogSnapshot | null;
+  }) {
+    if (options?.telemetryRunsProvider) {
+      this.telemetryRunsProvider = options.telemetryRunsProvider;
+    } else if (options?.telemetryStore) {
+      const store = options.telemetryStore;
+      this.telemetryRunsProvider = (filter) => store.getRuns(filter);
+    }
+    if (options?.navigationCatalogProvider) {
+      this.catalogProvider = options.navigationCatalogProvider;
+    }
+  }
+
+  attachTelemetryStore(store: Pick<TelemetryStore, 'getRuns'> | null): void {
+    this.telemetryRunsProvider = store ? (filter) => store.getRuns(filter) : undefined;
+  }
+
+  attachNavigationCatalogProvider(
+    provider: (() => NavigationCatalogSnapshot | null) | null,
+  ): void {
+    this.catalogProvider = provider ?? undefined;
+  }
+
+  /**
+   * Synchronizes route capabilities from the unified runtime `NavigationCatalogSnapshot`.
+   * Once synced, hardcoded `DEFAULT_MAPPED_NAVIGATION_ROUTES` are superseded so disabled,
+   * removed, expired, or incompatible packs disappear immediately across UI/AI/runtime.
+   */
+  syncFromNavigationCatalog(snapshot: NavigationCatalogSnapshot | null): void {
+    this.catalogSnapshot = snapshot ? structuredClone(snapshot) : null;
+    if (snapshot) {
+      for (const key of this.defaultSeededRouteKeys) {
+        this.routes.delete(key);
+      }
+      this.defaultSeededRouteKeys.clear();
+    }
+  }
+
+  private getActiveCatalogSnapshot(): NavigationCatalogSnapshot | null {
+    const fromProvider = this.catalogProvider?.() ?? null;
+    if (fromProvider) return fromProvider;
+    return this.catalogSnapshot;
+  }
+
   registerRoute(route: RouteCapabilityInfo): void {
+    this.defaultSeededRouteKeys.delete(route.questKey);
     this.routes.set(route.questKey, structuredClone(route));
   }
 
   registerMappedRoutes(routes: readonly RouteCapabilityInfo[] = DEFAULT_MAPPED_NAVIGATION_ROUTES): number {
+    const isDefaultSeed = routes === DEFAULT_MAPPED_NAVIGATION_ROUTES;
     for (const route of routes) {
-      this.registerRoute(route);
+      this.routes.set(route.questKey, structuredClone(route));
+      if (isDefaultSeed) {
+        this.defaultSeededRouteKeys.add(route.questKey);
+      } else {
+        this.defaultSeededRouteKeys.delete(route.questKey);
+      }
     }
     return routes.length;
   }
@@ -198,11 +389,37 @@ export class DailyAutomationManager {
     return added;
   }
 
-  listRoutes(): RouteCapabilityInfo[] {
+  listRoutes(nowEpochMs?: number): RouteCapabilityInfo[] {
+    const snap = this.getActiveCatalogSnapshot();
+    if (snap) {
+      const merged = new Map<string, RouteCapabilityInfo>();
+      for (const [k, v] of this.routes.entries()) {
+        if (!this.defaultSeededRouteKeys.has(k)) {
+          merged.set(k, structuredClone(v));
+        }
+      }
+      for (const entry of snap.entries) {
+        merged.set(entry.questKey, toRouteCapabilityInfo(entry, nowEpochMs));
+      }
+      return [...merged.values()];
+    }
     return [...this.routes.values()].map((r) => structuredClone(r));
   }
 
-  getRoute(questKey: string): RouteCapabilityInfo | null {
+  getRoute(questKey: string, nowEpochMs?: number): RouteCapabilityInfo | null {
+    const snap = this.getActiveCatalogSnapshot();
+    if (snap) {
+      const normalized = questKey.trim().toUpperCase();
+      const entry = snap.entries.find((e) => e.questKey.toUpperCase() === normalized);
+      if (entry) {
+        return toRouteCapabilityInfo(entry, nowEpochMs);
+      }
+      if (!this.defaultSeededRouteKeys.has(questKey)) {
+        const manual = this.routes.get(questKey);
+        if (manual) return structuredClone(manual);
+      }
+      return null;
+    }
     const r = this.routes.get(questKey);
     return r ? structuredClone(r) : null;
   }
@@ -234,7 +451,7 @@ export class DailyAutomationManager {
     const derivedQuestKey =
       options?.questKey ??
       (questId > 0 ? `${scope.region}/${questId}/${phase}` : `${scope.region}/manual/${run.taskId ?? 'battle'}`);
-    const knownRoute = this.routes.get(derivedQuestKey);
+    const knownRoute = this.getRoute(derivedQuestKey);
     const apPerRun = options?.apPerRun ?? knownRoute?.apCost ?? 40;
 
     const drops: Record<string, number> = {};
@@ -300,7 +517,7 @@ export class DailyAutomationManager {
   }): DailyBatchAuthorization {
     // Only verified navigable routes may be approved for automated switching
     for (const qk of params.allowedQuestKeys) {
-      const route = this.routes.get(qk);
+      const route = this.getRoute(qk);
       if (!route || !route.autoNavSupported || route.expired) {
         throw new Error(`ROUTE_NOT_APPROVED_FOR_AUTOMATION: ${qk}`);
       }
@@ -508,7 +725,7 @@ export class DailyAutomationManager {
     }
 
     // 5. Route live validity & AP check
-    const route = this.routes.get(params.questKey);
+    const route = this.getRoute(params.questKey, Date.parse(params.nowIso) || Date.now());
     if (!route || !route.autoNavSupported || route.expired) {
       return {
         allowed: false,
@@ -551,6 +768,7 @@ export class DailyAutomationManager {
   /**
    * Reconcile logged battles after snapshotTimestamp to prevent double-counting drops
    * and compute actual average duration + drop rate for plan calibration.
+   * Enriches with Phase 4 P4-3 6-phase telemetry breakdown grouped by `deviceClass` when available.
    */
   reviewRuns(params: {
     scope: ProfileScope;
@@ -559,17 +777,10 @@ export class DailyAutomationManager {
     remainingDeficit?: number;
     targetItemId?: string;
     dailyApBudget?: number;
-  }): {
-    totalRuns: number;
-    reconciledAfterSnapshotRuns: number;
-    avgDurationMs: number;
-    totalDrops: Record<string, number>;
-    reconciledDeltaDrops: Record<string, number>;
-    observedDropRatePerRun: number | null;
-    supportMisses: number;
-    estimatedRemainingRuns: number | null;
-    estimatedDaysToFinish: number | null;
-  } {
+    deviceClass?: TelemetryDeviceClass;
+    planId?: string;
+    planFingerprint?: string;
+  }): RunsReviewResult {
     const matching = this.runLogs.filter(
       (l) =>
         l.profileId === params.scope.profileId &&
@@ -596,8 +807,103 @@ export class DailyAutomationManager {
       }
     }
 
-    const totalRuns = matching.length;
-    const avgDurationMs = totalRuns > 0 ? Math.round(totalDuration / totalRuns) : 0;
+    // Query Phase 4 P4-3 structured run breakdown telemetry (strictly scoped by profile + server)
+    const server = toTelemetryServer(params.scope.region);
+    const extractedQuestId = extractQuestIdFromKey(params.questKey);
+    const rawTelemetry = this.telemetryRunsProvider
+      ? this.telemetryRunsProvider({
+          profileId: params.scope.profileId,
+          server,
+          deviceClass: params.deviceClass,
+          planId: params.planId,
+          planFingerprint: params.planFingerprint,
+        }).filter((rec) => {
+          if (!params.questKey) return true;
+          return rec.questId === params.questKey || rec.questId === extractedQuestId;
+        })
+      : [];
+
+    const summaries = summarizeRunTelemetry(rawTelemetry, {
+      deviceClass: params.deviceClass,
+    });
+
+    let telemetryBreakdown: TelemetryRunsReviewBreakdown | null = null;
+    if (summaries.length > 0) {
+      const byDeviceClass: DeviceTelemetryReviewBreakdown[] = summaries.map((s) => ({
+        deviceClass: s.deviceClass,
+        sampleCount: s.sampleCount,
+        cleanSampleCount: s.cleanSampleCount,
+        completedCount: s.completedCount,
+        contaminatedCount: s.contaminatedCount,
+        meanPhasesMs: { ...s.meanPhasesMs },
+        medianPhasesMs: { ...s.medianPhasesMs },
+        meanDurationMs: s.meanDurationMs,
+        medianDurationMs: s.medianDurationMs,
+        topBottleneckPhase: computeTopBottleneckPhase(s.meanPhasesMs, s.medianPhasesMs),
+        avgSupportRefreshes: round4(s.avgSupportRefreshes),
+        avgSupportScrolls: round4(s.avgSupportScrolls),
+        avgFollowupExtraMs: s.avgFollowupExtraMs,
+        actual3TRate: round4(s.actual3TRate),
+        unattendedRate: round4(s.unattendedRate),
+      }));
+
+      const totalTelemetryRuns = byDeviceClass.reduce((acc, d) => acc + d.sampleCount, 0);
+      const cleanRuns = byDeviceClass.reduce((acc, d) => acc + d.cleanSampleCount, 0);
+      const contaminatedCount = byDeviceClass.reduce((acc, d) => acc + d.contaminatedCount, 0);
+      const totalCompleted = byDeviceClass.reduce((acc, d) => acc + d.completedCount, 0);
+      const weightedRefreshes =
+        cleanRuns > 0
+          ? byDeviceClass.reduce((acc, d) => acc + d.avgSupportRefreshes * d.cleanSampleCount, 0) /
+            cleanRuns
+          : 0;
+      const weighted3T =
+        totalCompleted > 0
+          ? byDeviceClass.reduce((acc, d) => acc + d.actual3TRate * d.completedCount, 0) /
+            totalCompleted
+          : 0;
+      const weightedUnattended =
+        totalTelemetryRuns > 0
+          ? byDeviceClass.reduce((acc, d) => acc + d.unattendedRate * d.sampleCount, 0) /
+            totalTelemetryRuns
+          : 0;
+
+      const primary = byDeviceClass[0] ?? null;
+      telemetryBreakdown = {
+        totalRuns: totalTelemetryRuns,
+        cleanRuns,
+        contaminatedCount,
+        byDeviceClass,
+        primaryDeviceClass: primary?.deviceClass ?? null,
+        topBottleneckPhase: primary?.topBottleneckPhase ?? null,
+        avgSupportRefreshes: round4(weightedRefreshes),
+        actual3TRate: round4(weighted3T),
+        unattendedRate: round4(weightedUnattended),
+      };
+    }
+
+    // If legacy run logs are absent but P4-3 telemetry records exist, reconcile summary fields from telemetry
+    let totalRuns = matching.length;
+    let avgDurationMs = totalRuns > 0 ? Math.round(totalDuration / totalRuns) : 0;
+    if (matching.length === 0 && rawTelemetry.length > 0) {
+      totalRuns = rawTelemetry.length;
+      for (const rec of rawTelemetry) {
+        const isAfterSnap = rec.startedAt > snapMs;
+        if (isAfterSnap) afterSnapCount += 1;
+        if (rec.dropsObserved) {
+          for (const [itemId, qty] of Object.entries(rec.dropsObserved)) {
+            if (typeof qty === 'number' && Number.isFinite(qty) && qty > 0) {
+              totalDrops[itemId] = (totalDrops[itemId] ?? 0) + qty;
+              if (isAfterSnap) {
+                deltaDrops[itemId] = (deltaDrops[itemId] ?? 0) + qty;
+              }
+            }
+          }
+        }
+      }
+      // Use primary deviceClass clean mean duration (excludes contaminated runs and never mixes devices)
+      avgDurationMs = telemetryBreakdown?.byDeviceClass[0]?.meanDurationMs ?? 0;
+    }
+
     const observedRate =
       totalRuns > 0 && params.targetItemId
         ? (totalDrops[params.targetItemId] ?? 0) / totalRuns
@@ -606,7 +912,7 @@ export class DailyAutomationManager {
       observedRate && observedRate > 0 && params.remainingDeficit !== undefined
         ? Math.ceil(Math.max(0, params.remainingDeficit) / observedRate)
         : null;
-    const apCost = params.questKey ? (this.routes.get(params.questKey)?.apCost ?? 40) : 40;
+    const apCost = params.questKey ? (this.getRoute(params.questKey)?.apCost ?? 40) : 40;
     const dailyAp = Math.max(1, params.dailyApBudget ?? 288);
     const estDays =
       estRemainingRuns !== null ? Math.ceil((estRemainingRuns * apCost) / dailyAp) : null;
@@ -621,6 +927,8 @@ export class DailyAutomationManager {
       supportMisses,
       estimatedRemainingRuns: estRemainingRuns,
       estimatedDaysToFinish: estDays,
+      dataSource: telemetryBreakdown ? 'telemetry' : 'legacy_only',
+      telemetryBreakdown,
     };
   }
 }
@@ -732,7 +1040,8 @@ export function registerDailyAutomationTools(
   registry.register({
     name: 'runs.review',
     label: tai('ai.tools.daily.runsReviewLabel', '汇总周回统计与掉落对账'),
-    description: 'Reconcile settled runs with snapshot timestamps and calibrate remaining runs/days from actual drop rate and duration.',
+    description:
+      'Reconcile settled runs with snapshot timestamps, 6-phase telemetry durations grouped by deviceClass (excluding paused/manual-takeover contamination from clean means), bottleneck phase, and calibrated remaining runs/days.',
     effect: 'local_read',
     allowedScopes: ['chat', 'mcp'],
     parameters: {
@@ -743,10 +1052,24 @@ export function registerDailyAutomationTools(
         remainingDeficit: { type: 'number' },
         targetItemId: { type: 'string' },
         dailyApBudget: { type: 'number' },
+        deviceClass: {
+          type: 'string',
+          enum: ['windows_emu', 'android_local', 'android_vdisplay'],
+          description: 'Optional device class filter to isolate emulator vs Android physical timings',
+        },
+        planId: { type: 'string', description: 'Optional battle plan ID filter' },
+        planFingerprint: { type: 'string', description: 'Optional battle plan version fingerprint filter' },
       },
       additionalProperties: false,
     },
     execute: (params, ctx): StructuredToolOutput => {
+      const deviceClassRaw = params.deviceClass ? String(params.deviceClass) : undefined;
+      const deviceClass: TelemetryDeviceClass | undefined =
+        deviceClassRaw === 'windows_emu' ||
+        deviceClassRaw === 'android_local' ||
+        deviceClassRaw === 'android_vdisplay'
+          ? deviceClassRaw
+          : undefined;
       const review = manager.reviewRuns({
         scope: ctx.scope,
         questKey: params.questKey ? String(params.questKey) : undefined,
@@ -754,6 +1077,9 @@ export function registerDailyAutomationTools(
         remainingDeficit: params.remainingDeficit !== undefined ? Number(params.remainingDeficit) : undefined,
         targetItemId: params.targetItemId ? String(params.targetItemId) : undefined,
         dailyApBudget: params.dailyApBudget !== undefined ? Number(params.dailyApBudget) : undefined,
+        deviceClass,
+        planId: params.planId ? String(params.planId) : undefined,
+        planFingerprint: params.planFingerprint ? String(params.planFingerprint) : undefined,
       });
       return {
         status: 'ok',

@@ -6,7 +6,11 @@ import { useAppStore } from '@/stores/appStore';
 import { useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
 import type { SelectedTask, OptionValue } from '@/types/interface';
 import { useBattleStore } from './battleStore';
+import { readChaldeaConfig } from './chaldeaConfig';
 import { summarizeConditionalBattle } from './conditionalBattleSummary';
+import { NavigationVerificationBadge } from './navigation/NavigationVerificationBadge';
+import { useNavigationCatalogStore } from './navigation/navigationCatalogStore';
+import { formatQuestKey, isEntryNavigable } from './navigation/types';
 import { useOuterFgaServer } from './outerServer';
 import { launcherDefaults, refillResources, taskOptionKey } from './taskInterface';
 import './battleLauncher.css';
@@ -42,11 +46,31 @@ export function BattleLauncher({
     commit(field, { type: 'input', values: { value: next } });
   const server = useOuterFgaServer(instanceId);
   const selected = String(value('battle_config'));
+  const navSnapshot = useNavigationCatalogStore((s) => s.snapshot);
   const configs = library.entries.filter(
     (entry) =>
       !entry.data.battle_config_server ||
       String(entry.data.battle_config_server).replace(' BFGO', '') === server.replace(' BFGO', ''),
   );
+  const selectedEntry = library.entries.find((entry) => entry.id === selected) ?? null;
+  const selectedChaldea = selectedEntry ? readChaldeaConfig(selectedEntry.data) : null;
+  const selectedQuestKey =
+    selectedChaldea?.kind === 'ready' &&
+    selectedChaldea.value.region &&
+    selectedChaldea.value.quest?.phase
+      ? formatQuestKey(
+          selectedChaldea.value.region,
+          selectedChaldea.value.quest.id,
+          selectedChaldea.value.quest.phase,
+        )
+      : null;
+  const selectedNavEntry =
+    selectedQuestKey && navSnapshot
+      ? (navSnapshot.entries.find(
+          (e) => e.questKey.toUpperCase() === selectedQuestKey.toUpperCase(),
+        ) ?? null)
+      : null;
+  const selectedNavReady = isEntryNavigable(selectedNavEntry);
   const resource = String(value('refill_resource'));
   const limits = ['runs', 'mats', 'ces'];
   const stepper = (field: string, inactive: boolean, min: number) => (
@@ -108,6 +132,23 @@ export function BattleLauncher({
               onChange={(event) => toggle('navigate_quest', event.target.checked)} />
             {t('tasks.navigate_quest')}
           </label>
+          {selectedQuestKey && (
+            <div
+              data-testid="battle-launcher-nav-status"
+              className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-border bg-bg-primary px-2.5 py-1.5 text-[11px]"
+            >
+              <span className="min-w-0 truncate font-mono text-text-secondary">
+                {selectedQuestKey}
+                {selectedNavEntry?.name ? ` · ${selectedNavEntry.name}` : ''}
+              </span>
+              <NavigationVerificationBadge entry={selectedNavEntry} compact />
+              {checked('navigate_quest') && !selectedNavReady && (
+                <span className="w-full text-[11px] text-amber-700 dark:text-amber-300">
+                  {t('nav.party.launcherMissingHint')}
+                </span>
+              )}
+            </div>
+          )}
           <div className="fga-launch-row">
             <span>{t('tasks.refill_count')}</span>
             {stepper('refill_count', disabled || resource === 'none', 0)}

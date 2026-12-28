@@ -1,4 +1,23 @@
 import type { SchedulePolicy } from '@/types/interface';
+import type { ExtendedSupportCriteria } from '../partyEditorConfig';
+import { estimateSupportScarcity } from '../telemetry/liquidityEstimator';
+import { evaluateParetoPlans } from '../telemetry/paretoCalculator';
+import {
+  summarizeRunTelemetry,
+  type TelemetryStore,
+} from '../telemetry/telemetryStore';
+import type {
+  ParetoBaselineEstimationInput,
+  ParetoPlanEvaluation,
+  ParetoPlanInput,
+  RunBreakdownRecord,
+  RunTelemetryFilter,
+  SupportLiquidityProfile,
+  SupportScarcityEstimate,
+  TelemetryDeviceClass,
+  TelemetryServer,
+  TelemetrySupportClassTab,
+} from '../telemetry/types';
 import type { AccountSnapshotStore } from './accountSnapshot';
 import {
   aiRegionToChaldeaRegion,
@@ -97,6 +116,135 @@ export interface PlannerDataset {
 
 export type PlannerDatasetProvider = (region: AiRegion) => Promise<PlannerDataset | null>;
 
+export interface FarmCompareCandidatePlanInput {
+  planId: string;
+  name: string;
+  questId?: string;
+  apCost?: number;
+  bonusCeCount?: number;
+  baseDropsPerRun?: number;
+  dropBonusMultiplier?: number;
+  boxesPerRun?: number;
+  bondPerRun?: number;
+  deviceClass?: TelemetryDeviceClass;
+  supportCriteria?: ExtendedSupportCriteria;
+  resolvedClassTab?: TelemetrySupportClassTab;
+  estimation?: ParetoBaselineEstimationInput;
+  estimatedUnattendedRate?: number;
+}
+
+export interface FarmCompareParetoPlanSummary extends ParetoPlanEvaluation {
+  /** Alias for amortizedRefreshSec matching Phase 4 P4-3 AI tool contract. */
+  amortizedSupportRefreshSec: number;
+  supportScarcity: SupportScarcityEstimate | null;
+}
+
+export interface FarmCompareSprintComparison {
+  hours: number;
+  fasterPlanId: string;
+  fasterPlanName: string;
+  higherBonusPlanId: string;
+  higherBonusPlanName: string;
+  sameWinner: boolean;
+  durationSavedSecPerRun: number;
+  expectedRunsDelta: number;
+  expectedBoxesDelta: number;
+  expectedDropsDelta: number;
+  expectedBondDelta: number;
+  summary: string;
+}
+
+export interface FarmCompareParetoAnalysis {
+  sprintHours: number;
+  deviceClass: TelemetryDeviceClass;
+  paretoFrontierIds: string[];
+  dominatedIds: string[];
+  bestByDropPerApId: string | null;
+  bestByThroughputId: string | null;
+  bestByUnattendedId: string | null;
+  plans: FarmCompareParetoPlanSummary[];
+  sprintComparison: FarmCompareSprintComparison | null;
+}
+
+function normalizeTelemetryServer(region: AiRegion): TelemetryServer {
+  const upper = region.toUpperCase();
+  if (upper === 'CN' || upper === 'JP' || upper === 'NA' || upper === 'TW' || upper === 'KR') {
+    return upper;
+  }
+  return 'CN';
+}
+
+function roundNum(value: number, decimals = 2): number {
+  const factor = Math.pow(10, decimals);
+  return Math.round(value * factor) / factor;
+}
+
+function buildSprintComparison(
+  plans: FarmCompareParetoPlanSummary[],
+  bestByThroughputId: string | null,
+  bestByDropPerApId: string | null,
+  sprintHours: number,
+): FarmCompareSprintComparison | null {
+  if (plans.length < 2) return null;
+  const byId = new Map(plans.map((p) => [p.planId, p]));
+  const faster =
+    (bestByThroughputId ? byId.get(bestByThroughputId) : undefined) ??
+    [...plans].sort((a, b) => b.boxesPerHour - a.boxesPerHour || b.runsPerHour - a.runsPerHour)[0];
+  let higherBonus =
+    (bestByDropPerApId ? byId.get(bestByDropPerApId) : undefined) ??
+    [...plans].sort((a, b) => b.dropPerAp - a.dropPerAp)[0];
+  if (higherBonus.planId === faster.planId) {
+    const runnerUp = [...plans]
+      .filter((p) => p.planId !== faster.planId)
+      .sort((a, b) => b.dropPerAp - a.dropPerAp || b.boxesPerHour - a.boxesPerHour)[0];
+    if (runnerUp) {
+      higherBonus = runnerUp;
+    }
+  }
+
+  const sameWinner = faster.planId === higherBonus.planId;
+  const durationSavedSecPerRun = roundNum(
+    higherBonus.effectiveDurationSec - faster.effectiveDurationSec,
+    2,
+  );
+  const expectedRunsDelta = roundNum(
+    faster.sprintProjection.expectedRuns - higherBonus.sprintProjection.expectedRuns,
+    2,
+  );
+  const expectedBoxesDelta = roundNum(
+    faster.sprintProjection.expectedBoxes - higherBonus.sprintProjection.expectedBoxes,
+    2,
+  );
+  const expectedDropsDelta = roundNum(
+    faster.sprintProjection.expectedDrops - higherBonus.sprintProjection.expectedDrops,
+    2,
+  );
+  const expectedBondDelta = roundNum(
+    faster.sprintProjection.expectedBond - higherBonus.sprintProjection.expectedBond,
+    1,
+  );
+
+  const summary =
+    durationSavedSecPerRun > 0 && expectedBoxesDelta > 0
+      ? `${faster.name} 单局快 ${durationSavedSecPerRun}s，${sprintHours} 小时预计多刷 ${expectedBoxesDelta} 池（+${expectedRunsDelta} 局）`
+      : `${faster.name} 与 ${higherBonus.name} 在 ${sprintHours} 小时窗口内预计差值 ${expectedBoxesDelta} 池（耗时差 ${durationSavedSecPerRun}s/局）`;
+
+  return {
+    hours: sprintHours,
+    fasterPlanId: faster.planId,
+    fasterPlanName: faster.name,
+    higherBonusPlanId: higherBonus.planId,
+    higherBonusPlanName: higherBonus.name,
+    sameWinner,
+    durationSavedSecPerRun,
+    expectedRunsDelta,
+    expectedBoxesDelta,
+    expectedDropsDelta,
+    expectedBondDelta,
+    summary,
+  };
+}
+
 /**
  * Registers AI-4 tools:
  * - sources.search, calendar.search, quest.inspect
@@ -113,6 +261,9 @@ export function registerPlannerTools(
     plannerDatasetProvider?: PlannerDatasetProvider;
     scheduleAdapter?: SchedulePolicyAdapter;
     chaldeaProvider?: ChaldeaDataProvider;
+    telemetryStore?: Pick<TelemetryStore, 'getRuns' | 'getLiquidityProfile'>;
+    telemetryRunsProvider?: (filter?: RunTelemetryFilter) => RunBreakdownRecord[];
+    liquidityProfileProvider?: () => SupportLiquidityProfile | null;
   },
 ): void {
   const resolveDataset = async (region: AiRegion): Promise<PlannerDataset> => {
@@ -972,6 +1123,59 @@ export function registerPlannerTools(
     },
   };
 
+  const candidatePlansSchema = {
+    type: 'array',
+    description:
+      'Optional candidate farming plans to evaluate on the Time vs. Drop/Bond Pareto frontier using real telemetry (or baseline estimation) and friend support liquidity',
+    items: {
+      type: 'object',
+      properties: {
+        planId: { type: 'string' },
+        name: { type: 'string' },
+        questId: { type: 'string' },
+        apCost: { type: 'number' },
+        bonusCeCount: { type: 'number' },
+        baseDropsPerRun: { type: 'number' },
+        dropBonusMultiplier: { type: 'number' },
+        boxesPerRun: { type: 'number' },
+        bondPerRun: { type: 'number' },
+        deviceClass: {
+          type: 'string',
+          enum: ['windows_emu', 'android_local', 'android_vdisplay'],
+        },
+        resolvedClassTab: { type: 'string' },
+        supportCriteria: { type: 'object', additionalProperties: true },
+        estimation: {
+          type: 'object',
+          properties: {
+            turnsPlanned: { type: 'number' },
+            skillCount: { type: 'number' },
+            orderChangeCount: { type: 'number' },
+            npCount: { type: 'number' },
+            expectedRefreshSec: { type: 'number' },
+            expectedFollowupSec: { type: 'number' },
+          },
+          additionalProperties: false,
+        },
+        estimatedUnattendedRate: { type: 'number' },
+      },
+      required: ['planId', 'name'],
+      additionalProperties: true,
+    },
+  };
+
+  const getTelemetryRuns = (filter?: RunTelemetryFilter): RunBreakdownRecord[] => {
+    if (deps.telemetryRunsProvider) return deps.telemetryRunsProvider(filter);
+    if (deps.telemetryStore) return deps.telemetryStore.getRuns(filter);
+    return [];
+  };
+
+  const getLiquidityProfile = (): SupportLiquidityProfile | null => {
+    if (deps.liquidityProfileProvider) return deps.liquidityProfileProvider();
+    if (deps.telemetryStore) return deps.telemetryStore.getLiquidityProfile();
+    return null;
+  };
+
   const farmCompareHandler = async (
     params: Record<string, unknown>,
     ctx: { scope: { profileId: string; region: AiRegion } },
@@ -987,12 +1191,114 @@ export function registerPlannerTools(
       onlyToday: Boolean(params.onlyToday),
       dailyApBudget: params.dailyApBudget ? Number(params.dailyApBudget) : 288,
     });
+
+    const sprintHours =
+      params.sprintHours !== undefined && Number.isFinite(Number(params.sprintHours))
+        ? Math.max(0.25, Number(params.sprintHours))
+        : 2;
+    const rawDeviceClass = params.deviceClass ? String(params.deviceClass) : undefined;
+    const requestedDeviceClass: TelemetryDeviceClass =
+      rawDeviceClass === 'windows_emu' ||
+      rawDeviceClass === 'android_local' ||
+      rawDeviceClass === 'android_vdisplay'
+        ? rawDeviceClass
+        : 'windows_emu';
+    const candidatePlans = Array.isArray(params.candidatePlans)
+      ? (params.candidatePlans as FarmCompareCandidatePlanInput[])
+      : [];
+
+    let paretoAnalysis: FarmCompareParetoAnalysis | null = null;
+    if (candidatePlans.length > 0) {
+      const server = normalizeTelemetryServer(ctx.scope.region);
+      const liquidityProfile = getLiquidityProfile();
+      const scarcityByPlanId = new Map<string, SupportScarcityEstimate | null>();
+
+      const paretoInputs: ParetoPlanInput[] = candidatePlans.map((cand) => {
+        const planDeviceClass = cand.deviceClass ?? requestedDeviceClass;
+        const planRuns = getTelemetryRuns({
+          profileId: ctx.scope.profileId,
+          server,
+          planId: cand.planId,
+          deviceClass: planDeviceClass,
+        });
+        const summaries = summarizeRunTelemetry(planRuns, { deviceClass: planDeviceClass });
+        const telemetrySummary = summaries[0] ?? null;
+
+        let supportEstimate: SupportScarcityEstimate | null = null;
+        if (cand.supportCriteria) {
+          supportEstimate = estimateSupportScarcity(liquidityProfile, cand.supportCriteria, {
+            server,
+            profileId: ctx.scope.profileId,
+            resolvedClassTab: cand.resolvedClassTab,
+          });
+        }
+        scarcityByPlanId.set(cand.planId, supportEstimate);
+
+        return {
+          planId: cand.planId,
+          name: cand.name,
+          questId: cand.questId ?? null,
+          server,
+          deviceClass: planDeviceClass,
+          apCost: cand.apCost ?? 40,
+          bonusCeCount: cand.bonusCeCount,
+          baseDropsPerRun: cand.baseDropsPerRun,
+          dropBonusMultiplier: cand.dropBonusMultiplier,
+          boxesPerRun: cand.boxesPerRun,
+          bondPerRun: cand.bondPerRun,
+          telemetry: telemetrySummary,
+          supportEstimate,
+          estimation: cand.estimation,
+          estimatedUnattendedRate: cand.estimatedUnattendedRate,
+        };
+      });
+
+      const pareto = evaluateParetoPlans(paretoInputs, {
+        sprintHours,
+        defaultDeviceClass: requestedDeviceClass,
+      });
+      const enrichedPlans: FarmCompareParetoPlanSummary[] = pareto.evaluations.map((ev) => ({
+        ...ev,
+        amortizedSupportRefreshSec: ev.amortizedRefreshSec,
+        supportScarcity: scarcityByPlanId.get(ev.planId) ?? null,
+      }));
+      const sprintComparison = buildSprintComparison(
+        enrichedPlans,
+        pareto.bestByThroughputId,
+        pareto.bestByDropPerApId,
+        sprintHours,
+      );
+
+      paretoAnalysis = {
+        sprintHours: pareto.sprintHours,
+        deviceClass: requestedDeviceClass,
+        paretoFrontierIds: pareto.frontierIds,
+        dominatedIds: pareto.dominatedIds,
+        bestByDropPerApId: pareto.bestByDropPerApId,
+        bestByThroughputId: pareto.bestByThroughputId,
+        bestByUnattendedId: pareto.bestByUnattendedId,
+        plans: enrichedPlans,
+        sprintComparison,
+      };
+    }
+
     return {
       status: 'ok',
-      summary: tai('ai.tools.plan.farmCompareSummary', '已比较 {{count}} 条刷取路线', {
-        count: comparison.options.length,
-      }),
-      data: comparison,
+      summary: paretoAnalysis
+        ? tai('ai.tools.plan.farmCompareSummary', '已比较 {{count}} 条刷取路线', {
+            count: Math.max(comparison.options.length, paretoAnalysis.plans.length),
+          })
+        : tai('ai.tools.plan.farmCompareSummary', '已比较 {{count}} 条刷取路线', {
+            count: comparison.options.length,
+          }),
+      data: paretoAnalysis
+        ? {
+            ...comparison,
+            paretoFrontierIds: paretoAnalysis.paretoFrontierIds,
+            sprintComparison: paretoAnalysis.sprintComparison,
+            paretoAnalysis,
+          }
+        : comparison,
     };
   };
 
@@ -1019,7 +1325,8 @@ export function registerPlannerTools(
   registry.register({
     name: 'farm.compare',
     label: tai('ai.tools.plan.farmCompareLabel', '对照现在刷、等活动与混合路线'),
-    description: 'Compare farm_now vs wait_event vs hybrid strategies with AP savings and deadline risks.',
+    description:
+      'Compare farm_now vs wait_event vs hybrid strategies and evaluate candidate farming plans on the Time vs. Drop/Bond Pareto frontier with real telemetry, support liquidity refresh overhead, and sprint yield delta.',
     effect: 'local_compute',
     allowedScopes: ['chat', 'mcp'],
     parameters: {
@@ -1029,8 +1336,17 @@ export function registerPlannerTools(
         deadlineIso: { type: 'string' },
         onlyToday: { type: 'boolean' },
         dailyApBudget: { type: 'number' },
+        sprintHours: {
+          type: 'number',
+          description: 'Sprint window in hours for Time vs. Drop/Bond Pareto yield projection (default 2)',
+        },
+        deviceClass: {
+          type: 'string',
+          enum: ['windows_emu', 'android_local', 'android_vdisplay'],
+          description: 'Target device class for telemetry lookup and Pareto baseline',
+        },
+        candidatePlans: candidatePlansSchema,
       },
-      required: ['demands'],
       additionalProperties: false,
     },
     execute: farmCompareHandler,

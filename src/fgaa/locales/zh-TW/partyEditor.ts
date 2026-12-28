@@ -246,7 +246,7 @@ export const partyEditorZhTW = {
         jumpToIssue: '定位',
         liveCapabilitiesOk: '條件分支所引用的判斷對象皆支援實戰核驗，已滿足宿主執行時要求。',
         liveCapabilitiesMissing: '存在 {{count}} 項僅支援模擬／範例的條件，不能直接用於實戰。',
-        hostRuntimeReady: '宿主執行時就緒（擴充助戰／P0 條件戰鬥已通過校驗，可直接下發執行）',
+        hostRuntimeReady: '宿主執行時就緒（擴充助戰與條件戰鬥已通過校驗，可直接執行）',
       },
     },
     tabs: {

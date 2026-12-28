@@ -108,12 +108,39 @@ export function controllerErrorMessage(error: unknown): string {
 }
 
 function pngDataUrlToBlob(dataUrl: string): Blob {
-  const binary = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
+  const commaIdx = dataUrl.indexOf(',');
+  const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
   return new Blob([bytes], { type: 'image/png' });
+}
+
+/**
+ * Decodes `maa_get_cached_image` IPC payload into a PNG Blob.
+ * - Binary path (`tauri::ipc::Response`): consumes `ArrayBuffer` / `Uint8Array` / `number[]`
+ *   directly into `Blob` with zero Base64 / `atob` copy overhead.
+ * - Backwards-compatible fallback: decodes legacy Base64 data URL strings (tests/mocks/old hosts).
+ */
+export function decodeCachedImagePayload(payload: unknown): Blob | null {
+  if (!payload) return null;
+  if (payload instanceof ArrayBuffer) {
+    return payload.byteLength > 0 ? new Blob([payload], { type: 'image/png' }) : null;
+  }
+  if (ArrayBuffer.isView(payload)) {
+    if (payload.byteLength === 0) return null;
+    const bytes = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
+    return new Blob([bytes], { type: 'image/png' });
+  }
+  if (Array.isArray(payload)) {
+    return payload.length > 0 ? new Blob([new Uint8Array(payload)], { type: 'image/png' }) : null;
+  }
+  if (typeof payload === 'string') {
+    return payload.length > 0 ? pngDataUrlToBlob(payload) : null;
+  }
+  return null;
 }
 
 /**
@@ -774,7 +801,11 @@ export const maaService = {
       // 浏览器模式：后端截图循环已在运行，直接读取最新缓存
       return fetchScreenshot(instanceId).catch(() => null);
     }
-    return pngDataUrlToBlob(await invoke<string>('maa_get_cached_image', { instanceId }));
+    const payload = await invoke<ArrayBuffer | Uint8Array | number[] | string>(
+      'maa_get_cached_image',
+      { instanceId },
+    );
+    return decodeCachedImagePayload(payload);
   },
 
   /**

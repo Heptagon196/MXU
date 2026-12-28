@@ -5,6 +5,8 @@ import android.content.Context
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.InputEvent
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.MotionEvent
 
 /**
@@ -36,6 +38,7 @@ class VirtualInput(
         InputDevice.getDevice(it)?.supportsSource(InputDevice.SOURCE_TOUCHSCREEN) == true
     } ?: -1
     val contacts: Int get() = points.size
+    val isFaulted: Boolean get() = faulted
 
     fun touch(args: LocalTouchArgs) {
         check(!faulted) { "Virtual input is uncertain; release the display before reconnecting" }
@@ -116,6 +119,42 @@ class VirtualInput(
             setDisplay.invoke(event, displayId)
             return inject.invoke(manager, event, 2) == true
         } finally { event.recycle() }
+    }
+
+    fun pressKey(keyCode: Int) {
+        check(!faulted) { "Virtual input is uncertain; release the display before reconnecting" }
+        require(keyCode > 0) { "Invalid key code: $keyCode" }
+        validateDisplayTarget(displayId, allowDefaultDisplay)
+        val downTimeMs = SystemClock.uptimeMillis()
+        val down = KeyEvent(
+            downTimeMs,
+            downTimeMs,
+            KeyEvent.ACTION_DOWN,
+            keyCode,
+            0,
+            0,
+            KeyCharacterMap.VIRTUAL_KEYBOARD,
+            0,
+            0,
+            InputDevice.SOURCE_KEYBOARD,
+        )
+        setDisplay.invoke(down, displayId)
+        check(inject.invoke(manager, down, 2) == true) { "Android rejected virtual key down" }
+        val upTimeMs = maxOf(downTimeMs, SystemClock.uptimeMillis())
+        val up = KeyEvent(
+            downTimeMs,
+            upTimeMs,
+            KeyEvent.ACTION_UP,
+            keyCode,
+            0,
+            0,
+            KeyCharacterMap.VIRTUAL_KEYBOARD,
+            0,
+            0,
+            InputDevice.SOURCE_KEYBOARD,
+        )
+        setDisplay.invoke(up, displayId)
+        check(inject.invoke(manager, up, 2) == true) { "Android rejected virtual key up" }
     }
 
     companion object {

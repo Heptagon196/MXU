@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import clsx from 'clsx';
-import { ModalDialog } from '@/components/ui/Modal';
+import { ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import {
   settingsInputClass,
   settingsPrimaryButtonClass,
@@ -286,6 +286,7 @@ export function AiModelPickerModal({
       open={open && provider !== null}
       onClose={onClose}
       ariaLabel={t('ai.settings.manageModelsTitle')}
+      mobileVariant="sheet"
       initialFocusRef={searchInputRef}
       panelClassName="max-w-2xl"
       data-testid="ai-model-picker-modal"
@@ -293,28 +294,14 @@ export function AiModelPickerModal({
       {provider && (
         <>
           {/* Header */}
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-3">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <AiProviderBadgeIcon provider={provider} size="sm" />
-              <div className="min-w-0">
-                <h3 className="truncate text-sm font-semibold text-text-primary">
-                  {t('ai.settings.manageModelsTitle')}
-                </h3>
-                <p className="truncate text-xs text-text-secondary">
-                  {provider.name || t('ai.settings.unnamedProvider')} ·{' '}
-                  {t('ai.settings.enabledModelCount', { count: enabledList.length })}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t('translation:common.cancel')}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+          <ModalHeader
+            icon={<AiProviderBadgeIcon provider={provider} size="sm" />}
+            iconClassName="bg-transparent"
+            title={t('ai.settings.manageModelsTitle')}
+            subtitle={`${provider.name || t('ai.settings.unnamedProvider')} · ${t('ai.settings.enabledModelCount', { count: enabledList.length })}`}
+            onClose={onClose}
+            closeLabel={t('translation:common.cancel')}
+          />
 
           <Command shouldFilter={false} className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {/* Search + Fetch Remote + Filter chips */}
@@ -498,36 +485,34 @@ export function AiModelPickerModal({
           </Command>
 
           {/* Footer: Add Custom Model ID + Done */}
-          <div className="shrink-0 space-y-2.5 border-t border-border bg-bg-tertiary/40 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={customId}
-                onChange={(e) => setCustomId(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddCustom();
-                  }
-                }}
-                placeholder={t('ai.settings.customModelPlaceholder')}
-                aria-label={t('ai.settings.customModelPlaceholder')}
-                className={`${settingsInputClass} min-w-[180px] flex-1 font-mono text-xs`}
-              />
-              <button
-                type="button"
-                disabled={!customId.trim()}
-                onClick={handleAddCustom}
-                className={settingsSecondaryButtonClass}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>{t('ai.settings.addCustomModel')}</span>
-              </button>
-              <button type="button" onClick={onClose} className={settingsPrimaryButtonClass}>
-                <span>{t('ai.settings.done')}</span>
-              </button>
-            </div>
-          </div>
+          <ModalFooter className="flex-wrap">
+            <input
+              type="text"
+              value={customId}
+              onChange={(e) => setCustomId(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAddCustom();
+                }
+              }}
+              placeholder={t('ai.settings.customModelPlaceholder')}
+              aria-label={t('ai.settings.customModelPlaceholder')}
+              className={`${settingsInputClass} min-w-[180px] flex-1 font-mono text-xs`}
+            />
+            <button
+              type="button"
+              disabled={!customId.trim()}
+              onClick={handleAddCustom}
+              className={settingsSecondaryButtonClass}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t('ai.settings.addCustomModel')}</span>
+            </button>
+            <button type="button" onClick={onClose} className={settingsPrimaryButtonClass}>
+              <span>{t('ai.settings.done')}</span>
+            </button>
+          </ModalFooter>
         </>
       )}
     </ModalDialog>

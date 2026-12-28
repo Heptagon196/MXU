@@ -1,5 +1,6 @@
 package io.github.heptagon196.fgaa;
 import android.os.ParcelFileDescriptor;
+import android.view.Surface;
 
 interface IVirtualDisplayService {
     void destroy() = 16777114;
@@ -12,4 +13,8 @@ interface IVirtualDisplayService {
     String cancelTouches(long generation) = 7;
     String launchGame(long generation, String packageName) = 8;
     String createDisplayWithMode(int width, int height, int density, boolean compatibleOnly) = 9;
+    String pressKey(long generation, int keyCode) = 10;
+    String attachCaptureSurface(long generation, in Surface surface) = 11;
+    String detachCaptureSurface(long generation) = 12;
+    ParcelFileDescriptor frameIfChanged(long generation, long lastSequence, out String[] outStatus) = 13;
 }

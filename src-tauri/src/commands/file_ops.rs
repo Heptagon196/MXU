@@ -6,9 +6,10 @@ use log::debug;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
-use super::utils::{get_app_data_dir, get_exe_directory, normalize_path};
+use super::utils::{get_app_data_dir, get_exe_directory, get_logs_dir, normalize_path};
 
 /// 单个分卷 zip 的大小上限（字节）。
 const MAX_VOLUME_BYTES: u64 = 24_500_000;
@@ -27,6 +28,214 @@ const DEBUG_EXPORTS_DIR: &str = "debug_exports";
 /// tauri-plugin-log 从进程启动起一直握着这个文件（见 `lib.rs` 的 `file_name: mxu-tauri`）。
 /// Windows 上删除已打开文件只会摘掉目录项，后续写入进已删除句柄，导出就看不到启动日志。
 const ACTIVE_TAURI_LOG_FILE: &str = "mxu-tauri.log";
+/// P1: 默认允许保留的已关闭 MaaFW 轮转日志归档总预算（128 MiB）。
+pub const DEFAULT_MAAFW_ARCHIVE_MAX_BYTES: u64 = 128 * 1024 * 1024;
+/// P1: 默认至少保留最新 N 个已关闭 MaaFW 归档，供 `task_diagnostics.rs` 读取失败现场。
+pub const DEFAULT_MAAFW_ARCHIVE_MIN_KEEP: usize = 2;
+/// P1: 后台自动清理已关闭 MaaFW 归档的最小间隔（10 分钟）。
+const MAAFW_LOG_PRUNE_MIN_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+static LAST_MAAFW_LOG_PRUNE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Summary returned by `prune_closed_maafw_log_archives`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PruneLogArchivesResult {
+    pub scanned_archives: usize,
+    pub deleted_archives: usize,
+    pub freed_bytes: u64,
+    pub remaining_bytes: u64,
+    pub failed_deletions: usize,
+}
+
+/// Strictly match only closed, rotated MaaFW log archives:
+/// - `maafw.log.*.gz`
+/// - `maafw.bak.*.log`
+/// - `maafw.bak.*.log.gz`
+/// - `maafw.log.<digits>`
+///
+/// Active logs (`maafw.log`, `mxu-tauri.log`), in-progress `.tmp` files, and non-Maa files
+/// always return `false`.
+pub(crate) fn is_closed_maafw_log_archive(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    if lower == "maafw.log" || lower == ACTIVE_TAURI_LOG_FILE || lower.ends_with(".tmp") {
+        return false;
+    }
+    if lower.starts_with("maafw.log.") && lower.ends_with(".gz") {
+        return lower.len() > "maafw.log..gz".len();
+    }
+    if lower.starts_with("maafw.bak.") && lower.ends_with(".log.gz") {
+        return lower.len() > "maafw.bak..log.gz".len();
+    }
+    if lower.starts_with("maafw.bak.") && lower.ends_with(".log") {
+        return lower.len() > "maafw.bak..log".len();
+    }
+    if let Some(suffix) = lower.strip_prefix("maafw.log.") {
+        return !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit());
+    }
+    false
+}
+
+/// Prune closed rotated MaaFW log archives under `debug_dir`, deleting oldest-mtime files first
+/// until total archive size is at most `max_bytes`, while always preserving the newest
+/// `min_keep_archives` closed archives (needed by `task_diagnostics.rs`).
+///
+/// Never inspects or deletes active `maafw.log`, `mxu-tauri.log`, non-Maa files, directories,
+/// or symlinks.
+pub fn prune_closed_maafw_log_archives(
+    debug_dir: &Path,
+    max_bytes: u64,
+    min_keep_archives: usize,
+) -> PruneLogArchivesResult {
+    let Ok(dir_meta) = std::fs::symlink_metadata(debug_dir) else {
+        return PruneLogArchivesResult::default();
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return PruneLogArchivesResult::default();
+    }
+    let Ok(entries) = std::fs::read_dir(debug_dir) else {
+        return PruneLogArchivesResult::default();
+    };
+
+    struct ArchiveCandidate {
+        path: PathBuf,
+        name: String,
+        size: u64,
+        modified: SystemTime,
+    }
+
+    let mut candidates = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() || !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if !is_closed_maafw_log_archive(&name) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            continue;
+        }
+        candidates.push(ArchiveCandidate {
+            path,
+            name,
+            size: meta.len(),
+            modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+        });
+    }
+
+    // Oldest mtime first; deterministic name tie-breaker when filesystem timestamps match.
+    candidates.sort_by(|a, b| a.modified.cmp(&b.modified).then_with(|| a.name.cmp(&b.name)));
+
+    let scanned_archives = candidates.len();
+    let mut remaining_bytes: u64 = candidates
+        .iter()
+        .map(|c| c.size)
+        .fold(0u64, u64::saturating_add);
+    if scanned_archives <= min_keep_archives || remaining_bytes <= max_bytes {
+        return PruneLogArchivesResult {
+            scanned_archives,
+            deleted_archives: 0,
+            freed_bytes: 0,
+            remaining_bytes,
+            failed_deletions: 0,
+        };
+    }
+
+    let evictable_count = scanned_archives.saturating_sub(min_keep_archives);
+    let mut deleted_archives = 0usize;
+    let mut freed_bytes = 0u64;
+    let mut failed_deletions = 0usize;
+
+    for candidate in candidates.iter().take(evictable_count) {
+        if remaining_bytes <= max_bytes {
+            break;
+        }
+        // Re-check symlink_metadata right before removal to avoid following swapped links.
+        let Ok(meta) = std::fs::symlink_metadata(&candidate.path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            continue;
+        }
+        match std::fs::remove_file(&candidate.path) {
+            Ok(()) => {
+                deleted_archives += 1;
+                freed_bytes = freed_bytes.saturating_add(candidate.size);
+                remaining_bytes = remaining_bytes.saturating_sub(candidate.size);
+            }
+            Err(err) => {
+                failed_deletions += 1;
+                log::warn!(
+                    "Failed to prune closed MaaFW log archive [{}]: {}",
+                    candidate.path.display(),
+                    err
+                );
+            }
+        }
+    }
+
+    PruneLogArchivesResult {
+        scanned_archives,
+        deleted_archives,
+        freed_bytes,
+        remaining_bytes,
+        failed_deletions,
+    }
+}
+
+fn try_claim_maafw_prune_window(
+    last_run: &Mutex<Option<Instant>>,
+    now: Instant,
+    min_interval: Duration,
+) -> bool {
+    let mut guard = last_run.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_some_and(|prev| now.saturating_duration_since(prev) < min_interval) {
+        return false;
+    }
+    *guard = Some(now);
+    true
+}
+
+/// Schedule rate-limited asynchronous pruning of closed MaaFW log archives (at most once
+/// per 10 minutes). Never blocks caller threads or fails task execution.
+pub(crate) fn maybe_schedule_maafw_log_prune_async() {
+    if !try_claim_maafw_prune_window(
+        &LAST_MAAFW_LOG_PRUNE,
+        Instant::now(),
+        MAAFW_LOG_PRUNE_MIN_INTERVAL,
+    ) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("maafw-log-prune".to_string())
+        .spawn(|| {
+            let debug_dir = get_logs_dir();
+            let result = prune_closed_maafw_log_archives(
+                &debug_dir,
+                DEFAULT_MAAFW_ARCHIVE_MAX_BYTES,
+                DEFAULT_MAAFW_ARCHIVE_MIN_KEEP,
+            );
+            if result.deleted_archives > 0 || result.failed_deletions > 0 {
+                log::info!(
+                    "Pruned closed MaaFW log archives in {}: deleted={} freed_bytes={} remaining_bytes={} failed={}",
+                    debug_dir.display(),
+                    result.deleted_archives,
+                    result.freed_bytes,
+                    result.remaining_bytes,
+                    result.failed_deletions
+                );
+            }
+        });
+}
 
 #[derive(Clone)]
 struct ExportEntry {
@@ -1922,5 +2131,154 @@ mod tests {
             .read_to_end(&mut bytes)
             .unwrap();
         assert_eq!(bytes, binary);
+    }
+
+    #[test]
+    fn closed_maafw_archive_matcher_is_strictly_allowlisted() {
+        for allowed in [
+            "maafw.log.2026-12-26.gz",
+            "maafw.log.1.gz",
+            "maafw.bak.2026-12-26-12-00-00.log",
+            "maafw.bak.2026-12-26-12-00-00.log.gz",
+            "MAAFW.BAK.PREVIOUS.LOG.GZ",
+            "maafw.log.1",
+            "maafw.log.20261226",
+        ] {
+            assert!(
+                is_closed_maafw_log_archive(allowed),
+                "expected closed archive match for {allowed}"
+            );
+        }
+        for excluded in [
+            "maafw.log",
+            "mxu-tauri.log",
+            "mxu-tauri_2026-12-26.log",
+            "mxu-agent-0-1234.log",
+            "maafw.bak.2026-12-26.log.gz.12345.tmp",
+            "maafw.log.tmp",
+            "maafw.log.",
+            "maafw.log.abc",
+            "maafw.bak.log",
+            "maafw.bak.log.gz",
+            "other.log.gz",
+            "notes.txt",
+        ] {
+            assert!(
+                !is_closed_maafw_log_archive(excluded),
+                "expected non-archive exclusion for {excluded}"
+            );
+        }
+    }
+
+    #[test]
+    fn prune_closed_maafw_archives_evicts_oldest_preserves_active_and_newest_two() {
+        let root = TestDir::new();
+        let debug_dir = root.0.join(DEBUG_DIR);
+
+        // Active logs and unrelated files that MUST NEVER be touched.
+        let active_maafw = root.write("debug/maafw.log", &vec![b'a'; 500]);
+        let active_tauri = root.write("debug/mxu-tauri.log", &vec![b't'; 500]);
+        let in_progress_tmp = root.write("debug/maafw.bak.2026.log.gz.999.tmp", &vec![b'p'; 500]);
+        let unrelated_gz = root.write("debug/other.log.gz", &vec![b'o'; 500]);
+
+        // 5 closed archives (each 100 bytes = 500 bytes total), mtimes 10..50.
+        let a1 = root.write("debug/maafw.log.1", &vec![b'1'; 100]);
+        let a2 = root.write("debug/maafw.bak.02.log", &vec![b'2'; 100]);
+        let a3 = root.write("debug/maafw.bak.03.log.gz", &vec![b'3'; 100]);
+        let a4 = root.write("debug/maafw.log.04.gz", &vec![b'4'; 100]);
+        let a5 = root.write("debug/maafw.bak.05.log.gz", &vec![b'5'; 100]);
+        set_modified(&a1, 10);
+        set_modified(&a2, 20);
+        set_modified(&a3, 30);
+        set_modified(&a4, 40);
+        set_modified(&a5, 50);
+
+        // Budget 250 bytes, min_keep = 2 => must evict a1, a2, a3 (300 bytes) leaving a4, a5 (200 bytes).
+        let res = prune_closed_maafw_log_archives(&debug_dir, 250, 2);
+        assert_eq!(
+            res,
+            PruneLogArchivesResult {
+                scanned_archives: 5,
+                deleted_archives: 3,
+                freed_bytes: 300,
+                remaining_bytes: 200,
+                failed_deletions: 0,
+            }
+        );
+        assert!(!a1.exists());
+        assert!(!a2.exists());
+        assert!(!a3.exists());
+        assert!(a4.exists());
+        assert!(a5.exists());
+        assert!(active_maafw.exists());
+        assert!(active_tauri.exists());
+        assert!(in_progress_tmp.exists());
+        assert!(unrelated_gz.exists());
+
+        // Even with budget = 10 bytes (< 200 bytes), newest `min_keep_archives = 2` stay protected!
+        let res2 = prune_closed_maafw_log_archives(&debug_dir, 10, 2);
+        assert_eq!(
+            res2,
+            PruneLogArchivesResult {
+                scanned_archives: 2,
+                deleted_archives: 0,
+                freed_bytes: 0,
+                remaining_bytes: 200,
+                failed_deletions: 0,
+            }
+        );
+        assert!(a4.exists());
+        assert!(a5.exists());
+
+        // Missing directory returns empty result without error.
+        assert_eq!(
+            prune_closed_maafw_log_archives(&root.0.join("missing"), 100, 2),
+            PruneLogArchivesResult::default()
+        );
+    }
+
+    #[test]
+    fn prune_closed_maafw_archives_ignores_symlinks_and_rate_limits() {
+        let root = TestDir::new();
+        let debug_dir = root.0.join(DEBUG_DIR);
+        let target = root.write("outside.log.gz", &vec![b'x'; 400]);
+        let keep1 = root.write("debug/maafw.bak.1.log.gz", &vec![b'1'; 100]);
+        let keep2 = root.write("debug/maafw.bak.2.log.gz", &vec![b'2'; 100]);
+        set_modified(&keep1, 10);
+        set_modified(&keep2, 20);
+
+        // Try creating a symlink named like an old closed MaaFW archive (on Unix always works;
+        // on Windows without Developer Mode, skip symlink assertion cleanly if privilege denied).
+        let link_path = debug_dir.join("maafw.bak.0.log.gz");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&target, &link_path).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&target, &link_path).is_ok();
+        if linked {
+            let res = prune_closed_maafw_log_archives(&debug_dir, 50, 2);
+            assert_eq!(res.scanned_archives, 2);
+            assert_eq!(res.deleted_archives, 0);
+            assert!(std::fs::symlink_metadata(&link_path).is_ok());
+            assert!(target.exists());
+        }
+
+        // Verify 10-minute rate limiter.
+        let gate = Mutex::new(None);
+        let t0 = Instant::now();
+        assert!(try_claim_maafw_prune_window(
+            &gate,
+            t0,
+            Duration::from_secs(600)
+        ));
+        assert!(!try_claim_maafw_prune_window(
+            &gate,
+            t0 + Duration::from_secs(599),
+            Duration::from_secs(600)
+        ));
+        assert!(try_claim_maafw_prune_window(
+            &gate,
+            t0 + Duration::from_secs(600),
+            Duration::from_secs(600)
+        ));
     }
 }

@@ -35,6 +35,10 @@ pub enum WsEvent {
     /// Maa 实例状态变更（连接状态、任务状态等）
     #[serde(rename = "state-changed")]
     StateChanged { instance_id: String, kind: String },
+
+    /// 统一导航目录快照变更（对应 Tauri `navigation-catalog-updated` 事件）
+    #[serde(rename = "navigation-catalog-updated")]
+    NavigationCatalogUpdated(serde_json::Value),
 }
 
 /// 全局广播器，包装 `broadcast::Sender<WsEvent>`

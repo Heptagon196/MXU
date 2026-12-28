@@ -1254,6 +1254,19 @@ export function OptionSelectDropdown({
     }
   }, [activeIndex, open]);
 
+  // 下拉菜单打开时在捕获阶段消费 Escape，确保先收起下拉菜单而不连带关闭父级模态框。
+  useEffect(() => {
+    if (!open || disabled || options.length === 0) return;
+    const handleDocumentEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndFocusTrigger();
+    };
+    document.addEventListener('keydown', handleDocumentEscape, true);
+    return () => document.removeEventListener('keydown', handleDocumentEscape, true);
+  }, [open, disabled, options.length, closeAndFocusTrigger]);
+
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
     if (event.key === ' ' || event.key === 'Enter') {
@@ -1265,6 +1278,7 @@ export function OptionSelectDropdown({
     } else if (event.key === 'Escape') {
       if (open) {
         event.preventDefault();
+        event.stopPropagation();
         closeAndFocusTrigger();
       }
     }
@@ -1292,6 +1306,7 @@ export function OptionSelectDropdown({
       setActiveIndex(options.length - 1);
     } else if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       closeAndFocusTrigger();
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -1494,6 +1509,19 @@ function OptionSelectComboBox({
     setActiveIndex(0);
   }, [filteredOptions.length]);
 
+  // 搜索下拉打开时优先在捕获阶段消费 Escape，防止连带关闭父级模态框。
+  useEffect(() => {
+    if (!open || disabled || options.length === 0) return;
+    const handleDocumentEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndFocusTrigger();
+    };
+    document.addEventListener('keydown', handleDocumentEscape, true);
+    return () => document.removeEventListener('keydown', handleDocumentEscape, true);
+  }, [open, disabled, options.length, closeAndFocusTrigger]);
+
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
     if (event.key === ' ' || event.key === 'Enter') {
@@ -1506,6 +1534,7 @@ function OptionSelectComboBox({
     } else if (event.key === 'Escape') {
       if (open) {
         event.preventDefault();
+        event.stopPropagation();
         closeAndFocusTrigger();
       }
     }
@@ -1519,6 +1548,7 @@ function OptionSelectComboBox({
     if (filteredOptions.length === 0) {
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         closeAndFocusTrigger();
       }
       return;
@@ -1538,6 +1568,7 @@ function OptionSelectComboBox({
       setActiveIndex(filteredOptions.length - 1);
     } else if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       closeAndFocusTrigger();
     } else if (event.key === 'Enter') {
       event.preventDefault();

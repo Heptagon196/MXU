@@ -12,6 +12,10 @@ import { wikiLocKoKR } from './ko-KR/wikiLoc';
 import { laplaceKoKR } from './ko-KR/laplace';
 import { coreUiKoKR } from './ko-KR/coreUi';
 import { updatesKoKR } from './ko-KR/updates';
+import { stressTestKoKR } from './ko-KR/stressTest';
+import { telemetryKoKR } from './ko-KR/telemetry';
+import { agentConsoleKoKR } from './ko-KR/agentConsole';
+import { navigationKoKR } from './ko-KR/navigation';
 
 const bundles: readonly Record<string, unknown>[] = [
   base,
@@ -28,6 +32,10 @@ const bundles: readonly Record<string, unknown>[] = [
   laplaceKoKR,
   coreUiKoKR,
   updatesKoKR,
+  stressTestKoKR,
+  telemetryKoKR,
+  agentConsoleKoKR,
+  navigationKoKR,
 ];
 
 export default bundles;

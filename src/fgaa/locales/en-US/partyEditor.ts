@@ -246,7 +246,7 @@ export const partyEditorEnUS = {
         jumpToIssue: 'Go to',
         liveCapabilitiesOk: 'All referenced conditions are live-capable and satisfy host runtime checks.',
         liveCapabilitiesMissing: '{{count}} condition(s) are simulation/sample-only and cannot run live.',
-        hostRuntimeReady: 'Host runtime ready (extended support / P0 live conditional battle validated for launch)',
+        hostRuntimeReady: 'Host runtime ready (extended support & conditional battle validated for launch)',
       },
     },
     tabs: {

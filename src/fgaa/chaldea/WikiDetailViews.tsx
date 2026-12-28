@@ -26,6 +26,7 @@ import {
   Globe,
   Info,
   Languages,
+  ListTree,
   Loader2,
   Package,
   RefreshCw,
@@ -44,7 +45,21 @@ import {
 } from '../ai/aiContextPrompts';
 import { sharedLongTaskCenter } from '../ai/longTaskCenterSingleton';
 import type { LongTaskRecord } from '../ai/types';
-import { useShellNavigationStore } from '../shellNavigationStore';
+import {
+  useShellNavigationStore,
+  type MobileSubHeaderMenu,
+  type MobileSubHeaderMenuGroup,
+  type MobileSubHeaderTocAction,
+} from '../shellNavigationStore';
+import {
+  buildServantTocGroups,
+  computeActiveTocAnchor,
+  ServantTocDesktopPopover,
+  ServantTocMobileSheet,
+  ServantTocRail,
+  type ServantDetailTab,
+  type ServantTocItem,
+} from './ServantDetailToc';
 import {
   deleteAiTranslation,
   fetchAiTranslation,
@@ -176,7 +191,13 @@ export type WikiDetailTarget =
   | { kind: 'item'; id: number }
   | { kind: 'mysticCode'; id: number }
   | { kind: 'commandCode'; id: number }
-  | { kind: 'traitFilter'; expr?: TraitExprNode | null; title?: string };
+  | {
+      kind: 'traitFilter';
+      expr?: TraitExprNode | null;
+      title?: string;
+      omittedFilters?: Array<{ key: string; label: string; value: string }>;
+      returnToFilterModal?: boolean;
+    };
 
 export type WikiTraitJumpHandler = (link: WikiTraitLink) => void;
 
@@ -349,20 +370,36 @@ function formatLocQualityShortLabel(quality?: LocalizationQuality): string {
   }
 }
 
-interface DetailNavProps {
+export interface DetailNavProps {
   onOpenDetail: (target: WikiDetailTarget) => void;
   onBack?: () => void;
+  backLabel?: string;
   showDesktopBack?: boolean;
   isActive?: boolean;
   onHeaderActionChange?: (
     action: { label: string; onClick: () => void; disabled?: boolean } | undefined,
   ) => void;
+  onHeaderMenuChange?: (menu: MobileSubHeaderMenu | undefined) => void;
+  onHeaderTocActionChange?: (action: MobileSubHeaderTocAction | undefined) => void;
   onHeaderTitleChange?: (title: string | undefined) => void;
 }
 
-function usePreservedScroll(isActive = true) {
+function getOffsetTopWithinScroll(scrollEl: HTMLElement, targetEl: HTMLElement): number {
+  const scrollRect = scrollEl.getBoundingClientRect();
+  const targetRect = targetEl.getBoundingClientRect();
+  return targetRect.top - scrollRect.top + scrollEl.scrollTop;
+}
+
+function usePreservedScroll(isActive = true, onAfterRestore?: () => void) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const savedTopRef = useRef(0);
+  const onAfterRestoreRef = useRef(onAfterRestore);
+  onAfterRestoreRef.current = onAfterRestore;
+
+  const syncScrollTop = useCallback((top: number) => {
+    savedTopRef.current = top;
+  }, []);
+
   const handleScroll = useCallback(
     (e: React.UIEvent<HTMLDivElement>) => {
       if (isActive) {
@@ -374,9 +411,10 @@ function usePreservedScroll(isActive = true) {
   useLayoutEffect(() => {
     if (isActive && scrollRef.current) {
       scrollRef.current.scrollTop = savedTopRef.current;
+      onAfterRestoreRef.current?.();
     }
   }, [isActive]);
-  return { scrollRef, handleScroll };
+  return { scrollRef, handleScroll, syncScrollTop };
 }
 
 function ImageLightbox({
@@ -2816,14 +2854,19 @@ function UpgradeTable({
   title,
   stages,
   onOpenItem,
+  anchorId,
 }: {
   title: string;
   stages: UpgradeStageCost[];
   onOpenItem: (id: number) => void;
+  anchorId?: string;
 }) {
   if (!stages.length) return null;
   return (
-    <section className="rounded-2xl border border-border bg-bg-secondary overflow-hidden">
+    <section
+      data-wiki-anchor={anchorId}
+      className="rounded-2xl border border-border bg-bg-secondary overflow-hidden"
+    >
       <div className="flex items-center justify-between border-b border-border bg-bg-tertiary/40 px-3.5 py-2.5">
         <h3 className="text-xs font-bold tracking-wide text-text-primary">{title}</h3>
         <span className="text-[11px] text-text-muted">
@@ -3006,11 +3049,15 @@ export function GroupedActiveSkillCard({
   versions,
   trFields,
   untranslatedFields,
+  anchorId,
+  onSelectionChange,
 }: {
   slot: number;
   versions: WikiSkillDetail[];
   trFields?: Record<string, string> | null;
   untranslatedFields?: string[];
+  anchorId?: string;
+  onSelectionChange?: (versionIdx: number, nameVariantIdx: number) => void;
 }) {
   const unlabeledVersions = versions.filter((v) => !v.variantLabel);
   const isStrengtheningSeries =
@@ -3081,7 +3128,10 @@ export function GroupedActiveSkillCard({
     resolveSkillVersionLabel(versions, i, trFields, untranslatedFields);
 
   return (
-    <div className="rounded-2xl border border-border bg-bg-secondary p-3.5 shadow-xs">
+    <div
+      data-wiki-anchor={anchorId}
+      className="rounded-2xl border border-border bg-bg-secondary p-3.5 shadow-xs"
+    >
       <div className="flex items-start gap-3">
         <FgoAssetImage
           src={skill.icon}
@@ -3132,7 +3182,10 @@ export function GroupedActiveSkillCard({
             keyPrefix="skill"
             baseShownName={baseShownName}
             selectedIdx={nameVariantIdx}
-            onSelectIdx={setNameVariantIdx}
+            onSelectIdx={(ni) => {
+              setNameVariantIdx(ni);
+              onSelectionChange?.(clampedIdx, ni);
+            }}
             pick={pick}
           />
           {versions.length > 1 && (
@@ -3153,6 +3206,7 @@ export function GroupedActiveSkillCard({
                     onClick={() => {
                       setSelectionState({ sig: versionSignature, idx: i });
                       setNameVariantIdx(-1);
+                      onSelectionChange?.(i, -1);
                     }}
                     className={`max-w-[190px] lg:max-w-[260px] truncate rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
                       i === clampedIdx
@@ -3309,7 +3363,8 @@ export function NoblePhantasmCard({
     }
     if (hasModeSwitch || (hasCardOrCategorySwitch && !isStrengtheningSeries)) {
       const m = cardMeta(v.card);
-      const base = `${m.code}·${npTypeLabel(v.npCategory)}`;
+      const npCatText = npTypeLabel(v.npCategory);
+      const base = npCatText && npCatText !== '—' ? `${m.code}·${npCatText}` : m.code;
       const sameGroup = versions.filter((x) => x.card === v.card && x.npCategory === v.npCategory);
       if (sameGroup.length > 1) {
         if (v.strengthStatus >= 2 && sameGroup.some((x) => x.strengthStatus < 2)) {
@@ -3373,7 +3428,11 @@ export function NoblePhantasmCard({
           </div>
           <div className="flex items-center gap-1.5 text-[11px] font-semibold">
             <span className="rounded-md bg-black/25 px-2 py-0.5">{cm.label}</span>
-            <span className="rounded-md bg-black/25 px-2 py-0.5">{npTypeLabel(np.npCategory)}</span>
+            {(() => {
+              const npCatText = npTypeLabel(np.npCategory);
+              if (!npCatText || npCatText === '—') return null;
+              return <span className="rounded-md bg-black/25 px-2 py-0.5">{npCatText}</span>;
+            })()}
             {shownRank && <span className="rounded-md bg-black/25 px-2 py-0.5">{shownRank}</span>}
           </div>
         </div>
@@ -4168,19 +4227,55 @@ export function ServantDetailView({
   id,
   onOpenDetail,
   onBack,
+  backLabel,
   showDesktopBack,
   isActive = true,
   onHeaderActionChange,
+  onHeaderMenuChange,
+  onHeaderTocActionChange,
   onHeaderTitleChange,
 }: { id: number } & DetailNavProps) {
-  const { scrollRef, handleScroll } = usePreservedScroll(isActive);
+  const scheduleScrollSpyRef = useRef<() => void>(() => {});
+  const { scrollRef, handleScroll: baseHandleScroll, syncScrollTop } = usePreservedScroll(
+    isActive,
+    () => scheduleScrollSpyRef.current(),
+  );
+  const detailRootRef = useRef<HTMLDivElement | null>(null);
+  const tabsAnchorRef = useRef<HTMLDivElement | null>(null);
+  const stickyTabsRef = useRef<HTMLDivElement | null>(null);
+  const stickyFormRef = useRef<HTMLDivElement | null>(null);
+  const stickyTabsHeightRef = useRef<number>(52);
+  const stickyFormHeightRef = useRef<number>(0);
+  const tabScrollMapRef = useRef<Partial<Record<ServantDetailTab, number>>>({});
+  const pendingTabScrollRef = useRef<number | null>(null);
+  const pendingTocJumpRef = useRef<string | null>(null);
+  const scrollSpyRafRef = useRef<number | null>(null);
+  const scrollSpySuppressUntilRef = useRef<number>(0);
+  const askAiMenuRef = useRef<HTMLDivElement | null>(null);
+  const askAiTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const locMenuRef = useRef<HTMLDivElement | null>(null);
+  const locTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const tocDesktopTriggerRef = useRef<HTMLButtonElement | null>(null);
+
   const [data, setData] = useState<WikiServantDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [section, setSection] = useState<'combat' | 'materials' | 'profile'>('combat');
+  const [section, setSection] = useState<ServantDetailTab>('combat');
   const [selectedFormId, setSelectedFormId] = useState<string | null>(null);
   const [portraitIdx, setPortraitIdx] = useState(0);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [askAiMenuOpen, setAskAiMenuOpen] = useState(false);
+  const [tocPopoverOpen, setTocPopoverOpen] = useState(false);
+  const [tocMobileSheetOpen, setTocMobileSheetOpen] = useState(false);
+  const [tocOpenSignal, setTocOpenSignal] = useState(0);
+  const [tocJumpNonce, setTocJumpNonce] = useState(0);
+  const [activeAnchorId, setActiveAnchorId] = useState<string>('overview');
+  const [detailContainerWidth, setDetailContainerWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? Math.max(0, window.innerWidth - 208) : 1080,
+  );
+  const [skillSelectionMap, setSkillSelectionMap] = useState<
+    Record<string, { versionIdx: number; nameVariantIdx: number }>
+  >({});
 
   // Bond Profiles & MyRoom Voices (lazy fetched from Atlas API + disk cached)
   const [lore, setLore] = useState<WikiServantLore | null>(null);
@@ -4271,6 +4366,17 @@ export function ServantDetailView({
     setTrRecord(null);
     setTranslating(false);
     setTrProgress('');
+    setAskAiMenuOpen(false);
+    setTocPopoverOpen(false);
+    setTocMobileSheetOpen(false);
+    setActiveAnchorId('overview');
+    setSkillSelectionMap({});
+    setOverwritePassivesOpen(false);
+    setMainExtraPassivesOpen(false);
+    setEventExtraPassivesOpen(false);
+    tabScrollMapRef.current = {};
+    pendingTabScrollRef.current = null;
+    pendingTocJumpRef.current = null;
     setLocMenuOpen(false);
     setLocDownloadModalOpen(false);
     setLocShareModalOpen(false);
@@ -4319,7 +4425,7 @@ export function ServantDetailView({
   );
 
   useEffect(() => {
-    if ((section !== 'profile' && !cachedHasLoreKeys) || lore) return;
+    if ((!loreExpanded && !voicesExpanded && !cachedHasLoreKeys) || lore) return;
     const reqKey = `${id}:${wikiRegion}:${displayLang}`;
     if (loreReqKeyRef.current === reqKey) return;
     loreReqKeyRef.current = reqKey;
@@ -4348,7 +4454,7 @@ export function ServantDetailView({
         loreReqKeyRef.current = null;
       }
     };
-  }, [section, cachedHasLoreKeys, id, wikiRegion, displayLang, lore]);
+  }, [loreExpanded, voicesExpanded, cachedHasLoreKeys, id, wikiRegion, displayLang, lore]);
 
   const locOverlayEnabled = resolvedLoc?.override?.enabled !== false;
   const locPreferLocalAi = Boolean(resolvedLoc?.override?.preferLocalAi);
@@ -4670,6 +4776,7 @@ export function ServantDetailView({
       : t('wiki.aiTr.button', 'AI 翻译');
 
   useEffect(() => {
+    if (onHeaderMenuChange) return;
     if (!isActive || !onHeaderActionChange) return;
     if (!data || !needsAiTranslation) {
       onHeaderActionChange(undefined);
@@ -4683,6 +4790,7 @@ export function ServantDetailView({
     return () => onHeaderActionChange(undefined);
   }, [
     isActive,
+    onHeaderMenuChange,
     onHeaderActionChange,
     data,
     needsAiTranslation,
@@ -5033,7 +5141,7 @@ export function ServantDetailView({
     if (!data) return [];
     const seenUrls = new Set<string>();
     const raw: Array<{ label: string; url: string }> = [];
-    for (const p of [...data.portraits, ...data.costumes]) {
+    for (const p of [...(data.portraits ?? []), ...(data.costumes ?? [])]) {
       if (!p.url || seenUrls.has(p.url)) continue;
       seenUrls.add(p.url);
       raw.push(p);
@@ -5091,30 +5199,32 @@ export function ServantDetailView({
     [data, activeCombatForm, activeTrFields],
   );
 
-  // Sync dynamic form display name (e.g. True-Name Unlock pseudonym like 不夜城的Caster) to Mobile TopBar
+  // Sync resolved display name (including dynamic form displayName / translation) to Mobile TopBar & parent stack.
+  // Keep parent stack slot title intact while a child detail is pushed on top (`isActive` flips false); clear only on unmount or id change.
+  const onHeaderTitleChangeRef = useRef(onHeaderTitleChange);
+  onHeaderTitleChangeRef.current = onHeaderTitleChange;
   useEffect(() => {
-    if (!isActive || !onHeaderTitleChange) return;
-    const headerName =
-      activeCombatForm?.displayName && data
-        ? resolveServantDisplayName(data, activeCombatForm, activeTrFields)
-        : undefined;
-    onHeaderTitleChange(headerName || undefined);
-    return () => onHeaderTitleChange(undefined);
-  }, [isActive, onHeaderTitleChange, activeCombatForm, data, activeTrFields]);
+    if (!isActive || !onHeaderTitleChange || !data) return;
+    onHeaderTitleChange(shownSvtName || undefined);
+  }, [isActive, onHeaderTitleChange, data, shownSvtName]);
+  useEffect(() => {
+    return () => onHeaderTitleChangeRef.current?.(undefined);
+  }, [id]);
 
   const displayedNps = useMemo(() => {
     if (!data) return [];
-    if (!activeCombatForm) return data.noblePhantasms;
+    const nps = data.noblePhantasms ?? [];
+    if (!activeCombatForm) return nps;
     const allow = new Set(activeCombatForm.npIds);
-    const filtered = data.noblePhantasms.filter((n) => allow.has(n.id));
-    return filtered.length > 0 ? filtered : data.noblePhantasms;
+    const filtered = nps.filter((n) => allow.has(n.id));
+    return filtered.length > 0 ? filtered : nps;
   }, [data, activeCombatForm]);
 
   const groupedSkills = useMemo(() => {
     if (!data) return [];
     const allow = activeCombatForm ? new Set(activeCombatForm.skillIds) : null;
     const map = new Map<number, WikiSkillDetail[]>();
-    for (const sk of data.activeSkills) {
+    for (const sk of data.activeSkills ?? []) {
       if (allow && !allow.has(sk.id)) continue;
       const list = map.get(sk.slot) ?? [];
       list.push(sk);
@@ -5125,12 +5235,13 @@ export function ServantDetailView({
 
   const { displayedClassPassives, isPassiveOverwritten } = useMemo(() => {
     if (!data) return { displayedClassPassives: [] as WikiSkillDetail[], isPassiveOverwritten: false };
+    const basePassives = data.classPassives ?? [];
     const formPids = activeCombatForm?.classPassiveIds;
     if (!formPids || formPids.length === 0) {
-      return { displayedClassPassives: data.classPassives, isPassiveOverwritten: false };
+      return { displayedClassPassives: basePassives, isPassiveOverwritten: false };
     }
     const pool = new Map<number, WikiSkillDetail>();
-    for (const sk of data.classPassives) pool.set(sk.id, sk);
+    for (const sk of basePassives) pool.set(sk.id, sk);
     for (const grp of data.overwriteClassPassives ?? []) {
       for (const sk of grp.skills) pool.set(sk.id, sk);
     }
@@ -5138,9 +5249,9 @@ export function ServantDetailView({
       .map((pid) => pool.get(pid))
       .filter((sk): sk is WikiSkillDetail => Boolean(sk));
     if (resolved.length === 0) {
-      return { displayedClassPassives: data.classPassives, isPassiveOverwritten: false };
+      return { displayedClassPassives: basePassives, isPassiveOverwritten: false };
     }
-    const baseIds = data.classPassives.map((p) => p.id);
+    const baseIds = basePassives.map((p) => p.id);
     const sameAsBase =
       resolved.length === baseIds.length && resolved.every((p, idx) => p.id === baseIds[idx]);
     return { displayedClassPassives: resolved, isPassiveOverwritten: !sameAsBase };
@@ -5163,6 +5274,673 @@ export function ServantDetailView({
     );
   }, [data?.overwriteClassPassives, data?.combatForms]);
 
+  const dedupedAliases = useMemo(() => {
+    if (!data) return [];
+    const heroNames = new Set(
+      [shownSvtName, data.name, data.nameJp, data.nameEn]
+        .map((n) => normalizeCompareName(n))
+        .filter(Boolean),
+    );
+    const seenAlias = new Set<string>();
+    return (data.aliases ?? []).filter((al) => {
+      const key = normalizeCompareName(al);
+      if (!key || heroNames.has(key) || seenAlias.has(key)) return false;
+      seenAlias.add(key);
+      return true;
+    });
+  }, [data, shownSvtName]);
+
+  const hasBattlePoints = Boolean(
+    data?.battlePoints?.some((bp) => bp.phases && bp.phases.length > 0),
+  );
+  const hasNpOrBattlePoints = displayedNps.length > 0 || hasBattlePoints;
+  const hasClassPassivesOrFixed =
+    displayedClassPassives.length > 0 ||
+    Boolean(data?.extraPassivesFixed && data.extraPassivesFixed.length > 0);
+  const hasUnrepresentedOverwritePassives = unrepresentedOverwritePassives.length > 0;
+  const hasAppendSkills = Boolean(data && (data.appendSkills ?? []).length > 0);
+  const hasMainExtraPassives = Boolean(
+    data?.extraPassivesMain && data.extraPassivesMain.length > 0,
+  );
+  const hasEventExtraPassives = Boolean(
+    data?.extraPassivesEvent && data.extraPassivesEvent.length > 0,
+  );
+  const hasTotalMaterials = Boolean(
+    data && ((data.totalAscensionSkillMaterials ?? []).length > 0 || (data.totalQp ?? 0) > 0),
+  );
+  const hasAscensionMaterials = Boolean(data && (data.ascensionMaterials ?? []).length > 0);
+  const hasSkillMaterials = Boolean(data && (data.skillMaterials ?? []).length > 0);
+  const hasAppendMaterials = Boolean(data && (data.appendMaterials ?? []).length > 0);
+  const hasBondCe = Boolean(data?.bondCeId);
+  const hasTraits = Boolean(data && (data.traits ?? []).length > 0);
+  const hasAliases = dedupedAliases.length > 0;
+
+  const activeFormKey = activeCombatForm?.id ?? 'default';
+
+  const tocSkills = useMemo(
+    () =>
+      groupedSkills.map(([slot, versions]) => {
+        const sig = buildVersionSelectionSignature(versions);
+        const selKey = `${activeFormKey}:${slot}:${sig}`;
+        const sel = skillSelectionMap[selKey];
+        const defaultIdx = resolveDefaultSkillVersionIndex(versions);
+        const clampedIdx = sel
+          ? Math.min(Math.max(sel.versionIdx, 0), Math.max(versions.length - 1, 0))
+          : defaultIdx;
+        const sk = versions[clampedIdx] ?? versions[0];
+        if (!sk) return { slot, name: '' };
+        const variants = sk.nameVariants ?? [];
+        const variantIdx = sel?.nameVariantIdx ?? -1;
+        const activeVariant =
+          variantIdx >= 0 && variantIdx < variants.length ? variants[variantIdx] : null;
+        const name = activeVariant
+          ? pick(
+              `skill:${sk.id}:variant:${variantIdx}`,
+              activeVariant.name,
+              activeVariant.nameUntranslated,
+            )
+          : pick(`skill:${sk.id}:name`, sk.name, sk.nameUntranslated);
+        return { slot, name };
+      }),
+    [groupedSkills, activeFormKey, skillSelectionMap, pick],
+  );
+
+  const tocGroups = useMemo(
+    () =>
+      data
+        ? buildServantTocGroups({
+            hasNpOrBattlePoints,
+            skills: tocSkills,
+            hasClassPassivesOrFixed,
+            hasUnrepresentedOverwritePassives,
+            hasAppendSkills,
+            hasMainExtraPassives,
+            hasEventExtraPassives,
+            hasTotalMaterials,
+            hasAscensionMaterials,
+            hasSkillMaterials,
+            hasAppendMaterials,
+            hasBondCe,
+            hasTraits,
+            hasAliases,
+            t,
+          })
+        : [],
+    [
+      data,
+      hasNpOrBattlePoints,
+      tocSkills,
+      hasClassPassivesOrFixed,
+      hasUnrepresentedOverwritePassives,
+      hasAppendSkills,
+      hasMainExtraPassives,
+      hasEventExtraPassives,
+      hasTotalMaterials,
+      hasAscensionMaterials,
+      hasSkillMaterials,
+      hasAppendMaterials,
+      hasBondCe,
+      hasTraits,
+      hasAliases,
+      t,
+    ],
+  );
+
+  const handleOpenAiGrowthPlan = useCallback(() => {
+    if (!data) return;
+    const primaryNp = displayedNps[displayedNps.length - 1] ?? (data.noblePhantasms ?? [])[0];
+    const prompt = buildServantGrowthPlanPrompt({
+      servantId: data.id,
+      name: shownSvtName,
+      collectionNo: data.collectionNo,
+      rarity: data.rarity,
+      className: classNameDisplay(data.className),
+      region: wikiRegion,
+      npCard: primaryNp?.card ?? null,
+      npType: primaryNp?.npCategory ?? null,
+      totalQp: data.totalQp ?? 0,
+      topMaterials: (data.totalAscensionSkillMaterials ?? []).slice(0, 6).map((m) => ({
+        itemId: m.itemId,
+        name: m.name,
+        amount: m.amount,
+      })),
+      formLabel: activeCombatForm?.label ?? null,
+    });
+    useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
+  }, [data, displayedNps, shownSvtName, wikiRegion, activeCombatForm?.label]);
+
+  const handleOpenAiTeamAdvice = useCallback(() => {
+    if (!data) return;
+    const primaryNp = displayedNps[displayedNps.length - 1] ?? (data.noblePhantasms ?? [])[0];
+    const prompt = buildServantTeamAdvicePrompt({
+      servantId: data.id,
+      name: shownSvtName,
+      collectionNo: data.collectionNo,
+      rarity: data.rarity,
+      className: classNameDisplay(data.className),
+      region: wikiRegion,
+      npCard: primaryNp?.card ?? null,
+      npType: primaryNp?.npCategory ?? null,
+      atkMax: data.atkMax,
+      hpMax: data.hpMax,
+      formLabel: activeCombatForm?.label ?? null,
+    });
+    useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
+  }, [data, displayedNps, shownSvtName, wikiRegion, activeCombatForm?.label]);
+
+  const isCommunityLocActive =
+    activeCommunitySources.length > 0 && locOverlayEnabled && !locPreferLocalAi;
+
+  // Android TopBar TOC trigger registration
+  useEffect(() => {
+    if (showDesktopBack || !isActive || !onHeaderTocActionChange) return;
+    if (!data || tocGroups.length === 0) {
+      onHeaderTocActionChange(undefined);
+      return;
+    }
+    onHeaderTocActionChange({
+      ariaLabel: t('wiki.toc.openAria', '打开本页目录'),
+      active: tocMobileSheetOpen,
+      testId: 'wiki-detail-toc-mobile-btn',
+      onClick: () => {
+        setTocOpenSignal((n) => n + 1);
+        setTocMobileSheetOpen(true);
+      },
+    });
+    return () => onHeaderTocActionChange(undefined);
+  }, [showDesktopBack, isActive, onHeaderTocActionChange, data, tocGroups.length, tocMobileSheetOpen, t]);
+
+  // Android TopBar grouped auxiliary action menu (Ask AI, AI Translate, Community Loc)
+  useEffect(() => {
+    if (showDesktopBack || !isActive || !onHeaderMenuChange) return;
+    if (!data) {
+      onHeaderMenuChange(undefined);
+      return;
+    }
+    const groups: MobileSubHeaderMenuGroup[] = [
+      {
+        id: 'ai',
+        label: t('wiki.detailMenu.groupAi', '询问 AI'),
+        items: [
+          {
+            id: 'ai-growth',
+            label: t('wiki.aiEntry.servantGrowthPlan', '加入 AI 养成规划'),
+            icon: 'sparkles',
+            testId: 'wiki-servant-ai-growth-btn',
+            onSelect: handleOpenAiGrowthPlan,
+          },
+          {
+            id: 'ai-team',
+            label: t('wiki.aiEntry.servantTeamAdvice', '问 AI 配队与补强'),
+            icon: 'swords',
+            testId: 'wiki-servant-ai-team-btn',
+            onSelect: handleOpenAiTeamAdvice,
+          },
+        ],
+      },
+    ];
+    if (needsAiTranslation) {
+      const trItems: MobileSubHeaderMenuGroup['items'] = [
+        {
+          id: 'ai-tr-toggle',
+          label: translateBtnLabel,
+          icon: 'languages',
+          active: trActive,
+          disabled: translating,
+          onSelect: handleHeaderTranslateClick,
+        },
+      ];
+      if (hasCachedTr) {
+        trItems.push({
+          id: 'ai-tr-retranslate',
+          label: t('wiki.aiTr.retranslateTooltip', '重新 AI 翻译'),
+          icon: 'refresh',
+          disabled: translating,
+          onSelect: () => {
+            void runTranslate(true);
+          },
+        });
+      }
+      groups.push({
+        id: 'ai-translate',
+        label: t('wiki.detailMenu.groupAiTranslate', 'AI 翻译'),
+        items: trItems,
+      });
+    }
+    groups.push({
+      id: 'community-loc',
+      label: t('wiki.detailMenu.groupCommunityLoc', '社区汉化'),
+      items: [
+        {
+          id: 'loc-download',
+          label: t('wiki.loc.downloadForServant', '下载本从者汉化'),
+          icon: 'download',
+          active: isCommunityLocActive,
+          badge: isCommunityLocActive
+            ? t('wiki.detailMenu.communityActiveBadge', '已启用')
+            : undefined,
+          onSelect: () => setLocDownloadModalOpen(true),
+        },
+        {
+          id: 'loc-share',
+          label: t('wiki.loc.shareForServant', '分享本从者汉化'),
+          icon: 'share',
+          onSelect: () => setLocShareModalOpen(true),
+        },
+      ],
+    });
+    onHeaderMenuChange({
+      ariaLabel: t('wiki.detailMenu.askAiAria', '打开询问 AI 菜单'),
+      icon: 'ai',
+      testId: 'wiki-servant-mobile-actions-btn',
+      busy: translating,
+      active: trActive || isCommunityLocActive,
+      groups,
+    });
+    return () => onHeaderMenuChange(undefined);
+  }, [
+    showDesktopBack,
+    isActive,
+    onHeaderMenuChange,
+    data,
+    needsAiTranslation,
+    translateBtnLabel,
+    trActive,
+    translating,
+    hasCachedTr,
+    isCommunityLocActive,
+    handleOpenAiGrowthPlan,
+    handleOpenAiTeamAdvice,
+    handleHeaderTranslateClick,
+    runTranslate,
+    t,
+  ]);
+
+  const hasData = Boolean(data);
+  const hasCombatForms = Boolean(data?.combatForms && data.combatForms.length > 1);
+  const showPersistentTocRail = Boolean(showDesktopBack) && detailContainerWidth >= 1020;
+
+  // Observe desktop detail container width to toggle persistent right TOC rail (>= 1020px) vs popover
+  useEffect(() => {
+    if (!showDesktopBack || !hasData) return;
+    const el = detailRootRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.round(el.getBoundingClientRect().width);
+      if (w > 0) setDetailContainerWidth(w);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect?.width;
+      if (typeof w === 'number' && w > 0) {
+        setDetailContainerWidth(Math.round(w));
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [showDesktopBack, hasData]);
+
+  useEffect(() => {
+    if (showPersistentTocRail || !isActive) {
+      setTocPopoverOpen(false);
+    }
+    if (!isActive) {
+      setAskAiMenuOpen(false);
+      setLocMenuOpen(false);
+    }
+  }, [showPersistentTocRail, isActive]);
+
+  // Close desktop Ask AI dropdown on Escape or outside click
+  useEffect(() => {
+    if (!askAiMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target || askAiMenuRef.current?.contains(target)) return;
+      setAskAiMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setAskAiMenuOpen(false);
+      requestAnimationFrame(() => askAiTriggerRef.current?.focus({ preventScroll: true }));
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [askAiMenuOpen]);
+
+  // Close desktop Community Localization dropdown on Escape or outside click
+  useEffect(() => {
+    if (!locMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target || locMenuRef.current?.contains(target)) return;
+      setLocMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setLocMenuOpen(false);
+      requestAnimationFrame(() => locTriggerRef.current?.focus({ preventScroll: true }));
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [locMenuOpen]);
+
+  // Observe sticky Section Tabs height -> CSS var --wiki-detail-tabs-h on scroll container
+  useEffect(() => {
+    if (!hasData) return;
+    const tabsEl = stickyTabsRef.current;
+    const scrollEl = scrollRef.current;
+    if (!tabsEl || !scrollEl) return;
+    const syncTabsHeight = () => {
+      const h = Math.ceil(tabsEl.getBoundingClientRect().height);
+      if (h > 0) {
+        stickyTabsHeightRef.current = h;
+        scrollEl.style.setProperty('--wiki-detail-tabs-h', `${h}px`);
+      }
+    };
+    syncTabsHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncTabsHeight);
+    ro.observe(tabsEl);
+    return () => ro.disconnect();
+  }, [hasData, scrollRef, displayLang, showDesktopBack]);
+
+  // Observe sticky Multi-Form Switcher height (only active in combat tab when multi-form)
+  useEffect(() => {
+    if (!hasData || section !== 'combat' || !hasCombatForms) {
+      stickyFormHeightRef.current = 0;
+      return;
+    }
+    const formEl = stickyFormRef.current;
+    if (!formEl) {
+      stickyFormHeightRef.current = 0;
+      return;
+    }
+    const syncFormHeight = () => {
+      const h = Math.ceil(formEl.getBoundingClientRect().height);
+      stickyFormHeightRef.current = h > 0 ? h : 0;
+    };
+    syncFormHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncFormHeight);
+    ro.observe(formEl);
+    return () => {
+      ro.disconnect();
+      stickyFormHeightRef.current = 0;
+    };
+  }, [hasData, section, hasCombatForms, activeFormKey, displayLang]);
+
+  const updateScrollSpy = useCallback(() => {
+    const scrollEl = scrollRef.current;
+    if (!scrollEl || !isActive) return;
+    if (pendingTocJumpRef.current) return;
+    if (typeof performance !== 'undefined' && performance.now() < scrollSpySuppressUntilRef.current) {
+      return;
+    }
+    const anchorEls = Array.from(scrollEl.querySelectorAll<HTMLElement>('[data-wiki-anchor]'));
+    const anchors = anchorEls
+      .map((el) => ({
+        id: el.dataset.wikiAnchor ?? '',
+        top: getOffsetTopWithinScroll(scrollEl, el),
+      }))
+      .filter((a) => a.id.length > 0);
+
+    const tabsAnchorTop = tabsAnchorRef.current
+      ? Math.max(0, getOffsetTopWithinScroll(scrollEl, tabsAnchorRef.current))
+      : 0;
+    const tabsH =
+      stickyTabsRef.current?.getBoundingClientRect().height || stickyTabsHeightRef.current || 52;
+    const formH =
+      section === 'combat' && stickyFormRef.current
+        ? stickyFormRef.current.getBoundingClientRect().height || stickyFormHeightRef.current
+        : 0;
+    const stickyOffset = Math.ceil(tabsH + formH + 10);
+
+    const nextAnchor = computeActiveTocAnchor({
+      scrollTop: scrollEl.scrollTop,
+      clientHeight: scrollEl.clientHeight,
+      scrollHeight: scrollEl.scrollHeight,
+      tabsAnchorTop,
+      stickyOffset,
+      anchors,
+    });
+    setActiveAnchorId((prev) => (prev === nextAnchor ? prev : nextAnchor));
+  }, [isActive, scrollRef, section]);
+
+  const scheduleScrollSpy = useCallback(() => {
+    if (scrollSpyRafRef.current !== null) return;
+    scrollSpyRafRef.current = requestAnimationFrame(() => {
+      scrollSpyRafRef.current = null;
+      updateScrollSpy();
+    });
+  }, [updateScrollSpy]);
+
+  scheduleScrollSpyRef.current = scheduleScrollSpy;
+
+  useEffect(() => {
+    return () => {
+      if (scrollSpyRafRef.current !== null) {
+        cancelAnimationFrame(scrollSpyRafRef.current);
+        scrollSpyRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleScroll = useCallback(
+    (e: React.UIEvent<HTMLDivElement>) => {
+      baseHandleScroll(e);
+      if (isActive) {
+        tabScrollMapRef.current[section] = e.currentTarget.scrollTop;
+        scheduleScrollSpy();
+      }
+    },
+    [baseHandleScroll, isActive, section, scheduleScrollSpy],
+  );
+
+  // Re-evaluate scrollspy after tab / form / expandable layout changes
+  useEffect(() => {
+    if (!hasData || !isActive) return;
+    scheduleScrollSpy();
+  }, [
+    hasData,
+    isActive,
+    section,
+    activeFormKey,
+    overwritePassivesOpen,
+    mainExtraPassivesOpen,
+    eventExtraPassivesOpen,
+    loreExpanded,
+    voicesExpanded,
+    scheduleScrollSpy,
+  ]);
+
+  const handleTabSwitch = useCallback(
+    (nextTab: ServantDetailTab) => {
+      if (nextTab === section) return;
+      const scrollEl = scrollRef.current;
+      if (scrollEl) {
+        tabScrollMapRef.current[section] = scrollEl.scrollTop;
+        const anchorTop = tabsAnchorRef.current
+          ? Math.max(0, Math.round(getOffsetTopWithinScroll(scrollEl, tabsAnchorRef.current)))
+          : 0;
+        const saved = tabScrollMapRef.current[nextTab];
+        if (saved !== undefined) {
+          pendingTabScrollRef.current = saved;
+        } else if (scrollEl.scrollTop > anchorTop) {
+          pendingTabScrollRef.current = anchorTop;
+        } else {
+          pendingTabScrollRef.current = null;
+        }
+      } else {
+        pendingTabScrollRef.current = null;
+      }
+      pendingTocJumpRef.current = null;
+      scrollSpySuppressUntilRef.current = 0;
+      setSection(nextTab);
+    },
+    [section, scrollRef],
+  );
+
+  // Restore saved or section-top scroll position on normal tab switch
+  useLayoutEffect(() => {
+    if (pendingTocJumpRef.current) {
+      pendingTabScrollRef.current = null;
+      return;
+    }
+    const targetTop = pendingTabScrollRef.current;
+    if (targetTop === null) return;
+    pendingTabScrollRef.current = null;
+    const scrollEl = scrollRef.current;
+    if (!scrollEl) return;
+    const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+    const clamped = Math.max(0, Math.min(maxScroll, targetTop));
+    scrollEl.scrollTop = clamped;
+    syncScrollTop(clamped);
+    scheduleScrollSpy();
+  }, [section, scrollRef, syncScrollTop, scheduleScrollSpy]);
+
+  const handleTocSelect = useCallback(
+    (item: ServantTocItem) => {
+      setTocPopoverOpen(false);
+      setTocMobileSheetOpen(false);
+      const scrollEl = scrollRef.current;
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      if (item.tab === null || item.id === 'overview') {
+        pendingTocJumpRef.current = null;
+        pendingTabScrollRef.current = null;
+        setActiveAnchorId('overview');
+        if (scrollEl) {
+          if (typeof performance !== 'undefined') {
+            scrollSpySuppressUntilRef.current =
+              performance.now() + (prefersReducedMotion ? 60 : 380);
+          }
+          if (typeof scrollEl.scrollTo === 'function') {
+            scrollEl.scrollTo({
+              top: 0,
+              behavior: prefersReducedMotion ? 'auto' : 'smooth',
+            });
+          } else {
+            scrollEl.scrollTop = 0;
+          }
+          syncScrollTop(0);
+          tabScrollMapRef.current[section] = 0;
+        }
+        return;
+      }
+
+      if (scrollEl) {
+        tabScrollMapRef.current[section] = scrollEl.scrollTop;
+      }
+      pendingTabScrollRef.current = null;
+      pendingTocJumpRef.current = item.id;
+      setActiveAnchorId(item.id);
+
+      if (item.expandable === 'overwritePassives') setOverwritePassivesOpen(true);
+      else if (item.expandable === 'extraPassivesMain') setMainExtraPassivesOpen(true);
+      else if (item.expandable === 'extraPassivesEvent') setEventExtraPassivesOpen(true);
+      else if (item.expandable === 'lore') setLoreExpanded(true);
+      else if (item.expandable === 'voices') setVoicesExpanded(true);
+
+      if (item.tab !== section) {
+        setSection(item.tab);
+      }
+      setTocJumpNonce((n) => n + 1);
+    },
+    [section, scrollRef, syncScrollTop],
+  );
+
+  // Execute pending TOC anchor jump after tab switch and any expandable section mounts
+  useLayoutEffect(() => {
+    const targetId = pendingTocJumpRef.current;
+    if (!targetId) return;
+    const scrollEl = scrollRef.current;
+    if (!scrollEl) return;
+
+    let cancelled = false;
+    let rafId = 0;
+    const performJump = (attempt: number) => {
+      if (cancelled) return;
+      const anchorEls = scrollEl.querySelectorAll<HTMLElement>('[data-wiki-anchor]');
+      let targetEl: HTMLElement | null = null;
+      for (const el of anchorEls) {
+        if (el.dataset.wikiAnchor === targetId) {
+          targetEl = el;
+          break;
+        }
+      }
+      if (!targetEl) {
+        if (attempt < 4) {
+          rafId = requestAnimationFrame(() => performJump(attempt + 1));
+        } else {
+          pendingTocJumpRef.current = null;
+        }
+        return;
+      }
+      pendingTocJumpRef.current = null;
+      const tabsH =
+        stickyTabsRef.current?.getBoundingClientRect().height || stickyTabsHeightRef.current || 52;
+      const formH =
+        section === 'combat' && stickyFormRef.current
+          ? stickyFormRef.current.getBoundingClientRect().height || stickyFormHeightRef.current
+          : 0;
+      const stickyOffset = Math.ceil(tabsH + formH + 10);
+      const rawTop = getOffsetTopWithinScroll(scrollEl, targetEl);
+      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      const destination = Math.max(0, Math.min(maxScroll, Math.round(rawTop - stickyOffset)));
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (typeof performance !== 'undefined') {
+        scrollSpySuppressUntilRef.current =
+          performance.now() + (prefersReducedMotion ? 60 : 380);
+      }
+      setActiveAnchorId(targetId);
+      if (typeof scrollEl.scrollTo === 'function') {
+        scrollEl.scrollTo({
+          top: destination,
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        });
+      } else {
+        scrollEl.scrollTop = destination;
+      }
+      syncScrollTop(destination);
+      tabScrollMapRef.current[section] = destination;
+    };
+
+    rafId = requestAnimationFrame(() => performJump(0));
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [
+    tocJumpNonce,
+    section,
+    overwritePassivesOpen,
+    mainExtraPassivesOpen,
+    eventExtraPassivesOpen,
+    loreExpanded,
+    voicesExpanded,
+    scrollRef,
+    syncScrollTop,
+  ]);
+
   if (loading) {
     return (
       <div role="status" className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
@@ -5183,27 +5961,88 @@ export function ServantDetailView({
   }
 
   const activePortrait = allPortraits[portraitIdx] ?? allPortraits[0];
+  const resolvedBackLabel = backLabel || t('wiki.actions.backToList', '返回列表');
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-bg-primary">
+    <div ref={detailRootRef} className="flex h-full flex-col overflow-hidden bg-bg-primary">
       {showDesktopBack && onBack && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-border bg-bg-secondary/95 px-4 py-2 backdrop-blur-xs">
+        <div className="relative z-30 flex shrink-0 items-center gap-2 border-b border-border bg-bg-secondary/95 px-4 py-2 backdrop-blur-xs">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover"
+            title={resolvedBackLabel}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <ArrowLeft size={14} />
-            <span>{t('wiki.actions.backToList', '返回列表')}</span>
+            <ArrowLeft size={14} className="shrink-0" />
+            <span className="max-w-[220px] truncate">{resolvedBackLabel}</span>
           </button>
-          <span className="truncate text-sm font-semibold text-text-primary">{shownSvtName}</span>
-          <span className="ml-auto font-mono text-xs text-text-muted">No.{data.collectionNo}</span>
+          <span className="min-w-0 truncate text-sm font-semibold text-text-primary">{shownSvtName}</span>
+          <span className="ml-auto shrink-0 font-mono text-xs text-text-muted">No.{data.collectionNo}</span>
+          <div ref={askAiMenuRef} className="relative shrink-0">
+            <button
+              ref={askAiTriggerRef}
+              type="button"
+              data-testid="wiki-servant-ask-ai-menu-btn"
+              aria-haspopup="menu"
+              aria-expanded={askAiMenuOpen}
+              aria-label={t('wiki.detailMenu.askAiAria', '打开询问 AI 菜单')}
+              onClick={() => {
+                setAskAiMenuOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setLocMenuOpen(false);
+                    setTocPopoverOpen(false);
+                  }
+                  return next;
+                });
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-accent/35 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent transition hover:bg-accent/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Sparkles size={13} className="shrink-0" aria-hidden="true" />
+              <span>{t('wiki.detailMenu.askAi', '询问 AI')}</span>
+              <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
+            </button>
+            {askAiMenuOpen && (
+              <div
+                role="menu"
+                aria-label={t('wiki.detailMenu.askAi', '询问 AI')}
+                className="mxu-overlay-surface absolute right-0 top-full z-30 mt-1.5 w-52 overflow-hidden rounded-xl border border-border bg-bg-secondary py-1 text-xs shadow-xl"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="wiki-servant-ai-growth-btn"
+                  onClick={() => {
+                    setAskAiMenuOpen(false);
+                    handleOpenAiGrowthPlan();
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-text-primary hover:bg-bg-hover focus-visible:bg-bg-hover focus-visible:outline-none"
+                >
+                  <Sparkles size={13} className="shrink-0 text-accent" aria-hidden="true" />
+                  <span>{t('wiki.aiEntry.servantGrowthPlan', '加入 AI 养成规划')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="wiki-servant-ai-team-btn"
+                  onClick={() => {
+                    setAskAiMenuOpen(false);
+                    handleOpenAiTeamAdvice();
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-text-primary hover:bg-bg-hover focus-visible:bg-bg-hover focus-visible:outline-none"
+                >
+                  <Swords size={13} className="shrink-0 text-accent" aria-hidden="true" />
+                  <span>{t('wiki.aiEntry.servantTeamAdvice', '问 AI 配队与补强')}</span>
+                </button>
+              </div>
+            )}
+          </div>
           {needsAiTranslation && (
             <button
               type="button"
               disabled={translating}
               onClick={handleHeaderTranslateClick}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${
+              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${
                 trActive
                   ? 'border-accent bg-accent/15 text-accent'
                   : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
@@ -5220,18 +6059,30 @@ export function ServantDetailView({
               aria-label={t('wiki.aiTr.retranslateWithMissingTooltip', '重新 AI 翻译（含补译未翻条）')}
               title={t('wiki.aiTr.retranslateWithMissingTooltip', '重新 AI 翻译（含补译未翻条）')}
               onClick={() => void runTranslate(true)}
-              className="inline-flex items-center justify-center rounded-lg border border-border bg-bg-primary p-1.5 text-text-secondary hover:bg-bg-hover disabled:opacity-50"
+              className="inline-flex shrink-0 items-center justify-center rounded-lg border border-border bg-bg-primary p-1.5 text-text-secondary hover:bg-bg-hover disabled:opacity-50"
             >
               <RefreshCw size={13} className={translating ? 'animate-spin' : ''} />
             </button>
           )}
-          <div className="relative">
+          <div ref={locMenuRef} className="relative shrink-0">
             <button
+              ref={locTriggerRef}
               type="button"
-              onClick={() => setLocMenuOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={locMenuOpen}
+              onClick={() => {
+                setLocMenuOpen((v) => {
+                  const next = !v;
+                  if (next) {
+                    setAskAiMenuOpen(false);
+                    setTocPopoverOpen(false);
+                  }
+                  return next;
+                });
+              }}
               data-testid="servant-community-loc-btn"
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                activeCommunitySources.length > 0 && locOverlayEnabled && !locPreferLocalAi
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                isCommunityLocActive
                   ? 'border-teal-500/45 bg-teal-500/12 text-teal-700 dark:text-teal-300'
                   : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
               }`}
@@ -5241,89 +6092,90 @@ export function ServantDetailView({
               <ChevronDown size={12} />
             </button>
             {locMenuOpen && (
-              <div className="mxu-overlay-surface absolute right-0 top-full z-30 mt-1.5 w-48 overflow-hidden rounded-xl border border-border bg-bg-secondary py-1 shadow-xl text-xs">
+              <div
+                role="menu"
+                aria-label={t('wiki.loc.menuButton', '社区汉化')}
+                className="mxu-overlay-surface absolute right-0 top-full z-30 mt-1.5 w-48 overflow-hidden rounded-xl border border-border bg-bg-secondary py-1 text-xs shadow-xl"
+              >
                 <button
                   type="button"
+                  role="menuitem"
                   onClick={() => {
                     setLocMenuOpen(false);
                     setLocDownloadModalOpen(true);
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-text-primary hover:bg-bg-hover"
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-text-primary hover:bg-bg-hover focus-visible:bg-bg-hover focus-visible:outline-none"
                 >
-                  <Download size={13} className="text-accent shrink-0" />
+                  <Download size={13} className="shrink-0 text-accent" />
                   <span>{t('wiki.loc.downloadForServant', '下载本从者汉化')}</span>
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
                   onClick={() => {
                     setLocMenuOpen(false);
                     setLocShareModalOpen(true);
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-text-primary hover:bg-bg-hover"
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-text-primary hover:bg-bg-hover focus-visible:bg-bg-hover focus-visible:outline-none"
                 >
-                  <Share2 size={13} className="text-teal-600 dark:text-teal-400 shrink-0" />
+                  <Share2 size={13} className="shrink-0 text-teal-600 dark:text-teal-400" />
                   <span>{t('wiki.loc.shareForServant', '分享本从者汉化')}</span>
                 </button>
               </div>
             )}
           </div>
+          {!showPersistentTocRail && tocGroups.length > 0 && (
+            <div className="relative shrink-0">
+              <button
+                ref={tocDesktopTriggerRef}
+                type="button"
+                data-testid="wiki-detail-toc-desktop-btn"
+                aria-haspopup="dialog"
+                aria-expanded={tocPopoverOpen}
+                aria-label={t('wiki.toc.openAria', '打开本页目录')}
+                onClick={() => {
+                  setTocPopoverOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setAskAiMenuOpen(false);
+                      setLocMenuOpen(false);
+                      setTocOpenSignal((n) => n + 1);
+                    }
+                    return next;
+                  });
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  tocPopoverOpen
+                    ? 'border-accent bg-accent/15 text-accent'
+                    : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+                }`}
+              >
+                <ListTree size={13} className="shrink-0" aria-hidden="true" />
+                <span>{t('wiki.toc.button', '目录')}</span>
+              </button>
+              <ServantTocDesktopPopover
+                open={tocPopoverOpen}
+                groups={tocGroups}
+                activeTab={section}
+                activeAnchorId={activeAnchorId}
+                openSignal={tocOpenSignal}
+                triggerRef={tocDesktopTriggerRef}
+                onSelect={handleTocSelect}
+                onClose={() => setTocPopoverOpen(false)}
+              />
+            </div>
+          )}
         </div>
       )}
 
       <ServantFieldLocalizationContext.Provider value={fieldLocCtxValue}>
+      <div className="flex min-h-0 flex-1 overflow-hidden">
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="min-h-0 flex-1 overflow-y-auto pb-8"
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto pb-8"
       >
       <div className="mx-auto max-w-5xl space-y-4 p-3.5 sm:p-5">
-        {/* Compact / Android Action Menu Entry for Community Localization (§8 #3) */}
-        {!showDesktopBack && (
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setLocMenuOpen((v) => !v)}
-                data-testid="servant-community-loc-btn-compact"
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                  activeCommunitySources.length > 0 && locOverlayEnabled && !locPreferLocalAi
-                    ? 'border-teal-500/45 bg-teal-500/12 text-teal-700 dark:text-teal-300'
-                    : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
-                }`}
-              >
-                <Globe size={13} />
-                <span>{t('wiki.loc.menuButton', '社区汉化')}</span>
-                <ChevronDown size={12} />
-              </button>
-              {locMenuOpen && (
-                <div className="mxu-overlay-surface absolute right-0 top-full z-30 mt-1.5 w-48 overflow-hidden rounded-xl border border-border bg-bg-secondary py-1 shadow-xl text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLocMenuOpen(false);
-                      setLocDownloadModalOpen(true);
-                    }}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-text-primary hover:bg-bg-hover"
-                  >
-                    <Download size={13} className="text-accent shrink-0" />
-                    <span>{t('wiki.loc.downloadForServant', '下载本从者汉化')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLocMenuOpen(false);
-                      setLocShareModalOpen(true);
-                    }}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-text-primary hover:bg-bg-hover"
-                  >
-                    <Share2 size={13} className="text-teal-600 dark:text-teal-400 shrink-0" />
-                    <span>{t('wiki.loc.shareForServant', '分享本从者汉化')}</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
 
         {/* Collapsible Community Localization Provenance Bar (§8 #3) */}
         {(activeCommunitySources.length > 0 || !locOverlayEnabled || locPreferLocalAi) && (() => {
@@ -5566,11 +6418,16 @@ export function ServantDetailView({
                     <span className={`text-xs font-bold ${rarityTextClass(data.rarity)}`}>
                       {'★'.repeat(Math.max(0, data.rarity))}
                     </span>
-                    {data.obtain && (
-                      <span className="rounded-full bg-accent/12 px-2 py-0.5 text-[10px] font-medium text-accent">
-                        {obtainLabel(data.obtain)}
-                      </span>
-                    )}
+                    {(() => {
+                      if (!data.obtain?.trim()) return null;
+                      const obtainText = obtainLabel(data.obtain);
+                      if (!obtainText || obtainText === '—') return null;
+                      return (
+                        <span className="rounded-full bg-accent/12 px-2 py-0.5 text-[10px] font-medium text-accent">
+                          {obtainText}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <h2 className="mt-0.5 text-lg font-bold leading-tight text-text-primary">
                     {shownSvtName}
@@ -5594,14 +6451,14 @@ export function ServantDetailView({
                   <span className="font-semibold text-text-secondary">
                     {t('wiki.servant.commandCards', '指令卡配置')}
                   </span>
-                  {data.cardHits.Extra ? (
+                  {data.cardHits?.Extra ? (
                     <span className="font-mono text-text-muted">EX {data.cardHits.Extra} Hits</span>
                   ) : null}
                 </div>
                 <div className="grid grid-cols-5 gap-1.5">
-                  {data.cards.map((c, idx) => {
+                  {(data.cards ?? []).map((c, idx) => {
                     const cm = cardMeta(c);
-                    const hits = data.cardHits[cm.label];
+                    const hits = data.cardHits?.[cm.label];
                     return (
                       <span
                         key={idx}
@@ -5689,7 +6546,7 @@ export function ServantDetailView({
               </div>
 
               {/* 6-Parameter Bar (Mooncell Signature) */}
-              {Object.keys(data.params).length > 0 && (
+              {Object.keys(data.params ?? {}).length > 0 && (
                 <div className="grid grid-cols-6 gap-1">
                   {(
                     [
@@ -5715,98 +6572,54 @@ export function ServantDetailView({
               )}
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 border-t border-border/80 bg-bg-tertiary/30 px-4 py-2.5">
-            <button
-              type="button"
-              data-testid="wiki-servant-ai-growth-btn"
-              onClick={() => {
-                const primaryNp = displayedNps[displayedNps.length - 1] ?? data.noblePhantasms[0];
-                const prompt = buildServantGrowthPlanPrompt({
-                  servantId: data.id,
-                  name: shownSvtName,
-                  collectionNo: data.collectionNo,
-                  rarity: data.rarity,
-                  className: classNameDisplay(data.className),
-                  region: wikiRegion,
-                  npCard: primaryNp?.card ?? null,
-                  npType: primaryNp?.npCategory ?? null,
-                  totalQp: data.totalQp,
-                  topMaterials: data.totalAscensionSkillMaterials.slice(0, 6).map((m) => ({
-                    itemId: m.itemId,
-                    name: m.name,
-                    amount: m.amount,
-                  })),
-                  formLabel: activeCombatForm?.label ?? null,
-                });
-                useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
-              }}
-              className="inline-flex min-h-[40px] sm:min-h-[34px] items-center justify-center gap-1.5 rounded-xl accent-action px-3.5 py-1.5 text-xs font-semibold shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <Sparkles size={14} className="shrink-0" />
-              <span>{t('wiki.aiEntry.servantGrowthPlan')}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="wiki-servant-ai-team-btn"
-              onClick={() => {
-                const primaryNp = displayedNps[displayedNps.length - 1] ?? data.noblePhantasms[0];
-                const prompt = buildServantTeamAdvicePrompt({
-                  servantId: data.id,
-                  name: shownSvtName,
-                  collectionNo: data.collectionNo,
-                  rarity: data.rarity,
-                  className: classNameDisplay(data.className),
-                  region: wikiRegion,
-                  npCard: primaryNp?.card ?? null,
-                  npType: primaryNp?.npCategory ?? null,
-                  atkMax: data.atkMax,
-                  hpMax: data.hpMax,
-                  formLabel: activeCombatForm?.label ?? null,
-                });
-                useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
-              }}
-              className="inline-flex min-h-[40px] sm:min-h-[34px] items-center justify-center gap-1.5 rounded-xl border border-accent/35 bg-accent/10 px-3.5 py-1.5 text-xs font-semibold text-accent transition hover:bg-accent/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <Swords size={14} className="shrink-0" />
-              <span>{t('wiki.aiEntry.servantTeamAdvice')}</span>
-            </button>
-          </div>
         </section>
 
-        {/* Section Switcher (scrolls away naturally; form switcher below sticks instead when present) */}
+        {/* 0-height Anchor Sentinel right above Sticky Section Tabs */}
+        <div ref={tabsAnchorRef} className="h-0" aria-hidden="true" />
+
+        {/* Sticky Section Tabs Bar */}
         <div
-          role="tablist"
-          className="flex gap-1.5 rounded-xl border border-border bg-bg-secondary p-1"
+          ref={stickyTabsRef}
+          className="sticky top-0 z-20 !mt-0 -mx-3.5 border-b border-border/80 bg-bg-primary/95 px-3.5 py-2 backdrop-blur-xs sm:-mx-5 sm:px-5"
         >
-          {[
-            { id: 'combat' as const, label: t('wiki.servant.tabCombat', '宝具与技能'), icon: Swords },
-            { id: 'materials' as const, label: t('wiki.servant.tabMaterials', '再临与素材'), icon: Package },
-            { id: 'profile' as const, label: t('wiki.servant.tabProfile', '资料与语音'), icon: BookOpen },
-          ].map(({ id: tabId, label, icon: Icon }) => (
-            <button
-              key={tabId}
-              type="button"
-              role="tab"
-              aria-selected={section === tabId}
-              onClick={() => setSection(tabId)}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
-                section === tabId
-                  ? 'accent-action shadow-xs'
-                  : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
-              }`}
-            >
-              <Icon size={14} />
-              <span>{label}</span>
-            </button>
-          ))}
+          <div
+            role="tablist"
+            className="flex gap-1.5 rounded-xl border border-border bg-bg-secondary p-1"
+          >
+            {[
+              { id: 'combat' as const, label: t('wiki.servant.tabCombat', '宝具与技能'), icon: Swords },
+              { id: 'materials' as const, label: t('wiki.servant.tabMaterials', '再临与素材'), icon: Package },
+              { id: 'profile' as const, label: t('wiki.servant.tabProfile', '资料与语音'), icon: BookOpen },
+            ].map(({ id: tabId, label, icon: Icon }) => (
+              <button
+                key={tabId}
+                type="button"
+                role="tab"
+                aria-selected={section === tabId}
+                onClick={() => handleTabSwitch(tabId)}
+                className={`flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  section === tabId
+                    ? 'accent-action shadow-xs'
+                    : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                }`}
+              >
+                <Icon size={14} className="shrink-0" aria-hidden="true" />
+                <span className="truncate">{label}</span>
+              </button>
+            ))}
+          </div>
         </div>
 
-        {/* Section 1: Combat (Sticky Form Switcher + NP + Active Skills + Passives + Append) */}
+        {/* Section 1: Combat (Sticky Form Switcher below Tabs + NP + Active Skills + Passives + Append) */}
         {section === 'combat' && (
           <div className="space-y-4">
             {/* Mooncell-style Universal Sticky Combat Form / True-Name Switcher */}
             {data.combatForms && data.combatForms.length > 1 && (
-              <div className="sticky top-0 z-20 -mx-3.5 border-b border-border/80 bg-bg-primary/95 px-3.5 py-2 backdrop-blur-xs sm:-mx-5 sm:px-5">
+              <div
+                ref={stickyFormRef}
+                style={{ top: 'var(--wiki-detail-tabs-h, 52px)' }}
+                className="sticky z-10 -mx-3.5 border-b border-border/80 bg-bg-primary/95 px-3.5 py-2 backdrop-blur-xs sm:-mx-5 sm:px-5"
+              >
                 <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-accent/25 bg-accent/6 p-1.5">
                   <span className="px-1.5 text-[11px] font-bold text-accent">
                     {t('wiki.servant.formSwitch', '形态切换')}
@@ -5833,7 +6646,7 @@ export function ServantDetailView({
             )}
 
             {displayedNps.length > 0 && (
-              <div className="space-y-2">
+              <div data-wiki-anchor="combat:np" className="space-y-2">
                 <h3 className="px-1 text-xs font-bold uppercase tracking-wider text-text-secondary">
                   {t('wiki.servant.noblePhantasm', '宝具')}
                 </h3>
@@ -5848,8 +6661,10 @@ export function ServantDetailView({
                 <BattlePointPhaseTable battlePoints={data.battlePoints} />
               </div>
             )}
-            {displayedNps.length === 0 && data.battlePoints && data.battlePoints.length > 0 && (
-              <BattlePointPhaseTable battlePoints={data.battlePoints} />
+            {displayedNps.length === 0 && hasBattlePoints && (
+              <div data-wiki-anchor="combat:np">
+                <BattlePointPhaseTable battlePoints={data.battlePoints} />
+              </div>
             )}
 
             {groupedSkills.length > 0 && (
@@ -5857,21 +6672,31 @@ export function ServantDetailView({
                 <h3 className="px-1 text-xs font-bold uppercase tracking-wider text-text-secondary">
                   {t('wiki.servant.activeSkills', '保有技能')}
                 </h3>
-                {groupedSkills.map(([slot, versions]) => (
-                  <GroupedActiveSkillCard
-                    key={`${data.id}-${wikiRegion}-${activeCombatForm?.id ?? 'default'}-${slot}`}
-                    slot={slot}
-                    versions={versions}
-                    trFields={activeTrFields}
-                    untranslatedFields={data.untranslatedFields}
-                  />
-                ))}
+                {groupedSkills.map(([slot, versions]) => {
+                  const sig = buildVersionSelectionSignature(versions);
+                  const selKey = `${activeFormKey}:${slot}:${sig}`;
+                  return (
+                    <GroupedActiveSkillCard
+                      key={`${data.id}-${wikiRegion}-${activeCombatForm?.id ?? 'default'}-${slot}`}
+                      slot={slot}
+                      versions={versions}
+                      trFields={activeTrFields}
+                      untranslatedFields={data.untranslatedFields}
+                      anchorId={`combat:skill:${slot}`}
+                      onSelectionChange={(versionIdx, nameVariantIdx) => {
+                        setSkillSelectionMap((prev) => ({
+                          ...prev,
+                          [selKey]: { versionIdx, nameVariantIdx },
+                        }));
+                      }}
+                    />
+                  );
+                })}
               </div>
             )}
 
-            {(displayedClassPassives.length > 0 ||
-              (data.extraPassivesFixed && data.extraPassivesFixed.length > 0)) && (
-              <div className="space-y-2">
+            {hasClassPassivesOrFixed && (
+              <div data-wiki-anchor="combat:passives" className="space-y-2">
                 <div className="flex flex-wrap items-center gap-2 px-1">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-text-secondary">
                     {t('wiki.servant.classPassives', '职阶技能（被动）')}
@@ -5895,74 +6720,79 @@ export function ServantDetailView({
                     />
                   ))}
                 </div>
+              </div>
+            )}
 
-                {unrepresentedOverwritePassives.length > 0 && (
-                  <div className="overflow-hidden rounded-xl border border-border bg-bg-secondary">
-                    <button
-                      type="button"
-                      onClick={() => setOverwritePassivesOpen((v) => !v)}
-                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-semibold text-text-secondary hover:bg-bg-hover"
-                    >
-                      <span>
-                        {t('wiki.servant.overwritePassivesHeader', {
-                          defaultValue: '形态 / 灵衣覆盖被动（{{count}} 组，互斥替换）',
-                          count: unrepresentedOverwritePassives.length,
-                        })}
-                      </span>
-                      <ChevronDown
-                        size={14}
-                        className={`shrink-0 transition-transform ${overwritePassivesOpen ? 'rotate-180' : ''}`}
-                      />
-                    </button>
-                    {overwritePassivesOpen && (
-                      <div className="space-y-2.5 border-t border-border/70 p-3">
-                        {unrepresentedOverwritePassives.map((grp) => {
-                          const shownGrpLabel = pick(
-                            `overwriteGroup:${grp.key}:label`,
-                            grp.label,
-                            grp.labelUntranslated,
-                          );
-                          const labelHasAsc = /灵基|再临|ascension/i.test(shownGrpLabel);
-                          const labelHasCostume = /灵衣|costume/i.test(shownGrpLabel);
-                          return (
-                            <div key={grp.key} className="space-y-1.5 rounded-lg border border-border/70 bg-bg-primary/70 p-2.5">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-[11px] font-bold text-accent">{shownGrpLabel}</span>
-                                {!labelHasAsc && grp.ascensions && grp.ascensions.length > 0 && (
-                                  <span className="rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary">
-                                    {t('wiki.servant.ascensionStages', {
-                                      defaultValue: '再临 {{stages}}',
-                                      stages: grp.ascensions.join('/'),
-                                    })}
-                                  </span>
-                                )}
-                                {!labelHasCostume && grp.costumeIds && grp.costumeIds.length > 0 && (
-                                  <span className="rounded bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
-                                    {t('wiki.servant.costumeOnly', '灵衣限定')}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="space-y-1.5">
-                                {grp.skills.map((osk) => (
-                                  <OverwritePassiveSkillCard
-                                    key={`${grp.key}-${osk.id}`}
-                                    skill={osk}
-                                    pick={pick}
-                                  />
-                                ))}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
+            {hasUnrepresentedOverwritePassives && (
+              <div
+                data-wiki-anchor="combat:overwrite-passives"
+                className="overflow-hidden rounded-xl border border-border bg-bg-secondary"
+              >
+                <button
+                  type="button"
+                  aria-expanded={overwritePassivesOpen}
+                  onClick={() => setOverwritePassivesOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-semibold text-text-secondary hover:bg-bg-hover"
+                >
+                  <span>
+                    {t('wiki.servant.overwritePassivesHeader', {
+                      defaultValue: '形态 / 灵衣覆盖被动（{{count}} 组，互斥替换）',
+                      count: unrepresentedOverwritePassives.length,
+                    })}
+                  </span>
+                  <ChevronDown
+                    size={14}
+                    className={`shrink-0 transition-transform ${overwritePassivesOpen ? 'rotate-180' : ''}`}
+                  />
+                </button>
+                {overwritePassivesOpen && (
+                  <div className="space-y-2.5 border-t border-border/70 p-3">
+                    {unrepresentedOverwritePassives.map((grp) => {
+                      const shownGrpLabel = pick(
+                        `overwriteGroup:${grp.key}:label`,
+                        grp.label,
+                        grp.labelUntranslated,
+                      );
+                      const labelHasAsc = /灵基|再临|ascension/i.test(shownGrpLabel);
+                      const labelHasCostume = /灵衣|costume/i.test(shownGrpLabel);
+                      return (
+                        <div key={grp.key} className="space-y-1.5 rounded-lg border border-border/70 bg-bg-primary/70 p-2.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-bold text-accent">{shownGrpLabel}</span>
+                            {!labelHasAsc && grp.ascensions && grp.ascensions.length > 0 && (
+                              <span className="rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary">
+                                {t('wiki.servant.ascensionStages', {
+                                  defaultValue: '再临 {{stages}}',
+                                  stages: grp.ascensions.join('/'),
+                                })}
+                              </span>
+                            )}
+                            {!labelHasCostume && grp.costumeIds && grp.costumeIds.length > 0 && (
+                              <span className="rounded bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                                {t('wiki.servant.costumeOnly', '灵衣限定')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="space-y-1.5">
+                            {grp.skills.map((osk) => (
+                              <OverwritePassiveSkillCard
+                                key={`${grp.key}-${osk.id}`}
+                                skill={osk}
+                                pick={pick}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
             )}
 
-            {data.appendSkills.length > 0 && (() => {
-              const appendSummaries = data.appendSkills.map((sk) =>
+            {(data.appendSkills ?? []).length > 0 && (() => {
+              const appendList = data.appendSkills ?? [];
+              const appendSummaries = appendList.map((sk) =>
                 sk.unlockCondition?.summary
                   ? pick(
                       `append:${sk.id}:unlock`,
@@ -5972,19 +6802,19 @@ export function ServantDetailView({
                   : '',
               );
               const sharedAppendUnlock =
-                data.appendSkills.length >= 2 &&
+                appendList.length >= 2 &&
                 Boolean(appendSummaries[0]) &&
                 appendSummaries.every((s) => s === appendSummaries[0]) &&
-                data.appendSkills.every(
+                appendList.every(
                   (sk) => formatUnlockReleaseDates(sk.unlockCondition).length === 0,
                 )
                   ? appendSummaries[0]
                   : null;
               return (
-                <div className="space-y-2">
+                <div data-wiki-anchor="combat:append" className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-text-secondary">
-                      {t('wiki.servant.appendSkills', '附加技能（Append）')}
+                      {t('wiki.servant.appendSkills', '附加技能')}
                     </h3>
                     {sharedAppendUnlock && (
                       <span className="rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
@@ -5996,7 +6826,7 @@ export function ServantDetailView({
                     )}
                   </div>
                   <div className="space-y-2">
-                    {data.appendSkills.map((sk, idx) => (
+                    {appendList.map((sk, idx) => (
                       <AppendSkillCard
                         key={sk.id}
                         skill={sk}
@@ -6011,9 +6841,13 @@ export function ServantDetailView({
             })()}
 
             {data.extraPassivesMain && data.extraPassivesMain.length > 0 && (
-              <div className="overflow-hidden rounded-xl border border-border bg-bg-secondary">
+              <div
+                data-wiki-anchor="combat:extra-passives-main"
+                className="overflow-hidden rounded-xl border border-border bg-bg-secondary"
+              >
                 <button
                   type="button"
+                  aria-expanded={mainExtraPassivesOpen}
                   onClick={() => setMainExtraPassivesOpen((v) => !v)}
                   className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-xs font-bold text-text-secondary hover:bg-bg-hover"
                 >
@@ -6044,9 +6878,13 @@ export function ServantDetailView({
             )}
 
             {data.extraPassivesEvent && data.extraPassivesEvent.length > 0 && (
-              <div className="overflow-hidden rounded-xl border border-border bg-bg-secondary">
+              <div
+                data-wiki-anchor="combat:extra-passives-event"
+                className="overflow-hidden rounded-xl border border-border bg-bg-secondary"
+              >
                 <button
                   type="button"
+                  aria-expanded={eventExtraPassivesOpen}
                   onClick={() => setEventExtraPassivesOpen((v) => !v)}
                   className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-xs font-bold text-text-secondary hover:bg-bg-hover"
                 >
@@ -6081,39 +6919,52 @@ export function ServantDetailView({
         {/* Section 2: Ascension & Skill Materials */}
         {section === 'materials' && (
           <div className="space-y-4">
-            <section className="rounded-2xl border border-border bg-bg-secondary p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
-                <h3 className="text-xs font-bold text-text-primary">
-                  {t('wiki.servant.totalMaterialsTitle', '满破 + 310（三技能满级）所需素材总计')}
-                </h3>
-                <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-xs font-bold text-amber-600 dark:text-amber-400">
-                  {t('wiki.servant.totalQp', {
-                    defaultValue: '总计 {{qp}} QP',
-                    qp: formatQp(data.totalQp),
-                  })}
-                </span>
-              </div>
-              <MaterialBadgeGrid
-                items={data.totalAscensionSkillMaterials}
-                onOpenItem={(itemId) => onOpenDetail({ kind: 'item', id: itemId })}
-              />
-            </section>
+            {hasTotalMaterials && (
+              <section
+                data-wiki-anchor="materials:total"
+                className="rounded-2xl border border-border bg-bg-secondary p-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
+                  <h3 className="text-xs font-bold text-text-primary">
+                    {t('wiki.servant.totalMaterialsTitle', '满破 + 310（三技能满级）所需素材总计')}
+                  </h3>
+                  <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-xs font-bold text-amber-600 dark:text-amber-400">
+                    {t('wiki.servant.totalQp', {
+                      defaultValue: '总计 {{qp}} QP',
+                      qp: formatQp(data.totalQp),
+                    })}
+                  </span>
+                </div>
+                <MaterialBadgeGrid
+                  items={data.totalAscensionSkillMaterials ?? []}
+                  onOpenItem={(itemId) => onOpenDetail({ kind: 'item', id: itemId })}
+                />
+              </section>
+            )}
 
             <UpgradeTable
+              anchorId="materials:ascension"
               title={t('wiki.servant.ascensionTableTitle', '灵基再临（突破 1 → 4）')}
-              stages={data.ascensionMaterials}
+              stages={data.ascensionMaterials ?? []}
               onOpenItem={(itemId) => onOpenDetail({ kind: 'item', id: itemId })}
             />
             <UpgradeTable
+              anchorId="materials:skill"
               title={t('wiki.servant.skillTableTitle', '保有技能强化（单技能 Lv.1 → 10）')}
-              stages={data.skillMaterials}
+              stages={data.skillMaterials ?? []}
               onOpenItem={(itemId) => onOpenDetail({ kind: 'item', id: itemId })}
             />
             <UpgradeTable
+              anchorId="materials:append"
               title={t('wiki.servant.appendTableTitle', '附加技能强化（单技能 Lv.1 → 10）')}
-              stages={data.appendMaterials}
+              stages={data.appendMaterials ?? []}
               onOpenItem={(itemId) => onOpenDetail({ kind: 'item', id: itemId })}
             />
+            {!hasTotalMaterials && !hasAscensionMaterials && !hasSkillMaterials && !hasAppendMaterials && (
+              <section className="rounded-2xl border border-border bg-bg-secondary p-4 text-center text-xs text-text-muted">
+                {t('wiki.detail.none', '无')}
+              </section>
+            )}
           </div>
         )}
 
@@ -6121,7 +6972,10 @@ export function ServantDetailView({
         {section === 'profile' && (
           <div className="space-y-4">
             {data.bondCeId && (
-              <section className="rounded-2xl border border-border bg-bg-secondary p-3.5">
+              <section
+                data-wiki-anchor="profile:bond-ce"
+                className="rounded-2xl border border-border bg-bg-secondary p-3.5"
+              >
                 <h3 className="mb-2 text-xs font-bold text-text-secondary">
                   {t('wiki.servant.bondCeTitle', '专属羁绊礼装')}
                 </h3>
@@ -6152,13 +7006,16 @@ export function ServantDetailView({
               </section>
             )}
 
-            {data.traits.length > 0 && (
-              <section className="rounded-2xl border border-border bg-bg-secondary p-3.5">
+            {(data.traits ?? []).length > 0 && (
+              <section
+                data-wiki-anchor="profile:traits"
+                className="rounded-2xl border border-border bg-bg-secondary p-3.5"
+              >
                 <h3 className="mb-2.5 text-xs font-bold text-text-secondary">
                   {t('wiki.servant.traitsHeader', '特性标签（点击带下划线特性可反查从者与敌人）')}
                 </h3>
                 <div className="flex flex-wrap gap-1.5">
-                  {data.traits.map((tr, i) => {
+                  {(data.traits ?? []).map((tr, i) => {
                     const shownTrait = pick(`trait:${i}`, tr);
                     const traitItem = data.traitItems?.[i];
                     const traitId = traitItem && traitItem.id > 0 ? traitItem.id : 0;
@@ -6203,38 +7060,26 @@ export function ServantDetailView({
               </section>
             )}
 
-            {(() => {
-              const heroNames = new Set(
-                [shownSvtName, data.name, data.nameJp, data.nameEn]
-                  .map((n) => normalizeCompareName(n))
-                  .filter(Boolean),
-              );
-              const seenAlias = new Set<string>();
-              const dedupedAliases = data.aliases.filter((al) => {
-                const key = normalizeCompareName(al);
-                if (!key || heroNames.has(key) || seenAlias.has(key)) return false;
-                seenAlias.add(key);
-                return true;
-              });
-              if (dedupedAliases.length === 0) return null;
-              return (
-                <section className="rounded-2xl border border-border bg-bg-secondary p-3.5">
-                  <h3 className="mb-2 text-xs font-bold text-text-secondary">
-                    {t('wiki.servant.aliasesTitle', '常用称呼 / 译名')}
-                  </h3>
-                  <div className="flex flex-wrap gap-1.5">
-                    {dedupedAliases.map((al, i) => (
-                      <span
-                        key={`${al}-${i}`}
-                        className="rounded-lg bg-bg-tertiary/70 px-2 py-0.5 text-xs text-text-secondary"
-                      >
-                        {al}
-                      </span>
-                    ))}
-                  </div>
-                </section>
-              );
-            })()}
+            {hasAliases && (
+              <section
+                data-wiki-anchor="profile:aliases"
+                className="rounded-2xl border border-border bg-bg-secondary p-3.5"
+              >
+                <h3 className="mb-2 text-xs font-bold text-text-secondary">
+                  {t('wiki.servant.aliasesTitle', '常用称呼 / 译名')}
+                </h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {dedupedAliases.map((al, i) => (
+                    <span
+                      key={`${al}-${i}`}
+                      className="rounded-lg bg-bg-tertiary/70 px-2 py-0.5 text-xs text-text-secondary"
+                    >
+                      {al}
+                    </span>
+                  ))}
+                </div>
+              </section>
+            )}
 
             {data.mcLink && (
               <section className="flex items-center justify-between rounded-2xl border border-border bg-bg-secondary px-3.5 py-3 text-xs">
@@ -6261,7 +7106,10 @@ export function ServantDetailView({
             )}
 
             {/* Collapsible Bond Profiles (资料 1~6, collapsed by default) */}
-            <section className="rounded-2xl border border-border bg-bg-secondary overflow-hidden">
+            <section
+              data-wiki-anchor="profile:lore"
+              className="rounded-2xl border border-border bg-bg-secondary overflow-hidden"
+            >
               <button
                 type="button"
                 aria-expanded={loreExpanded}
@@ -6360,7 +7208,10 @@ export function ServantDetailView({
             </section>
 
             {/* Collapsible MyRoom & Servant Voices (collapsed by default) */}
-            <section className="rounded-2xl border border-border bg-bg-secondary overflow-hidden">
+            <section
+              data-wiki-anchor="profile:voices"
+              className="rounded-2xl border border-border bg-bg-secondary overflow-hidden"
+            >
               <button
                 type="button"
                 aria-expanded={voicesExpanded}
@@ -6507,6 +7358,15 @@ export function ServantDetailView({
         )}
       </div>
       </div>
+      {showPersistentTocRail && tocGroups.length > 0 && (
+        <ServantTocRail
+          groups={tocGroups}
+          activeTab={section}
+          activeAnchorId={activeAnchorId}
+          onSelect={handleTocSelect}
+        />
+      )}
+      </div>
       </ServantFieldLocalizationContext.Provider>
 
       {lightboxUrl && allPortraits.length > 0 && (
@@ -6528,8 +7388,8 @@ export function ServantDetailView({
           open={voiceModelPanelOpen}
           onClose={() => setVoiceModelPanelOpen(false)}
           ariaLabel={t('wiki.voiceModal.modelManagerDialogAria')}
-          backdropClassName="bg-black/65"
-          panelClassName="max-w-4xl max-h-[88vh] bg-bg-primary"
+          mobileVariant="sheet"
+          panelClassName="max-w-4xl bg-bg-primary"
         >
           <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
             <Suspense
@@ -6587,6 +7447,18 @@ export function ServantDetailView({
           collectionNo={data.collectionNo}
           nameJp={data.nameJp}
           nameCn={shownSvtName}
+        />
+      )}
+
+      {!showDesktopBack && tocGroups.length > 0 && (
+        <ServantTocMobileSheet
+          open={tocMobileSheetOpen}
+          groups={tocGroups}
+          activeTab={section}
+          activeAnchorId={activeAnchorId}
+          openSignal={tocOpenSignal}
+          onSelect={handleTocSelect}
+          onClose={() => setTocMobileSheetOpen(false)}
         />
       )}
     </div>
@@ -6790,9 +7662,11 @@ export function CeDetailView({
   id,
   onOpenDetail,
   onBack,
+  backLabel,
   showDesktopBack,
   isActive = true,
   onHeaderActionChange,
+  onHeaderTitleChange,
 }: { id: number } & DetailNavProps) {
   const { t, i18n: uiI18n } = useTranslation('fgaa');
   const displayLang = uiI18n.language;
@@ -6842,6 +7716,19 @@ export function CeDetailView({
     entityLabel: t('wiki.nav.craftEssencesShort', '礼装'),
   });
 
+  const shownCeName = data ? pick('ce:name', data.name) : '';
+  const onCeHeaderTitleChangeRef = useRef(onHeaderTitleChange);
+  onCeHeaderTitleChangeRef.current = onHeaderTitleChange;
+
+  useEffect(() => {
+    if (!isActive || !onHeaderTitleChange || !data) return;
+    onHeaderTitleChange(shownCeName || undefined);
+  }, [isActive, onHeaderTitleChange, data, shownCeName]);
+
+  useEffect(() => {
+    return () => onCeHeaderTitleChangeRef.current?.(undefined);
+  }, [id]);
+
   if (loading) {
     return (
       <div role="status" className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
@@ -6858,7 +7745,7 @@ export function CeDetailView({
     );
   }
 
-  const shownCeName = pick('ce:name', data.name);
+  const resolvedBackLabel = backLabel || t('wiki.actions.backToList', '返回列表');
   const shownCeProfile = pick('ce:profile', data.profile);
   const shownBondSvtName = data.bondSvtName
     ? pick('ce:bondSvtName', data.bondSvtName)
@@ -6871,12 +7758,13 @@ export function CeDetailView({
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover"
+            title={resolvedBackLabel}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <ArrowLeft size={14} />
-            <span>{t('wiki.actions.backToList', '返回列表')}</span>
+            <ArrowLeft size={14} className="shrink-0" />
+            <span className="max-w-[220px] truncate">{resolvedBackLabel}</span>
           </button>
-          <span className="truncate text-sm font-semibold">{shownCeName}</span>
+          <span className="min-w-0 truncate text-sm font-semibold">{shownCeName}</span>
           {needsAiTranslation && (
             <button
               type="button"
@@ -6948,8 +7836,11 @@ export function CeDetailView({
                   {ceCategoryLabel(data.category)}
                 </span>
                 {(() => {
+                  if (!data.obtain?.trim()) return null;
                   const obtainText = obtainLabel(data.obtain);
-                  if (!obtainText || obtainText === ceCategoryLabel(data.category)) return null;
+                  if (!obtainText || obtainText === '—' || obtainText === ceCategoryLabel(data.category)) {
+                    return null;
+                  }
                   return (
                     <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[10px] text-text-secondary">
                       {obtainText}
@@ -7098,9 +7989,11 @@ export function ItemDetailView({
   id,
   onOpenDetail,
   onBack,
+  backLabel,
   showDesktopBack,
   isActive = true,
   onHeaderActionChange,
+  onHeaderTitleChange,
 }: { id: number } & DetailNavProps) {
   const { t, i18n: uiI18n } = useTranslation('fgaa');
   const displayLang = uiI18n.language;
@@ -7173,6 +8066,19 @@ export function ItemDetailView({
     });
   }, [data, filterText, servantById]);
 
+  const shownItemName = data ? pick('item:name', data.name) : '';
+  const onItemHeaderTitleChangeRef = useRef(onHeaderTitleChange);
+  onItemHeaderTitleChangeRef.current = onHeaderTitleChange;
+
+  useEffect(() => {
+    if (!isActive || !onHeaderTitleChange || !data) return;
+    onHeaderTitleChange(shownItemName || undefined);
+  }, [isActive, onHeaderTitleChange, data, shownItemName]);
+
+  useEffect(() => {
+    return () => onItemHeaderTitleChangeRef.current?.(undefined);
+  }, [id]);
+
   if (loading) {
     return (
       <div role="status" className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
@@ -7189,8 +8095,8 @@ export function ItemDetailView({
     );
   }
 
+  const resolvedBackLabel = backLabel || t('wiki.actions.backToList', '返回列表');
   const grandTotal = data.usedBy.reduce((acc, u) => acc + u.total, 0);
-  const shownItemName = pick('item:name', data.name);
   const shownItemDetail = pick('item:detail', data.detail);
 
   return (
@@ -7200,12 +8106,13 @@ export function ItemDetailView({
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover"
+            title={resolvedBackLabel}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <ArrowLeft size={14} />
-            <span>{t('wiki.actions.backToList', '返回列表')}</span>
+            <ArrowLeft size={14} className="shrink-0" />
+            <span className="max-w-[220px] truncate">{resolvedBackLabel}</span>
           </button>
-          <span className="truncate text-sm font-semibold">{shownItemName}</span>
+          <span className="min-w-0 truncate text-sm font-semibold">{shownItemName}</span>
           {needsAiTranslation && (
             <button
               type="button"
@@ -7406,9 +8313,11 @@ export function ItemDetailView({
 export function MysticCodeDetailView({
   id,
   onBack,
+  backLabel,
   showDesktopBack,
   isActive = true,
   onHeaderActionChange,
+  onHeaderTitleChange,
 }: { id: number } & DetailNavProps) {
   const { t, i18n: uiI18n } = useTranslation('fgaa');
   const displayLang = uiI18n.language;
@@ -7459,6 +8368,19 @@ export function MysticCodeDetailView({
     entityLabel: t('wiki.nav.mysticCodes', '魔术礼装'),
   });
 
+  const shownMcName = data ? pick('mc:name', data.name) : '';
+  const onMcHeaderTitleChangeRef = useRef(onHeaderTitleChange);
+  onMcHeaderTitleChangeRef.current = onHeaderTitleChange;
+
+  useEffect(() => {
+    if (!isActive || !onHeaderTitleChange || !data) return;
+    onHeaderTitleChange(shownMcName || undefined);
+  }, [isActive, onHeaderTitleChange, data, shownMcName]);
+
+  useEffect(() => {
+    return () => onMcHeaderTitleChangeRef.current?.(undefined);
+  }, [id]);
+
   if (loading) {
     return (
       <div role="status" className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
@@ -7475,6 +8397,7 @@ export function MysticCodeDetailView({
     );
   }
 
+  const resolvedBackLabel = backLabel || t('wiki.actions.backToList', '返回列表');
   const figure = gender === 'female' ? data.figureFemale || data.figureMale : data.figureMale || data.figureFemale;
   const mcFigures: Array<{ id: 'female' | 'male'; label: string; url: string }> = [
     ...(data.figureFemale
@@ -7488,7 +8411,6 @@ export function MysticCodeDetailView({
     0,
     mcFigures.findIndex((f) => f.url === figure),
   );
-  const shownMcName = pick('mc:name', data.name);
   const shownMcDetail = pick('mc:detail', data.detail);
 
   return (
@@ -7498,12 +8420,13 @@ export function MysticCodeDetailView({
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover"
+            title={resolvedBackLabel}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <ArrowLeft size={14} />
-            <span>{t('wiki.actions.backToList', '返回列表')}</span>
+            <ArrowLeft size={14} className="shrink-0" />
+            <span className="max-w-[220px] truncate">{resolvedBackLabel}</span>
           </button>
-          <span className="truncate text-sm font-semibold">{shownMcName}</span>
+          <span className="min-w-0 truncate text-sm font-semibold">{shownMcName}</span>
           {needsAiTranslation && (
             <button
               type="button"
@@ -7657,9 +8580,11 @@ export function MysticCodeDetailView({
 export function CommandCodeDetailView({
   id,
   onBack,
+  backLabel,
   showDesktopBack,
   isActive = true,
   onHeaderActionChange,
+  onHeaderTitleChange,
 }: { id: number } & DetailNavProps) {
   const { t, i18n: uiI18n } = useTranslation('fgaa');
   const displayLang = uiI18n.language;
@@ -7711,6 +8636,19 @@ export function CommandCodeDetailView({
     entityLabel: t('wiki.nav.commandCodes', '指令纹章'),
   });
 
+  const shownCcName = data ? pick('cc:name', data.name) : '';
+  const onCcHeaderTitleChangeRef = useRef(onHeaderTitleChange);
+  onCcHeaderTitleChangeRef.current = onHeaderTitleChange;
+
+  useEffect(() => {
+    if (!isActive || !onHeaderTitleChange || !data) return;
+    onHeaderTitleChange(shownCcName || undefined);
+  }, [isActive, onHeaderTitleChange, data, shownCcName]);
+
+  useEffect(() => {
+    return () => onCcHeaderTitleChangeRef.current?.(undefined);
+  }, [id]);
+
   if (loading) {
     return (
       <div role="status" className="flex h-full items-center justify-center gap-2 p-8 text-sm text-text-secondary">
@@ -7727,7 +8665,7 @@ export function CommandCodeDetailView({
     );
   }
 
-  const shownCcName = pick('cc:name', data.name);
+  const resolvedBackLabel = backLabel || t('wiki.actions.backToList', '返回列表');
   const shownCcComment = pick('cc:comment', data.comment);
   const ccImageUrl = !portraitFailed && data.portrait ? data.portrait : data.icon || null;
 
@@ -7738,12 +8676,13 @@ export function CommandCodeDetailView({
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover"
+            title={resolvedBackLabel}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <ArrowLeft size={14} />
-            <span>{t('wiki.actions.backToList', '返回列表')}</span>
+            <ArrowLeft size={14} className="shrink-0" />
+            <span className="max-w-[220px] truncate">{resolvedBackLabel}</span>
           </button>
-          <span className="truncate text-sm font-semibold">{shownCcName}</span>
+          <span className="min-w-0 truncate text-sm font-semibold">{shownCcName}</span>
           {needsAiTranslation && (
             <button
               type="button"

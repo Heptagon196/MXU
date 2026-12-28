@@ -18,10 +18,70 @@ class RecordingNameArgs { var name = "" }
 class SkillValidationArgs { var command = "" }
 
 @InvokeArg
-class FgaPauseArgs { var instanceId = ""; var nativeTaskId = 0L; var paused = false }
+class FgaPauseArgs {
+    var instanceId = ""
+    var nativeTaskId = 0L
+    var paused = false
+    var commandId: String? = null
+    var runId: String? = null
+    var controlEpoch: Long? = null
+}
 
 @InvokeArg
-class FgaStopAfterRunArgs { var instanceId = ""; var nativeTaskId = 0L; var enabled = false }
+class FgaStopAfterRunArgs {
+    var instanceId = ""
+    var nativeTaskId = 0L
+    var enabled = false
+    var commandId: String? = null
+    var runId: String? = null
+    var controlEpoch: Long? = null
+}
+
+@InvokeArg
+class FgaStagePatchArgs {
+    var instanceId = ""
+    var nativeTaskId = 0L
+    var commandId = ""
+    var runId = ""
+    var controlEpoch = 0L
+    var patchId = ""
+    var sha256 = ""
+}
+
+@InvokeArg
+class FgaCancelPatchArgs {
+    var instanceId = ""
+    var nativeTaskId = 0L
+    var commandId = ""
+    var runId = ""
+    var controlEpoch = 0L
+    var patchId: String? = null
+}
+
+@InvokeArg
+class RawJsonPayloadArgs {
+    var payloadJson = "{}"
+}
+
+@InvokeArg
+class LanDiscoveryWindowArgs {
+    var deviceId = ""
+    var deviceName = ""
+    var port = 12702
+    var acceptingPairRequests = false
+    var advertise = true
+    var browsePeers = true
+    var durationMs = LanDiscoveryHelper.DEFAULT_WINDOW_MS
+}
+
+@InvokeArg
+class RemoteSessionBadgeArgs {
+    var active = false
+    var role = "observer"
+    var peerName: String? = null
+    var sessionId: String? = null
+    var instanceId: String? = null
+}
 
 @InvokeArg
 class SystemThemeArgs { var dark = false }
@@ -30,7 +90,16 @@ class SystemThemeArgs { var dark = false }
 class NativeReleaseArgs { var generation = 0L }
 
 @InvokeArg
-class VirtualDisplayArgs { var width = 1280; var height = 720; var density = 160; var generation = 0L; var compatibleOnly = false }
+class VirtualDisplayArgs { var width = 1280; var height = 720; var density = 0; var generation = 0L; var compatibleOnly = false }
+
+@InvokeArg
+class WebViewReclaimEnabledArgs { var enabled = true }
+
+@InvokeArg
+class WebViewReclaimBlockedArgs {
+    var blocked = false
+    var reason: String? = null
+}
 
 @InvokeArg
 class VirtualGameArgs { var generation = 0L; var packageName = "" }
@@ -83,6 +152,11 @@ class OverlayServerArgs {
 }
 
 @InvokeArg
+class OverlayAppearanceArgs {
+    var payload = ""
+}
+
+@InvokeArg
 class LocalShizukuStartArgs {
     var preferredTier: Int? = null
     var foregroundAppGuardEnabled: Boolean? = null
@@ -114,20 +188,176 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
     fun setFgaStopAfterRun(invoke: Invoke) {
         try {
             val args = invoke.parseArgs(FgaStopAfterRunArgs::class.java)
-            check(NativeFgaBridge.setStopAfterRun(args.instanceId, args.nativeTaskId, args.enabled)) {
-                "FGA battle is no longer available for runtime control"
+            val payload = org.json.JSONObject()
+                .put("instanceId", args.instanceId)
+                .put("nativeTaskId", args.nativeTaskId)
+                .put("enabled", args.enabled)
+                .apply {
+                    args.commandId?.let { put("commandId", it) }
+                    args.runId?.let { put("runId", it) }
+                    args.controlEpoch?.let { put("controlEpoch", it) }
+                }
+            val result = JSObject(NativeFgaBridge.setFgaStopAfterRunDirectJson(payload.toString()))
+            check(result.optBoolean("accepted", false)) {
+                result.optString("reason").ifEmpty { "FGA battle is no longer available for runtime control" }
             }
-            invoke.resolve()
+            invoke.resolve(result)
         } catch (error: Exception) { invoke.reject(error.message) }
     }
     @Command
     fun setFgaPaused(invoke: Invoke) {
         try {
             val args = invoke.parseArgs(FgaPauseArgs::class.java)
-            check(NativeFgaBridge.setPaused(args.instanceId, args.nativeTaskId, args.paused)) {
-                "FGA task is no longer available for pause control"
+            val payload = org.json.JSONObject()
+                .put("instanceId", args.instanceId)
+                .put("nativeTaskId", args.nativeTaskId)
+                .put("paused", args.paused)
+                .apply {
+                    args.commandId?.let { put("commandId", it) }
+                    args.runId?.let { put("runId", it) }
+                    args.controlEpoch?.let { put("controlEpoch", it) }
+                }
+            val result = JSObject(NativeFgaBridge.setFgaPausedDirectJson(payload.toString()))
+            check(result.optBoolean("accepted", false)) {
+                result.optString("reason").ifEmpty { "FGA task is no longer available for pause control" }
             }
-            invoke.resolve()
+            invoke.resolve(result)
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun stageBattlePatch(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(FgaStagePatchArgs::class.java)
+            val payload = org.json.JSONObject()
+                .put("instanceId", args.instanceId)
+                .put("nativeTaskId", args.nativeTaskId)
+                .put("commandId", args.commandId)
+                .put("runId", args.runId)
+                .put("controlEpoch", args.controlEpoch)
+                .put("patchId", args.patchId)
+                .put("sha256", args.sha256)
+            invoke.resolve(JSObject(NativeFgaBridge.stageBattlePatchDirectJson(payload.toString())))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun cancelStagedPatch(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(FgaCancelPatchArgs::class.java)
+            val payload = org.json.JSONObject()
+                .put("instanceId", args.instanceId)
+                .put("nativeTaskId", args.nativeTaskId)
+                .put("commandId", args.commandId)
+                .put("runId", args.runId)
+                .put("controlEpoch", args.controlEpoch)
+                .apply { args.patchId?.let { put("patchId", it) } }
+            invoke.resolve(JSObject(NativeFgaBridge.cancelStagedPatchDirectJson(payload.toString())))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun validateBattleConfig(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
+            invoke.resolve(JSObject(NativeFgaBridge.validateBattleConfigDirectJson(args.payloadJson)))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun validateRun(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
+            invoke.resolve(JSObject(NativeFgaBridge.validateRunDirectJson(args.payloadJson)))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun validateBattlePatch(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
+            invoke.resolve(JSObject(NativeFgaBridge.validateBattlePatchDirectJson(args.payloadJson)))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun validateNavPacks(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
+            invoke.resolve(JSObject(NativeFgaBridge.validateNavPacksDirectJson(args.payloadJson)))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun buildNavCatalog(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
+            invoke.resolve(JSObject(NativeFgaBridge.buildNavCatalogDirectJson(args.payloadJson)))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun navAuthoringSeed(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
+            invoke.resolve(JSObject(NativeFgaBridge.navAuthoringSeedDirectJson(args.payloadJson)))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun navAuthoringCalibrate(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
+            invoke.resolve(JSObject(NativeFgaBridge.navAuthoringCalibrateDirectJson(args.payloadJson)))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun navAuthoringReplay(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
+            invoke.resolve(JSObject(NativeFgaBridge.navAuthoringReplayDirectJson(args.payloadJson)))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun navAuthoringExport(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
+            invoke.resolve(JSObject(NativeFgaBridge.navAuthoringExportDirectJson(args.payloadJson)))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun startLanDiscoveryWindow(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(LanDiscoveryWindowArgs::class.java)
+            val payload = org.json.JSONObject()
+                .put("deviceId", args.deviceId)
+                .put("deviceName", args.deviceName)
+                .put("port", args.port)
+                .put("acceptingPairRequests", args.acceptingPairRequests)
+                .put("advertise", args.advertise)
+                .put("browsePeers", args.browsePeers)
+                .put("durationMs", args.durationMs)
+            invoke.resolve(JSObject(NativeFgaBridge.startLanDiscoveryWindowDirectJson(payload.toString())))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun stopLanDiscoveryWindow(invoke: Invoke) {
+        try {
+            invoke.resolve(JSObject(NativeFgaBridge.stopLanDiscoveryWindowDirectJson()))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun lanDiscoveryStatus(invoke: Invoke) {
+        try {
+            invoke.resolve(JSObject(NativeFgaBridge.lanDiscoveryStatusDirectJson()))
+        } catch (error: Exception) { invoke.reject(error.message) }
+    }
+    @Command
+    fun updateRemoteSessionBadge(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(RemoteSessionBadgeArgs::class.java)
+            val payload = org.json.JSONObject()
+                .put("active", args.active)
+                .put("role", args.role)
+                .apply {
+                    args.peerName?.let { put("peerName", it) }
+                    args.sessionId?.let { put("sessionId", it) }
+                    args.instanceId?.let { put("instanceId", it) }
+                }
+            val err = NativeFgaBridge.updateRemoteSessionBadgeJson(payload.toString())
+            check(err.isEmpty()) { err }
+            invoke.resolve(JSObject().put("ok", true))
         } catch (error: Exception) { invoke.reject(error.message) }
     }
     @Command
@@ -199,7 +429,7 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
                 args.width = maxOf(metrics.widthPixels, metrics.heightPixels)
                 args.height = minOf(metrics.widthPixels, metrics.heightPixels)
             }
-            args.density = metrics.densityDpi
+            args.density = metrics.densityDpi.coerceIn(120, 480)
         }
         Thread { try { invoke.resolve(VirtualDisplaySession.create(args.width, args.height, args.density, args.compatibleOnly)) }
             catch (error: Exception) { invoke.reject(error.message) } }.start()
@@ -246,6 +476,22 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
     fun shizukuRequest(invoke: Invoke) { activity.runOnUiThread {
         try { invoke.resolve(ShizukuAccess.request()) } catch (error: Exception) { invoke.reject(error.message) }
     } }
+    @Command
+    fun openShizukuApp(invoke: Invoke) {
+        activity.runOnUiThread {
+            try {
+                val intent = activity.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                if (intent == null) {
+                    invoke.resolve(JSObject().put("opened", false).put("installed", false))
+                    return@runOnUiThread
+                }
+                activity.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                invoke.resolve(JSObject().put("opened", true).put("installed", true))
+            } catch (error: Exception) {
+                invoke.reject(error.message ?: "Unable to open Shizuku")
+            }
+        }
+    }
     override fun load(webView: android.webkit.WebView) {
         NativeFgaBridge.install(activity.applicationContext)
     }
@@ -461,15 +707,19 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun nativeControllerConfig(invoke: Invoke) {
-        activity.runOnUiThread {
+        val ctx = activity.applicationContext
+        val nativeLibDir = activity.applicationInfo.nativeLibraryDir
+        Thread({
             try {
                 val resolved = NativeFgaBridge.resolveNativeControllerConfig(
-                    context = activity.applicationContext,
-                    nativeLibDir = activity.applicationInfo.nativeLibraryDir,
+                    context = ctx,
+                    nativeLibDir = nativeLibDir,
                 )
                 invoke.resolve(JSObject(resolved.toString()))
-            } catch (error: Exception) { invoke.reject(error.message) }
-        }
+            } catch (error: Exception) {
+                invoke.reject(error.message)
+            }
+        }, "FGAA native controller config").start()
     }
     @Command
     fun libraryDirectory(invoke: Invoke) {
@@ -652,6 +902,42 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
             } catch (error: Exception) {
                 invoke.reject(error.message)
             }
+        }
+    }
+
+    @Command
+    fun webViewReclaimStatus(invoke: Invoke) {
+        try {
+            val status = BattleMemoryLifecycleRuntime.statusJson(activity.applicationContext)
+            invoke.resolve(JSObject(status.toString()))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to read WebView reclaim status")
+        }
+    }
+
+    @Command
+    fun setWebViewReclaimEnabled(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(WebViewReclaimEnabledArgs::class.java)
+            val status = BattleMemoryLifecycleRuntime.setEnabled(activity.applicationContext, args.enabled)
+            invoke.resolve(JSObject(status.toString()))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to update WebView reclaim preference")
+        }
+    }
+
+    @Command
+    fun setWebViewReclaimBlocked(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(WebViewReclaimBlockedArgs::class.java)
+            val status = BattleMemoryLifecycleRuntime.setFrontendBlocked(
+                context = activity.applicationContext,
+                blocked = args.blocked,
+                reason = args.reason,
+            )
+            invoke.resolve(JSObject(status.toString()))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to update WebView reclaim guard")
         }
     }
 
@@ -927,6 +1213,18 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(JSObject().put("server", server))
         } catch (error: Exception) {
             invoke.reject(error.message ?: "Unable to update overlay server")
+        }
+    }
+
+    @Command
+    fun setOverlayAppearance(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(OverlayAppearanceArgs::class.java)
+            OverlayAppearance.updateFromJson(activity.applicationContext, args.payload)
+            RunControlsCoordinator.refresh()
+            invoke.resolve(JSObject().put("ok", true))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to update overlay appearance")
         }
     }
 

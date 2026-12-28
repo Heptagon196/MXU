@@ -89,7 +89,13 @@ fn show_notification(_app: &AppHandle, title: &str, body: &str) -> Result<(), St
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn show_notification(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
-    app.notification()
+    #[cfg(target_os = "android")]
+    if !super::utils::is_webview_emit_ready() {
+        return Err("Android Activity/WebView is reclaimed or detached; skipped notification plugin".into());
+    }
+    let target = super::utils::active_app_handle(app);
+    target
+        .notification()
         .builder()
         .title(title)
         .body(body)

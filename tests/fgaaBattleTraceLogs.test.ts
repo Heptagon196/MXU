@@ -38,6 +38,8 @@ test('Five-locale coreUi bundles contain identical non-empty globals.battleTrace
   ] as const;
 
   for (const [locale, bundle] of locales) {
+    assert.match(bundle.globals.battleTrace.debugModeHint, /384 MiB/);
+    assert.match(bundle.globals.battleTrace.hint, /384 MiB/);
     const keys = Object.keys(bundle.globals.battleTrace).sort();
     assert.deepEqual(keys, expectedKeys, `Missing/extra globals.battleTrace keys in ${locale}`);
     for (const key of expectedKeys) {

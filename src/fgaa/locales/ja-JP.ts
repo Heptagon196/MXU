@@ -12,6 +12,10 @@ import { wikiLocJaJP } from './ja-JP/wikiLoc';
 import { laplaceJaJP } from './ja-JP/laplace';
 import { coreUiJaJP } from './ja-JP/coreUi';
 import { updatesJaJP } from './ja-JP/updates';
+import { stressTestJaJP } from './ja-JP/stressTest';
+import { telemetryJaJP } from './ja-JP/telemetry';
+import { agentConsoleJaJP } from './ja-JP/agentConsole';
+import { navigationJaJP } from './ja-JP/navigation';
 
 const bundles: readonly Record<string, unknown>[] = [
   base,
@@ -28,6 +32,10 @@ const bundles: readonly Record<string, unknown>[] = [
   laplaceJaJP,
   coreUiJaJP,
   updatesJaJP,
+  stressTestJaJP,
+  telemetryJaJP,
+  agentConsoleJaJP,
+  navigationJaJP,
 ];
 
 export default bundles;

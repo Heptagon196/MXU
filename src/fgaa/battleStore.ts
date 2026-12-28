@@ -38,8 +38,64 @@ function notifyBattleEntriesDeleted(deletedIds: string[]): void {
   }
 }
 
+/**
+ * Reconciles an externally updated `battle-library.json` from disk against the current in-memory
+ * store (Issue #24):
+ * - When `dirty === false`, adopts the fresh disk library directly.
+ * - When `dirty === true`, preserves locally modified or newly added unsaved entries while
+ *   merging external disk updates for entries the user has not locally modified.
+ */
+export function reconcileDiskBattleLibrary(
+  current: BattleLibrary,
+  baseline: BattleLibrary,
+  disk: BattleLibrary,
+  dirty: boolean,
+): BattleLibrary {
+  if (!dirty) {
+    return disk;
+  }
+  const baselineJson = new Map(baseline.entries.map((entry) => [entry.id, JSON.stringify(entry.data)]));
+  const currentById = new Map(current.entries.map((entry) => [entry.id, entry]));
+  const merged: BattleEntry[] = [];
+  const includedIds = new Set<string>();
+
+  for (const diskEntry of disk.entries) {
+    const baseStr = baselineJson.get(diskEntry.id);
+    const diskStr = JSON.stringify(diskEntry.data);
+    const localEntry = currentById.get(diskEntry.id);
+
+    if (localEntry) {
+      const localStr = JSON.stringify(localEntry.data);
+      const locallyModified = baseStr === undefined || localStr !== baseStr;
+      merged.push(locallyModified ? localEntry : diskEntry);
+      includedIds.add(diskEntry.id);
+    } else if (baseStr !== undefined && baseStr === diskStr) {
+      // User deleted this entry locally and disk has not modified it externally -> keep deleted.
+      continue;
+    } else {
+      // Entry was newly added or externally updated on disk -> include fresh disk entry.
+      merged.push(diskEntry);
+      includedIds.add(diskEntry.id);
+    }
+  }
+
+  for (const localEntry of current.entries) {
+    if (includedIds.has(localEntry.id)) continue;
+    const baseStr = baselineJson.get(localEntry.id);
+    const localStr = JSON.stringify(localEntry.data);
+    // Keep unsaved newly added entries or entries that were locally edited before external removal.
+    if (baseStr === undefined || localStr !== baseStr) {
+      merged.push(localEntry);
+      includedIds.add(localEntry.id);
+    }
+  }
+
+  return { version: 1, entries: merged };
+}
+
 interface BattleState {
   library: BattleLibrary;
+  diskBaseline: BattleLibrary;
   selectedId: string | null;
   dirty: boolean;
   error: string | null;
@@ -57,6 +113,7 @@ interface BattleState {
   restoreDraft(): void;
   save(): Promise<void>;
   retry(): Promise<void>;
+  reloadFromDiskIfChanged(): Promise<boolean>;
   exportForSync(): BattleLibrary;
   applySyncedLibrary(next: BattleLibrary): Promise<void>;
   applyBatchMerge(ops: BattleStoreBatchMergeOps): BattleStoreBatchMergeResult;
@@ -70,12 +127,111 @@ function read() {
     return { library: { version: 1 as const, entries: [] }, error: String(error), blocked: true };
   }
 }
+export interface DiskBattleReloaderDeps {
+  isEnabled: () => boolean;
+  readRaw: () => Promise<string | null>;
+  isLoaded: () => boolean;
+  currentRevision: () => string | null;
+  adoptRevision: (raw: string | null) => void;
+  getMutationEpoch: () => number;
+  getState: () => {
+    loading: boolean;
+    saving: boolean;
+    library: BattleLibrary;
+    diskBaseline: BattleLibrary;
+    selectedId: string | null;
+    dirty: boolean;
+  };
+  applyState: (next: {
+    library: BattleLibrary;
+    diskBaseline: BattleLibrary;
+    selectedId: string | null;
+    blocked: boolean;
+    error: string | null;
+  }) => void;
+}
+
+/**
+ * Single-flight, epoch-guarded disk reloader for `battle-library.json` (Issue #24).
+ * Prevents concurrent `readRaw()` calls and ensures a stale pre-save read can never
+ * overwrite a concurrent `save()`, `applySyncedLibrary()`, or `retry()` mutation.
+ */
+export function createDiskBattleReloader(deps: DiskBattleReloaderDeps): () => Promise<boolean> {
+  let activeReload: Promise<boolean> | null = null;
+
+  return () => {
+    if (activeReload) {
+      return activeReload;
+    }
+    const initial = deps.getState();
+    if (!deps.isEnabled() || initial.loading || initial.saving) {
+      return Promise.resolve(false);
+    }
+    const expectedEpoch = deps.getMutationEpoch();
+    const expectedRevision = deps.currentRevision();
+    const wasLoaded = deps.isLoaded();
+
+    let run: Promise<boolean> | undefined;
+    run = (async () => {
+      try {
+        const source = await deps.readRaw();
+        const current = deps.getState();
+        if (
+          current.loading ||
+          current.saving ||
+          deps.getMutationEpoch() !== expectedEpoch ||
+          deps.currentRevision() !== expectedRevision
+        ) {
+          return false;
+        }
+        if (wasLoaded && source === expectedRevision) {
+          return false;
+        }
+        const diskLibrary: BattleLibrary =
+          source === null ? { version: 1 as const, entries: [] } : decodeLibrary(source);
+        const nextLibrary = reconcileDiskBattleLibrary(
+          current.library,
+          current.diskBaseline,
+          diskLibrary,
+          current.dirty,
+        );
+        deps.adoptRevision(source);
+        const prevSelected = current.selectedId;
+        const stillExists =
+          prevSelected !== null && nextLibrary.entries.some((entry) => entry.id === prevSelected);
+        deps.applyState({
+          library: nextLibrary,
+          diskBaseline: diskLibrary,
+          selectedId: stillExists ? prevSelected : (nextLibrary.entries[0]?.id ?? null),
+          blocked: false,
+          error: null,
+        });
+        return true;
+      } catch {
+        return false;
+      } finally {
+        if (activeReload === run) {
+          activeReload = null;
+        }
+      }
+    })();
+
+    activeReload = run;
+    return run;
+  };
+}
+
 const repository = nativeDocument('library');
+let battleMutationEpoch = 0;
+const bumpBattleMutationEpoch = () => {
+  battleMutationEpoch += 1;
+};
 const initial = nativeStorage
   ? { library: { version: 1 as const, entries: [] }, error: null, blocked: true }
   : read();
 export const useBattleStore = create<BattleState>((set, get) => ({
   ...initial,
+  diskBaseline: initial.library,
   selectedId: initial.library.entries[0]?.id ?? null,
   dirty: false,
   saving: false,
@@ -183,6 +339,7 @@ export const useBattleStore = create<BattleState>((set, get) => ({
   },
   save: async () => {
     if (get().blocked || get().saving) return;
+    bumpBattleMutationEpoch();
     const library = get().library;
     set({ saving: true });
     try {
@@ -191,7 +348,12 @@ export const useBattleStore = create<BattleState>((set, get) => ({
         decodeLibrary(source);
         await repository.save(source);
       } else saveLibrary(localStorage, library);
-      set({ dirty: get().library !== library, error: null });
+      bumpBattleMutationEpoch();
+      set({
+        dirty: get().library !== library,
+        diskBaseline: library,
+        error: null,
+      });
       notifySyncDirty('battle');
     } catch (error) {
       set({ error: String(error) });
@@ -199,8 +361,19 @@ export const useBattleStore = create<BattleState>((set, get) => ({
       set({ saving: false });
     }
   },
+  reloadFromDiskIfChanged: createDiskBattleReloader({
+    isEnabled: () => nativeStorage,
+    readRaw: () => repository.readRaw(),
+    isLoaded: () => repository.isLoaded(),
+    currentRevision: () => repository.currentRevision(),
+    adoptRevision: (raw) => repository.adoptRevision(raw),
+    getMutationEpoch: () => battleMutationEpoch,
+    getState: () => get(),
+    applyState: (next) => set(next),
+  }),
   retry: async () => {
     if (get().loading || get().saving) return;
+    bumpBattleMutationEpoch();
     const previous = get();
     set({ loading: true, blocked: true });
     try {
@@ -219,6 +392,7 @@ export const useBattleStore = create<BattleState>((set, get) => ({
         set({ blocked: true, error: state.error });
         return;
       }
+      bumpBattleMutationEpoch();
       const recoveryDraft = previous.dirty
         ? {
             version: 1 as const,
@@ -229,6 +403,7 @@ export const useBattleStore = create<BattleState>((set, get) => ({
         : previous.recoveryDraft;
       set({
         ...state,
+        diskBaseline: state.library,
         selectedId: state.library.entries[0]?.id ?? null,
         dirty: false,
         undoStacks: {},
@@ -315,6 +490,7 @@ export const useBattleStore = create<BattleState>((set, get) => ({
     return { added, overwrittenIds, removedIds };
   },
   applySyncedLibrary: async (next) => {
+    bumpBattleMutationEpoch();
     const validated: BattleLibrary = {
       version: 1,
       entries: next.entries.map((entry) => ({
@@ -329,10 +505,12 @@ export const useBattleStore = create<BattleState>((set, get) => ({
     } else {
       saveLibrary(localStorage, validated);
     }
+    bumpBattleMutationEpoch();
     const prevSelected = get().selectedId;
     const stillExists = prevSelected !== null && validated.entries.some((e) => e.id === prevSelected);
     set({
       library: validated,
+      diskBaseline: validated,
       selectedId: stillExists ? prevSelected : (validated.entries[0]?.id ?? null),
       dirty: false,
       blocked: false,

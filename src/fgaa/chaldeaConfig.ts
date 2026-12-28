@@ -18,6 +18,11 @@ export type ChaldeaSupport = JsonObject & {
   servantIds: number[];
   craftEssenceIds: number[];
 };
+export type ChaldeaRecommendedNavPack = JsonObject & {
+  packId: string;
+  minPackVersion?: string | null;
+  sourceHint?: string | null;
+};
 export type ChaldeaConfig = JsonObject & {
   version: 1;
   region: ChaldeaRegion | null;
@@ -26,6 +31,7 @@ export type ChaldeaConfig = JsonObject & {
   support?: ChaldeaSupport;
   quest?: ChaldeaQuest | null;
   formation?: Formation | null;
+  recommendedNavPack?: ChaldeaRecommendedNavPack | null;
 };
 export type ChaldeaConfigState =
   | { kind: 'absent' }
@@ -38,6 +44,38 @@ const object = (value: unknown): value is JsonObject =>
 const id = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 const ids = (value: unknown): value is number[] => Array.isArray(value) && value.every(id);
+const NAV_PACK_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const RECOMMENDED_NAV_PACK_KEYS = new Set(['packId', 'minPackVersion', 'sourceHint']);
+
+function isValidRecommendedNavPack(value: unknown): boolean {
+  if (value === null) return true;
+  if (!object(value)) return false;
+  for (const key of Object.keys(value)) {
+    if (!RECOMMENDED_NAV_PACK_KEYS.has(key)) return false;
+  }
+  if (typeof value.packId !== 'string' || !NAV_PACK_ID_RE.test(value.packId)) return false;
+  if (
+    'minPackVersion' in value &&
+    value.minPackVersion !== null &&
+    (typeof value.minPackVersion !== 'string' ||
+      value.minPackVersion.length === 0 ||
+      value.minPackVersion.length > 64 ||
+      value.minPackVersion.includes('\u0000'))
+  ) {
+    return false;
+  }
+  if (
+    'sourceHint' in value &&
+    value.sourceHint !== null &&
+    (typeof value.sourceHint !== 'string' ||
+      value.sourceHint.length === 0 ||
+      value.sourceHint.length > 256 ||
+      value.sourceHint.includes('\u0000'))
+  ) {
+    return false;
+  }
+  return true;
+}
 
 /** Invalid/future documents stay exportable; only editing/execution is gated. */
 export function readChaldeaConfig(data: FgaConfig): ChaldeaConfigState {
@@ -63,6 +101,9 @@ export function readChaldeaConfig(data: FgaConfig): ChaldeaConfigState {
     if (raw.quest.phase !== null && !id(raw.quest.phase)) return invalid('quest.phase');
     if ('enemyHash' in raw.quest && typeof raw.quest.enemyHash !== 'string')
       return invalid('quest.enemyHash');
+  }
+  if ('recommendedNavPack' in raw && !isValidRecommendedNavPack(raw.recommendedNavPack)) {
+    return invalid('recommendedNavPack');
   }
   // No lookup/filter against currently loaded data: unresolved IDs must survive.
   return { kind: 'ready', value: raw as ChaldeaConfig };

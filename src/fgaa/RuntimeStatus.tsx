@@ -1,10 +1,15 @@
 import { NavigationEvidenceImage } from './NavigationEvidenceImage';
 import { useTranslation } from 'react-i18next';
+import { Play } from 'lucide-react';
+import { toast } from 'sonner';
 import { useAppStore } from '@/stores/appStore';
 import { useFgaaRuntimeStore } from '@/stores/fgaaRuntimeStore';
 import { BattleRunStatistics } from './BattleRunStatistics';
 import { SupportCaptureNamer } from './SupportCaptureNamer';
 import { PauseControl } from './PauseControl';
+import { taskOptionKey } from './taskInterface';
+import { useBattleStore } from './battleStore';
+import { readChaldeaConfig } from './chaldeaConfig';
 
 export function RuntimeStatus() {
   const { t } = useTranslation('fgaa');
@@ -23,6 +28,46 @@ export function RuntimeStatus() {
   const navigationEvidence = typeof run.details?.evidence === 'string'
     ? run.details.evidence.trim().slice(0, 4096) : '';
   const missingRoute = run.reason === 'navigation_resource_missing';
+  const locateCompleted = run.mode === 'Navigate' && run.status === 'completed';
+
+  const handleStartFarmingAfterLocate = () => {
+    if (!instanceId) return;
+    const app = useAppStore.getState();
+    const inst = app.instances.find((i) => i.id === instanceId);
+    if (!inst) return;
+    const targetQuestId = typeof run.details?.questId === 'number' ? run.details.questId : null;
+    const libraryEntries = useBattleStore.getState().library.entries;
+    const matchedParty =
+      (targetQuestId
+        ? libraryEntries.find((entry) => {
+            const c = readChaldeaConfig(entry.data);
+            return c.kind === 'ready' && c.value.quest?.id === targetQuestId;
+          })
+        : null) ??
+      libraryEntries.find((e) => e.id === useBattleStore.getState().selectedId) ??
+      libraryEntries[0] ??
+      null;
+
+    let battleTaskId = inst.selectedTasks.find((tk) => tk.taskName === 'FGAA.Battle')?.id;
+    if (!battleTaskId) {
+      const taskDef = app.projectInterface?.task.find((item) => item.name === 'FGAA.Battle');
+      const added = app.addTaskToInstance(instanceId, taskDef ?? { name: 'FGAA.Battle' });
+      battleTaskId = added?.id;
+    }
+    if (battleTaskId) {
+      if (matchedParty) {
+        app.setTaskOptionValue(instanceId, battleTaskId, taskOptionKey('Battle', 'battle_config'), {
+          type: 'select',
+          caseName: matchedParty.id,
+        });
+      }
+      app.setTaskOptionValue(instanceId, battleTaskId, taskOptionKey('Battle', 'navigate_quest'), {
+        type: 'switch',
+        value: false,
+      });
+    }
+    toast.success(t('nav.party.startFarmingReadyToast'));
+  };
   return (
     <section
       aria-label={t('runtime.title')}
@@ -43,6 +88,17 @@ export function RuntimeStatus() {
           <span>{t('runtime.runs', { count: battle.runs })}</span>
         )}
         {run.incomplete && <span className="text-warning">{t('runtime.incomplete')}</span>}
+        {locateCompleted && (
+          <button
+            type="button"
+            data-testid="runtime-post-locate-start-farming-btn"
+            onClick={handleStartFarmingAfterLocate}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl accent-action px-3 py-1 text-xs font-medium"
+          >
+            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t('nav.party.startFarmingDirectly')}</span>
+          </button>
+        )}
       </div>
       {failureMessage && (
         <details key={`error-${run.runId}`} className="mt-1">

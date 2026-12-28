@@ -48,6 +48,8 @@ pub struct Cli {
     pub instance: Option<String>,
     #[arg(short = 'q', long = "quit-after-run")]
     pub quit_after_run: bool,
+    #[arg(long = "no-elevate")]
+    pub no_elevate: bool,
     #[arg(long, hide = true)]
     skip_startup_tasks: bool,
 }
@@ -109,6 +111,9 @@ MXU 命令行参数
   -q, --quit-after-run
       当本次启动实际触发自动执行后，在任务完成时自动退出
 
+  --no-elevate
+      启动时不请求管理员权限（UAC），直接以当前普通权限运行
+
 示例:
   {exe_name} --autostart --instance \"日常任务\"
   {exe_name} --autostart -i \"日常任务\" --quit-after-run
@@ -136,6 +141,9 @@ MXU 命令列參數
 
   -q, --quit-after-run
       當本次啟動實際觸發自動執行後，在工作完成時自動結束
+
+  --no-elevate
+      啟動時不請求管理員權限（UAC），直接以目前一般權限執行
 
 範例:
   {exe_name} --autostart --instance \"日常工作\"
@@ -165,6 +173,9 @@ Options:
   -q, --quit-after-run
       Automatically exit after tasks complete when auto-run was triggered on startup
 
+  --no-elevate
+      Skip requesting administrator elevation (UAC) on startup and run as current user
+
 Examples:
   {exe_name} --autostart --instance \"Daily\"
   {exe_name} --autostart -i \"Daily\" --quit-after-run
@@ -193,6 +204,9 @@ MXU コマンドラインオプション
   -q, --quit-after-run
       今回の起動で実際に自動実行が行われた場合、タスク完了後に自動で終了します
 
+  --no-elevate
+      起動時に管理者権限（UAC）を要求せず、現在の一般ユーザー権限のまま実行します
+
 例:
   {exe_name} --autostart --instance \"デイリー\"
   {exe_name} --autostart -i \"デイリー\" --quit-after-run
@@ -220,6 +234,9 @@ MXU 명령줄 옵션
 
   -q, --quit-after-run
       이번 시작에서 실제로 자동 실행이 수행된 경우 작업 완료 후 자동으로 종료합니다
+
+  --no-elevate
+      시작 시 관리자 권한(UAC)을 요청하지 않고 현재 일반 사용자 권한으로 실행합니다
 
 예시:
   {exe_name} --autostart --instance \"일일 작업\"

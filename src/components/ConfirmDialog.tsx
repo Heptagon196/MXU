@@ -1,6 +1,7 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import clsx from 'clsx';
-import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
+import { AlertTriangle } from 'lucide-react';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 
 export function ConfirmDialog({
   open,
@@ -35,122 +36,74 @@ export function ConfirmDialog({
   onSecondaryConfirm?: () => void;
   onCancel: () => void;
 }) {
-  const panelRef = useRef<HTMLDivElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
 
-  useModalFocusTrap({
-    active: open,
-    containerRef: panelRef,
-    initialFocusRef: cancelBtnRef,
-    onEscape: onCancel,
-  });
-
-  // ConfirmDialog 特有的 Enter 快捷确认；Escape 和 Tab 循环由通用模态 hook 处理。
-  useEffect(() => {
-    if (!open) return;
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter') return;
-
-      const active = document.activeElement as HTMLElement | null;
-      const tag = active?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-
-      if (!confirmDisabled) {
-        e.preventDefault();
-        onConfirm();
-        return;
-      }
-
-      if (secondaryConfirmText && onSecondaryConfirm && !secondaryConfirmDisabled) {
-        e.preventDefault();
-        onSecondaryConfirm();
-      }
-    };
-
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [
-    open,
-    onConfirm,
-    confirmDisabled,
-    secondaryConfirmText,
-    onSecondaryConfirm,
-    secondaryConfirmDisabled,
-  ]);
-
-  if (!open) return null;
-
   return (
-    <ModalPortal>
-      <div
-        className={clsx(
-          'fixed inset-0 flex items-center justify-center bg-black/40 backdrop-blur-sm',
-          zIndexClass,
-        )}
-        onMouseDown={(event) => {
-          if (event.target === event.currentTarget) onCancel();
-        }}
-      >
-        <div
-          ref={panelRef}
-          role="dialog"
-          aria-modal="true"
-          aria-label={title}
-          className="mxu-overlay-surface w-full max-w-sm max-h-[85vh] bg-bg-secondary rounded-xl border border-border shadow-2xl overflow-hidden flex flex-col"
-          onMouseDown={(event) => event.stopPropagation()}
+    <ModalDialog
+      open={open}
+      onClose={onCancel}
+      ariaLabel={title}
+      zIndexClass={zIndexClass}
+      size="sm"
+      initialFocusRef={cancelBtnRef}
+    >
+      <ModalHeader
+        title={title}
+        icon={destructive ? <AlertTriangle className="h-4 w-4" /> : undefined}
+        iconClassName={destructive ? 'bg-error/12 text-error' : undefined}
+      />
+
+      {(message || children) && (
+        <ModalBody>
+          {message && (
+            <p className="break-words text-sm leading-relaxed text-text-secondary">{message}</p>
+          )}
+          {children && <div className={clsx(message && 'mt-3')}>{children}</div>}
+        </ModalBody>
+      )}
+
+      <ModalFooter wrap>
+        <button
+          type="button"
+          onClick={onCancel}
+          ref={cancelBtnRef}
+          className="min-h-[38px] rounded-xl border border-border bg-bg-primary/80 px-4 py-2 text-sm font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
-          <div className="px-5 py-4 border-b border-border flex-shrink-0">
-            <h3 className="text-sm font-semibold text-text-primary">{title}</h3>
-            {message && <p className="mt-2 text-sm text-text-secondary">{message}</p>}
-          </div>
-
-          {children && <div className="px-5 py-4 overflow-auto flex-1 min-h-0">{children}</div>}
-
-          <div className="px-5 py-4 flex justify-end gap-2 bg-bg-tertiary/30 flex-shrink-0">
-            <button
-              type="button"
-              onClick={onCancel}
-              ref={cancelBtnRef}
-              className="px-4 py-2 rounded-lg text-sm font-medium bg-bg-tertiary hover:bg-bg-hover text-text-secondary transition-colors"
-            >
-              {cancelText}
-            </button>
-            {secondaryConfirmText && onSecondaryConfirm && (
-              <button
-                type="button"
-                onClick={onSecondaryConfirm}
-                disabled={secondaryConfirmDisabled}
-                className={clsx(
-                  'px-4 py-2 rounded-lg text-sm font-medium transition-colors shadow-sm',
-                  secondaryConfirmDisabled
-                    ? 'bg-bg-active text-text-muted cursor-not-allowed shadow-none'
-                    : secondaryDestructive
-                      ? 'bg-error hover:bg-error/90 text-black'
-                      : 'accent-action',
-                )}
-              >
-                {secondaryConfirmText}
-              </button>
+          {cancelText}
+        </button>
+        {secondaryConfirmText && onSecondaryConfirm && (
+          <button
+            type="button"
+            onClick={onSecondaryConfirm}
+            disabled={secondaryConfirmDisabled}
+            className={clsx(
+              'min-h-[38px] rounded-xl px-4 py-2 text-sm font-medium transition-colors shadow-sm focus-visible:outline-none focus-visible:ring-2',
+              secondaryConfirmDisabled
+                ? 'cursor-not-allowed bg-bg-active text-text-muted shadow-none'
+                : secondaryDestructive
+                  ? 'bg-red-600 text-white hover:bg-red-700 focus-visible:ring-error'
+                  : 'accent-action focus-visible:ring-accent',
             )}
-            <button
-              type="button"
-              onClick={onConfirm}
-              disabled={confirmDisabled}
-              className={clsx(
-                'px-4 py-2 rounded-lg text-sm font-medium transition-colors shadow-sm',
-                confirmDisabled
-                  ? 'bg-bg-active text-text-muted cursor-not-allowed shadow-none'
-                  : destructive
-                    ? 'bg-error hover:bg-error/90 text-black'
-                    : 'accent-action',
-              )}
-            >
-              {confirmText}
-            </button>
-          </div>
-        </div>
-      </div>
-    </ModalPortal>
+          >
+            {secondaryConfirmText}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onConfirm}
+          disabled={confirmDisabled}
+          className={clsx(
+            'min-h-[38px] rounded-xl px-4 py-2 text-sm font-medium transition-colors shadow-sm focus-visible:outline-none focus-visible:ring-2',
+            confirmDisabled
+              ? 'cursor-not-allowed bg-bg-active text-text-muted shadow-none'
+              : destructive
+                ? 'bg-red-600 text-white hover:bg-red-700 focus-visible:ring-error'
+                : 'accent-action focus-visible:ring-accent',
+          )}
+        >
+          {confirmText}
+        </button>
+      </ModalFooter>
+    </ModalDialog>
   );
 }

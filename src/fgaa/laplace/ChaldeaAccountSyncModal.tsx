@@ -12,11 +12,10 @@ import {
   LogOut,
   RefreshCw,
   ShieldCheck,
-  X,
 } from 'lucide-react';
 import { CheckboxInput, formInputClass } from '@/components/FormControls';
 import { settingsSelectClass } from '@/components/settings/SettingsPrimitives';
-import { ModalDialog } from '@/components/ui/Modal';
+import { ModalDialog, ModalHeader } from '@/components/ui/Modal';
 import type {
   PartialScanPatch,
   ProfileAccountSnapshot,
@@ -544,25 +543,18 @@ export function ChaldeaAccountSyncModal({
       onClose={onClose}
       ariaLabel={t('laplace.account.title')}
       zIndexClass={zIndexClass}
-      backdropClassName="p-3 bg-black/55"
+      mobileVariant="sheet"
       panelClassName="max-w-2xl text-text-primary"
       data-testid="chaldea-account-sync-modal"
     >
       {/* Header */}
-      <header className="flex shrink-0 items-start justify-between gap-3 border-b border-border bg-bg-secondary px-4 py-3">
-        <div className="min-w-0">
-          <h2 className="text-sm font-bold">{t('laplace.account.title')}</h2>
-          <p className="text-xs text-text-secondary">{t('laplace.account.subtitle')}</p>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t('laplace.common.close')}
-          className="rounded-lg p-1 text-text-secondary hover:bg-bg-hover"
-        >
-          <X size={16} />
-        </button>
-      </header>
+      <ModalHeader
+        icon={<ShieldCheck size={16} aria-hidden="true" />}
+        title={t('laplace.account.title')}
+        subtitle={t('laplace.account.subtitle')}
+        onClose={onClose}
+        closeLabel={t('laplace.common.close')}
+      />
 
       {/* Tabs */}
       <div

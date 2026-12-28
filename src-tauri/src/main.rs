@@ -9,7 +9,7 @@ mod webview2;
 const LOG_TARGET: &str = "mxu::startup";
 
 fn main() {
-    let _cli = mxu_lib::commands::system::init_cli();
+    let cli = mxu_lib::commands::system::init_cli();
 
     #[cfg(target_os = "windows")]
     {
@@ -78,8 +78,11 @@ fn main() {
 
         // 启动时自动请求管理员权限：如果当前不是管理员，则自提权重启并退出当前进程
         // 说明：用户在 UAC 对话框中取消时，ShellExecuteEx 会返回 Err，此时继续以普通权限启动。
-        // 调试模式下不请求管理员权限，方便开发调试
-        if !cfg!(debug_assertions) && !mxu_lib::commands::system::is_elevated() {
+        // 调试模式下或传入 `--no-elevate` 时不请求管理员权限，方便开发调试与无值守 ADB 场景
+        if !cfg!(debug_assertions)
+            && !cli.no_elevate
+            && !mxu_lib::commands::system::is_elevated()
+        {
             let exe_path = match std::env::current_exe() {
                 Ok(p) => p,
                 Err(_) => {

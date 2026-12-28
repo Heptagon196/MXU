@@ -5,6 +5,7 @@ import {
   settingsPrimaryButtonClass,
   SettingsSectionBlock,
 } from '@/components/settings/SettingsPrimitives';
+import { isPageVisible, startVisibilityAwarePolling } from '@/utils/visibilityPolling';
 
 type Access = {
   available: boolean;
@@ -28,7 +29,7 @@ export function AndroidPrivilegeSettings({ compact = false }: { compact?: boolea
   useEffect(() => {
     mounted.current = true;
     const refresh = async () => {
-      if (operation.current || document.visibilityState !== 'visible') return;
+      if (operation.current || !isPageVisible()) return;
       const token = ++generation.current;
       try {
         const value = await invoke<Access>('fgaa_android_shizuku_status');
@@ -43,16 +44,16 @@ export function AndroidPrivilegeSettings({ compact = false }: { compact?: boolea
         }
       }
     };
-    void refresh();
-    const timer = window.setInterval(refresh, 2000);
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
+    const stopPolling = startVisibilityAwarePolling({
+      intervalMs: 2000,
+      onPoll: () => {
+        void refresh();
+      },
+    });
     return () => {
       mounted.current = false;
       generation.current++;
-      window.clearInterval(timer);
-      window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', refresh);
+      stopPolling();
     };
   }, []);
 

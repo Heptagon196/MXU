@@ -18,7 +18,7 @@ use std::time::Instant;
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 pub const CHALDEA_DATA_STATUS_EVENT: &str = "fgaa-chaldea-data-status";
 
@@ -1356,10 +1356,37 @@ pub(crate) struct RawLookupCache {
 
 static STATUS_STORE: OnceLock<RwLock<ChaldeaDataStatus>> = OnceLock::new();
 static INDEX_STORE: OnceLock<RwLock<Option<Arc<CompiledWikiIndex>>>> = OnceLock::new();
+static INDEX_PREWARM_MUTEX: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
 static CORE_SECTION_BYTES_STORE: OnceLock<RwLock<Option<Arc<Vec<u8>>>>> = OnceLock::new();
 static LOOKUP_STORE: OnceLock<RwLock<Option<Arc<RawLookupCache>>>> = OnceLock::new();
 static LOOKUP_INIT_MUTEX: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+static LOOKUP_METRICS: OnceLock<std::sync::Mutex<RawLookupMetricsState>> = OnceLock::new();
 static SETTINGS_STORE: OnceLock<RwLock<Option<ChaldeaSettings>>> = OnceLock::new();
+#[cfg(test)]
+static TEST_ROOT_OVERRIDE: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawLookupMetrics {
+    pub loaded: bool,
+    pub data_version: i64,
+    pub build_count: u64,
+    pub first_caller: Option<String>,
+    pub last_caller: Option<String>,
+    pub last_build_ms: u64,
+    pub eviction_count: u64,
+    pub stale_backfill_skipped_count: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+struct RawLookupMetricsState {
+    build_count: u64,
+    first_caller: Option<&'static str>,
+    last_caller: Option<&'static str>,
+    last_build_ms: u64,
+    eviction_count: u64,
+    stale_backfill_skipped_count: u64,
+}
 
 const SYNC_CANCELLED_ERR: &str = "下载已取消";
 
@@ -1471,6 +1498,10 @@ fn index_lock() -> &'static RwLock<Option<Arc<CompiledWikiIndex>>> {
     INDEX_STORE.get_or_init(|| RwLock::new(None))
 }
 
+fn index_prewarm_mutex() -> &'static std::sync::Mutex<()> {
+    INDEX_PREWARM_MUTEX.get_or_init(|| std::sync::Mutex::new(()))
+}
+
 fn core_section_bytes_lock() -> &'static RwLock<Option<Arc<Vec<u8>>>> {
     CORE_SECTION_BYTES_STORE.get_or_init(|| RwLock::new(None))
 }
@@ -1479,26 +1510,406 @@ fn lookup_lock() -> &'static RwLock<Option<Arc<RawLookupCache>>> {
     LOOKUP_STORE.get_or_init(|| RwLock::new(None))
 }
 
+fn lookup_metrics_lock() -> &'static std::sync::Mutex<RawLookupMetricsState> {
+    LOOKUP_METRICS.get_or_init(|| std::sync::Mutex::new(RawLookupMetricsState::default()))
+}
+
+pub fn get_raw_lookup_metrics() -> RawLookupMetrics {
+    let (loaded, data_version) = {
+        let guard = lookup_lock().read().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Some(arc) => (true, arc.data_version),
+            None => (false, 0),
+        }
+    };
+    let m = lookup_metrics_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    RawLookupMetrics {
+        loaded,
+        data_version,
+        build_count: m.build_count,
+        first_caller: m.first_caller.map(str::to_string),
+        last_caller: m.last_caller.map(str::to_string),
+        last_build_ms: m.last_build_ms,
+        eviction_count: m.eviction_count,
+        stale_backfill_skipped_count: m.stale_backfill_skipped_count,
+    }
+}
+
+static RAW_LOOKUP_CLOCK_ORIGIN: OnceLock<Instant> = OnceLock::new();
+static LAST_RAW_LOOKUP_ACCESS_SECS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn raw_lookup_monotonic_secs() -> u64 {
+    RAW_LOOKUP_CLOCK_ORIGIN
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_secs()
+        .saturating_add(1)
+}
+
+fn note_raw_lookup_access() {
+    LAST_RAW_LOOKUP_ACCESS_SECS.store(raw_lookup_monotonic_secs(), Ordering::Relaxed);
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_raw_lookup_loaded() -> bool {
+    lookup_lock()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_index_or_core_loaded() -> bool {
+    let has_index = index_lock()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
+    if has_index {
+        return true;
+    }
+    core_section_bytes_lock()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
+}
+
+/// Opportunistically reads an already-loaded `RawLookupCache` matching `expected_version`
+/// without triggering a ~163 MiB raw JSON parse/build.
+pub(crate) fn try_cached_raw_lookup(expected_version: i64) -> Option<Arc<RawLookupCache>> {
+    let cached = lookup_lock()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()?;
+    if cached.data_version == expected_version {
+        note_raw_lookup_access();
+        Some(cached)
+    } else {
+        None
+    }
+}
+
+/// Opportunistically reads an already-loaded `RawLookupCache` (ensuring version consistency
+/// when `CompiledWikiIndex` is also loaded) without triggering a build.
+pub(crate) fn try_cached_raw_lookup_any() -> Option<Arc<RawLookupCache>> {
+    let expected_version = index_lock()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|idx| idx.data_version);
+    let cached = lookup_lock()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()?;
+    if let Some(ver) = expected_version {
+        if cached.data_version != ver {
+            return None;
+        }
+    }
+    note_raw_lookup_access();
+    Some(cached)
+}
+
+fn clear_ai_planner_dataset_cache() -> usize {
+    let Some(cache) = AI_PLANNER_DATASET_CACHE.get() else {
+        return 0;
+    };
+    let drained = {
+        let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    };
+    let count = drained.len();
+    drop(drained);
+    count
+}
+
+/// Evicts `RawLookupCache` from memory if no in-flight caller holds an external `Arc` clone
+/// (`Arc::strong_count == 1`), dropping the freed allocation strictly outside `lookup_lock()`.
+/// Also clears `AI_PLANNER_DATASET_CACHE` strictly outside its lock. Never deletes disk files.
+#[allow(dead_code)]
+pub(crate) fn evict_raw_lookup_if_idle(reason: &str) -> bool {
+    let (evicted_lookup, busy_strong_count) = {
+        let mut guard = lookup_lock().write().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Some(arc) => {
+                let sc = Arc::strong_count(arc);
+                if sc == 1 {
+                    (guard.take(), None)
+                } else {
+                    (None, Some(sc))
+                }
+            }
+            None => (None, None),
+        }
+    };
+
+    let planner_cleared = clear_ai_planner_dataset_cache();
+
+    if let Some(evicted) = evicted_lookup {
+        let evicted_version = evicted.data_version;
+        #[cfg(test)]
+        if let Some(hook) = tests::take_evict_before_drop_hook() {
+            hook();
+        }
+        // Drop the heavy ~163 MiB RawLookupCache strictly outside lookup_lock().
+        drop(evicted);
+        #[cfg(target_os = "windows")]
+        {
+            let _ = crate::commands::utils::trim_windows_working_set_if_due();
+        }
+        let eviction_count = {
+            let mut m = lookup_metrics_lock()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            m.eviction_count += 1;
+            m.eviction_count
+        };
+        log::info!(
+            "[chaldea] Evicted idle RawLookupCache reason={reason} version={evicted_version} eviction_count={eviction_count} ai_planner_cleared={planner_cleared}"
+        );
+        true
+    } else {
+        if let Some(sc) = busy_strong_count {
+            log::info!(
+                "[chaldea] Skipped RawLookupCache eviction (in use) reason={reason} strong_count={sc} ai_planner_cleared={planner_cleared}"
+            );
+        } else if planner_cleared > 0 {
+            log::info!(
+                "[chaldea] Cleared AI_PLANNER_DATASET_CACHE while RawLookupCache not loaded reason={reason} ai_planner_cleared={planner_cleared}"
+            );
+        }
+        false
+    }
+}
+
+/// Evicts `RawLookupCache` (and `AI_PLANNER_DATASET_CACHE`) when loaded and untouched for at
+/// least `idle_secs` seconds (B3 Desktop long-farming / hidden-window idle eviction).
+#[allow(dead_code)]
+pub(crate) fn evict_raw_lookup_if_stale(idle_secs: u64, reason: &str) -> bool {
+    if !is_raw_lookup_loaded() {
+        return false;
+    }
+    let now = raw_lookup_monotonic_secs();
+    let last = LAST_RAW_LOOKUP_ACCESS_SECS.load(Ordering::Relaxed);
+    if last > 0 && now.saturating_sub(last) < idle_secs {
+        return false;
+    }
+    evict_raw_lookup_if_idle(reason)
+}
+
+/// Evicts `INDEX_STORE` (~15-25 MiB) and `CORE_SECTION_BYTES_STORE` from memory if idle
+/// (`Arc::strong_count == 1`) and no sync is active, dropping freed allocations strictly outside
+/// both locks (B4 Android background memory trim). Never modifies disk files or `STATUS_STORE`;
+/// `ensure_index()` / `get_wiki_section_bytes("core")` reload transparently from `index.v8.bin`
+/// in ~25 ms when UI resumes.
+#[allow(dead_code)]
+pub(crate) fn evict_index_and_core_if_idle(reason: &str) -> bool {
+    if is_sync_in_progress() {
+        log::debug!("[chaldea] Skipped INDEX_STORE eviction during active sync reason={reason}");
+        return false;
+    }
+    let (evicted_index, index_busy_sc) = {
+        let mut guard = index_lock().write().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Some(arc) => {
+                let sc = Arc::strong_count(arc);
+                if sc == 1 {
+                    (guard.take(), None)
+                } else {
+                    (None, Some(sc))
+                }
+            }
+            None => (None, None),
+        }
+    };
+    let evicted_core = {
+        let mut guard = core_section_bytes_lock()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Some(arc) if Arc::strong_count(arc) == 1 => guard.take(),
+            _ => None,
+        }
+    };
+
+    let evicted_any = evicted_index.is_some() || evicted_core.is_some();
+    let evicted_ver = evicted_index.as_ref().map(|idx| idx.data_version);
+    let evicted_core_len = evicted_core.as_ref().map(|bytes| bytes.len()).unwrap_or(0);
+
+    // Drop freed Arcs strictly outside index_lock() and core_section_bytes_lock().
+    drop(evicted_index);
+    drop(evicted_core);
+
+    if evicted_any {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = crate::commands::utils::trim_windows_working_set_if_due();
+        }
+        log::info!(
+            "[chaldea] Evicted idle INDEX_STORE/CORE_SECTION_BYTES_STORE reason={reason} index_version={evicted_ver:?} core_bytes={evicted_core_len}"
+        );
+    } else if let Some(sc) = index_busy_sc {
+        log::info!(
+            "[chaldea] Skipped INDEX_STORE eviction (in use) reason={reason} strong_count={sc}"
+        );
+    }
+    evicted_any
+}
+
+/// Android `ComponentCallbacks2.onTrimMemory(level)` threshold:
+/// covers `TRIM_MEMORY_RUNNING_LOW = 10`, `TRIM_MEMORY_RUNNING_CRITICAL = 15`,
+/// `TRIM_MEMORY_UI_HIDDEN = 20`, `TRIM_MEMORY_BACKGROUND = 40`,
+/// `TRIM_MEMORY_MODERATE = 60`, `TRIM_MEMORY_COMPLETE = 80`.
+#[allow(dead_code)]
+const ANDROID_TRIM_MEMORY_MIN_LEVEL: i32 = 10;
+
+/// Android `TRIM_MEMORY_RUNNING_CRITICAL` threshold (Android < 14 foreground-service critical
+/// memory pressure, where `TRIM_MEMORY_BACKGROUND` is never delivered to an active FGS).
+#[allow(dead_code)]
+const ANDROID_TRIM_MEMORY_RUNNING_CRITICAL_LEVEL: i32 = 15;
+
+/// Android `TRIM_MEMORY_BACKGROUND` threshold for additionally evicting `INDEX_STORE` &
+/// `CORE_SECTION_BYTES_STORE` (~15-25 MiB, reloadable in ~25 ms from `index.v8.bin`).
+#[allow(dead_code)]
+const ANDROID_TRIM_MEMORY_BACKGROUND_LEVEL: i32 = 40;
+
+#[allow(dead_code)]
+fn should_evict_index_and_ocr_for_trim_level(level: i32) -> bool {
+    level == ANDROID_TRIM_MEMORY_RUNNING_CRITICAL_LEVEL
+        || level >= ANDROID_TRIM_MEMORY_BACKGROUND_LEVEL
+}
+
+#[allow(dead_code)]
+fn android_trim_level_label(level: i32) -> &'static str {
+    match level {
+        80.. => "trim_memory_complete",
+        60..=79 => "trim_memory_moderate",
+        40..=59 => "trim_memory_background",
+        20..=39 => "trim_memory_ui_hidden",
+        15..=19 => "trim_memory_running_critical",
+        10..=14 => "trim_memory_running_low",
+        _ => "trim_memory_ignored",
+    }
+}
+
+/// Handles Android `ComponentCallbacks2.onTrimMemory(level)` notifications forwarded via JNI.
+/// - `level >= 10`: evicts idle `RawLookupCache` and clears `AI_PLANNER_DATASET_CACHE`, then purges Scudo.
+/// - `level == 15` (`TRIM_MEMORY_RUNNING_CRITICAL`) or `level >= 40` (`TRIM_MEMORY_BACKGROUND`/`COMPLETE`):
+///   also evicts idle `INDEX_STORE`, `CORE_SECTION_BYTES_STORE` (~15-25 MiB), and idle `MaaResource`
+///   OCR sessions without deleting any on-disk cache files (critical on Android < 14 where active
+///   Foreground Services receive `RUNNING_CRITICAL (15)` rather than `BACKGROUND (40)`).
+#[allow(dead_code)]
+pub(crate) fn handle_android_trim_memory(level: i32) -> bool {
+    if level < ANDROID_TRIM_MEMORY_MIN_LEVEL {
+        log::debug!(
+            "[chaldea] Ignoring Android trim_memory level={level} (< {ANDROID_TRIM_MEMORY_MIN_LEVEL})"
+        );
+        return false;
+    }
+    let reason = android_trim_level_label(level);
+    let evicted_lookup = evict_raw_lookup_if_idle(reason);
+    let deep_trim = should_evict_index_and_ocr_for_trim_level(level);
+    let evicted_index = if deep_trim {
+        evict_index_and_core_if_idle(reason)
+    } else {
+        false
+    };
+    #[cfg(target_os = "android")]
+    let evicted_ocr_instances = if deep_trim {
+        crate::shared_maa_state()
+            .map(|maa_state| {
+                crate::commands::utils::evict_all_idle_instances_ocr_sessions(&maa_state)
+            })
+            .unwrap_or(0)
+    } else {
+        0usize
+    };
+    #[cfg(not(target_os = "android"))]
+    let evicted_ocr_instances = 0usize;
+    let heap_purged = crate::commands::utils::purge_android_native_heap();
+    let evicted = evicted_lookup || evicted_index || evicted_ocr_instances > 0;
+    log::info!(
+        "[chaldea] Handled Android trim_memory level={level} reason={reason} evicted_lookup={evicted_lookup} evicted_index={evicted_index} evicted_ocr_instances={evicted_ocr_instances} heap_purged={heap_purged}"
+    );
+    evicted
+}
+
+/// Handles proactive Android battle-mode memory trim invoked after continuous background or
+/// screensaver farming (Item 1). Evicts idle `RawLookupCache`, `AI_PLANNER_DATASET_CACHE`,
+/// `INDEX_STORE`, and `CORE_SECTION_BYTES_STORE` (~15-25 MiB) strictly outside locks, evicts
+/// idle `MaaResource` OCR sessions ONLY for idle instances (never while a Tasker is actively
+/// running), purges Scudo native heap pages via `mallopt(M_PURGE_ALL)`, skips completely while
+/// a Chaldea data sync is active, never touches on-disk files or `STATUS_STORE.ready`, and
+/// transparently reloads from `index.v8.bin` (~25 ms) on next query.
+#[allow(dead_code)]
+pub(crate) fn handle_android_proactive_battle_trim() -> bool {
+    const REASON: &str = "proactive_battle_trim";
+    if is_sync_in_progress() {
+        log::debug!(
+            "[chaldea] Skipped proactive Android battle trim during active sync reason={REASON}"
+        );
+        return false;
+    }
+    let evicted_lookup = evict_raw_lookup_if_idle(REASON);
+    let evicted_index = evict_index_and_core_if_idle(REASON);
+    #[cfg(target_os = "android")]
+    let evicted_ocr_instances = crate::shared_maa_state()
+        .map(|maa_state| crate::commands::utils::evict_all_idle_instances_ocr_sessions(&maa_state))
+        .unwrap_or(0);
+    #[cfg(not(target_os = "android"))]
+    let evicted_ocr_instances = 0usize;
+    let heap_purged = crate::commands::utils::purge_android_native_heap();
+    let evicted = evicted_lookup || evicted_index || evicted_ocr_instances > 0;
+    log::info!(
+        "[chaldea] Handled proactive Android battle trim reason={REASON} evicted_lookup={evicted_lookup} evicted_index={evicted_index} evicted_ocr_instances={evicted_ocr_instances} heap_purged={heap_purged}"
+    );
+    evicted
+}
+
 fn settings_lock() -> &'static RwLock<Option<ChaldeaSettings>> {
     SETTINGS_STORE.get_or_init(|| RwLock::new(None))
 }
 
 pub(crate) fn chaldea_root_dir() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(root) = TEST_ROOT_OVERRIDE
+        .get_or_init(|| RwLock::new(None))
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        fs::create_dir_all(&root).map_err(|e| format!("Failed to create chaldea-data dir: {e}"))?;
+        return Ok(root);
+    }
     let data_dir = crate::commands::utils::get_app_data_dir()?;
     let root = data_dir.join("chaldea-data");
     fs::create_dir_all(&root).map_err(|e| format!("Failed to create chaldea-data dir: {e}"))?;
     Ok(root)
 }
 
-fn chaldea_root_dir_readonly() -> Result<PathBuf, String> {
+pub(crate) fn chaldea_root_dir_readonly() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(root) = TEST_ROOT_OVERRIDE
+        .get_or_init(|| RwLock::new(None))
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return Ok(root);
+    }
     let data_dir = crate::commands::utils::get_app_data_dir()?;
     Ok(data_dir.join("chaldea-data"))
 }
 
 fn emit_status(app: Option<&AppHandle>, st: &ChaldeaDataStatus) {
     if let Some(handle) = app {
-        let target = crate::commands::utils::active_app_handle(handle);
-        let _ = target.emit(CHALDEA_DATA_STATUS_EVENT, st);
+        let _ = crate::commands::utils::emit_to_webview_if_ready(
+            handle,
+            CHALDEA_DATA_STATUS_EVENT,
+            st.clone(),
+        );
     }
 }
 
@@ -1714,105 +2125,145 @@ fn prewarm_from_disk_with_root(
         },
     };
 
+    let _prewarm_guard = index_prewarm_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if is_sync_in_progress() {
+        return get_status_snapshot();
+    }
+    // Singleflight re-check: if a concurrent caller (e.g. startup prewarm_async vs first frontend
+    // IPC) already loaded or rebuilt INDEX_STORE while we waited on INDEX_PREWARM_MUTEX, reuse it
+    // immediately so we never double-deserialize index.v8.bin or double-compile raw/*.json!
+    if let Some(existing) = index_lock().read().unwrap_or_else(|e| e.into_inner()).clone() {
+        let status = update_status(app, |st| {
+            st.phase = "ready".to_string();
+            st.ready = true;
+            st.has_cache = true;
+            st.data_version = existing.data_version;
+            st.updated_utc = existing.updated_utc.clone();
+            st.progress = 1.0;
+            st.detail = String::new();
+            st.error = None;
+            st.mirror_cn = settings.data;
+            st.atlas_mirror_cn = settings.atlas_asset;
+            st.servant_count = existing.servants.len();
+            st.ce_count = existing.craft_essences.len();
+            st.item_count = existing.items.len();
+            st.mc_count = existing.mystic_codes.len();
+            st.cc_count = existing.command_codes.len();
+        });
+        spawn_async_cache_size_refresh(app.cloned(), root);
+        return status;
+    }
+
     let index_bin_path = root.join(INDEX_BIN_FILENAME);
     let version_path = root.join("version.json");
 
     if index_bin_path.is_file() && all_wiki_sections_exist(&root) {
-        if let Ok(raw) = fs::read(&index_bin_path) {
-            if let Ok(compiled) = bincode::deserialize::<CompiledWikiIndex>(&raw) {
-                if compiled.schema_version == INDEX_SCHEMA_VERSION
-                    && !compiled.servants.is_empty()
-                    && !compiled.items.is_empty()
-                {
-                    if let Ok(core_bytes) = fs::read(root.join(WIKI_SECTION_CORE_FILENAME)) {
-                        if is_sync_in_progress() {
-                            return get_status_snapshot();
-                        }
-                        let core_len = core_bytes.len();
-                        let arc = Arc::new(compiled);
-                        *index_lock().write().unwrap_or_else(|e| e.into_inner()) =
-                            Some(arc.clone());
-                        *core_section_bytes_lock()
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(core_bytes));
-                        let dur_ms = start.elapsed().as_millis() as u64;
-                        crate::startup_metrics::record_span(
-                            "chaldea_native_index_loaded",
-                            dur_ms,
-                            Some(format!(
-                                "format=bin servants={} ces={} items={} binBytes={} coreBytes={}",
-                                arc.servants.len(),
-                                arc.craft_essences.len(),
-                                arc.items.len(),
-                                raw.len(),
-                                core_len
-                            )),
-                        );
-                        let status = update_status(app, |st| {
-                            st.phase = "ready".to_string();
-                            st.ready = true;
-                            st.has_cache = true;
-                            st.data_version = arc.data_version;
-                            st.updated_utc = arc.updated_utc.clone();
-                            st.progress = 1.0;
-                            st.detail = String::new();
-                            st.error = None;
-                            st.mirror_cn = settings.data;
-                            st.atlas_mirror_cn = settings.atlas_asset;
-                            st.servant_count = arc.servants.len();
-                            st.ce_count = arc.craft_essences.len();
-                            st.item_count = arc.items.len();
-                            st.mc_count = arc.mystic_codes.len();
-                            st.cc_count = arc.command_codes.len();
-                        });
-                        spawn_async_cache_size_refresh(app.cloned(), root);
-                        return status;
-                    }
-                }
+        let loaded = (|| -> Option<(Arc<CompiledWikiIndex>, Arc<Vec<u8>>, usize, usize)> {
+            let raw = fs::read(&index_bin_path).ok()?;
+            let raw_len = raw.len();
+            let compiled = bincode::deserialize::<CompiledWikiIndex>(&raw).ok()?;
+            drop(raw);
+            if compiled.schema_version != INDEX_SCHEMA_VERSION
+                || compiled.servants.is_empty()
+                || compiled.items.is_empty()
+            {
+                return None;
             }
+            let core_bytes = fs::read(root.join(WIKI_SECTION_CORE_FILENAME)).ok()?;
+            let core_len = core_bytes.len();
+            Some((Arc::new(compiled), Arc::new(core_bytes), raw_len, core_len))
+        })();
+        if let Some((arc, core_arc, raw_len, core_len)) = loaded {
+            if is_sync_in_progress() {
+                return get_status_snapshot();
+            }
+            *index_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(arc.clone());
+            *core_section_bytes_lock()
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = Some(core_arc);
+            let _ = crate::commands::utils::purge_android_native_heap();
+            let dur_ms = start.elapsed().as_millis() as u64;
+            crate::startup_metrics::record_span(
+                "chaldea_native_index_loaded",
+                dur_ms,
+                Some(format!(
+                    "format=bin servants={} ces={} items={} binBytes={} coreBytes={}",
+                    arc.servants.len(),
+                    arc.craft_essences.len(),
+                    arc.items.len(),
+                    raw_len,
+                    core_len
+                )),
+            );
+            let status = update_status(app, |st| {
+                st.phase = "ready".to_string();
+                st.ready = true;
+                st.has_cache = true;
+                st.data_version = arc.data_version;
+                st.updated_utc = arc.updated_utc.clone();
+                st.progress = 1.0;
+                st.detail = String::new();
+                st.error = None;
+                st.mirror_cn = settings.data;
+                st.atlas_mirror_cn = settings.atlas_asset;
+                st.servant_count = arc.servants.len();
+                st.ce_count = arc.craft_essences.len();
+                st.item_count = arc.items.len();
+                st.mc_count = arc.mystic_codes.len();
+                st.cc_count = arc.command_codes.len();
+            });
+            spawn_async_cache_size_refresh(app.cloned(), root);
+            return status;
         }
     }
 
     // If raw files + version.json exist (e.g. schema upgraded or missing section/bin), recompile cleanly from disk.
     if version_path.exists() && root.join("raw").exists() {
-        if let Ok(vtext) = fs::read_to_string(&version_path) {
-            if let Ok(manifest) = serde_json::from_str::<VersionManifest>(&vtext) {
-                if let Ok((compiled, core_bytes)) = compile_index_from_raw_with_core(&root, &manifest) {
-                    if is_sync_in_progress() {
-                        return get_status_snapshot();
-                    }
-                    let arc = Arc::new(compiled);
-                    *index_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(arc.clone());
-                    *core_section_bytes_lock()
-                        .write()
-                        .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(core_bytes));
-                    let dur_ms = start.elapsed().as_millis() as u64;
-                    crate::startup_metrics::record_span(
-                        "chaldea_native_index_rebuilt",
-                        dur_ms,
-                        Some(format!("servants={}", arc.servants.len())),
-                    );
-                    let status = update_status(app, |st| {
-                        st.phase = "ready".to_string();
-                        st.ready = true;
-                        st.has_cache = true;
-                        st.data_version = arc.data_version;
-                        st.updated_utc = arc.updated_utc.clone();
-                        st.progress = 1.0;
-                        st.detail = String::new();
-                        st.error = None;
-                        st.mirror_cn = settings.data;
-                        st.atlas_mirror_cn = settings.atlas_asset;
-                        st.servant_count = arc.servants.len();
-                        st.ce_count = arc.craft_essences.len();
-                        st.item_count = arc.items.len();
-                        st.mc_count = arc.mystic_codes.len();
-                        st.cc_count = arc.command_codes.len();
-                    });
-                    spawn_async_cache_size_refresh(app.cloned(), root);
-                    return status;
-                }
+        let rebuilt = (|| -> Option<(CompiledWikiIndex, Vec<u8>)> {
+            let vtext = fs::read_to_string(&version_path).ok()?;
+            let manifest = serde_json::from_str::<VersionManifest>(&vtext).ok()?;
+            compile_index_from_raw_with_core(&root, &manifest).ok()
+        })();
+        if let Some((compiled, core_bytes)) = rebuilt {
+            if is_sync_in_progress() {
+                return get_status_snapshot();
             }
+            let arc = Arc::new(compiled);
+            *index_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(arc.clone());
+            *core_section_bytes_lock()
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(core_bytes));
+            let heap_purged = crate::commands::utils::purge_android_native_heap();
+            let dur_ms = start.elapsed().as_millis() as u64;
+            crate::startup_metrics::record_span(
+                "chaldea_native_index_rebuilt",
+                dur_ms,
+                Some(format!(
+                    "servants={} heapPurged={heap_purged}",
+                    arc.servants.len()
+                )),
+            );
+            let status = update_status(app, |st| {
+                st.phase = "ready".to_string();
+                st.ready = true;
+                st.has_cache = true;
+                st.data_version = arc.data_version;
+                st.updated_utc = arc.updated_utc.clone();
+                st.progress = 1.0;
+                st.detail = String::new();
+                st.error = None;
+                st.mirror_cn = settings.data;
+                st.atlas_mirror_cn = settings.atlas_asset;
+                st.servant_count = arc.servants.len();
+                st.ce_count = arc.craft_essences.len();
+                st.item_count = arc.items.len();
+                st.mc_count = arc.mystic_codes.len();
+                st.cc_count = arc.command_codes.len();
+            });
+            spawn_async_cache_size_refresh(app.cloned(), root);
+            return status;
         }
     }
 
@@ -1843,13 +2294,10 @@ fn prewarm_from_disk_with_root(
 
 pub fn prewarm_async(app: AppHandle) {
     std::thread::spawn(move || {
-        let st = prewarm_from_disk(Some(&app));
-        // Once index.v8.bin + wiki-core are ready and startup boot gate is unblocked,
-        // warm RawLookupCache in the background so the very first tap on any Servant/CE/Item
-        // hits RAM directly instead of parsing ~45 MB of raw JSON shards on demand.
-        if st.ready {
-            let _ = ensure_raw_lookup();
-        }
+        // B3: Warm only index.v8.bin + wiki-core on startup across BOTH Desktop and Android.
+        // Defer ~163 MiB RawLookupCache until the first Chaldea detail / Laplace / AI planner
+        // query so startup, --autostart, and pure farming do not allocate or retain it.
+        let _ = prewarm_from_disk(Some(&app));
     });
 }
 
@@ -2731,12 +3179,20 @@ async fn sync_data_with_hosts(
     }
 
     let arc = Arc::new(compiled);
-    *index_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(arc.clone());
+    // Commit new index and clear stale RawLookupCache atomically in strict lock order
+    // (index_lock -> lookup_lock), dropping any evicted Arc strictly outside both locks.
+    let stale_lookup_to_drop = {
+        let mut idx_guard = index_lock().write().unwrap_or_else(|e| e.into_inner());
+        let mut lookup_guard = lookup_lock().write().unwrap_or_else(|e| e.into_inner());
+        *idx_guard = Some(arc.clone());
+        lookup_guard.take()
+    };
     *core_section_bytes_lock()
         .write()
         .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(core_bytes));
-    // Clear stale raw lookup cache so next detail query reads updated data.
-    *lookup_lock().write().unwrap_or_else(|e| e.into_inner()) = None;
+    drop(stale_lookup_to_drop);
+    let _ = clear_ai_planner_dataset_cache();
+    let _ = crate::commands::utils::purge_android_native_heap();
     // Purge JP-only lore cache entries when a newer dataset arrives so CN official lore is picked up automatically.
     let lore_dir = root.join("lore-cache");
     if let Ok(entries) = fs::read_dir(&lore_dir) {
@@ -2816,11 +3272,18 @@ pub fn clear_cache_impl(app: Option<&AppHandle>) -> Result<ChaldeaDataStatus, St
             let _ = fs::remove_file(&p);
         }
     }
-    *index_lock().write().unwrap_or_else(|e| e.into_inner()) = None;
+    let stale_lookup_to_drop = {
+        let mut idx_guard = index_lock().write().unwrap_or_else(|e| e.into_inner());
+        let mut lookup_guard = lookup_lock().write().unwrap_or_else(|e| e.into_inner());
+        *idx_guard = None;
+        lookup_guard.take()
+    };
     *core_section_bytes_lock()
         .write()
         .unwrap_or_else(|e| e.into_inner()) = None;
-    *lookup_lock().write().unwrap_or_else(|e| e.into_inner()) = None;
+    drop(stale_lookup_to_drop);
+    let _ = clear_ai_planner_dataset_cache();
+    let _ = crate::commands::utils::purge_android_native_heap();
     let settings = load_settings();
     Ok(update_status(app, |st| {
         *st = ChaldeaDataStatus {
@@ -3466,7 +3929,7 @@ fn compile_index_from_raw_with_core(
 
             // Determine primary NP card & AOE/ST/Support type using default NP (CN region priority -> slot < 90 highest priority)
             let mut np_card = 2i64;
-            let mut np_type = "support".to_string();
+            let mut np_type = String::new();
             if let Some(nps) = svt.get("noblePhantasms").and_then(|x| x.as_array()) {
                 let svt_td_prios = td_priority_map.get(&id).and_then(|m| m.get("CN"));
                 let normal_nps: Vec<&Value> = nps
@@ -3509,17 +3972,20 @@ fn compile_index_from_raw_with_core(
                                 .get("card")
                                 .and_then(|c| c.as_i64().or_else(|| c.as_str().and_then(|s| s.parse().ok())))
                                 .unwrap_or(2);
-                            if let Some(flags) = td.get("effectFlags").and_then(|f| f.as_array()) {
-                                let has_all = flags.iter().any(|f| f.as_str() == Some("attackEnemyAll"));
-                                let has_one = flags.iter().any(|f| f.as_str() == Some("attackEnemyOne"));
-                                np_type = if has_all {
-                                    "aoe".to_string()
-                                } else if has_one {
-                                    "st".to_string()
-                                } else {
-                                    "support".to_string()
-                                };
-                            }
+                            let flags = td
+                                .get("effectFlags")
+                                .and_then(|f| f.as_array())
+                                .map(|a| a.as_slice())
+                                .unwrap_or(&[]);
+                            let has_all = flags.iter().any(|f| f.as_str() == Some("attackEnemyAll"));
+                            let has_one = flags.iter().any(|f| f.as_str() == Some("attackEnemyOne"));
+                            np_type = if has_all {
+                                "aoe".to_string()
+                            } else if has_one {
+                                "st".to_string()
+                            } else {
+                                "support".to_string()
+                            };
                         }
                     }
                 }
@@ -5114,126 +5580,150 @@ fn load_wiki_ccs(raw_dir: &Path) -> HashMap<i64, Value> {
     out
 }
 
-pub(crate) fn ensure_raw_lookup() -> Result<Arc<RawLookupCache>, String> {
-    let idx = ensure_index()?;
-    if let Some(cached) = lookup_lock().read().unwrap_or_else(|e| e.into_inner()).clone() {
-        if cached.data_version == idx.data_version {
-            return Ok(cached);
+fn parse_raw_lookup_base_tables(
+    raw_dir: &Path,
+) -> (HashMap<i64, Value>, HashMap<i64, Value>, HashMap<i64, Value>) {
+    let mut base_skills = HashMap::new();
+    if let Ok(Value::Array(arr)) = read_json_file(&raw_dir.join("baseSkills.json")) {
+        for v in arr {
+            if let Some(id) = v.get("id").and_then(|x| x.as_i64()) {
+                base_skills.insert(id, v);
+            }
         }
     }
-
-    // Single-flight guard: if background prewarm and the user's first tap race, wait for the
-    // in-flight build instead of parsing ~45 MB of raw JSON shards twice concurrently.
-    let _init_guard = LOOKUP_INIT_MUTEX
-        .get_or_init(|| std::sync::Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if let Some(cached) = lookup_lock().read().unwrap_or_else(|e| e.into_inner()).clone() {
-        if cached.data_version == idx.data_version {
-            return Ok(cached);
+    let mut base_tds = HashMap::new();
+    if let Ok(Value::Array(arr)) = read_json_file(&raw_dir.join("baseTds.json")) {
+        for v in arr {
+            if let Some(id) = v.get("id").and_then(|x| x.as_i64()) {
+                base_tds.insert(id, v);
+            }
         }
     }
+    let mut base_functions = HashMap::new();
+    if let Ok(Value::Array(arr)) = read_json_file(&raw_dir.join("baseFunctions.json")) {
+        for v in arr {
+            if let Some(id) = v.get("funcId").and_then(|x| x.as_i64()) {
+                base_functions.insert(id, v);
+            }
+        }
+    }
+    (base_skills, base_tds, base_functions)
+}
 
-    let root = chaldea_root_dir()?;
-    let raw_dir = root.join("raw");
+fn parse_raw_lookup_mappings_and_meta(
+    raw_dir: &Path,
+) -> (
+    HashMap<String, HashMap<String, HashMap<String, String>>>,
+    Value,
+    Vec<Value>,
+    Vec<Value>,
+) {
+    let mappings = load_mappings(raw_dir);
+    let const_data = read_json_file(&raw_dir.join("constData.json")).unwrap_or(Value::Null);
+    let class_boards = read_json_file(&raw_dir.join("classBoards.json"))
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    let grand_graphs = read_json_file(&raw_dir.join("grandGraphs.json"))
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    (mappings, const_data, class_boards, grand_graphs)
+}
 
-    // Stage 1: Parse independent heavy JSON shards in parallel across CPU cores (~3-4x faster).
+fn parse_raw_lookup_wiki_tables(
+    raw_dir: &Path,
+) -> (
+    HashMap<i64, Value>,
+    HashMap<i64, Value>,
+    HashMap<i64, Value>,
+    HashMap<i64, HashMap<String, i64>>,
+    RegionPriorityMap,
+    RegionPriorityMap,
+) {
+    let mut wiki_servants = HashMap::new();
+    for (_, p) in collect_shard_files(raw_dir, "wiki.servants.") {
+        if let Ok(Value::Array(arr)) = read_json_file(&p) {
+            for v in arr {
+                if let Some(no) = v.get("collectionNo").and_then(|x| x.as_i64()) {
+                    wiki_servants.insert(no, v);
+                }
+            }
+        }
+    }
+    let mut wiki_ces = HashMap::new();
+    for (_, p) in collect_shard_files(raw_dir, "wiki.craftEssences.") {
+        if let Ok(Value::Array(arr)) = read_json_file(&p) {
+            for v in arr {
+                if let Some(no) = v.get("collectionNo").and_then(|x| x.as_i64()) {
+                    wiki_ces.insert(no, v);
+                }
+            }
+        }
+    }
+    let wiki_ccs = load_wiki_ccs(raw_dir);
+    let quest_release = load_quest_release(raw_dir);
+    let (skill_priority, td_priority) = load_region_priorities(raw_dir);
+    (
+        wiki_servants,
+        wiki_ces,
+        wiki_ccs,
+        quest_release,
+        skill_priority,
+        td_priority,
+    )
+}
+
+fn build_raw_lookup_cache(raw_dir: &Path, idx: &CompiledWikiIndex, parallel: bool) -> RawLookupCache {
+    // Stage 1: On desktop, parse independent heavy JSON shards in parallel across CPU cores.
+    // On Android (`parallel == false`), parse sequentially to cap peak transient RAM spikes.
     let (
         (base_skills, base_tds, base_functions),
         (mappings, const_data, class_boards, grand_graphs),
         (wiki_servants, wiki_ces, wiki_ccs, quest_release, skill_priority, td_priority),
-    ) = std::thread::scope(|s| {
-        let h_base = s.spawn(|| {
-            let mut base_skills = HashMap::new();
-            if let Ok(Value::Array(arr)) = read_json_file(&raw_dir.join("baseSkills.json")) {
-                for v in arr {
-                    if let Some(id) = v.get("id").and_then(|x| x.as_i64()) {
-                        base_skills.insert(id, v);
-                    }
-                }
-            }
-            let mut base_tds = HashMap::new();
-            if let Ok(Value::Array(arr)) = read_json_file(&raw_dir.join("baseTds.json")) {
-                for v in arr {
-                    if let Some(id) = v.get("id").and_then(|x| x.as_i64()) {
-                        base_tds.insert(id, v);
-                    }
-                }
-            }
-            let mut base_functions = HashMap::new();
-            if let Ok(Value::Array(arr)) = read_json_file(&raw_dir.join("baseFunctions.json")) {
-                for v in arr {
-                    if let Some(id) = v.get("funcId").and_then(|x| x.as_i64()) {
-                        base_functions.insert(id, v);
-                    }
-                }
-            }
-            (base_skills, base_tds, base_functions)
-        });
-
-        let h_mappings = s.spawn(|| {
-            let mappings = load_mappings(&raw_dir);
-            let const_data = read_json_file(&raw_dir.join("constData.json")).unwrap_or(Value::Null);
-            let class_boards = read_json_file(&raw_dir.join("classBoards.json"))
-                .ok()
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
-            let grand_graphs = read_json_file(&raw_dir.join("grandGraphs.json"))
-                .ok()
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
-            (mappings, const_data, class_boards, grand_graphs)
-        });
-
-        let h_wiki = s.spawn(|| {
-            let mut wiki_servants = HashMap::new();
-            for (_, p) in collect_shard_files(&raw_dir, "wiki.servants.") {
-                if let Ok(Value::Array(arr)) = read_json_file(&p) {
-                    for v in arr {
-                        if let Some(no) = v.get("collectionNo").and_then(|x| x.as_i64()) {
-                            wiki_servants.insert(no, v);
-                        }
-                    }
-                }
-            }
-            let mut wiki_ces = HashMap::new();
-            for (_, p) in collect_shard_files(&raw_dir, "wiki.craftEssences.") {
-                if let Ok(Value::Array(arr)) = read_json_file(&p) {
-                    for v in arr {
-                        if let Some(no) = v.get("collectionNo").and_then(|x| x.as_i64()) {
-                            wiki_ces.insert(no, v);
-                        }
-                    }
-                }
-            }
-            let wiki_ccs = load_wiki_ccs(&raw_dir);
-            let quest_release = load_quest_release(&raw_dir);
-            let (skill_priority, td_priority) = load_region_priorities(&raw_dir);
-            (wiki_servants, wiki_ces, wiki_ccs, quest_release, skill_priority, td_priority)
-        });
-
-        (
-            h_base.join().expect("raw_lookup base thread panicked"),
-            h_mappings.join().expect("raw_lookup mappings thread panicked"),
-            h_wiki.join().expect("raw_lookup wiki thread panicked"),
-        )
-    });
-
-    // Stage 2: Parse heavy wars.* (13.4 MB) and events.* (15.4 MB) + derived tables in parallel.
-    let (items_by_indiv, battle_point_names, (mut quest_names, quest_names_untranslated, quest_opened_at), event_meta) =
+    ) = if parallel {
         std::thread::scope(|s| {
-            let h_wars = s.spawn(|| load_quest_names_from_wars(&raw_dir, &mappings));
-            let h_events = s.spawn(|| load_event_meta(&raw_dir, &mappings));
-            let h_items = s.spawn(|| load_items_by_indiv(&raw_dir, &mappings));
+            let h_base = s.spawn(|| parse_raw_lookup_base_tables(raw_dir));
+            let h_mappings = s.spawn(|| parse_raw_lookup_mappings_and_meta(raw_dir));
+            let h_wiki = s.spawn(|| parse_raw_lookup_wiki_tables(raw_dir));
+            (
+                h_base.join().expect("raw_lookup base thread panicked"),
+                h_mappings.join().expect("raw_lookup mappings thread panicked"),
+                h_wiki.join().expect("raw_lookup wiki thread panicked"),
+            )
+        })
+    } else {
+        (
+            parse_raw_lookup_base_tables(raw_dir),
+            parse_raw_lookup_mappings_and_meta(raw_dir),
+            parse_raw_lookup_wiki_tables(raw_dir),
+        )
+    };
+
+    // Stage 2: Parse heavy wars.* (13.4 MB) and events.* (15.4 MB) + derived tables.
+    let (items_by_indiv, battle_point_names, (mut quest_names, quest_names_untranslated, quest_opened_at), event_meta) =
+        if parallel {
+            std::thread::scope(|s| {
+                let h_wars = s.spawn(|| load_quest_names_from_wars(raw_dir, &mappings));
+                let h_events = s.spawn(|| load_event_meta(raw_dir, &mappings));
+                let h_items = s.spawn(|| load_items_by_indiv(raw_dir, &mappings));
+                let battle_point_names =
+                    build_battle_point_names(&base_skills, &base_tds, &base_functions, &mappings);
+                (
+                    h_items.join().expect("raw_lookup items thread panicked"),
+                    battle_point_names,
+                    h_wars.join().expect("raw_lookup wars thread panicked"),
+                    h_events.join().expect("raw_lookup events thread panicked"),
+                )
+            })
+        } else {
+            let items_by_indiv = load_items_by_indiv(raw_dir, &mappings);
             let battle_point_names =
                 build_battle_point_names(&base_skills, &base_tds, &base_functions, &mappings);
-            (
-                h_items.join().expect("raw_lookup items thread panicked"),
-                battle_point_names,
-                h_wars.join().expect("raw_lookup wars thread panicked"),
-                h_events.join().expect("raw_lookup events thread panicked"),
-            )
-        });
+            let wars = load_quest_names_from_wars(raw_dir, &mappings);
+            let event_meta = load_event_meta(raw_dir, &mappings);
+            (items_by_indiv, battle_point_names, wars, event_meta)
+        };
 
     if quest_names.is_empty() {
         for q in &idx.quests {
@@ -5288,7 +5778,7 @@ pub(crate) fn ensure_raw_lookup() -> Result<Arc<RawLookupCache>, String> {
         }
     }
 
-    let arc = Arc::new(RawLookupCache {
+    RawLookupCache {
         data_version: idx.data_version,
         base_skills,
         base_tds,
@@ -5312,8 +5802,156 @@ pub(crate) fn ensure_raw_lookup() -> Result<Arc<RawLookupCache>, String> {
         td_priority,
         entity_trait_ids,
         field_trait_ids,
-    });
-    *lookup_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(arc.clone());
+    }
+}
+
+pub(crate) fn ensure_raw_lookup() -> Result<Arc<RawLookupCache>, String> {
+    ensure_raw_lookup_with_source("unspecified")
+}
+
+pub(crate) fn ensure_raw_lookup_with_source(
+    caller: &'static str,
+) -> Result<Arc<RawLookupCache>, String> {
+    let idx = ensure_index()?;
+    if let Some(cached) = try_cached_raw_lookup(idx.data_version) {
+        return Ok(cached);
+    }
+
+    // Single-flight guard: if concurrent callers miss at once, wait for the in-flight build
+    // instead of parsing ~45 MB of raw JSON shards twice concurrently.
+    let _init_guard = LOOKUP_INIT_MUTEX
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    // Re-read latest index_lock under LOOKUP_INIT_MUTEX before touching disk.
+    let idx = index_lock()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or_else(|| "data_unavailable".to_string())?;
+    if let Some(cached) = try_cached_raw_lookup(idx.data_version) {
+        return Ok(cached);
+    }
+    if is_sync_in_progress() {
+        log::info!(
+            "[chaldea] RawLookupCache build deferred during active sync caller={caller} version={}",
+            idx.data_version
+        );
+        return Err("chaldea_sync_in_progress".to_string());
+    }
+
+    let root = chaldea_root_dir()?;
+    let raw_dir = root.join("raw");
+    let build_start = Instant::now();
+
+    #[cfg(not(target_os = "android"))]
+    let use_parallel_parse = true;
+    #[cfg(target_os = "android")]
+    let use_parallel_parse = false;
+
+    let arc = Arc::new(build_raw_lookup_cache(&raw_dir, &idx, use_parallel_parse));
+    let dur_ms = build_start.elapsed().as_millis() as u64;
+
+    #[cfg(test)]
+    if let Some(hook) = tests::take_raw_lookup_pre_commit_hook() {
+        hook();
+    }
+
+    // Verify sync state & index_lock version atomically (lock order: index_lock -> lookup_lock -> active_sync_lock)
+    // right before committing so a mid-build sync/update can never be overwritten by stale data.
+    let mut stale_reason: Option<&'static str> = None;
+    let mut index_cleared = false;
+    let mut fresh_cached: Option<Arc<RawLookupCache>> = None;
+    let mut old_lookup_to_drop: Option<Arc<RawLookupCache>> = None;
+    {
+        let idx_guard = index_lock().read().unwrap_or_else(|e| e.into_inner());
+        let mut lookup_guard = lookup_lock().write().unwrap_or_else(|e| e.into_inner());
+        if is_sync_in_progress() {
+            stale_reason = Some("sync_in_progress");
+        } else {
+            match idx_guard.as_ref() {
+                Some(cur_idx) if cur_idx.data_version == idx.data_version => {
+                    old_lookup_to_drop = lookup_guard.replace(arc.clone());
+                }
+                Some(cur_idx) => {
+                    stale_reason = Some("index_version_changed");
+                    if let Some(cached) = lookup_guard.as_ref() {
+                        if cached.data_version == cur_idx.data_version {
+                            fresh_cached = Some(cached.clone());
+                        }
+                    }
+                }
+                None => {
+                    stale_reason = Some("index_cleared");
+                    index_cleared = true;
+                }
+            }
+        }
+    }
+    drop(old_lookup_to_drop);
+
+    if let Some(reason) = stale_reason {
+        let built_version = arc.data_version;
+        drop(arc);
+        let skipped_count = {
+            let mut m = lookup_metrics_lock()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            m.stale_backfill_skipped_count += 1;
+            m.stale_backfill_skipped_count
+        };
+        log::warn!(
+            "[chaldea] RawLookupCache stale backfill skipped caller={caller} built_version={built_version} reason={reason} dur_ms={dur_ms} skipped_count={skipped_count}"
+        );
+        if let Some(fresh) = fresh_cached {
+            return Ok(fresh);
+        }
+        return Err(if reason == "sync_in_progress" {
+            "chaldea_sync_in_progress".to_string()
+        } else if index_cleared {
+            "data_unavailable".to_string()
+        } else {
+            "chaldea_data_version_changed".to_string()
+        });
+    }
+
+    note_raw_lookup_access();
+
+    let build_count = {
+        let mut m = lookup_metrics_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        m.build_count += 1;
+        if m.first_caller.is_none() {
+            m.first_caller = Some(caller);
+        }
+        m.last_caller = Some(caller);
+        m.last_build_ms = dur_ms;
+        m.build_count
+    };
+    crate::startup_metrics::record_span(
+        "chaldea_raw_lookup_loaded",
+        dur_ms,
+        Some(format!(
+            "caller={caller} version={} buildCount={build_count} parallel={use_parallel_parse} skills={} tds={} funcs={} quests={} events={}",
+            arc.data_version,
+            arc.base_skills.len(),
+            arc.base_tds.len(),
+            arc.base_functions.len(),
+            arc.quest_names.len(),
+            arc.event_meta.len(),
+        )),
+    );
+    log::info!(
+        "[chaldea] RawLookupCache loaded caller={caller} version={} build_count={build_count} dur_ms={dur_ms} parallel={use_parallel_parse} skills={} tds={} funcs={} quests={} events={}",
+        arc.data_version,
+        arc.base_skills.len(),
+        arc.base_tds.len(),
+        arc.base_functions.len(),
+        arc.quest_names.len(),
+        arc.event_meta.len(),
+    );
     Ok(arc)
 }
 
@@ -13330,6 +13968,7 @@ fn get_wiki_section_bytes_in_root(
         let manifest: VersionManifest =
             serde_json::from_str(&vtext).map_err(|e| format!("Invalid version.json: {e}"))?;
         let (compiled, core_bytes) = compile_index_from_raw_with_core(root, &manifest)?;
+        let _ = crate::commands::utils::purge_android_native_heap();
         if use_core_cache {
             *index_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(compiled));
             *core_section_bytes_lock()
@@ -15993,7 +16632,7 @@ fn collect_transform_target_ids(svt: &Value, self_svt_id: i64, lookup: &RawLooku
 
 pub fn get_servant_detail_impl(id: i64, region: &str) -> Result<WikiServantDetail, String> {
     let idx = ensure_index()?;
-    let lookup = ensure_raw_lookup()?;
+    let lookup = ensure_raw_lookup_with_source("servant_detail")?;
     let settings = load_settings();
     let use_cn = settings.atlas_asset;
 
@@ -16893,7 +17532,7 @@ pub fn get_servant_detail_impl(id: i64, region: &str) -> Result<WikiServantDetai
 
 pub fn get_ce_detail_impl(id: i64, region: &str) -> Result<WikiCeDetail, String> {
     let idx = ensure_index()?;
-    let lookup = ensure_raw_lookup()?;
+    let lookup = ensure_raw_lookup_with_source("ce_detail")?;
     let use_cn = load_settings().atlas_asset;
     let is_jp = translate_region_code(region) == "JP";
 
@@ -17053,7 +17692,7 @@ pub fn get_ce_detail_impl(id: i64, region: &str) -> Result<WikiCeDetail, String>
 
 pub fn get_item_detail_impl(id: i64, region: &str) -> Result<WikiItemDetail, String> {
     let idx = ensure_index()?;
-    let lookup = ensure_raw_lookup().ok();
+    let lookup = try_cached_raw_lookup(idx.data_version);
     let use_cn = load_settings().atlas_asset;
     let is_jp = translate_region_code(region) == "JP";
     let item = idx
@@ -17130,7 +17769,7 @@ pub fn get_item_detail_impl(id: i64, region: &str) -> Result<WikiItemDetail, Str
 
 pub fn get_mystic_code_detail_impl(id: i64, region: &str) -> Result<WikiMysticCodeDetail, String> {
     let idx = ensure_index()?;
-    let lookup = ensure_raw_lookup()?;
+    let lookup = ensure_raw_lookup_with_source("mc_detail")?;
     let use_cn = load_settings().atlas_asset;
     let is_jp = translate_region_code(region) == "JP";
     let summary = idx
@@ -17236,7 +17875,7 @@ pub fn get_mystic_code_detail_impl(id: i64, region: &str) -> Result<WikiMysticCo
 
 pub fn get_command_code_detail_impl(id: i64, region: &str) -> Result<WikiCommandCodeDetail, String> {
     let idx = ensure_index()?;
-    let lookup = ensure_raw_lookup()?;
+    let lookup = ensure_raw_lookup_with_source("cc_detail")?;
     let use_cn = load_settings().atlas_asset;
     let is_jp = translate_region_code(region) == "JP";
     let lang_code = translate_region_code(region);
@@ -17974,9 +18613,21 @@ pub fn query_catalog_impl(req: CatalogQueryRequest) -> Result<Value, String> {
         }
     }
     let selected_set: Option<HashSet<i64>> = selected_ids.as_ref().map(|v| v.iter().copied().collect());
-    let need_lookup = selected_set.is_some() || req.kind == "skill";
+    // Only materialize RawLookupCache for kinds/queries that actually dereference `lookup`.
+    // `craftEssence`, `commandCode`, `item`, `quest` (even with `ids`) and list queries without
+    // matching `ids` on `servant`/`mysticCode` only read `CompiledWikiIndex`.
+    let need_lookup = match req.kind.as_str() {
+        "skill" => true,
+        "servant" => selected_set
+            .as_ref()
+            .is_some_and(|set| !set.is_empty() && idx.servants.iter().any(|s| set.contains(&s.id))),
+        "mysticCode" => selected_set
+            .as_ref()
+            .is_some_and(|set| !set.is_empty() && idx.mystic_codes.iter().any(|mc| set.contains(&mc.id))),
+        _ => false,
+    };
     let lookup = if need_lookup {
-        Some(ensure_raw_lookup()?)
+        Some(ensure_raw_lookup_with_source("catalog_query")?)
     } else {
         None
     };
@@ -19910,7 +20561,7 @@ pub async fn chaldea_get_mystic_code_detail(
 }
 
 pub fn get_skill_detail_impl(id: i64, region: &str) -> Result<WikiSkillDetail, String> {
-    let lookup = ensure_raw_lookup()?;
+    let lookup = ensure_raw_lookup_with_source("skill_detail")?;
     let use_cn = load_settings().atlas_asset;
     build_skill_detail(id, 0, 0, 0, &lookup, region, use_cn)
         .ok_or_else(|| format!("skill_{id}_not_found"))
@@ -21227,7 +21878,6 @@ pub fn get_ai_planner_dataset_impl(
 ) -> Result<AiPlannerDatasetPayload, String> {
     let req = request.unwrap_or_default();
     let idx = ensure_index().map_err(|_| "chaldea_data_unavailable".to_string())?;
-    let lookup = ensure_raw_lookup().map_err(|_| "chaldea_data_unavailable".to_string())?;
     let root = chaldea_root_dir()?;
     let raw_dir = root.join("raw");
     let (region_upper, _) = normalize_planner_region(req.region.as_deref());
@@ -21237,6 +21887,8 @@ pub fn get_ai_planner_dataset_impl(
     let full = if let Some(cached) = cache.read().ok().and_then(|g| g.get(&cache_key).cloned()) {
         cached
     } else {
+        let lookup = ensure_raw_lookup_with_source("ai_planner")
+            .map_err(|_| "chaldea_data_unavailable".to_string())?;
         let now_ts = chrono::Utc::now().timestamp();
         let built = build_ai_planner_dataset_from_dir(
             &raw_dir,
@@ -21246,8 +21898,16 @@ pub fn get_ai_planner_dataset_impl(
             None,
             now_ts,
         );
-        if let Ok(mut guard) = cache.write() {
-            guard.insert(cache_key, built.clone());
+        let still_current = !is_sync_in_progress()
+            && index_lock()
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|cur| cur.data_version == idx.data_version);
+        if still_current {
+            if let Ok(mut guard) = cache.write() {
+                guard.insert(cache_key, built.clone());
+            }
         }
         built
     };
@@ -21493,10 +22153,10 @@ pub(crate) fn get_similar_quest_ids_from_const_data(const_data: &Value, quest_id
 }
 
 pub(crate) fn get_similar_quest_ids(quest_id: i64) -> Vec<i64> {
-    if let Ok(lookup) = ensure_raw_lookup() {
+    if let Some(lookup) = try_cached_raw_lookup_any() {
         return get_similar_quest_ids_from_const_data(&lookup.const_data, quest_id);
     }
-    if let Ok(root) = chaldea_root_dir() {
+    if let Ok(root) = chaldea_root_dir_readonly() {
         if let Ok(cd) = read_json_file(&root.join("raw").join("constData.json")) {
             return get_similar_quest_ids_from_const_data(&cd, quest_id);
         }
@@ -22802,6 +23462,12 @@ pub fn parse_servant_p1_snapshot_in_dir(
         extra_passives_event,
     })
 }
+
+#[cfg(test)]
+pub(crate) use tests::{
+    install_test_raw_lookup_grand_graphs, reset_test_globals_for_cross_module_tests,
+    test_global_lock_blocking, TestChaldeaRootGuard,
+};
 
 #[cfg(test)]
 mod tests {
@@ -24683,14 +25349,98 @@ mod tests {
     }
 
     static SYNC_TEST_SERIALIZER: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    static RAW_LOOKUP_PRE_COMMIT_HOOK: OnceLock<std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>> =
+        OnceLock::new();
+    static EVICT_BEFORE_DROP_HOOK: OnceLock<std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>> =
+        OnceLock::new();
+
+    pub(crate) fn test_global_lock_blocking() -> tokio::sync::MutexGuard<'static, ()> {
+        SYNC_TEST_SERIALIZER
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .blocking_lock()
+    }
+
+    pub(crate) struct TestChaldeaRootGuard;
+
+    impl TestChaldeaRootGuard {
+        pub(crate) fn set(path: PathBuf) -> Self {
+            *TEST_ROOT_OVERRIDE
+                .get_or_init(|| RwLock::new(None))
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = Some(path);
+            Self
+        }
+    }
+
+    impl Drop for TestChaldeaRootGuard {
+        fn drop(&mut self) {
+            *TEST_ROOT_OVERRIDE
+                .get_or_init(|| RwLock::new(None))
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    pub(super) fn take_raw_lookup_pre_commit_hook() -> Option<Box<dyn FnOnce() + Send>> {
+        RAW_LOOKUP_PRE_COMMIT_HOOK
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    fn set_raw_lookup_pre_commit_hook(f: impl FnOnce() + Send + 'static) {
+        *RAW_LOOKUP_PRE_COMMIT_HOOK
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
+    }
+
+    pub(super) fn take_evict_before_drop_hook() -> Option<Box<dyn FnOnce() + Send>> {
+        EVICT_BEFORE_DROP_HOOK
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    fn set_evict_before_drop_hook(f: impl FnOnce() + Send + 'static) {
+        *EVICT_BEFORE_DROP_HOOK
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
+    }
+
+    pub(crate) fn reset_test_globals_for_cross_module_tests() {
+        reset_sync_test_globals(true);
+    }
+
+    pub(crate) fn install_test_raw_lookup_grand_graphs(data_version: i64, grand_graphs: Vec<Value>) {
+        let mut lookup = empty_test_lookup();
+        lookup.data_version = data_version;
+        lookup.grand_graphs = grand_graphs;
+        *lookup_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(lookup));
+    }
 
     fn reset_sync_test_globals(mirror_cn: bool) {
         *active_sync_lock().lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *index_lock().write().unwrap_or_else(|e| e.into_inner()) = None;
+        let old_lookup = {
+            let mut idx_guard = index_lock().write().unwrap_or_else(|e| e.into_inner());
+            let mut lookup_guard = lookup_lock().write().unwrap_or_else(|e| e.into_inner());
+            *idx_guard = None;
+            lookup_guard.take()
+        };
+        drop(old_lookup);
         *core_section_bytes_lock()
             .write()
             .unwrap_or_else(|e| e.into_inner()) = None;
-        *lookup_lock().write().unwrap_or_else(|e| e.into_inner()) = None;
+        let _ = clear_ai_planner_dataset_cache();
+        *lookup_metrics_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = RawLookupMetricsState::default();
+        LAST_RAW_LOOKUP_ACCESS_SECS.store(0, Ordering::Relaxed);
+        let _ = take_raw_lookup_pre_commit_hook();
+        let _ = take_evict_before_drop_hook();
         let mut settings = ChaldeaSettings::default();
         settings.data = mirror_cn;
         settings.atlas_asset = mirror_cn;
@@ -28175,6 +28925,818 @@ mod tests {
         assert!(st_d.ready);
         assert_eq!(st_d.data_version, 1766361601);
         assert!(core_section_bytes_lock().read().unwrap().is_some());
+    }
+
+    fn write_extra_raw_lookup_fixtures(root: &Path) {
+        let raw_dir = root.join("raw");
+        fs::create_dir_all(&raw_dir).unwrap();
+        fs::write(
+            raw_dir.join("baseSkills.json"),
+            serde_json::to_vec(&json!([
+                {
+                    "id": 10001,
+                    "name": "カリスマ A",
+                    "type": "active",
+                    "coolDown": [7, 7, 7, 7, 7, 6, 6, 6, 6, 5],
+                    "detail": "味方全体の攻撃力をアップ",
+                    "functions": []
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            raw_dir.join("baseTds.json"),
+            serde_json::to_vec(&json!([
+                {
+                    "id": 20001,
+                    "name": "約束された勝利の剣",
+                    "card": 2,
+                    "functions": []
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            raw_dir.join("baseFunctions.json"),
+            serde_json::to_vec(&json!([
+                {
+                    "funcId": 30001,
+                    "funcType": "addState",
+                    "funcTargetType": "self",
+                    "funcTargetTeam": "playerAndEnemy",
+                    "buffs": []
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            raw_dir.join("constData.json"),
+            serde_json::to_vec(&json!({
+                "sameQuestRemap": {
+                    "94000001": 94000002,
+                    "94000003": 94000002
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            raw_dir.join("classBoards.json"),
+            serde_json::to_vec(&json!([
+                {
+                    "id": 100,
+                    "name": "Saber Score",
+                    "classes": [{"classId": 1}],
+                    "squares": []
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            raw_dir.join("grandGraphs.json"),
+            serde_json::to_vec(&json!([
+                {
+                    "id": 1001,
+                    "details": [{"baseClassId": 1, "grandClassId": 1001}]
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            raw_dir.join("mappingData.0.json"),
+            serde_json::to_vec(&json!({
+                "item_names": {
+                    "英雄の証": {"CN": "英雄之证", "NA": "Proof of Hero"}
+                },
+                "skill_names": {
+                    "カリスマ A": {"CN": "领导力 A", "NA": "Charisma A"}
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn raw_lookup_metrics_track_callers_and_record_startup_span() {
+        let _guard = SYNC_TEST_SERIALIZER
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+        reset_sync_test_globals(true);
+
+        let dir = tempfile::tempdir().unwrap();
+        let _root_guard = TestChaldeaRootGuard::set(dir.path().to_path_buf());
+        let _manifest = write_minimal_raw_chaldea_fixture(dir.path(), 1766362100);
+        write_extra_raw_lookup_fixtures(dir.path());
+
+        let st = prewarm_from_disk(None);
+        assert!(st.ready);
+
+        // prewarm_from_disk must NOT build RawLookupCache.
+        let m0 = get_raw_lookup_metrics();
+        assert!(!m0.loaded);
+        assert_eq!(m0.data_version, 0);
+        assert_eq!(m0.build_count, 0);
+        assert_eq!(m0.first_caller, None);
+        assert_eq!(m0.last_caller, None);
+
+        let gen = crate::startup_metrics::begin_startup_generation();
+        let lk1 = ensure_raw_lookup_with_source("servant_detail").expect("build raw lookup");
+        assert_eq!(lk1.data_version, 1766362100);
+
+        let m1 = get_raw_lookup_metrics();
+        assert!(m1.loaded);
+        assert_eq!(m1.data_version, 1766362100);
+        assert_eq!(m1.build_count, 1);
+        assert_eq!(m1.first_caller.as_deref(), Some("servant_detail"));
+        assert_eq!(m1.last_caller.as_deref(), Some("servant_detail"));
+
+        let snap = crate::startup_metrics::get_startup_metrics();
+        assert!(
+            snap.marks.iter().any(|mark| {
+                mark.generation == gen
+                    && mark.phase == "chaldea_raw_lookup_loaded"
+                    && mark
+                        .detail
+                        .as_deref()
+                        .is_some_and(|d| d.contains("caller=servant_detail") && d.contains("buildCount=1"))
+            }),
+            "expected chaldea_raw_lookup_loaded startup metric span"
+        );
+
+        // Cache hit must NOT increment build_count or overwrite last_caller.
+        let lk2 = ensure_raw_lookup_with_source("ce_detail").expect("cache hit");
+        assert!(Arc::ptr_eq(&lk1, &lk2));
+        drop(lk1);
+        drop(lk2);
+        let m2 = get_raw_lookup_metrics();
+        assert_eq!(m2.build_count, 1);
+        assert_eq!(m2.first_caller.as_deref(), Some("servant_detail"));
+        assert_eq!(m2.last_caller.as_deref(), Some("servant_detail"));
+
+        // Evict and rebuild from another caller -> first_caller stays, last_caller updates.
+        assert!(evict_raw_lookup_if_idle("test_rebuild"));
+        let _lk3 = ensure_raw_lookup_with_source("ai_planner").expect("rebuild");
+        let m3 = get_raw_lookup_metrics();
+        assert!(m3.loaded);
+        assert_eq!(m3.build_count, 2);
+        assert_eq!(m3.eviction_count, 1);
+        assert_eq!(m3.first_caller.as_deref(), Some("servant_detail"));
+        assert_eq!(m3.last_caller.as_deref(), Some("ai_planner"));
+    }
+
+    #[tokio::test]
+    async fn no_implicit_raw_lookup_trigger_for_item_detail_similar_quests_and_lightweight_catalog() {
+        let _guard = SYNC_TEST_SERIALIZER
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+        reset_sync_test_globals(true);
+
+        let dir = tempfile::tempdir().unwrap();
+        let _root_guard = TestChaldeaRootGuard::set(dir.path().to_path_buf());
+        let _manifest = write_minimal_raw_chaldea_fixture(dir.path(), 1766362200);
+        write_extra_raw_lookup_fixtures(dir.path());
+        assert!(prewarm_from_disk(None).ready);
+
+        // 1. get_item_detail_impl must NOT trigger RawLookupCache build; falls back to name_cn != name_jp.
+        let item = get_item_detail_impl(6501, "cn").expect("item detail");
+        assert_eq!(item.id, 6501);
+        assert!(
+            !item.untranslated_fields.contains(&"item:name".to_string()),
+            "mapped CN name differs from JP so fallback should mark item:name translated"
+        );
+        assert_eq!(get_raw_lookup_metrics().build_count, 0);
+        assert!(!get_raw_lookup_metrics().loaded);
+
+        // 2. get_similar_quest_ids must read constData.json directly without building RawLookupCache.
+        let similar = get_similar_quest_ids(94000001);
+        assert_eq!(similar, vec![94000001, 94000002, 94000003]);
+        assert_eq!(get_raw_lookup_metrics().build_count, 0);
+        assert!(!get_raw_lookup_metrics().loaded);
+
+        // 3. query_catalog_impl on lightweight kinds (even with ids) and list queries must NOT trigger RawLookupCache.
+        let make_req = |kind: &str, ids: Option<Vec<i64>>| CatalogQueryRequest {
+            kind: kind.to_string(),
+            region: "cn".to_string(),
+            search: None,
+            filters: None,
+            offset: None,
+            limit: Some(20),
+            ids,
+        };
+
+        for req in [
+            make_req("servant", None),
+            make_req("servant", Some(vec![999999999])),
+            make_req("craftEssence", None),
+            make_req("craftEssence", Some(vec![9400010])),
+            make_req("commandCode", None),
+            make_req("commandCode", Some(vec![840001])),
+            make_req("item", None),
+            make_req("item", Some(vec![6501])),
+            make_req("mysticCode", None),
+            make_req("mysticCode", Some(vec![999999999])),
+            make_req("quest", None),
+            make_req("quest", Some(vec![94000001])),
+        ] {
+            let kind = req.kind.clone();
+            let res = query_catalog_impl(req).expect("lightweight catalog query must succeed");
+            assert_eq!(res["kind"].as_str(), Some(kind.as_str()));
+            assert_eq!(
+                get_raw_lookup_metrics().build_count,
+                0,
+                "catalog query for kind={kind} unexpectedly triggered RawLookupCache build"
+            );
+        }
+
+        // 4. Matching servant/mysticCode ids and skill queries DO trigger RawLookupCache with caller="catalog_query".
+        let svt_res = query_catalog_impl(make_req("servant", Some(vec![100100])))
+            .expect("selected servant catalog query");
+        assert_eq!(svt_res["total"].as_u64(), Some(1));
+        let m_svt = get_raw_lookup_metrics();
+        assert_eq!(m_svt.build_count, 1);
+        assert_eq!(m_svt.last_caller.as_deref(), Some("catalog_query"));
+
+        assert!(evict_raw_lookup_if_idle("test_catalog_mc"));
+        let mc_res = query_catalog_impl(make_req("mysticCode", Some(vec![100])))
+            .expect("selected mysticCode catalog query");
+        assert_eq!(mc_res["total"].as_u64(), Some(1));
+        assert_eq!(get_raw_lookup_metrics().build_count, 2);
+
+        assert!(evict_raw_lookup_if_idle("test_catalog_skill"));
+        let sk_res = query_catalog_impl(make_req("skill", None)).expect("skill catalog query");
+        assert_eq!(sk_res["total"].as_u64(), Some(1));
+        assert_eq!(get_raw_lookup_metrics().build_count, 3);
+    }
+
+    #[tokio::test]
+    async fn raw_lookup_stale_backfill_rejected_on_version_change_and_active_sync() {
+        let _guard = SYNC_TEST_SERIALIZER
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+        reset_sync_test_globals(true);
+
+        let dir = tempfile::tempdir().unwrap();
+        let _root_guard = TestChaldeaRootGuard::set(dir.path().to_path_buf());
+        let _manifest = write_minimal_raw_chaldea_fixture(dir.path(), 1766362300);
+        write_extra_raw_lookup_fixtures(dir.path());
+        assert!(prewarm_from_disk(None).ready);
+
+        // Case A: Active sync before disk reads under LOOKUP_INIT_MUTEX defers build cleanly.
+        let (_tx_a, rx_a) = tokio::sync::watch::channel(None);
+        *active_sync_lock().lock().unwrap_or_else(|e| e.into_inner()) = Some(ActiveSyncRun {
+            run_id: 9001,
+            use_cn: true,
+            force: false,
+            token: SyncCancelToken::new(),
+            done_rx: rx_a,
+        });
+        let err_a = ensure_raw_lookup_with_source("servant_detail")
+            .err()
+            .expect("must not start build while sync is active");
+        assert_eq!(err_a, "chaldea_sync_in_progress");
+        assert!(!get_raw_lookup_metrics().loaded);
+        assert_eq!(get_raw_lookup_metrics().build_count, 0);
+        *active_sync_lock().lock().unwrap_or_else(|e| e.into_inner()) = None;
+
+        // Case B: Mid-build index version change (no fresh cache yet) -> must NOT backfill stale v1.
+        let v1_idx = index_lock().read().unwrap().clone().unwrap();
+        let mut v2_idx = (*v1_idx).clone();
+        v2_idx.data_version = 1766362400;
+        let v2_arc = Arc::new(v2_idx);
+        let v2_for_hook = v2_arc.clone();
+        set_raw_lookup_pre_commit_hook(move || {
+            *index_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(v2_for_hook);
+        });
+        let err_b = ensure_raw_lookup_with_source("servant_detail")
+            .err()
+            .expect("stale v1 must be rejected after index advanced to v2");
+        assert_eq!(err_b, "chaldea_data_version_changed");
+        assert!(
+            lookup_lock().read().unwrap().is_none(),
+            "stale v1 RawLookupCache must NOT be backfilled into lookup_lock"
+        );
+        let m_b = get_raw_lookup_metrics();
+        assert!(!m_b.loaded);
+        assert_eq!(m_b.build_count, 0);
+        assert_eq!(m_b.stale_backfill_skipped_count, 1);
+
+        // Case C: Mid-build index version change when fresh v3 lookup is already present -> returns fresh v3, no stale overwrite.
+        let mut v3_idx = (*v1_idx).clone();
+        v3_idx.data_version = 1766362500;
+        let v3_arc = Arc::new(v3_idx);
+        let mut fresh_v3_lookup = empty_test_lookup();
+        fresh_v3_lookup.data_version = 1766362500;
+        let fresh_v3_arc = Arc::new(fresh_v3_lookup);
+        let fresh_v3_hook = fresh_v3_arc.clone();
+        set_raw_lookup_pre_commit_hook(move || {
+            let mut idx_g = index_lock().write().unwrap_or_else(|e| e.into_inner());
+            let mut lk_g = lookup_lock().write().unwrap_or_else(|e| e.into_inner());
+            *idx_g = Some(v3_arc);
+            *lk_g = Some(fresh_v3_hook);
+        });
+        let res_c = ensure_raw_lookup_with_source("ce_detail").expect("should return fresh v3");
+        assert_eq!(res_c.data_version, 1766362500);
+        assert!(Arc::ptr_eq(&res_c, &fresh_v3_arc));
+        assert_eq!(get_raw_lookup_metrics().stale_backfill_skipped_count, 2);
+        drop(res_c);
+        drop(fresh_v3_arc);
+
+        // Case D: Mid-build sync starts -> must NOT backfill lookup_lock.
+        *lookup_lock().write().unwrap_or_else(|e| e.into_inner()) = None;
+        *index_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(v1_idx);
+        let (_tx_d, rx_d) = tokio::sync::watch::channel(None);
+        set_raw_lookup_pre_commit_hook(move || {
+            *active_sync_lock().lock().unwrap_or_else(|e| e.into_inner()) = Some(ActiveSyncRun {
+                run_id: 9002,
+                use_cn: true,
+                force: false,
+                token: SyncCancelToken::new(),
+                done_rx: rx_d,
+            });
+        });
+        let err_d = ensure_raw_lookup_with_source("mc_detail")
+            .err()
+            .expect("must skip backfill when sync started mid-build");
+        assert_eq!(err_d, "chaldea_sync_in_progress");
+        assert!(lookup_lock().read().unwrap().is_none());
+        assert_eq!(get_raw_lookup_metrics().stale_backfill_skipped_count, 3);
+        *active_sync_lock().lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    #[tokio::test]
+    async fn raw_lookup_idle_eviction_and_trim_memory_drop_outside_lock_without_touching_disk() {
+        let _guard = SYNC_TEST_SERIALIZER
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+        reset_sync_test_globals(true);
+
+        let dir = tempfile::tempdir().unwrap();
+        let _root_guard = TestChaldeaRootGuard::set(dir.path().to_path_buf());
+        let _manifest = write_minimal_raw_chaldea_fixture(dir.path(), 1766362600);
+        write_extra_raw_lookup_fixtures(dir.path());
+        assert!(prewarm_from_disk(None).ready);
+
+        // Load RawLookupCache + populate AI_PLANNER_DATASET_CACHE
+        let held = ensure_raw_lookup_with_source("ai_planner").expect("load raw lookup");
+        let weak = Arc::downgrade(&held);
+        let _planner = get_ai_planner_dataset_impl(Some(AiPlannerDatasetRequest {
+            region: Some("CN".to_string()),
+            servant_ids: None,
+        }))
+        .expect("build ai planner dataset");
+        assert_eq!(
+            AI_PLANNER_DATASET_CACHE
+                .get()
+                .unwrap()
+                .read()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // While external Arc clone is held (strong_count > 1), idle eviction MUST skip RawLookupCache!
+        assert!(
+            !evict_raw_lookup_if_idle("busy_test"),
+            "must skip eviction while external Arc clone is held"
+        );
+        assert!(try_cached_raw_lookup(1766362600).is_some());
+        assert!(weak.upgrade().is_some());
+        assert_eq!(get_raw_lookup_metrics().eviction_count, 0);
+
+        // Re-populate AI_PLANNER_DATASET_CACHE and release external Arc clone so strong_count == 1.
+        let _planner2 = get_ai_planner_dataset_impl(Some(AiPlannerDatasetRequest {
+            region: Some("CN".to_string()),
+            servant_ids: None,
+        }))
+        .expect("repopulate ai planner dataset");
+        assert_eq!(
+            AI_PLANNER_DATASET_CACHE
+                .get()
+                .unwrap()
+                .read()
+                .unwrap()
+                .len(),
+            1
+        );
+        drop(held);
+
+        // Below Android trim threshold (< 10) must be ignored without clearing caches.
+        assert!(!handle_android_trim_memory(5));
+        assert!(try_cached_raw_lookup(1766362600).is_some());
+        assert_eq!(
+            AI_PLANNER_DATASET_CACHE
+                .get()
+                .unwrap()
+                .read()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Verify lookup_lock() is ALREADY released before drop(evicted) executes!
+        let lock_released_before_drop = Arc::new(AtomicBool::new(false));
+        let flag = lock_released_before_drop.clone();
+        set_evict_before_drop_hook(move || {
+            let unlocked = lookup_lock().try_write().is_ok();
+            flag.store(unlocked, Ordering::SeqCst);
+        });
+
+        assert!(
+            handle_android_trim_memory(20),
+            "TRIM_MEMORY_UI_HIDDEN (20) must evict idle RawLookupCache"
+        );
+        assert!(
+            lock_released_before_drop.load(Ordering::SeqCst),
+            "lookup_lock write lock MUST be released strictly before dropping Arc<RawLookupCache>"
+        );
+        assert!(
+            weak.upgrade().is_none(),
+            "evicted RawLookupCache Arc must be completely dropped"
+        );
+        assert!(try_cached_raw_lookup(1766362600).is_none());
+        assert_eq!(
+            AI_PLANNER_DATASET_CACHE
+                .get()
+                .unwrap()
+                .read()
+                .unwrap()
+                .len(),
+            0,
+            "AI_PLANNER_DATASET_CACHE must be cleared during memory-pressure eviction"
+        );
+        let m = get_raw_lookup_metrics();
+        assert!(!m.loaded);
+        assert_eq!(m.eviction_count, 1);
+
+        // Eviction must NEVER delete any on-disk files.
+        for rel in [
+            INDEX_BIN_FILENAME,
+            "version.json",
+            "raw/servants.0.json",
+            "raw/items.json",
+            "raw/constData.json",
+            "raw/grandGraphs.json",
+        ] {
+            assert!(
+                dir.path().join(rel).is_file(),
+                "eviction must never delete disk file {rel}"
+            );
+        }
+
+        // Calling again when empty returns false without incrementing eviction_count.
+        assert!(!evict_raw_lookup_if_idle("already_empty"));
+        assert_eq!(get_raw_lookup_metrics().eviction_count, 1);
+
+        // Verify all Android trim levels >= 10 trigger eviction when cache is loaded.
+        for (idx_i, level) in [10, 15, 40, 60, 80].into_iter().enumerate() {
+            let _lk = ensure_raw_lookup_with_source("servant_detail").expect("reload");
+            drop(_lk);
+            assert!(
+                handle_android_trim_memory(level),
+                "trim level {level} must evict idle RawLookupCache"
+            );
+            assert_eq!(get_raw_lookup_metrics().eviction_count, (idx_i + 2) as u64);
+        }
+    }
+
+    #[tokio::test]
+    async fn android_trim_background_evicts_index_and_core_and_reloads_cleanly() {
+        let _guard = SYNC_TEST_SERIALIZER
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+        reset_sync_test_globals(true);
+
+        let dir = tempfile::tempdir().unwrap();
+        let _root_guard = TestChaldeaRootGuard::set(dir.path().to_path_buf());
+        let _manifest = write_minimal_raw_chaldea_fixture(dir.path(), 1766362650);
+        write_extra_raw_lookup_fixtures(dir.path());
+        assert!(prewarm_from_disk(None).ready);
+        assert!(index_lock().read().unwrap().is_some());
+        assert!(core_section_bytes_lock().read().unwrap().is_some());
+
+        // Level 20 (TRIM_MEMORY_UI_HIDDEN) does NOT evict INDEX_STORE / CORE_SECTION_BYTES_STORE.
+        assert!(!handle_android_trim_memory(20));
+        assert!(index_lock().read().unwrap().is_some());
+        assert!(core_section_bytes_lock().read().unwrap().is_some());
+
+        // Level 15 (TRIM_MEMORY_RUNNING_CRITICAL, delivered to Android <14 FGS) DOES evict INDEX_STORE & core!
+        assert!(handle_android_trim_memory(15));
+        assert!(index_lock().read().unwrap().is_none());
+        assert!(core_section_bytes_lock().read().unwrap().is_none());
+        assert!(get_status_snapshot().ready);
+        // Reload cleanly before testing level 40 + held Arc guard.
+        assert!(prewarm_from_disk(None).ready);
+        assert!(index_lock().read().unwrap().is_some());
+        assert!(core_section_bytes_lock().read().unwrap().is_some());
+
+        // Concurrent prewarm_from_disk callers serialize via INDEX_PREWARM_MUTEX and both succeed cleanly.
+        assert!(evict_index_and_core_if_idle("test_concurrent_prewarm"));
+        let root_a = dir.path().to_path_buf();
+        let root_b = dir.path().to_path_buf();
+        let h1 = std::thread::spawn(move || prewarm_from_disk_with_root(None, Some(root_a)));
+        let h2 = std::thread::spawn(move || prewarm_from_disk_with_root(None, Some(root_b)));
+        let s1 = h1.join().unwrap();
+        let s2 = h2.join().unwrap();
+        assert!(s1.ready && s2.ready);
+        assert!(index_lock().read().unwrap().is_some());
+
+        // While an external Arc<CompiledWikiIndex> is held, INDEX_STORE must NOT be evicted.
+        let held_idx = ensure_index().expect("index loaded");
+        assert!(
+            handle_android_trim_memory(40),
+            "CORE_SECTION_BYTES_STORE is still idle and evicted at level 40"
+        );
+        assert!(
+            index_lock().read().unwrap().is_some(),
+            "held INDEX_STORE must not be evicted while external Arc exists"
+        );
+        assert!(core_section_bytes_lock().read().unwrap().is_none());
+        drop(held_idx);
+
+        // Once released, level 40 evicts INDEX_STORE too (without deleting disk files or clearing status.ready).
+        assert!(handle_android_trim_memory(40));
+        assert!(index_lock().read().unwrap().is_none());
+        assert!(core_section_bytes_lock().read().unwrap().is_none());
+        assert!(get_status_snapshot().ready);
+        assert!(dir.path().join(INDEX_BIN_FILENAME).is_file());
+
+        // Transparent reload on next ensure_index() and get_wiki_section_bytes("core").
+        let reloaded = ensure_index().expect("reloads transparently from index.v8.bin");
+        assert_eq!(reloaded.data_version, 1766362650);
+        assert!(index_lock().read().unwrap().is_some());
+        let core = get_wiki_section_bytes("core").expect("reloads core section");
+        assert!(!core.is_empty());
+        assert!(core_section_bytes_lock().read().unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn android_proactive_battle_trim_evicts_all_idle_caches_skips_active_sync_and_reloads() {
+        let _guard = SYNC_TEST_SERIALIZER
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+        reset_sync_test_globals(true);
+
+        let dir = tempfile::tempdir().unwrap();
+        let _root_guard = TestChaldeaRootGuard::set(dir.path().to_path_buf());
+        let _manifest = write_minimal_raw_chaldea_fixture(dir.path(), 1766362655);
+        write_extra_raw_lookup_fixtures(dir.path());
+        assert!(prewarm_from_disk(None).ready);
+
+        // Populate RawLookupCache + AI_PLANNER_DATASET_CACHE alongside INDEX_STORE + CORE_SECTION_BYTES_STORE.
+        let held_lookup = ensure_raw_lookup_with_source("ai_planner").expect("load raw lookup");
+        let _planner = get_ai_planner_dataset_impl(Some(AiPlannerDatasetRequest {
+            region: Some("CN".to_string()),
+            servant_ids: None,
+        }))
+        .expect("build ai planner dataset");
+        assert!(index_lock().read().unwrap().is_some());
+        assert!(core_section_bytes_lock().read().unwrap().is_some());
+        assert!(is_raw_lookup_loaded());
+        assert_eq!(
+            AI_PLANNER_DATASET_CACHE
+                .get()
+                .unwrap()
+                .read()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 1. Active sync guard: must skip completely while a Chaldea data sync is in progress.
+        let (_tx, rx) = tokio::sync::watch::channel(None);
+        *active_sync_lock().lock().unwrap_or_else(|e| e.into_inner()) = Some(ActiveSyncRun {
+            run_id: 999_001,
+            use_cn: true,
+            force: false,
+            token: SyncCancelToken::new(),
+            done_rx: rx,
+        });
+        assert!(
+            !handle_android_proactive_battle_trim(),
+            "proactive battle trim must be a no-op during active sync"
+        );
+        assert!(index_lock().read().unwrap().is_some());
+        assert!(core_section_bytes_lock().read().unwrap().is_some());
+        assert!(is_raw_lookup_loaded());
+        assert_eq!(
+            AI_PLANNER_DATASET_CACHE
+                .get()
+                .unwrap()
+                .read()
+                .unwrap()
+                .len(),
+            1
+        );
+        *active_sync_lock().lock().unwrap_or_else(|e| e.into_inner()) = None;
+
+        // 2. Active query guard: while RawLookupCache and CompiledWikiIndex Arcs are held,
+        //    proactive trim must NOT evict the held Arcs, only the idle CORE_SECTION_BYTES_STORE.
+        let held_index = ensure_index().expect("hold index");
+        assert!(handle_android_proactive_battle_trim());
+        assert!(is_raw_lookup_loaded());
+        assert!(index_lock().read().unwrap().is_some());
+        assert!(core_section_bytes_lock().read().unwrap().is_none());
+        drop(held_lookup);
+        drop(held_index);
+
+        // Reload core + planner cache so all 4 stores are populated and idle.
+        let _ = get_wiki_section_bytes("core").expect("reload core");
+        let _ = get_ai_planner_dataset_impl(Some(AiPlannerDatasetRequest {
+            region: Some("CN".to_string()),
+            servant_ids: None,
+        }))
+        .expect("repopulate planner cache");
+
+        // 3. All idle: proactive battle trim evicts all 4 stores cleanly in one call.
+        assert!(handle_android_proactive_battle_trim());
+        assert!(!is_raw_lookup_loaded());
+        assert!(index_lock().read().unwrap().is_none());
+        assert!(core_section_bytes_lock().read().unwrap().is_none());
+        assert_eq!(
+            AI_PLANNER_DATASET_CACHE
+                .get()
+                .unwrap()
+                .read()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert!(get_status_snapshot().ready);
+        assert!(dir.path().join(INDEX_BIN_FILENAME).is_file());
+
+        // 4. Idempotent second call when already evicted returns false.
+        assert!(!handle_android_proactive_battle_trim());
+
+        // 5. Transparent reload via both prewarm_from_disk (Case A recreate) and direct queries (Case B wake).
+        let reloaded_status = prewarm_from_disk(None);
+        assert!(reloaded_status.ready);
+        assert_eq!(reloaded_status.data_version, 1766362655);
+        assert!(index_lock().read().unwrap().is_some());
+        assert!(core_section_bytes_lock().read().unwrap().is_some());
+
+        // Evict again and verify direct query reload without prewarm_from_disk.
+        assert!(handle_android_proactive_battle_trim());
+        let direct_idx = ensure_index().expect("direct ensure_index reload");
+        assert_eq!(direct_idx.data_version, 1766362655);
+        let direct_core = get_wiki_section_bytes("core").expect("direct core reload");
+        assert!(!direct_core.is_empty());
+    }
+
+    #[tokio::test]
+    async fn desktop_stale_raw_lookup_eviction_respects_idle_window() {
+        let _guard = SYNC_TEST_SERIALIZER
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+        reset_sync_test_globals(true);
+
+        let dir = tempfile::tempdir().unwrap();
+        let _root_guard = TestChaldeaRootGuard::set(dir.path().to_path_buf());
+        let _manifest = write_minimal_raw_chaldea_fixture(dir.path(), 1766362660);
+        write_extra_raw_lookup_fixtures(dir.path());
+        assert!(prewarm_from_disk(None).ready);
+        assert!(!is_raw_lookup_loaded());
+
+        let _lk = ensure_raw_lookup_with_source("servant_detail").expect("load");
+        drop(_lk);
+        assert!(is_raw_lookup_loaded());
+
+        // Recently accessed -> must not evict for a large idle threshold.
+        assert!(!evict_raw_lookup_if_stale(300, "test_recent"));
+        assert!(is_raw_lookup_loaded());
+
+        // Threshold 0 (or expired window) evicts cleanly.
+        assert!(evict_raw_lookup_if_stale(0, "test_stale"));
+        assert!(!is_raw_lookup_loaded());
+    }
+
+    #[tokio::test]
+    async fn ai_planner_dataset_cache_cleared_on_sync_commit_and_clear_cache() {
+        let _guard = SYNC_TEST_SERIALIZER
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+        reset_sync_test_globals(true);
+
+        let dir = tempfile::tempdir().unwrap();
+        let _root_guard = TestChaldeaRootGuard::set(dir.path().to_path_buf());
+        let _manifest = write_minimal_raw_chaldea_fixture(dir.path(), 1766362700);
+        write_extra_raw_lookup_fixtures(dir.path());
+        assert!(prewarm_from_disk(None).ready);
+
+        // Populate AI_PLANNER_DATASET_CACHE + RawLookupCache
+        let _ = get_ai_planner_dataset_impl(Some(AiPlannerDatasetRequest {
+            region: Some("CN".to_string()),
+            servant_ids: None,
+        }))
+        .expect("populate planner cache");
+        assert_eq!(
+            AI_PLANNER_DATASET_CACHE
+                .get()
+                .unwrap()
+                .read()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(get_raw_lookup_metrics().loaded);
+
+        // Syncing a newer version must clear both RawLookupCache and AI_PLANNER_DATASET_CACHE.
+        let (host, server) = spawn_mock_chaldea_http_server(0, 1766362800).await;
+        let sync_st = sync_data_with_hosts(
+            None,
+            false,
+            Some(true),
+            &host,
+            &host,
+            Some(dir.path().to_path_buf()),
+        )
+        .await
+        .expect("sync should commit newer version");
+        server.abort();
+        assert_eq!(sync_st.data_version, 1766362800);
+        assert!(!get_raw_lookup_metrics().loaded);
+        assert_eq!(
+            AI_PLANNER_DATASET_CACHE
+                .get()
+                .unwrap()
+                .read()
+                .unwrap()
+                .len(),
+            0,
+            "sync_data_with_hosts commit must clear AI_PLANNER_DATASET_CACHE"
+        );
+
+        // Re-populate planner cache, then verify clear_cache_impl clears it too.
+        let _ = get_ai_planner_dataset_impl(Some(AiPlannerDatasetRequest {
+            region: Some("CN".to_string()),
+            servant_ids: None,
+        }))
+        .expect("repopulate planner cache");
+        assert_eq!(
+            AI_PLANNER_DATASET_CACHE
+                .get()
+                .unwrap()
+                .read()
+                .unwrap()
+                .len(),
+            1
+        );
+        let cleared = clear_cache_impl(None).expect("clear_cache_impl");
+        assert!(!cleared.ready);
+        assert!(!get_raw_lookup_metrics().loaded);
+        assert_eq!(
+            AI_PLANNER_DATASET_CACHE
+                .get()
+                .unwrap()
+                .read()
+                .unwrap()
+                .len(),
+            0,
+            "clear_cache_impl must clear AI_PLANNER_DATASET_CACHE"
+        );
+    }
+
+    #[test]
+    fn sequential_and_parallel_raw_lookup_parse_produce_equivalent_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = write_minimal_raw_chaldea_fixture(dir.path(), 1766362900);
+        write_extra_raw_lookup_fixtures(dir.path());
+        let (compiled, _core) =
+            compile_index_from_raw_with_core(dir.path(), &manifest).expect("compile index");
+        let raw_dir = dir.path().join("raw");
+
+        let seq = build_raw_lookup_cache(&raw_dir, &compiled, false);
+        let par = build_raw_lookup_cache(&raw_dir, &compiled, true);
+
+        assert_eq!(seq.data_version, par.data_version);
+        assert_eq!(seq.base_skills, par.base_skills);
+        assert_eq!(seq.base_tds, par.base_tds);
+        assert_eq!(seq.base_functions, par.base_functions);
+        assert_eq!(seq.mappings, par.mappings);
+        assert_eq!(seq.const_data, par.const_data);
+        assert_eq!(seq.class_boards, par.class_boards);
+        assert_eq!(seq.grand_graphs, par.grand_graphs);
+        assert_eq!(seq.servants_by_id, par.servants_by_id);
+        assert_eq!(seq.entity_trait_ids, par.entity_trait_ids);
+        assert_eq!(seq.field_trait_ids, par.field_trait_ids);
+        assert!(seq.base_skills.contains_key(&10001));
+        assert!(seq.base_tds.contains_key(&20001));
+        assert!(seq.base_functions.contains_key(&30001));
+        assert_eq!(seq.class_boards.len(), 1);
+        assert_eq!(seq.grand_graphs.len(), 1);
     }
 
     #[test]

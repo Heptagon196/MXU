@@ -37,6 +37,7 @@ import { getVoiceBridge } from './chaldea/voice/voiceBridge';
 import { ChaldeaAccountSyncModal } from './laplace/ChaldeaAccountSyncModal';
 import { chaldeaAccountStatus } from './laplace/laplaceWorkerClient';
 import type { ChaldeaAccountStatus } from './laplace/types';
+import { setWebViewReclaimBlockToken } from '@/utils/memoryTrim';
 
 type ChaldeaGroupKey = keyof typeof chaldeaGroups;
 type ChaldeaSubGroupKey = ChaldeaGroupKey | 'voice';
@@ -134,6 +135,16 @@ export function ChaldeaSettingsPage({
       alive = false;
     };
   }, [active, t]);
+
+  const hasUnsavedChaldeaSettings = status === 'dirty' || status === 'saving';
+  useEffect(() => {
+    setWebViewReclaimBlockToken(
+      'chaldea-settings',
+      hasUnsavedChaldeaSettings,
+      'chaldea_settings_dirty',
+    );
+    return () => setWebViewReclaimBlockToken('chaldea-settings', false);
+  }, [hasUnsavedChaldeaSettings]);
 
   useEffect(() => {
     const preventLoss = (event: BeforeUnloadEvent) => {

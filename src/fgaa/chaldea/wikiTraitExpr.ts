@@ -656,3 +656,201 @@ export function splitInlineTraitLink(
     link,
   };
 }
+
+/**
+ * Serialize a boolean `TraitExprNode` into a compact URL-safe trait-ID formula using
+ * positive integer IDs, `&` (AND), `|` (OR), `!` (NOT), and parentheses, e.g. `(2002&2000&!1)`.
+ * Returns an empty string when the expression contains no valid positive trait terms.
+ */
+export function serializeTraitExprCompact(
+  node: TraitExprNode | null | undefined,
+  isRoot = true,
+): string {
+  if (!node) return '';
+  if (node.kind === 'term') {
+    if (!Number.isSafeInteger(node.traitId) || node.traitId <= 0) return '';
+    return node.negated ? `!${node.traitId}` : String(node.traitId);
+  }
+  const parts = node.children
+    .map((c) => serializeTraitExprCompact(c, false))
+    .filter((s) => s.length > 0);
+  if (parts.length === 0) return '';
+  const sep = node.op === 'or' ? '|' : '&';
+  const inner = parts.join(sep);
+  if (node.negated) {
+    return `!(${inner})`;
+  }
+  if (!isRoot && parts.length > 1) {
+    return `(${inner})`;
+  }
+  return inner;
+}
+
+const COMPACT_EXPR_MAX_LEN = 256;
+const COMPACT_EXPR_MAX_TERMS = 24;
+const COMPACT_EXPR_MAX_DEPTH = 6;
+
+/**
+ * Safely parse a compact trait-ID boolean expression (e.g. `2002&2000&!1`, `!(2008)|(2002&2009)`)
+ * back into a normalized `TraitExprGroup`. Rejects malformed, overly long, or non-numeric inputs.
+ */
+export function parseTraitExprCompact(
+  raw: string | null | undefined,
+  resolveName?: (traitId: number) => string | undefined,
+): TraitExprGroup | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > COMPACT_EXPR_MAX_LEN) return null;
+  if (!/^[0-9&|!()\s]+$/.test(trimmed)) return null;
+
+  type LexTok =
+    | { kind: 'id'; value: number }
+    | { kind: 'and' | 'or' | 'not' | 'lparen' | 'rparen' };
+
+  const lex: LexTok[] = [];
+  let i = 0;
+  let termCount = 0;
+  while (i < trimmed.length) {
+    const ch = trimmed[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '&') {
+      lex.push({ kind: 'and' });
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      lex.push({ kind: 'or' });
+      i += 1;
+      continue;
+    }
+    if (ch === '!') {
+      lex.push({ kind: 'not' });
+      i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      lex.push({ kind: 'lparen' });
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      lex.push({ kind: 'rparen' });
+      i += 1;
+      continue;
+    }
+    if (ch >= '0' && ch <= '9') {
+      let end = i + 1;
+      while (end < trimmed.length && trimmed[end] >= '0' && trimmed[end] <= '9') {
+        end += 1;
+      }
+      const id = Number(trimmed.slice(i, end));
+      if (!Number.isSafeInteger(id) || id <= 0) return null;
+      termCount += 1;
+      if (termCount > COMPACT_EXPR_MAX_TERMS) return null;
+      lex.push({ kind: 'id', value: id });
+      i = end;
+      continue;
+    }
+    return null;
+  }
+  if (lex.length === 0) return null;
+
+  let pos = 0;
+  const peek = (): LexTok | undefined => lex[pos];
+  const consume = (): LexTok | undefined => lex[pos++];
+
+  const parseOr = (depth: number): TraitExprNode | null => {
+    const first = parseAnd(depth);
+    if (!first) return null;
+    const items: TraitExprNode[] = [first];
+    while (peek()?.kind === 'or') {
+      consume();
+      const next = parseAnd(depth);
+      if (!next) return null;
+      items.push(next);
+    }
+    if (items.length === 1) return items[0];
+    return { kind: 'group', op: 'or', negated: false, children: items };
+  };
+
+  const parseAnd = (depth: number): TraitExprNode | null => {
+    const first = parseUnary(depth);
+    if (!first) return null;
+    const items: TraitExprNode[] = [first];
+    while (peek()?.kind === 'and') {
+      consume();
+      const next = parseUnary(depth);
+      if (!next) return null;
+      items.push(next);
+    }
+    if (items.length === 1) return items[0];
+    return { kind: 'group', op: 'and', negated: false, children: items };
+  };
+
+  const parseUnary = (depth: number): TraitExprNode | null => {
+    let negate = false;
+    let notCount = 0;
+    while (peek()?.kind === 'not') {
+      consume();
+      negate = !negate;
+      notCount += 1;
+      if (notCount > COMPACT_EXPR_MAX_DEPTH) return null;
+    }
+    const base = parsePrimary(depth);
+    if (!base) return null;
+    if (!negate) return base;
+    return { ...base, negated: !base.negated };
+  };
+
+  const parsePrimary = (depth: number): TraitExprNode | null => {
+    const tok = peek();
+    if (!tok) return null;
+    if (tok.kind === 'id') {
+      consume();
+      const label = resolveName?.(tok.value)?.trim() || `#${tok.value}`;
+      return {
+        kind: 'term',
+        traitId: tok.value,
+        name: label,
+        negated: false,
+      };
+    }
+    if (tok.kind === 'lparen') {
+      if (depth + 1 > COMPACT_EXPR_MAX_DEPTH) return null;
+      consume();
+      const inner = parseOr(depth + 1);
+      if (!inner) return null;
+      if (peek()?.kind !== 'rparen') return null;
+      consume();
+      return inner;
+    }
+    return null;
+  };
+
+  const ast = parseOr(0);
+  if (!ast || pos !== lex.length) return null;
+  return normalizeToRootGroup(ast);
+}
+
+/**
+ * Resolve/refresh human-readable trait names on a `TraitExprNode` tree using a lookup callback.
+ */
+export function hydrateTraitExprNames(
+  node: TraitExprNode,
+  resolveName: (traitId: number) => string | undefined,
+): TraitExprNode {
+  if (node.kind === 'term') {
+    const resolved = resolveName(node.traitId)?.trim();
+    return {
+      ...node,
+      name: resolved || node.name || `#${node.traitId}`,
+    };
+  }
+  return {
+    ...node,
+    children: node.children.map((c) => hydrateTraitExprNames(c, resolveName)),
+  };
+}

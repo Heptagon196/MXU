@@ -484,6 +484,7 @@ internal data class ParsedRunParameters(
     val isDetection: Boolean,
     val taskLabel: String,
     val budget: TaskBudget,
+    val isSkipStory: Boolean = false,
 )
 
 /** Result of feeding a host [TaskEvents] JSON object into [NativeTaskSupervisor]. */
@@ -516,6 +517,7 @@ internal object NativeTaskEventAdapter {
         val root = runCatching { Json.parseToJsonElement(parameter) as? JsonObject }.getOrNull()
         val mode = root?.str("mode")
         val isDetection = mode == "Detect"
+        val isSkipStory = mode == "SkipStory"
         val taskLabel = mode ?: node.ifBlank { name.ifBlank { "FGAA_RUN" } }
         val launcher = root?.obj("launcher")
         val launcherLimit = if (launcher?.bool("should_limit_runs") == true) {
@@ -529,6 +531,7 @@ internal object NativeTaskEventAdapter {
             isDetection = isDetection,
             taskLabel = taskLabel,
             budget = TaskBudget(maxRuns = maxRuns, remainingRuns = maxRuns),
+            isSkipStory = isSkipStory,
         )
     }
 

@@ -7,14 +7,41 @@ import android.graphics.Rect
 import android.hardware.HardwareBuffer
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.hardware.display.VirtualDisplayConfig
+import android.media.Image
 import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
+import android.view.Display
 import android.view.Surface
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+/** Caller holds frameLock for offer, consume and close. Status only reads pending. */
+internal class LatestMirrorImage<T : AutoCloseable> : AutoCloseable {
+    @Volatile private var image: T? = null
+    val pending: Boolean get() = image != null
+
+    fun offer(next: T) {
+        val old = image
+        image = next
+        old?.close()
+    }
+
+    fun <R> consume(convert: (T) -> R): R? {
+        val current = image ?: return null
+        image = null
+        return current.use(convert)
+    }
+
+    override fun close() {
+        consume { }
+    }
+}
 
 /** Capture tier active on the default display inside LocalShizukuService. */
 enum class LocalShizukuCaptureTier(val code: Int) {
@@ -41,11 +68,110 @@ data class GrabbedFrame(
 /** Thrown when the default display currently shows FLAG_SECURE protected content. */
 class SecureSurfaceException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
 
+/**
+ * Thrown by an already-initialized event-driven capture driver (Tier 1 [LocalShizukuCaptureTier.MIRROR_SURFACE])
+ * when no new compositor frame has arrived since the last consumed image (for example on a static screen
+ * immediately after `FLAG_SECURE` clears). This is not a driver failure and must not increment
+ * [LocalCaptureTierOrchestrator]'s consecutive failure count or trigger Tier 2 fallback.
+ */
+internal class NoNewMirrorFrameException(message: String) : IllegalStateException(message)
+
+/**
+ * Pure JVM-testable acquisition channel for event-driven Tier 1 [LocalShizukuCaptureTier.MIRROR_SURFACE]:
+ * - Before the first frame has been delivered, [acquire] waits up to [firstFrameTimeoutMs] and throws
+ *   a degrading [IllegalStateException] on timeout so startup falls back to Tier 2.
+ * - Once the first frame has been delivered and the channel stays active, a subsequent [acquire] with
+ *   no pending image waits up to [postStartupWaitMs] and throws non-degrading [NoNewMirrorFrameException]
+ *   instead of burning the Tier 1 failure budget.
+ */
+internal class MirrorFrameChannel<T : AutoCloseable>(
+    private val firstFrameTimeoutMs: Long = 2500L,
+    private val postStartupWaitMs: Long = 80L,
+) : AutoCloseable {
+    private val lock = ReentrantLock()
+    private val frameAvailable = lock.newCondition()
+    private val latest = LatestMirrorImage<T>()
+    @Volatile private var active = false
+    @Volatile private var firstFrameDelivered = false
+
+    val pending: Boolean get() = latest.pending
+    val hasDeliveredFirstFrame: Boolean get() = firstFrameDelivered
+
+    fun open() = lock.withLock {
+        latest.close()
+        firstFrameDelivered = false
+        active = true
+        frameAvailable.signalAll()
+    }
+
+    fun offer(image: T): Boolean = lock.withLock {
+        if (!active) {
+            runCatching { image.close() }
+            return@withLock false
+        }
+        latest.offer(image)
+        frameAvailable.signalAll()
+        true
+    }
+
+    fun <R : Any> acquire(convert: (T) -> R): R = lock.withLock {
+        if (!active) {
+            throw IllegalStateException("Tier 1 mirror capture is not active")
+        }
+        val waitMs = if (firstFrameDelivered) postStartupWaitMs else firstFrameTimeoutMs
+        if (!latest.pending && waitMs > 0L) {
+            var remainingNs = TimeUnit.MILLISECONDS.toNanos(waitMs)
+            while (active && !latest.pending && remainingNs > 0L) {
+                try {
+                    remainingNs = frameAvailable.awaitNanos(remainingNs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+        }
+        if (!active) {
+            throw IllegalStateException("Tier 1 mirror capture was released")
+        }
+        val converted = latest.consume(convert)
+        if (converted != null) {
+            firstFrameDelivered = true
+            return@withLock converted
+        }
+        if (firstFrameDelivered) {
+            throw NoNewMirrorFrameException("No new Tier 1 mirror frame available yet")
+        }
+        throw IllegalStateException("Timed out waiting for Tier 1 mirror first frame")
+    }
+
+    override fun close() = lock.withLock {
+        active = false
+        firstFrameDelivered = false
+        latest.close()
+        frameAvailable.signalAll()
+    }
+}
+
 /** Pure driver contract so Tier 1 -> 2 -> 3 fallback and cleanup are unit-testable on the JVM. */
 internal interface DefaultDisplayTierDriver {
     val tier: LocalShizukuCaptureTier
     val isEventDriven: Boolean
+    val prefersPhysicalDimensions: Boolean get() = false
     fun start(width: Int, height: Int, densityDpi: Int, rotation: Int)
+    fun startScaled(
+        captureWidth: Int,
+        captureHeight: Int,
+        displayWidth: Int,
+        displayHeight: Int,
+        densityDpi: Int,
+        rotation: Int,
+    ) {
+        if (prefersPhysicalDimensions) {
+            start(displayWidth, displayHeight, densityDpi, rotation)
+        } else {
+            start(captureWidth, captureHeight, densityDpi, rotation)
+        }
+    }
     fun captureFrame(expectedWidth: Int, expectedHeight: Int): GrabbedFrame
     fun release()
 }
@@ -74,23 +200,54 @@ internal class LocalCaptureTierOrchestrator(
         private set
     private var preferredTierCode: Int = 0
     private var consecutiveFailures: Int = 0
-    private var currentWidth: Int = 0
-    private var currentHeight: Int = 0
+    internal val consecutiveFailureCount: Int get() = consecutiveFailures
+    private var currentCaptureWidth: Int = 0
+    private var currentCaptureHeight: Int = 0
+    private var currentDisplayWidth: Int = 0
+    private var currentDisplayHeight: Int = 0
     private var currentDensityDpi: Int = 0
     private var currentRotation: Int = 0
 
-    fun start(preferredTier: Int, width: Int, height: Int, densityDpi: Int, rotation: Int): TierActivationResult {
-        require(VirtualFrame.validDimensions(width, height)) { "Invalid display dimensions: ${width}x${height}" }
+    fun start(preferredTier: Int, width: Int, height: Int, densityDpi: Int, rotation: Int): TierActivationResult =
+        start(
+            preferredTier = preferredTier,
+            captureWidth = width,
+            captureHeight = height,
+            displayWidth = width,
+            displayHeight = height,
+            densityDpi = densityDpi,
+            rotation = rotation,
+        )
+
+    fun start(
+        preferredTier: Int,
+        captureWidth: Int,
+        captureHeight: Int,
+        displayWidth: Int,
+        displayHeight: Int,
+        densityDpi: Int,
+        rotation: Int,
+    ): TierActivationResult {
+        require(VirtualFrame.validDimensions(captureWidth, captureHeight)) {
+            "Invalid capture dimensions: ${captureWidth}x${captureHeight}"
+        }
+        require(VirtualFrame.validDimensions(displayWidth, displayHeight)) {
+            "Invalid display dimensions: ${displayWidth}x${displayHeight}"
+        }
         release()
         preferredTierCode = preferredTier
-        currentWidth = width
-        currentHeight = height
+        currentCaptureWidth = captureWidth
+        currentCaptureHeight = captureHeight
+        currentDisplayWidth = displayWidth
+        currentDisplayHeight = displayHeight
         currentDensityDpi = densityDpi
         currentRotation = rotation
         return activateCandidates(
             candidates = resolveCandidates(preferredTier),
-            width = width,
-            height = height,
+            captureWidth = captureWidth,
+            captureHeight = captureHeight,
+            displayWidth = displayWidth,
+            displayHeight = displayHeight,
             densityDpi = densityDpi,
             rotation = rotation,
         )
@@ -106,6 +263,10 @@ internal class LocalCaptureTierOrchestrator(
         } catch (secure: SecureSurfaceException) {
             // Protected content (banking/password screen): never serve a stale frame and never fallback-loop.
             throw secure
+        } catch (noNewFrame: NoNewMirrorFrameException) {
+            // Event-driven Tier 1 mirror is already initialized and healthy, just waiting for the next
+            // compositor update (e.g. static screen after FLAG_SECURE clears): never degrade to Tier 2.
+            throw noNewFrame
         } catch (failure: Throwable) {
             consecutiveFailures++
             if (preferredTierCode == 0 && consecutiveFailures >= MAX_CONSECUTIVE_FAILURES_BEFORE_FALLBACK) {
@@ -114,8 +275,10 @@ internal class LocalCaptureTierOrchestrator(
                     releaseCurrentDriver()
                     val activated = activateCandidates(
                         candidates = lowerCandidates,
-                        width = expectedWidth,
-                        height = expectedHeight,
+                        captureWidth = expectedWidth,
+                        captureHeight = expectedHeight,
+                        displayWidth = currentDisplayWidth.takeIf { it > 0 } ?: expectedWidth,
+                        displayHeight = currentDisplayHeight.takeIf { it > 0 } ?: expectedHeight,
                         densityDpi = currentDensityDpi.coerceAtLeast(160),
                         rotation = currentRotation,
                     )
@@ -158,17 +321,42 @@ internal class LocalCaptureTierOrchestrator(
 
     private fun activateCandidates(
         candidates: List<DefaultDisplayTierDriver>,
-        width: Int,
-        height: Int,
+        captureWidth: Int,
+        captureHeight: Int,
+        displayWidth: Int,
+        displayHeight: Int,
         densityDpi: Int,
         rotation: Int,
     ): TierActivationResult {
         val failures = mutableListOf<String>()
         for (driver in candidates) {
             try {
-                driver.start(width, height, densityDpi, rotation)
-                val firstFrame = driver.captureFrame(width, height)
-                validateFrame(firstFrame, width, height)
+                val targetW = if (driver.prefersPhysicalDimensions) displayWidth else captureWidth
+                val targetH = if (driver.prefersPhysicalDimensions) displayHeight else captureHeight
+                driver.startScaled(
+                    captureWidth = captureWidth,
+                    captureHeight = captureHeight,
+                    displayWidth = displayWidth,
+                    displayHeight = displayHeight,
+                    densityDpi = densityDpi,
+                    rotation = rotation,
+                )
+                val firstFrame = driver.captureFrame(targetW, targetH)
+                val acceptedW: Int
+                val acceptedH: Int
+                if (driver.tier == LocalShizukuCaptureTier.SYSTEM_SCREEN_CAPTURE &&
+                    firstFrame.width == displayWidth &&
+                    firstFrame.height == displayHeight &&
+                    (displayWidth != targetW || displayHeight != targetH)
+                ) {
+                    // Some OEMs ignore ScreenCapture.DisplayCaptureArgs.Builder.setSize and return physical dims.
+                    acceptedW = displayWidth
+                    acceptedH = displayHeight
+                } else {
+                    acceptedW = targetW
+                    acceptedH = targetH
+                }
+                validateFrame(firstFrame, acceptedW, acceptedH)
                 activeDriver = driver
                 activeTier = driver.tier
                 consecutiveFailures = 0
@@ -217,112 +405,269 @@ internal class LocalCaptureTierOrchestrator(
 
 /**
  * Android default-display 3-tier grabber running inside Shizuku UserService (shell UID 2000 / root UID 0):
- * - Tier 1: Mirror default display onto ImageReader (DisplayManager/DisplayManagerGlobal on API 34+,
- *           SurfaceControl.createDisplay on API 26-33).
+ * - Tier 1 (Surface-direct): Mirror default display straight into App-process ImageReader Surface at ~720p.
+ * - Tier 1 (Pipe fallback): Mirror default display onto Shizuku ImageReader (listener unregistered after frame 1).
  * - Tier 2: System single-frame ScreenCapture.captureDisplay (API 34+) / SurfaceControl.captureDisplay/screenshot.
- * - Tier 3: Raw `/system/bin/screencap` (without `-p`, parsed via CapturePixels.parseRawScreencap).
+ * - Tier 3: Raw `/system/bin/screencap` (without `-p`, parsed via CapturePixels.parseRawScreencap with buffer reuse).
  */
 internal class DefaultDisplayGrabber(
     private val context: Context,
     private val workerHandler: Handler,
-    private val onPushFrame: (GrabbedFrame) -> Unit,
+    private val takeSpare: () -> ByteArray?,
 ) {
+    private val mirror = MirrorSurfaceDriver(context, workerHandler, takeSpare)
+    val mirrorPending: Boolean get() = mirror.pending
+
     private val orchestrator = LocalCaptureTierOrchestrator(
         listOf(
-            MirrorSurfaceDriver(context, workerHandler, onPushFrame),
-            SystemScreenCaptureDriver(),
-            ScreencapRawDriver(),
+            mirror,
+            SystemScreenCaptureDriver(takeSpare),
+            ScreencapRawDriver(takeSpare),
         ),
     )
 
-    val activeTier: LocalShizukuCaptureTier get() = orchestrator.activeTier
-    val isEventDriven: Boolean get() = orchestrator.activeDriver?.isEventDriven == true
+    @Volatile private var externalMirrorActive = false
 
-    fun start(preferredTier: Int, width: Int, height: Int, densityDpi: Int, rotation: Int): TierActivationResult =
-        orchestrator.start(preferredTier, width, height, densityDpi, rotation)
+    val activeTier: LocalShizukuCaptureTier
+        get() = if (externalMirrorActive) LocalShizukuCaptureTier.MIRROR_SURFACE else orchestrator.activeTier
+    val isEventDriven: Boolean
+        get() = externalMirrorActive || orchestrator.activeDriver?.isEventDriven == true
+    val appliedMirrorRefreshRateHz: Float
+        get() = mirror.appliedRefreshRateHz
+
+    /**
+     * Mirrors the default display directly into an App-owned [Surface] at recognition-scaled
+     * [captureWidth] x [captureHeight] (zero Shizuku ImageReader, zero BGR pipe, zero 30-60 Hz wakeups).
+     */
+    fun startExternalMirror(
+        surface: Surface,
+        displayWidth: Int,
+        displayHeight: Int,
+        captureWidth: Int,
+        captureHeight: Int,
+        densityDpi: Int,
+    ) {
+        release()
+        mirror.startExternalSurface(
+            surface = surface,
+            displayWidth = displayWidth,
+            displayHeight = displayHeight,
+            captureWidth = captureWidth,
+            captureHeight = captureHeight,
+            densityDpi = densityDpi,
+        )
+        externalMirrorActive = true
+    }
+
+    /**
+     * Detaches (`surface = null`, releasing the mirror VirtualDisplay and old Binder Surface) or
+     * re-attaches (`surface != null`, recreating the mirror VirtualDisplay with `displayIdToMirror=0`
+     * + 12 Hz and adopting the incoming Binder Surface). Always releases [surface] if not adopted.
+     */
+    fun setExternalMirrorSurface(surface: Surface?): Boolean {
+        if (!externalMirrorActive) {
+            runCatching { surface?.release() }
+            return false
+        }
+        return mirror.setExternalSurface(surface)
+    }
+
+    /**
+     * Detaches (`attached = false`, releasing the mirror VirtualDisplay while keeping ImageReader alive)
+     * or re-attaches (`attached = true`, recreating the mirror VirtualDisplay with `displayIdToMirror=0`
+     * + 12 Hz onto the existing ImageReader Surface and waiting for frame 1).
+     */
+    fun setPipeMirrorSurfaceAttached(attached: Boolean): Boolean {
+        if (externalMirrorActive || orchestrator.activeTier != LocalShizukuCaptureTier.MIRROR_SURFACE) return false
+        return mirror.setPipeSurfaceAttached(attached)
+    }
+
+    fun start(
+        preferredTier: Int,
+        captureWidth: Int,
+        captureHeight: Int,
+        displayWidth: Int,
+        displayHeight: Int,
+        densityDpi: Int,
+        rotation: Int,
+    ): TierActivationResult {
+        release()
+        return orchestrator.start(
+            preferredTier = preferredTier,
+            captureWidth = captureWidth,
+            captureHeight = captureHeight,
+            displayWidth = displayWidth,
+            displayHeight = displayHeight,
+            densityDpi = densityDpi,
+            rotation = rotation,
+        )
+    }
 
     fun captureFrame(expectedWidth: Int, expectedHeight: Int): GrabbedFrame =
         orchestrator.captureNextFrame(expectedWidth, expectedHeight)
 
-    fun release() = orchestrator.release()
+    fun release() {
+        externalMirrorActive = false
+        runCatching { mirror.release() }
+        orchestrator.release()
+    }
+
+    private sealed interface MirrorDisplayHandle {
+        data class Virtual(val display: VirtualDisplay) : MirrorDisplayHandle
+        data class SurfaceControlDisplay(val token: IBinder) : MirrorDisplayHandle
+    }
 
     /**
-     * Tier 1: Mirror default display (displayId = 0) into an ImageReader surface.
-     * Event-driven low-latency capture; cleans up all temporary handles on failure.
+     * Tier 1: Mirror default display (displayId = 0) into either an App-owned [Surface] (Surface-direct)
+     * or a Shizuku-side [ImageReader] (pipe fallback, with listener unregistered right after frame 1).
+     *
+     * Idle detach releases the mirror display handle (and any Binder-unparceled external Surface) via
+     * [displaySlot], and on-demand reattach recreates a fresh `displayIdToMirror=0` / 12 Hz display so
+     * Android 16 never loses Display 0 mirroring or leaks `Surface` CloseGuards.
      */
     private class MirrorSurfaceDriver(
         private val context: Context,
         private val workerHandler: Handler,
-        private val onPushFrame: (GrabbedFrame) -> Unit,
+        private val takeSpare: () -> ByteArray?,
     ) : DefaultDisplayTierDriver {
         override val tier: LocalShizukuCaptureTier = LocalShizukuCaptureTier.MIRROR_SURFACE
         override val isEventDriven: Boolean = true
 
-        private val frameLock = Any()
+        private val readerLock = Any()
         @Volatile private var reader: ImageReader? = null
-        private var virtualDisplay: VirtualDisplay? = null
-        private var surfaceControlToken: IBinder? = null
-        @Volatile private var latestFrame: GrabbedFrame? = null
         private var firstFrameLatch: CountDownLatch? = null
-        private var expectedW = 0
-        private var expectedH = 0
+        @Volatile private var firstFrameDelivered = false
+        @Volatile private var listenerActive = false
+        @Volatile var appliedRefreshRateHz: Float = 0f
+            private set
 
-        @android.annotation.SuppressLint("WrongConstant", "BlockedPrivateApi")
-        override fun start(width: Int, height: Int, densityDpi: Int, rotation: Int) {
-            release()
-            expectedW = width
-            expectedH = height
-            val latch = CountDownLatch(1)
-            firstFrameLatch = latch
-            val images = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-            reader = images
-            images.setOnImageAvailableListener({ source ->
-                val grabbed = synchronized(frameLock) {
-                    if (reader !== source) return@synchronized null
-                    try {
-                        source.acquireLatestImage()?.use { image ->
-                            val plane = image.planes[0]
-                            val bgr = CapturePixels.bgr(
-                                plane.buffer,
-                                image.width,
-                                image.height,
-                                plane.rowStride,
-                                plane.pixelStride,
-                            )
-                            GrabbedFrame(image.width, image.height, bgr).also {
-                                if (reader === source) {
-                                    latestFrame = it
-                                    latch.countDown()
-                                }
-                            }
-                        }
-                    } catch (error: Exception) {
-                        if (reader === source) {
-                            android.util.Log.w("FGAA", "Tier 1 mirror image acquisition failed", error)
-                        }
-                        null
+        private val displaySlot = ShizukuMirrorDisplaySlot<MirrorDisplayHandle, Surface>(
+            createDisplay = { spec, surface -> createMirrorDisplayHandle(spec, surface) },
+            releaseDisplay = { handle -> releaseMirrorDisplayHandle(handle) },
+            releaseOwnedSurface = { surface -> runCatching { surface.release() } },
+        )
+
+        // When listener is unregistered after frame 1, callers pull lazily via acquireLatestImage()
+        // (and receive NoNewMirrorFrameException when compositor produced no update).
+        val pending: Boolean get() = !firstFrameDelivered || listenerActive
+
+        /**
+         * Takes ownership of a non-null Binder-unparceled [surface]: releases it on error/invalidity,
+         * or stores it in [displaySlot] to be deterministically released upon detach/replace/release.
+         */
+        @android.annotation.SuppressLint("BlockedPrivateApi")
+        fun setExternalSurface(surface: Surface?): Boolean = synchronized(readerLock) {
+            if (surface == null) {
+                displaySlot.detach()
+            } else {
+                if (!surface.isValid) {
+                    runCatching { surface.release() }
+                    throw IllegalArgumentException("External mirror Surface is not valid")
+                }
+                displaySlot.reattachExternal(surface)
+            }
+        }
+
+        @android.annotation.SuppressLint("BlockedPrivateApi")
+        fun setPipeSurfaceAttached(attached: Boolean): Boolean {
+            var latch: CountDownLatch? = null
+            var targetReader: ImageReader? = null
+            val applied = synchronized(readerLock) {
+                val activeReader = reader ?: return@synchronized false
+                targetReader = activeReader
+                if (attached) {
+                    // Drain any pre-detach buffered image so both ImageReader slots are free and
+                    // the latch strictly signals a freshly composited post-recreate frame.
+                    runCatching { activeReader.acquireLatestImage()?.close() }
+                    val waitLatch = CountDownLatch(1)
+                    latch = waitLatch
+                    runCatching {
+                        activeReader.setOnImageAvailableListener(
+                            { source ->
+                                waitLatch.countDown()
+                                runCatching { source.setOnImageAvailableListener(null, null) }
+                            },
+                            workerHandler,
+                        )
                     }
-                }
-                if (grabbed != null) {
-                    onPushFrame(grabbed)
-                }
-            }, workerHandler)
-
-            try {
-                if (Build.VERSION.SDK_INT >= 34) {
                     try {
-                        startDisplayManagerMirror(width, height, densityDpi, images.surface)
-                    } catch (dmError: Throwable) {
-                        android.util.Log.w("FGAA", "API 34+ DisplayManager mirror failed, trying SurfaceControl", dmError)
-                        startSurfaceControlMirror(width, height, images.surface)
+                        val ok = displaySlot.reattachPipe(activeReader.surface)
+                        if (!ok) {
+                            runCatching { activeReader.setOnImageAvailableListener(null, null) }
+                            latch = null
+                        }
+                        ok
+                    } catch (error: Throwable) {
+                        runCatching { activeReader.setOnImageAvailableListener(null, null) }
+                        latch = null
+                        throw error
                     }
                 } else {
-                    try {
-                        startSurfaceControlMirror(width, height, images.surface)
-                    } catch (scError: Throwable) {
-                        android.util.Log.w("FGAA", "SurfaceControl mirror failed, trying DisplayManager auto-mirror", scError)
-                        startDisplayManagerMirror(width, height, densityDpi, images.surface)
+                    runCatching { activeReader.setOnImageAvailableListener(null, null) }
+                    displaySlot.detach()
+                }
+            }
+            val waitLatch = latch
+            if (applied && waitLatch != null) {
+                val arrived = runCatching {
+                    waitLatch.await(MirrorVirtualDisplayPolicy.REATTACH_FRAME_WAIT_MS, TimeUnit.MILLISECONDS)
+                }.getOrDefault(false)
+                if (!arrived) {
+                    synchronized(readerLock) {
+                        val activeReader = reader
+                        if (activeReader != null && activeReader === targetReader) {
+                            runCatching { activeReader.setOnImageAvailableListener(null, null) }
+                        }
                     }
+                }
+            }
+            return applied
+        }
+
+        private fun releaseMirrorDisplayHandle(handle: MirrorDisplayHandle) {
+            when (handle) {
+                is MirrorDisplayHandle.Virtual -> {
+                    runCatching { handle.display.surface = null }
+                    runCatching { handle.display.release() }
+                }
+                is MirrorDisplayHandle.SurfaceControlDisplay -> {
+                    runCatching {
+                        val scClass = Class.forName("android.view.SurfaceControl")
+                        scClass.getMethod("destroyDisplay", IBinder::class.java).invoke(null, handle.token)
+                    }
+                }
+            }
+        }
+
+        /**
+         * Starts a Surface-direct mirror and takes ownership of the Binder-unparceled [surface]
+         * (releasing it immediately on validation/start failure, or upon detach/replace/release).
+         */
+        @android.annotation.SuppressLint("WrongConstant", "BlockedPrivateApi")
+        fun startExternalSurface(
+            surface: Surface,
+            displayWidth: Int,
+            displayHeight: Int,
+            captureWidth: Int,
+            captureHeight: Int,
+            densityDpi: Int,
+        ) {
+            release()
+            if (!surface.isValid) {
+                runCatching { surface.release() }
+                throw IllegalArgumentException("External mirror Surface is not valid")
+            }
+            val spec = MirrorDisplaySpec(
+                displayWidth = displayWidth,
+                displayHeight = displayHeight,
+                captureWidth = captureWidth,
+                captureHeight = captureHeight,
+                densityDpi = densityDpi,
+                externalSurfaceMode = true,
+            )
+            try {
+                synchronized(readerLock) {
+                    displaySlot.startExternal(spec, surface)
                 }
             } catch (error: Throwable) {
                 release()
@@ -330,108 +675,325 @@ internal class DefaultDisplayGrabber(
             }
         }
 
+        override fun start(width: Int, height: Int, densityDpi: Int, rotation: Int) {
+            startScaled(
+                captureWidth = width,
+                captureHeight = height,
+                displayWidth = width,
+                displayHeight = height,
+                densityDpi = densityDpi,
+                rotation = rotation,
+            )
+        }
+
+        @android.annotation.SuppressLint("WrongConstant", "BlockedPrivateApi")
+        override fun startScaled(
+            captureWidth: Int,
+            captureHeight: Int,
+            displayWidth: Int,
+            displayHeight: Int,
+            densityDpi: Int,
+            rotation: Int,
+        ) {
+            release()
+            val latch = CountDownLatch(1)
+            firstFrameLatch = latch
+            firstFrameDelivered = false
+            listenerActive = true
+            // maxImages = 2 (1 consumer + 1 producer); listener unregisters immediately after frame 1.
+            val images = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
+            reader = images
+            images.setOnImageAvailableListener({ source ->
+                latch.countDown()
+                listenerActive = false
+                // Unregister after the very first frame to eliminate 30-60 Hz wakeups completely.
+                runCatching { source.setOnImageAvailableListener(null, null) }
+            }, workerHandler)
+
+            val spec = MirrorDisplaySpec(
+                displayWidth = displayWidth,
+                displayHeight = displayHeight,
+                captureWidth = captureWidth,
+                captureHeight = captureHeight,
+                densityDpi = densityDpi,
+                externalSurfaceMode = false,
+            )
+            try {
+                synchronized(readerLock) {
+                    displaySlot.startPipe(spec, images.surface)
+                }
+            } catch (error: Throwable) {
+                release()
+                throw error
+            }
+        }
+
+        @android.annotation.SuppressLint("WrongConstant", "BlockedPrivateApi")
+        private fun createMirrorDisplayHandle(
+            spec: MirrorDisplaySpec,
+            surface: Surface,
+        ): MirrorDisplayHandle {
+            return if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    startDisplayManagerMirror(spec.captureWidth, spec.captureHeight, spec.densityDpi, surface)
+                } catch (dmError: Throwable) {
+                    android.util.Log.w("FGAA", "API 34+ DisplayManager mirror failed, trying static/SurfaceControl", dmError)
+                    try {
+                        startStaticDisplayManagerMirror(spec.captureWidth, spec.captureHeight, surface)
+                    } catch (staticErr: Throwable) {
+                        dmError.addSuppressed(staticErr)
+                        startSurfaceControlMirror(
+                            spec.displayWidth,
+                            spec.displayHeight,
+                            spec.captureWidth,
+                            spec.captureHeight,
+                            surface,
+                        )
+                    }
+                }
+            } else {
+                try {
+                    startSurfaceControlMirror(
+                        spec.displayWidth,
+                        spec.displayHeight,
+                        spec.captureWidth,
+                        spec.captureHeight,
+                        surface,
+                    )
+                } catch (scError: Throwable) {
+                    android.util.Log.w("FGAA", "SurfaceControl mirror failed, trying DisplayManager auto-mirror", scError)
+                    try {
+                        startDisplayManagerMirror(spec.captureWidth, spec.captureHeight, spec.densityDpi, surface)
+                    } catch (dmError: Throwable) {
+                        scError.addSuppressed(dmError)
+                        startStaticDisplayManagerMirror(spec.captureWidth, spec.captureHeight, surface)
+                    }
+                }
+            }
+        }
+
         @android.annotation.SuppressLint("WrongConstant")
-        private fun startDisplayManagerMirror(width: Int, height: Int, densityDpi: Int, surface: Surface) {
+        private fun startDisplayManagerMirror(
+            captureWidth: Int,
+            captureHeight: Int,
+            densityDpi: Int,
+            surface: Surface,
+        ): MirrorDisplayHandle {
             val shellContext = context.createPackageContext("com.android.shell", 0)
             val manager = DisplayManager::class.java.getDeclaredConstructor(Context::class.java).newInstance(shellContext)
             // DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR = 16
             val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR
-            val vd = manager.createVirtualDisplay(
-                "FGAA local mirror",
-                width,
-                height,
-                densityDpi.coerceIn(120, 640),
-                surface,
-                flags,
-            ) ?: throw IllegalStateException("DisplayManager returned null mirror VirtualDisplay")
-            virtualDisplay = vd
+            val clampedDpi = densityDpi.coerceIn(120, 640)
+            val targetHz = MirrorVirtualDisplayPolicy.targetRefreshRateHz(Build.VERSION.SDK_INT)
+            val vd: VirtualDisplay? = if (Build.VERSION.SDK_INT >= 34 && targetHz > 0f) {
+                val builder = VirtualDisplayConfig.Builder(
+                    "FGAA local mirror",
+                    captureWidth,
+                    captureHeight,
+                    clampedDpi,
+                )
+                    .setFlags(flags)
+                    .setSurface(surface)
+                    .setRequestedRefreshRate(targetHz)
+                runCatching {
+                    VirtualDisplayConfig.Builder::class.java
+                        .getMethod("setDisplayIdToMirror", Int::class.javaPrimitiveType)
+                        .invoke(builder, Display.DEFAULT_DISPLAY)
+                }
+                val config = builder.build()
+                val configured = runCatching { manager.createVirtualDisplay(config) }
+                    .onFailure { error ->
+                        android.util.Log.w(
+                            "FGAA",
+                            "DisplayManager.createVirtualDisplay(VirtualDisplayConfig) failed; falling back to legacy overload",
+                            error,
+                        )
+                    }
+                    .getOrNull()
+                if (configured != null) {
+                    appliedRefreshRateHz = targetHz
+                    configured
+                } else {
+                    appliedRefreshRateHz = 0f
+                    manager.createVirtualDisplay(
+                        "FGAA local mirror",
+                        captureWidth,
+                        captureHeight,
+                        clampedDpi,
+                        surface,
+                        flags,
+                    )
+                }
+            } else {
+                appliedRefreshRateHz = 0f
+                manager.createVirtualDisplay(
+                    "FGAA local mirror",
+                    captureWidth,
+                    captureHeight,
+                    clampedDpi,
+                    surface,
+                    flags,
+                )
+            }
+            val created = vd ?: throw IllegalStateException("DisplayManager returned null mirror VirtualDisplay")
+            return MirrorDisplayHandle.Virtual(created)
         }
 
         @android.annotation.SuppressLint("BlockedPrivateApi")
-        private fun startSurfaceControlMirror(width: Int, height: Int, surface: Surface) {
-            val scClass = Class.forName("android.view.SurfaceControl")
-            val createDisplay = scClass.getMethod("createDisplay", String::class.java, Boolean::class.javaPrimitiveType)
-            val displayToken = createDisplay.invoke(null, "FGAA local mirror", false) as? IBinder
-                ?: throw IllegalStateException("SurfaceControl.createDisplay returned null token")
-            surfaceControlToken = displayToken
-
-            val openTransaction = scClass.getMethod("openTransaction")
-            val closeTransaction = scClass.getMethod("closeTransaction")
-            val setDisplaySurface = scClass.getMethod("setDisplaySurface", IBinder::class.java, Surface::class.java)
-            val setDisplayProjection = scClass.getMethod(
-                "setDisplayProjection",
-                IBinder::class.java,
+        private fun startStaticDisplayManagerMirror(
+            captureWidth: Int,
+            captureHeight: Int,
+            surface: Surface,
+        ): MirrorDisplayHandle {
+            val createVirtualDisplay = DisplayManager::class.java.getMethod(
+                "createVirtualDisplay",
+                String::class.java,
                 Int::class.javaPrimitiveType,
-                Rect::class.java,
-                Rect::class.java,
-            )
-            val setDisplayLayerStack = scClass.getMethod(
-                "setDisplayLayerStack",
-                IBinder::class.java,
                 Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                Surface::class.java,
             )
-
-            val bounds = Rect(0, 0, width, height)
-            openTransaction.invoke(null)
-            try {
-                setDisplaySurface.invoke(null, displayToken, surface)
-                setDisplayProjection.invoke(null, displayToken, 0, bounds, bounds)
-                setDisplayLayerStack.invoke(null, displayToken, 0)
-            } finally {
-                closeTransaction.invoke(null)
-            }
+            val vd = createVirtualDisplay.invoke(
+                null,
+                "FGAA local mirror",
+                captureWidth,
+                captureHeight,
+                Display.DEFAULT_DISPLAY,
+                surface,
+            ) as? VirtualDisplay
+                ?: throw IllegalStateException("DisplayManager.createVirtualDisplay static returned null")
+            appliedRefreshRateHz = 0f
+            return MirrorDisplayHandle.Virtual(vd)
         }
 
-        override fun captureFrame(expectedWidth: Int, expectedHeight: Int): GrabbedFrame {
-            val existing = synchronized(frameLock) { latestFrame }
-            if (existing != null) return existing
-            val latch = firstFrameLatch
-            if (latch != null) {
-                latch.await(2500L, TimeUnit.MILLISECONDS)
+        @android.annotation.SuppressLint("BlockedPrivateApi")
+        private fun startSurfaceControlMirror(
+            displayWidth: Int,
+            displayHeight: Int,
+            captureWidth: Int,
+            captureHeight: Int,
+            surface: Surface,
+        ): MirrorDisplayHandle {
+            val scClass = Class.forName("android.view.SurfaceControl")
+            val secure = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+            val createDisplay = scClass.getMethod("createDisplay", String::class.java, Boolean::class.javaPrimitiveType)
+            val displayToken = createDisplay.invoke(null, "FGAA local mirror", secure) as? IBinder
+                ?: throw IllegalStateException("SurfaceControl.createDisplay returned null token")
+
+            try {
+                val openTransaction = scClass.getMethod("openTransaction")
+                val closeTransaction = scClass.getMethod("closeTransaction")
+                val setDisplaySurface = scClass.getMethod("setDisplaySurface", IBinder::class.java, Surface::class.java)
+                val setDisplayProjection = scClass.getMethod(
+                    "setDisplayProjection",
+                    IBinder::class.java,
+                    Int::class.javaPrimitiveType,
+                    Rect::class.java,
+                    Rect::class.java,
+                )
+                val setDisplayLayerStack = scClass.getMethod(
+                    "setDisplayLayerStack",
+                    IBinder::class.java,
+                    Int::class.javaPrimitiveType,
+                )
+
+                val layerStack = readDefaultLayerStack()
+                val sourceBounds = Rect(0, 0, displayWidth, displayHeight)
+                val targetBounds = Rect(0, 0, captureWidth, captureHeight)
+                openTransaction.invoke(null)
+                try {
+                    setDisplaySurface.invoke(null, displayToken, surface)
+                    setDisplayProjection.invoke(null, displayToken, 0, sourceBounds, targetBounds)
+                    setDisplayLayerStack.invoke(null, displayToken, layerStack)
+                } finally {
+                    closeTransaction.invoke(null)
+                }
+            } catch (error: Throwable) {
+                runCatching { scClass.getMethod("destroyDisplay", IBinder::class.java).invoke(null, displayToken) }
+                throw error
             }
-            return synchronized(frameLock) { latestFrame }
-                ?: throw IllegalStateException("Timed out waiting for Tier 1 mirror first frame")
+            appliedRefreshRateHz = 0f
+            return MirrorDisplayHandle.SurfaceControlDisplay(displayToken)
+        }
+
+        @android.annotation.SuppressLint("BlockedPrivateApi")
+        private fun readDefaultLayerStack(): Int = runCatching {
+            val dmg = Class.forName("android.hardware.display.DisplayManagerGlobal")
+            val instance = dmg.getMethod("getInstance").invoke(null)
+            val info = dmg.getMethod("getDisplayInfo", Int::class.javaPrimitiveType)
+                .invoke(instance, Display.DEFAULT_DISPLAY)
+            info?.javaClass?.getDeclaredField("layerStack")?.getInt(info) ?: 0
+        }.getOrDefault(0)
+
+        override fun captureFrame(expectedWidth: Int, expectedHeight: Int): GrabbedFrame {
+            val latch = firstFrameLatch
+            if (!firstFrameDelivered && latch != null) {
+                val immediate = acquireOnDemandLocked()
+                if (immediate != null) return immediate
+                if (!latch.await(FIRST_FRAME_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                    throw IllegalStateException("Timed out waiting for Tier 1 mirror first frame")
+                }
+            }
+            val grabbed = acquireOnDemandLocked()
+            if (grabbed != null) return grabbed
+            if (firstFrameDelivered) {
+                throw NoNewMirrorFrameException("No new Tier 1 mirror frame available yet")
+            }
+            throw IllegalStateException("Timed out waiting for Tier 1 mirror first frame")
+        }
+
+        private fun acquireOnDemandLocked(): GrabbedFrame? = synchronized(readerLock) {
+            val source = reader ?: throw IllegalStateException("Tier 1 mirror capture is not active")
+            val image = source.acquireLatestImage() ?: return@synchronized null
+            image.use { img ->
+                val plane = img.planes[0]
+                val bgr = CapturePixels.bgr(
+                    plane.buffer,
+                    img.width,
+                    img.height,
+                    plane.rowStride,
+                    plane.pixelStride,
+                    takeSpare(),
+                )
+                firstFrameDelivered = true
+                GrabbedFrame(img.width, img.height, bgr)
+            }
         }
 
         override fun release() {
             val oldReader: ImageReader?
-            val oldVd: VirtualDisplay?
-            val oldToken: IBinder?
-            synchronized(frameLock) {
+            firstFrameLatch?.countDown()
+            synchronized(readerLock) {
                 oldReader = reader
                 reader = null
-                oldVd = virtualDisplay
-                virtualDisplay = null
-                oldToken = surfaceControlToken
-                surfaceControlToken = null
-                firstFrameLatch?.countDown()
                 firstFrameLatch = null
-                latestFrame = null
+                firstFrameDelivered = false
+                listenerActive = false
+                appliedRefreshRateHz = 0f
                 runCatching { oldReader?.setOnImageAvailableListener(null, null) }
-            }
-
-            runCatching { oldVd?.surface = null }
-            runCatching { oldVd?.release() }
-            if (oldToken != null) {
-                runCatching {
-                    val scClass = Class.forName("android.view.SurfaceControl")
-                    scClass.getMethod("destroyDisplay", IBinder::class.java).invoke(null, oldToken)
-                }
-            }
-            synchronized(frameLock) {
+                // Release mirror display handle (VirtualDisplay/SurfaceControl) and any Binder-owned
+                // external Surface BEFORE closing ImageReader so SurfaceFlinger never composites into
+                // an abandoned BufferQueue.
+                displaySlot.releaseAll()
                 runCatching { oldReader?.close() }
             }
+        }
+
+        companion object {
+            private const val FIRST_FRAME_TIMEOUT_MS = 2_500L
         }
     }
 
     /**
      * Tier 2: System single-frame capture via ScreenCapture.captureDisplay (API 34+) or
      * SurfaceControl.captureDisplay / screenshot (API 26-33).
+     * Uses a 64-row ARGB strip buffer (~400 KiB) instead of retaining a 10.37 MiB full-frame IntArray.
      */
-    private class SystemScreenCaptureDriver : DefaultDisplayTierDriver {
+    private class SystemScreenCaptureDriver(private val takeSpare: () -> ByteArray?) : DefaultDisplayTierDriver {
         override val tier: LocalShizukuCaptureTier = LocalShizukuCaptureTier.SYSTEM_SCREEN_CAPTURE
         override val isEventDriven: Boolean = false
         private var displayToken: IBinder? = null
+        private var argbStrip = IntArray(0)
 
         override fun start(width: Int, height: Int, densityDpi: Int, rotation: Int) {
             displayToken = resolveInternalDisplayToken()
@@ -460,11 +1022,11 @@ internal class DefaultDisplayGrabber(
 
         override fun release() {
             displayToken = null
+            argbStrip = IntArray(0)
         }
 
         @android.annotation.SuppressLint("BlockedPrivateApi")
         private fun resolveInternalDisplayToken(): IBinder {
-            // Android 14+ DisplayControl.getPhysicalDisplayToken(physicalId)
             runCatching {
                 val dc = Class.forName("com.android.server.display.DisplayControl")
                 val ids = dc.getMethod("getPhysicalDisplayIds").invoke(null) as? LongArray
@@ -474,7 +1036,6 @@ internal class DefaultDisplayGrabber(
                     if (token != null) return token
                 }
             }
-            // Android 10-13 SurfaceControl.getInternalDisplayToken() or getPhysicalDisplayToken
             val sc = Class.forName("android.view.SurfaceControl")
             runCatching {
                 val token = sc.getMethod("getInternalDisplayToken").invoke(null) as? IBinder
@@ -488,7 +1049,6 @@ internal class DefaultDisplayGrabber(
                     if (token != null) return token
                 }
             }
-            // Android 8-9 SurfaceControl.getBuiltInDisplay(0)
             val builtIn = sc.getMethod("getBuiltInDisplay", Int::class.javaPrimitiveType)
                 .invoke(null, 0) as? IBinder
             return builtIn ?: throw IllegalStateException("Unable to resolve physical default display token")
@@ -517,7 +1077,6 @@ internal class DefaultDisplayGrabber(
         @android.annotation.SuppressLint("BlockedPrivateApi")
         private fun captureViaSurfaceControl(token: IBinder, width: Int, height: Int): Bitmap {
             val scClass = Class.forName("android.view.SurfaceControl")
-            // API 31-33: SurfaceControl.captureDisplay(DisplayCaptureArgs)
             val displayCaptureResult = runCatching {
                 val argsClass = Class.forName("android.view.SurfaceControl\$DisplayCaptureArgs")
                 val builderClass = Class.forName("android.view.SurfaceControl\$DisplayCaptureArgs\$Builder")
@@ -533,7 +1092,6 @@ internal class DefaultDisplayGrabber(
             }
             if (displayCaptureResult.isSuccess) return displayCaptureResult.getOrThrow()
 
-            // API 28-30: SurfaceControl.screenshot(Rect, int, int, int)
             val rect = Rect(0, 0, width, height)
             val bitmap = scClass.getMethod(
                 "screenshot",
@@ -590,9 +1148,26 @@ internal class DefaultDisplayGrabber(
             try {
                 val w = software.width
                 val h = software.height
-                val pixels = IntArray(w * h)
-                software.getPixels(pixels, 0, w, 0, 0, w, h)
-                val bgr = CapturePixels.bgrFromArgb(pixels, w, h)
+                val totalBytes = w.toLong() * h * 3L
+                require(totalBytes <= Int.MAX_VALUE) { "Bitmap dimensions overflow BGR buffer" }
+                val bgr = takeSpare()?.takeIf { it.size == totalBytes.toInt() } ?: ByteArray(totalBytes.toInt())
+                val stripRows = STRIP_ROWS.coerceAtMost(h).coerceAtLeast(1)
+                val stripPixels = w * stripRows
+                if (argbStrip.size != stripPixels) {
+                    argbStrip = IntArray(stripPixels)
+                }
+                var y = 0
+                while (y < h) {
+                    val rows = (h - y).coerceAtMost(stripRows)
+                    software.getPixels(argbStrip, 0, w, 0, y, w, rows)
+                    CapturePixels.bgrFromArgbChunk(
+                        pixels = argbStrip,
+                        count = w * rows,
+                        dst = bgr,
+                        dstOffset = y * w * 3,
+                    )
+                    y += rows
+                }
                 return GrabbedFrame(w, h, bgr)
             } finally {
                 if (software !== source) software.recycle()
@@ -614,14 +1189,22 @@ internal class DefaultDisplayGrabber(
                 msg.contains("secure layer") ||
                 msg.contains("secure display")
         }
+
+        companion object {
+            private const val STRIP_ROWS = 64
+        }
     }
 
     /**
      * Tier 3: Raw `/system/bin/screencap` (without `-p`) to avoid PNG encoding overhead.
+     * Reuses a single raw stdout buffer and recycled BGR output buffer across frames (C6).
      */
-    private class ScreencapRawDriver : DefaultDisplayTierDriver {
+    private class ScreencapRawDriver(private val takeSpare: () -> ByteArray?) : DefaultDisplayTierDriver {
         override val tier: LocalShizukuCaptureTier = LocalShizukuCaptureTier.SCREENCAP_RAW
         override val isEventDriven: Boolean = false
+        override val prefersPhysicalDimensions: Boolean = true
+
+        private var rawBuffer = ByteArray(0)
 
         override fun start(width: Int, height: Int, densityDpi: Int, rotation: Int) = Unit
 
@@ -630,21 +1213,28 @@ internal class DefaultDisplayGrabber(
                 .redirectErrorStream(false)
                 .start()
             try {
-                val out = ByteArrayOutputStream(expectedWidth * expectedHeight * 4 + 32)
+                val initialCapacity = (expectedWidth * expectedHeight * 4 + 32).coerceAtLeast(65536)
+                if (rawBuffer.size < initialCapacity) {
+                    rawBuffer = ByteArray(initialCapacity)
+                }
                 val err = ByteArrayOutputStream()
                 val errThread = Thread({
                     runCatching { process.errorStream.copyTo(err) }
                 }, "FGAA screencap stderr").apply { start() }
-                val buffer = ByteArray(65536)
-                val maxBytes = 4_194_304L * 4L + 64L
-                var total = 0L
+                val maxBytes = 4_194_304 * 4 + 64
+                var total = 0
                 val input = process.inputStream
                 while (true) {
-                    val read = input.read(buffer)
+                    if (total == rawBuffer.size) {
+                        val nextSize = (rawBuffer.size * 2).coerceAtMost(maxBytes)
+                        check(nextSize > total) { "Raw screencap exceeded maximum frame size" }
+                        rawBuffer = rawBuffer.copyOf(nextSize)
+                    }
+                    val toRead = (rawBuffer.size - total).coerceAtMost(65536)
+                    val read = input.read(rawBuffer, total, toRead)
                     if (read <= 0) break
                     total += read
                     check(total <= maxBytes) { "Raw screencap exceeded maximum frame size" }
-                    out.write(buffer, 0, read)
                 }
                 val finished = process.waitFor(5, TimeUnit.SECONDS)
                 errThread.join(500)
@@ -660,17 +1250,18 @@ internal class DefaultDisplayGrabber(
                     }
                     error("Raw screencap exited with code $exit${if (errText.isNotEmpty()) ": $errText" else ""}")
                 }
-                val raw = out.toByteArray()
-                if (raw.isEmpty()) {
+                if (total == 0) {
                     throw SecureSurfaceException("Raw screencap returned empty output (possibly FLAG_SECURE)")
                 }
-                val parsed = CapturePixels.parseRawScreencap(raw)
+                val parsed = CapturePixels.parseRawScreencap(rawBuffer, total, takeSpare())
                 return GrabbedFrame(parsed.width, parsed.height, parsed.bgr)
             } finally {
                 runCatching { process.destroy() }
             }
         }
 
-        override fun release() = Unit
+        override fun release() {
+            rawBuffer = ByteArray(0)
+        }
     }
 }

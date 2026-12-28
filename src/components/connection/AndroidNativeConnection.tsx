@@ -6,8 +6,13 @@ import { AlertCircle, ChevronRight, Smartphone, Tv } from 'lucide-react';
 import { maaService } from '@/services/maaService';
 import { useAppStore } from '@/stores/appStore';
 import { useAndroidServerStore } from '@/stores/androidServerStore';
-import { startGlobalCallbackListener, waitForCtrlResult } from './callbackCache';
+import { startGlobalCallbackListener, waitForCtrlResult, waitForResResult } from './callbackCache';
+import { computeResourcePaths } from '@/utils/resourcePath';
+import { isPageVisible, startVisibilityAwarePolling } from '@/utils/visibilityPolling';
+import { flushOverlayPresetsSync } from '@/fgaa/useOverlayPresets';
 import {
+  INITIAL_ANDROID_CONNECTION_MEMORY,
+  VIRTUAL_DISPLAY_RESOLUTION_STORAGE_KEY,
   androidControllerConfig,
   chooseDefaultLocalBackend,
   classifyAndroidConnectionError,
@@ -19,12 +24,18 @@ import {
   isLocalShizukuReady,
   isVirtualCaptureReady,
   openOverlaySettings,
+  openShizukuApp,
   orchestrateLocalAccessibilityConnect,
   orchestrateLocalShizukuConnect,
   orchestrateVirtualShizukuConnect,
+  prewarmAndroidInstanceResource,
+  reconcileAndroidConnectionPoll,
   requestShizukuPermission,
   resolveActiveAndroidBackend,
+  resolveVirtualDisplayResolution,
   stopLocalShizuku,
+  useAndroidConnectionStore,
+  type AndroidConnectionSessionMemory,
   type AndroidOrchestrationStep,
   type AndroidScreenMode,
   type LocalAndroidBackend,
@@ -42,10 +53,10 @@ import {
 import { AndroidServerBar } from '@/fgaa/AndroidServerBar';
 
 const LOCAL_BACKEND_STORAGE_KEY = 'fgaa-android-local-backend';
-const DISPLAY_MODE_STORAGE_KEY = 'fgaa-android-display-mode';
 const COMPAT_FOCUS_STORAGE_KEY = 'fgaa-android-virtual-compat-focus';
 const FOREGROUND_GUARD_STORAGE_KEY = 'fgaa-android-local-fg-guard';
 const AUTO_CLOSE_MS = 600;
+const persistedSessionMemory = new Map<string, AndroidConnectionSessionMemory>();
 
 export function AndroidNativeConnection({
   instanceId,
@@ -90,10 +101,9 @@ export function AndroidNativeConnection({
   });
   const [sessionLocalBackend, setSessionLocalBackend] = useState<LocalAndroidBackend | null>(null);
 
-  const [resolution, setResolution] = useState(() => {
-    const saved = localStorage.getItem(DISPLAY_MODE_STORAGE_KEY);
-    return saved === '1280x720' || saved === '1920x1080' ? saved : 'auto';
-  });
+  const [resolution, setResolution] = useState(() =>
+    resolveVirtualDisplayResolution(localStorage.getItem(VIRTUAL_DISPLAY_RESOLUTION_STORAGE_KEY)),
+  );
   const [compatibleFocusOnly, setCompatibleFocusOnly] = useState(
     () => localStorage.getItem(COMPAT_FOCUS_STORAGE_KEY) === 'true',
   );
@@ -113,12 +123,20 @@ export function AndroidNativeConnection({
   const [highlightError, setHighlightError] = useState(false);
 
   const operation = useRef(false);
+  const rebindInFlight = useRef(false);
+  const disconnectEpoch = useRef(0);
+  const runningRef = useRef(running);
   const alive = useRef(true);
   const queryCounter = useRef(0);
   const autoCloseTimer = useRef<number | null>(null);
+  const settleRetryTimer = useRef<number | null>(null);
   const capsuleRef = useRef<HTMLButtonElement>(null);
   const prevModalOpen = useRef(false);
   const autoOverlayGrantAttemptedRef = useRef(false);
+
+  useEffect(() => {
+    runningRef.current = running;
+  }, [running]);
 
   const clearAutoClose = useCallback(() => {
     if (autoCloseTimer.current !== null) {
@@ -127,13 +145,26 @@ export function AndroidNativeConnection({
     }
   }, []);
 
+  const clearSettleRetry = useCallback(() => {
+    if (settleRetryTimer.current !== null) {
+      window.clearTimeout(settleRetryTimer.current);
+      settleRetryTimer.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
       clearAutoClose();
+      clearSettleRetry();
     };
-  }, [clearAutoClose]);
+  }, [clearAutoClose, clearSettleRetry]);
+
+  useEffect(() => {
+    disconnectEpoch.current += 1;
+    clearSettleRetry();
+  }, [instanceId, clearSettleRetry]);
 
   useEffect(() => {
     if (prevModalOpen.current && !modalOpen) {
@@ -151,10 +182,101 @@ export function AndroidNativeConnection({
     prevModalOpen.current = modalOpen;
   }, [modalOpen, clearAutoClose]);
 
+  const warmInstanceResource = useCallback(
+    (targetInstanceId: string) => {
+      if (!targetInstanceId) return;
+      const appState = useAppStore.getState();
+      const pi = appState.projectInterface;
+      const basePath = appState.basePath;
+      if (!pi || !basePath) return;
+      const preferredResourceName =
+        appState.selectedResource[targetInstanceId] ||
+        appState.instances.find((inst) => inst.id === targetInstanceId)?.resourceName ||
+        pi.resource?.[0]?.name;
+      const resource =
+        pi.resource?.find((item) => item.name === preferredResourceName) ?? pi.resource?.[0];
+      if (!resource) return;
+      const ctrlName = appState.selectedController[targetInstanceId] || pi.controller?.[0]?.name;
+      const controller = pi.controller?.find((item) => item.name === ctrlName) ?? pi.controller?.[0];
+      const resourcePaths = computeResourcePaths(resource, controller, basePath);
+      if (resourcePaths.length === 0) return;
+
+      // Issue #23: Non-blocking resource prewarm so switching immediately to FGO after
+      // "开启悬浮按钮并连接" already has MAA Resource Bundle mounted (with Rust auto-prewarm as fallback).
+      void prewarmAndroidInstanceResource({
+        instanceId: targetInstanceId,
+        resourcePaths,
+        isResourceLoaded: (id) => maaService.isResourceLoaded(id),
+        loadResource: (id, paths) => maaService.loadResource(id, paths),
+        waitForResourceResult: (resId) => waitForResResult(resId, 60000),
+        onLoaded: () => {
+          useAppStore.getState().setInstanceResourceLoaded(targetInstanceId, true);
+        },
+      });
+    },
+    [],
+  );
+
+  const connectController = useCallback(
+    async (expandScreenshot: boolean, expectedEpoch?: number) => {
+      const config = await androidControllerConfig(shortSide);
+      try {
+        await maaService.getVersion();
+      } catch {
+        await maaService.init();
+      }
+      await maaService.createInstance(instanceId);
+      await startGlobalCallbackListener();
+      if (expectedEpoch !== undefined && expectedEpoch !== disconnectEpoch.current) {
+        return;
+      }
+      if (expectedEpoch === undefined) {
+        setConnection(instanceId, 'Connecting');
+      }
+      try {
+        const id = await maaService.connectController(instanceId, config);
+        registerName(instanceId, id, t('nativeConnection.title'), 'device');
+        if ((await waitForCtrlResult(id)) !== 'succeeded') {
+          throw new Error(t('nativeConnection.failed'));
+        }
+        if (expectedEpoch !== undefined && expectedEpoch !== disconnectEpoch.current) {
+          return;
+        }
+        const status = await maaService.getConnectionStatus(instanceId);
+        if (status !== 'Connected') {
+          throw new Error(t('nativeConnection.captureRequired'));
+        }
+        if (expectedEpoch !== undefined && expectedEpoch !== disconnectEpoch.current) {
+          return;
+        }
+        // Issue #7: Guarantee ownerId + Connected status are recorded and immediately flushed to
+        // Rust overlay registry BEFORE resolving so overlay "运行预设任务" is ready immediately.
+        useAndroidConnectionStore.setState({ ownerId: instanceId });
+        setConnection(instanceId, 'Connected');
+        await flushOverlayPresetsSync().catch(() => {});
+        // Issue #23: Kick off non-blocking MAA Resource Bundle prewarm right on connect.
+        warmInstanceResource(instanceId);
+        if (expandScreenshot && !compactMobile) {
+          useAppStore.getState().setScreenshotPanelExpanded(true);
+        }
+        if (alive.current) setConnected(true);
+      } catch (cause) {
+        if (expectedEpoch === undefined || expectedEpoch === disconnectEpoch.current) {
+          setConnection(instanceId, 'Disconnected');
+        }
+        throw cause;
+      }
+    },
+    [compactMobile, instanceId, registerName, setConnection, shortSide, t, warmInstanceResource],
+  );
+
   const refreshStatus = useCallback(
     async (force = false) => {
-      if (operation.current || (!force && document.visibilityState !== 'visible')) return;
+      if (operation.current || rebindInFlight.current || (!force && !isPageVisible())) {
+        return;
+      }
       const id = ++queryCounter.current;
+      const epoch = disconnectEpoch.current;
       try {
         const [
           nextCapture,
@@ -173,7 +295,15 @@ export function AndroidNativeConnection({
           getOverlayPermissionStatus().catch(() => null),
           maaService.getConnectionStatus(instanceId).catch(() => 'Disconnected'),
         ]);
-        if (!alive.current || id !== queryCounter.current || operation.current) return;
+        if (
+          !alive.current ||
+          id !== queryCounter.current ||
+          operation.current ||
+          rebindInFlight.current ||
+          epoch !== disconnectEpoch.current
+        ) {
+          return;
+        }
 
         setCapture(nextCapture);
         setInput(nextInput);
@@ -197,15 +327,99 @@ export function AndroidNativeConnection({
         }
 
         setQueryFailed(false);
-        const ready =
-          connection === 'Connected' &&
-          (nextVirtual.active ||
-            Boolean(nextLocalShizuku?.active) ||
-            (nextCapture.active && nextInput.enabled));
-        setConnected(ready);
-        setConnection(instanceId, ready ? 'Connected' : 'Disconnected');
+
+        const prevMemory =
+          persistedSessionMemory.get(instanceId) ?? INITIAL_ANDROID_CONNECTION_MEMORY;
+        const decision = reconcileAndroidConnectionPoll({
+          connectionStatus: connection,
+          virtual: nextVirtual,
+          localShizuku: nextLocalShizuku,
+          capture: nextCapture,
+          input: nextInput,
+          running: runningRef.current,
+          memory: prevMemory,
+          nowMs: Date.now(),
+        });
+        persistedSessionMemory.set(instanceId, decision.nextMemory);
+
+        if (decision.kind === 'connected') {
+          clearSettleRetry();
+          if (nextVirtual.active) {
+            setSource('virtual');
+          }
+          const currentOwner = useAndroidConnectionStore.getState().ownerId;
+          const instances = useAppStore.getState().instances;
+          if (
+            instanceId &&
+            (!currentOwner ||
+              currentOwner !== instanceId ||
+              !instances.some((item) => item.id === currentOwner))
+          ) {
+            useAndroidConnectionStore.setState({ ownerId: instanceId });
+          }
+          setConnected(true);
+          setConnection(instanceId, 'Connected');
+          if (!useAppStore.getState().instanceResourceLoaded[instanceId]) {
+            warmInstanceResource(instanceId);
+          }
+          return;
+        }
+
+        if (decision.kind === 'settling') {
+          setConnected(true);
+          clearSettleRetry();
+          settleRetryTimer.current = window.setTimeout(() => {
+            settleRetryTimer.current = null;
+            void refreshStatus(false);
+          }, decision.retryDelayMs);
+          return;
+        }
+
+        const clearOwnedDisconnect = () => {
+          if (useAndroidConnectionStore.getState().ownerId === instanceId) {
+            useAndroidConnectionStore.setState({ ownerId: null });
+          }
+        };
+
+        if (decision.kind === 'rebind') {
+          clearSettleRetry();
+          setConnected(true);
+          rebindInFlight.current = true;
+          void connectController(false, epoch)
+            .catch(() => {
+              if (alive.current && !operation.current && epoch === disconnectEpoch.current) {
+                clearOwnedDisconnect();
+                setConnected(false);
+                setConnection(instanceId, 'Disconnected');
+              }
+            })
+            .finally(() => {
+              rebindInFlight.current = false;
+              if (alive.current && !operation.current && epoch === disconnectEpoch.current) {
+                void refreshStatus(true);
+              }
+            });
+          return;
+        }
+
+        clearSettleRetry();
+        clearOwnedDisconnect();
+        setConnected(false);
+        setConnection(instanceId, 'Disconnected');
       } catch {
-        if (!alive.current || id !== queryCounter.current || operation.current) return;
+        if (
+          !alive.current ||
+          id !== queryCounter.current ||
+          operation.current ||
+          rebindInFlight.current
+        ) {
+          return;
+        }
+        clearSettleRetry();
+        if (useAndroidConnectionStore.getState().ownerId === instanceId) {
+          useAndroidConnectionStore.setState({ ownerId: null });
+        }
+        persistedSessionMemory.delete(instanceId);
         setCapture(null);
         setInput(null);
         setVirtual(null);
@@ -215,21 +429,75 @@ export function AndroidNativeConnection({
         setQueryFailed(true);
       }
     },
-    [instanceId, setConnection],
+    [clearSettleRetry, connectController, instanceId, setConnection, warmInstanceResource],
   );
 
+  useEffect(
+    () =>
+      startVisibilityAwarePolling({
+        intervalMs: 2000,
+        onPoll: () => {
+          void refreshStatus(false);
+        },
+      }),
+    [refreshStatus],
+  );
+
+  // Immediately reconcile local Tasks tab status, Android connection ownership, and Live Screenshot
+  // readiness whenever Rust emits `state-changed` (e.g. external Agent launching Virtual Display).
   useEffect(() => {
-    void refreshStatus(true);
-    const onRefresh = () => void refreshStatus(false);
-    const timer = window.setInterval(onRefresh, 2000);
-    window.addEventListener('focus', onRefresh);
-    document.addEventListener('visibilitychange', onRefresh);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onRefresh);
-      document.removeEventListener('visibilitychange', onRefresh);
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    const handleStateChanged = (changedInstanceId: string, kind: string) => {
+      if (!active) return;
+      if (changedInstanceId !== instanceId && changedInstanceId !== 'default') return;
+      if (
+        kind === 'connected' ||
+        kind === 'disconnected' ||
+        kind === 'task-started' ||
+        kind === 'task-stopped'
+      ) {
+        void refreshStatus(true);
+      }
     };
-  }, [refreshStatus]);
+
+    const inTauri =
+      typeof window !== 'undefined' &&
+      ('__TAURI__' in window || '__TAURI_INTERNALS__' in window);
+
+    if (inTauri) {
+      void import('@tauri-apps/api/event')
+        .then(({ listen }) =>
+          listen<{ instance_id: string; kind: string }>('state-changed', (event) => {
+            handleStateChanged(event.payload.instance_id, event.payload.kind);
+          }),
+        )
+        .then((fn) => {
+          if (!active) {
+            fn();
+          } else {
+            unlisten = fn;
+          }
+        })
+        .catch(() => {});
+    } else {
+      void import('@/services/wsService')
+        .then((ws) => {
+          const fn = ws.onStateChanged(handleStateChanged);
+          if (!active) {
+            fn();
+          } else {
+            unlisten = fn;
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [instanceId, refreshStatus]);
 
   const shizukuGrantedReady = Boolean(shizuku?.available && shizuku?.supported && shizuku?.granted);
   const overlayChecked = overlay !== null;
@@ -311,37 +579,6 @@ export function AndroidNativeConnection({
     }
   };
 
-  const connectController = async (expandScreenshot: boolean) => {
-    const config = await androidControllerConfig(shortSide);
-    try {
-      await maaService.getVersion();
-    } catch {
-      await maaService.init();
-    }
-    await maaService.createInstance(instanceId);
-    await startGlobalCallbackListener();
-    setConnection(instanceId, 'Connecting');
-    try {
-      const id = await maaService.connectController(instanceId, config);
-      registerName(instanceId, id, t('nativeConnection.title'), 'device');
-      if ((await waitForCtrlResult(id)) !== 'succeeded') {
-        throw new Error(t('nativeConnection.failed'));
-      }
-      const status = await maaService.getConnectionStatus(instanceId);
-      if (status !== 'Connected') {
-        throw new Error(t('nativeConnection.captureRequired'));
-      }
-      setConnection(instanceId, 'Connected');
-      if (expandScreenshot && !compactMobile) {
-        useAppStore.getState().setScreenshotPanelExpanded(true);
-      }
-      if (alive.current) setConnected(true);
-    } catch (cause) {
-      setConnection(instanceId, 'Disconnected');
-      throw cause;
-    }
-  };
-
   const scheduleAutoClose = () => {
     if (!alive.current) return;
     setJustSucceeded(true);
@@ -409,6 +646,9 @@ export function AndroidNativeConnection({
 
   const handleDisconnect = () => {
     if (running) return;
+    disconnectEpoch.current += 1;
+    clearSettleRetry();
+    persistedSessionMemory.set(instanceId, INITIAL_ANDROID_CONNECTION_MEMORY);
     void perform(async () => {
       const activeBackend = resolveActiveAndroidBackend({ virtual, localShizuku, capture });
       if (activeBackend === 'VIRTUAL_SHIZUKU' || source === 'virtual') {
@@ -417,6 +657,9 @@ export function AndroidNativeConnection({
         await stopLocalShizuku();
       } else {
         await invoke('fgaa_android_capture_stop');
+      }
+      if (useAndroidConnectionStore.getState().ownerId === instanceId) {
+        useAndroidConnectionStore.setState({ ownerId: null });
       }
       if (alive.current) {
         setConnected(false);
@@ -429,6 +672,15 @@ export function AndroidNativeConnection({
     void perform(async () => {
       const next = await requestShizukuPermission();
       if (alive.current) setShizuku(next);
+    });
+  };
+
+  const handleOpenShizukuApp = () => {
+    void perform(async () => {
+      const result = await openShizukuApp();
+      if (!result.installed) {
+        throw new Error('SHIZUKU_NOT_INSTALLED');
+      }
     });
   };
 
@@ -481,8 +733,9 @@ export function AndroidNativeConnection({
   };
 
   const handleChangeResolution = (next: string) => {
-    setResolution(next);
-    localStorage.setItem(DISPLAY_MODE_STORAGE_KEY, next);
+    const resolved = resolveVirtualDisplayResolution(next);
+    setResolution(resolved);
+    localStorage.setItem(VIRTUAL_DISPLAY_RESOLUTION_STORAGE_KEY, resolved);
   };
 
   const handleChangeCompatibleFocusOnly = (next: boolean) => {
@@ -684,6 +937,7 @@ export function AndroidNativeConnection({
         onChangeForegroundAppGuardEnabled={handleChangeForegroundAppGuardEnabled}
         onRefreshAll={handleRefreshAll}
         onRequestShizuku={handleRequestShizuku}
+        onOpenShizukuApp={handleOpenShizukuApp}
         onGrantOverlay={handleGrantOverlay}
         onOpenOverlaySettings={handleOpenOverlaySettings}
         onOpenAccessibilitySettings={handleOpenAccessibilitySettings}

@@ -1,5 +1,7 @@
+import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle } from 'lucide-react';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 
 interface VersionWarningModalProps {
   current: string;
@@ -9,40 +11,36 @@ interface VersionWarningModalProps {
 
 export function VersionWarningModal({ current, minimum, onClose }: VersionWarningModalProps) {
   const { t } = useTranslation();
+  const titleId = useId();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div
-        className="absolute inset-0 bg-black/50 backdrop-blur-sm"
-        onClick={onClose}
-        onKeyDown={(e) => e.key === 'Escape' && onClose()}
-        role="button"
-        tabIndex={0}
-        aria-label="Close"
+    <ModalDialog open onClose={onClose} ariaLabelledBy={titleId} panelClassName="max-w-md">
+      <ModalHeader
+        titleId={titleId}
+        title={t('versionWarning.title')}
+        icon={<AlertCircle className="h-4 w-4" />}
+        iconClassName="bg-warning/15 text-warning"
+        onClose={onClose}
+        closeLabel={t('common.close')}
       />
-      <div className="mxu-overlay-surface relative bg-bg-secondary rounded-2xl shadow-2xl w-full max-w-md mx-4 flex flex-col animate-in fade-in zoom-in-95 duration-200">
-        <div className="flex items-center gap-3 px-6 py-4 border-b border-border">
-          <AlertCircle className="w-6 h-6 text-amber-500" />
-          <h2 className="text-lg font-semibold text-text-primary">{t('versionWarning.title')}</h2>
-        </div>
-        <div className="px-6 py-5 space-y-3">
-          <p className="text-text-secondary">
-            {t('versionWarning.message', {
-              current,
-              minimum,
-            })}
-          </p>
-          <p className="text-text-secondary text-sm">{t('versionWarning.suggestion')}</p>
-        </div>
-        <div className="flex justify-end px-6 py-4 border-t border-border">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 accent-action rounded-lg transition-colors"
-          >
-            {t('versionWarning.understand')}
-          </button>
-        </div>
-      </div>
-    </div>
+      <ModalBody className="space-y-3">
+        <p className="text-sm leading-relaxed text-text-secondary">
+          {t('versionWarning.message', {
+            current,
+            minimum,
+          })}
+        </p>
+        <p className="text-xs leading-relaxed text-text-muted">{t('versionWarning.suggestion')}</p>
+      </ModalBody>
+      <ModalFooter>
+        <button
+          type="button"
+          onClick={onClose}
+          className="accent-action min-h-[38px] rounded-xl px-4 py-2 text-sm font-medium transition-colors"
+        >
+          {t('versionWarning.understand')}
+        </button>
+      </ModalFooter>
+    </ModalDialog>
   );
 }

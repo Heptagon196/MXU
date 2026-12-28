@@ -74,6 +74,19 @@ let currentMode: ThemeMode = 'light';
 let currentAccent: AccentColor = 'deepsea';
 let appliedThemeOnce = false;
 
+export type ThemeAppliedListener = (mode: ThemeMode, accent: AccentColor) => void;
+const themeAppliedListeners = new Set<ThemeAppliedListener>();
+
+/**
+ * 订阅主题应用完成事件（模式或强调色切换后触发），返回取消订阅函数
+ */
+export function onThemeApplied(listener: ThemeAppliedListener): () => void {
+  themeAppliedListeners.add(listener);
+  return () => {
+    themeAppliedListeners.delete(listener);
+  };
+}
+
 /**
  * 将主题配置应用到 CSS 变量
  */
@@ -151,6 +164,14 @@ export function applyTheme(mode: ThemeMode, accent: AccentColor): void {
 
   // 应用 CSS 变量
   applyCSSVariables(modeTheme, accentTheme, mode === 'dark');
+
+  for (const listener of Array.from(themeAppliedListeners)) {
+    try {
+      listener(mode, accent);
+    } catch (error) {
+      logger.warn('Theme applied listener threw an error', error);
+    }
+  }
 }
 
 /**
@@ -262,6 +283,7 @@ export function resolveThemeMode(theme: ThemeMode | 'system'): ThemeMode {
 // 默认导出便于使用
 export default {
   applyTheme,
+  onThemeApplied,
   hasAppliedTheme,
   getCurrentMode,
   getCurrentAccent,

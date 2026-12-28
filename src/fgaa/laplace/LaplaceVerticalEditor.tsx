@@ -106,7 +106,7 @@ export function LaplaceVerticalEditor({
   const lang = i18n.language;
 
   const store = useBattleSessionStore();
-  const { snapshot, environment, trace, active, busy, error } = store;
+  const { snapshot, environment, trace, active, busy, error, counterexampleHighlight } = store;
 
   const modalContainerRef = useRef<HTMLDivElement>(null);
   const overflowContainerRef = useRef<HTMLDivElement>(null);
@@ -886,6 +886,58 @@ export function LaplaceVerticalEditor({
         <div className="mx-3 mt-2 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-700 dark:text-amber-300">
           <AlertTriangle size={14} className="shrink-0" />
           <span>{t('laplace.header.complexAiBanner')}</span>
+        </div>
+      )}
+      {counterexampleHighlight && (
+        <div
+          role="alert"
+          data-testid="laplace-counterexample-banner"
+          className="mx-3 mt-2 flex items-start justify-between gap-2.5 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
+        >
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-semibold">
+                {t('stressTest.replay.bannerTitle', {
+                  wave: counterexampleHighlight.wave,
+                  turn: counterexampleHighlight.turn,
+                })}
+              </div>
+              <div className="font-mono tabular-nums break-words text-[11px]">
+                {t('stressTest.replay.bannerBody', {
+                  category: t(`stressTest.categories.${counterexampleHighlight.category}`, {
+                    defaultValue: counterexampleHighlight.category,
+                  }),
+                  deficit: t(`stressTest.deficits.${counterexampleHighlight.deficitMetric}`, {
+                    value:
+                      counterexampleHighlight.deficitMetric === 'np'
+                        ? counterexampleHighlight.deficitValue.toFixed(1)
+                        : Math.round(counterexampleHighlight.deficitValue).toLocaleString(),
+                  }),
+                  rng:
+                    counterexampleHighlight.rngMode === 'min_0.9'
+                      ? t('stressTest.replay.rngMin')
+                      : t('stressTest.replay.rngSampled'),
+                  seed: counterexampleHighlight.seedHash,
+                })}
+              </div>
+              {counterexampleHighlight.suggestedRemedyHint && (
+                <div className="text-[11px] opacity-90 break-words">
+                  {counterexampleHighlight.suggestedRemedyHint}
+                </div>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            data-testid="laplace-counterexample-dismiss"
+            onClick={store.clearCounterexampleHighlight}
+            aria-label={t('stressTest.replay.clear')}
+            title={t('stressTest.replay.clear')}
+            className="inline-flex h-10 w-10 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg hover:bg-warning/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
         </div>
       )}
 

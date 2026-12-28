@@ -75,8 +75,10 @@ pub fn task_queue_result(task_ids: &[i64], results: &HashMap<i64, TaskOutcome>) 
 #[derive(Default)]
 struct CompletionState {
     generation: u64,
+    pending_generation: Option<u64>,
     starting: bool,
     submitting: bool,
+    maintaining: bool,
     cancelled: bool,
     pending: bool,
     completed: bool,
@@ -103,11 +105,28 @@ impl Drop for StartPermit {
     }
 }
 
+/// Exclusive non-blocking maintenance guard for short idle operations (such as
+/// `Resource::clear()` + lazy `post_bundle()` OCR session eviction). Blocks new
+/// `acquire_start()` calls until dropped without marking the run as running/pending.
+pub struct MaintenancePermit(Arc<RunCompletion>);
+
+impl Drop for MaintenancePermit {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.maintaining = false;
+        self.0.changed.notify_all();
+    }
+}
+
 impl RunCompletion {
     /// Instance IDs can be reused. Its old worker must never publish completion
     /// for the replacement (which would also clear the replacement's run-once tasks).
     pub fn retire(&self) {
         self.retired.store(true, Ordering::Release);
+    }
+
+    pub fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
     }
 
     pub fn acquire_start(self: &Arc<Self>) -> StartPermit {
@@ -126,6 +145,7 @@ impl RunCompletion {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if generation != state.generation
             || state.starting
+            || state.maintaining
             || state.pending
             || state.completed
             || self.retired.load(Ordering::Acquire)
@@ -135,6 +155,23 @@ impl RunCompletion {
         state.starting = true;
         state.submitting = false;
         Some(StartPermit(Arc::clone(self)))
+    }
+
+    /// Non-blocking exclusive guard for idle resource maintenance (e.g. OCR session eviction).
+    /// Succeeds only when no submission, completion cleanup, or maintenance is active and the
+    /// instance has not been retired. Blocks `acquire_start()` until dropped without flipping
+    /// `is_pending()`.
+    pub fn try_acquire_idle_maintenance(self: &Arc<Self>) -> Option<MaintenancePermit> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.starting
+            || state.maintaining
+            || state.pending
+            || self.retired.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        state.maintaining = true;
+        Some(MaintenancePermit(Arc::clone(self)))
     }
 
     /// Observe native idle once per queue, independently of its final callback.
@@ -153,7 +190,7 @@ impl RunCompletion {
             if generation.is_some_and(|generation| generation != state.generation) {
                 return None;
             }
-            if !state.pending && !state.starting {
+            if !state.pending && !state.starting && !state.maintaining {
                 break;
             }
             state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
@@ -208,12 +245,30 @@ impl RunCompletion {
             return false;
         }
         state.pending = true;
+        state.pending_generation = Some(state.generation);
         true
     }
 
     pub fn is_pending(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.pending || state.starting
+    }
+
+    /// True only while a scheduled completion cleanup owns the barrier (`state.pending == true`),
+    /// no startup/append `StartPermit` is active, and the instance has not been retired.
+    pub fn is_completion_pending(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending && !state.starting && !self.retired.load(Ordering::Acquire)
+    }
+
+    /// Verify that cleanup still owns the barrier for `expected_generation`, blocking `StartPermit`.
+    pub fn matches_pending_generation(&self, expected_generation: u64) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending
+            && !state.starting
+            && !self.retired.load(Ordering::Acquire)
+            && state.generation == expected_generation
+            && state.pending_generation == Some(expected_generation)
     }
 
     pub fn finish_when_idle(
@@ -225,7 +280,7 @@ impl RunCompletion {
         // A callback can finish while an append operation is registering Agents.
         // Let it submit its tasks before checking idle or taking Agent ownership.
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while state.starting {
+        while state.starting || state.maintaining {
             state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
         }
         drop(state);
@@ -235,6 +290,7 @@ impl RunCompletion {
         cleanup();
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.pending = false;
+        state.pending_generation = None;
         state.completed = true;
         // Publish completion before releasing a waiting new run. State queries
         // see idle only after Agent cleanup and the final notification are done.
@@ -537,5 +593,94 @@ mod tests {
         results.insert(42, TaskOutcome::Succeeded);
         assert_eq!(task_queue_result(&[41, 42], &results), Some(true));
         assert_eq!(task_queue_result(&[], &results), Some(true));
+    }
+
+    #[test]
+    fn completion_pending_and_generation_guards_hold_only_during_active_cleanup() {
+        let completion = Arc::new(RunCompletion::default());
+        let permit = completion.acquire_start();
+        completion.reset();
+        let gen1 = completion.generation();
+        assert!(!completion.is_completion_pending());
+        assert!(!completion.matches_pending_generation(gen1));
+
+        assert!(completion.begin());
+        // While StartPermit is still held (`state.starting == true`), cleanup is not active yet.
+        assert!(!completion.is_completion_pending());
+        assert!(!completion.matches_pending_generation(gen1));
+        drop(permit);
+
+        assert!(completion.is_completion_pending());
+        assert!(completion.matches_pending_generation(gen1));
+        assert!(!completion.matches_pending_generation(gen1.wrapping_add(1)));
+
+        let observed_during_cleanup = AtomicBool::new(false);
+        completion.finish_when_idle(
+            || false,
+            || {
+                observed_during_cleanup.store(
+                    completion.is_completion_pending()
+                        && completion.matches_pending_generation(gen1),
+                    Ordering::SeqCst,
+                );
+            },
+            || {},
+        );
+        assert!(observed_during_cleanup.load(Ordering::SeqCst));
+        assert!(!completion.is_completion_pending());
+        assert!(!completion.matches_pending_generation(gen1));
+
+        // Retired completion never reports pending even if begin() had been called before retire().
+        let retired = Arc::new(RunCompletion::default());
+        retired.reset();
+        let gen_r = retired.generation();
+        assert!(retired.begin());
+        assert!(retired.matches_pending_generation(gen_r));
+        retired.retire();
+        assert!(retired.is_retired());
+        assert!(!retired.is_completion_pending());
+        assert!(!retired.matches_pending_generation(gen_r));
+    }
+
+    #[test]
+    fn idle_maintenance_permit_blocks_start_without_flipping_pending_and_respects_guards() {
+        let completion = Arc::new(RunCompletion::default());
+        let maint = completion
+            .try_acquire_idle_maintenance()
+            .expect("idle completion should grant maintenance permit");
+        // Maintenance does not falsely advertise an active run as pending.
+        assert!(!completion.is_pending());
+        // Cannot double-acquire maintenance while already held.
+        assert!(completion.try_acquire_idle_maintenance().is_none());
+
+        // New start attempts block until MaintenancePermit is dropped.
+        let waiter_completion = Arc::clone(&completion);
+        let (started_tx, started_rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let _start = waiter_completion.acquire_start();
+            started_tx.send(()).unwrap();
+        });
+        assert!(started_rx.recv_timeout(Duration::from_millis(60)).is_err());
+        drop(maint);
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        handle.join().unwrap();
+
+        // While a StartPermit or pending completion is active, maintenance is rejected cleanly.
+        let start = completion.acquire_start();
+        assert!(completion.try_acquire_idle_maintenance().is_none());
+        drop(start);
+
+        assert!(completion.begin());
+        assert!(completion.try_acquire_idle_maintenance().is_none());
+        completion.finish_when_idle(|| false, || {}, || {});
+
+        // After completion finishes, idle maintenance is allowed again until retired.
+        let maint2 = completion
+            .try_acquire_idle_maintenance()
+            .expect("post-completion idle should allow maintenance");
+        drop(maint2);
+
+        completion.retire();
+        assert!(completion.try_acquire_idle_maintenance().is_none());
     }
 }

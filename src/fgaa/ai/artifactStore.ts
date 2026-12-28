@@ -25,6 +25,8 @@ export interface PutArtifactInput<T = unknown> {
   dependencies?: ArtifactDependency[];
 }
 
+export const DEFAULT_MAX_ARTIFACTS = 128;
+
 /**
  * Host-owned store for large structured artifacts.
  * Models receive opaque refs, short summaries, and version numbers only;
@@ -32,7 +34,16 @@ export interface PutArtifactInput<T = unknown> {
  */
 export class ArtifactStore {
   private readonly records = new Map<string, ArtifactRecord>();
+  private readonly maxEntries: number;
   private sequence = 0;
+
+  constructor(options?: { maxEntries?: number }) {
+    this.maxEntries = Math.max(1, Math.floor(options?.maxEntries ?? DEFAULT_MAX_ARTIFACTS));
+  }
+
+  get size(): number {
+    return this.records.size;
+  }
 
   put<T>(input: PutArtifactInput<T>): ArtifactRef {
     const now = new Date().toISOString();
@@ -66,12 +77,15 @@ export class ArtifactStore {
       data: structuredClone(input.data),
       source: input.source,
     };
+    // Re-insert at tail to mark MRU.
+    this.records.delete(refId);
     this.records.set(refId, record);
 
     if (existing) {
       this.invalidateDependents(refId, nextVersion, `Dependency ${refId} updated to v${nextVersion}`);
     }
 
+    this.evictToLimit(this.maxEntries, refId);
     return this.toRef(record);
   }
 
@@ -83,6 +97,9 @@ export class ArtifactStore {
     if (record.profileId !== scope.profileId || record.region !== scope.region) {
       throw new Error(`ARTIFACT_SCOPE_DENIED: Artifact ${refId} is not bound to current profile/region`);
     }
+    // Touch LRU position on valid read.
+    this.records.delete(refId);
+    this.records.set(refId, record);
     return {
       ...this.toRef(record),
       data: structuredClone(record.data) as T,
@@ -156,8 +173,41 @@ export class ArtifactStore {
     }
     for (const rec of incoming) {
       if (rec.profileId !== scope.profileId || rec.region !== scope.region) continue;
+      this.records.delete(rec.refId);
       this.records.set(rec.refId, structuredClone(rec));
     }
+    this.evictToLimit(this.maxEntries);
+  }
+
+  /**
+   * Trims cached artifacts down to at most `maxEntries` (preferring stale entries first, then LRU).
+   * Returns the number of evicted artifacts.
+   */
+  trim(maxEntries = Math.max(0, Math.floor(this.maxEntries / 2))): number {
+    return this.evictToLimit(Math.max(0, Math.floor(maxEntries)));
+  }
+
+  private evictToLimit(limit: number, protectedRefId?: string): number {
+    if (this.records.size <= limit) return 0;
+    let evicted = 0;
+
+    // Pass 1: Evict oldest stale artifacts first.
+    for (const [id, rec] of [...this.records.entries()]) {
+      if (this.records.size <= limit) break;
+      if (id === protectedRefId || !rec.stale) continue;
+      this.records.delete(id);
+      evicted += 1;
+    }
+
+    // Pass 2: Evict least-recently-used artifacts.
+    for (const id of [...this.records.keys()]) {
+      if (this.records.size <= limit) break;
+      if (id === protectedRefId) continue;
+      this.records.delete(id);
+      evicted += 1;
+    }
+
+    return evicted;
   }
 
   private invalidateDependents(changedRefId: string, newVersion: number, reason: string): void {

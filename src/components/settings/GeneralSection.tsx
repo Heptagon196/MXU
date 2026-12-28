@@ -24,6 +24,7 @@ import { SwitchButton } from '@/components/FormControls';
 import { DesktopOnlyWrapper } from '@/components/ui/DesktopOnlyWrapper';
 import { FrameRateSelector } from '../FrameRateSelector';
 import { DisplayCutoutSetting } from './DisplayCutoutSetting';
+import { OverlayBurnInSetting } from './OverlayBurnInSetting';
 
 export function GeneralSection() {
   const { t } = useTranslation();
@@ -327,6 +328,7 @@ export function GeneralSection() {
 
       {/* ⑥ 显示选项预览 */}
       {'__FGAA_ANDROID__' in window && <DisplayCutoutSetting />}
+      {'__FGAA_ANDROID__' in window && <OverlayBurnInSetting />}
       <div className="bg-bg-secondary rounded-xl p-4 border border-border">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">

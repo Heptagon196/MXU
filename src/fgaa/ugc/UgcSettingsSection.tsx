@@ -111,6 +111,7 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
   const [newPartyCat, setNewPartyCat] = useState('');
   const [newSkillCat, setNewSkillCat] = useState('');
   const [newLocCat, setNewLocCat] = useState('');
+  const [newNavCat, setNewNavCat] = useState('');
 
   const refresh = async () => {
     try {
@@ -244,6 +245,7 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
       partyCategory: newPartyCat.trim() || DEFAULT_OFFICIAL_UGC_SOURCE.partyCategory,
       skillCategory: newSkillCat.trim() || DEFAULT_OFFICIAL_UGC_SOURCE.skillCategory,
       localizationCategory: newLocCat.trim() || DEFAULT_OFFICIAL_UGC_SOURCE.localizationCategory,
+      navigationCategory: newNavCat.trim() || DEFAULT_OFFICIAL_UGC_SOURCE.navigationCategory,
       enabled: true,
       readonly: false,
     };
@@ -260,7 +262,7 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
 
   const handleUpdateSourceCategory = (
     sourceId: string,
-    field: 'partyCategory' | 'skillCategory' | 'localizationCategory',
+    field: 'partyCategory' | 'skillCategory' | 'localizationCategory' | 'navigationCategory',
     value: string,
   ) => {
     setSettings((prev) => ({
@@ -421,11 +423,15 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
               const partyKey = `${src.id}:party`;
               const skillKey = `${src.id}:skill`;
               const locKey = `${src.id}:localization`;
+              const navKey = `${src.id}:navigation`;
               const partyTest = testResults[partyKey];
               const skillTest = testResults[skillKey];
               const locTest = testResults[locKey];
+              const navTest = testResults[navKey];
               const effectiveLocCategory =
                 src.localizationCategory || DEFAULT_OFFICIAL_UGC_SOURCE.localizationCategory;
+              const effectiveNavCategory =
+                src.navigationCategory || DEFAULT_OFFICIAL_UGC_SOURCE.navigationCategory;
               const displayName =
                 src.id === 'official' ? t('ugc.settings.officialSourceName') : src.displayName;
               return (
@@ -449,7 +455,8 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
                       <div className="mt-0.5 text-xs text-text-secondary break-all">
                         {src.url} · {t('ugc.settings.sourcePartyCategory')}: {src.partyCategory} ·{' '}
                         {t('ugc.settings.sourceSkillCategory')}: {src.skillCategory} ·{' '}
-                        {t('ugc.settings.sourceLocalizationCategory')}: {effectiveLocCategory}
+                        {t('ugc.settings.sourceLocalizationCategory')}: {effectiveLocCategory} ·{' '}
+                        {t('ugc.settings.sourceNavigationCategory')}: {effectiveNavCategory}
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -490,6 +497,15 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
                         {testingKey === locKey && <RefreshCw className="h-4 w-4 animate-spin" />}
                         <span>{t('ugc.settings.testLocalization')}</span>
                       </button>
+                      <button
+                        type="button"
+                        disabled={testingKey === navKey}
+                        onClick={() => void handleTestSource(src.id, 'navigation')}
+                        className={settingsSecondaryButtonClass}
+                      >
+                        {testingKey === navKey && <RefreshCw className="h-4 w-4 animate-spin" />}
+                        <span>{t('ugc.settings.testNavigation')}</span>
+                      </button>
                       {!src.readonly && (
                         <button
                           type="button"
@@ -517,8 +533,22 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
                       data-testid={`ugc-source-loc-category-${src.id}`}
                       className={`${settingsInputClass} max-w-[220px] py-1 text-xs`}
                     />
+                    <label className="text-text-secondary shrink-0">
+                      {t('ugc.settings.sourceNavigationCategory')}:
+                    </label>
+                    <input
+                      type="text"
+                      disabled={src.readonly}
+                      value={effectiveNavCategory}
+                      onChange={(e) =>
+                        handleUpdateSourceCategory(src.id, 'navigationCategory', e.target.value)
+                      }
+                      placeholder={t('ugc.settings.navigationCategoryPlaceholder')}
+                      data-testid={`ugc-source-nav-category-${src.id}`}
+                      className={`${settingsInputClass} max-w-[220px] py-1 text-xs`}
+                    />
                   </div>
-                  {(partyTest || skillTest || locTest) && (
+                  {(partyTest || skillTest || locTest || navTest) && (
                     <div className="flex flex-wrap gap-3 text-[11px]">
                       {partyTest && (
                         <span
@@ -556,6 +586,19 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
                           <span>
                             [{t('ugc.settings.sourceLocalizationCategory')}] {locTest.message} (
                             {locTest.mode})
+                          </span>
+                        </span>
+                      )}
+                      {navTest && (
+                        <span
+                          className={`inline-flex items-center gap-1 ${
+                            navTest.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-error'
+                          }`}
+                        >
+                          {navTest.ok ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
+                          <span>
+                            [{t('ugc.settings.sourceNavigationCategory')}] {navTest.message} (
+                            {navTest.mode})
                           </span>
                         </span>
                       )}
@@ -603,6 +646,13 @@ export function UgcSettingsSection({ embedded = false }: { embedded?: boolean })
                 value={newLocCat}
                 onChange={(e) => setNewLocCat(e.target.value)}
                 placeholder={t('ugc.settings.localizationCategoryPlaceholder')}
+                className={settingsInputClass}
+              />
+              <input
+                type="text"
+                value={newNavCat}
+                onChange={(e) => setNewNavCat(e.target.value)}
+                placeholder={t('ugc.settings.navigationCategoryPlaceholder')}
                 className={settingsInputClass}
               />
             </div>

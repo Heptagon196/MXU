@@ -1,99 +1,425 @@
 package io.github.heptagon196.fgaa
 
-import android.graphics.Color
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.content.res.ColorStateList
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import kotlin.math.roundToInt
 
-/** Small floating overlay hosted on either AccessibilityOverlayHost or ServiceOverlayHost. */
-internal class RunControls(private val host: OverlayHost) {
+/**
+ * Pure JVM-testable event-driven polling policy for external (non-FGA) Maa pipeline tasks in [RunControls] (C6).
+ *
+ * Eliminates the unconditional 500 ms JNI+JSON poll loop:
+ * - Zero polling when overlay is hidden, destroyed, detecting, or an FGAA battle is actively running
+ *   (FGAA runs push every state transition directly via [RunControlsCoordinator.refresh]).
+ * - Event-driven one-shot refresh (debounced) when overlay becomes visible & idle.
+ * - Lightweight slow guard ONLY while the overlay is visibly shown and no FGA battle is running.
+ */
+internal class OverlayPipelinePollPolicy(
+    private val activePipelineGuardMs: Long = ACTIVE_PIPELINE_GUARD_MS,
+    private val visibleIdleGuardMs: Long = VISIBLE_IDLE_GUARD_MS,
+    private val minEventGapMs: Long = MIN_EVENT_POLL_GAP_MS,
+) {
+    data class Decision(
+        val pollNow: Boolean,
+        val nextGuardDelayMs: Long?,
+        val clearStalePipeline: Boolean,
+    )
+
+    private var wasVisibleIdle = false
+    private var lastQueryAtMs = Long.MIN_VALUE
+
+    fun evaluate(
+        nowMs: Long,
+        destroyed: Boolean,
+        hostAlive: Boolean,
+        overlayVisible: Boolean,
+        bridgeRunning: Boolean,
+        detecting: Boolean,
+        hasPipelineTask: Boolean,
+        forceImmediate: Boolean = false,
+    ): Decision {
+        if (destroyed || !hostAlive || !overlayVisible || bridgeRunning || detecting) {
+            wasVisibleIdle = false
+            return Decision(
+                pollNow = false,
+                nextGuardDelayMs = null,
+                clearStalePipeline = bridgeRunning,
+            )
+        }
+        val becameVisibleIdle = !wasVisibleIdle
+        wasVisibleIdle = true
+        val elapsedSinceLast = if (lastQueryAtMs == Long.MIN_VALUE) Long.MAX_VALUE else (nowMs - lastQueryAtMs)
+        val shouldPollNow = (forceImmediate || becameVisibleIdle) && elapsedSinceLast >= minEventGapMs
+        if (shouldPollNow) {
+            lastQueryAtMs = nowMs
+        }
+        val nextGuard = if (hasPipelineTask) activePipelineGuardMs else visibleIdleGuardMs
+        return Decision(
+            pollNow = shouldPollNow,
+            nextGuardDelayMs = nextGuard,
+            clearStalePipeline = false,
+        )
+    }
+
+    fun recordGuardFired(nowMs: Long) {
+        lastQueryAtMs = nowMs
+    }
+
+    companion object {
+        const val ACTIVE_PIPELINE_GUARD_MS = 2_000L
+        const val VISIBLE_IDLE_GUARD_MS = 5_000L
+        const val MIN_EVENT_POLL_GAP_MS = 400L
+    }
+}
+
+/**
+ * MXU-styled floating run controls hosted on either [AccessibilityOverlayHost] or [ServiceOverlayHost].
+ *
+ * - Minimal pill footprint during idle/running states so FGO recognition areas stay unobstructed.
+ * - Expanded paused capsule with a **dedicated drag grip** separate from the Resume button so
+ *   dragging never accidentally triggers Resume (Astra P2 #20).
+ * - Persists resting coordinates separately per screen orientation (landscape vs portrait).
+ * - Propagates foreground visibility, server changes, and live theme updates cleanly to [OverlayLauncher].
+ */
+internal class RunControls(
+    private val host: OverlayHost,
+    hostGeneration: Long = 0L,
+) {
     private val context = host.context
     private var destroyed = false
-    private val launcher = OverlayLauncher(host) { refresh() }
+    private val launcher = OverlayLauncher(host, hostGeneration) { refresh() }
     private val windows = context.getSystemService(WindowManager::class.java)
     private val preferences = context.getSharedPreferences("run-controls", 0)
     @Volatile private var panel: View? = null
+    private var attachedPill: GameWindowPill? = null
+    private var failedWindowId: Int? = null
     @Volatile private var panelBounds: OverlayBounds? = null
-    private var pauseButton: ImageButton? = null
+    private var pillContentView: View? = null
+
+    private var pauseControlView: View? = null
+    private var pauseIconView: ImageView? = null
+    private var runningCounterView: TextView? = null
+    private var runningArmedDotView: View? = null
+    private var pausedStopAfterButton: ImageButton? = null
+    private var pausedStatusView: TextView? = null
+    private var detectingPulseAnimator: ObjectAnimator? = null
+
     private var expanded = false
     private var showingRunning = false
     private var showingDetection = false
     private var showingPipeline = false
+    private var showingBattleMode = false
+    private var renderedAppearanceVersion = -1L
+    private var renderedBurnInVersion = -1L
+    private var renderedDark = false
+    private var renderedDisplayWidth = 0
+    private var renderedDisplayHeight = 0
+    private var loadedOrientationSuffix: String? = null
+    private var restingX = 0
+    private var restingY = 0
+    private var burnInDimmed = false
+    private var burnInShiftStep = 0
+    private var burnInTuckedSide = OverlayEdgeSide.NONE
+    private var burnInTranslationX = 0f
+    private var isTouchingOrDragging = false
+
     private data class PipelineTask(val instance: String, val taskId: Long)
     private var pipelineTask: PipelineTask? = null
+    private val pipelinePollPolicy = OverlayPipelinePollPolicy()
+    private var pipelineQueryInFlight = false
     private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private var inputHidden = false
+    @Volatile private var inputHidden = false
     @Volatile private var barrierHidden = false
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     val isShowing: Boolean get() = panel != null
+    val isTemporarilyHidden: Boolean get() = inputHidden || barrierHidden
     val isDetecting: Boolean get() = launcher.isDetecting
+    val isWorkbenchShowing: Boolean get() = launcher.isShowing
     fun currentScreenBounds(): OverlayBounds? = panelBounds
     fun displayDensity(): Float = context.resources.displayMetrics.density
 
-    private val pollTask = object : Runnable {
-        override fun run() {
-            if (destroyed) return
-            worker.execute {
-                val result = runCatching { NativeFgaBridge.overlayTask()?.let { org.json.JSONObject(it) } }.getOrNull()
-                main.post {
-                    if (destroyed) return@post
-                    if (result != null) {
-                        val next = if (result.has("taskId")) PipelineTask(result.getString("instanceId"), result.getLong("taskId")) else null
-                        if (pipelineTask != next) { pipelineTask = next; refresh() }
+    private val pipelinePollGuard = Runnable {
+        if (destroyed) return@Runnable
+        pipelinePollPolicy.recordGuardFired(android.os.SystemClock.elapsedRealtime())
+        queryPipelineTaskAsync(rescheduleGuard = true)
+    }
+
+    private val burnInDimRunnable = Runnable {
+        if (destroyed || panel == null || isTouchingOrDragging) return@Runnable
+        val settings = OverlayBurnInPrefs.current(context)
+        if (!settings.enabled || !OverlayBurnInPolicy.supportsBurnInMitigation(currentPillMode())) return@Runnable
+        burnInDimmed = true
+        applyBurnInLayout(animate = true)
+        scheduleNextBurnInShift()
+    }
+
+    private val burnInShiftRunnable = Runnable {
+        if (destroyed || panel == null || !burnInDimmed || isTouchingOrDragging) return@Runnable
+        val settings = OverlayBurnInPrefs.current(context)
+        if (!settings.enabled || !OverlayBurnInPolicy.supportsBurnInMitigation(currentPillMode())) return@Runnable
+        burnInShiftStep += 1
+        applyBurnInLayout(animate = false)
+        scheduleNextBurnInShift()
+    }
+
+    private fun currentPillMode(): OverlayBurnInPillMode = when {
+        showingDetection -> OverlayBurnInPillMode.DETECTING
+        showingPipeline -> OverlayBurnInPillMode.PIPELINE_STOP
+        expanded -> OverlayBurnInPillMode.PAUSED
+        showingRunning -> OverlayBurnInPillMode.RUNNING
+        else -> OverlayBurnInPillMode.IDLE
+    }
+
+    private fun cancelBurnInTimers() {
+        main.removeCallbacks(burnInDimRunnable)
+        main.removeCallbacks(burnInShiftRunnable)
+    }
+
+    private fun scheduleBurnInDimIfEligible() {
+        cancelBurnInTimers()
+        if (destroyed || panel == null || isTouchingOrDragging) return
+        val settings = OverlayBurnInPrefs.current(context)
+        if (!settings.enabled || !OverlayBurnInPolicy.supportsBurnInMitigation(currentPillMode())) return
+        if (burnInDimmed) {
+            scheduleNextBurnInShift()
+        } else {
+            main.postDelayed(burnInDimRunnable, OverlayBurnInPolicy.IDLE_DIM_DELAY_MS)
+        }
+    }
+
+    private fun scheduleNextBurnInShift() {
+        main.removeCallbacks(burnInShiftRunnable)
+        if (destroyed || panel == null || !burnInDimmed || isTouchingOrDragging) return
+        val settings = OverlayBurnInPrefs.current(context)
+        if (!settings.enabled || !OverlayBurnInPolicy.supportsBurnInMitigation(currentPillMode())) return
+        main.postDelayed(burnInShiftRunnable, OverlayBurnInPolicy.PIXEL_SHIFT_INTERVAL_MS)
+    }
+
+    private fun wakeFromBurnIn(animate: Boolean) {
+        cancelBurnInTimers()
+        val wasMitigated = burnInDimmed || burnInTuckedSide != OverlayEdgeSide.NONE || burnInTranslationX != 0f
+        burnInDimmed = false
+        burnInTuckedSide = OverlayEdgeSide.NONE
+        burnInTranslationX = 0f
+        val root = panel ?: return
+        val content = pillContentView ?: root
+        if (root is FrameLayout && content !== root) {
+            root.clipChildren = false
+            root.clipToPadding = false
+        }
+        val mode = currentPillMode()
+        val targetAlpha = when {
+            NativeFgaBridge.isPausePending() -> OverlayBurnInPolicy.ALPHA_PAUSE_PENDING
+            mode == OverlayBurnInPillMode.RUNNING -> OverlayBurnInPolicy.ALPHA_RUNNING_ACTIVE
+            else -> OverlayBurnInPolicy.ALPHA_ACTIVE
+        }
+        content.animate().cancel()
+        if (animate && wasMitigated) {
+            content.animate()
+                .alpha(targetAlpha)
+                .translationX(0f)
+                .setDuration(OverlayBurnInPolicy.ALPHA_ANIM_WAKE_MS)
+                .start()
+        } else {
+            content.alpha = targetAlpha
+            content.translationX = 0f
+        }
+        updateBoundsSnapshot(root)
+    }
+
+    private fun applyBurnInLayout(animate: Boolean) {
+        val root = panel ?: return
+        val content = pillContentView ?: root
+        val size = host.dimensions()
+        ensureRestingPositionLoaded(size.widthPixels, size.heightPixels)
+        val settings = OverlayBurnInPrefs.current(context)
+        renderedBurnInVersion = OverlayBurnInPrefs.version()
+        val mode = currentPillMode()
+        val w = if (root.width > 0) root.width else root.measuredWidth
+        val h = if (root.height > 0) root.height else root.measuredHeight
+        val layout = OverlayBurnInPolicy.computePillLayout(
+            settings = settings,
+            mode = mode,
+            dimmed = burnInDimmed && !isTouchingOrDragging,
+            pausePending = NativeFgaBridge.isPausePending(),
+            shiftStep = burnInShiftStep,
+            restingX = restingX,
+            restingY = restingY,
+            viewWidth = w,
+            viewHeight = h,
+            screenWidth = size.widthPixels,
+            screenHeight = size.heightPixels,
+            density = displayDensity(),
+        )
+        burnInTuckedSide = layout.tuckedSide
+        burnInTranslationX = layout.contentTranslationX
+        renderedDisplayWidth = size.widthPixels
+        renderedDisplayHeight = size.heightPixels
+
+        if (root is FrameLayout && content !== root) {
+            val clipped = layout.tuckedSide != OverlayEdgeSide.NONE
+            root.clipChildren = clipped
+            root.clipToPadding = clipped
+        }
+
+        val posChanged = params.x != layout.windowX || params.y != layout.windowY
+        params.x = layout.windowX
+        params.y = layout.windowY
+        if (posChanged) {
+            safeUpdateViewLayout(root)
+        }
+
+        content.animate().cancel()
+        if (animate) {
+            val duration = if (layout.dimmed) OverlayBurnInPolicy.ALPHA_ANIM_DIM_MS else OverlayBurnInPolicy.ALPHA_ANIM_WAKE_MS
+            content.animate()
+                .alpha(layout.alpha)
+                .translationX(layout.contentTranslationX)
+                .setDuration(duration)
+                .start()
+        } else {
+            content.alpha = layout.alpha
+            content.translationX = layout.contentTranslationX
+        }
+        updateBoundsSnapshot(root)
+    }
+
+    private fun cancelPipelinePollGuard() {
+        main.removeCallbacks(pipelinePollGuard)
+    }
+
+    private fun queryPipelineTaskAsync(rescheduleGuard: Boolean = false) {
+        if (destroyed || pipelineQueryInFlight) return
+        pipelineQueryInFlight = true
+        worker.execute {
+            val result = runCatching { NativeFgaBridge.overlayTask()?.let { org.json.JSONObject(it) } }.getOrNull()
+            main.post {
+                pipelineQueryInFlight = false
+                if (destroyed) return@post
+                if (result != null) {
+                    val rawNext = if (result.has("taskId")) {
+                        PipelineTask(result.getString("instanceId"), result.getLong("taskId"))
+                    } else {
+                        null
                     }
-                    main.postDelayed(this, 500)
+                    val next = rawNext?.takeUnless {
+                        NativeFgaBridge.isRecentDetectionTaskId(it.taskId) || launcher.isDetectionTaskId(it.taskId)
+                    }
+                    if (pipelineTask != next) {
+                        pipelineTask = next
+                        refresh()
+                        return@post
+                    }
+                }
+                if (rescheduleGuard) {
+                    reconcilePipelinePolling(forceImmediate = false)
                 }
             }
         }
     }
-    init { main.post(pollTask) }
-    private val restoreInput = Runnable { inputHidden = false; refresh() }
+
+    private fun reconcilePipelinePolling(forceImmediate: Boolean) {
+        val bridgeRunning = NativeFgaBridge.isExecutableTaskRunning()
+        val detecting = launcher.isDetecting
+        val overlayVisible = !destroyed &&
+            host.isAlive() &&
+            !NativeFgaBridge.isOverlayHidden() &&
+            RunControlsCoordinator.shouldShowForForeground() &&
+            !inputHidden &&
+            !barrierHidden
+        val decision = pipelinePollPolicy.evaluate(
+            nowMs = android.os.SystemClock.elapsedRealtime(),
+            destroyed = destroyed,
+            hostAlive = host.isAlive(),
+            overlayVisible = overlayVisible,
+            bridgeRunning = bridgeRunning,
+            detecting = detecting,
+            hasPipelineTask = pipelineTask != null,
+            forceImmediate = forceImmediate,
+        )
+        if (decision.clearStalePipeline && pipelineTask != null) {
+            pipelineTask = null
+        }
+        cancelPipelinePollGuard()
+        if (decision.pollNow) {
+            queryPipelineTaskAsync(rescheduleGuard = false)
+        }
+        decision.nextGuardDelayMs?.let { delayMs ->
+            main.postDelayed(pipelinePollGuard, delayMs)
+        }
+    }
+
+    /** Called by [RunControlsCoordinator] on the main thread when foreground/visibility changes (Astra P1 #4). */
+    fun onVisibilityOrForegroundChanged(visible: Boolean, inferredServer: String?) {
+        if (destroyed) return
+        launcher.onVisibilityOrForegroundChanged(visible = visible, inferredServer = inferredServer)
+    }
 
     /** Called by [RunControlsCoordinator] on the main thread for Shizuku anti-self-tap hiding/restoring. */
     fun setBarrierHidden(hidden: Boolean) {
         barrierHidden = hidden
-        if (hidden) hide() else refresh()
+        if (hidden) hide(preserveBurnInState = true) else refresh()
     }
 
-    fun prepareInput(gesture: android.accessibilityservice.GestureDescription, action: () -> Unit) {
-        main.removeCallbacks(restoreInput)
-        val view = panel
-        val location = IntArray(2)
-        view?.getLocationOnScreen(location)
-        val overlaps = view != null && (0 until gesture.strokeCount).any { index ->
-            val bounds = android.graphics.RectF()
-            gesture.getStroke(index).path.computeBounds(bounds, true)
-            // Include zero-length taps and every point along a swipe.
-            bounds.right >= location[0] && bounds.left <= location[0] + view.width &&
-                bounds.bottom >= location[1] && bounds.top <= location[1] + view.height
-        }
-        if (overlaps) {
-            inputHidden = true
-            hide()
-            // Window removal and InputDispatcher's window list propagate separately.
-            // Allow that propagation before starting the first overlapping pointer.
-            main.postDelayed({ action() }, 100)
-        } else action()
+    /** Called by [RunControlsCoordinator] on the main thread for Accessibility gesture barrier hiding/restoring. */
+    fun setInputHidden(hidden: Boolean) {
+        inputHidden = hidden
+        if (hidden) hide(preserveBurnInState = true) else refresh()
     }
-    fun setInputActive(active: Boolean) {
-        main.removeCallbacks(restoreInput)
-        if (!active && inputHidden) main.postDelayed(restoreInput, 100)
-    }
+
     private val params = WindowManager.LayoutParams(
-        WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.WRAP_CONTENT,
         host.windowType,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-        PixelFormat.TRANSLUCENT
+        PixelFormat.TRANSLUCENT,
     ).apply { gravity = Gravity.TOP or Gravity.LEFT }
 
-    private fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
+    private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
+
+    private fun attachmentTarget(): Int? {
+        if (android.os.Build.VERSION.SDK_INT < 34 || LocalShizukuCapture.active()) return null
+        val service = context as? LocalInputService ?: return null
+        return service.gameWindowId?.takeUnless { it == failedWindowId }
+    }
+
+    private fun fallbackToWindowManager(mount: GameWindowPill, error: Throwable? = null) {
+        if (destroyed || attachedPill !== mount) return
+        android.util.Log.w("FGAA", "Game window attachment unavailable, using accessibility overlay", error)
+        failedWindowId = mount.windowId
+        isTouchingOrDragging = false
+        hide(preserveBurnInState = true)
+        // Build a fresh view after the old ViewRoot releases its input channel.
+        main.post { if (!destroyed && panel == null) refresh() }
+    }
+
+    private val verifyAttachment = object : Runnable {
+        override fun run() {
+            val mount = attachedPill ?: return
+            val view = panel ?: return
+            if (isTouchingOrDragging) {
+                main.postDelayed(this, 200L)
+            } else if (!runCatching { mount.verified(view, params.x, params.y) }.getOrDefault(false)) {
+                fallbackToWindowManager(mount)
+            }
+        }
+    }
 
     private fun updateBoundsSnapshot(view: View?) {
         if (view == null) {
@@ -104,139 +430,839 @@ internal class RunControls(private val host: OverlayHost) {
         view.getLocationOnScreen(loc)
         val w = if (view.width > 0) view.width else view.measuredWidth
         val h = if (view.height > 0) view.height else view.measuredHeight
-        if (w > 0 && h > 0) {
-            panelBounds = OverlayBounds(loc[0], loc[1], loc[0] + w, loc[1] + h)
-        } else {
-            panelBounds = OverlayBounds(params.x, params.y, params.x + w, params.y + h)
-        }
+        // Windowless roots report surface-local coordinates. The transaction owns the offset.
+        val useLocation = attachedPill == null && w > 0 && h > 0
+        val left = if (useLocation) loc[0] else params.x
+        val top = if (useLocation) loc[1] else params.y
+        panelBounds = OverlayBurnInPolicy.computeVisibleBounds(
+            windowLeft = left,
+            windowTop = top,
+            width = w,
+            height = h,
+            contentTranslationX = burnInTranslationX,
+            screenWidth = renderedDisplayWidth,
+            screenHeight = renderedDisplayHeight,
+        )
     }
 
-    // Always called on the main thread, reading current execution state.
+    private fun safeUpdateViewLayout(view: View) {
+        if (destroyed || panel !== view || !view.isAttachedToWindow) return
+        attachedPill?.let { mount ->
+            runCatching { mount.update(view, params.x, params.y) }
+                .onFailure { error -> main.post { fallbackToWindowManager(mount, error) } }
+            return
+        }
+        runCatching { windows.updateViewLayout(view, params) }
+            .onFailure { android.util.Log.w("FGAA", "Unable to update run controls layout", it) }
+    }
+
+    // Always called on the main thread, reading current execution state and active appearance.
     fun refresh() {
-        if (destroyed || !host.isAlive()) { hide(); return }
+        if (destroyed || !host.isAlive()) {
+            reconcilePipelinePolling(forceImmediate = false)
+            hide()
+            return
+        }
         val detecting = launcher.isDetecting
-        val pipelineOnly = !detecting && !NativeFgaBridge.isRunning() && pipelineTask != null
-        val running = detecting || NativeFgaBridge.isRunning()
-        if (inputHidden || barrierHidden || NativeFgaBridge.isOverlayHidden()) { hide(); return }
-        if (!RunControlsCoordinator.shouldShowForForeground()) { hide(); return }
-        val paused = running && !detecting && NativeFgaBridge.isPaused()
-        if (panel != null && (expanded != paused || showingRunning != running || showingDetection != detecting || showingPipeline != pipelineOnly)) hide()
-        if (panel != null) { refreshPauseButton(); return }
+        val bridgeRunning = NativeFgaBridge.isExecutableTaskRunning()
+        val bridgePaused = bridgeRunning && !detecting && NativeFgaBridge.isPaused()
+        if (!detecting) {
+            launcher.onTaskExecutionChanged(running = bridgeRunning, paused = bridgePaused)
+        }
+
+        val activePipelineTask = pipelineTask?.takeUnless {
+            NativeFgaBridge.isRecentDetectionTaskId(it.taskId) || launcher.isDetectionTaskId(it.taskId)
+        }
+        val pipelineOnly = !detecting && !bridgeRunning && !launcher.isShowing && activePipelineTask != null
+        val running = detecting || bridgeRunning
+        val bridgeOverlayHidden = NativeFgaBridge.isOverlayHidden()
+        val foregroundVisible = RunControlsCoordinator.shouldShowForForeground()
+        if (bridgeOverlayHidden || !foregroundVisible) {
+            reconcilePipelinePolling(forceImmediate = false)
+            launcher.onVisibilityOrForegroundChanged(
+                visible = false,
+                inferredServer = RunControlsCoordinator.inferredForegroundServer(),
+            )
+            hide()
+            return
+        }
+        if (inputHidden || barrierHidden) {
+            reconcilePipelinePolling(forceImmediate = false)
+            hide(preserveBurnInState = true)
+            return
+        }
+        reconcilePipelinePolling(forceImmediate = false)
+
+        val appearance = OverlayAppearance.current(context)
+        val burnInVersion = OverlayBurnInPrefs.version()
+        val live = NativeFgaBridge.overlayLiveStatus()
+        val paused = bridgePaused
+        val themeChanged = renderedAppearanceVersion != appearance.version || renderedDark != appearance.dark
+        val burnInChanged = renderedBurnInVersion != burnInVersion
+        if (themeChanged) {
+            launcher.onAppearanceChanged(appearance)
+        }
+        val layoutChanged = expanded != paused ||
+            showingRunning != running ||
+            showingDetection != detecting ||
+            showingPipeline != pipelineOnly ||
+            (paused && showingBattleMode != live.isBattleMode)
+
+        val targetId = attachmentTarget()
+        if (panel != null && (layoutChanged || themeChanged || attachedPill?.windowId != targetId)) {
+            hide(preserveBurnInState = false)
+        }
+        if (panel != null) {
+            updateDynamicIndicators(appearance, live, paused)
+            panel?.let { v ->
+                val size = host.dimensions()
+                if (size.widthPixels != renderedDisplayWidth || size.heightPixels != renderedDisplayHeight || burnInChanged) {
+                    ensureRestingPositionLoaded(size.widthPixels, size.heightPixels)
+                    v.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+                    applyBurnInLayout(animate = burnInChanged)
+                    if (burnInChanged) {
+                        scheduleBurnInDimIfEligible()
+                    }
+                }
+            }
+            return
+        }
+
         expanded = paused
         showingRunning = running
         showingDetection = detecting
         showingPipeline = pipelineOnly
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(2), dp(2), dp(2))
+        showingBattleMode = live.isBattleMode
+        renderedAppearanceVersion = appearance.version
+        renderedBurnInVersion = burnInVersion
+        renderedDark = appearance.dark
+
+        val rootView = when {
+            detecting -> buildDetectingPill(appearance)
+            pipelineOnly -> buildPipelineStopPill(appearance)
+            paused -> buildPausedCapsule(appearance, live)
+            running -> buildRunningPill(appearance, live)
+            else -> buildIdlePill(appearance)
         }
-        fun button(label: Int, icon: Int, action: () -> Unit) = ImageButton(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(56), dp(48))
-            contentDescription = context.getString(label)
-            setImageResource(icon)
-            imageTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-            background = GradientDrawable().apply {
-                setColor(if (label == R.string.task_stop) Color.rgb(207, 102, 121) else Color.rgb(45, 48, 56))
-                cornerRadius = dp(28).toFloat()
-            }
-            setOnClickListener { action() }
+        if (pillContentView == null) {
+            pillContentView = rootView
         }
-        val grip = if (detecting) {
-            button(R.string.overlay_cancel_detection, R.drawable.fgaa_stop) { launcher.cancelDetection() }
-        } else if (pipelineOnly) {
-            button(R.string.task_stop, R.drawable.fgaa_stop) {
-                pipelineTask?.let { task -> worker.execute { NativeFgaBridge.stopOverlayTask(task.instance, task.taskId) } }
-            }
-        } else if (running) {
-            button(R.string.task_pause, R.drawable.fgaa_pause) { NativeFgaBridge.togglePause() }
-        } else {
-            button(R.string.overlay_start, R.drawable.fgaa_play) { launcher.show() }
-        }
-        pauseButton = if (running && !detecting) grip else null
-        refreshPauseButton()
-        var originX = 0; var originY = 0; var downX = 0f; var downY = 0f
-        var dragging = false
-        val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
-        grip.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    originX = params.x; originY = params.y; downX = event.rawX; downY = event.rawY
-                    dragging = false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - downX; val dy = event.rawY - downY
-                    if (dx * dx + dy * dy > slop * slop) dragging = true
-                    if (dragging) {
-                        params.x = originX + dx.roundToInt()
-                        params.y = originY + dy.roundToInt()
-                        clamp(row)
-                        windows.updateViewLayout(row, params)
-                        updateBoundsSnapshot(row)
-                    }
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (dragging) {
-                        savePosition()
-                        updateBoundsSnapshot(row)
-                    } else if (grip.isEnabled) grip.performClick()
-                }
-                MotionEvent.ACTION_CANCEL -> if (dragging) {
-                    savePosition()
-                    updateBoundsSnapshot(row)
-                }
-            }
-            true
-        }
-        row.addView(grip)
-        // Like FGA, expose stop actions only after pausing. Running leaves a
-        // single draggable button instead of covering a wide recognition region.
-        if (paused) {
-            row.addView(button(R.string.task_stop, R.drawable.fgaa_stop) { NativeFgaBridge.stopActiveTask() })
-        }
-        row.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+
+        rootView.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             if (panel === v) updateBoundsSnapshot(v)
         }
-        params.x = preferences.getInt("x", dp(8)); params.y = preferences.getInt("y", dp(64))
-        row.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
-        clamp(row)
+        rootView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) {
+                if (panel === v) {
+                    val lost = attachedPill
+                    if (lost != null) {
+                        main.post { fallbackToWindowManager(lost) }
+                        return
+                    }
+                    cancelBurnInTimers()
+                    panel = null
+                    pillContentView = null
+                    panelBounds = null
+                    clearDynamicRefs()
+                }
+            }
+        })
+        val size = host.dimensions()
+        ensureRestingPositionLoaded(size.widthPixels, size.heightPixels)
+        rootView.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        val initialLayout = OverlayBurnInPolicy.computePillLayout(
+            settings = OverlayBurnInPrefs.current(context),
+            mode = currentPillMode(),
+            dimmed = burnInDimmed,
+            pausePending = NativeFgaBridge.isPausePending(),
+            shiftStep = burnInShiftStep,
+            restingX = restingX,
+            restingY = restingY,
+            viewWidth = rootView.measuredWidth,
+            viewHeight = rootView.measuredHeight,
+            screenWidth = size.widthPixels,
+            screenHeight = size.heightPixels,
+            density = displayDensity(),
+        )
+        burnInDimmed = initialLayout.dimmed
+        burnInTuckedSide = initialLayout.tuckedSide
+        burnInTranslationX = initialLayout.contentTranslationX
+        renderedDisplayWidth = size.widthPixels
+        renderedDisplayHeight = size.heightPixels
+        params.x = initialLayout.windowX
+        params.y = initialLayout.windowY
+        val content = pillContentView ?: rootView
+        if (rootView is FrameLayout && content !== rootView) {
+            val clipped = initialLayout.tuckedSide != OverlayEdgeSide.NONE
+            rootView.clipChildren = clipped
+            rootView.clipToPadding = clipped
+        }
+        content.alpha = initialLayout.alpha
+        content.translationX = initialLayout.contentTranslationX
         try {
-            windows.addView(row, params)
-            panel = row
-            updateBoundsSnapshot(row)
+            if (targetId != null && android.os.Build.VERSION.SDK_INT >= 34) {
+                val mount = GameWindowPill(context as LocalInputService, targetId)
+                attachedPill = mount
+                mount.attach(rootView, params.x, params.y)
+                main.postDelayed(verifyAttachment, 450L)
+            } else {
+                windows.addView(rootView, params)
+            }
+            panel = rootView
+            updateDynamicIndicators(appearance, live, paused)
+            updateBoundsSnapshot(rootView)
+            scheduleBurnInDimIfEligible()
         } catch (error: Exception) {
+            attachedPill?.let {
+                fallbackToWindowManager(it, error)
+                return
+            }
+            cancelBurnInTimers()
             panel = null
+            pillContentView = null
             panelBounds = null
+            clearDynamicRefs()
             android.util.Log.w("FGAA", "Unable to show run controls", error)
         }
     }
 
-    private fun clamp(view: View) {
-        val size = host.dimensions()
-        params.x = params.x.coerceIn(0, (size.widthPixels - view.measuredWidth).coerceAtLeast(0))
-        // WindowManager applies the actual system-bar bounds. A fixed bottom
-        // reserve leaves an unreachable strip even when those bars are hidden.
-        params.y = params.y.coerceIn(0, (size.heightPixels - view.measuredHeight).coerceAtLeast(0))
+    /** Wraps a resting-eligible pill in a clip-capable host frame so edge tuck retains a full >= 44dp touch target. */
+    private fun wrapTuckablePill(pill: View): View {
+        val wrapper = FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
+            contentDescription = pill.contentDescription
+            addView(
+                pill,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            setOnClickListener {
+                if (pill.isEnabled) pill.performClick()
+            }
+        }
+        pillContentView = pill
+        attachDragHandler(grip = wrapper, root = wrapper, triggerClickOnTap = true)
+        return wrapper
     }
-    private fun savePosition() { preferences.edit().putInt("x", params.x).putInt("y", params.y).apply() }
-    private fun refreshPauseButton() {
-        pauseButton?.apply {
-            isEnabled = !NativeFgaBridge.isPausePending()
-            alpha = if (isEnabled && NativeFgaBridge.isPaused()) 1f else 0.5f
-            contentDescription = context.getString(if (NativeFgaBridge.isPausePending()) R.string.task_pause_pending
-                else if (NativeFgaBridge.isPaused()) R.string.task_resume else R.string.task_pause)
-            setImageResource(if (NativeFgaBridge.isPaused()) R.drawable.fgaa_play else R.drawable.fgaa_pause)
+
+    private fun buildIdlePill(appearance: OverlayAppearanceSnapshot): View {
+        val c = appearance.colors
+        val s = appearance.strings
+        val pill = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            minimumWidth = dp(44)
+            minimumHeight = dp(44)
+            setPadding(dp(11), dp(10), dp(11), dp(10))
+            elevation = dp(6).toFloat()
+            contentDescription = s.start
+            background = GradientDrawable().apply {
+                setColor(OverlayColorMath.withAlpha(c.bgSecondary, 240))
+                setStroke(dp(1).coerceAtLeast(1), OverlayColorMath.withAlpha(c.accent, 175))
+                cornerRadius = dp(22).toFloat()
+            }
+            addView(
+                ImageView(context).apply {
+                    setImageResource(R.drawable.fgaa_play)
+                    imageTintList = ColorStateList.valueOf(c.accentText)
+                    layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+                },
+            )
+            setOnClickListener {
+                // Defer opening until the pill's ACTION_UP touch sequence settles cleanly so
+                // Android 14-16 / HyperOS InputDispatcher cannot deliver a stray touch to the new dialog.
+                main.post { if (!destroyed) launcher.show() }
+            }
+        }
+        return wrapTuckablePill(pill)
+    }
+
+    private fun buildDetectingPill(appearance: OverlayAppearanceSnapshot): View {
+        val c = appearance.colors
+        val s = appearance.strings
+        val sparklesIcon = ImageView(context).apply {
+            setImageResource(R.drawable.fgaa_sparkles)
+            imageTintList = ColorStateList.valueOf(c.accentText)
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+        }
+        detectingPulseAnimator?.cancel()
+        detectingPulseAnimator = ObjectAnimator.ofFloat(sparklesIcon, View.ALPHA, 1f, 0.35f).apply {
+            duration = 520L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            start()
+        }
+        val pill = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            minimumWidth = dp(44)
+            minimumHeight = dp(44)
+            setPadding(dp(11), dp(10), dp(11), dp(10))
+            elevation = dp(6).toFloat()
+            contentDescription = s.detecting
+            background = GradientDrawable().apply {
+                setColor(OverlayColorMath.withAlpha(c.bgSecondary, 242))
+                setStroke(dp(1).coerceAtLeast(1), c.accent)
+                cornerRadius = dp(22).toFloat()
+            }
+            addView(sparklesIcon)
+            setOnClickListener {
+                main.post { if (!destroyed) launcher.cancelDetectionAndOpen() }
+            }
+        }
+        attachDragHandler(grip = pill, root = pill, triggerClickOnTap = true)
+        return pill
+    }
+
+    private fun buildPipelineStopPill(appearance: OverlayAppearanceSnapshot): View {
+        val c = appearance.colors
+        val s = appearance.strings
+        val pill = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            minimumWidth = dp(44)
+            minimumHeight = dp(44)
+            setPadding(dp(11), dp(10), dp(11), dp(10))
+            elevation = dp(6).toFloat()
+            contentDescription = s.stop
+            background = GradientDrawable().apply {
+                setColor(OverlayColorMath.withAlpha(c.bgSecondary, 240))
+                setStroke(dp(1).coerceAtLeast(1), OverlayColorMath.withAlpha(c.error, 195))
+                cornerRadius = dp(22).toFloat()
+            }
+            addView(
+                ImageView(context).apply {
+                    setImageResource(R.drawable.fgaa_stop)
+                    imageTintList = ColorStateList.valueOf(c.error)
+                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+                },
+            )
+            setOnClickListener {
+                pipelineTask?.let { task ->
+                    worker.execute {
+                        NativeFgaBridge.stopOverlayTask(task.instance, task.taskId)
+                        main.postDelayed({ if (!destroyed) reconcilePipelinePolling(forceImmediate = true) }, 250L)
+                    }
+                }
+            }
+        }
+        return wrapTuckablePill(pill)
+    }
+
+    /** Ultra-compact running pill (pause icon + tiny run count / armed stop-after-run dot). */
+    private fun buildRunningPill(
+        appearance: OverlayAppearanceSnapshot,
+        live: OverlayLiveStatus,
+    ): View {
+        val c = appearance.colors
+        val s = appearance.strings
+        val icon = ImageView(context).apply {
+            setImageResource(R.drawable.fgaa_pause)
+            imageTintList = ColorStateList.valueOf(c.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(dp(17), dp(17))
+        }
+        val counter = TextView(context).apply {
+            setTextColor(c.textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(5), dp(1), dp(5), dp(1))
+            background = GradientDrawable().apply {
+                setColor(c.bgTertiary)
+                cornerRadius = dp(8).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = dp(5)
+            }
+            visibility = View.GONE
+        }
+        val armedDot = View(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
+                marginStart = dp(5)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(c.warning)
+            }
+            visibility = View.GONE
+        }
+        val pill = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumWidth = dp(42)
+            minimumHeight = dp(42)
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            elevation = dp(5).toFloat()
+            contentDescription = s.pause
+            background = runningPillBackground(c, live.stopAfterRun)
+            addView(icon)
+            addView(counter)
+            addView(armedDot)
+            setOnClickListener { NativeFgaBridge.togglePause() }
+        }
+        pauseControlView = pill
+        pauseIconView = icon
+        runningCounterView = counter
+        runningArmedDotView = armedDot
+        return wrapTuckablePill(pill)
+    }
+
+    private fun runningPillBackground(c: OverlayColors, armed: Boolean): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(OverlayColorMath.withAlpha(c.bgSecondary, 232))
+            setStroke(
+                dp(1).coerceAtLeast(1),
+                if (armed) OverlayColorMath.withAlpha(c.warning, 220) else c.border,
+            )
+            cornerRadius = dp(21).toFloat()
+        }
+
+    /**
+     * Expanded capsule while paused: dedicated drag grip + Resume + optional Stop-after-run +
+     * Stop now + Open FGAA + slim status strip.
+     *
+     * CRITICAL (Astra P2 #20): Dragging is bound strictly to the dedicated drag grip and
+     * non-button capsule surface — NEVER to the Resume button — so moving the capsule out of
+     * the way during manual card/support selection can NEVER accidentally trigger Resume!
+     */
+    private fun buildPausedCapsule(
+        appearance: OverlayAppearanceSnapshot,
+        live: OverlayLiveStatus,
+    ): View {
+        val c = appearance.colors
+        val s = appearance.strings
+
+        val capsule = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            elevation = dp(8).toFloat()
+            background = GradientDrawable().apply {
+                setColor(OverlayColorMath.withAlpha(c.bgSecondary, 246))
+                setStroke(dp(1).coerceAtLeast(1), c.border)
+                cornerRadius = dp(18).toFloat()
+            }
+        }
+
+        val actionRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        // Dedicated leading drag grip (non-clickable drag-only area, >= 42dp height).
+        val dragGrip = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(24), dp(42)).apply {
+                marginEnd = dp(4)
+            }
+            contentDescription = context.getString(R.string.controls_drag)
+            background = OverlayDialogKit.roundedBg(context, c.bgTertiary, 10f, c.border, 1f)
+            repeat(3) { idx ->
+                addView(
+                    View(context).apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(4), dp(4)).apply {
+                            if (idx > 0) topMargin = dp(3)
+                        }
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(c.textMuted)
+                        }
+                    },
+                )
+            }
+        }
+        actionRow.addView(dragGrip)
+
+        fun capsuleIconButton(
+            iconRes: Int,
+            description: String,
+            fillColor: Int,
+            iconTint: Int,
+            strokeColor: Int? = null,
+            onClick: () -> Unit,
+        ): ImageButton = ImageButton(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+            contentDescription = description
+            setImageResource(iconRes)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(11), dp(11), dp(11), dp(11))
+            imageTintList = ColorStateList.valueOf(iconTint)
+            background = OverlayDialogKit.roundedBg(context, fillColor, 12f, strokeColor, 1f)
+            setOnClickListener { if (isEnabled) onClick() }
+        }
+
+        // 1. Primary Resume button (click-only — NEVER drags!)
+        val resumeBtn = capsuleIconButton(
+            iconRes = R.drawable.fgaa_play,
+            description = s.resume,
+            fillColor = c.accent,
+            iconTint = c.onAccent,
+        ) { NativeFgaBridge.togglePause() }
+        actionRow.addView(resumeBtn)
+        pauseControlView = resumeBtn
+        pauseIconView = resumeBtn
+
+        // 2. Stop-after-run toggle (Battle mode only)
+        if (live.isBattleMode) {
+            val stopAfterBtn = capsuleIconButton(
+                iconRes = R.drawable.fgaa_stop_after,
+                description = if (live.stopAfterRun) s.cancelStopAfterRun else s.stopAfterRun,
+                fillColor = if (live.stopAfterRun) c.warningSoft else c.bgTertiary,
+                iconTint = if (live.stopAfterRun) c.warning else c.textSecondary,
+                strokeColor = if (live.stopAfterRun) c.warning else c.border,
+            ) { NativeFgaBridge.toggleStopAfterRun() }.apply {
+                (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
+            }
+            pausedStopAfterButton = stopAfterBtn
+            actionRow.addView(stopAfterBtn)
+        }
+
+        // 3. Stop now button (error tinted)
+        val stopNowBtn = capsuleIconButton(
+            iconRes = R.drawable.fgaa_stop,
+            description = s.stop,
+            fillColor = c.errorSoft,
+            iconTint = c.error,
+            strokeColor = OverlayColorMath.withAlpha(c.error, 115),
+        ) { NativeFgaBridge.stopActiveTask() }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
+        }
+        actionRow.addView(stopNowBtn)
+
+        // 4. Open FGAA shortcut
+        val openAppBtn = capsuleIconButton(
+            iconRes = R.drawable.fgaa_open_app,
+            description = s.openApp,
+            fillColor = c.bgTertiary,
+            iconTint = c.textSecondary,
+            strokeColor = c.border,
+        ) { OverlayDialogKit.openMainApp(context) }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
+        }
+        actionRow.addView(openAppBtn)
+
+        capsule.addView(actionRow)
+
+        // Slim live counter / phase tag below action buttons when paused (also draggable!)
+        val statusStrip = TextView(context).apply {
+            setTextColor(c.textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.MONOSPACE
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(6), dp(4), dp(6), dp(2))
+            visibility = View.GONE
+        }
+        pausedStatusView = statusStrip
+        capsule.addView(
+            statusStrip,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        attachDragHandler(grip = dragGrip, root = capsule, triggerClickOnTap = false)
+        attachDragHandler(grip = statusStrip, root = capsule, triggerClickOnTap = false)
+        attachDragHandler(grip = capsule, root = capsule, triggerClickOnTap = false)
+        return capsule
+    }
+
+    /**
+     * Multi-touch and `ACTION_CANCEL` safe drag handler with attached-window guarded `updateViewLayout`.
+     * When [triggerClickOnTap] is `false` (paused capsule grip/background), tapping NEVER invokes a click action.
+     */
+    private fun attachDragHandler(grip: View, root: View, triggerClickOnTap: Boolean) {
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
+        var originX = 0
+        var originY = 0
+        var downRawX = 0f
+        var downRawY = 0f
+        var dragging = false
+        var multiTouchAborted = false
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        grip.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    activePointerId = event.getPointerId(0)
+                    isTouchingOrDragging = true
+                    wakeFromBurnIn(animate = true)
+                    originX = params.x
+                    originY = params.y
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    dragging = false
+                    multiTouchAborted = false
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    multiTouchAborted = true
+                    if (dragging) {
+                        saveCurrentRestingPosition()
+                        dragging = false
+                    }
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (multiTouchAborted || activePointerId == MotionEvent.INVALID_POINTER_ID) return@setOnTouchListener true
+                    val pointerIdx = event.findPointerIndex(activePointerId)
+                    if (pointerIdx < 0) return@setOnTouchListener true
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!dragging && dx * dx + dy * dy > slop * slop) dragging = true
+                    if (dragging) {
+                        val size = host.dimensions()
+                        params.x = originX + dx.roundToInt()
+                        params.y = originY + dy.roundToInt()
+                        clamp(root, size.widthPixels, size.heightPixels)
+                        safeUpdateViewLayout(root)
+                        updateBoundsSnapshot(root)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    val wasMultiTouch = multiTouchAborted
+                    val wasDragging = dragging
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    dragging = false
+                    multiTouchAborted = false
+                    isTouchingOrDragging = false
+                    if (wasDragging) {
+                        burnInShiftStep = 0
+                        saveCurrentRestingPosition()
+                        updateBoundsSnapshot(root)
+                        scheduleBurnInDimIfEligible()
+                    } else if (!wasMultiTouch && triggerClickOnTap && grip.isEnabled) {
+                        grip.performClick()
+                        scheduleBurnInDimIfEligible()
+                    } else {
+                        scheduleBurnInDimIfEligible()
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        burnInShiftStep = 0
+                        saveCurrentRestingPosition()
+                        updateBoundsSnapshot(root)
+                    }
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    dragging = false
+                    multiTouchAborted = false
+                    isTouchingOrDragging = false
+                    scheduleBurnInDimIfEligible()
+                }
+            }
+            true
         }
     }
-    private fun hide() {
-        panel?.let { view ->
-            savePosition()
-            runCatching { windows.removeViewImmediate(view) }.onFailure { android.util.Log.w("FGAA", "Unable to remove run controls", it) }
+
+    private fun updateDynamicIndicators(
+        appearance: OverlayAppearanceSnapshot,
+        live: OverlayLiveStatus,
+        paused: Boolean,
+    ) {
+        val c = appearance.colors
+        val s = appearance.strings
+        val pending = NativeFgaBridge.isPausePending()
+
+        pauseControlView?.apply {
+            isEnabled = !pending
+            if (paused) {
+                alpha = if (pending) OverlayBurnInPolicy.ALPHA_PAUSE_PENDING else OverlayBurnInPolicy.ALPHA_ACTIVE
+            } else {
+                val targetAlpha = when {
+                    pending -> OverlayBurnInPolicy.ALPHA_PAUSE_PENDING
+                    burnInDimmed && OverlayBurnInPrefs.current(context).enabled -> OverlayBurnInPolicy.ALPHA_RUNNING_DIMMED
+                    else -> OverlayBurnInPolicy.ALPHA_RUNNING_ACTIVE
+                }
+                alpha = targetAlpha
+            }
+            contentDescription = when {
+                pending -> s.pausePending
+                paused -> s.resume
+                else -> s.pause
+            }
+        }
+        pauseIconView?.setImageResource(if (paused) R.drawable.fgaa_play else R.drawable.fgaa_pause)
+
+        if (!paused) {
+            var sizeChanged = false
+            runningCounterView?.apply {
+                val nextVis = if (live.completedRuns > 0) View.VISIBLE else View.GONE
+                val nextText = if (live.completedRuns > 0) "×${live.completedRuns}" else ""
+                if (visibility != nextVis || text.toString() != nextText) {
+                    text = nextText
+                    visibility = nextVis
+                    sizeChanged = true
+                }
+            }
+            runningArmedDotView?.apply {
+                val nextVis = if (live.stopAfterRun) View.VISIBLE else View.GONE
+                if (visibility != nextVis) {
+                    visibility = nextVis
+                    sizeChanged = true
+                }
+            }
+            (pauseControlView as? LinearLayout)?.background = runningPillBackground(c, live.stopAfterRun)
+            if (sizeChanged) {
+                reclampPanelLayout()
+            }
+        } else {
+            val stopAfterPending = live.stopAfterRun && live.stopAfterRunState == StopAfterRunState.REQUESTED
+            pausedStopAfterButton?.apply {
+                contentDescription = when {
+                    stopAfterPending -> s.stopAfterRunPending
+                    live.stopAfterRun -> s.cancelStopAfterRun
+                    else -> s.stopAfterRun
+                }
+                alpha = if (stopAfterPending) 0.78f else 1f
+                imageTintList = ColorStateList.valueOf(if (live.stopAfterRun) c.warning else c.textSecondary)
+                background = OverlayDialogKit.roundedBg(
+                    context = context,
+                    fillColor = if (live.stopAfterRun) c.warningSoft else c.bgTertiary,
+                    radiusDp = 12f,
+                    strokeColor = if (live.stopAfterRun) c.warning else c.border,
+                    strokeDp = 1f,
+                )
+            }
+            var pausedSizeChanged = false
+            pausedStatusView?.apply {
+                val summary = formatPausedStatusSummary(s, live)
+                val nextVis = if (summary != null) View.VISIBLE else View.GONE
+                val nextText = summary.orEmpty()
+                if (visibility != nextVis || text.toString() != nextText) {
+                    text = nextText
+                    visibility = nextVis
+                    pausedSizeChanged = true
+                }
+                if (summary != null) {
+                    setTextColor(if (live.stopAfterRun) c.warning else c.textSecondary)
+                }
+            }
+            // Re-measure & re-clamp X/Y when paused status strip appears or resizes (Astra P2 #20).
+            if (pausedSizeChanged) {
+                reclampPanelLayout()
+            }
+        }
+    }
+
+    private fun reclampPanelLayout() {
+        val v = panel ?: return
+        v.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        if (burnInDimmed && !isTouchingOrDragging && OverlayBurnInPolicy.supportsBurnInMitigation(currentPillMode())) {
+            applyBurnInLayout(animate = false)
+            return
+        }
+        val size = host.dimensions()
+        params.x = restingX
+        params.y = restingY
+        clamp(v, size.widthPixels, size.heightPixels)
+        safeUpdateViewLayout(v)
+        updateBoundsSnapshot(v)
+    }
+
+    private fun formatPausedStatusSummary(s: OverlayStrings, live: OverlayLiveStatus): String? {
+        val parts = mutableListOf<String>()
+        if (live.completedRuns > 0) parts += "${s.runsLabel} ${live.completedRuns}"
+        if (live.refills > 0) parts += "${s.refillsLabel} ${live.refills}"
+        if (live.ceDrops > 0) parts += "${s.ceDropsLabel} ${live.ceDrops}"
+        if (live.stopAfterRun) {
+            parts += if (live.stopAfterRunState == StopAfterRunState.REQUESTED) {
+                s.stopAfterRunPending
+            } else {
+                s.stopAfterRunArmed
+            }
+        }
+        if (parts.isNotEmpty()) return parts.joinToString(" · ")
+        val phase = live.activePhase.trim()
+        if (phase.isNotEmpty() && phase !in setOf("idle", "paused", "running")) {
+            return s.modeDisplayName(phase)
+        }
+        return null
+    }
+
+    private fun ensureRestingPositionLoaded(screenWidth: Int, screenHeight: Int) {
+        val suffix = OverlayPositionPolicy.orientationSuffix(screenWidth, screenHeight)
+        if (loadedOrientationSuffix == suffix) return
+        val keyX = OverlayPositionPolicy.keyX(screenWidth, screenHeight)
+        val keyY = OverlayPositionPolicy.keyY(screenWidth, screenHeight)
+        val fallbackX = preferences.getInt("x", dp(10))
+        val fallbackY = preferences.getInt("y", dp(72))
+        restingX = preferences.getInt(keyX, fallbackX)
+        restingY = preferences.getInt(keyY, fallbackY)
+        loadedOrientationSuffix = suffix
+    }
+
+    private fun clamp(view: View, screenWidth: Int, screenHeight: Int) {
+        renderedDisplayWidth = screenWidth
+        renderedDisplayHeight = screenHeight
+        params.x = OverlayPositionPolicy.clampX(params.x, view.measuredWidth, screenWidth)
+        params.y = OverlayPositionPolicy.clampY(params.y, view.measuredHeight, screenHeight)
+    }
+
+    private fun saveCurrentRestingPosition() {
+        val size = host.dimensions()
+        val keyX = OverlayPositionPolicy.keyX(size.widthPixels, size.heightPixels)
+        val keyY = OverlayPositionPolicy.keyY(size.widthPixels, size.heightPixels)
+        restingX = params.x
+        restingY = params.y
+        loadedOrientationSuffix = OverlayPositionPolicy.orientationSuffix(size.widthPixels, size.heightPixels)
+        preferences.edit()
+            .putInt(keyX, restingX)
+            .putInt(keyY, restingY)
+            .apply()
+    }
+
+    private fun clearDynamicRefs() {
+        detectingPulseAnimator?.cancel()
+        detectingPulseAnimator = null
+        pauseControlView = null
+        pauseIconView = null
+        runningCounterView = null
+        runningArmedDotView = null
+        pausedStopAfterButton = null
+        pausedStatusView = null
+    }
+
+    private fun hide(preserveBurnInState: Boolean = false) {
+        cancelBurnInTimers()
+        pillContentView?.animate()?.cancel()
+        main.removeCallbacks(verifyAttachment)
+        val mount = attachedPill
+        attachedPill = null
+        if (mount != null) {
+            panel = null
+            mount.close()
+        } else panel?.let { view ->
+            // Do NOT overwrite restingX/Y here: visual clamping of an expanded paused capsule
+            // near the right edge must leave the user's saved resting position untouched.
+            runCatching { windows.removeViewImmediate(view) }
+                .onFailure { android.util.Log.w("FGAA", "Unable to remove run controls", it) }
         }
         panel = null
+        pillContentView = null
         panelBounds = null
-        pauseButton = null
+        if (!preserveBurnInState) {
+            burnInDimmed = false
+            burnInShiftStep = 0
+            burnInTuckedSide = OverlayEdgeSide.NONE
+            burnInTranslationX = 0f
+            isTouchingOrDragging = false
+        }
+        clearDynamicRefs()
     }
-    fun destroy() { destroyed = true; launcher.destroy(); main.removeCallbacks(pollTask); worker.shutdown(); main.removeCallbacks(restoreInput); hide() }
+
+    fun destroy() {
+        destroyed = true
+        launcher.destroy()
+        cancelPipelinePollGuard()
+        worker.shutdown()
+        hide()
+    }
 }

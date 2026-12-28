@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Cloud,
   ExternalLink,
+  Filter,
   FlaskConical,
   Globe,
   History,
@@ -107,6 +108,8 @@ function PageRouteIcon({
       return <Shirt className={cls} aria-hidden="true" />;
     case 'chaldea_ccs':
       return <Sparkles className={cls} aria-hidden="true" />;
+    case 'chaldea_traits':
+      return <Filter className={cls} aria-hidden="true" />;
     case 'laplace':
       return <FlaskConical className={cls} aria-hidden="true" />;
     case 'battle':
@@ -309,6 +312,16 @@ export function FgaaDeepLinkChip({
     }
 
     if (link.page === 'chaldea') {
+      if (link.routeKey === 'chaldea_traits') {
+        navigateToWikiTarget({
+          route: 'servants',
+          traitFilter: {
+            ...(link.chaldeaTraitExpr ? { exprCompact: link.chaldeaTraitExpr } : {}),
+            ...(link.chaldeaTraitTitle ? { title: link.chaldeaTraitTitle } : {}),
+          },
+        });
+        return;
+      }
       navigateToWikiTarget({
         route: link.chaldeaRoute ?? 'servants',
         ...(link.chaldeaSearch ? { search: link.chaldeaSearch } : {}),

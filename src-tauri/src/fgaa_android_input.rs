@@ -98,19 +98,29 @@ fn start_payload(param: MethodParam, dimensions: Option<(u32, u32, i32)>) -> Opt
     Some(serde_json::json!({"displayId": display_id, "method": 1, "packageName": package}))
 }
 
+fn dispatch_payload(
+    param: MethodParam,
+    snapshot: Option<crate::fgaa_android_frames::NativeSnapshot>,
+) -> Option<serde_json::Value> {
+    let snap = snapshot?;
+    // C4: Touch bounds-checking & injection MUST use physical display_width / display_height
+    // (NOT recognition-scaled capture_width / capture_height such as 1600x720 on a 2400x1080 display).
+    let physical = Some((snap.display_width, snap.display_height, snap.display_id));
+    let mut payload =
+        touch_payload(param, physical).or_else(|| start_payload(param, physical))?;
+    payload["captureSession"] = serde_json::json!(snap.session);
+    payload["inputGeneration"] = serde_json::json!(snap.generation);
+    Some(payload)
+}
+
 #[no_mangle]
 pub extern "C" fn DispatchInputMessage(param: MethodParam) -> i32 {
     // No Rust panic may unwind through Maa's C++ caller.
     std::panic::catch_unwind(|| {
         let snapshot = crate::fgaa_android_frames::native_snapshot();
-        let Some(mut payload) =
-            touch_payload(param, snapshot.map(|(_, width, height, _, display_id)| (width, height, display_id)))
-                .or_else(|| start_payload(param, snapshot.map(|(_, width, height, _, display_id)| (width, height, display_id))))
-        else {
+        let Some(payload) = dispatch_payload(param, snapshot) else {
             return -1;
         };
-        payload["captureSession"] = serde_json::json!(snapshot.unwrap().0);
-        payload["inputGeneration"] = serde_json::json!(snapshot.unwrap().3);
         #[cfg(target_os = "android")]
         {
             match crate::fgaa_android_runtime::native_touch(payload) {
@@ -217,5 +227,39 @@ mod tests {
             };
             assert!(touch_payload(param, Some((1920, 1080, 0))).is_none());
         }
+    }
+
+    #[test]
+    fn touch_bounds_and_payload_use_physical_display_dimensions_not_scaled_capture_dimensions() {
+        let scaled_snapshot = crate::fgaa_android_frames::NativeSnapshot {
+            session: 9,
+            capture_width: 1600,
+            capture_height: 720,
+            display_width: 2400,
+            display_height: 1080,
+            generation: 55,
+            display_id: 0,
+            sequence: 123,
+            published_at_ms: 1_700_000_000_000,
+        };
+        // Coordinates beyond 1600x720 but within 2400x1080 physical display MUST succeed!
+        let payload = dispatch_payload(touch(6, 2399, 1079, 0), Some(scaled_snapshot)).unwrap();
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "displayId": 0,
+                "method": 6,
+                "width": 2400,
+                "height": 1080,
+                "contact": 0,
+                "x": 2399,
+                "y": 1079,
+                "captureSession": 9,
+                "inputGeneration": 55,
+            })
+        );
+        // Coordinates outside physical 2400x1080 MUST still be rejected.
+        assert!(dispatch_payload(touch(6, 2400, 1079, 0), Some(scaled_snapshot)).is_none());
+        assert!(dispatch_payload(touch(6, 2399, 1080, 0), Some(scaled_snapshot)).is_none());
     }
 }

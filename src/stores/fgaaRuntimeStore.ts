@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { applyRuntimeEvent, parseRuntimeEvent, type RuntimeRun } from '../fgaa/runtimeEvents';
+import { ingestRuntimeTelemetryEvent } from '../fgaa/telemetry/telemetryIngestion';
 
 interface State {
   instances: Record<string, RuntimeRun[]>;
@@ -38,13 +39,22 @@ export const useFgaaRuntimeStore = create<State>((set) => ({
       ordinary.push(line);
       return [];
     });
-    if (events.length)
+    if (events.length) {
+      // Passively ingest RunBreakdown / SupportLiquiditySnapshot before the 100-message ring buffer truncates them.
+      // Structured P4-7 events (`commandReceipt`, `patchState`, `betweenRunsBoundary`) are already whitelisted in
+      // `parseRuntimeEvent` so sequence continuity is preserved without polluting ordinary stderr output.
+      for (const event of events) {
+        if (event.event === 'log' || event.event === 'notify' || event.event === 'finished') {
+          ingestRuntimeTelemetryEvent(event);
+        }
+      }
       set((state) => ({
         instances: {
           ...state.instances,
           [instanceId]: events.reduce((runs, event) => applyRuntimeEvent(runs, event), state.instances[instanceId] ?? []),
         },
       }));
+    }
     return ordinary.join('\n').trim();
   },
 }));

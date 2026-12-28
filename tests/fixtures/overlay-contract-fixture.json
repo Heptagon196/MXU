@@ -1,0 +1,1786 @@
+{
+  "schemaVersion": 1,
+  "limits": {
+    "maxAppearanceBytes": 32768,
+    "maxPresets": 200,
+    "maxPresetSinglePipelineBytes": 2097152,
+    "maxPresetTotalPipelineBytes": 16777216,
+    "maxLauncherTemplatesTs": 1000,
+    "maxLauncherTemplatesRust": 2000,
+    "maxLauncherSinglePipelineBytes": 2097152,
+    "maxLauncherTotalPipelineBytesTs": 12582912,
+    "maxLauncherTotalPipelineBytesRust": 16777216,
+    "maxLaunchIdChars": 128
+  },
+  "servers": [
+    "Cn",
+    "Tw",
+    "Jp",
+    "Jp BFGO",
+    "En",
+    "En BFGO",
+    "Kr"
+  ],
+  "modes": [
+    "Battle",
+    "FP",
+    "Lottery",
+    "PresentBox",
+    "CEBomb",
+    "ServantLevel",
+    "SupportImageMaker",
+    "Navigate",
+    "StartGame"
+  ],
+  "launchableModes": [
+    "Battle",
+    "FP",
+    "Lottery",
+    "PresentBox",
+    "CEBomb",
+    "ServantLevel",
+    "SupportImageMaker"
+  ],
+  "stopReasonKeys": [
+    "inventory_full",
+    "present_box_full",
+    "no_suitable_ce",
+    "support_images_not_found",
+    "support_not_found",
+    "no_servant_selected",
+    "embers_or_qp_exhausted",
+    "ascension_required",
+    "ascension_unavailable",
+    "grail_required",
+    "qp_exhausted",
+    "servant_deselected",
+    "skill_upgrade_no_progress",
+    "withdraw_disabled",
+    "ap_exhausted",
+    "manual_support_required",
+    "preferred_support_missing",
+    "script_paused",
+    "command_spells_exhausted",
+    "skill_command_invalid",
+    "card_priority_invalid",
+    "execution_error",
+    "agent_busy",
+    "conditional_battle_paused",
+    "server_maintenance",
+    "navigation_resource_missing",
+    "capture_lost",
+    "attention",
+    "error"
+  ],
+  "appearances": {
+    "zh-CN": {
+      "dark": true,
+      "language": "zh-CN",
+      "colors": {
+        "bgPrimary": "#191c21",
+        "bgSecondary": "#24282f",
+        "bgTertiary": "#20242a",
+        "bgHover": "#323943",
+        "textPrimary": "#f1f3f6",
+        "textSecondary": "#c5cbd4",
+        "textMuted": "#a6b1bf",
+        "border": "#3a414b",
+        "accent": "#1a4a8e",
+        "onAccent": "#ffffff",
+        "error": "#ef4444",
+        "warning": "#f59e0b",
+        "success": "#1a4a8e"
+      },
+      "strings": {
+        "modeTitle": "启动自动化",
+        "presetsTab": "预设任务",
+        "currentPageTab": "当前页面",
+        "start": "开始",
+        "cancel": "取消",
+        "close": "关闭",
+        "retry": "重试",
+        "openApp": "打开 FGAA",
+        "detecting": "正在识别当前页面…",
+        "detectPage": "识别当前页面",
+        "cancelDetection": "取消识别",
+        "manualChoose": "手动选择功能",
+        "chooseConfig": "选择要运行的配置",
+        "otherFunctions": "其他功能",
+        "resetLimits": "重置限制",
+        "serverLabel": "游戏区服",
+        "autoDetectedServer": "自动识别",
+        "noPresets": "请先在 FGAA 首页连接设备，并配置任务。",
+        "noMatchingConfig": "当前区服没有可用配置，请先在 FGAA 中添加战斗配置。",
+        "detectionConfirm": "请核对当前游戏页面和运行选项后再开始。未识别到其他页面时，也可能建议刷本。",
+        "startFailedTitle": "任务未能启动",
+        "configChanged": "任务或连接已更新，请重新选择以使用最新配置。",
+        "launchFailedDetail": "任务未能启动，请在 FGAA 首页检查连接和任务状态后重试。",
+        "detectionFailed": "未能识别当前页面，请检查游戏画面和屏幕捕获后重试。",
+        "invalidNumber": "请输入 %1$d 到 %2$d 之间的整数。",
+        "pause": "暂停",
+        "resume": "继续",
+        "pausePending": "等待确认…",
+        "stop": "停止",
+        "stopAfterRun": "本局结束后停止",
+        "cancelStopAfterRun": "取消局后停止",
+        "stopAfterRunArmed": "本局后停",
+        "runsLabel": "局数",
+        "refillsLabel": "补体",
+        "ceDropsLabel": "礼装",
+        "remoteConnected": "PC 已连接",
+        "remoteRoleObserver": "只读",
+        "remoteRoleTuner": "可调优",
+        "remoteRoleOperator": "可控制",
+        "remoteDisconnectDesc": "点击立即断开远程连接并收回本机控制权",
+        "searchPlaceholder": "搜索配置…",
+        "noSearchResults": "没有匹配的配置",
+        "quickLaunch": "快速启动",
+        "battleConfigs": "战斗配置",
+        "utilityModes": "其他工具",
+        "recentTag": "最近",
+        "lastStopNotice": "上次停止",
+        "backToLauncher": "返回",
+        "detectedPrefix": "已识别",
+        "rescanPage": "重测",
+        "noExtraOptionsHint": "当前模式无需额外参数，点击开始即可运行。",
+        "decreaseField": "减少 %1$s",
+        "increaseField": "增加 %1$s",
+        "clearSearch": "清空搜索",
+        "detectedFallback": "默认建议：战斗",
+        "unsupportedMode": "当前识别到的页面暂不支持悬浮窗直接启动",
+        "serverMismatchTitle": "区服不一致",
+        "serverMismatchWarning": "该预设任务目标区服为 %1$s，但当前前台游戏为 %2$s。",
+        "sqConfirmTitle": "确认使用圣晶石回复体力",
+        "sqConfirmWarning": "本次启动将消耗圣晶石回复体力，确认继续吗？",
+        "startWithRuns": "开始 · %1$d 局",
+        "stopAfterRunPending": "正在应用本局后停…",
+        "noBattleConfigsHint": "当前区服暂无战斗配置，请先在 FGAA 中新建或选择其他功能。",
+        "stopReasons": {
+          "inventory_full": "背包已满",
+          "present_box_full": "礼物箱已满",
+          "no_suitable_ce": "未找到合适礼装",
+          "support_images_not_found": "缺少助战匹配图",
+          "support_not_found": "未找到匹配助战",
+          "no_servant_selected": "未选择强化从者",
+          "embers_or_qp_exhausted": "种火或 QP 不足",
+          "ascension_required": "需要灵基再临",
+          "ascension_unavailable": "无法进行灵基再临",
+          "grail_required": "需要圣杯转临",
+          "qp_exhausted": "QP 不足",
+          "servant_deselected": "已取消选择从者",
+          "skill_upgrade_no_progress": "技能强化无进展",
+          "withdraw_disabled": "战斗失败（未开启撤退）",
+          "ap_exhausted": "体力已耗尽",
+          "manual_support_required": "需手动选择助战",
+          "preferred_support_missing": "未找到指定助战",
+          "script_paused": "等待人工处理",
+          "command_spells_exhausted": "令咒已耗尽",
+          "skill_command_invalid": "技能指令无效",
+          "card_priority_invalid": "出卡优先级无效",
+          "execution_error": "运行发生错误",
+          "agent_busy": "自动化引擎忙碌",
+          "conditional_battle_paused": "条件战斗已暂停",
+          "server_maintenance": "服务器维护中",
+          "navigation_resource_missing": "缺少导航资源",
+          "capture_lost": "屏幕捕获已中断",
+          "attention": "需要手动确认",
+          "error": "异常停止"
+        },
+        "servers": {
+          "Cn": "国服",
+          "Tw": "台服",
+          "Jp": "日服",
+          "Jp BFGO": "日服 BFGO",
+          "En": "国际服",
+          "En BFGO": "国际服 BFGO",
+          "Kr": "韩服"
+        },
+        "modes": {
+          "Battle": "刷本",
+          "FP": "友情点召唤",
+          "Lottery": "无限池",
+          "PresentBox": "领取礼物",
+          "CEBomb": "制作礼装炸弹",
+          "ServantLevel": "从者升级",
+          "SupportImageMaker": "制作助战匹配图",
+          "Navigate": "定位关卡",
+          "StartGame": "开始游戏"
+        }
+      }
+    },
+    "zh-TW": {
+      "dark": true,
+      "language": "zh-TW",
+      "colors": {
+        "bgPrimary": "#191c21",
+        "bgSecondary": "#24282f",
+        "bgTertiary": "#20242a",
+        "bgHover": "#323943",
+        "textPrimary": "#f1f3f6",
+        "textSecondary": "#c5cbd4",
+        "textMuted": "#a6b1bf",
+        "border": "#3a414b",
+        "accent": "#1a4a8e",
+        "onAccent": "#ffffff",
+        "error": "#ef4444",
+        "warning": "#f59e0b",
+        "success": "#1a4a8e"
+      },
+      "strings": {
+        "modeTitle": "啟動自動化",
+        "presetsTab": "預設任務",
+        "currentPageTab": "目前頁面",
+        "start": "開始",
+        "cancel": "取消",
+        "close": "關閉",
+        "retry": "重試",
+        "openApp": "開啟 FGAA",
+        "detecting": "正在辨識目前頁面…",
+        "detectPage": "辨識目前頁面",
+        "cancelDetection": "取消辨識",
+        "manualChoose": "手動選擇功能",
+        "chooseConfig": "選擇要執行的設定",
+        "otherFunctions": "其他功能",
+        "resetLimits": "重設限制",
+        "serverLabel": "遊戲區服",
+        "autoDetectedServer": "自動偵測",
+        "noPresets": "請先在 FGAA 首頁連接裝置，並設定任務。",
+        "noMatchingConfig": "目前區服沒有可用設定，請先在 FGAA 中新增戰鬥設定。",
+        "detectionConfirm": "請核對目前遊戲頁面和執行選項後再開始。未辨識到其他頁面時，也可能建議周回。",
+        "startFailedTitle": "任務未能啟動",
+        "configChanged": "任務或連線已更新，請重新選擇以使用最新設定。",
+        "launchFailedDetail": "任務未能啟動，請在 FGAA 首頁檢查連線和任務狀態後重試。",
+        "detectionFailed": "未能辨識目前頁面，請檢查遊戲畫面和螢幕擷取後重試。",
+        "invalidNumber": "請輸入 %1$d 到 %2$d 之間的整數。",
+        "pause": "暫停",
+        "resume": "繼續",
+        "pausePending": "等待確認…",
+        "stop": "停止",
+        "stopAfterRun": "本局結束後停止",
+        "cancelStopAfterRun": "取消局後停止",
+        "stopAfterRunArmed": "本局後停",
+        "runsLabel": "局數",
+        "refillsLabel": "補體",
+        "ceDropsLabel": "禮裝",
+        "remoteConnected": "PC 已連線",
+        "remoteRoleObserver": "唯讀",
+        "remoteRoleTuner": "可調優",
+        "remoteRoleOperator": "可控制",
+        "remoteDisconnectDesc": "點擊立即中斷遠端連線並收回本機控制權",
+        "searchPlaceholder": "搜尋設定…",
+        "noSearchResults": "沒有匹配的設定",
+        "quickLaunch": "快速啟動",
+        "battleConfigs": "戰鬥設定",
+        "utilityModes": "其他工具",
+        "recentTag": "最近",
+        "lastStopNotice": "上次停止",
+        "backToLauncher": "返回",
+        "detectedPrefix": "已識別",
+        "rescanPage": "重測",
+        "noExtraOptionsHint": "目前模式無需額外參數，點擊開始即可執行。",
+        "decreaseField": "減少 %1$s",
+        "increaseField": "增加 %1$s",
+        "clearSearch": "清除搜尋",
+        "detectedFallback": "預設建議：戰鬥",
+        "unsupportedMode": "目前辨識到的頁面暫不支援懸浮窗直接啟動",
+        "serverMismatchTitle": "區服不一致",
+        "serverMismatchWarning": "此預設任務目標區服為 %1$s，但目前前景遊戲為 %2$s。",
+        "sqConfirmTitle": "確認使用聖晶石回復體力",
+        "sqConfirmWarning": "本次啟動將消耗聖晶石回復體力，確定要繼續嗎？",
+        "startWithRuns": "開始 · %1$d 局",
+        "stopAfterRunPending": "正在套用本局後停…",
+        "noBattleConfigsHint": "目前區服尚無戰鬥設定，請先在 FGAA 中新增或選擇其他功能。",
+        "stopReasons": {
+          "inventory_full": "背包已滿",
+          "present_box_full": "禮物箱已滿",
+          "no_suitable_ce": "未找到合適禮裝",
+          "support_images_not_found": "缺少助戰比對圖",
+          "support_not_found": "未找到符合的助戰",
+          "no_servant_selected": "未選擇強化從者",
+          "embers_or_qp_exhausted": "種火或 QP 不足",
+          "ascension_required": "需要靈基再臨",
+          "ascension_unavailable": "無法進行靈基再臨",
+          "grail_required": "需要聖杯轉臨",
+          "qp_exhausted": "QP 不足",
+          "servant_deselected": "已取消選擇從者",
+          "skill_upgrade_no_progress": "技能強化無進展",
+          "withdraw_disabled": "戰鬥失敗（未開啟撤退）",
+          "ap_exhausted": "體力已耗盡",
+          "manual_support_required": "需手動選擇助戰",
+          "preferred_support_missing": "未找到指定助戰",
+          "script_paused": "等待人工處理",
+          "command_spells_exhausted": "令咒已耗盡",
+          "skill_command_invalid": "技能指令無效",
+          "card_priority_invalid": "出卡優先級無效",
+          "execution_error": "執行發生錯誤",
+          "agent_busy": "自動化引擎忙碌",
+          "conditional_battle_paused": "條件戰鬥已暫停",
+          "server_maintenance": "伺服器維護中",
+          "navigation_resource_missing": "缺少導航資源",
+          "capture_lost": "螢幕擷取已中斷",
+          "attention": "需要手動確認",
+          "error": "異常停止"
+        },
+        "servers": {
+          "Cn": "簡中服",
+          "Tw": "繁中服",
+          "Jp": "日服",
+          "Jp BFGO": "日服 BFGO",
+          "En": "美服",
+          "En BFGO": "美服 BFGO",
+          "Kr": "韓服"
+        },
+        "modes": {
+          "Battle": "周回",
+          "FP": "友情點召喚",
+          "Lottery": "無限池",
+          "PresentBox": "領取禮物",
+          "CEBomb": "製作禮裝炸彈",
+          "ServantLevel": "從者升級",
+          "SupportImageMaker": "製作助戰匹配圖",
+          "Navigate": "定位關卡",
+          "StartGame": "開始遊戲"
+        }
+      }
+    },
+    "en-US": {
+      "dark": false,
+      "language": "en-US",
+      "colors": {
+        "bgPrimary": "#f6f7f9",
+        "bgSecondary": "#ffffff",
+        "bgTertiary": "#edf0f4",
+        "bgHover": "#e1e6ed",
+        "textPrimary": "#1b2532",
+        "textSecondary": "#445264",
+        "textMuted": "#606d7b",
+        "border": "#d8dee6",
+        "accent": "#1a4a8e",
+        "onAccent": "#ffffff",
+        "error": "#ef4444",
+        "warning": "#f59e0b",
+        "success": "#1a4a8e"
+      },
+      "strings": {
+        "modeTitle": "Start automation",
+        "presetsTab": "Saved tasks",
+        "currentPageTab": "Current page",
+        "start": "Start",
+        "cancel": "Cancel",
+        "close": "Close",
+        "retry": "Retry",
+        "openApp": "Open FGAA",
+        "detecting": "Recognizing page…",
+        "detectPage": "Recognize page",
+        "cancelDetection": "Cancel recognition",
+        "manualChoose": "Choose manually",
+        "chooseConfig": "Choose configuration",
+        "otherFunctions": "Other functions",
+        "resetLimits": "Reset limits",
+        "serverLabel": "Game server",
+        "autoDetectedServer": "Auto-detected",
+        "noPresets": "Connect on the FGAA home page and configure a task first.",
+        "noMatchingConfig": "No matching configuration is available for this server. Add a battle configuration in FGAA first.",
+        "detectionConfirm": "Check the game page and these options before starting. Battle may be suggested when no other page is recognized.",
+        "startFailedTitle": "Could not start task",
+        "configChanged": "The task or connection has changed. Select it again to use the latest settings.",
+        "launchFailedDetail": "The task could not start. Check the connection and task status on the FGAA home page, then try again.",
+        "detectionFailed": "The page could not be recognized. Check the game and screen capture, then try again.",
+        "invalidNumber": "Enter a whole number from %1$d to %2$d.",
+        "pause": "Pause",
+        "resume": "Resume",
+        "pausePending": "Waiting…",
+        "stop": "Stop",
+        "stopAfterRun": "Stop after run",
+        "cancelStopAfterRun": "Cancel stop after run",
+        "stopAfterRunArmed": "Stop after run",
+        "runsLabel": "Runs",
+        "refillsLabel": "Refills",
+        "ceDropsLabel": "CEs",
+        "remoteConnected": "PC Connected",
+        "remoteRoleObserver": "Observer",
+        "remoteRoleTuner": "Tuner",
+        "remoteRoleOperator": "Operator",
+        "remoteDisconnectDesc": "Tap to disconnect remote session and take over locally",
+        "searchPlaceholder": "Search configurations…",
+        "noSearchResults": "No matching configurations",
+        "quickLaunch": "Quick launch",
+        "battleConfigs": "Battle configs",
+        "utilityModes": "Utilities",
+        "recentTag": "Recent",
+        "lastStopNotice": "Last stopped",
+        "backToLauncher": "Back",
+        "detectedPrefix": "Detected",
+        "rescanPage": "Re-scan",
+        "noExtraOptionsHint": "No extra options needed. Tap Start to run.",
+        "decreaseField": "Decrease %1$s",
+        "increaseField": "Increase %1$s",
+        "clearSearch": "Clear search",
+        "detectedFallback": "Suggested: Battle",
+        "unsupportedMode": "Detected page is not supported for overlay launch",
+        "serverMismatchTitle": "Server mismatch",
+        "serverMismatchWarning": "This saved task targets %1$s, but %2$s is currently in the foreground.",
+        "sqConfirmTitle": "Confirm Saint Quartz refill",
+        "sqConfirmWarning": "This launch will spend Saint Quartz to refill AP. Continue?",
+        "startWithRuns": "Start · %1$d runs",
+        "stopAfterRunPending": "Applying stop-after-run…",
+        "noBattleConfigsHint": "No battle configurations for this server. Create one in FGAA or pick another utility.",
+        "stopReasons": {
+          "inventory_full": "Inventory full",
+          "present_box_full": "Present box full",
+          "no_suitable_ce": "No suitable CE found",
+          "support_images_not_found": "Support images missing",
+          "support_not_found": "Matching support not found",
+          "no_servant_selected": "No Servant selected",
+          "embers_or_qp_exhausted": "Out of embers or QP",
+          "ascension_required": "Ascension required",
+          "ascension_unavailable": "Ascension unavailable",
+          "grail_required": "Palingenesis required",
+          "qp_exhausted": "Out of QP",
+          "servant_deselected": "Servant deselected",
+          "skill_upgrade_no_progress": "Skill upgrade stalled",
+          "withdraw_disabled": "Defeated (withdraw disabled)",
+          "ap_exhausted": "Out of AP",
+          "manual_support_required": "Manual support selection needed",
+          "preferred_support_missing": "Preferred support not found",
+          "script_paused": "Paused for attention",
+          "command_spells_exhausted": "Out of Command Spells",
+          "skill_command_invalid": "Invalid skill command",
+          "card_priority_invalid": "Invalid card priority",
+          "execution_error": "Execution error",
+          "agent_busy": "Automation busy",
+          "conditional_battle_paused": "Conditional battle paused",
+          "server_maintenance": "Server under maintenance",
+          "navigation_resource_missing": "Navigation resources missing",
+          "capture_lost": "Screen capture interrupted",
+          "attention": "Requires attention",
+          "error": "Stopped due to error"
+        },
+        "servers": {
+          "Cn": "Chinese",
+          "Tw": "Taiwan",
+          "Jp": "Japanese",
+          "Jp BFGO": "Japanese BFGO",
+          "En": "English",
+          "En BFGO": "English BFGO",
+          "Kr": "Korean"
+        },
+        "modes": {
+          "Battle": "Battle",
+          "FP": "FP summon",
+          "Lottery": "Lottery",
+          "PresentBox": "Present box",
+          "CEBomb": "CE bomb",
+          "ServantLevel": "Servant leveling",
+          "SupportImageMaker": "Support image maker",
+          "Navigate": "Locate quest",
+          "StartGame": "Start game"
+        }
+      }
+    },
+    "ja-JP": {
+      "dark": true,
+      "language": "ja-JP",
+      "colors": {
+        "bgPrimary": "#191c21",
+        "bgSecondary": "#24282f",
+        "bgTertiary": "#20242a",
+        "bgHover": "#323943",
+        "textPrimary": "#f1f3f6",
+        "textSecondary": "#c5cbd4",
+        "textMuted": "#a6b1bf",
+        "border": "#3a414b",
+        "accent": "#d1d5db",
+        "onAccent": "#1b2532",
+        "error": "#ef4444",
+        "warning": "#f59e0b",
+        "success": "#d1d5db"
+      },
+      "strings": {
+        "modeTitle": "自動化を開始",
+        "presetsTab": "プリセット",
+        "currentPageTab": "現在の画面",
+        "start": "開始",
+        "cancel": "キャンセル",
+        "close": "閉じる",
+        "retry": "再試行",
+        "openApp": "FGAA を開く",
+        "detecting": "現在の画面を認識中…",
+        "detectPage": "現在の画面を認識",
+        "cancelDetection": "認識をキャンセル",
+        "manualChoose": "手動で機能を選択",
+        "chooseConfig": "実行する設定を選択",
+        "otherFunctions": "その他の機能",
+        "resetLimits": "停止条件をリセット",
+        "serverLabel": "ゲームサーバー",
+        "autoDetectedServer": "自動検出",
+        "noPresets": "先に FGAA ホームで接続し、タスクを設定してください。",
+        "noMatchingConfig": "このサーバーに一致する設定がありません。先に FGAA でバトル設定を追加してください。",
+        "detectionConfirm": "開始前にゲーム画面と実行オプションを確認してください。他の画面が認識されない場合は周回が提案されることがあります。",
+        "startFailedTitle": "タスクを開始できませんでした",
+        "configChanged": "タスクまたは接続が変更されました。最新設定を使うため再選択してください。",
+        "launchFailedDetail": "タスクを開始できませんでした。FGAA ホームで接続とタスク状態を確認して再試行してください。",
+        "detectionFailed": "画面を認識できませんでした。ゲーム画面とキャプチャ状態を確認して再試行してください。",
+        "invalidNumber": "%1$d から %2$d までの整数を入力してください。",
+        "pause": "一時停止",
+        "resume": "再開",
+        "pausePending": "確認待ち…",
+        "stop": "停止",
+        "stopAfterRun": "この周回後に停止",
+        "cancelStopAfterRun": "周回後停止を解除",
+        "stopAfterRunArmed": "周回後停止",
+        "runsLabel": "周回",
+        "refillsLabel": "回復",
+        "ceDropsLabel": "礼装",
+        "remoteConnected": "PC 接続中",
+        "remoteRoleObserver": "閲覧",
+        "remoteRoleTuner": "調整可",
+        "remoteRoleOperator": "制御可",
+        "remoteDisconnectDesc": "タップしてリモート接続を切断しローカル制御に戻す",
+        "searchPlaceholder": "設定を検索…",
+        "noSearchResults": "一致する設定がありません",
+        "quickLaunch": "クイック起動",
+        "battleConfigs": "バトル設定",
+        "utilityModes": "その他ツール",
+        "recentTag": "最近",
+        "lastStopNotice": "前回の停止",
+        "backToLauncher": "戻る",
+        "detectedPrefix": "検出済み",
+        "rescanPage": "再検出",
+        "noExtraOptionsHint": "追加オプションは不要です。開始をタップして実行してください。",
+        "decreaseField": "%1$s を減らす",
+        "increaseField": "%1$s を増やす",
+        "clearSearch": "検索をクリア",
+        "detectedFallback": "デフォルト提案：バトル",
+        "unsupportedMode": "検出された画面はオーバーレイ起動に対応していません",
+        "serverMismatchTitle": "サーバー不一致",
+        "serverMismatchWarning": "このプリセットの対象サーバーは %1$s ですが、現在前面のゲームは %2$s です。",
+        "sqConfirmTitle": "聖晶石でのAP回復を確認",
+        "sqConfirmWarning": "今回の実行では聖晶石を消費してAPを回復します。続行しますか？",
+        "startWithRuns": "開始 · %1$d 周",
+        "stopAfterRunPending": "周回後停止を適用中…",
+        "noBattleConfigsHint": "このサーバーのバトル設定がありません。FGAA で作成するか他の機能を選んでください。",
+        "stopReasons": {
+          "inventory_full": "所持枠がいっぱいです",
+          "present_box_full": "プレゼントボックスがいっぱいです",
+          "no_suitable_ce": "適切な概念礼装が見つかりません",
+          "support_images_not_found": "サポート画像が不足しています",
+          "support_not_found": "条件に合うサポートが見つかりません",
+          "no_servant_selected": "サーヴァントが選択されていません",
+          "embers_or_qp_exhausted": "種火または QP が不足しています",
+          "ascension_required": "霊基再臨が必要です",
+          "ascension_unavailable": "霊基再臨を実行できません",
+          "grail_required": "聖杯転臨が必要です",
+          "qp_exhausted": "QP が不足しています",
+          "servant_deselected": "サーヴァント選択が解除されました",
+          "skill_upgrade_no_progress": "スキル強化が進みませんでした",
+          "withdraw_disabled": "敗北しました（撤退無効）",
+          "ap_exhausted": "AP が不足しています",
+          "manual_support_required": "手動でサポートを選択してください",
+          "preferred_support_missing": "指定サポートが見つかりません",
+          "script_paused": "確認のため一時停止中",
+          "command_spells_exhausted": "令呪が不足しています",
+          "skill_command_invalid": "スキルコマンドが無効です",
+          "card_priority_invalid": "カード優先度が無効です",
+          "execution_error": "実行エラーが発生しました",
+          "agent_busy": "自動化エンジンがビジー状態です",
+          "conditional_battle_paused": "条件バトルが一時停止しました",
+          "server_maintenance": "サーバーメンテナンス中",
+          "navigation_resource_missing": "ナビゲーションリソース不足",
+          "capture_lost": "画面キャプチャが中断されました",
+          "attention": "確認が必要です",
+          "error": "エラーにより停止しました"
+        },
+        "servers": {
+          "Cn": "中国版 (CN)",
+          "Tw": "台湾版 (TW)",
+          "Jp": "日本版 (JP)",
+          "Jp BFGO": "日本版 BFGO",
+          "En": "北米版 (NA)",
+          "En BFGO": "北米版 BFGO",
+          "Kr": "韓国版 (KR)"
+        },
+        "modes": {
+          "Battle": "周回バトル",
+          "FP": "フレポ召喚",
+          "Lottery": "ボックスガチャ",
+          "PresentBox": "プレゼント受取",
+          "CEBomb": "礼装経験値作成",
+          "ServantLevel": "サーヴァント強化",
+          "SupportImageMaker": "サポート画像作成",
+          "Navigate": "クエスト移動",
+          "StartGame": "ゲーム起動"
+        }
+      }
+    },
+    "ko-KR": {
+      "dark": true,
+      "language": "ko-KR",
+      "colors": {
+        "bgPrimary": "#191c21",
+        "bgSecondary": "#24282f",
+        "bgTertiary": "#20242a",
+        "bgHover": "#323943",
+        "textPrimary": "#f1f3f6",
+        "textSecondary": "#c5cbd4",
+        "textMuted": "#a6b1bf",
+        "border": "#3a414b",
+        "accent": "#1a4a8e",
+        "onAccent": "#ffffff",
+        "error": "#ef4444",
+        "warning": "#f59e0b",
+        "success": "#1a4a8e"
+      },
+      "strings": {
+        "modeTitle": "자동화 시작",
+        "presetsTab": "프리셋 작업",
+        "currentPageTab": "현재 화면",
+        "start": "시작",
+        "cancel": "취소",
+        "close": "닫기",
+        "retry": "다시 시도",
+        "openApp": "FGAA 열기",
+        "detecting": "현재 화면 인식 중…",
+        "detectPage": "현재 화면 인식",
+        "cancelDetection": "인식 취소",
+        "manualChoose": "수동으로 기능 선택",
+        "chooseConfig": "실행할 설정 선택",
+        "otherFunctions": "기타 기능",
+        "resetLimits": "제한 초기화",
+        "serverLabel": "게임 서버",
+        "autoDetectedServer": "자동 감지",
+        "noPresets": "먼저 FGAA 홈에서 기기를 연결하고 작업을 설정하세요.",
+        "noMatchingConfig": "이 서버에 맞는 설정이 없습니다. 먼저 FGAA에서 전투 설정을 추가하세요.",
+        "detectionConfirm": "시작 전에 게임 화면과 실행 옵션을 확인하세요. 다른 화면이 인식되지 않으면 주회가 제안될 수 있습니다.",
+        "startFailedTitle": "작업을 시작할 수 없습니다",
+        "configChanged": "작업 또는 연결이 변경되었습니다. 최신 설정을 사용하려면 다시 선택하세요.",
+        "launchFailedDetail": "작업을 시작할 수 없습니다. FGAA 홈에서 연결 및 작업 상태를 확인한 뒤 다시 시도하세요.",
+        "detectionFailed": "화면을 인식할 수 없습니다. 게임 화면과 화면 캡처를 확인한 뒤 다시 시도하세요.",
+        "invalidNumber": "%1$d에서 %2$d 사이의 정수를 입력하세요.",
+        "pause": "일시 중지",
+        "resume": "재개",
+        "pausePending": "확인 대기…",
+        "stop": "중지",
+        "stopAfterRun": "이번 주회 후 중지",
+        "cancelStopAfterRun": "주회 후 중지 취소",
+        "stopAfterRunArmed": "주회 후 중지",
+        "runsLabel": "주회",
+        "refillsLabel": "회복",
+        "ceDropsLabel": "예장",
+        "remoteConnected": "PC 연결됨",
+        "remoteRoleObserver": "읽기",
+        "remoteRoleTuner": "조정",
+        "remoteRoleOperator": "제어",
+        "remoteDisconnectDesc": "탭하여 원격 연결을 해제하고 로컬 제어권 회수",
+        "searchPlaceholder": "설정 검색…",
+        "noSearchResults": "일치하는 설정이 없습니다",
+        "quickLaunch": "빠른 실행",
+        "battleConfigs": "전투 설정",
+        "utilityModes": "기타 도구",
+        "recentTag": "최근",
+        "lastStopNotice": "이전 중지",
+        "backToLauncher": "뒤로",
+        "detectedPrefix": "인식됨",
+        "rescanPage": "다시 인식",
+        "noExtraOptionsHint": "추가 옵션이 필요하지 않습니다. 시작을 눌러 실행하세요.",
+        "decreaseField": "%1$s 감소",
+        "increaseField": "%1$s 증가",
+        "clearSearch": "검색 지우기",
+        "detectedFallback": "기본 제안: 전투",
+        "unsupportedMode": "감지된 화면은 오버레이 실행을 지원하지 않습니다",
+        "serverMismatchTitle": "서버 불일치",
+        "serverMismatchWarning": "이 프리셋 작업의 대상 서버는 %1$s이지만 현재 포그라운드 게임은 %2$s입니다.",
+        "sqConfirmTitle": "성정석 AP 회복 확인",
+        "sqConfirmWarning": "이번 실행은 성정석을 소모하여 AP를 회복합니다. 계속하시겠습니까?",
+        "startWithRuns": "시작 · %1$d회",
+        "stopAfterRunPending": "주회 후 중지 적용 중…",
+        "noBattleConfigsHint": "이 서버의 전투 설정이 없습니다. FGAA에서 새로 만들거나 다른 기능을 선택하세요.",
+        "stopReasons": {
+          "inventory_full": "보관함이 가득 찼습니다",
+          "present_box_full": "선물함이 가득 찼습니다",
+          "no_suitable_ce": "적합한 개념예장을 찾지 못했습니다",
+          "support_images_not_found": "서포트 이미지가 없습니다",
+          "support_not_found": "일치하는 서포트를 찾지 못했습니다",
+          "no_servant_selected": "서번트가 선택되지 않았습니다",
+          "embers_or_qp_exhausted": "종화 또는 QP가 부족합니다",
+          "ascension_required": "영기재림이 필요합니다",
+          "ascension_unavailable": "영기재림을 진행할 수 없습니다",
+          "grail_required": "성배전림이 필요합니다",
+          "qp_exhausted": "QP가 부족합니다",
+          "servant_deselected": "서번트 선택이 해제되었습니다",
+          "skill_upgrade_no_progress": "스킬 강화 진행 불가",
+          "withdraw_disabled": "전투 패배 (철수 비활성화)",
+          "ap_exhausted": "AP가 부족합니다",
+          "manual_support_required": "서포트 수동 선택 필요",
+          "preferred_support_missing": "지정 서포트를 찾지 못했습니다",
+          "script_paused": "확인을 위해 일시 중지됨",
+          "command_spells_exhausted": "령주가 부족합니다",
+          "skill_command_invalid": "스킬 명령이 올바르지 않습니다",
+          "card_priority_invalid": "카드 우선순위가 올바르지 않습니다",
+          "execution_error": "실행 오류가 발생했습니다",
+          "agent_busy": "자동화 엔진이 사용 중입니다",
+          "conditional_battle_paused": "조건 전투가 일시 중지되었습니다",
+          "server_maintenance": "서버 점검 중",
+          "navigation_resource_missing": "내비게이션 리소스 부족",
+          "capture_lost": "화면 캡처가 중단되었습니다",
+          "attention": "확인이 필요합니다",
+          "error": "오류로 중지됨"
+        },
+        "servers": {
+          "Cn": "중국 (CN)",
+          "Tw": "대만 (TW)",
+          "Jp": "일본 (JP)",
+          "Jp BFGO": "일본 BFGO",
+          "En": "북미 (NA)",
+          "En BFGO": "북미 BFGO",
+          "Kr": "한국 (KR)"
+        },
+        "modes": {
+          "Battle": "주회",
+          "FP": "친구 포인트 소환",
+          "Lottery": "룰렛",
+          "PresentBox": "선물 수령",
+          "CEBomb": "예장 폭탄 제작",
+          "ServantLevel": "서번트 강화",
+          "SupportImageMaker": "서포트 이미지 제작",
+          "Navigate": "퀘스트 이동",
+          "StartGame": "게임 시작"
+        }
+      }
+    }
+  },
+  "legacyAppearance": {
+    "dark": true,
+    "language": "en-US",
+    "colors": {
+      "bgPrimary": "#191c21",
+      "accent": "#1a4a8e"
+    },
+    "strings": {
+      "start": "Start",
+      "pause": "Pause"
+    }
+  },
+  "catalogs": {
+    "full": {
+      "revision": 7,
+      "canDetect": true,
+      "instanceId": "home",
+      "activeServer": "Jp BFGO",
+      "globals": {
+        "story_skip": false,
+        "withdraw_enabled": false,
+        "stop_on_ce_get": false,
+        "stop_on_first_clear_rewards": false,
+        "selected_boost_item": -1,
+        "record_screen": false,
+        "screenshot_drops": false,
+        "screenshot_drops_unmodified": false,
+        "screenshot_bond": false,
+        "debug_mode": false,
+        "hide_sq_in_ap_resources": false,
+        "support_swipes_per_update_x": 10,
+        "support_max_updates_x": 20,
+        "min_similarity": 80,
+        "mlb_similarity": 70,
+        "stage_counter_similarity": 85,
+        "stage_counter_new": false,
+        "skill_delay": 1000,
+        "wait_multiplier": 100,
+        "wait_before_turn": 500,
+        "wait_before_cards": 4000,
+        "click_wait_time": 300,
+        "click_duration": 50,
+        "click_delay": 10,
+        "swipe_wait_time": 700,
+        "swipe_duration": 300,
+        "swipe_multiplier": 100,
+        "skip_servant_face_card_check": false,
+        "treat_support_like_own_servant": false,
+        "inventory_full_servant_action": "stop",
+        "inventory_full_ce_action": "stop",
+        "inventory_full_archive_bond_ce": true,
+        "inventory_full_ember_max_rarity": 4,
+        "inventory_full_max_clear_count": 100
+      },
+      "presets": [
+        {
+          "id": "home/task-battle-1",
+          "label": "Default · 90++ Universal 3T",
+          "mode": "Battle",
+          "instanceId": "home",
+          "entry": "FGAA_Battle",
+          "pipelineOverride": "[{\"FGAA_Battle\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"task-battle-1\",\"mode\":\"Battle\",\"server\":\"Cn\",\"launcher\":{\"battle_config\":\"any-90pp\",\"navigate_quest\":false,\"refill_resource\":\"Gold\",\"refill_count\":5,\"wait_for_ap_regeneration\":false,\"should_limit_runs\":true,\"limit_runs\":10,\"should_limit_mats\":false,\"limit_mats\":1,\"should_limit_ces\":false,\"limit_ces\":1},\"battleConfig\":{\"autoskill_name\":\"90++ Universal 3T\",\"autoskill_notes\":\"Standard 3T loop\",\"autoskill_party\":\"0\",\"autoskill_cmd\":\"a1,4\"},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+          "selectedTaskId": "task-battle-1",
+          "subtitle": "Gold apple ×5 · 10 runs",
+          "server": "Cn",
+          "badges": [
+            "Gold apple ×5",
+            "10 runs"
+          ]
+        },
+        {
+          "id": "home/task-fp-1",
+          "label": "Default · FP summon",
+          "mode": "FP",
+          "instanceId": "home",
+          "entry": "FGAA_FP",
+          "pipelineOverride": "[{\"FGAA_FP\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"task-fp-1\",\"mode\":\"FP\",\"server\":\"Cn\",\"launcher\":{\"should_fp_limit\":true,\"fp_limit\":20},\"battleConfig\":{},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+          "selectedTaskId": "task-fp-1",
+          "subtitle": "20 rolls",
+          "server": "Cn",
+          "badges": [
+            "20 rolls"
+          ]
+        },
+        {
+          "id": "home/task-start-1",
+          "label": "Default · Start game",
+          "mode": "StartGame",
+          "instanceId": "home",
+          "entry": "FGAA_StartGame",
+          "pipelineOverride": "[{\"FGAA_StartGame\":{\"package\":\"com.bilibili.fatego\"}}]",
+          "selectedTaskId": "task-start-1",
+          "subtitle": "com.bilibili.fatego",
+          "server": "Cn"
+        }
+      ],
+      "launchers": [
+        {
+          "id": "Cn/Battle/any-90pp",
+          "mode": "Battle",
+          "server": "Cn",
+          "label": "90++ Universal 3T",
+          "pipelineOverride": "[{\"FGAA_Battle\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Cn/Battle/any-90pp\",\"mode\":\"Battle\",\"server\":\"Cn\",\"launcher\":{\"battle_config\":\"any-90pp\",\"navigate_quest\":false,\"refill_resource\":\"none\",\"refill_count\":0,\"wait_for_ap_regeneration\":false,\"should_limit_runs\":false,\"limit_runs\":1,\"should_limit_mats\":false,\"limit_mats\":1,\"should_limit_ces\":false,\"limit_ces\":1},\"battleConfig\":{\"autoskill_name\":\"90++ Universal 3T\",\"autoskill_notes\":\"Standard 3T loop\",\"autoskill_party\":\"0\",\"autoskill_cmd\":\"a1,4\"},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+          "fields": [
+            {
+              "key": "refill_resource",
+              "label": "AP refill resource",
+              "value": "none",
+              "kind": "choice",
+              "choices": [
+                {
+                  "value": "none",
+                  "label": "None"
+                },
+                {
+                  "value": "Copper",
+                  "label": "Copper apple"
+                },
+                {
+                  "value": "Bronze",
+                  "label": "Bronze apple"
+                },
+                {
+                  "value": "Silver",
+                  "label": "Silver apple"
+                },
+                {
+                  "value": "Gold",
+                  "label": "Gold apple"
+                },
+                {
+                  "value": "SQ",
+                  "label": "Saint Quartz"
+                }
+              ]
+            },
+            {
+              "key": "refill_count",
+              "label": "Refill count",
+              "value": 0,
+              "kind": "number",
+              "min": 0,
+              "max": 999
+            },
+            {
+              "key": "wait_for_ap_regeneration",
+              "label": "Wait for AP regeneration",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "should_limit_runs",
+              "label": "Limit runs",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "limit_runs",
+              "label": "Run limit",
+              "value": 1,
+              "kind": "number",
+              "min": 1,
+              "max": 999
+            },
+            {
+              "key": "should_limit_mats",
+              "label": "Limit materials",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "limit_mats",
+              "label": "Material limit",
+              "value": 1,
+              "kind": "number",
+              "min": 1,
+              "max": 999
+            },
+            {
+              "key": "should_limit_ces",
+              "label": "Limit CE drops",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "limit_ces",
+              "label": "CE drop limit",
+              "value": 1,
+              "kind": "number",
+              "min": 1,
+              "max": 999
+            }
+          ],
+          "subtitle": "Standard 3T loop",
+          "badges": [
+            "Battle",
+            "Party 1"
+          ]
+        },
+        {
+          "id": "Jp BFGO/Battle/jp-sq-hidden",
+          "mode": "Battle",
+          "server": "Jp BFGO",
+          "label": "JP Safe Farm",
+          "pipelineOverride": "[{\"FGAA_Battle\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Jp BFGO/Battle/jp-sq-hidden\",\"mode\":\"Battle\",\"server\":\"Jp BFGO\",\"launcher\":{\"battle_config\":\"jp-sq-hidden\",\"navigate_quest\":false,\"refill_resource\":\"none\",\"refill_count\":0,\"wait_for_ap_regeneration\":false,\"should_limit_runs\":false,\"limit_runs\":1,\"should_limit_mats\":false,\"limit_mats\":1,\"should_limit_ces\":false,\"limit_ces\":1},\"battleConfig\":{\"autoskill_name\":\"JP Safe Farm\",\"battle_config_server\":\"Jp\",\"autoskill_cmd\":\"b1,4\"},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":true,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+          "fields": [
+            {
+              "key": "refill_resource",
+              "label": "AP refill resource",
+              "value": "none",
+              "kind": "choice",
+              "choices": [
+                {
+                  "value": "none",
+                  "label": "None"
+                },
+                {
+                  "value": "Copper",
+                  "label": "Copper apple"
+                },
+                {
+                  "value": "Bronze",
+                  "label": "Bronze apple"
+                },
+                {
+                  "value": "Silver",
+                  "label": "Silver apple"
+                },
+                {
+                  "value": "Gold",
+                  "label": "Gold apple"
+                }
+              ]
+            },
+            {
+              "key": "refill_count",
+              "label": "Refill count",
+              "value": 0,
+              "kind": "number",
+              "min": 0,
+              "max": 999
+            },
+            {
+              "key": "wait_for_ap_regeneration",
+              "label": "Wait for AP regeneration",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "should_limit_runs",
+              "label": "Limit runs",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "limit_runs",
+              "label": "Run limit",
+              "value": 1,
+              "kind": "number",
+              "min": 1,
+              "max": 999
+            },
+            {
+              "key": "should_limit_mats",
+              "label": "Limit materials",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "limit_mats",
+              "label": "Material limit",
+              "value": 1,
+              "kind": "number",
+              "min": 1,
+              "max": 999
+            },
+            {
+              "key": "should_limit_ces",
+              "label": "Limit CE drops",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "limit_ces",
+              "label": "CE drop limit",
+              "value": 1,
+              "kind": "number",
+              "min": 1,
+              "max": 999
+            }
+          ],
+          "subtitle": "Battle",
+          "badges": [
+            "Battle"
+          ]
+        },
+        {
+          "id": "En BFGO/Battle/sq-allowed",
+          "mode": "Battle",
+          "server": "En BFGO",
+          "label": "EN Lotto Farm",
+          "pipelineOverride": "[{\"FGAA_Battle\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"En BFGO/Battle/en-sq-allowed\",\"mode\":\"Battle\",\"server\":\"En BFGO\",\"launcher\":{\"battle_config\":\"en-sq-allowed\",\"navigate_quest\":false,\"refill_resource\":\"none\",\"refill_count\":0,\"wait_for_ap_regeneration\":false,\"should_limit_runs\":false,\"limit_runs\":1,\"should_limit_mats\":false,\"limit_mats\":1,\"should_limit_ces\":false,\"limit_ces\":1},\"battleConfig\":{\"autoskill_name\":\"EN Lotto Farm\",\"battle_config_server\":\"En\",\"autoskill_cmd\":\"c1,4\"},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+          "fields": [
+            {
+              "key": "refill_resource",
+              "label": "AP refill resource",
+              "value": "none",
+              "kind": "choice",
+              "choices": [
+                {
+                  "value": "none",
+                  "label": "None"
+                },
+                {
+                  "value": "Copper",
+                  "label": "Copper apple"
+                },
+                {
+                  "value": "Bronze",
+                  "label": "Bronze apple"
+                },
+                {
+                  "value": "Silver",
+                  "label": "Silver apple"
+                },
+                {
+                  "value": "Gold",
+                  "label": "Gold apple"
+                },
+                {
+                  "value": "SQ",
+                  "label": "Saint Quartz"
+                }
+              ]
+            },
+            {
+              "key": "refill_count",
+              "label": "Refill count",
+              "value": 0,
+              "kind": "number",
+              "min": 0,
+              "max": 999
+            },
+            {
+              "key": "wait_for_ap_regeneration",
+              "label": "Wait for AP regeneration",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "should_limit_runs",
+              "label": "Limit runs",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "limit_runs",
+              "label": "Run limit",
+              "value": 1,
+              "kind": "number",
+              "min": 1,
+              "max": 999
+            },
+            {
+              "key": "should_limit_mats",
+              "label": "Limit materials",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "limit_mats",
+              "label": "Material limit",
+              "value": 1,
+              "kind": "number",
+              "min": 1,
+              "max": 999
+            },
+            {
+              "key": "should_limit_ces",
+              "label": "Limit CE drops",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "limit_ces",
+              "label": "CE drop limit",
+              "value": 1,
+              "kind": "number",
+              "min": 1,
+              "max": 999
+            }
+          ],
+          "subtitle": "Battle",
+          "badges": [
+            "Battle"
+          ]
+        },
+        {
+          "id": "Cn/FP/default",
+          "mode": "FP",
+          "server": "Cn",
+          "label": "FP summon",
+          "pipelineOverride": "[{\"FGAA_FP\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Cn/FP/default\",\"mode\":\"FP\",\"server\":\"Cn\",\"launcher\":{\"should_fp_limit\":false,\"fp_limit\":1},\"battleConfig\":{},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+          "fields": [
+            {
+              "key": "should_fp_limit",
+              "label": "Limit FP summons",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "fp_limit",
+              "label": "FP summon limit",
+              "value": 1,
+              "kind": "number",
+              "min": 1,
+              "max": 999
+            }
+          ],
+          "subtitle": "Auto-summon Friend Points"
+        },
+        {
+          "id": "Jp/FP/default",
+          "mode": "FP",
+          "server": "Jp",
+          "label": "FP summon",
+          "pipelineOverride": "[{\"FGAA_FP\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Jp/FP/default\",\"mode\":\"FP\",\"server\":\"Jp\",\"launcher\":{\"should_fp_limit\":false,\"fp_limit\":1},\"battleConfig\":{},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":true,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+          "fields": [
+            {
+              "key": "should_fp_limit",
+              "label": "Limit FP summons",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "fp_limit",
+              "label": "FP summon limit",
+              "value": 1,
+              "kind": "number",
+              "min": 1,
+              "max": 999
+            }
+          ],
+          "subtitle": "Auto-summon Friend Points"
+        },
+        {
+          "id": "Tw/Lottery/default",
+          "mode": "Lottery",
+          "server": "Tw",
+          "label": "Lottery",
+          "pipelineOverride": "[{\"FGAA_Lottery\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Tw/Lottery/default\",\"mode\":\"Lottery\",\"server\":\"Tw\",\"launcher\":{\"receive_embers_when_gift_box_full\":false,\"max_gold_ember_set_size\":1,\"max_gold_ember_total_count\":100},\"battleConfig\":{},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+          "fields": [
+            {
+              "key": "receive_embers_when_gift_box_full",
+              "label": "Receive embers when gift box is full",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "max_gold_ember_set_size",
+              "label": "Maximum gold ember stack",
+              "value": 1,
+              "kind": "number",
+              "min": 0,
+              "max": 100
+            },
+            {
+              "key": "max_gold_ember_total_count",
+              "label": "Maximum total gold embers",
+              "value": 100,
+              "kind": "number",
+              "min": 1,
+              "max": 600
+            }
+          ],
+          "subtitle": "Auto-roll event lottery boxes"
+        },
+        {
+          "id": "En/PresentBox/default",
+          "mode": "PresentBox",
+          "server": "En",
+          "label": "Present box",
+          "pipelineOverride": "[{\"FGAA_PresentBox\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"En/PresentBox/default\",\"mode\":\"PresentBox\",\"server\":\"En\",\"launcher\":{\"max_gold_ember_set_size\":1,\"max_gold_ember_total_count\":100},\"battleConfig\":{},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+          "fields": [
+            {
+              "key": "max_gold_ember_set_size",
+              "label": "Maximum gold ember stack",
+              "value": 1,
+              "kind": "number",
+              "min": 0,
+              "max": 100
+            },
+            {
+              "key": "max_gold_ember_total_count",
+              "label": "Maximum total gold embers",
+              "value": 100,
+              "kind": "number",
+              "min": 1,
+              "max": 600
+            }
+          ],
+          "subtitle": "Collect embers from Present Box"
+        },
+        {
+          "id": "Kr/CEBomb/default",
+          "mode": "CEBomb",
+          "server": "Kr",
+          "label": "CE bomb",
+          "pipelineOverride": "[{\"FGAA_CEBomb\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Kr/CEBomb/default\",\"mode\":\"CEBomb\",\"server\":\"Kr\",\"launcher\":{\"ce_bomb_target_rarity\":1},\"battleConfig\":{},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+          "fields": [
+            {
+              "key": "ce_bomb_target_rarity",
+              "label": "CE bomb target rarity",
+              "value": 1,
+              "kind": "number",
+              "min": 1,
+              "max": 2
+            }
+          ],
+          "subtitle": "Craft CE EXP bombs automatically"
+        },
+        {
+          "id": "Cn/ServantLevel/default",
+          "mode": "ServantLevel",
+          "server": "Cn",
+          "label": "Servant leveling",
+          "pipelineOverride": "[{\"FGAA_ServantLevel\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Cn/ServantLevel/default\",\"mode\":\"ServantLevel\",\"server\":\"Cn\",\"launcher\":{\"level_redirect_servant_ascension\":false,\"level_perform_servant_ascension\":false,\"level_redirect_servant_grail\":false},\"battleConfig\":{},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+          "fields": [
+            {
+              "key": "level_redirect_servant_ascension",
+              "label": "Go to ascension after leveling",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "level_perform_servant_ascension",
+              "label": "Perform servant ascension",
+              "value": false,
+              "kind": "boolean"
+            },
+            {
+              "key": "level_redirect_servant_grail",
+              "label": "Go to grail ascension after leveling",
+              "value": false,
+              "kind": "boolean"
+            }
+          ],
+          "subtitle": "Level up Servants automatically"
+        },
+        {
+          "id": "Cn/SupportImageMaker/default",
+          "mode": "SupportImageMaker",
+          "server": "Cn",
+          "label": "Support image maker",
+          "pipelineOverride": "[{\"FGAA_SupportImageMaker\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Cn/SupportImageMaker/default\",\"mode\":\"SupportImageMaker\",\"server\":\"Cn\",\"launcher\":{},\"battleConfig\":{},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+          "fields": [],
+          "subtitle": "Capture support recognition templates"
+        }
+      ]
+    },
+    "legacyPreset": {
+      "id": "home/legacy-fp",
+      "label": "Default · FP",
+      "instanceId": "home",
+      "entry": "FGAA_FP",
+      "pipelineOverride": "[]",
+      "selectedTaskId": "legacy-fp"
+    }
+  },
+  "launchCases": {
+    "validOptions": {
+      "templateId": "En BFGO/Battle/sq-allowed",
+      "options": {
+        "refill_resource": "SQ",
+        "refill_count": 3,
+        "should_limit_runs": true,
+        "limit_runs": 10
+      },
+      "launchId": "ovl-550e8400-e29b-41d4-a716-446655440000"
+    },
+    "invalidOptions": [
+      {
+        "name": "sq_forbidden_by_server_override",
+        "templateId": "Jp BFGO/Battle/jp-sq-hidden",
+        "options": {
+          "refill_resource": "SQ"
+        }
+      },
+      {
+        "name": "number_below_min",
+        "templateId": "Cn/FP/default",
+        "options": {
+          "fp_limit": 0
+        }
+      },
+      {
+        "name": "number_above_max",
+        "templateId": "Kr/CEBomb/default",
+        "options": {
+          "ce_bomb_target_rarity": 3
+        }
+      },
+      {
+        "name": "immutable_battle_config",
+        "templateId": "Jp BFGO/Battle/jp-sq-hidden",
+        "options": {
+          "battle_config": "other"
+        }
+      },
+      {
+        "name": "immutable_navigate_quest",
+        "templateId": "Jp BFGO/Battle/jp-sq-hidden",
+        "options": {
+          "navigate_quest": true
+        }
+      },
+      {
+        "name": "launch_id_not_allowed_in_options",
+        "templateId": "Cn/FP/default",
+        "options": {
+          "launchId": "ovl-sneaky"
+        }
+      }
+    ],
+    "validLaunchIds": [
+      "ovl-550e8400-e29b-41d4-a716-446655440000",
+      "launch_1",
+      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    ],
+    "invalidLaunchIds": [
+      "",
+      "   ",
+      "bad\nnewline",
+      "bad\ttab",
+      "bad\u0000nul",
+      "baddel",
+      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    ]
+  },
+  "invalidTemplates": [
+    {
+      "name": "missing_field_label",
+      "template": {
+        "id": "Cn/FP/default",
+        "mode": "FP",
+        "server": "Cn",
+        "label": "FP summon",
+        "pipelineOverride": "[{\"FGAA_FP\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Cn/FP/default\",\"mode\":\"FP\",\"server\":\"Cn\",\"launcher\":{\"should_fp_limit\":false,\"fp_limit\":1},\"battleConfig\":{},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+        "fields": [
+          {
+            "key": "should_fp_limit",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "fp_limit",
+            "label": "FP summon limit",
+            "value": 1,
+            "kind": "number",
+            "min": 1,
+            "max": 999
+          }
+        ],
+        "subtitle": "Auto-summon Friend Points"
+      }
+    },
+    {
+      "name": "blank_field_label",
+      "template": {
+        "id": "Cn/FP/default",
+        "mode": "FP",
+        "server": "Cn",
+        "label": "FP summon",
+        "pipelineOverride": "[{\"FGAA_FP\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Cn/FP/default\",\"mode\":\"FP\",\"server\":\"Cn\",\"launcher\":{\"should_fp_limit\":false,\"fp_limit\":1},\"battleConfig\":{},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+        "fields": [
+          {
+            "key": "should_fp_limit",
+            "label": "   ",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "fp_limit",
+            "label": "FP summon limit",
+            "value": 1,
+            "kind": "number",
+            "min": 1,
+            "max": 999
+          }
+        ],
+        "subtitle": "Auto-summon Friend Points"
+      }
+    },
+    {
+      "name": "missing_choice_label",
+      "template": {
+        "id": "Cn/Battle/any-90pp",
+        "mode": "Battle",
+        "server": "Cn",
+        "label": "90++ Universal 3T",
+        "pipelineOverride": "[{\"FGAA_Battle\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Cn/Battle/any-90pp\",\"mode\":\"Battle\",\"server\":\"Cn\",\"launcher\":{\"battle_config\":\"any-90pp\",\"navigate_quest\":false,\"refill_resource\":\"none\",\"refill_count\":0,\"wait_for_ap_regeneration\":false,\"should_limit_runs\":false,\"limit_runs\":1,\"should_limit_mats\":false,\"limit_mats\":1,\"should_limit_ces\":false,\"limit_ces\":1},\"battleConfig\":{\"autoskill_name\":\"90++ Universal 3T\",\"autoskill_notes\":\"Standard 3T loop\",\"autoskill_party\":\"0\",\"autoskill_cmd\":\"a1,4\"},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+        "fields": [
+          {
+            "key": "refill_resource",
+            "label": "AP refill resource",
+            "value": "none",
+            "kind": "choice",
+            "choices": [
+              {
+                "value": "none",
+                "label": "None"
+              },
+              {
+                "value": "Copper"
+              },
+              {
+                "value": "Bronze",
+                "label": "Bronze apple"
+              },
+              {
+                "value": "Silver",
+                "label": "Silver apple"
+              },
+              {
+                "value": "Gold",
+                "label": "Gold apple"
+              },
+              {
+                "value": "SQ",
+                "label": "Saint Quartz"
+              }
+            ]
+          },
+          {
+            "key": "refill_count",
+            "label": "Refill count",
+            "value": 0,
+            "kind": "number",
+            "min": 0,
+            "max": 999
+          },
+          {
+            "key": "wait_for_ap_regeneration",
+            "label": "Wait for AP regeneration",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "should_limit_runs",
+            "label": "Limit runs",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "limit_runs",
+            "label": "Run limit",
+            "value": 1,
+            "kind": "number",
+            "min": 1,
+            "max": 999
+          },
+          {
+            "key": "should_limit_mats",
+            "label": "Limit materials",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "limit_mats",
+            "label": "Material limit",
+            "value": 1,
+            "kind": "number",
+            "min": 1,
+            "max": 999
+          },
+          {
+            "key": "should_limit_ces",
+            "label": "Limit CE drops",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "limit_ces",
+            "label": "CE drop limit",
+            "value": 1,
+            "kind": "number",
+            "min": 1,
+            "max": 999
+          }
+        ],
+        "subtitle": "Standard 3T loop",
+        "badges": [
+          "Battle",
+          "Party 1"
+        ]
+      }
+    },
+    {
+      "name": "blank_choice_label",
+      "template": {
+        "id": "Cn/Battle/any-90pp",
+        "mode": "Battle",
+        "server": "Cn",
+        "label": "90++ Universal 3T",
+        "pipelineOverride": "[{\"FGAA_Battle\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Cn/Battle/any-90pp\",\"mode\":\"Battle\",\"server\":\"Cn\",\"launcher\":{\"battle_config\":\"any-90pp\",\"navigate_quest\":false,\"refill_resource\":\"none\",\"refill_count\":0,\"wait_for_ap_regeneration\":false,\"should_limit_runs\":false,\"limit_runs\":1,\"should_limit_mats\":false,\"limit_mats\":1,\"should_limit_ces\":false,\"limit_ces\":1},\"battleConfig\":{\"autoskill_name\":\"90++ Universal 3T\",\"autoskill_notes\":\"Standard 3T loop\",\"autoskill_party\":\"0\",\"autoskill_cmd\":\"a1,4\"},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+        "fields": [
+          {
+            "key": "refill_resource",
+            "label": "AP refill resource",
+            "value": "none",
+            "kind": "choice",
+            "choices": [
+              {
+                "value": "none",
+                "label": ""
+              },
+              {
+                "value": "Copper",
+                "label": "Copper apple"
+              },
+              {
+                "value": "Bronze",
+                "label": "Bronze apple"
+              },
+              {
+                "value": "Silver",
+                "label": "Silver apple"
+              },
+              {
+                "value": "Gold",
+                "label": "Gold apple"
+              },
+              {
+                "value": "SQ",
+                "label": "Saint Quartz"
+              }
+            ]
+          },
+          {
+            "key": "refill_count",
+            "label": "Refill count",
+            "value": 0,
+            "kind": "number",
+            "min": 0,
+            "max": 999
+          },
+          {
+            "key": "wait_for_ap_regeneration",
+            "label": "Wait for AP regeneration",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "should_limit_runs",
+            "label": "Limit runs",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "limit_runs",
+            "label": "Run limit",
+            "value": 1,
+            "kind": "number",
+            "min": 1,
+            "max": 999
+          },
+          {
+            "key": "should_limit_mats",
+            "label": "Limit materials",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "limit_mats",
+            "label": "Material limit",
+            "value": 1,
+            "kind": "number",
+            "min": 1,
+            "max": 999
+          },
+          {
+            "key": "should_limit_ces",
+            "label": "Limit CE drops",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "limit_ces",
+            "label": "CE drop limit",
+            "value": 1,
+            "kind": "number",
+            "min": 1,
+            "max": 999
+          }
+        ],
+        "subtitle": "Standard 3T loop",
+        "badges": [
+          "Battle",
+          "Party 1"
+        ]
+      }
+    },
+    {
+      "name": "sq_choice_when_globals_hide_sq_true",
+      "template": {
+        "id": "Jp BFGO/Battle/jp-sq-hidden",
+        "mode": "Battle",
+        "server": "Jp BFGO",
+        "label": "JP Safe Farm",
+        "pipelineOverride": "[{\"FGAA_Battle\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Jp BFGO/Battle/jp-sq-hidden\",\"mode\":\"Battle\",\"server\":\"Jp BFGO\",\"launcher\":{\"battle_config\":\"jp-sq-hidden\",\"navigate_quest\":false,\"refill_resource\":\"none\",\"refill_count\":0,\"wait_for_ap_regeneration\":false,\"should_limit_runs\":false,\"limit_runs\":1,\"should_limit_mats\":false,\"limit_mats\":1,\"should_limit_ces\":false,\"limit_ces\":1},\"battleConfig\":{\"autoskill_name\":\"JP Safe Farm\",\"battle_config_server\":\"Jp\",\"autoskill_cmd\":\"b1,4\"},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":true,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+        "fields": [
+          {
+            "key": "refill_resource",
+            "label": "AP refill resource",
+            "value": "none",
+            "kind": "choice",
+            "choices": [
+              {
+                "value": "none",
+                "label": "None"
+              },
+              {
+                "value": "Copper",
+                "label": "Copper apple"
+              },
+              {
+                "value": "Bronze",
+                "label": "Bronze apple"
+              },
+              {
+                "value": "Silver",
+                "label": "Silver apple"
+              },
+              {
+                "value": "Gold",
+                "label": "Gold apple"
+              },
+              {
+                "value": "SQ",
+                "label": "Saint Quartz"
+              }
+            ]
+          },
+          {
+            "key": "refill_count",
+            "label": "Refill count",
+            "value": 0,
+            "kind": "number",
+            "min": 0,
+            "max": 999
+          },
+          {
+            "key": "wait_for_ap_regeneration",
+            "label": "Wait for AP regeneration",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "should_limit_runs",
+            "label": "Limit runs",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "limit_runs",
+            "label": "Run limit",
+            "value": 1,
+            "kind": "number",
+            "min": 1,
+            "max": 999
+          },
+          {
+            "key": "should_limit_mats",
+            "label": "Limit materials",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "limit_mats",
+            "label": "Material limit",
+            "value": 1,
+            "kind": "number",
+            "min": 1,
+            "max": 999
+          },
+          {
+            "key": "should_limit_ces",
+            "label": "Limit CE drops",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "limit_ces",
+            "label": "CE drop limit",
+            "value": 1,
+            "kind": "number",
+            "min": 1,
+            "max": 999
+          }
+        ],
+        "subtitle": "Battle",
+        "badges": [
+          "Battle"
+        ]
+      }
+    },
+    {
+      "name": "invalid_number_bounds",
+      "template": {
+        "id": "Cn/FP/default",
+        "mode": "FP",
+        "server": "Cn",
+        "label": "FP summon",
+        "pipelineOverride": "[{\"FGAA_FP\":{\"action\":\"Custom\",\"custom_action\":\"FGAA_RUN\",\"custom_action_param\":{\"protocol\":1,\"taskId\":\"Cn/FP/default\",\"mode\":\"FP\",\"server\":\"Cn\",\"launcher\":{\"should_fp_limit\":false,\"fp_limit\":1},\"battleConfig\":{},\"globals\":{\"story_skip\":false,\"withdraw_enabled\":false,\"stop_on_ce_get\":false,\"stop_on_first_clear_rewards\":false,\"selected_boost_item\":-1,\"record_screen\":false,\"screenshot_drops\":false,\"screenshot_drops_unmodified\":false,\"screenshot_bond\":false,\"debug_mode\":false,\"hide_sq_in_ap_resources\":false,\"support_swipes_per_update_x\":10,\"support_max_updates_x\":20,\"min_similarity\":80,\"mlb_similarity\":70,\"stage_counter_similarity\":85,\"stage_counter_new\":false,\"skill_delay\":1000,\"wait_multiplier\":100,\"wait_before_turn\":500,\"wait_before_cards\":4000,\"click_wait_time\":300,\"click_duration\":50,\"click_delay\":10,\"swipe_wait_time\":700,\"swipe_duration\":300,\"swipe_multiplier\":100,\"skip_servant_face_card_check\":false,\"treat_support_like_own_servant\":false,\"inventory_full_servant_action\":\"stop\",\"inventory_full_ce_action\":\"stop\",\"inventory_full_archive_bond_ce\":true,\"inventory_full_ember_max_rarity\":4,\"inventory_full_max_clear_count\":100}}}}]",
+        "fields": [
+          {
+            "key": "should_fp_limit",
+            "label": "Limit FP summons",
+            "value": false,
+            "kind": "boolean"
+          },
+          {
+            "key": "fp_limit",
+            "label": "FP summon limit",
+            "value": 1,
+            "kind": "number",
+            "min": 500,
+            "max": 100
+          }
+        ],
+        "subtitle": "Auto-summon Friend Points"
+      }
+    }
+  ]
+}

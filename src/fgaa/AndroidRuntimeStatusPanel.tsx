@@ -11,14 +11,17 @@ import {
 } from '@/components/settings/SettingsPrimitives';
 import { useAppStore } from '@/stores/appStore';
 import { useFgaaRuntimeStore } from '@/stores/fgaaRuntimeStore';
+import { startVisibilityAwarePolling } from '@/utils/visibilityPolling';
 import {
   checkAutomationResourceUpdate,
   exportAndroidDiagnostics,
   fetchAndroidComponentVersions,
   fetchScreensaverStatus,
   fetchVirtualCaptureDiagnostics,
+  fetchWebViewReclaimStatus,
   repairAutomationResources,
   rollbackAutomationResources,
+  setWebViewReclaimEnabled,
   startScreensaver,
   stopScreensaver,
 } from './androidRuntimeBridge';
@@ -30,6 +33,7 @@ import {
   type ResourceUpdateCheckViewModel,
   type ScreensaverViewModel,
   type VirtualCaptureDiagnosticsViewModel,
+  type WebViewReclaimStatusViewModel,
 } from './androidRuntimeDiagnostics';
 
 export function AndroidRuntimeStatusPanel({
@@ -47,6 +51,9 @@ export function AndroidRuntimeStatusPanel({
 
   const [capture, setCapture] = useState<VirtualCaptureDiagnosticsViewModel | null>(null);
   const [screensaver, setScreensaver] = useState<ScreensaverViewModel | null>(null);
+  const [reclaimStatus, setReclaimStatus] = useState<WebViewReclaimStatusViewModel | null>(null);
+  const [reclaimBusy, setReclaimBusy] = useState(false);
+  const [reclaimError, setReclaimError] = useState<string | null>(null);
   const [versions, setVersions] = useState<AndroidComponentVersions | null>(null);
   const [updateCheck, setUpdateCheck] = useState<ResourceUpdateCheckViewModel | null>(null);
   const [includeScreenshot, setIncludeScreenshot] = useState(false);
@@ -66,15 +73,17 @@ export function AndroidRuntimeStatusPanel({
       errors.push(err instanceof Error ? err.message : String(err));
       return null;
     };
-    const [cap, ss, ver] = await Promise.all([
+    const [cap, ss, ver, reclaim] = await Promise.all([
       fetchVirtualCaptureDiagnostics().catch(captureErr),
       fetchScreensaverStatus().catch(captureErr),
       fetchAndroidComponentVersions().catch(captureErr),
+      fetchWebViewReclaimStatus().catch(() => null),
     ]);
     if (!aliveRef.current) return;
     if (cap) setCapture(cap);
     if (ss) setScreensaver(ss);
     if (ver) setVersions(ver);
+    if (reclaim) setReclaimStatus(reclaim);
     setLoadError(
       errors.length > 0
         ? t('androidRuntimePanel.loadStatusFailed', { error: errors[0] })
@@ -84,7 +93,6 @@ export function AndroidRuntimeStatusPanel({
 
   useEffect(() => {
     aliveRef.current = true;
-    void refresh();
     void checkAutomationResourceUpdate({ manual: false })
       .then((res) => {
         if (aliveRef.current) setUpdateCheck(res);
@@ -98,12 +106,15 @@ export function AndroidRuntimeStatusPanel({
           );
         }
       });
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refresh();
-    }, 3000);
+    const stopPolling = startVisibilityAwarePolling({
+      intervalMs: 3000,
+      onPoll: () => {
+        void refresh();
+      },
+    });
     return () => {
       aliveRef.current = false;
-      window.clearInterval(timer);
+      stopPolling();
     };
   }, [refresh, t]);
 
@@ -125,6 +136,44 @@ export function AndroidRuntimeStatusPanel({
       }
     } finally {
       if (aliveRef.current) setBusy(false);
+    }
+  };
+
+  const handleToggleWebViewReclaim = async (enabled: boolean) => {
+    const previous = reclaimStatus;
+    setReclaimBusy(true);
+    setReclaimError(null);
+    setReclaimStatus((prev) =>
+      prev
+        ? { ...prev, enabled }
+        : {
+            available: true,
+            enabled,
+            blocked: false,
+            reason: '',
+            reclaimed: false,
+            mode: 'none',
+            reclaimCount: 0,
+            restoredFromReclaim: false,
+            delayMs: 60_000,
+          },
+    );
+    try {
+      const next = await setWebViewReclaimEnabled(enabled);
+      if (aliveRef.current) {
+        setReclaimStatus(next);
+      }
+    } catch (err) {
+      if (aliveRef.current) {
+        setReclaimStatus(previous);
+        setReclaimError(
+          t('androidRuntimePanel.webViewReclaimToggleFailed', {
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
+    } finally {
+      if (aliveRef.current) setReclaimBusy(false);
     }
   };
 
@@ -320,6 +369,43 @@ export function AndroidRuntimeStatusPanel({
                 )}
               </div>
             </div>
+          </SettingsSectionBlock>
+
+          <SettingsSectionBlock title={t('androidRuntimePanel.memoryReclaimTitle')}>
+            <SettingsSwitchRow
+              name="webview_reclaim_enabled"
+              title={t('androidRuntimePanel.webViewReclaimLabel')}
+              subtitle={t('androidRuntimePanel.webViewReclaimDesc')}
+              checked={reclaimStatus?.enabled ?? true}
+              disabled={busy || reclaimBusy}
+              onChange={(checked) => void handleToggleWebViewReclaim(checked)}
+            />
+            {(reclaimStatus?.blocked ||
+              reclaimError ||
+              (reclaimStatus && reclaimStatus.reclaimCount > 0)) && (
+              <div className="space-y-1.5 px-4 py-2.5 text-xs">
+                {reclaimStatus?.blocked && (
+                  <p
+                    role="status"
+                    className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-700 dark:text-amber-300"
+                  >
+                    {t('androidRuntimePanel.webViewReclaimGuardActive')}
+                  </p>
+                )}
+                {reclaimStatus && reclaimStatus.reclaimCount > 0 && (
+                  <p className="font-mono tabular-nums text-text-muted">
+                    {t('androidRuntimePanel.webViewReclaimCount', {
+                      count: reclaimStatus.reclaimCount,
+                    })}
+                  </p>
+                )}
+                {reclaimError && (
+                  <p role="alert" className="text-error">
+                    {reclaimError}
+                  </p>
+                )}
+              </div>
+            )}
           </SettingsSectionBlock>
         </>
       )}

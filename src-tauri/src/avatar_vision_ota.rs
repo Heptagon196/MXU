@@ -37,7 +37,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(test)]
 use sha2::{Digest, Sha256};
-use tauri::Emitter;
 use url::Url;
 
 use crate::automation_component::{
@@ -455,7 +454,7 @@ fn emit_progress(
         percent,
         detail: detail.into(),
     };
-    let _ = app.emit(PROGRESS_EVENT_NAME, payload);
+    let _ = crate::commands::utils::emit_to_webview_if_ready(app, PROGRESS_EVENT_NAME, payload);
 }
 
 // ============================================================================

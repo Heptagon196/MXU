@@ -56,7 +56,11 @@ export class ExternalMcpGateway {
   }): McpClientGrant {
     const safeTools: string[] = [];
     for (const name of params.requestedTools) {
-      if (name === 'game.capture' || name === 'game.click') {
+      if (
+        name === 'game.capture' ||
+        name === 'game.click' ||
+        name === 'nav.captureSessionFrame'
+      ) {
         throw new Error(`MCP_PRIVILEGED_TOOL_FORBIDDEN: "${name}" cannot be granted to external MCP clients`);
       }
       const spec = this.registry.get(name);
@@ -120,7 +124,11 @@ export class ExternalMcpGateway {
         failureReason: 'MCP_CLIENT_REVOKED_OR_UNKNOWN',
       };
     }
-    if (toolName === 'game.capture' || toolName === 'game.click') {
+    if (
+      toolName === 'game.capture' ||
+      toolName === 'game.click' ||
+      toolName === 'nav.captureSessionFrame'
+    ) {
       return {
         status: 'denied',
         summary: tai(

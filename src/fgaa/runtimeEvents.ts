@@ -1,11 +1,29 @@
 export type RunStatus = 'running' | 'paused' | 'completed' | 'stopped' | 'attention' | 'failed';
 export interface RuntimeEvent {
   protocol: 1;
-  event: 'started' | 'finished' | 'notify' | 'log' | 'highlight' | 'runState' | 'runOptions';
+  event:
+    | 'started'
+    | 'finished'
+    | 'notify'
+    | 'log'
+    | 'highlight'
+    | 'runState'
+    | 'runOptions'
+    | 'commandReceipt'
+    | 'patchState'
+    | 'betweenRunsBoundary'
+    | 'battleProgress'
+    | 'battleTraceSummary'
+    | 'modalBlocked'
+    | 'watchdogStall'
+    | 'deviceHealth'
+    | 'accountResources'
+    | 'resourceConsumption';
   runId: string;
   nativeTaskId: number;
   sequence: number;
   time: string;
+  launchId?: string;
   payload: Record<string, unknown>;
 }
 export interface RuntimeRun {
@@ -17,6 +35,13 @@ export interface RuntimeRun {
   sequence: number;
   status: RunStatus;
   stopAfterRun?: boolean;
+  lastBoundarySeq?: number;
+  lastPatchState?: {
+    patchId: string;
+    state: string;
+    runConfigRevision?: number;
+    reason?: string;
+  };
   reason?: string;
   details?: Record<string, unknown>;
   messages: RuntimeEvent[];
@@ -31,6 +56,26 @@ export interface RuntimeHighlight {
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
+const ALLOWED_RUNTIME_EVENTS = new Set([
+  'started',
+  'finished',
+  'notify',
+  'log',
+  'highlight',
+  'runState',
+  'runOptions',
+  'commandReceipt',
+  'patchState',
+  'betweenRunsBoundary',
+  'battleProgress',
+  'battleTraceSummary',
+  'modalBlocked',
+  'watchdogStall',
+  'deviceHealth',
+  'accountResources',
+  'resourceConsumption',
+]);
+
 /** Agent output batches may contain multiple JSON records mixed with ordinary stderr. */
 export function parseRuntimeEvent(line: string): RuntimeEvent | null {
   if (line.length > 131072) return null;
@@ -39,7 +84,7 @@ export function parseRuntimeEvent(line: string): RuntimeEvent | null {
     if (
       !object(value) ||
       value.protocol !== 1 ||
-      !['started', 'finished', 'notify', 'log', 'highlight', 'runState', 'runOptions'].includes(String(value.event)) ||
+      !ALLOWED_RUNTIME_EVENTS.has(String(value.event)) ||
       typeof value.runId !== 'string' ||
       !/^[\da-f-]{36}$/i.test(value.runId) ||
       !Number.isSafeInteger(value.nativeTaskId) ||
@@ -47,6 +92,9 @@ export function parseRuntimeEvent(line: string): RuntimeEvent | null {
       (value.sequence as number) < 1 ||
       typeof value.time !== 'string' ||
       !Number.isFinite(Date.parse(value.time)) ||
+      (value.launchId !== undefined &&
+        value.launchId !== null &&
+        (typeof value.launchId !== 'string' || value.launchId.length > 128)) ||
       !object(value.payload)
     )
       return null;
@@ -68,6 +116,49 @@ export function parseRuntimeEvent(line: string): RuntimeEvent | null {
       return null;
     if (value.event === 'runState' && !['paused', 'running'].includes(String(value.payload.state))) return null;
     if (value.event === 'runOptions' && typeof value.payload.stopAfterRun !== 'boolean') return null;
+    if (
+      value.event === 'commandReceipt' &&
+      (typeof value.payload.commandId !== 'string' || typeof value.payload.status !== 'string')
+    )
+      return null;
+    if (
+      value.event === 'patchState' &&
+      (typeof value.payload.patchId !== 'string' || typeof value.payload.state !== 'string')
+    )
+      return null;
+    if (
+      value.event === 'betweenRunsBoundary' &&
+      (!Number.isSafeInteger(value.payload.boundarySeq) || typeof value.payload.phase !== 'string')
+    )
+      return null;
+    if (
+      value.event === 'battleTraceSummary' &&
+      ((value.payload.runIndex !== undefined && !Number.isSafeInteger(value.payload.runIndex)) ||
+        (value.payload.outcome !== undefined && typeof value.payload.outcome !== 'string'))
+    )
+      return null;
+    if (
+      value.event === 'modalBlocked' &&
+      (typeof value.payload.modalType !== 'string' ||
+        (value.payload.buttons !== undefined && !Array.isArray(value.payload.buttons)))
+    )
+      return null;
+    if (
+      value.event === 'watchdogStall' &&
+      value.payload.stallSeconds !== undefined &&
+      (typeof value.payload.stallSeconds !== 'number' ||
+        !Number.isFinite(value.payload.stallSeconds) ||
+        value.payload.stallSeconds < 0)
+    )
+      return null;
+    const payloadObj = value.payload;
+    if (
+      value.event === 'resourceConsumption' &&
+      !(['refills', 'completedRuns', 'materials', 'ceDrops', 'fpSummons'] as const).every(
+        (key) => Number.isSafeInteger(payloadObj[key]) && (payloadObj[key] as number) >= 0,
+      )
+    )
+      return null;
     return value as unknown as RuntimeEvent;
   } catch {
     return null;
@@ -115,6 +206,19 @@ export function applyRuntimeEvent(runs: RuntimeRun[], event: RuntimeEvent, now =
     if (next.status === 'paused') next.highlights = [];
   } else if (event.event === 'runOptions') {
     next.stopAfterRun = event.payload.stopAfterRun as boolean;
+  } else if (event.event === 'betweenRunsBoundary') {
+    next.lastBoundarySeq = Number(event.payload.boundarySeq);
+    next.messages = [...previous.messages.slice(-99), event];
+  } else if (event.event === 'patchState') {
+    next.lastPatchState = {
+      patchId: String(event.payload.patchId),
+      state: String(event.payload.state),
+      ...(typeof event.payload.runConfigRevision === 'number'
+        ? { runConfigRevision: event.payload.runConfigRevision }
+        : {}),
+      ...(typeof event.payload.reason === 'string' ? { reason: event.payload.reason } : {}),
+    };
+    next.messages = [...previous.messages.slice(-99), event];
   } else if (event.event === 'highlight') {
     const p = event.payload;
     if (['x', 'y', 'width', 'height', 'durationMs'].every(key => typeof p[key] === 'number' && Number.isFinite(p[key])) &&

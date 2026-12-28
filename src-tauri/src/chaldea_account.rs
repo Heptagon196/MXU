@@ -675,10 +675,19 @@ impl CatalogHints {
                 hints.mc_names.insert(mc.id, name);
             }
         }
-        if let Ok(lookup) = chaldea_data::ensure_raw_lookup() {
+        if let Some(lookup) = chaldea_data::try_cached_raw_lookup_any() {
             for gg in &lookup.grand_graphs {
                 if let Some(id) = gg.get("id").and_then(|v| v.as_i64()) {
                     hints.grand_board_ids.insert(id);
+                }
+            }
+        } else if let Ok(root) = chaldea_data::chaldea_root_dir_readonly() {
+            let gg_path = root.join("raw").join("grandGraphs.json");
+            if let Ok(Value::Array(arr)) = chaldea_data::read_json_file(&gg_path) {
+                for gg in &arr {
+                    if let Some(id) = gg.get("id").and_then(|v| v.as_i64()) {
+                        hints.grand_board_ids.insert(id);
+                    }
                 }
             }
         }
@@ -2811,6 +2820,7 @@ mod tests {
 
     #[test]
     fn userdata_v4_baseline_passthrough_preserves_100_percent_proprietary_keys() {
+        let _chaldea_guard = chaldea_data::test_global_lock_blocking();
         let baseline = sample_v4_baseline();
 
         let snapshot = json!({
@@ -2953,6 +2963,7 @@ mod tests {
 
     #[test]
     fn shared_parser_maps_userdata_v4_and_backup_gzip_roundtrips() {
+        let _chaldea_guard = chaldea_data::test_global_lock_blocking();
         let baseline = sample_v4_baseline();
         let encoded = encode_backup_content(&baseline).expect("encode backup");
         let decoded = decode_backup_content(&encoded).expect("decode backup");
@@ -2984,5 +2995,46 @@ mod tests {
         assert!(pulled
             .proprietary_keys_preserved
             .contains(&"user.sq_plan".to_string()));
+    }
+
+    #[test]
+    fn catalog_hints_reads_grand_graphs_without_triggering_raw_lookup_build() {
+        let _chaldea_guard = chaldea_data::test_global_lock_blocking();
+        chaldea_data::reset_test_globals_for_cross_module_tests();
+
+        let tmp = TempDir::new().unwrap();
+        let _root_guard = chaldea_data::TestChaldeaRootGuard::set(tmp.path().to_path_buf());
+        let raw_dir = tmp.path().join("raw");
+        fs::create_dir_all(&raw_dir).unwrap();
+        fs::write(
+            raw_dir.join("grandGraphs.json"),
+            serde_json::to_vec(&json!([
+                {"id": 1001, "name": "Grand Saber"},
+                {"id": 1002, "name": "Grand Archer"}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Cold path: RawLookupCache is NOT loaded -> reads raw/grandGraphs.json directly without building RawLookupCache.
+        let hints = CatalogHints::from_loaded_index();
+        assert!(hints.grand_board_ids.contains(&1001));
+        assert!(hints.grand_board_ids.contains(&1002));
+        let metrics = chaldea_data::get_raw_lookup_metrics();
+        assert_eq!(metrics.build_count, 0);
+        assert!(!metrics.loaded);
+
+        // Warm path: when RawLookupCache IS already loaded, uses cached lookup without touching disk or rebuilding.
+        chaldea_data::install_test_raw_lookup_grand_graphs(
+            1766363000,
+            vec![json!({"id": 2001, "name": "Cached Grand"})],
+        );
+        fs::remove_file(raw_dir.join("grandGraphs.json")).unwrap();
+        let warm_hints = CatalogHints::from_loaded_index();
+        assert!(warm_hints.grand_board_ids.contains(&2001));
+        assert!(!warm_hints.grand_board_ids.contains(&1001));
+        assert_eq!(chaldea_data::get_raw_lookup_metrics().build_count, 0);
+
+        chaldea_data::reset_test_globals_for_cross_module_tests();
     }
 }

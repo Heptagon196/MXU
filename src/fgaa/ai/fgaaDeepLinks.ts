@@ -1,4 +1,5 @@
 import type { AssistantSubTab, ChaldeaSubRoute, ProductPage } from '../shellNavigationStore';
+import { parseTraitExprCompact } from '../chaldea/wikiTraitExpr';
 
 export type FgaaEntityKind = 'servant' | 'craftEssence' | 'item' | 'mysticCode' | 'commandCode';
 
@@ -16,6 +17,8 @@ export type FgaaDeepLink =
       page: ProductPage;
       chaldeaRoute?: ChaldeaSubRoute;
       chaldeaSearch?: string;
+      chaldeaTraitExpr?: string;
+      chaldeaTraitTitle?: string;
       assistantSubTab?: AssistantSubTab;
       settingsSection?: string;
       /** Short route key for default icon & i18n label fallback. */
@@ -26,6 +29,7 @@ export type FgaaDeepLink =
         | 'chaldea_items'
         | 'chaldea_mcs'
         | 'chaldea_ccs'
+        | 'chaldea_traits'
         | 'laplace'
         | 'battle'
         | 'automation'
@@ -213,6 +217,25 @@ export function parseFgaaDeepLink(href: string | null | undefined): FgaaDeepLink
     const sub = segments[2]?.toLowerCase();
 
     if (target === 'chaldea' || target === 'wiki') {
+      const normalizedSub = (sub ?? query.get('tab') ?? '').trim().toLowerCase();
+      if (
+        normalizedSub === 'traits' ||
+        normalizedSub === 'trait-filter' ||
+        normalizedSub === 'traitfilter'
+      ) {
+        const rawExpr = (query.get('expr') ?? '').trim();
+        const validExpr = rawExpr && parseTraitExprCompact(rawExpr) ? rawExpr : undefined;
+        const rawTitle = (query.get('title') ?? '').trim();
+        const safeTitle = rawTitle ? rawTitle.slice(0, 60) : undefined;
+        return {
+          type: 'page',
+          page: 'chaldea',
+          chaldeaRoute: 'servants',
+          ...(validExpr ? { chaldeaTraitExpr: validExpr } : {}),
+          ...(safeTitle ? { chaldeaTraitTitle: safeTitle } : {}),
+          routeKey: 'chaldea_traits',
+        };
+      }
       const route = normalizeChaldeaTab(sub ?? query.get('tab')) ?? 'servants';
       const search = (query.get('q') ?? query.get('search') ?? '').trim() || undefined;
       const routeKeyMap: Record<ChaldeaSubRoute, Extract<FgaaDeepLink, { type: 'page' }>['routeKey']> = {

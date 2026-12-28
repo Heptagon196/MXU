@@ -178,15 +178,41 @@ export function cardMeta(card: number): {
   }
 }
 
-export function npTypeLabel(npType: string): string {
-  switch (npType) {
+export function npTypeLabel(npType?: string | null): string {
+  const normalized = (npType ?? '').trim().toLowerCase();
+  switch (normalized) {
     case 'aoe':
       return tw('wiki.npType.aoe', '群体');
     case 'st':
       return tw('wiki.npType.st', '单体');
-    default:
+    case 'support':
       return tw('wiki.npType.support', '辅助');
+    default:
+      return '—';
   }
+}
+
+export function formatNumericStat(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  return value.toLocaleString();
+}
+
+export function npCardShortLabel(card: number, language?: string | null): string {
+  if (card !== 1 && card !== 2 && card !== 3) return '—';
+  const lang = (language || (i18n.isInitialized ? i18n.language : '') || 'zh-CN')
+    .trim()
+    .toLowerCase();
+  if (lang.startsWith('zh-tw') || lang.startsWith('zh-hk') || lang.startsWith('zh-hant')) {
+    if (card === 1) return '藍';
+    if (card === 3) return '綠';
+    return '紅';
+  }
+  if (lang.startsWith('zh')) {
+    if (card === 1) return '蓝';
+    if (card === 3) return '绿';
+    return '红';
+  }
+  return cardMeta(card).code;
 }
 
 export function rarityFrameClass(rarity: number): string {
@@ -203,8 +229,9 @@ export function rarityTextClass(rarity: number): string {
   return 'text-text-muted';
 }
 
-export function attributeLabelCn(attr: string): string {
-  switch (attr) {
+export function attributeLabelCn(attr?: string | null): string {
+  const trimmed = (attr ?? '').trim();
+  switch (trimmed.toLowerCase()) {
     case 'human':
       return tw('wiki.attribute.human', '人');
     case 'sky':
@@ -216,14 +243,15 @@ export function attributeLabelCn(attr: string): string {
     case 'beast':
       return tw('wiki.attribute.beast', '兽');
     default:
-      return attr || '—';
+      return trimmed || '—';
   }
 }
 
 export const attributeLabel = attributeLabelCn;
 
-export function genderLabelCn(gender: string): string {
-  switch (gender) {
+export function genderLabelCn(gender?: string | null): string {
+  const trimmed = (gender ?? '').trim();
+  switch (trimmed.toLowerCase()) {
     case 'male':
       return tw('wiki.gender.male', '男性');
     case 'female':
@@ -231,7 +259,7 @@ export function genderLabelCn(gender: string): string {
     case 'unknown':
       return tw('wiki.gender.unknown', '无 / 未知');
     default:
-      return gender || '—';
+      return trimmed || '—';
   }
 }
 
@@ -301,8 +329,9 @@ export function normalizeCompareName(name?: string | null): string {
     .toLowerCase();
 }
 
-export function obtainLabelCn(obtain: string): string {
-  if (!obtain) return '';
+export function obtainLabelCn(obtain?: string | null): string {
+  const trimmed = (obtain ?? '').trim();
+  if (!trimmed) return '—';
   const defaults: Record<string, string> = {
     permanent: '常驻',
     limited: '限定',
@@ -325,7 +354,7 @@ export function obtainLabelCn(obtain: string): string {
     promo: '特典纪念',
     exp: '经验礼装',
   };
-  const labels = obtain
+  const labels = trimmed
     .split(',')
     .map((x) => {
       const k = x.trim();
@@ -333,7 +362,8 @@ export function obtainLabelCn(obtain: string): string {
       return defaults[k] ? tw(`wiki.obtain.${k}`, defaults[k]) : k;
     })
     .filter(Boolean);
-  return Array.from(new Set(labels)).join(' / ');
+  const unique = Array.from(new Set(labels));
+  return unique.length > 0 ? unique.join(' / ') : '—';
 }
 
 export const obtainLabel = obtainLabelCn;

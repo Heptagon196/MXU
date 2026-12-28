@@ -3,7 +3,35 @@
 pub(crate) struct FgaaOutputRun(Option<serde_json::Value>, bool);
 
 impl FgaaOutputRun {
+    /// Observes a single stdout line for a specific instance, feeding the host-authoritative
+    /// P4-7 `RunSnapshotStore` BEFORE GUI batch emission and draining any T37 composite stop trigger.
+    #[allow(dead_code)]
+    pub(crate) fn observe_for_instance(&mut self, instance_id: &str, line: &str) {
+        self.observe_for_instance_with_app(instance_id, line, None);
+    }
+
+    pub(crate) fn observe_for_instance_with_app(
+        &mut self,
+        instance_id: &str,
+        line: &str,
+        app: Option<&tauri::AppHandle>,
+    ) {
+        if let Some(rt) = crate::agent_console::shared_runtime() {
+            let _ = rt.observe_task_event_line(instance_id, line);
+            crate::agent_console::commands::drain_and_dispatch_pending_stop_trigger(
+                instance_id,
+                app,
+            );
+        }
+        self.observe_inner(line);
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn observe(&mut self, line: &str) {
+        self.observe_inner(line);
+    }
+
+    fn observe_inner(&mut self, line: &str) {
         if line.len() > 131072 {
             return;
         }

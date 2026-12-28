@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 use std::sync::{OnceLock, RwLock};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 pub const HOST_READINESS_EVENT: &str = "fgaa-host-readiness";
 
@@ -48,7 +48,11 @@ fn store() -> &'static RwLock<HostReadinessSnapshot> {
 
 fn emit_snapshot(app: Option<&AppHandle>, snapshot: &HostReadinessSnapshot) {
     if let Some(handle) = app {
-        let _ = handle.emit(HOST_READINESS_EVENT, snapshot);
+        let _ = crate::commands::utils::emit_to_webview_if_ready(
+            handle,
+            HOST_READINESS_EVENT,
+            snapshot.clone(),
+        );
     }
 }
 

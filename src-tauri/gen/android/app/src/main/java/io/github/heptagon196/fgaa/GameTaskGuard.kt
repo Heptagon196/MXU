@@ -1,6 +1,6 @@
 package io.github.heptagon196.fgaa
 
-/** Snapshot of an Android running task inspected via ActivityManager. */
+/** Snapshot of an Android running task inspected via ActivityManager / ActivityTaskManager. */
 data class ObservedTask(
     val taskId: Int,
     val displayId: Int,
@@ -11,6 +11,8 @@ data class ObservedTask(
     val numActivities: Int,
     val isVisible: Boolean? = null,
     val windowingMode: Int = 0,
+    val isFocused: Boolean? = null,
+    val activityType: Int = 0,
 )
 
 /** Classification of a task relative to the registered target game package. */

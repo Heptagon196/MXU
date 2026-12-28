@@ -1,4 +1,14 @@
-import { lazy, startTransition, Suspense, useEffect, useState, type ReactNode } from 'react';
+import {
+  lazy,
+  startTransition,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { Toaster } from 'sonner';
@@ -9,18 +19,24 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Download,
   FlaskConical,
+  Globe,
   History,
+  Languages,
   ListChecks,
   ListTodo,
+  ListTree,
   Loader2,
   Menu,
   MessageSquare,
   Monitor,
+  MoreVertical,
   Package,
   Plus,
   ScrollText,
   Settings,
+  Share2,
   Shirt,
   Sparkles,
   Swords,
@@ -30,9 +46,14 @@ import {
 } from 'lucide-react';
 import './i18n';
 import './productShell.css';
+import { normalizeSupportedLanguage } from '../i18n';
 import { resolveActiveProfileScope } from './ai/profileScopeResolver';
 import { FGAA_REMINDER_POPUP_EVENT, type ReminderPopupPayload } from './ai/reminderNotifier';
 import { useBattleStore } from './battleStore';
+import {
+  startNavigationCatalogEventListener,
+  useNavigationCatalogStore,
+} from './navigation/navigationCatalogStore';
 import { useAppStore } from '@/stores/appStore';
 import { useAndroidServerStore } from '@/stores/androidServerStore';
 import { useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
@@ -41,7 +62,7 @@ import { RuntimeStatus } from './RuntimeStatus';
 import { AppBootScreen } from './AppBootScreen';
 import { useChaldeaDataStore } from './chaldea/chaldeaDataStore';
 import { TitleBar } from '@/components/TitleBar';
-import { ModalDialog } from '@/components/ui/Modal';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import { resolveThemeMode } from '@/themes';
 import { showWindow } from '@/utils/windowUtils';
 import { NavigationDrawer } from './NavigationDrawer';
@@ -50,6 +71,7 @@ import {
   CHALDEA_SUB_ROUTES,
   useShellNavigationStore,
   type ChaldeaSubRoute,
+  type MobileSubHeaderMenuItem,
   type ProductPage,
 } from './shellNavigationStore';
 import { navigateChaldeaRoute } from './chaldeaSettings';
@@ -64,6 +86,19 @@ import {
 } from './automationComponent';
 import { useBackgroundUpdateStore } from './updates/backgroundUpdateStore';
 import { BackgroundUpdateTopBarButton } from './updates/BackgroundUpdateTopBarButton';
+import { isPageVisible } from '@/utils/visibilityPolling';
+import {
+  getActiveWebViewReclaimBlockReasons,
+  hasActiveAiStreams,
+  subscribeReclaimGuardChange,
+  triggerMemoryTrim,
+} from '@/utils/memoryTrim';
+import { computeTrimmedMountedPages } from './productShellMemory';
+import {
+  WebViewReclaimGuardReporter,
+  evaluateWebViewReclaimGuard,
+  hydrateWebViewReclaimStatus,
+} from './androidWebViewReclaimGuard';
 
 const loadChaldeaPage = () =>
   import('./ChaldeaPage').then((m) => ({ default: m.ChaldeaPage }));
@@ -263,6 +298,19 @@ const chaldeaRouteIcons: Record<ChaldeaSubRoute, typeof UserRound> = {
   laplace: FlaskConical,
 };
 
+const mobileSubHeaderMenuIcons: Record<
+  NonNullable<MobileSubHeaderMenuItem['icon']>,
+  typeof Sparkles
+> = {
+  sparkles: Sparkles,
+  swords: Swords,
+  languages: Languages,
+  refresh: RefreshCw,
+  download: Download,
+  share: Share2,
+  globe: Globe,
+};
+
 /** Feature pages are independent of MXU's original per-instance TabBar. */
 export function ProductShell({
   children,
@@ -276,6 +324,25 @@ export function ProductShell({
   const hostError = useHostReadinessStore((s) => s.hostError);
   const maaState = useHostReadinessStore((s) => s.maaState);
   const maaError = useHostReadinessStore((s) => s.maaError);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void import('./agentConsole/laplaceAgentBridge')
+      .then((m) => m.startLaplaceAgentBridge())
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     markStartup('shell_mounted', { once: true });
@@ -318,6 +385,29 @@ export function ProductShell({
     }
   }, [pathsReady]);
 
+  // Subscribe to `navigation-catalog-updated` events and hydrate the unified runtime catalog once host paths are ready.
+  useEffect(() => {
+    if (!pathsReady) return;
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    void startNavigationCatalogEventListener()
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    const cancelDeferred = scheduleDeferredIdleWork(650, () => {
+      if (!cancelled) {
+        void useNavigationCatalogStore.getState().hydrate().catch(() => {});
+      }
+    });
+    return () => {
+      cancelled = true;
+      cancelDeferred();
+      unlisten?.();
+    };
+  }, [pathsReady]);
+
   useEffect(() => {
     if (!('__FGAA_ANDROID__' in window) || !pathsReady) return;
     const sync = () => {
@@ -335,7 +425,31 @@ export function ProductShell({
     };
   }, [pathsReady]);
 
-  const { t } = useTranslation('fgaa');
+  const { t, i18n } = useTranslation('fgaa');
+
+  useEffect(() => {
+    let active = true;
+    const syncLocale = (nextLanguage?: string) => {
+      const lang =
+        normalizeSupportedLanguage(nextLanguage) ??
+        normalizeSupportedLanguage(i18n.language) ??
+        normalizeSupportedLanguage(i18n.resolvedLanguage);
+      if (!lang || !active) return;
+      void import('./agentConsole/agentConsoleBridge')
+        .then((m) => {
+          if (!active) return;
+          return m.agentConsoleBridge.setLocale(lang);
+        })
+        .catch(() => {});
+    };
+
+    syncLocale();
+    i18n.on('languageChanged', syncLocale);
+    return () => {
+      active = false;
+      i18n.off('languageChanged', syncLocale);
+    };
+  }, [i18n, i18n.language, i18n.resolvedLanguage]);
   const android = '__FGAA_ANDROID__' in window;
   const page = useShellNavigationStore((state) => state.page);
   const setPage = useShellNavigationStore((state) => state.setPage);
@@ -383,21 +497,28 @@ export function ProductShell({
     chunkQueue.forEach((target, idx) => {
       cleanups.push(
         scheduleDeferredIdleWork(450 + idx * 450, () => {
+          if (!isPageVisible()) return;
+          if (android && useAppStore.getState().instances.some((inst) => inst.isRunning)) return;
           preloadPageChunk(target);
         }),
       );
     });
-    const premountTargets: ProductPage[] = ['battle', 'assistant'];
-    premountTargets.forEach((target, idx) => {
-      cleanups.push(
-        scheduleDeferredIdleWork(950 + idx * 700, () => {
-          preloadPageChunk(target);
-          startTransition(() => {
-            setMountedPages((prev) => (prev[target] ? prev : { ...prev, [target]: true }));
-          });
-        }),
-      );
-    });
+    // Keep Desktop tab switching instantaneous via idle premounting; on Android, mount heavy
+    // secondary tabs strictly on demand to avoid retaining decoded DOM/bitmap trees in WebView.
+    if (!android) {
+      const premountTargets: ProductPage[] = ['battle', 'assistant'];
+      premountTargets.forEach((target, idx) => {
+        cleanups.push(
+          scheduleDeferredIdleWork(950 + idx * 700, () => {
+            if (!isPageVisible()) return;
+            preloadPageChunk(target);
+            startTransition(() => {
+              setMountedPages((prev) => (prev[target] ? prev : { ...prev, [target]: true }));
+            });
+          }),
+        );
+      });
+    }
     return () => {
       for (const cancel of cleanups) cancel();
     };
@@ -405,6 +526,13 @@ export function ProductShell({
 
   const instances = useAppStore((state) => state.instances);
   const activeInstanceId = useAppStore((state) => state.activeInstanceId);
+
+  useEffect(() => {
+    if (!activeInstanceId) return;
+    void import('./agentConsole/agentConsoleBridge')
+      .then((m) => m.agentConsoleBridge.setActiveInstance(activeInstanceId))
+      .catch(() => {});
+  }, [activeInstanceId, pathsReady]);
   const instanceConnectionStatus = useAppStore((state) => state.instanceConnectionStatus);
   const theme = useAppStore((state) => state.theme);
   const androidRegion = useAndroidServerStore((state) => state.region);
@@ -511,6 +639,105 @@ export function ProductShell({
       ? mobileSubHeaderStack[mobileSubHeaderStack.length - 1]
       : null;
 
+  const [mobileHeaderMenuOpen, setMobileHeaderMenuOpen] = useState(false);
+  const mobileHeaderMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const mobileHeaderMenuPanelRef = useRef<HTMLDivElement | null>(null);
+  const activeSubHeaderKey = activeSubHeader
+    ? `${activeSubHeader.id}::${activeSubHeader.depth ?? 0}::${activeSubHeader.title}::${activeSubHeader.backAriaLabel ?? ''}::${activeSubHeader.rightMenu ? activeSubHeader.rightMenu.testId ?? 'menu' : 'none'}`
+    : '';
+  const mobileHeaderMenuGroups = activeSubHeader?.rightMenu
+    ? activeSubHeader.rightMenu.groups.filter((group) => group.items.length > 0)
+    : [];
+
+  const closeMobileHeaderMenu = useCallback((restoreFocus = false) => {
+    setMobileHeaderMenuOpen(false);
+    if (restoreFocus) {
+      mobileHeaderMenuTriggerRef.current?.focus();
+    }
+  }, []);
+
+  const focusMobileMenuItem = useCallback((position: 'first' | 'last' | 'next' | 'prev') => {
+    const panel = mobileHeaderMenuPanelRef.current;
+    if (!panel) return;
+    const items = Array.from(
+      panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+    );
+    if (items.length === 0) return;
+    const currentIndex = items.findIndex((el) => el === document.activeElement);
+    let nextIndex = 0;
+    if (position === 'first') {
+      nextIndex = 0;
+    } else if (position === 'last') {
+      nextIndex = items.length - 1;
+    } else if (position === 'next') {
+      nextIndex = currentIndex >= 0 ? (currentIndex + 1) % items.length : 0;
+    } else {
+      nextIndex =
+        currentIndex >= 0 ? (currentIndex - 1 + items.length) % items.length : items.length - 1;
+    }
+    items[nextIndex]?.focus();
+  }, []);
+
+  const handleMobileMenuKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeMobileHeaderMenu(true);
+        return;
+      }
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        focusMobileMenuItem('next');
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        focusMobileMenuItem('prev');
+        return;
+      }
+      if (event.key === 'Home') {
+        event.preventDefault();
+        focusMobileMenuItem('first');
+        return;
+      }
+      if (event.key === 'End') {
+        event.preventDefault();
+        focusMobileMenuItem('last');
+        return;
+      }
+      if (event.key === 'Tab') {
+        setMobileHeaderMenuOpen(false);
+      }
+    },
+    [closeMobileHeaderMenu, focusMobileMenuItem],
+  );
+
+  useEffect(() => {
+    setMobileHeaderMenuOpen(false);
+  }, [activeSubHeaderKey, drawerOpen]);
+
+  useEffect(() => {
+    if (!mobileHeaderMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      const insideTrigger = Boolean(target && mobileHeaderMenuTriggerRef.current?.contains(target));
+      const insidePanel = Boolean(target && mobileHeaderMenuPanelRef.current?.contains(target));
+      if (insideTrigger || insidePanel) return;
+      const el = target instanceof Element ? target : null;
+      const clickedInteractive = Boolean(
+        el?.closest(
+          'button, a, input, select, textarea, [tabindex], [role="button"], [role="tab"], [role="menuitem"]',
+        ),
+      );
+      closeMobileHeaderMenu(!clickedInteractive);
+    };
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+    };
+  }, [mobileHeaderMenuOpen, closeMobileHeaderMenu]);
+
   type SidebarSection = 'chaldea' | 'workspace' | 'battle' | 'settings';
   const defaultSectionForPage = (target: ProductPage): SidebarSection | null => {
     switch (target) {
@@ -556,17 +783,24 @@ export function ProductShell({
     });
   }, [page]);
 
-  // Android hardware/gesture Back (dispatched as Escape by MainActivity) pops drawer or nested sub-pages.
+  // Android hardware/gesture Back (dispatched as Escape by MainActivity) pops drawer, header menu, or nested sub-pages.
   useEffect(() => {
-    if (!android || (!drawerOpen && !activeSubHeader)) return;
+    if (!android || (!drawerOpen && !mobileHeaderMenuOpen && !activeSubHeader)) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) {
+        return;
+      }
       if (drawerOpen) {
         event.preventDefault();
         closeDrawer();
         return;
       }
-      if (document.querySelector('dialog[open]')) return;
+      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      if (mobileHeaderMenuOpen) {
+        event.preventDefault();
+        closeMobileHeaderMenu(true);
+        return;
+      }
       if (activeSubHeader) {
         event.preventDefault();
         activeSubHeader.onBack();
@@ -574,7 +808,7 @@ export function ProductShell({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [android, drawerOpen, closeDrawer, activeSubHeader]);
+  }, [android, drawerOpen, closeDrawer, mobileHeaderMenuOpen, closeMobileHeaderMenu, activeSubHeader]);
 
   const currentPage = useAppStore((state) => state.currentPage);
   useEffect(() => {
@@ -585,6 +819,159 @@ export function ProductShell({
 
   const dirty = useBattleStore((state) => state.dirty);
   const recoveryDraft = useBattleStore((state) => state.recoveryDraft);
+  const anyInstanceRunning = instances.some((inst) => inst.isRunning);
+
+  // Hydrate Android WebView reclaim restore state once on startup (shared single-flight with App)
+  // so reload after reclaim skips spurious boot/onboarding prompts and never interrupts a running battle.
+  useEffect(() => {
+    if (!android) return;
+    let cancelled = false;
+    void hydrateWebViewReclaimStatus().then((status) => {
+      if (cancelled) return;
+      if (status.restoredFromReclaim && useChaldeaDataStore.getState().bootGateActive) {
+        useChaldeaDataStore.getState().skipBootDownload();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [android]);
+
+  // If Android WebView reloads while a native battle is already running in Rust, dismiss any
+  // blocking Chaldea download boot gate immediately so live run controls render cleanly.
+  useEffect(() => {
+    if (!android || !pathsReady || !bootGateActive) return;
+    let cancelled = false;
+    void maaService
+      .getAllStates()
+      .then((states) => {
+        if (cancelled || !states?.instances) return;
+        const activeBattleRunning = Object.values(states.instances).some((inst) =>
+          Boolean(inst?.isRunning),
+        );
+        if (activeBattleRunning && useChaldeaDataStore.getState().bootGateActive) {
+          useChaldeaDataStore.getState().skipBootDownload();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [android, pathsReady, bootGateActive]);
+
+  // Item 6: Report frontend dirty-editor / AI-streaming guard state to Android native runtime
+  // so long-farming WebView reclaim blocks only while unsaved edits or active AI streams exist.
+  const reclaimGuardReporterRef = useRef<WebViewReclaimGuardReporter | null>(null);
+  useEffect(() => {
+    if (!android) return;
+    const reporter = new WebViewReclaimGuardReporter();
+    reclaimGuardReporterRef.current = reporter;
+
+    const pushGuardState = () => {
+      const battleState = useBattleStore.getState();
+      reporter.sync(
+        evaluateWebViewReclaimGuard({
+          battleDirty: battleState.dirty,
+          hasRecoveryDraft: Boolean(battleState.recoveryDraft),
+          assistantStreaming: hasActiveAiStreams(),
+          editorBlockReasons: getActiveWebViewReclaimBlockReasons(),
+        }),
+      );
+    };
+
+    pushGuardState();
+    const unsubscribeGuard = subscribeReclaimGuardChange(pushGuardState);
+    const handleVisibilityOrHide = () => {
+      pushGuardState();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrHide);
+    window.addEventListener('pagehide', handleVisibilityOrHide);
+
+    return () => {
+      unsubscribeGuard();
+      document.removeEventListener('visibilitychange', handleVisibilityOrHide);
+      window.removeEventListener('pagehide', handleVisibilityOrHide);
+      reporter.stop();
+      if (reclaimGuardReporterRef.current === reporter) {
+        reclaimGuardReporterRef.current = null;
+      }
+    };
+  }, [android]);
+
+  useEffect(() => {
+    if (!android) return;
+    reclaimGuardReporterRef.current?.sync(
+      evaluateWebViewReclaimGuard({
+        battleDirty: dirty,
+        hasRecoveryDraft: Boolean(recoveryDraft),
+        assistantStreaming: hasActiveAiStreams(),
+        editorBlockReasons: getActiveWebViewReclaimBlockReasons(),
+      }),
+    );
+  }, [android, dirty, recoveryDraft]);
+
+  // Trim bounded frontend caches and unmount heavy inactive tabs on background/Android trim.
+  useEffect(() => {
+    const applyTrim = (reason: 'hidden' | 'android_trim', documentHidden: boolean) => {
+      const battleRunning = useAppStore.getState().instances.some((inst) => inst.isRunning);
+      useChaldeaDataStore.getState().trimCaches({
+        keepPerCache: android || battleRunning ? 0 : 16,
+      });
+      triggerMemoryTrim({ reason, android, battleRunning });
+      setMountedPages((prev) =>
+        computeTrimmedMountedPages(prev, {
+          activePage: page,
+          android,
+          documentHidden,
+          battleRunning,
+          battleDirty: dirty,
+          hasRecoveryDraft: Boolean(recoveryDraft),
+          drawerOpen,
+          assistantStreaming: hasActiveAiStreams(),
+        }),
+      );
+    };
+
+    const handleVisibilityChange = () => {
+      if (!isPageVisible()) {
+        applyTrim('hidden', true);
+      } else {
+        setMountedPages((prev) => (prev[page] ? prev : { ...prev, [page]: true }));
+      }
+    };
+
+    const handleMemoryTrimEvent = () => {
+      applyTrim('android_trim', !isPageVisible());
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('fgaa-memory-trim', handleMemoryTrimEvent);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('fgaa-memory-trim', handleMemoryTrimEvent);
+    };
+  }, [android, page, dirty, recoveryDraft, drawerOpen]);
+
+  // On Android, keep heavy non-essential inactive tabs unmounted when switching tabs or battling.
+  useEffect(() => {
+    if (!android) return;
+    setMountedPages((prev) =>
+      computeTrimmedMountedPages(prev, {
+        activePage: page,
+        android: true,
+        documentHidden: !isPageVisible(),
+        battleRunning: anyInstanceRunning,
+        battleDirty: dirty,
+        hasRecoveryDraft: Boolean(recoveryDraft),
+        drawerOpen,
+        assistantStreaming: hasActiveAiStreams(),
+      }),
+    );
+    if (anyInstanceRunning) {
+      useChaldeaDataStore.getState().trimCaches({ keepPerCache: 0 });
+      triggerMemoryTrim({ reason: 'battle_running', android: true, battleRunning: true });
+    }
+  }, [android, page, anyInstanceRunning, dirty, recoveryDraft, drawerOpen]);
   const libraryVersion = useBattleStore((state) => state.library.version);
   const libraryEntries = useBattleStore((state) => state.library.entries);
   const hideSQ = useFgaaSettingsStore((state) => state.values.hide_sq_in_ap_resources);
@@ -750,16 +1137,16 @@ export function ProductShell({
 
       {/* Mobile fixed top app bar — ALWAYS owned by FGAA so navigation and back behavior never disappear */}
       {android && (
-        <header className="fgaa-mobile-topbar flex shrink-0 items-center gap-1.5 border-b border-border bg-bg-secondary px-2 py-1">
+        <header className="fgaa-mobile-topbar relative flex shrink-0 items-center gap-1.5 border-b border-border bg-bg-secondary px-2 py-1">
           {activeSubHeader ? (
             <button
               type="button"
               id="fgaa-mobile-back-button"
-              aria-label={t('mobileShell.backToWorkspace')}
+              aria-label={activeSubHeader.backAriaLabel || t('mobileShell.backToWorkspace')}
               onClick={activeSubHeader.onBack}
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-primary hover:bg-bg-hover active:bg-bg-active transition-colors"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-primary transition-colors hover:bg-bg-hover active:bg-bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
-              <ChevronLeft size={22} />
+              <ChevronLeft size={22} aria-hidden="true" />
             </button>
           ) : (
             <button
@@ -768,35 +1155,206 @@ export function ProductShell({
               aria-label={t('openMenu')}
               aria-expanded={drawerOpen}
               onClick={() => setDrawerOpen(true)}
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-primary hover:bg-bg-hover active:bg-bg-active transition-colors"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-primary transition-colors hover:bg-bg-hover active:bg-bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
-              <Menu size={20} />
+              <Menu size={20} aria-hidden="true" />
             </button>
           )}
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold text-text-primary">
             {activeSubHeader ? activeSubHeader.title : mobileTopTitle}
           </h1>
-          {activeSubHeader?.rightAction && (
+          {activeSubHeader?.rightMenu ? (
+            <button
+              ref={mobileHeaderMenuTriggerRef}
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={mobileHeaderMenuOpen}
+              aria-controls={mobileHeaderMenuOpen ? 'fgaa-mobile-actions-menu' : undefined}
+              aria-label={activeSubHeader.rightMenu.ariaLabel}
+              data-testid={activeSubHeader.rightMenu.testId ?? 'fgaa-mobile-actions-menu-button'}
+              data-menu-icon={activeSubHeader.rightMenu.icon ?? 'more'}
+              onClick={() => setMobileHeaderMenuOpen((open) => !open)}
+              onKeyDown={(event) => {
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  if (!mobileHeaderMenuOpen) {
+                    setMobileHeaderMenuOpen(true);
+                    requestAnimationFrame(() => focusMobileMenuItem('first'));
+                  } else {
+                    focusMobileMenuItem('first');
+                  }
+                } else if (event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  if (!mobileHeaderMenuOpen) {
+                    setMobileHeaderMenuOpen(true);
+                    requestAnimationFrame(() => focusMobileMenuItem('last'));
+                  } else {
+                    focusMobileMenuItem('last');
+                  }
+                } else if (event.key === 'Escape' && mobileHeaderMenuOpen) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  closeMobileHeaderMenu(true);
+                }
+              }}
+              className={`relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                mobileHeaderMenuOpen || activeSubHeader.rightMenu.active
+                  ? 'bg-accent/15 text-accent hover:bg-accent/20'
+                  : activeSubHeader.rightMenu.icon === 'ai'
+                    ? 'text-accent hover:bg-accent/12 active:bg-accent/18'
+                    : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary active:bg-bg-active'
+              }`}
+            >
+              {activeSubHeader.rightMenu.busy ? (
+                <Loader2 size={19} className="animate-spin text-accent" aria-hidden="true" />
+              ) : activeSubHeader.rightMenu.icon === 'ai' ? (
+                <Sparkles size={19} aria-hidden="true" />
+              ) : (
+                <MoreVertical size={19} aria-hidden="true" />
+              )}
+              {(activeSubHeader.rightMenu.badgeCount ?? 0) > 0 ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-0.5 top-0.5 inline-flex min-w-[16px] items-center justify-center rounded-full accent-action px-1 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                >
+                  {(activeSubHeader.rightMenu.badgeCount ?? 0) > 99
+                    ? '99+'
+                    : activeSubHeader.rightMenu.badgeCount}
+                </span>
+              ) : (
+                activeSubHeader.rightMenu.active &&
+                !activeSubHeader.rightMenu.busy && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent ring-2 ring-bg-secondary"
+                  />
+                )
+              )}
+            </button>
+          ) : activeSubHeader?.rightAction ? (
             <button
               type="button"
               disabled={activeSubHeader.rightAction.disabled}
               onClick={activeSubHeader.rightAction.onClick}
-              className="min-h-[40px] shrink-0 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover disabled:opacity-50"
+              className="min-h-[40px] shrink-0 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
             >
               {activeSubHeader.rightAction.label}
             </button>
-          )}
-          {activeSubHeader && (
+          ) : null}
+          {activeSubHeader?.tocAction ? (
+            <button
+              type="button"
+              aria-label={activeSubHeader.tocAction.ariaLabel}
+              aria-pressed={Boolean(activeSubHeader.tocAction.active)}
+              data-testid={activeSubHeader.tocAction.testId ?? 'fgaa-mobile-toc-button'}
+              onClick={() => {
+                setMobileHeaderMenuOpen(false);
+                activeSubHeader.tocAction?.onClick();
+              }}
+              className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                activeSubHeader.tocAction.active
+                  ? 'bg-accent/15 text-accent hover:bg-accent/20'
+                  : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary active:bg-bg-active'
+              }`}
+            >
+              <ListTree size={19} aria-hidden="true" />
+            </button>
+          ) : activeSubHeader && !activeSubHeader.hideDrawerMenu ? (
             <button
               type="button"
               id="fgaa-mobile-menu-button"
               aria-label={t('openMenu')}
               aria-expanded={drawerOpen}
-              onClick={() => setDrawerOpen(true)}
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-bg-hover active:bg-bg-active transition-colors"
+              onClick={() => {
+                setMobileHeaderMenuOpen(false);
+                setDrawerOpen(true);
+              }}
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-bg-hover active:bg-bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
-              <Menu size={19} />
+              <Menu size={19} aria-hidden="true" />
             </button>
+          ) : null}
+          {activeSubHeader?.rightMenu && mobileHeaderMenuOpen && (
+            <div
+              ref={mobileHeaderMenuPanelRef}
+              id="fgaa-mobile-actions-menu"
+              role="menu"
+              aria-label={activeSubHeader.rightMenu.ariaLabel}
+              data-testid="fgaa-mobile-actions-menu"
+              onKeyDown={handleMobileMenuKeyDown}
+              className="mxu-overlay-surface absolute right-2 top-[calc(100%+4px)] z-40 w-[min(17rem,calc(100vw-1rem))] max-h-[70dvh] overflow-y-auto rounded-2xl border border-border bg-bg-secondary p-1.5 shadow-xl"
+            >
+              {mobileHeaderMenuGroups.map((group, groupIdx) => (
+                <div
+                  key={group.id}
+                  role="group"
+                  aria-labelledby={`fgaa-mobile-menu-group-${group.id}`}
+                  className={groupIdx > 0 ? 'mt-1.5 border-t border-border/70 pt-1.5' : ''}
+                >
+                  <div
+                    id={`fgaa-mobile-menu-group-${group.id}`}
+                    className="select-none px-2.5 pb-1 pt-1 text-[11px] font-semibold text-text-muted"
+                  >
+                    {group.label}
+                  </div>
+                  <div className="space-y-0.5">
+                    {group.items.map((item) => {
+                      const ItemIcon = item.icon ? mobileSubHeaderMenuIcons[item.icon] : null;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitem"
+                          disabled={item.disabled}
+                          data-testid={item.testId}
+                          onClick={() => {
+                            if (item.disabled) return;
+                            closeMobileHeaderMenu(true);
+                            item.onSelect();
+                          }}
+                          className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 ${
+                            item.active
+                              ? 'bg-accent/12 text-accent hover:bg-accent/18'
+                              : 'text-text-primary hover:bg-bg-hover active:bg-bg-active'
+                          }`}
+                        >
+                          {ItemIcon && (
+                            <ItemIcon
+                              size={16}
+                              className={`shrink-0 ${
+                                item.active ? 'text-accent' : 'text-text-secondary'
+                              }`}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-medium leading-snug">
+                              {item.label}
+                            </span>
+                            {item.description && (
+                              <span className="mt-0.5 block break-words text-[11px] leading-snug text-text-secondary">
+                                {item.description}
+                              </span>
+                            )}
+                          </span>
+                          {item.badge && (
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none ${
+                                item.active
+                                  ? 'border border-accent/35 bg-accent/15 text-accent'
+                                  : 'bg-bg-tertiary text-text-secondary'
+                              }`}
+                            >
+                              {item.badge}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
           {!activeSubHeader && page === 'automation' && (
             <button
@@ -1258,7 +1816,7 @@ export function ProductShell({
                   </div>
                 }
               >
-                <LazyLogsPanel />
+                <LazyLogsPanel active={page === 'logs'} />
               </Suspense>
             )}
           </div>
@@ -1449,34 +2007,39 @@ export function ProductShell({
         panelClassName="max-w-sm border-amber-500/40"
       >
         {activeReminderPopup && (
-          <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-3">
-            <div className="flex items-center gap-2 text-amber-600 dark:text-amber-300">
-              <CalendarClock size={18} className="shrink-0" />
-              <h3 className="text-sm font-semibold">{activeReminderPopup.title}</h3>
-            </div>
-            <p className="text-xs leading-relaxed text-text-primary whitespace-pre-wrap">
-              {activeReminderPopup.body}
-            </p>
-            <div className="flex justify-end gap-2 pt-1">
+          <>
+            <ModalHeader
+              icon={<CalendarClock size={16} aria-hidden="true" />}
+              iconClassName="bg-amber-500/12 text-amber-600 dark:text-amber-300"
+              title={activeReminderPopup.title}
+              onClose={() => setActiveReminderPopup(null)}
+              closeLabel={t('battleLibrary.close')}
+            />
+            <ModalBody>
+              <p className="text-xs leading-relaxed text-text-primary whitespace-pre-wrap">
+                {activeReminderPopup.body}
+              </p>
+            </ModalBody>
+            <ModalFooter>
               <button
                 type="button"
                 onClick={() => {
                   setActiveReminderPopup(null);
                   openScheduleTab();
                 }}
-                className="min-h-[40px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs text-text-primary hover:bg-bg-hover"
+                className="min-h-[36px] rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 {t('shell.viewPlansAndReminders')}
               </button>
               <button
                 type="button"
                 onClick={() => setActiveReminderPopup(null)}
-                className="min-h-[40px] sm:min-h-0 rounded-lg accent-action px-3 py-1.5 text-xs font-medium"
+                className="min-h-[36px] rounded-xl accent-action px-3.5 py-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 {t('shell.dismissReminder')}
               </button>
-            </div>
-          </div>
+            </ModalFooter>
+          </>
         )}
       </ModalDialog>
     </div>

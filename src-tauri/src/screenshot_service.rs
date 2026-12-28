@@ -105,9 +105,12 @@ impl ScreenshotService {
 
         drop(instances);
         #[cfg(target_os = "android")]
-        crate::fgaa_android_host::nudge_local_shizuku_preview(
-            interval_ms.max(MIN_INTERVAL_MS).saturating_add(4_000).min(15_000) as i64,
-        );
+        {
+            crate::fgaa_android_frames::set_preview_pixel_consumer_active(true);
+            crate::fgaa_android_host::nudge_local_shizuku_preview(
+                interval_ms.max(MIN_INTERVAL_MS).saturating_add(4_000).min(15_000) as i64,
+            );
+        }
         // CAS 保证只有一个 tokio task 负责该实例的截图循环
         if stream
             .capture_running
@@ -145,6 +148,28 @@ impl ScreenshotService {
                 sub.last_active = Instant::now();
             }
         }
+    }
+
+    /// Clears non-expiring local WebView subscribers (used when Android WebView is reclaimed or
+    /// destroyed) while preserving expiring remote LAN WebUI subscribers.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn clear_non_expiring_subscribers(&self) -> usize {
+        let mut removed = 0usize;
+        {
+            let streams = self.streams.lock().unwrap();
+            for stream in streams.values() {
+                let mut subs = stream.subscribers.lock().unwrap();
+                let before = subs.len();
+                subs.retain(|_, sub| sub.expires);
+                removed += before.saturating_sub(subs.len());
+            }
+        }
+        #[cfg(target_os = "android")]
+        if removed > 0 && !self.has_any_active_subscribers() {
+            crate::fgaa_android_frames::set_preview_pixel_consumer_active(false);
+            crate::fgaa_android_host::nudge_local_shizuku_preview(0);
+        }
+        removed
     }
 
     #[cfg(target_os = "android")]
@@ -206,6 +231,7 @@ async fn capture_loop(
 
     #[cfg(target_os = "android")]
     if !maa_state.screenshot_service.has_any_active_subscribers() {
+        crate::fgaa_android_frames::set_preview_pixel_consumer_active(false);
         crate::fgaa_android_host::nudge_local_shizuku_preview(0);
     }
 
@@ -356,5 +382,44 @@ mod tests {
         assert!(local.is_active(start + Duration::from_secs(600)));
         remote.last_active = start + Duration::from_secs(600);
         assert!(remote.is_active(start + Duration::from_secs(601)));
+    }
+
+    #[test]
+    fn clear_non_expiring_subscribers_drops_local_webview_only_and_keeps_remote_webui() {
+        let svc = ScreenshotService::default();
+        let now = Instant::now();
+        svc.streams.lock().unwrap().insert(
+            "inst-1".into(),
+            Arc::new(InstanceScreenshotStream {
+                subscribers: Mutex::new(HashMap::from([
+                    (
+                        "local-panel".into(),
+                        ScreenshotSubscriber {
+                            interval_ms: 250,
+                            last_active: now,
+                            expires: false,
+                        },
+                    ),
+                    (
+                        "remote-lan".into(),
+                        ScreenshotSubscriber {
+                            interval_ms: 500,
+                            last_active: now,
+                            expires: true,
+                        },
+                    ),
+                ])),
+                capture_running: AtomicBool::new(false),
+            }),
+        );
+
+        assert_eq!(svc.clear_non_expiring_subscribers(), 1);
+        let streams = svc.streams.lock().unwrap();
+        let subs = streams["inst-1"].subscribers.lock().unwrap();
+        assert!(!subs.contains_key("local-panel"));
+        assert!(subs.contains_key("remote-lan"));
+        drop(subs);
+        drop(streams);
+        assert_eq!(svc.clear_non_expiring_subscribers(), 0);
     }
 }

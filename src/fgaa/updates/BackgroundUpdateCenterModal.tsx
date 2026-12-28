@@ -22,10 +22,9 @@ import {
   Swords,
   Wifi,
   WifiOff,
-  X,
 } from 'lucide-react';
 import clsx from 'clsx';
-import { ModalDialog } from '@/components/ui/Modal';
+import { ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import { SwitchButton } from '@/components/FormControls';
 import { useAppStore } from '@/stores/appStore';
 import { useShellNavigationStore } from '../shellNavigationStore';
@@ -519,61 +518,57 @@ export function BackgroundUpdateCenterModal() {
       open={modalOpen}
       onClose={closeModal}
       ariaLabel={t('updates.modal.title')}
+      mobileVariant="sheet"
       panelClassName="max-w-xl"
       data-testid="bg-update-center-modal"
     >
       {/* Header */}
-      <div className="flex shrink-0 items-start justify-between gap-2.5 border-b border-border px-4 py-3">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="truncate text-sm font-semibold text-text-primary">
-              {t('updates.modal.title')}
-            </h3>
-            {!network.online ? (
-              <span
-                data-testid="bg-update-network-badge"
-                className="inline-flex items-center gap-1 rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-medium text-text-secondary"
-              >
-                <WifiOff className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>{t('updates.network.offline')}</span>
+      <ModalHeader
+        title={t('updates.modal.title')}
+        subtitle={t('updates.modal.subtitle')}
+        badge={
+          !network.online ? (
+            <span
+              data-testid="bg-update-network-badge"
+              className="inline-flex items-center gap-1 rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-medium text-text-secondary"
+            >
+              <WifiOff className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{t('updates.network.offline')}</span>
+            </span>
+          ) : network.metered ? (
+            <span
+              data-testid="bg-update-network-badge"
+              className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+            >
+              <Signal className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>
+                {preferences.confirmOnMetered
+                  ? t('updates.network.meteredConfirm')
+                  : t('updates.network.meteredAuto')}
               </span>
-            ) : network.metered ? (
-              <span
-                data-testid="bg-update-network-badge"
-                className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
-              >
-                <Signal className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>
-                  {preferences.confirmOnMetered
-                    ? t('updates.network.meteredConfirm')
-                    : t('updates.network.meteredAuto')}
-                </span>
+            </span>
+          ) : (
+            <span
+              data-testid="bg-update-network-badge"
+              className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400"
+            >
+              <Wifi className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>
+                {preferences.autoDownloadOnUnmetered
+                  ? t('updates.network.unmeteredAuto')
+                  : t('updates.network.unmeteredManual')}
               </span>
-            ) : (
-              <span
-                data-testid="bg-update-network-badge"
-                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400"
-              >
-                <Wifi className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>
-                  {preferences.autoDownloadOnUnmetered
-                    ? t('updates.network.unmeteredAuto')
-                    : t('updates.network.unmeteredManual')}
-                </span>
-              </span>
-            )}
-          </div>
-          <p className="text-xs text-text-secondary">{t('updates.modal.subtitle')}</p>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
+            </span>
+          )
+        }
+        rightSlot={
           <button
             type="button"
             disabled={isCheckingAny}
             onClick={() => void checkAll({ force: true })}
             aria-label={isCheckingAny ? t('updates.modal.checking') : t('updates.modal.checkAll')}
             data-testid="bg-update-check-all-btn"
-            className="inline-flex min-h-[40px] sm:min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isCheckingAny ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
@@ -584,16 +579,10 @@ export function BackgroundUpdateCenterModal() {
               {isCheckingAny ? t('updates.modal.checking') : t('updates.modal.checkAll')}
             </span>
           </button>
-          <button
-            type="button"
-            onClick={closeModal}
-            aria-label={t('updates.modal.close')}
-            className="inline-flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
+        }
+        onClose={closeModal}
+        closeLabel={t('updates.modal.close')}
+      />
 
       {/* Filter Pill Bar */}
       <div className="shrink-0 border-b border-border bg-bg-secondary/60 px-4 py-2">
@@ -865,7 +854,7 @@ export function BackgroundUpdateCenterModal() {
       </div>
 
       {/* Compact Docked Footer */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-bg-tertiary/40 px-4 py-2.5">
+      <ModalFooter className="flex-wrap justify-between py-2.5">
         <span className="text-[11px] text-text-muted">
           {checkedTimeLabel
             ? t('updates.modal.lastChecked', { time: checkedTimeLabel })
@@ -878,7 +867,7 @@ export function BackgroundUpdateCenterModal() {
         >
           {t('updates.modal.done')}
         </button>
-      </div>
+      </ModalFooter>
     </ModalDialog>
   );
 }

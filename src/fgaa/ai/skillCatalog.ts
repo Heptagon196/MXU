@@ -106,6 +106,7 @@ export const EXTERNAL_SKILL_FORBIDDEN_TOOLS = new Set([
   'game.click',
   'game.swipe',
   'game.input',
+  'nav.captureSessionFrame',
   'recovery.capture',
   'recovery.click',
   'recovery.resume',

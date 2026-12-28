@@ -58,3 +58,75 @@ test('Mobile settings uses hierarchical drill-down hub and search', async ({ pag
 
   await page.screenshot({ path: 'test-results/settings-layout-390.png' });
 });
+
+test('Android general settings renders burn-in protection controls without overflow in light and dark modes', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    localStorage.setItem('mxu-language', 'zh-CN');
+    Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
+  });
+
+  await page.goto('/');
+  const skipBtn = page.locator('#fgaa-chaldea-startup-skip');
+  if (await skipBtn.isVisible().catch(() => false)) await skipBtn.click();
+
+  await page.locator('#fgaa-mobile-menu-button').click();
+  await page.locator('#fgaa-drawer-section-settings').click();
+  await page.locator('#fgaa-drawer-settings').click();
+
+  // Inject Tauri IPC mock before opening General settings so DisplayCutoutSetting & OverlayBurnInSetting hydrate cleanly.
+  await page.evaluate(() => {
+    let state = { enabled: true, edgeTuck: true };
+    const calls: Array<Record<string, unknown>> = [];
+    Object.defineProperty(window, '__BURN_IN_CALLS__', { value: calls, configurable: true });
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      configurable: true,
+      value: {
+        invoke: async (cmd: string, args?: Record<string, unknown>) => {
+          if (cmd === 'fgaa_display_cutout') return Boolean(args?.avoid ?? false);
+          if (cmd === 'fgaa_overlay_burn_in_settings') {
+            calls.push(args ?? {});
+            if (typeof args?.enabled === 'boolean') state = { ...state, enabled: args.enabled };
+            if (typeof args?.edgeTuck === 'boolean') state = { ...state, edgeTuck: args.edgeTuck };
+            return { ...state };
+          }
+          return {};
+        },
+        transformCallback: () => 0,
+        convertFileSrc: (p: string) => p,
+      },
+    });
+  });
+
+  const root = page.locator('#fgaa-page-settings');
+  await root.locator('#fgaa-settings-search').fill('烧屏');
+  await root.getByRole('button', { name: /通用/ }).first().click();
+
+  const masterSwitch = page.getByRole('switch', { name: '悬浮按钮防烧屏' });
+  const tuckSwitch = page.getByRole('switch', { name: '静置贴边半隐藏' });
+  await expect(masterSwitch).toBeVisible();
+  await expect(tuckSwitch).toBeVisible();
+  await expect(masterSwitch).toHaveAttribute('aria-checked', 'true');
+  await expect(tuckSwitch).toHaveAttribute('aria-checked', 'true');
+
+  // Toggle edge tuck off, then master off -> edge tuck becomes disabled.
+  await tuckSwitch.click();
+  await expect(tuckSwitch).toHaveAttribute('aria-checked', 'false');
+  await masterSwitch.click();
+  await expect(masterSwitch).toHaveAttribute('aria-checked', 'false');
+  await expect(tuckSwitch).toBeDisabled();
+
+  // Verify zero horizontal overflow across portrait (390x844) and landscape (844x390), light & dark.
+  for (const dark of [false, true]) {
+    await page.evaluate((isDark) => {
+      document.documentElement.classList.toggle('dark', isDark);
+    }, dark);
+    for (const vp of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+      await page.setViewportSize(vp);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(1);
+    }
+  }
+});

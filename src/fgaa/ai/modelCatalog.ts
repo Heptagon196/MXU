@@ -5,6 +5,11 @@ import catalogJson from './modelsDevPresets.generated.json';
 import type { AiProviderConfig } from './types';
 
 export type AiPresetRegion = 'cn' | 'global' | 'local';
+export type AiPresetGroup = 'cloud' | 'local';
+
+export function getProviderPresetGroup(preset: Pick<AiProviderPreset, 'region'>): AiPresetGroup {
+  return preset.region === 'local' ? 'local' : 'cloud';
+}
 
 export type AiBrandIconKey =
   | 'openai'
@@ -402,7 +407,7 @@ export function createProviderFromPreset(
       baseUrl: 'https://api.openai.com/v1',
       model: 'gpt-4o-mini',
       models: ['gpt-4o-mini'],
-      allowAccountSummary: false,
+      allowAccountSummary: true,
       supportsTools: null,
       supportsVision: null,
       contextWindowTokens: null,
@@ -429,7 +434,7 @@ export function createProviderFromPreset(
     baseUrl: preset.baseUrl,
     model: defaultModel,
     models: starterModels,
-    allowAccountSummary: false,
+    allowAccountSummary: true,
     supportsTools: defaultMeta ? defaultMeta.toolCall : null,
     supportsVision: defaultMeta ? defaultMeta.vision : null,
     contextWindowTokens: defaultMeta?.contextWindow ?? null,

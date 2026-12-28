@@ -10,7 +10,15 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
+import {
+  isTopMostModal,
+  ModalBody,
+  ModalDialog,
+  ModalFooter,
+  ModalHeader,
+  ModalPortal,
+  useModalFocusTrap,
+} from '@/components/ui/Modal';
 import type { FgaConfig } from './battleLibrary';
 import { FormationCustomPassives } from './FormationCustomPassives';
 import { FormationAllowedSkills } from './FormationAllowedSkills';
@@ -65,8 +73,14 @@ import {
   previewFormSwitch,
   resolveDisplayedFormVersions,
 } from './formationForms';
-import { readConditionalBattlePlan } from './conditionalBattle';
+import { readConditionalBattlePlan, type ConditionalBattlePlan } from './conditionalBattle';
+import { LaplaceVerticalEditor } from './laplace/LaplaceVerticalEditor';
+import {
+  useBattleSessionStore,
+  type CounterexampleHighlight,
+} from './laplace/useBattleSessionStore';
 import { actionCommand, parseCommand, planCommand, type SkillPlan } from './skillPlan';
+import { setWebViewReclaimBlockToken } from '@/utils/memoryTrim';
 import './formationEditor.css';
 
 interface EditorSnapshot {
@@ -121,6 +135,11 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
     return [{ formation, partyEditor, skillCommand }];
   });
   const [cursor, setCursor] = useState(0);
+  const hasLocalUnsavedEdits = cursor > 0;
+  useEffect(() => {
+    setWebViewReclaimBlockToken('formation-editor', hasLocalUnsavedEdits, 'formation_editor_dirty');
+    return () => setWebViewReclaimBlockToken('formation-editor', false);
+  }, [hasLocalUnsavedEdits]);
   const [active, setActive] = useState(0);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('party');
   const [pointerDrag, setPointerDrag] = useState<{
@@ -146,17 +165,19 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
   const [memberOpen, setMemberOpen] = useState(false);
   const [memberTab, setMemberTab] = useState<MemberTab>('servant');
   const [battleStageOpen, setBattleStageOpen] = useState(false);
+  const [counterexampleReplayOpen, setCounterexampleReplayOpen] = useState(false);
   const [formSwitchTargetId, setFormSwitchTargetId] = useState<number | null>(null);
   const [mcClearOpen, setMcClearOpen] = useState(false);
 
   const closePage = () => {
+    if (counterexampleReplayOpen) { setCounterexampleReplayOpen(false); return; }
     if (battleStageOpen) { setBattleStageOpen(false); return; }
     if (formSwitchTargetId !== null) { setFormSwitchTargetId(null); return; }
     if (mcClearOpen) { setMcClearOpen(false); return; }
     if (memberOpen) { setMemberOpen(false); return; }
     onClose();
   };
-  useModalFocusTrap({ containerRef: root, onEscape: closePage });
+  const { modalId } = useModalFocusTrap({ containerRef: root, onEscape: closePage, zIndex: 1200 });
 
   const openMember = (index: number, tab = 'servant') => {
     setWorkspaceTab('party');
@@ -326,6 +347,84 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
     legacyConfig: effectiveLegacyConfig,
     catalog: entries,
   });
+
+  const parsedChaldeaForWorkspace = readChaldeaConfig(effectiveLegacyConfig);
+  const resolvedQuestRef =
+    parsedChaldeaForWorkspace.kind === 'ready' &&
+    parsedChaldeaForWorkspace.value.quest?.id &&
+    parsedChaldeaForWorkspace.value.quest?.phase
+      ? {
+          questId: parsedChaldeaForWorkspace.value.quest.id,
+          phase: parsedChaldeaForWorkspace.value.quest.phase,
+          enemyHash: parsedChaldeaForWorkspace.value.quest.enemyHash ?? null,
+        }
+      : null;
+  const workspacePlanId = String(
+    legacyConfig?.id ?? legacyConfig?.autoskill_name ?? 'formation-draft',
+  );
+  const chaldeaDataVersion =
+    version ??
+    (parsedChaldeaForWorkspace.kind === 'ready'
+      ? parsedChaldeaForWorkspace.value.dataVersion
+      : undefined) ??
+    0;
+  const nestedBattleConfiguration: FgaConfig = {
+    ...effectiveLegacyConfig,
+    [partyEditorConfigKey]: partyEditor,
+    [chaldeaConfigKey]: {
+      ...(typeof effectiveLegacyConfig[chaldeaConfigKey] === 'object' &&
+      effectiveLegacyConfig[chaldeaConfigKey]
+        ? (effectiveLegacyConfig[chaldeaConfigKey] as Record<string, unknown>)
+        : {}),
+      version: 1,
+      region,
+      formation: draft,
+    },
+  };
+  const handleNestedConfigUpdate = (changes: FgaConfig) => {
+    const nextCmd =
+      typeof changes.autoskill_cmd === 'string' ? changes.autoskill_cmd : undefined;
+    const parsedParty =
+      partyEditorConfigKey in changes
+        ? readPartyEditorConfig({ [partyEditorConfigKey]: changes[partyEditorConfigKey] })
+        : null;
+    const parsedChaldea =
+      chaldeaConfigKey in changes
+        ? readChaldeaConfig({ [chaldeaConfigKey]: changes[chaldeaConfigKey] })
+        : null;
+    const hasParty = parsedParty?.kind === 'ready';
+    const hasFormation =
+      parsedChaldea?.kind === 'ready' && Boolean(parsedChaldea.value.formation);
+    if (nextCmd === undefined && !hasParty && !hasFormation) return;
+    commit((s) => {
+      if (nextCmd !== undefined) {
+        s.skillCommand = nextCmd;
+      }
+      if (parsedParty?.kind === 'ready') {
+        s.partyEditor = parsedParty.value;
+      }
+      if (parsedChaldea?.kind === 'ready' && parsedChaldea.value.formation) {
+        s.formation = parsedChaldea.value.formation;
+      }
+    });
+  };
+  const handleReplayCounterexample = (highlight: CounterexampleHighlight) => {
+    const fallbackQuest = resolvedQuestRef ?? { questId: 93000001, phase: 1 };
+    void useBattleSessionStore.getState().replayCounterexample({
+      highlight,
+      configuration: nestedBattleConfiguration,
+      region,
+      formation: draft,
+      questRef: fallbackQuest,
+      skillCommand: snapshot.skillCommand,
+    });
+    setCounterexampleReplayOpen(true);
+  };
+  const handleApplyConditionalBattle = (nextPlan: ConditionalBattlePlan) => {
+    commit((s) => {
+      s.partyEditor.conditionalBattle = structuredClone(nextPlan);
+    });
+  };
 
   // Offline multi-form preview & explicit-import version resolution (read-only on open).
   const availableForms = buildFormDescriptorsFromCatalog(slot, entries, {
@@ -511,6 +610,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
   };
 
   return (
+    <>
     <ModalPortal>
       <div
         ref={root}
@@ -521,7 +621,8 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
         aria-modal="true"
         aria-label={t('formation.title')}
         onContextMenu={event => {
-          if (!picker && !supportPicker && formSwitchTargetId === null && !mcClearOpen && !battleStageOpen) {
+          if (event.defaultPrevented || !isTopMostModal(modalId)) return;
+          if (!picker && !supportPicker && formSwitchTargetId === null && !mcClearOpen && !battleStageOpen && !counterexampleReplayOpen) {
             event.preventDefault();
             closePage();
           }
@@ -884,8 +985,14 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
                   report={checkReport}
                   onJump={handleCheckJump}
                   formation={draft}
+                  partyEditor={partyEditor}
                   skillCommand={snapshot.skillCommand}
                   region={region}
+                  questRef={resolvedQuestRef}
+                  planId={workspacePlanId}
+                  chaldeaDataVersion={chaldeaDataVersion}
+                  onReplayCounterexample={handleReplayCounterexample}
+                  onApplyConditionalBattle={handleApplyConditionalBattle}
                 />
               )}
             </div>
@@ -1593,6 +1700,7 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
                     partyEditor={partyEditor}
                     legacyConfig={legacyConfig}
                     entries={entries}
+                    region={region}
                     onCommit={commit}
                     onPickSupportServant={() => setSupportPicker('servant')}
                     onPickSupportCe={(slotKind) => setSupportPicker(slotKind === 'normal' ? 'normalCe' : 'extraCe')}
@@ -1651,52 +1759,32 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
           <SkillEditor
             name={String(legacyConfig?.autoskill_name ?? t('formation.title'))}
             command={snapshot.skillCommand}
-            configuration={{
-              ...effectiveLegacyConfig,
-              [partyEditorConfigKey]: partyEditor,
-              [chaldeaConfigKey]: {
-                ...(typeof effectiveLegacyConfig[chaldeaConfigKey] === 'object' &&
-                effectiveLegacyConfig[chaldeaConfigKey]
-                  ? (effectiveLegacyConfig[chaldeaConfigKey] as Record<string, unknown>)
-                  : {}),
-                version: 1,
-                region,
-                formation: draft,
-              },
-            }}
+            configuration={nestedBattleConfiguration}
             onChanged={(nextCommand) => commit((s) => { s.skillCommand = nextCommand; })}
-            onUpdateConfig={(changes) => {
-              const nextCmd =
-                typeof changes.autoskill_cmd === 'string' ? changes.autoskill_cmd : undefined;
-              const parsedParty =
-                partyEditorConfigKey in changes
-                  ? readPartyEditorConfig({ [partyEditorConfigKey]: changes[partyEditorConfigKey] })
-                  : null;
-              const parsedChaldea =
-                chaldeaConfigKey in changes
-                  ? readChaldeaConfig({ [chaldeaConfigKey]: changes[chaldeaConfigKey] })
-                  : null;
-              const hasParty = parsedParty?.kind === 'ready';
-              const hasFormation =
-                parsedChaldea?.kind === 'ready' && Boolean(parsedChaldea.value.formation);
-              if (nextCmd === undefined && !hasParty && !hasFormation) return;
-              commit((s) => {
-                if (nextCmd !== undefined) {
-                  s.skillCommand = nextCmd;
-                }
-                if (parsedParty?.kind === 'ready') {
-                  s.partyEditor = parsedParty.value;
-                }
-                if (parsedChaldea?.kind === 'ready' && parsedChaldea.value.formation) {
-                  s.formation = parsedChaldea.value.formation;
-                }
-              });
-            }}
+            onUpdateConfig={handleNestedConfigUpdate}
             onClose={() => setBattleStageOpen(false)}
             onUndo={() => setCursor((c) => Math.max(0, c - 1))}
             onRedo={() => setCursor((c) => Math.min(history.length - 1, c + 1))}
             canUndo={cursor > 0}
             canRedo={cursor < history.length - 1}
+          />
+        )}
+
+        {/* COUNTEREXAMPLE REPLAY LAPLACE SIMULATOR */}
+        {counterexampleReplayOpen && (
+          <LaplaceVerticalEditor
+            asModal
+            name={String(legacyConfig?.autoskill_name ?? t('formation.title'))}
+            configuration={nestedBattleConfiguration}
+            onUpdateConfig={handleNestedConfigUpdate}
+            onWriteBackCommand={(nextCommand) => commit((s) => { s.skillCommand = nextCommand; })}
+            onSwitchView={(mode) => {
+              if (mode === 'stage') {
+                setCounterexampleReplayOpen(false);
+                setBattleStageOpen(true);
+              }
+            }}
+            onClose={() => setCounterexampleReplayOpen(false)}
           />
         )}
 
@@ -1823,107 +1911,6 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
           />
         )}
 
-        {/* FORM SWITCH PREVIEW SUBMODAL */}
-        {formSwitchTargetId !== null && formSwitchPreview && targetFormDescriptor && (
-          <div
-            className="formation-submodal-backdrop"
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) setFormSwitchTargetId(null);
-            }}
-          >
-            <div
-              className="mxu-overlay-surface formation-submodal"
-              role="dialog"
-              aria-modal="true"
-              aria-label={t('formation.formSwitch.title')}
-              onMouseDown={(event) => event.stopPropagation()}
-            >
-              <h3>{t('formation.formSwitch.title')}</h3>
-              <p className="formation-warning">{t('formation.formSwitch.offlineNotice')}</p>
-              <label>
-                {t('formation.formSwitch.targetForm')}
-                <select
-                  aria-label={t('formation.formSwitch.targetForm')}
-                  value={formSwitchTargetId}
-                  onChange={(e) => setFormSwitchTargetId(Number(e.target.value))}
-                >
-                  {availableForms.map((f) => (
-                    <option key={f.formId} value={f.formId}>
-                      {f.label} ({f.formId === 0 ? t('formation.baseForm') : `ID ${f.formId}`})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {!formSwitchPreview.hasAnyChange ? (
-                <p className="formation-muted">{t('formation.formSwitch.noChange')}</p>
-              ) : (
-                <table className="formation-diff-table">
-                  <tbody>
-                    <tr className={formSwitchPreview.portrait.changed ? 'formation-diff-changed' : undefined}>
-                      <th>{t('formation.formSwitch.diffPortrait')}</th>
-                      <td>
-                        {formSwitchPreview.portrait.before ? (
-                          <img className="formation-diff-portrait" src={formSwitchPreview.portrait.before} alt="" />
-                        ) : '—'}
-                      </td>
-                      <td>
-                        {formSwitchPreview.portrait.after ? (
-                          <img className="formation-diff-portrait" src={formSwitchPreview.portrait.after} alt="" />
-                        ) : '—'}
-                      </td>
-                    </tr>
-                    <tr className={formSwitchPreview.rarity.changed ? 'formation-diff-changed' : undefined}>
-                      <th>{t('formation.formSwitch.diffRarity')}</th>
-                      <td>{formSwitchPreview.rarity.before ?? '—'}</td>
-                      <td>{formSwitchPreview.rarity.after ?? '—'}</td>
-                    </tr>
-                    <tr className={formSwitchPreview.cost.changed ? 'formation-diff-changed' : undefined}>
-                      <th>{t('formation.formSwitch.diffCost')}</th>
-                      <td>{formSwitchPreview.cost.before ?? '—'}</td>
-                      <td>{formSwitchPreview.cost.after ?? '—'}</td>
-                    </tr>
-                    <tr className={formSwitchPreview.limitCount.changed ? 'formation-diff-changed' : undefined}>
-                      <th>{t('formation.formSwitch.diffLimitCount')}</th>
-                      <td>{formSwitchPreview.limitCount.before ?? '—'}</td>
-                      <td>{formSwitchPreview.limitCount.after ?? '—'}</td>
-                    </tr>
-                    {formSwitchPreview.skills.map((sk) => (
-                      <tr key={sk.slotIndex} className={sk.changed ? 'formation-diff-changed' : undefined}>
-                        <th>{t('formation.formSwitch.diffSkill', { number: sk.slotIndex + 1 })}</th>
-                        <td>{sk.beforeId ?? '—'}</td>
-                        <td>{sk.afterId ?? '—'}</td>
-                      </tr>
-                    ))}
-                    <tr className={formSwitchPreview.np.changed ? 'formation-diff-changed' : undefined}>
-                      <th>{t('formation.formSwitch.diffNp')}</th>
-                      <td>{formSwitchPreview.np.before ?? '—'}</td>
-                      <td>{formSwitchPreview.np.after ?? '—'}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              )}
-              <div className="formation-tools">
-                <button
-                  type="button"
-                  className="confirm"
-                  disabled={!formSwitchPreview.hasAnyChange}
-                  onClick={() => {
-                    commit((s) => {
-                      s.formation.slots[active] = applyFormSwitch(s.formation.slots[active], targetFormDescriptor);
-                    });
-                    setFormSwitchTargetId(null);
-                  }}
-                >
-                  {t('formation.formSwitch.confirm')}
-                </button>
-                <button type="button" onClick={() => setFormSwitchTargetId(null)}>
-                  {t('formation.formSwitch.cancel')}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* FLOATING POINTER DRAG GHOST (FGO-style Touch & Mouse Swap) */}
         {pointerDrag && (
           <div
@@ -1934,82 +1921,202 @@ export function FormationEditor({ initial, initialPartyEditor, legacyConfig, reg
             {pointerDrag.label}
           </div>
         )}
-
-        {/* MYSTIC CODE CLEAR IMPACT SUBMODAL */}
-        {mcClearOpen && mcClearImpact && (
-          <div
-            className="formation-submodal-backdrop"
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) setMcClearOpen(false);
-            }}
-          >
-            <div
-              className="mxu-overlay-surface formation-submodal"
-              role="dialog"
-              aria-modal="true"
-              aria-label={t('formation.mysticCodeClear.title')}
-              onMouseDown={(event) => event.stopPropagation()}
-            >
-              <h3>{t('formation.mysticCodeClear.title')}</h3>
-              <p role="alert" className="formation-warning">
-                {t('formation.mysticCodeClear.simulationWarning')}
-              </p>
-              {mcClearImpact.totalAffectedCount === 0 ? (
-                <p className="formation-muted">{t('formation.mysticCodeClear.noAffected')}</p>
-              ) : (
-                <>
-                  <p>{t('formation.mysticCodeClear.affectedSummary', { count: mcClearImpact.totalAffectedCount })}</p>
-                  <ul className="formation-diff-list">
-                    {mcClearImpact.affectedMainActions.map((item, idx) => (
-                      <li key={`main-${idx}`}>
-                        {t('formation.mysticCodeClear.affectedMain', {
-                          wave: item.wave + 1,
-                          turn: item.turn + 1,
-                          step: item.actionIndex + 1,
-                          action: actionCommand(item.action),
-                        })}
-                      </li>
-                    ))}
-                    {mcClearImpact.affectedExtraActions.map((item, idx) => (
-                      <li key={`extra-${idx}`}>
-                        {t('formation.mysticCodeClear.affectedExtra', {
-                          label: item.extraLabel ?? 'extra',
-                          wave: item.wave + 1,
-                          turn: item.turn + 1,
-                          step: item.actionIndex + 1,
-                          action: actionCommand(item.action),
-                        })}
-                      </li>
-                    ))}
-                    {mcClearImpact.affectedConditionalIds.length > 0 && (
-                      <li>
-                        {t('formation.mysticCodeClear.affectedConditional', {
-                          ids: mcClearImpact.affectedConditionalIds.join(', '),
-                        })}
-                      </li>
-                    )}
-                  </ul>
-                </>
-              )}
-              {mcClearImpact.rosterConflictsAfterRemoval.length > 0 && (
-                <p role="alert" className="formation-warning">
-                  {t('formation.mysticCodeClear.conflictsAfter', {
-                    count: mcClearImpact.rosterConflictsAfterRemoval.length,
-                  })}
-                </p>
-              )}
-              <div className="formation-tools">
-                <button type="button" className="confirm" onClick={handleConfirmMcClear}>
-                  {t('formation.mysticCodeClear.confirm')}
-                </button>
-                <button type="button" onClick={() => setMcClearOpen(false)}>
-                  {t('formation.mysticCodeClear.cancel')}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
       </div>
     </ModalPortal>
+
+    {/* FORM SWITCH PREVIEW SUBMODAL (independent ModalDialog at z-[1350] with own focus trap) */}
+    <ModalDialog
+      open={Boolean(formSwitchTargetId !== null && formSwitchPreview && targetFormDescriptor)}
+      onClose={() => setFormSwitchTargetId(null)}
+      ariaLabel={t('formation.formSwitch.title')}
+      zIndexClass="z-[1350]"
+      mobileVariant="sheet"
+      size="xl"
+    >
+      {formSwitchTargetId !== null && formSwitchPreview && targetFormDescriptor && (
+        <>
+          <ModalHeader
+            title={t('formation.formSwitch.title')}
+            onClose={() => setFormSwitchTargetId(null)}
+            closeLabel={t('formation.formSwitch.cancel')}
+          />
+          <ModalBody className="space-y-3 text-sm text-text-primary">
+            <p className="formation-warning">{t('formation.formSwitch.offlineNotice')}</p>
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-text-secondary">
+              <span>{t('formation.formSwitch.targetForm')}</span>
+              <select
+                aria-label={t('formation.formSwitch.targetForm')}
+                value={formSwitchTargetId}
+                onChange={(e) => setFormSwitchTargetId(Number(e.target.value))}
+                className="min-h-[38px] w-full rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-sm text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                {availableForms.map((f) => (
+                  <option key={f.formId} value={f.formId}>
+                    {f.label} ({f.formId === 0 ? t('formation.baseForm') : `ID ${f.formId}`})
+                  </option>
+                ))}
+              </select>
+            </label>
+            {!formSwitchPreview.hasAnyChange ? (
+              <p className="formation-muted">{t('formation.formSwitch.noChange')}</p>
+            ) : (
+              <table className="formation-diff-table">
+                <tbody>
+                  <tr className={formSwitchPreview.portrait.changed ? 'formation-diff-changed' : undefined}>
+                    <th>{t('formation.formSwitch.diffPortrait')}</th>
+                    <td>
+                      {formSwitchPreview.portrait.before ? (
+                        <img className="formation-diff-portrait" src={formSwitchPreview.portrait.before} alt="" />
+                      ) : '—'}
+                    </td>
+                    <td>
+                      {formSwitchPreview.portrait.after ? (
+                        <img className="formation-diff-portrait" src={formSwitchPreview.portrait.after} alt="" />
+                      ) : '—'}
+                    </td>
+                  </tr>
+                  <tr className={formSwitchPreview.rarity.changed ? 'formation-diff-changed' : undefined}>
+                    <th>{t('formation.formSwitch.diffRarity')}</th>
+                    <td>{formSwitchPreview.rarity.before ?? '—'}</td>
+                    <td>{formSwitchPreview.rarity.after ?? '—'}</td>
+                  </tr>
+                  <tr className={formSwitchPreview.cost.changed ? 'formation-diff-changed' : undefined}>
+                    <th>{t('formation.formSwitch.diffCost')}</th>
+                    <td>{formSwitchPreview.cost.before ?? '—'}</td>
+                    <td>{formSwitchPreview.cost.after ?? '—'}</td>
+                  </tr>
+                  <tr className={formSwitchPreview.limitCount.changed ? 'formation-diff-changed' : undefined}>
+                    <th>{t('formation.formSwitch.diffLimitCount')}</th>
+                    <td>{formSwitchPreview.limitCount.before ?? '—'}</td>
+                    <td>{formSwitchPreview.limitCount.after ?? '—'}</td>
+                  </tr>
+                  {formSwitchPreview.skills.map((sk) => (
+                    <tr key={sk.slotIndex} className={sk.changed ? 'formation-diff-changed' : undefined}>
+                      <th>{t('formation.formSwitch.diffSkill', { number: sk.slotIndex + 1 })}</th>
+                      <td>{sk.beforeId ?? '—'}</td>
+                      <td>{sk.afterId ?? '—'}</td>
+                    </tr>
+                  ))}
+                  <tr className={formSwitchPreview.np.changed ? 'formation-diff-changed' : undefined}>
+                    <th>{t('formation.formSwitch.diffNp')}</th>
+                    <td>{formSwitchPreview.np.before ?? '—'}</td>
+                    <td>{formSwitchPreview.np.after ?? '—'}</td>
+                  </tr>
+                </tbody>
+              </table>
+            )}
+          </ModalBody>
+          <ModalFooter>
+            <button
+              type="button"
+              onClick={() => setFormSwitchTargetId(null)}
+              className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-border bg-bg-primary/80 px-4 py-2 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              {t('formation.formSwitch.cancel')}
+            </button>
+            <button
+              type="button"
+              className="confirm inline-flex min-h-[38px] items-center justify-center rounded-xl accent-action px-4 py-2 text-xs font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              disabled={!formSwitchPreview.hasAnyChange}
+              onClick={() => {
+                commit((s) => {
+                  s.formation.slots[active] = applyFormSwitch(s.formation.slots[active], targetFormDescriptor);
+                });
+                setFormSwitchTargetId(null);
+              }}
+            >
+              {t('formation.formSwitch.confirm')}
+            </button>
+          </ModalFooter>
+        </>
+      )}
+    </ModalDialog>
+
+    {/* MYSTIC CODE CLEAR IMPACT SUBMODAL (independent ModalDialog at z-[1350] with own focus trap) */}
+    <ModalDialog
+      open={Boolean(mcClearOpen && mcClearImpact)}
+      onClose={() => setMcClearOpen(false)}
+      role="alertdialog"
+      ariaLabel={t('formation.mysticCodeClear.title')}
+      zIndexClass="z-[1350]"
+      mobileVariant="sheet"
+      size="xl"
+    >
+      {mcClearOpen && mcClearImpact && (
+        <>
+          <ModalHeader
+            title={t('formation.mysticCodeClear.title')}
+            onClose={() => setMcClearOpen(false)}
+            closeLabel={t('formation.mysticCodeClear.cancel')}
+          />
+          <ModalBody className="space-y-3 text-sm text-text-primary">
+            <p role="alert" className="formation-warning">
+              {t('formation.mysticCodeClear.simulationWarning')}
+            </p>
+            {mcClearImpact.totalAffectedCount === 0 ? (
+              <p className="formation-muted">{t('formation.mysticCodeClear.noAffected')}</p>
+            ) : (
+              <>
+                <p>{t('formation.mysticCodeClear.affectedSummary', { count: mcClearImpact.totalAffectedCount })}</p>
+                <ul className="formation-diff-list">
+                  {mcClearImpact.affectedMainActions.map((item, idx) => (
+                    <li key={`main-${idx}`}>
+                      {t('formation.mysticCodeClear.affectedMain', {
+                        wave: item.wave + 1,
+                        turn: item.turn + 1,
+                        step: item.actionIndex + 1,
+                        action: actionCommand(item.action),
+                      })}
+                    </li>
+                  ))}
+                  {mcClearImpact.affectedExtraActions.map((item, idx) => (
+                    <li key={`extra-${idx}`}>
+                      {t('formation.mysticCodeClear.affectedExtra', {
+                        label: item.extraLabel ?? 'extra',
+                        wave: item.wave + 1,
+                        turn: item.turn + 1,
+                        step: item.actionIndex + 1,
+                        action: actionCommand(item.action),
+                      })}
+                    </li>
+                  ))}
+                  {mcClearImpact.affectedConditionalIds.length > 0 && (
+                    <li>
+                      {t('formation.mysticCodeClear.affectedConditional', {
+                        ids: mcClearImpact.affectedConditionalIds.join(', '),
+                      })}
+                    </li>
+                  )}
+                </ul>
+              </>
+            )}
+            {mcClearImpact.rosterConflictsAfterRemoval.length > 0 && (
+              <p role="alert" className="formation-warning">
+                {t('formation.mysticCodeClear.conflictsAfter', {
+                  count: mcClearImpact.rosterConflictsAfterRemoval.length,
+                })}
+              </p>
+            )}
+          </ModalBody>
+          <ModalFooter>
+            <button
+              type="button"
+              onClick={() => setMcClearOpen(false)}
+              className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-border bg-bg-primary/80 px-4 py-2 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              {t('formation.mysticCodeClear.cancel')}
+            </button>
+            <button
+              type="button"
+              className="confirm inline-flex min-h-[38px] items-center justify-center rounded-xl accent-action px-4 py-2 text-xs font-semibold transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              onClick={handleConfirmMcClear}
+            >
+              {t('formation.mysticCodeClear.confirm')}
+            </button>
+          </ModalFooter>
+        </>
+      )}
+    </ModalDialog>
+    </>
   );
 }

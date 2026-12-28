@@ -14,6 +14,7 @@ import {
 import { useAppStore } from '@/stores/appStore';
 import { maaService, controllerErrorMessage } from '@/services/maaService';
 import { androidControllerConfig, isAndroidNativeHost } from '@/fgaa/androidConnection';
+import { useBattleStore } from '@/fgaa/battleStore';
 import { preservesTaskRun } from '@/utils/taskErrors';
 import { ControllerConnectionSupersededError } from '@/utils/controllerErrors';
 import { buildTaskOptionSummary } from '@/services/telemetryService';
@@ -1095,6 +1096,11 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
         if (runnableTasks.length === 0) {
           return failStart(t('taskList.autoConnect.noRunnableTasks'));
+        }
+
+        // Issue #24: Reload fresh battle-library.json from disk if externally modified before building task snapshots.
+        if (projectInterface?.name === 'FGAA') {
+          await useBattleStore.getState().reloadFromDiskIfChanged().catch(() => false);
         }
 
         log.info(`实例 ${targetInstance.name}: 开始执行任务, 数量: ${runnableTasks.length}`);

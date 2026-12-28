@@ -64,7 +64,13 @@ import { create } from 'zustand';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { subscribeWithSelector } from 'zustand/middleware';
 
-import { clearLogsOnBackend, logToStdout, pushLogToBackend } from '@/utils/logStdout';
+import {
+  clearLogsOnBackend,
+  flushPendingLogs,
+  logToStdout,
+  pushLogToBackend,
+  shouldForwardLogToStdout,
+} from '@/utils/logStdout';
 import {
   cacheBackendAppearance,
   cacheBackendLayout,
@@ -262,7 +268,30 @@ function resolveTaskEnabledForController(
   return task.enabled;
 }
 
+const MAX_TRACKED_RES_IDS = 64;
+const MAX_TRACKED_TASK_IDS = 128;
+const MAX_TRACKED_ENTRY_NAMES = 64;
+
+function capRecordEntries<K extends string | number, V>(
+  record: Record<K, V>,
+  maxEntries: number,
+  preserveKeys?: ReadonlySet<string>,
+): Record<K, V> {
+  const keys = Object.keys(record);
+  if (keys.length <= maxEntries) return record;
+  const next = { ...record } as Record<string, V>;
+  let remaining = keys.length;
+  for (const key of keys) {
+    if (remaining <= maxEntries) break;
+    if (preserveKeys?.has(key)) continue;
+    delete next[key];
+    remaining -= 1;
+  }
+  return next as Record<K, V>;
+}
+
 function forwardLogToStdout(message: string) {
+  if (!shouldForwardLogToStdout()) return;
   const plain = message.replace(/<[^>]*>/g, '').trim();
   if (!plain) return;
   logToStdout(plain);
@@ -1892,13 +1921,17 @@ export const useAppStore = create<AppState>()(
         },
       })),
 
-    setInstanceTaskStatus: (instanceId, status) =>
+    setInstanceTaskStatus: (instanceId, status) => {
       set((state) => ({
         instanceTaskStatus: {
           ...state.instanceTaskStatus,
           [instanceId]: status,
         },
-      })),
+      }));
+      if (status === 'Succeeded' || status === 'Failed' || status === 'Stopped') {
+        void flushPendingLogs();
+      }
+    },
 
     beginInstanceStarting: (instanceId) =>
       set((state) => ({
@@ -2532,20 +2565,58 @@ export const useAppStore = create<AppState>()(
     },
 
     clearTaskRunStatus: (instanceId) => {
-      set((state) => ({
-        instanceTaskRunStatus: Object.fromEntries(
+      void flushPendingLogs();
+      set((state) => {
+        const nextInstanceTaskRunStatus = Object.fromEntries(
           Object.entries(state.instanceTaskRunStatus).filter(([id]) => id !== instanceId),
-        ),
-        maaTaskIdMapping: Object.fromEntries(
+        );
+        const removedTaskMapping = state.maaTaskIdMapping[instanceId] ?? {};
+        const nextMaaTaskIdMapping = Object.fromEntries(
           Object.entries(state.maaTaskIdMapping).filter(([id]) => id !== instanceId),
-        ),
-        instancePendingTaskIds: Object.fromEntries(
-          Object.entries(state.instancePendingTaskIds).filter(([id]) => id !== instanceId),
-        ),
-        instanceCurrentTaskIndex: Object.fromEntries(
-          Object.entries(state.instanceCurrentTaskIndex).filter(([id]) => id !== instanceId),
-        ),
-      }));
+        );
+        const remainingTaskIds = new Set<string>();
+        for (const mapping of Object.values(nextMaaTaskIdMapping)) {
+          for (const taskIdKey of Object.keys(mapping)) {
+            remainingTaskIds.add(taskIdKey);
+          }
+        }
+        const otherInstancesBusy =
+          remainingTaskIds.size > 0 ||
+          state.instances.some((inst) => inst.id !== instanceId && inst.isRunning);
+
+        let nextTaskIdToName: Record<number, string>;
+        let nextEntryToTaskName: Record<string, string>;
+        if (!otherInstancesBusy) {
+          nextTaskIdToName = {};
+          nextEntryToTaskName = {};
+        } else {
+          nextTaskIdToName = { ...state.taskIdToName };
+          for (const taskIdKey of Object.keys(removedTaskMapping)) {
+            if (!remainingTaskIds.has(taskIdKey)) {
+              delete nextTaskIdToName[Number(taskIdKey)];
+            }
+          }
+          nextTaskIdToName = capRecordEntries(
+            nextTaskIdToName,
+            MAX_TRACKED_TASK_IDS,
+            remainingTaskIds,
+          );
+          nextEntryToTaskName = capRecordEntries(state.entryToTaskName, MAX_TRACKED_ENTRY_NAMES);
+        }
+
+        return {
+          instanceTaskRunStatus: nextInstanceTaskRunStatus,
+          maaTaskIdMapping: nextMaaTaskIdMapping,
+          instancePendingTaskIds: Object.fromEntries(
+            Object.entries(state.instancePendingTaskIds).filter(([id]) => id !== instanceId),
+          ),
+          instanceCurrentTaskIndex: Object.fromEntries(
+            Object.entries(state.instanceCurrentTaskIndex).filter(([id]) => id !== instanceId),
+          ),
+          taskIdToName: nextTaskIdToName,
+          entryToTaskName: nextEntryToTaskName,
+        };
+      });
     },
 
     clearControllerRuntimeState: (instanceId) => {
@@ -2571,6 +2642,16 @@ export const useAppStore = create<AppState>()(
           state.instanceCurrentTaskId;
         const { [instanceId]: _removedTaskStatus, ...restTaskStatus } = state.instanceTaskStatus;
 
+        const hasOtherActiveControllers = Object.values(restConnectionStatus).some(
+          (status) => status === 'Connected' || status === 'Connecting',
+        );
+        const nextResIdToName = hasOtherActiveControllers
+          ? capRecordEntries(state.resIdToName, MAX_TRACKED_RES_IDS)
+          : {};
+        const nextResBatchInfo = hasOtherActiveControllers
+          ? capRecordEntries(state.resBatchInfo, MAX_TRACKED_RES_IDS)
+          : {};
+
         return {
           ctrlIdToName: nextCtrlIdToName,
           ctrlIdToType: nextCtrlIdToType,
@@ -2579,6 +2660,8 @@ export const useAppStore = create<AppState>()(
           instanceResourceLoaded: restResourceLoaded,
           instanceCurrentTaskId: restCurrentTaskId,
           instanceTaskStatus: restTaskStatus,
+          resIdToName: nextResIdToName,
+          resBatchInfo: nextResBatchInfo,
           instanceScreenshotStreaming: Object.fromEntries(
             Object.entries(state.instanceScreenshotStreaming).filter(([id]) => id !== instanceId),
           ),
@@ -2685,7 +2768,7 @@ export const useAppStore = create<AppState>()(
 
     registerResIdName: (resId, name) =>
       set((state) => ({
-        resIdToName: { ...state.resIdToName, [resId]: name },
+        resIdToName: capRecordEntries({ ...state.resIdToName, [resId]: name }, MAX_TRACKED_RES_IDS),
       })),
 
     registerResBatch: (resIds) =>
@@ -2697,17 +2780,23 @@ export const useAppStore = create<AppState>()(
             isLast: index === resIds.length - 1,
           };
         });
-        return { resBatchInfo: newBatchInfo };
+        return { resBatchInfo: capRecordEntries(newBatchInfo, MAX_TRACKED_RES_IDS) };
       }),
 
     registerTaskIdName: (taskId, name) =>
       set((state) => ({
-        taskIdToName: { ...state.taskIdToName, [taskId]: name },
+        taskIdToName: capRecordEntries(
+          { ...state.taskIdToName, [taskId]: name },
+          MAX_TRACKED_TASK_IDS,
+        ),
       })),
 
     registerEntryTaskName: (entry, name) =>
       set((state) => ({
-        entryToTaskName: { ...state.entryToTaskName, [entry]: name },
+        entryToTaskName: capRecordEntries(
+          { ...state.entryToTaskName, [entry]: name },
+          MAX_TRACKED_ENTRY_NAMES,
+        ),
       })),
 
     getCtrlName: (ctrlId) => get().ctrlIdToName[ctrlId],

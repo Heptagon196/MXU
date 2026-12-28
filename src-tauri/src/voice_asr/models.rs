@@ -19,7 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 pub const HF_OFFICIAL_BASE: &str = "https://huggingface.co";
 pub const HF_MIRROR_BASE: &str = "https://hf-mirror.com";
@@ -498,7 +498,11 @@ pub fn build_model_status(
 
 fn emit_download_event(app: Option<&AppHandle>, evt: &VoiceDownloadProgressEvent) {
     if let Some(handle) = app {
-        let _ = handle.emit(VOICE_DOWNLOAD_PROGRESS_EVENT, evt);
+        let _ = crate::commands::utils::emit_to_webview_if_ready(
+            handle,
+            VOICE_DOWNLOAD_PROGRESS_EVENT,
+            evt.clone(),
+        );
     }
 }
 

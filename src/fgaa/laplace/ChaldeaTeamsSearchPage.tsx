@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { CheckboxInput, formInputClass } from '@/components/FormControls';
 import { settingsSelectClass } from '@/components/settings/SettingsPrimitives';
-import { ModalDialog } from '@/components/ui/Modal';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import type { ProfileAccountSnapshot } from '../ai/accountSnapshot';
 import { buildChaldeaTeamAdaptPrompt } from '../ai/battleGenerationAndTuning';
 import type { FgaConfig } from '../battleLibrary';
@@ -872,27 +872,23 @@ export function ChaldeaTeamsSearchPage({
         onClose={() => setReviewingTeam(null)}
         ariaLabel={t('laplace.teams.card.importBtn')}
         zIndexClass={zIndexClass}
-        backdropClassName="p-3 bg-black/55"
+        mobileVariant="sheet"
         panelClassName="max-w-lg text-xs"
         data-testid="teams-import-review-modal"
       >
         {reviewingTeam && (
           <>
-            <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
-              <h2 className="min-w-0 truncate text-sm font-bold">
-                {String(reviewingTeam.preview.extendedDraft.autoskill_name)}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setReviewingTeam(null)}
-                aria-label={t('laplace.common.close')}
-                className="rounded-lg p-1 text-text-secondary hover:bg-bg-hover"
-              >
-                <X size={16} />
-              </button>
-            </div>
+            <ModalHeader
+              title={
+                <span className="block truncate">
+                  {String(reviewingTeam.preview.extendedDraft.autoskill_name)}
+                </span>
+              }
+              onClose={() => setReviewingTeam(null)}
+              closeLabel={t('laplace.common.close')}
+            />
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
+            <ModalBody className="space-y-3">
               {reviewingTeam.preview.nonEquivalentItems.length > 0 && (
                 <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-1">
                   <div className="font-bold text-amber-700 dark:text-amber-300">
@@ -916,13 +912,13 @@ export function ChaldeaTeamsSearchPage({
                   {reviewingTeam.preview.autoskillCmd || t('laplace.writeback.cmdBlocked')}
                 </pre>
               </div>
-            </div>
+            </ModalBody>
 
-            <div className="flex shrink-0 justify-end gap-2 border-t border-border px-4 py-3">
+            <ModalFooter>
               <button
                 type="button"
                 onClick={() => setReviewingTeam(null)}
-                className="rounded-lg border border-border bg-bg-primary px-3 py-1.5"
+                className="inline-flex min-h-[36px] items-center rounded-xl border border-border bg-bg-primary px-3.5 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 {t('laplace.writeback.close')}
               </button>
@@ -930,11 +926,11 @@ export function ChaldeaTeamsSearchPage({
                 type="button"
                 data-testid="teams-import-confirm-btn"
                 onClick={handleConfirmImport}
-                className="rounded-lg accent-action px-4 py-1.5 font-bold"
+                className="inline-flex min-h-[36px] items-center rounded-xl accent-action px-4 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 {t('laplace.writeback.savePhase3')}
               </button>
-            </div>
+            </ModalFooter>
           </>
         )}
       </ModalDialog>

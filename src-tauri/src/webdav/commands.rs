@@ -11,7 +11,6 @@ use crate::webdav::{
     WebDavSyncStatusEvent, WebDavTestConnectionInput, WebDavUnbindInput, WebDavUnbindResult,
     WebDavUploadBackupSnapshotInput, WEBDAV_SYNC_EVENT,
 };
-use tauri::Emitter;
 
 async fn resolve_root() -> Result<std::path::PathBuf, String> {
     tokio::task::spawn_blocking(storage_root)
@@ -26,7 +25,7 @@ fn emit_status(app: &tauri::AppHandle, phase: &str, detail: Option<String>, spac
         space_id,
         timestamp: chrono::Utc::now().to_rfc3339(),
     };
-    let _ = app.emit(WEBDAV_SYNC_EVENT, evt);
+    let _ = crate::commands::utils::emit_to_webview_if_ready(app, WEBDAV_SYNC_EVENT, evt);
 }
 
 #[tauri::command]

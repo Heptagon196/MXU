@@ -717,7 +717,7 @@ test('Wiki Localization Drawer, Plaza Filters, Servant List Community Badge, Dow
   // 5. Open Servant 406200 Detail -> click 社区汉化 -> 下载本从者汉化 -> ServantLocalizationDownloadModal
   await page.getByText('阿瓦隆的旅人').first().click();
   await page.getByRole('button', { name: '社区汉化' }).first().click();
-  await page.getByRole('button', { name: '下载本从者汉化' }).first().click();
+  await page.getByRole('menuitem', { name: '下载本从者汉化' }).first().click();
 
   await expect(page.getByTestId('servant-localization-download-modal')).toBeVisible();
   await expect(page.getByTestId('servant-loc-candidates')).toBeVisible();

@@ -246,7 +246,7 @@ export const partyEditorZhCN = {
         jumpToIssue: '定位',
         liveCapabilitiesOk: '条件分支所引用的判断对象均支持实战核验，已满足宿主运行时要求。',
         liveCapabilitiesMissing: '存在 {{count}} 项仅支持模拟／样例的条件，不能直接用于实战。',
-        hostRuntimeReady: '宿主运行时就绪（扩展助战／P0 条件战斗已通过校验，可直接下发运行）',
+        hostRuntimeReady: '宿主运行时就绪（扩展助战与条件战斗已通过校验，可直接运行）',
       },
     },
     tabs: {

@@ -18,12 +18,76 @@ use maa_framework::toolkit::Toolkit;
 use maa_framework::MaaStatus;
 
 use super::callback_lifecycle::CallbackGuard;
-use super::run_completion::TaskOutcome;
 use super::types::{
-    AdbDevice, ConnectionStatus, ControllerConfig, GamescopeInstance, MaaState, TaskStatus,
-    VersionCheckResult, Win32Window,
+    AdbDevice, ConnectionStatus, ControllerConfig, GamescopeInstance, MaaState, NativeTaskSnapshot,
+    TaskStatus, VersionCheckResult, Win32Window,
 };
-use super::utils::{emit_callback_event, get_maafw_dir, dispatch_task_callback, normalize_path};
+#[cfg(not(target_os = "android"))]
+use super::utils::get_maafw_dir;
+use super::utils::{
+    dispatch_task_callback, emit_callback_event, normalize_path, resolve_maa_agent_binary_path,
+};
+
+/// Desktop `MaaResource` OCR execution provider selection (`FGAA_OCR_PROVIDER`).
+/// Defaults to CPU on Desktop to avoid DirectML's ~294 MiB permanent D3D12 leak and
+/// slower cold OCR session initialization on Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_os = "android", allow(dead_code))]
+pub(crate) enum DesktopOcrProvider {
+    Cpu,
+    Auto,
+    DirectMl,
+}
+
+#[cfg_attr(target_os = "android", allow(dead_code))]
+pub(crate) fn parse_desktop_ocr_provider(raw: Option<&str>) -> DesktopOcrProvider {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("auto") => DesktopOcrProvider::Auto,
+        Some("directml") | Some("dml") => DesktopOcrProvider::DirectMl,
+        Some("cpu") | Some("") | None => DesktopOcrProvider::Cpu,
+        Some(other) => {
+            warn!(
+                "Unrecognized FGAA_OCR_PROVIDER='{}'; defaulting desktop MaaResource OCR provider to CPU",
+                other
+            );
+            DesktopOcrProvider::Cpu
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn resolve_desktop_ocr_provider() -> DesktopOcrProvider {
+    let raw = std::env::var("FGAA_OCR_PROVIDER").ok();
+    parse_desktop_ocr_provider(raw.as_deref())
+}
+
+/// Configure `MaaResource` OCR inference execution provider before `post_bundle` on Desktop.
+/// Leaves Android completely unchanged.
+pub(crate) fn configure_desktop_resource_ocr_provider(resource: &Resource) {
+    #[cfg(not(target_os = "android"))]
+    {
+        let provider = resolve_desktop_ocr_provider();
+        let result = match provider {
+            DesktopOcrProvider::Cpu => resource.use_cpu(),
+            DesktopOcrProvider::Auto => resource.use_auto_ep(),
+            DesktopOcrProvider::DirectMl => resource.use_directml(0),
+        };
+        match result {
+            Ok(()) => info!(
+                "Configured desktop MaaResource OCR execution provider: {:?}",
+                provider
+            ),
+            Err(e) => warn!(
+                "Failed to configure desktop MaaResource OCR execution provider {:?} (continuing with default): {}",
+                provider, e
+            ),
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = resource;
+    }
+}
 
 /// MaaFramework 最小支持版本
 const MIN_MAAFW_VERSION: &str = "5.12.1";
@@ -343,13 +407,16 @@ fn update_instance_controller(
         let old_config = instance.controller_config.clone();
         if !matches!(new_config, ControllerConfig::AndroidNative { .. }) {
             instance.revoke_native_input();
+            instance.android_native_backend = None;
         }
         let old_subscribers = instance
             .controller_subscribers
             .replace(Arc::clone(&subscribers));
         let old_controller = instance.controller.replace(controller);
+        instance.cached_png_frame.clear();
         instance.controller_config = Some(new_config.clone());
         let old_tasker = instance.tasker.take();
+        instance.needs_cache_clear = false;
 
         // Subscription changes and instance replacement/destroy share the instances lock.
         if let Some(old_subscribers) = old_subscribers {
@@ -496,6 +563,8 @@ fn prepare_win32_child_session(
         // and its bound Tasker before opening another session, including on retries.
         instance.controller_config = None;
         instance.controller_subscribers = None;
+        instance.cached_png_frame.clear();
+        instance.needs_cache_clear = false;
         (instance.controller.take(), instance.tasker.take())
     };
     drop(old_tasker);
@@ -572,10 +641,12 @@ fn publish_controller_connection(
 /// Single-flight lock so lazy preheat and explicit connect/run never race on `maa_init`.
 static MAA_INIT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// 初始化 MaaFramework
-/// 如果提供 lib_dir 则使用该路径，否则自动从 exe 目录/maafw 加载
-#[tauri::command]
-pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, lib_dir: Option<String>) -> Result<String, String> {
+/// 初始化 MaaFramework 的内部可复用实现（幂等，受 `MAA_INIT_LOCK` 保护，供冷启动自动初始化调用）
+pub(crate) async fn maa_init_impl(
+    app: &tauri::AppHandle,
+    state: Arc<MaaState>,
+    lib_dir: Option<String>,
+) -> Result<String, String> {
     let _init_guard = MAA_INIT_LOCK.lock().await;
     let init_start = Instant::now();
     crate::startup_metrics::mark("maa_init_start", None);
@@ -584,7 +655,7 @@ pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, li
     #[cfg(target_os = "android")]
     let default_directory = match crate::automation_component::resolve_active_maafw_dir() {
         Some(dir) => dir,
-        None => crate::fgaa_android_runtime::library_directory(&app).await?,
+        None => crate::fgaa_android_runtime::library_directory(app).await?,
     };
     #[cfg(not(target_os = "android"))]
     let default_directory = match crate::automation_component::resolve_active_maafw_dir() {
@@ -604,7 +675,7 @@ pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, li
             lib_path.display()
         );
         error!("{}", err);
-        crate::host_readiness::set_maa_state(Some(&app), "missing", Some(err.clone()));
+        crate::host_readiness::set_maa_state(Some(app), "missing", Some(err.clone()));
         return Err(err);
     }
 
@@ -654,7 +725,7 @@ pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, li
             dll_path.display()
         );
         error!("{}", err);
-        crate::host_readiness::set_maa_state(Some(&app), "missing", Some(err.clone()));
+        crate::host_readiness::set_maa_state(Some(app), "missing", Some(err.clone()));
         crate::startup_metrics::record_span(
             "maa_init_done",
             init_start.elapsed().as_millis() as u64,
@@ -670,7 +741,7 @@ pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, li
         if effective_dir.join("libopencv_world4.so").is_file() {
             if let Err(err) = crate::automation_component::preload_android_maa_dependencies(&effective_dir) {
                 error!("{}", err);
-                crate::host_readiness::set_maa_state(Some(&app), "error", Some(err.clone()));
+                crate::host_readiness::set_maa_state(Some(app), "error", Some(err.clone()));
                 return Err(err);
             }
         }
@@ -679,7 +750,7 @@ pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, li
         }
     }
 
-    crate::host_readiness::set_maa_state(Some(&app), "loading", None);
+    crate::host_readiness::set_maa_state(Some(app), "loading", None);
     let load_start = Instant::now();
     let already_loaded = match maa_framework::load_library(&dll_path) {
         Ok(()) => {
@@ -699,7 +770,7 @@ pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, li
                 );
                 crate::commands::system::set_vcredist_missing(true);
             }
-            crate::host_readiness::set_maa_state(Some(&app), "error", Some(e.clone()));
+            crate::host_readiness::set_maa_state(Some(app), "error", Some(e.clone()));
             crate::startup_metrics::record_span(
                 "maa_init_done",
                 init_start.elapsed().as_millis() as u64,
@@ -722,10 +793,20 @@ pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, li
     if let Err(e) = Toolkit::init_option(&user_path_str, "{}") {
         warn!("Failed to init toolkit option: {}", e);
     }
+    // P0-0: Disable encoded recognition image caching in MaaFramework Tasker history.
+    // All recognition detail callers pass raw=null/draws=null; warn and continue for older binaries.
+    if let Err(e) = maa_framework::set_reco_image_cache_bytes(0) {
+        warn!(
+            "Failed to disable MaaFramework recognition image cache bytes (continuing for older binaries): {}",
+            e
+        );
+    }
+    // P1: Asynchronously prune closed rotated MaaFW log archives (rate-limited).
+    super::file_ops::maybe_schedule_maafw_log_prune_async();
     let toolkit_ms = toolkit_start.elapsed().as_millis() as u64;
 
     let version = maa_framework::maa_version().to_string();
-    crate::host_readiness::set_maa_state(Some(&app), "ready", None);
+    crate::host_readiness::set_maa_state(Some(app), "ready", None);
     crate::startup_metrics::record_span(
         "maa_init_done",
         init_start.elapsed().as_millis() as u64,
@@ -736,6 +817,17 @@ pub async fn maa_init(app: tauri::AppHandle, state: State<'_, Arc<MaaState>>, li
     info!("maa_init success, version: {}", version);
 
     Ok(version)
+}
+
+/// 初始化 MaaFramework
+/// 如果提供 lib_dir 则使用该路径，否则自动从 exe 目录/maafw 加载
+#[tauri::command]
+pub async fn maa_init(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<MaaState>>,
+    lib_dir: Option<String>,
+) -> Result<String, String> {
+    maa_init_impl(&app, Arc::clone(state.inner()), lib_dir).await
 }
 
 /// 设置资源目录
@@ -1033,22 +1125,37 @@ pub async fn maa_find_gamescope_instances(
 // 实例管理命令
 // ============================================================================
 
+/// 幂等确保 `state.instances` 中存在 `instance_id` 条目（冷启动或外部 Agent 访问时避免 `Instance not found`）
+pub(crate) fn ensure_instance_exists(state: &MaaState, instance_id: &str) -> Result<(), String> {
+    let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
+    if !instances.contains_key(instance_id) {
+        instances.insert(
+            instance_id.to_string(),
+            super::types::InstanceRuntime::default(),
+        );
+        info!("ensure_instance_exists: created instance '{}'", instance_id);
+    }
+    Ok(())
+}
+
+/// 冷启动保障：按需初始化 MaaFramework 动态库，并幂等确保 `instance_id` 存在于 `state.instances` 中。
+pub(crate) async fn ensure_maa_ready_and_instance(
+    app: &tauri::AppHandle,
+    state: &Arc<MaaState>,
+    instance_id: &str,
+) -> Result<(), String> {
+    if ensure_maa_loaded().is_err() {
+        maa_init_impl(app, Arc::clone(state), None).await?;
+    }
+    ensure_instance_exists(state, instance_id)?;
+    Ok(())
+}
+
 /// 创建实例（幂等操作，实例已存在时直接返回成功）
 #[tauri::command]
 pub fn maa_create_instance(state: State<Arc<MaaState>>, instance_id: String) -> Result<(), String> {
     info!("maa_create_instance called, instance_id: {}", instance_id);
-
-    let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
-
-    if instances.contains_key(&instance_id) {
-        debug!("maa_create_instance: instance already exists, returning success");
-        return Ok(());
-    }
-
-    instances.insert(
-        instance_id.clone(),
-        super::types::InstanceRuntime::default(),
-    );
+    ensure_instance_exists(&state, &instance_id)?;
     info!("maa_create_instance success, instance_id: {}", instance_id);
     Ok(())
 }
@@ -1070,6 +1177,7 @@ fn destroy_instance(state: &MaaState, instance_id: &str) -> Result<(), String> {
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
         let removed = instances.remove(instance_id);
         if let Some(instance) = &removed {
+            instance.cached_png_frame.clear();
             state.screenshot_service.remove_instance(instance_id);
             // Retire the old completion worker before this ID can be reused.
             instance.run_completion.retire();
@@ -1187,7 +1295,22 @@ pub async fn connect_controller_impl(
     };
     // Establish identity before spawning: destroy/recreate or a later request must
     // invalidate this attempt even if its blocking worker has not started yet.
+    let controller_actually_changed = state_arc
+        .instances
+        .lock()
+        .ok()
+        .map_or(true, |instances| {
+            let Some(inst) = instances.get(&instance_id) else {
+                return true;
+            };
+            !inst.controller_connected() || inst.controller_config.as_ref() != Some(&config)
+        });
     let request = begin_controller_connection(&state_arc, &instance_id)?;
+    if controller_actually_changed {
+        if let Some(rt) = crate::agent_console::shared_runtime() {
+            rt.arbiter.on_connection_generation_changed(&instance_id);
+        }
+    }
     let connection_gate = if is_child_session {
         None
     } else {
@@ -1238,8 +1361,11 @@ pub async fn connect_controller_impl(
                 if owner_id != &instance_id {
                     let previous = instances.get_mut(owner_id).ok_or("Instance not found")?;
                     previous.tasker = None;
+                    previous.needs_cache_clear = false;
                     previous.controller = None;
+                    previous.cached_png_frame.clear();
                     previous.controller_config = None;
+                    previous.android_native_backend = None;
                 }
             }
             drop(instances);
@@ -1339,7 +1465,12 @@ pub async fn connect_controller_impl(
         let controller = match &config {
             ControllerConfig::AndroidNative { .. } => {
                 #[cfg(target_os = "android")]
-                { Controller::new_android_native(native_config.as_ref().ok_or("Native controller configuration unavailable")?)
+                { Controller::new_android_native(
+                    native_config
+                        .as_ref()
+                        .map(|(cfg, _)| cfg)
+                        .ok_or("Native controller configuration unavailable")?,
+                )
                     .map_err(|error| error.to_string())? }
                 #[cfg(not(target_os = "android"))]
                 { return Err("Android native controller requires Android".into()); }
@@ -1358,9 +1489,8 @@ pub async fn connect_controller_impl(
                 let input = input_methods
                     .parse::<u64>()
                     .map_err(|e| format!("Invalid input_methods '{}': {}", input_methods, e))?;
-                let agent_path = get_maafw_dir()
-                    .map(|p| p.join("MaaAgentBinary").to_string_lossy().to_string())
-                    .unwrap_or_else(|_| "./MaaAgentBinary".to_string());
+                let loaded_lib_dir = state_arc.lib_dir.lock().ok().and_then(|g| g.clone());
+                let agent_path = resolve_maa_agent_binary_path(loaded_lib_dir.as_deref());
 
                 AdbControllerBuilder::new(adb_path, address)
                     .screencap_methods(
@@ -1601,6 +1731,19 @@ pub async fn connect_controller_impl(
             &request,
             on_event,
         )?;
+        #[cfg(target_os = "android")]
+        if let Some((_, backend)) = native_config {
+            if let Ok(mut instances) = state_arc.instances.lock() {
+                if let Some(instance) = instances.get_mut(&instance_id) {
+                    if matches!(
+                        instance.controller_config,
+                        Some(ControllerConfig::AndroidNative { .. })
+                    ) {
+                        instance.android_native_backend = backend;
+                    }
+                }
+            }
+        }
         let conn_id = controller.post_connection().map_err(|e| e.to_string())?;
         if poolable {
             publish_controller_connection(
@@ -1627,6 +1770,7 @@ pub async fn connect_controller_impl(
                     if let Some(subscribers) = instance.controller_subscribers.take() {
                         subscribers.unsubscribe(&cleanup_instance_id);
                     }
+                    instance.cached_png_frame.clear();
                 }
             }
         }
@@ -1647,6 +1791,42 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
+
+    #[test]
+    fn ensure_instance_exists_is_idempotent_on_cold_empty_state() {
+        let state = MaaState::default();
+        assert!(state.instances.lock().unwrap().is_empty());
+
+        super::ensure_instance_exists(&state, "default").unwrap();
+        assert!(state.instances.lock().unwrap().contains_key("default"));
+
+        // Mutate existing instance state and verify a second call does not overwrite it.
+        state
+            .instances
+            .lock()
+            .unwrap()
+            .get_mut("default")
+            .unwrap()
+            .controller_config = Some(ControllerConfig::AndroidNative {
+            capture_session: 7,
+            display_short_side: None,
+        });
+
+        super::ensure_instance_exists(&state, "default").unwrap();
+        assert_eq!(
+            state
+                .instances
+                .lock()
+                .unwrap()
+                .get("default")
+                .unwrap()
+                .controller_config,
+            Some(ControllerConfig::AndroidNative {
+                capture_session: 7,
+                display_short_side: None,
+            })
+        );
+    }
 
     #[test]
     fn new_controller_request_unsubscribes_and_cancels_previous_request() {
@@ -1852,6 +2032,127 @@ mod tests {
             Err("MaaFramework library not loaded".to_string())
         );
     }
+
+    #[test]
+    fn desktop_ocr_provider_parsing_defaults_to_cpu_and_handles_overrides() {
+        use super::{parse_desktop_ocr_provider, DesktopOcrProvider};
+
+        assert_eq!(parse_desktop_ocr_provider(None), DesktopOcrProvider::Cpu);
+        assert_eq!(parse_desktop_ocr_provider(Some("")), DesktopOcrProvider::Cpu);
+        assert_eq!(
+            parse_desktop_ocr_provider(Some("   ")),
+            DesktopOcrProvider::Cpu
+        );
+        assert_eq!(
+            parse_desktop_ocr_provider(Some("cpu")),
+            DesktopOcrProvider::Cpu
+        );
+        assert_eq!(
+            parse_desktop_ocr_provider(Some("CPU")),
+            DesktopOcrProvider::Cpu
+        );
+        assert_eq!(
+            parse_desktop_ocr_provider(Some("auto")),
+            DesktopOcrProvider::Auto
+        );
+        assert_eq!(
+            parse_desktop_ocr_provider(Some(" Auto ")),
+            DesktopOcrProvider::Auto
+        );
+        assert_eq!(
+            parse_desktop_ocr_provider(Some("directml")),
+            DesktopOcrProvider::DirectMl
+        );
+        assert_eq!(
+            parse_desktop_ocr_provider(Some("DirectML")),
+            DesktopOcrProvider::DirectMl
+        );
+        assert_eq!(
+            parse_desktop_ocr_provider(Some("dml")),
+            DesktopOcrProvider::DirectMl
+        );
+        assert_eq!(
+            parse_desktop_ocr_provider(Some("unknown_provider")),
+            DesktopOcrProvider::Cpu
+        );
+    }
+
+    #[test]
+    fn cached_png_slot_hits_on_unchanged_frame_misses_on_change_and_clears_on_destroy() {
+        use crate::commands::types::CachedPngSlot;
+
+        let slot = CachedPngSlot::default();
+        let encode_calls = AtomicUsize::new(0);
+        let mut frame = vec![0x11u8; 4 * 3 * 3]; // 4x3 CV_8UC3 (type 16)
+
+        // First call encodes and caches.
+        let png1 = slot
+            .get_or_encode_with(Some((4, 3, 3, 16, &frame)), || {
+                let n = encode_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(vec![0x89, b'P', b'N', b'G', n as u8])
+            })
+            .unwrap();
+        assert_eq!(png1, vec![0x89, b'P', b'N', b'G', 1]);
+        assert_eq!(encode_calls.load(Ordering::SeqCst), 1);
+        assert!(slot.is_populated());
+
+        // Second call with identical raw pixels hits cache without invoking encoder.
+        let png2 = slot
+            .get_or_encode_with(Some((4, 3, 3, 16, &frame)), || {
+                encode_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![0x89, b'P', b'N', b'G', 99])
+            })
+            .unwrap();
+        assert_eq!(png2, png1);
+        assert_eq!(encode_calls.load(Ordering::SeqCst), 1);
+
+        // Mutating a single byte invalidates fingerprint and triggers re-encode (replacing the single slot).
+        frame[17] ^= 0x01;
+        let png3 = slot
+            .get_or_encode_with(Some((4, 3, 3, 16, &frame)), || {
+                let n = encode_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(vec![0x89, b'P', b'N', b'G', n as u8])
+            })
+            .unwrap();
+        assert_eq!(png3, vec![0x89, b'P', b'N', b'G', 2]);
+        assert_eq!(encode_calls.load(Ordering::SeqCst), 2);
+
+        // Changing dimensions/type with same bytes also triggers a miss.
+        let png4 = slot
+            .get_or_encode_with(Some((3, 4, 3, 16, &frame)), || {
+                let n = encode_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(vec![0x89, b'P', b'N', b'G', n as u8])
+            })
+            .unwrap();
+        assert_eq!(png4, vec![0x89, b'P', b'N', b'G', 3]);
+        assert_eq!(encode_calls.load(Ordering::SeqCst), 3);
+
+        // Raw buffer unavailable falls back cleanly to encoder and clears stale entry.
+        let png5 = slot
+            .get_or_encode_with(None, || {
+                let n = encode_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(vec![0x89, b'P', b'N', b'G', n as u8])
+            })
+            .unwrap();
+        assert_eq!(png5, vec![0x89, b'P', b'N', b'G', 4]);
+        assert_eq!(encode_calls.load(Ordering::SeqCst), 4);
+        assert!(!slot.is_populated());
+
+        // Clearing via destroy_instance removes cached PNG for that instance.
+        let state = MaaState::default();
+        state
+            .instances
+            .lock()
+            .unwrap()
+            .insert("inst-png".into(), InstanceRuntime::default());
+        let instance_slot = Arc::clone(&state.instances.lock().unwrap()["inst-png"].cached_png_frame);
+        let _ = instance_slot
+            .get_or_encode_with(Some((4, 3, 3, 16, &frame)), || Ok(vec![1, 2, 3]))
+            .unwrap();
+        assert!(instance_slot.is_populated());
+        destroy_instance(&state, "inst-png").unwrap();
+        assert!(!instance_slot.is_populated());
+    }
 }
 
 /// 连接控制器（异步，通过回调通知完成状态）
@@ -1887,18 +2188,43 @@ pub async fn maa_connect_controller(
 
 /// 获取连接状态（通过 MaaControllerConnected API 查询）
 #[tauri::command]
-pub fn maa_get_connection_status(
-    state: State<Arc<MaaState>>,
+pub async fn maa_get_connection_status(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<MaaState>>,
     instance_id: String,
 ) -> Result<ConnectionStatus, String> {
-    let instances = state.instances.lock().map_err(|e| e.to_string())?;
-    let instance = instances.get(&instance_id).ok_or("Instance not found")?;
-
-    if instance.controller_connected() {
-        Ok(ConnectionStatus::Connected)
-    } else {
-        Ok(ConnectionStatus::Disconnected)
+    #[cfg(target_os = "android")]
+    {
+        if let Err(error) = crate::fgaa_android_host::maybe_rebind_rotated_android_native(
+            &app,
+            state.inner(),
+            &instance_id,
+        )
+        .await
+        {
+            debug!(
+                "Android rotated native capture rebind deferred for {}: {}",
+                instance_id, error
+            );
+        }
     }
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
+
+    let state = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        let instances = state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances.get(&instance_id).ok_or("Instance not found")?;
+
+        if instance.controller_connected() {
+            Ok(ConnectionStatus::Connected)
+        } else {
+            instance.cached_png_frame.clear();
+            Ok(ConnectionStatus::Disconnected)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ============================================================================
@@ -1924,12 +2250,19 @@ pub fn load_resource_impl(
     // 创建或获取资源
     if instance.resource.is_none() {
         let res = Resource::new().map_err(|e| e.to_string())?;
+        configure_desktop_resource_ocr_provider(&res);
 
         // 注册回调
         let on_event_clone = on_event.clone();
         let lifetime = instance.callback_lifetime.clone();
+        let suppress_reload_events = Arc::clone(&instance.suppress_resource_reload_events);
         res.add_sink(move |msg, detail| {
             if lifetime.is_active() {
+                if suppress_reload_events.load(Ordering::Acquire)
+                    && msg.starts_with("Resource.Loading.")
+                {
+                    return;
+                }
                 on_event_clone(msg, detail);
             }
         })
@@ -1951,6 +2284,7 @@ pub fn load_resource_impl(
 
     let resource = instance.resource.as_ref().unwrap();
     let mut res_ids = Vec::new();
+    let mut posted_paths = Vec::new();
     let mut ocr_already_present = false;
 
     for path in paths {
@@ -1963,6 +2297,9 @@ pub fn load_resource_impl(
             Ok(job) => {
                 info!("Posted resource bundle: {} -> id: {}", normalized, job.id);
                 res_ids.push(job.id);
+                if job.id != 0 {
+                    posted_paths.push(normalized);
+                }
             }
             Err(e) => {
                 warn!("Failed to post resource bundle {}: {}", normalized, e);
@@ -1992,6 +2329,9 @@ pub fn load_resource_impl(
             ocr_str, job.id
         );
         res_ids.push(job.id);
+        if job.id != 0 {
+            posted_paths.push(ocr_str);
+        }
     }
 
     // Layer any installed optional regional OCR models (ja_jp, ko_kr, zh_tw, en_us) on top.
@@ -2004,6 +2344,9 @@ pub fn load_resource_impl(
                     regional_str, job.id
                 );
                 res_ids.push(job.id);
+                if job.id != 0 {
+                    posted_paths.push(regional_str);
+                }
             }
             Err(e) => {
                 warn!(
@@ -2013,6 +2356,8 @@ pub fn load_resource_impl(
             }
         }
     }
+
+    instance.record_loaded_resource_bundles(&posted_paths);
 
     Ok(res_ids)
 }
@@ -2091,7 +2436,10 @@ pub fn maa_destroy_resource(
     // 销毁旧的资源
     instance.ensure_tasker_idle()?;
     instance.tasker = None;
+    instance.needs_cache_clear = false;
+    instance.needs_ocr_eviction = false;
     instance.resource = None;
+    instance.loaded_resource_bundle_paths.clear();
 
     Ok(())
 }
@@ -2147,15 +2495,19 @@ pub(crate) fn run_task_with_policy(
     selected_task_id: Option<&str>,
     require_idle: bool,
 ) -> Result<i64, String> {
-    let completion = {
+    let (completion, resource_loaded) = {
         let instances = state.instances.lock().map_err(|e| e.to_string())?;
-        Arc::clone(
-            &instances
-                .get(instance_id)
-                .ok_or("Instance not found")?
-                .run_completion,
+        let instance = instances.get(instance_id).ok_or("Instance not found")?;
+        (
+            Arc::clone(&instance.run_completion),
+            instance.resource.as_ref().is_some_and(|r| r.loaded()),
         )
     };
+    if !resource_loaded {
+        // Issue #23: Auto lazy-load MAA Resource Bundle when an instance has connected
+        // (e.g. cold-start Android overlay connect) without loading resources yet.
+        super::maa_agent::auto_prewarm_resource_for_instance(app, state, instance_id, None)?;
+    }
     loop {
         let start_permit =
             super::utils::acquire_task_start(state, app, instance_id, &completion, require_idle)?;
@@ -2164,6 +2516,9 @@ pub(crate) fn run_task_with_policy(
         let instance = instances.get_mut(instance_id).ok_or("INSTANCE_REPLACED")?;
         if !Arc::ptr_eq(&instance.run_completion, &completion) {
             return Err("INSTANCE_REPLACED".to_string());
+        }
+        if instance.stop_in_progress || completion.submission_cancelled() {
+            return Err("TASKER_STOPPING".to_string());
         }
         if instance.has_abandoned_queue() {
             let finishing = instance.begin_stop();
@@ -2197,6 +2552,7 @@ pub(crate) fn run_task_with_policy(
                     "[run_task] Existing tasker is not initialized, discarding and rebuilding..."
                 );
                 instance.tasker = None;
+                instance.needs_cache_clear = false;
             }
 
             let tasker = Tasker::new().map_err(|e| e.to_string())?;
@@ -2259,8 +2615,11 @@ pub(crate) fn run_task_with_policy(
             let previous = std::mem::take(&mut instance.task_run_state);
             instance.task_run_state.fgaa_cancelled_ids = previous.fgaa_cancelled_ids;
             instance.task_run_state.user_cancelled_ids = previous.user_cancelled_ids;
+            instance.task_run_state.trim_cancelled_ids();
             instance.task_ids.clear();
+            instance.task_entries.clear();
         }
+        instance.record_task_submitted(task_id, entry);
         if !instance.task_ids.contains(&task_id) {
             instance.task_ids.push(task_id);
         }
@@ -2298,9 +2657,9 @@ pub(crate) fn run_task_with_policy(
 /// 运行单个任务
 /// 返回任务 ID，前端通过监听 maa-callback 事件获取完成状态
 #[tauri::command]
-pub fn maa_run_task(
+pub async fn maa_run_task(
     app: tauri::AppHandle,
-    state: State<Arc<MaaState>>,
+    state: State<'_, Arc<MaaState>>,
     instance_id: String,
     entry: String,
     pipeline_override: String,
@@ -2308,17 +2667,38 @@ pub fn maa_run_task(
 ) -> Result<i64, String> {
     ensure_maa_loaded()?;
     info!("maa_run_task called, entry: {}", entry);
+    #[cfg(target_os = "android")]
+    {
+        if let Err(error) = crate::fgaa_android_host::maybe_rebind_rotated_android_native(
+            &app,
+            state.inner(),
+            &instance_id,
+        )
+        .await
+        {
+            debug!(
+                "Android rotated native capture rebind before run_task deferred for {}: {}",
+                instance_id, error
+            );
+        }
+    }
+    let state = Arc::clone(state.inner());
     let app_clone = app.clone();
-    let result = run_task_impl(
-        &app,
-        &state,
-        &instance_id,
-        &entry,
-        &pipeline_override,
-        selected_task_id.as_deref(),
-    );
+    let emit_instance_id = instance_id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        run_task_impl(
+            &app,
+            &state,
+            &instance_id,
+            &entry,
+            &pipeline_override,
+            selected_task_id.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     if result.is_ok() {
-        super::utils::emit_state_changed(&app_clone, &instance_id, "task-started");
+        super::utils::emit_state_changed(&app_clone, &emit_instance_id, "task-started");
     }
     result
 }
@@ -2332,49 +2712,37 @@ pub fn maa_get_task_status(
 ) -> Result<TaskStatus, String> {
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(&instance_id).ok_or("Instance not found")?;
-    if instance.task_run_state.user_cancelled_ids.contains(&task_id) {
-        return Ok(TaskStatus::Stopped);
-    }
-    if instance.task_run_state.fgaa_cancelled_ids.contains(&task_id) {
-        return Ok(TaskStatus::Failed);
-    }
-    let tasker = instance.tasker.as_ref().ok_or("Tasker not created")?;
-
-    // Older libraries report a cancelled task as Succeeded in get_task_detail.
-    if instance.task_results.get(&task_id) == Some(&TaskOutcome::Cancelled) {
-        return Ok(TaskStatus::Cancelled);
-    }
-    let detail = tasker
-        .get_task_detail(task_id)
-        .map_err(|e| e.to_string())?;
-    let status = detail.as_ref().map(|d| d.status)
-        .unwrap_or(MaaStatus::INVALID);
-
-    let result = match status {
-        MaaStatus::PENDING => TaskStatus::Pending,
-        MaaStatus::RUNNING => TaskStatus::Running,
-        MaaStatus::SUCCEEDED if detail.as_ref().is_some_and(|d|
-            crate::fgaa_queue::is_fgaa_entry(&d.entry) && !crate::fgaa_queue::completed(d)
-        ) => TaskStatus::Failed,
-        MaaStatus::SUCCEEDED => TaskStatus::Succeeded,
-        MaaStatus::CANCELLED => TaskStatus::Cancelled,
-        _ => TaskStatus::Failed,
-    };
-
-    Ok(result)
+    instance.resolve_task_status_with(task_id, || {
+        let tasker = instance.tasker.as_ref().ok_or("Tasker not created")?;
+        let detail = tasker
+            .get_task_detail(task_id)
+            .map_err(|e| e.to_string())?;
+        Ok(detail.as_ref().map(NativeTaskSnapshot::from_detail))
+    })
 }
 
-/// 停止任务
-/// 停止任务的内部实现（可从 Tauri 命令和 HTTP 处理器共享调用）
-pub fn stop_task_impl(
+/// 停止任务的内部实现（可从 Tauri 命令、外部 Agent cancel-run 与 HTTP 处理器共享调用）。
+/// `is_local_emergency`: 本地 UI 紧急停止时传 `true`（触发 T14 `local_emergency_stop`）；
+/// 外部 Agent `cancel-run` 已在 `arbiter.admit_external_control` 完成仲裁与 epoch 递增，传 `false` 避免双重递增。
+pub fn stop_task_internal(
     app: &tauri::AppHandle,
     state: &Arc<MaaState>,
     instance_id: &str,
+    is_local_emergency: bool,
 ) -> Result<(), String> {
+    // P4-7 T14: unconditional local emergency stop revokes external agent leases
+    // BEFORE acquiring the Maa instances lock or posting framework stop (<100ms).
+    if is_local_emergency {
+        if let Some(rt) = crate::agent_console::shared_runtime() {
+            let _ = rt.local_emergency_stop(instance_id);
+        }
+    }
+    crate::fgaa_queue::clear_stop_queue_after_battle(instance_id);
+
     let completion = {
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
         let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
-        instance.revoke_native_input();
+        instance.fence_native_input();
         // Serialize focus reopening and cancellation with queue admission. Always
         // release a modal waiter before posting the framework stop operation.
         super::focus::cancel_instance(instance_id);
@@ -2406,7 +2774,19 @@ pub fn stop_task_impl(
         if running {
             tasker.unwrap().post_stop().map_err(|e| e.to_string())?;
         }
-        crate::task_cancellation::mark_requested(&mut instance.task_run_state);
+        let newly_cancelled = crate::task_cancellation::mark_requested_with_results(
+            &mut instance.task_run_state,
+            &instance.task_results,
+        );
+        for cancelled_id in newly_cancelled {
+            instance.record_terminal_task(
+                cancelled_id,
+                TaskStatus::Stopped,
+                None,
+                Some("user_stop"),
+                None,
+            );
+        }
         instance.begin_stop()
     };
 
@@ -2415,6 +2795,15 @@ pub fn stop_task_impl(
         super::utils::schedule_run_completion(state, app, instance_id, tasker, completion);
     }
     Ok(())
+}
+
+/// 停止任务（默认本地紧急停止语义，保持既有调用方 T14 行为不变）
+pub fn stop_task_impl(
+    app: &tauri::AppHandle,
+    state: &Arc<MaaState>,
+    instance_id: &str,
+) -> Result<(), String> {
+    stop_task_internal(app, state, instance_id, true)
 }
 
 #[tauri::command]
@@ -2485,13 +2874,28 @@ pub fn post_click_impl(state: &MaaState, instance_id: &str, x: i32, y: i32) -> R
 
 /// 发起点击请求
 #[tauri::command]
-pub fn maa_post_click(
-    state: State<Arc<MaaState>>,
+pub async fn maa_post_click(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<MaaState>>,
     instance_id: String,
     x: i32,
     y: i32,
 ) -> Result<i64, String> {
-    post_click_impl(&state, &instance_id, x, y)
+    #[cfg(target_os = "android")]
+    {
+        let _ = crate::fgaa_android_host::maybe_rebind_rotated_android_native(
+            &app,
+            state.inner(),
+            &instance_id,
+        )
+        .await;
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
+    let state = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || post_click_impl(&state, &instance_id, x, y))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 // ============================================================================
@@ -2514,43 +2918,137 @@ pub fn post_screencap_impl(state: &MaaState, instance_id: &str) -> Result<i64, S
 
 /// 发起截图请求
 #[tauri::command]
-pub fn maa_post_screencap(state: State<Arc<MaaState>>, instance_id: String) -> Result<i64, String> {
-    post_screencap_impl(&state, &instance_id)
+pub async fn maa_post_screencap(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<MaaState>>,
+    instance_id: String,
+) -> Result<i64, String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = crate::fgaa_android_host::maybe_rebind_rotated_android_native(
+            &app,
+            state.inner(),
+            &instance_id,
+        )
+        .await;
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
+    let state = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || post_screencap_impl(&state, &instance_id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
-/// 获取缓存的截图（内部实现，返回 base64 编码的 PNG 图像）
-pub fn get_cached_image_impl(state: &MaaState, instance_id: &str) -> Result<String, String> {
-    let instances = state.instances.lock().map_err(|e| e.to_string())?;
-    let instance = instances.get(instance_id).ok_or("Instance not found")?;
-    instance.validate_native_capture()?;
-    #[cfg(target_os = "android")]
-    crate::fgaa_android_host::nudge_local_shizuku_preview(5_000);
-    let controller = instance
-        .controller
-        .as_ref()
-        .ok_or("Controller not connected")?;
+fn encode_image_buffer_cached(
+    buffer: &maa_framework::buffer::MaaImageBuffer,
+    cache: &super::types::CachedPngSlot,
+) -> Result<Vec<u8>, String> {
+    let width = buffer.width();
+    let height = buffer.height();
+    let channels = buffer.channels();
+    let image_type = buffer.image_type();
+    // `MaaImageBuffer::raw_data()` uses byte length `width * height * channels`,
+    // matching OpenCV 8-bit unsigned mats (`CV_8U`, depth bits == 0).
+    let raw_frame = if width > 0 && height > 0 && channels > 0 && (image_type & 7) == 0 {
+        buffer
+            .raw_data()
+            .map(|bytes| (width, height, channels, image_type, bytes))
+    } else {
+        None
+    };
+    cache.get_or_encode_with(raw_frame, || {
+        buffer
+            .to_vec()
+            .ok_or_else(|| "Failed to convert image buffer".to_string())
+    })
+}
 
-    let buffer = controller.cached_image().map_err(|e| e.to_string())?;
-    let data = buffer
-        .to_vec()
-        .ok_or("Failed to convert image buffer".to_string())?;
+/// 获取缓存的截图（内部实现，直接返回 PNG 原始字节，避免不必要的 Base64 往返编码）
+pub fn get_cached_image_png_bytes_impl(state: &MaaState, instance_id: &str) -> Result<Vec<u8>, String> {
+    let (controller, is_android_native_connected, png_cache) = {
+        let instances = state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances.get(instance_id).ok_or("Instance not found")?;
+        instance.validate_native_capture()?;
+        #[cfg(target_os = "android")]
+        crate::fgaa_android_host::nudge_local_shizuku_preview(5_000);
+        let controller = instance
+            .controller
+            .as_ref()
+            .ok_or("Controller not connected")?
+            .clone();
+        let is_android_native_connected = matches!(
+            instance.controller_config,
+            Some(ControllerConfig::AndroidNative { .. })
+        ) && controller.connected();
+        let png_cache = Arc::clone(&instance.cached_png_frame);
+        (controller, is_android_native_connected, png_cache)
+    };
+
+    let mut data = match controller.cached_image() {
+        Ok(buffer) => encode_image_buffer_cached(&buffer, &png_cache)?,
+        Err(e) if is_android_native_connected => {
+            debug!("cached_image unavailable on connected AndroidNative controller, capturing fallback frame: {e}");
+            png_cache.clear();
+            Vec::new()
+        }
+        Err(e) => {
+            png_cache.clear();
+            return Err(e.to_string());
+        }
+    };
+
+    if data.is_empty() && is_android_native_connected {
+        if let Ok(cap_id) = controller.post_screencap() {
+            let _ = controller.wait(cap_id);
+        }
+        let buffer = controller.cached_image().map_err(|e| {
+            png_cache.clear();
+            e.to_string()
+        })?;
+        data = encode_image_buffer_cached(&buffer, &png_cache)?;
+    }
 
     if data.is_empty() {
+        png_cache.clear();
         return Err("No image data available".to_string());
     }
 
+    Ok(data)
+}
+
+/// 获取缓存的截图（兼容包装，返回 base64 编码的 PNG data URL）
+#[allow(dead_code)]
+pub fn get_cached_image_impl(state: &MaaState, instance_id: &str) -> Result<String, String> {
+    let data = get_cached_image_png_bytes_impl(state, instance_id)?;
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let base64_str = STANDARD.encode(&data);
     Ok(format!("data:image/png;base64,{}", base64_str))
 }
 
-/// 获取缓存的截图（返回 base64 编码的 PNG 图像）
+/// 获取缓存的截图（直接返回原始 PNG 二进制 `tauri::ipc::Response`，跳过 Base64/JSON 往返）
 #[tauri::command]
-pub fn maa_get_cached_image(
-    state: State<Arc<MaaState>>,
+pub async fn maa_get_cached_image(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<MaaState>>,
     instance_id: String,
-) -> Result<String, String> {
-    get_cached_image_impl(&state, &instance_id)
+) -> Result<tauri::ipc::Response, String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = crate::fgaa_android_host::maybe_rebind_rotated_android_native(
+            &app,
+            state.inner(),
+            &instance_id,
+        )
+        .await;
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
+    let state = Arc::clone(state.inner());
+    let bytes = tokio::task::spawn_blocking(move || get_cached_image_png_bytes_impl(&state, &instance_id))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// 订阅实例的实时截图（后端统一驱动截图循环）

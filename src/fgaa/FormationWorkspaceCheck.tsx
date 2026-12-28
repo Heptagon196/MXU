@@ -10,27 +10,41 @@ import { chaldeaBuildBattleBundle } from './laplace/laplaceWorkerClient';
 import { useBattleSessionStore } from './laplace/useBattleSessionStore';
 import type { Formation } from './formation';
 import type { ChaldeaRegion } from './chaldeaConfig';
+import type { ConditionalBattlePlan } from './conditionalBattle';
 import type { BattleQuestRef } from './laplace/types';
+import type { CounterexampleHighlight } from './laplace/useBattleSessionStore';
+import type { PartyEditorConfig } from './partyEditorConfig';
 import type {
   WorkspaceCheckIssue,
   WorkspaceCheckJump,
   WorkspaceCheckReport,
 } from './partyWorkspace';
+import { StressTestPanel } from './StressTestPanel';
 
 export function FormationWorkspaceCheck({
   report,
   onJump,
   formation,
+  partyEditor,
   skillCommand,
   region = 'cn',
   questRef,
+  planId = 'formation-draft',
+  chaldeaDataVersion = 0,
+  onReplayCounterexample,
+  onApplyConditionalBattle,
 }: {
   report: WorkspaceCheckReport;
   onJump(jump: WorkspaceCheckJump): void;
   formation?: Formation;
+  partyEditor?: PartyEditorConfig | null;
   skillCommand?: string;
   region?: ChaldeaRegion;
   questRef?: BattleQuestRef | null;
+  planId?: string;
+  chaldeaDataVersion?: string | number;
+  onReplayCounterexample?: (highlight: CounterexampleHighlight) => void;
+  onApplyConditionalBattle?: (nextPlan: ConditionalBattlePlan) => void;
 }) {
   const { t } = useTranslation('fgaa');
   const sessionStore = useBattleSessionStore();
@@ -150,6 +164,20 @@ export function FormationWorkspaceCheck({
         t('formation.workspace.check.warningsTitle', { count: report.warnings.length }),
         report.warnings,
         false,
+      )}
+
+      {formation && (
+        <StressTestPanel
+          planId={planId}
+          formation={formation}
+          partyEditor={partyEditor}
+          skillCommand={skillCommand}
+          region={region}
+          questRef={questRef}
+          chaldeaDataVersion={chaldeaDataVersion}
+          onReplayCounterexample={onReplayCounterexample}
+          onApplyConditionalBattle={onApplyConditionalBattle}
+        />
       )}
 
       {formation && (

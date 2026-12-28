@@ -10,8 +10,9 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
 use dom_smoothie::Readability;
@@ -35,6 +36,33 @@ const HARD_MAX_BODY_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
 const MAX_CACHED_DOCS: usize = 48;
 const WEB_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+static JITTER_SEED: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+
+/// Small deterministic-per-process but time-mixed jitter in `0..=max_ms`. Randomized pacing is a
+/// normal-browser trait: fixed request intervals look like a metronome to anti-bot systems.
+fn jitter_ms(max_ms: u64) -> u64 {
+    if max_ms == 0 {
+        return 0;
+    }
+    let time_bits = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut x = JITTER_SEED.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed) ^ time_bits;
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    x ^= x >> 33;
+    x % (max_ms + 1)
+}
+
+/// Cookies injected into the fresh isolated WebView session so it presents the same market/language
+/// the engine's request URL expects (currently only Bing `_EDGE_CD`/`_EDGE_S`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct IsolatedFetchCookies {
+    domain: String,
+    cookies: Vec<(String, String)>,
+}
 
 // ---------------------------------------------------------------------------
 // Public DTOs
@@ -896,37 +924,152 @@ fn extract_published_time(parsed: &Html) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 const CAPTCHA_COOLDOWN_SECS: u64 = 600;
+const CAPTCHA_COOLDOWN_MAX_SECS: u64 = 3600;
+/// A non-empty but irrelevant ("degraded", e.g. Bing multi-term SERP collapsed to the first
+/// keyword) result is treated as an anti-bot signal: pause that engine instead of retrying.
+const DEGRADED_COOLDOWN_SECS: u64 = 180;
+const RESTRICTION_WINDOW_SECS: u64 = 1800;
+const SEARCH_INTERVAL: Duration = Duration::from_secs(2);
+const SEARCH_INTERVAL_JITTER_MS: u64 = 900;
+const SOFT_BACKOFF_BASE: Duration = Duration::from_secs(2);
+const SOFT_BACKOFF_MAX: Duration = Duration::from_secs(60);
+const SUCCESS_CACHE_TTL: Duration = Duration::from_secs(300);
+const WEAK_CACHE_TTL: Duration = Duration::from_secs(60);
+const SEARCH_CACHE_CAPACITY: usize = 16;
 
-fn engine_cooldowns() -> &'static Mutex<HashMap<String, std::time::Instant>> {
-    static COOLDOWNS: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
-    COOLDOWNS.get_or_init(|| Mutex::new(HashMap::new()))
+type EngineResult = (Vec<websearch_rs::TextResult>, EngineReport);
+
+struct CachedSearch {
+    request: TextSearchRequest,
+    fetched: Instant,
+    ttl: Duration,
+    result: EngineResult,
 }
 
-fn is_engine_in_cooldown(engine: &str) -> Option<u64> {
-    let mut map = engine_cooldowns().lock().ok()?;
-    let now = std::time::Instant::now();
-    if let Some(&until) = map.get(engine) {
-        if until > now {
-            return Some((until - now).as_secs());
+#[derive(Default)]
+struct EngineState {
+    cooldown_until: Option<Instant>,
+    next_start: Option<Instant>,
+    cache: VecDeque<CachedSearch>,
+    /// Consecutive non-restriction failures (empty / low relevance / structure / timeout);
+    /// used for incremental backoff so a struggling engine is not hammered.
+    soft_failure_streak: u32,
+    /// Timestamps of recent CAPTCHA/verification hits; escalation lengthens cooldown.
+    restriction_events: VecDeque<Instant>,
+}
+
+#[derive(Default)]
+struct SearchState {
+    engines: Mutex<HashMap<String, Arc<tokio::sync::Mutex<EngineState>>>>,
+}
+
+impl SearchState {
+    fn engine(&self, name: &str) -> Arc<tokio::sync::Mutex<EngineState>> {
+        // Only names from select_search_engines_for_site reach this map.
+        self.engines
+            .lock()
+            .unwrap()
+            .entry(name.to_owned())
+            .or_default()
+            .clone()
+    }
+}
+
+/// Normalized cache key: ignore case/whitespace differences between paraphrased queries so two
+/// nearby queries hit the same cache entry instead of issuing a second engine request.
+fn cache_key_query(query: &str) -> String {
+    query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn same_cache_request(a: &TextSearchRequest, b: &TextSearchRequest) -> bool {
+    a.region == b.region
+        && a.page == b.page
+        && a.safe_search == b.safe_search
+        && a.time_limit == b.time_limit
+        && cache_key_query(&a.query) == cache_key_query(&b.query)
+}
+
+impl EngineState {
+    fn cached(&mut self, req: &TextSearchRequest, now: Instant) -> Option<EngineResult> {
+        self.cache
+            .retain(|entry| now.duration_since(entry.fetched) < entry.ttl);
+        let entry = self
+            .cache
+            .iter()
+            .find(|entry| same_cache_request(&entry.request, req))?;
+        let (hits, mut report) = entry.result.clone();
+        let age = now.duration_since(entry.fetched).as_secs();
+        let detail = report.reason.map(|s| format!("; {s}")).unwrap_or_default();
+        report.reason = Some(format!("SEARCH_CACHE_HIT age={age}s{detail}"));
+        report.elapsed_ms = 0;
+        Some((hits, report))
+    }
+
+    /// Push the next eligible start time out with exponential backoff + jitter.
+    fn apply_soft_backoff(&mut self, now: Instant) {
+        let shift = self.soft_failure_streak.saturating_sub(1).min(5);
+        let delay = (SOFT_BACKOFF_BASE * (1u32 << shift)).min(SOFT_BACKOFF_MAX);
+        let until = now + delay + Duration::from_millis(jitter_ms(600));
+        if self.next_start.map_or(true, |prev| until > prev) {
+            self.next_start = Some(until);
         }
-        map.remove(engine);
     }
-    None
-}
 
-fn mark_engine_captcha_cooldown(engine: &str, secs: u64) {
-    if let Ok(mut map) = engine_cooldowns().lock() {
-        map.insert(
-            engine.to_owned(),
-            std::time::Instant::now() + Duration::from_secs(secs),
-        );
-    }
-}
-
-#[cfg(test)]
-pub fn clear_engine_cooldowns_for_test() {
-    if let Ok(mut map) = engine_cooldowns().lock() {
-        map.clear();
+    fn record(&mut self, req: &TextSearchRequest, result: &EngineResult, now: Instant) {
+        let ttl = match result.1.outcome {
+            EngineOutcome::AccessRestricted => {
+                // Escalating cooldown: repeated verification pages within the window lengthen
+                // the pause instead of retrying at the same cadence.
+                self.restriction_events.push_back(now);
+                self.restriction_events.retain(|t| {
+                    now.duration_since(*t) <= Duration::from_secs(RESTRICTION_WINDOW_SECS)
+                });
+                let events = self.restriction_events.len().clamp(1, 4) as u64;
+                let cooldown = (CAPTCHA_COOLDOWN_SECS * events).min(CAPTCHA_COOLDOWN_MAX_SECS);
+                self.cooldown_until = Some(now + Duration::from_secs(cooldown));
+                self.soft_failure_streak = 0;
+                return;
+            }
+            EngineOutcome::Success if !result.0.is_empty() => {
+                self.soft_failure_streak = 0;
+                SUCCESS_CACHE_TTL
+            }
+            EngineOutcome::LowRelevance if !result.0.is_empty() => {
+                // Non-empty results that do not match the query tokens are the classic
+                // "degraded SERP" anti-bot response (Bing keeps only the first keyword).
+                // Back off and cool the engine down instead of hammering it with retries.
+                self.soft_failure_streak = self.soft_failure_streak.saturating_add(1);
+                self.apply_soft_backoff(now);
+                let until = now + Duration::from_secs(DEGRADED_COOLDOWN_SECS);
+                if self.cooldown_until.map_or(true, |prev| until > prev) {
+                    self.cooldown_until = Some(until);
+                }
+                WEAK_CACHE_TTL
+            }
+            EngineOutcome::ValidEmpty | EngineOutcome::LowRelevance => {
+                self.soft_failure_streak = self.soft_failure_streak.saturating_add(1);
+                self.apply_soft_backoff(now);
+                WEAK_CACHE_TTL
+            }
+            _ => {
+                self.soft_failure_streak = self.soft_failure_streak.saturating_add(1);
+                self.apply_soft_backoff(now);
+                return;
+            }
+        };
+        if self.cache.len() >= SEARCH_CACHE_CAPACITY {
+            self.cache.pop_front();
+        }
+        self.cache.push_back(CachedSearch {
+            request: req.clone(),
+            fetched: now,
+            ttl,
+            result: result.clone(),
+        });
     }
 }
 
@@ -1006,7 +1149,9 @@ pub fn select_search_engines_for_site(
             let mut out = Vec::new();
             for raw in list {
                 let name = raw.trim().to_ascii_lowercase();
-                if matches!(name.as_str(), "baidu" | "sogou" | "bing" | "mooncell")
+                // Sogou is permanently disabled: its antispider challenge rate is effectively 100%,
+                // so selecting it only burns a verification block on the user's IP.
+                if matches!(name.as_str(), "baidu" | "bing" | "mooncell")
                     && !disabled.contains(&name)
                     && !out.contains(&name)
                 {
@@ -1286,15 +1431,40 @@ fn build_search_engine_url(engine: &str, req: &TextSearchRequest) -> Result<Url,
 }
 
 fn search_engine_warmup_url(engine: &str, req: &TextSearchRequest) -> Option<Url> {
+    match engine {
+        // Baidu sets its `BAIDUID` cookie on the homepage; warming up inside the persistent
+        // isolated profile lets the search navigation carry a normal first-party cookie.
+        "baidu" => Url::parse("https://www.baidu.com/").ok(),
+        "bing" => {
+            let raw = if is_bing_cn_region(req.region.as_str()) {
+                "https://cn.bing.com/"
+            } else {
+                "https://www.bing.com/"
+            };
+            Url::parse(raw).ok()
+        }
+        _ => None,
+    }
+}
+
+/// Cookies the isolated WebView should carry for this engine/market (Bing market cookies were
+/// previously built but discarded on the WebView path, causing language/market degradation).
+fn search_engine_cookie_jar(engine: &str, req: &TextSearchRequest) -> Option<IsolatedFetchCookies> {
     if engine != "bing" {
         return None;
     }
-    let raw = if is_bing_cn_region(req.region.as_str()) {
-        "https://cn.bing.com/"
-    } else {
-        "https://www.bing.com/"
-    };
-    Url::parse(raw).ok()
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 86_400)
+        .unwrap_or(0);
+    let (_url, cookies) = Bing::build_request_for_test(req, days).ok()?;
+    if cookies.is_empty() {
+        return None;
+    }
+    Some(IsolatedFetchCookies {
+        domain: "bing.com".to_owned(),
+        cookies,
+    })
 }
 
 fn parse_search_engine_html(
@@ -1326,63 +1496,50 @@ fn parse_search_engine_html(
     }
 }
 
-fn is_bing_generic_filler(token: &str) -> bool {
-    let lower = token.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return true;
+/// Build the JS that transitions from a warmup homepage to the target search results page.
+///
+/// For Bing searches we submit the homepage's real search form (typing the query + clicking the
+/// submit control) instead of `location.assign(searchUrl)`. Bing's risk control degrades scripted
+/// direct-URL navigations into single-keyword SERPs; the native form submission carries the
+/// homepage's `form` params and same-origin referrer that a genuine user search produces.
+/// Any failure (or a non-Bing target) falls back to plain navigation.
+fn build_isolated_warmup_navigation_script(target_url: &Url) -> String {
+    let target_json = serde_json::to_string(target_url.as_str()).unwrap_or_else(|_| "\"\"".into());
+    let fallback = format!("window.location.assign({target_json});");
+    let host = target_url.host_str().unwrap_or("").to_ascii_lowercase();
+    let is_bing_search = (host == "bing.com" || host.ends_with(".bing.com"))
+        && target_url.path().starts_with("/search");
+    if !is_bing_search {
+        return fallback;
     }
-    if lower.len() == 4 && lower.chars().all(|c| c.is_ascii_digit()) {
-        return true;
-    }
-    matches!(
-        lower.as_str(),
-        "国服"
-            | "日服"
-            | "台服"
-            | "美服"
-            | "活动"
-            | "攻略"
-            | "周回"
-            | "配队"
-            | "技能"
-            | "宝具"
-            | "充能"
-            | "商店"
-            | "兑换"
-            | "兑换截止"
-            | "90+"
-            | "90++"
-            | "skill"
-            | "skills"
-            | "np"
-            | "charge"
-            | "guide"
-            | "event"
-            | "shop"
-    )
-}
-
-/// Bing China (`cn.bing.com`) frequently degrades anonymous >=3-term queries to only the first
-/// keyword (e.g. dropping everything after `FGO`). When Bing returns `LowRelevance` on a
-/// multi-term query without `site:`, compact it to the two highest-signal terms for one retry.
-fn compact_bing_query_for_retry(query: &str) -> Option<String> {
-    let tokens: Vec<&str> = query.split_whitespace().filter(|t| !t.is_empty()).collect();
-    if tokens.len() <= 2 {
-        return None;
-    }
-    if tokens
-        .iter()
-        .any(|t| t.to_ascii_lowercase().starts_with("site:"))
-    {
-        return None;
-    }
-    let first = tokens[0];
-    let second = tokens[1..]
-        .iter()
-        .copied()
-        .find(|t| !is_bing_generic_filler(t))
-        .unwrap_or(tokens[1]);
-    Some(format!("{first} {second}"))
+    let Some(query) = target_url
+        .query_pairs()
+        .find(|(key, _)| key == "q")
+        .map(|(_, value)| value.into_owned())
+    else {
+        return fallback;
+    };
+    let query_json = serde_json::to_string(&query).unwrap_or_else(|_| "\"\"".into());
+    let mut script = String::new();
+    script.push_str("(function(){try{");
+    script.push_str("var q=");
+    script.push_str(&query_json);
+    script.push(';');
+    script.push_str(
+        "var input=document.getElementById('sb_form_q')||document.querySelector('input[name=\"q\"]');",
+    );
+    script.push_str("var form=document.getElementById('sb_form')||(input?input.form:null);");
+    script.push_str("if(input&&form){input.focus();input.value=q;");
+    script.push_str("try{input.dispatchEvent(new Event('input',{bubbles:true}));}catch(_){}");
+    script.push_str("try{input.dispatchEvent(new Event('change',{bubbles:true}));}catch(_){}");
+    script.push_str("var btn=document.getElementById('sb_form_go');");
+    script.push_str("if(btn&&typeof btn.click==='function'){btn.click();}");
+    script.push_str("else if(typeof form.requestSubmit==='function'){form.requestSubmit();}");
+    script.push_str("else{form.submit();}return;}");
+    script.push_str("}catch(_){}");
+    script.push_str(&fallback);
+    script.push_str("})();");
+    script
 }
 
 async fn search_engine_via_isolated_webview_once(
@@ -1397,41 +1554,64 @@ async fn search_engine_via_isolated_webview_once(
         Some(wu) => Some(validate_public_web_url_with_dns(wu.as_str(), false).await?),
         None => None,
     };
-    let (rendered_html, final_url) =
-        fetch_via_isolated_webview(app, &validated_url, warmup_url.as_ref()).await?;
-    let elapsed_ms = started.elapsed().as_millis() as u64;
-    Ok(parse_search_engine_html(
+    let cookies = search_engine_cookie_jar(engine, req);
+    let response = fetch_via_isolated_webview(
+        app,
+        &validated_url,
+        warmup_url.as_ref(),
+        cookies.as_ref(),
+    )
+    .await;
+    webview_search_result(
         engine,
-        &rendered_html,
         &req.query,
-        &final_url,
-        elapsed_ms,
-    ))
+        response,
+        started.elapsed().as_millis() as u64,
+    )
 }
 
+fn webview_search_result(
+    engine: &str,
+    query: &str,
+    response: Result<(String, String), String>,
+    elapsed_ms: u64,
+) -> Result<EngineResult, String> {
+    match response {
+        Ok((html, url)) => Ok(parse_search_engine_html(
+            engine, &html, query, &url, elapsed_ms,
+        )),
+        Err(error) => {
+            // Android reports main-frame HTTP failures as errors, including during warmup.
+            let status = match error.as_str() {
+                "ISOLATED_WEBVIEW_HTTP_403" => 403,
+                "ISOLATED_WEBVIEW_HTTP_429" => 429,
+                _ => return Err(error),
+            };
+            Ok((
+                Vec::new(),
+                EngineReport {
+                    engine: engine.to_owned(),
+                    outcome: EngineOutcome::AccessRestricted,
+                    http_status: Some(status),
+                    landing_domain: None,
+                    result_count: 0,
+                    elapsed_ms,
+                    reason: Some(error),
+                },
+            ))
+        }
+    }
+}
+
+/// Single attempt per engine per search. A multi-term Bing SERP that degrades to single-keyword
+/// results is an anti-bot response; immediately retrying with a compacted query only adds another
+/// flagged request, so the degraded outcome is returned as-is and handled with a risk cooldown.
 async fn search_engine_via_isolated_webview(
     app: Option<&tauri::AppHandle>,
     engine: &str,
     req: &TextSearchRequest,
-) -> Result<(Vec<websearch_rs::TextResult>, EngineReport), String> {
-    let (hits, report) = search_engine_via_isolated_webview_once(app, engine, req).await?;
-    if engine == "bing" && report.outcome == EngineOutcome::LowRelevance {
-        if let Some(compacted_query) = compact_bing_query_for_retry(&req.query) {
-            let mut retry_req = req.clone();
-            retry_req.query = compacted_query.clone();
-            if let Ok((retry_hits, mut retry_report)) =
-                search_engine_via_isolated_webview_once(app, engine, &retry_req).await
-            {
-                if retry_report.outcome == EngineOutcome::Success && !retry_hits.is_empty() {
-                    retry_report.reason = Some(format!(
-                        "Bing multi-term query degraded to LowRelevance; retried with compacted 2-term query '{compacted_query}'"
-                    ));
-                    return Ok((retry_hits, retry_report));
-                }
-            }
-        }
-    }
-    Ok((hits, report))
+) -> Result<EngineResult, String> {
+    search_engine_via_isolated_webview_once(app, engine, req).await
 }
 
 #[allow(dead_code)]
@@ -1449,7 +1629,9 @@ pub async fn run_web_search_with_app(
         ..HttpConfig::default()
     };
     let app_owned = app.cloned();
-    run_web_search_with_runner(input, move |engine, req| {
+    static STATE: OnceLock<SearchState> = OnceLock::new();
+    let state = STATE.get_or_init(SearchState::default);
+    run_web_search_with_runner(state, input, move |engine, req| {
         let cfg = http_cfg.clone();
         let app_handle = app_owned.clone();
         async move {
@@ -1459,22 +1641,35 @@ pub async fn run_web_search_with_app(
             // Prefer the dual-platform independent hidden isolated WebView so search engines
             // receive real Chromium browser rendering/context instead of degraded raw-HTTP SERPs.
             // Never bypass CAPTCHA: if WebView receives AccessRestricted, return it directly.
-            match search_engine_via_isolated_webview(app_handle.as_ref(), &engine, &req).await {
-                Ok((hits, report)) => {
-                    if matches!(
-                        report.outcome,
-                        EngineOutcome::Success
-                            | EngineOutcome::AccessRestricted
-                            | EngineOutcome::ValidEmpty
-                            | EngineOutcome::LowRelevance
-                    ) {
-                        return (hits, report);
-                    }
-                }
-                Err(_) => {}
+            let started = Instant::now();
+            if app_handle.is_some() {
+                // On an isolated-WebView load failure, report Unavailable instead of replaying the
+                // same engine over plain HTTP: a failed load + immediate scripted retry looks like
+                // an attack burst and can escalate anti-bot verification. Auto mode may still try
+                // the next engine.
+                return match search_engine_via_isolated_webview(
+                    app_handle.as_ref(),
+                    &engine,
+                    &req,
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => (
+                        Vec::new(),
+                        EngineReport {
+                            engine,
+                            outcome: EngineOutcome::Unavailable,
+                            http_status: None,
+                            landing_domain: None,
+                            result_count: 0,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                            reason: Some(format!("ISOLATED_WEBVIEW_FAILED: {error}")),
+                        },
+                    ),
+                };
             }
-            // Static HTTP fallback only when isolated WebView is unavailable (e.g. headless unit
-            // tests) or failed to load/parse the page.
+            // Non-Tauri caller / unit test fallback: pure HTTP client.
             let http = match HttpClient::new(&cfg) {
                 Ok(c) => c,
                 Err(e) => {
@@ -1494,7 +1689,6 @@ pub async fn run_web_search_with_app(
             };
             match engine.as_str() {
                 "baidu" => Baidu::new().search_detailed(&http, &req).await,
-                "sogou" => Sogou::new().search_detailed(&http, &req).await,
                 "bing" => Bing::new().search_detailed(&http, &req).await,
                 _ => (
                     Vec::new(),
@@ -1514,7 +1708,8 @@ pub async fn run_web_search_with_app(
     .await
 }
 
-pub async fn run_web_search_with_runner<F, Fut>(
+async fn run_web_search_with_runner<F, Fut>(
+    state: &SearchState,
     input: WebSearchInput,
     mut runner: F,
 ) -> Result<WebSearchOutput, String>
@@ -1572,7 +1767,13 @@ where
     let mut engine_reports: Vec<EngineReport> = Vec::new();
 
     for engine in selected {
-        if let Some(remaining) = is_engine_in_cooldown(&engine) {
+        // Hold only this engine's async lock across the request. Queued callers must see
+        // the previous response (especially a challenge) before deciding to send another.
+        let slot = state.engine(&engine);
+        let mut source = slot.lock().await;
+        let now = Instant::now();
+        if let Some(until) = source.cooldown_until.filter(|until| *until > now) {
+            let remaining = (until - now).as_secs().max(1);
             engine_reports.push(EngineReport {
                 engine,
                 outcome: EngineOutcome::AccessRestricted,
@@ -1581,15 +1782,28 @@ where
                 result_count: 0,
                 elapsed_ms: 0,
                 reason: Some(format!(
-                    "ENGINE_COOLDOWN_ACTIVE: 该源此前触发验证页，冷却剩余 {remaining}s，已自动跳过"
+                    "ENGINE_COOLDOWN_ACTIVE: 该源此前触发验证/风控限制，冷却剩余 {remaining}s，已自动跳过"
                 )),
             });
             continue;
         }
-        let (hits, report) = runner(engine.clone(), req.clone()).await;
-        if report.outcome == EngineOutcome::AccessRestricted {
-            mark_engine_captcha_cooldown(&engine, CAPTCHA_COOLDOWN_SECS);
-        }
+        let (hits, report) = if let Some(cached) = source.cached(&req, now) {
+            cached
+        } else {
+            if let Some(next) = source.next_start.filter(|next| *next > now) {
+                tokio::time::sleep_until(next.into()).await;
+            }
+            let result = runner(engine.clone(), req.clone()).await;
+            let finished = Instant::now();
+            source.next_start = Some(
+                finished
+                    + SEARCH_INTERVAL
+                    + Duration::from_millis(jitter_ms(SEARCH_INTERVAL_JITTER_MS)),
+            );
+            source.record(&req, &result, finished);
+            result
+        };
+        drop(source);
         let sufficient = report.outcome == EngineOutcome::Success && !hits.is_empty();
         let is_low_relevance = report.outcome == EngineOutcome::LowRelevance;
         engine_reports.push(report);
@@ -1696,9 +1910,27 @@ pub async fn run_web_read_with_app(
     let validated_url =
         validate_public_web_url_with_dns(&input.url, input.allow_loopback_for_test).await?;
 
+    // Static HTTP first: plain server-rendered pages (wiki dumps, news, announcements) do not
+    // need a WebView at all. Only when static extraction is empty or the page looks like a
+    // JavaScript-rendered shell do we pay for an isolated WebView session (fewer cold sessions
+    // and fewer engine-bound requests overall).
+    let static_attempt = run_web_read_static(WebReadInput {
+        url: input.url.clone(),
+        max_bytes: input.max_bytes,
+        online_enabled: input.online_enabled,
+        allow_loopback_for_test: input.allow_loopback_for_test,
+    })
+    .await;
+    let static_sufficient = static_attempt.as_ref().ok().is_some_and(|doc| {
+        (!doc.paragraphs.is_empty() || !doc.tables.is_empty()) && !doc.needs_dynamic_render
+    });
+    if static_sufficient {
+        return static_attempt;
+    }
+
     if !input.allow_loopback_for_test {
         if let Ok((rendered_html, final_url)) =
-            fetch_via_isolated_webview(app, &validated_url, None).await
+            fetch_via_isolated_webview(app, &validated_url, None, None).await
         {
             let doc = extract_web_document(&rendered_html, &input.url, &final_url);
             if !doc.paragraphs.is_empty() || !doc.tables.is_empty() {
@@ -1707,7 +1939,7 @@ pub async fn run_web_read_with_app(
         }
     }
 
-    run_web_read_static(input).await
+    static_attempt
 }
 
 async fn run_web_read_static(input: WebReadInput) -> Result<WebDocument, String> {
@@ -1993,51 +2225,98 @@ const ISOLATED_WEBVIEW_SILENCE_JS: &str = r#"(function(){
     window.alert = noop;
     window.confirm = function(){ return false; };
     window.prompt = function(){ return null; };
-    window.open = function(){ return null; };
     window.print = noop;
-    window.focus = noop;
-    window.blur = noop;
-    if ('Notification' in window) {
-      try { Object.defineProperty(window, 'Notification', { value: undefined, configurable: true }); } catch (_) {}
-    }
-    if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype) {
-      HTMLMediaElement.prototype.play = function(){ return Promise.reject(new Error('muted')); };
-    }
   } catch (_) {}
 })();"#;
+
+/// Process-wide serial gate: only one isolated hidden Desktop WebView is alive at a time, so
+/// search/read bursts never spawn a fleet of fresh browser sessions simultaneously.
+#[cfg(desktop)]
+fn isolated_webview_gate() -> &'static tokio::sync::Semaphore {
+    static GATE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::Semaphore::new(1))
+}
+
+/// Persistent, dedicated anonymous WebView2 profile (separate from the app's foreground
+/// `cache/webview_data`), so engine cookies/cache/history survive between searches while still
+/// sharing zero personal login state with the user's real browser.
+#[cfg(desktop)]
+fn isolated_webview_profile_dir() -> std::path::PathBuf {
+    let base = crate::commands::utils::get_app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("fgaa-isolated-webview"));
+    base.join("cache").join("isolated-webview-profile")
+}
+
+/// Build an init script that seeds engine cookies on the matching host before page scripts run,
+/// mirroring the market/language the search URL already carries.
+#[cfg(desktop)]
+fn build_isolated_cookie_init_script(cookies: Option<&IsolatedFetchCookies>) -> String {
+    let Some(cookie) = cookies else {
+        return String::new();
+    };
+    if cookie.cookies.is_empty() || cookie.domain.is_empty() {
+        return String::new();
+    }
+    let Ok(domain_json) = serde_json::to_string(&cookie.domain) else {
+        return String::new();
+    };
+    let mut setters = String::new();
+    for (name, value) in &cookie.cookies {
+        let (Ok(name_json), Ok(value_json)) =
+            (serde_json::to_string(name), serde_json::to_string(value))
+        else {
+            continue;
+        };
+        setters.push_str(&format!(
+            "document.cookie = {name_json} + '=' + {value_json} + '; path=/; domain=.' + {domain_json};"
+        ));
+    }
+    format!(
+        "(function(){{try{{var h=String(location.hostname||'').toLowerCase();var d={domain_json};if(!(h===d||h.endsWith('.'+d)))return;{setters}}}catch(_){{}}}})();"
+    )
+}
 
 #[cfg(desktop)]
 async fn fetch_via_isolated_desktop_webview(
     app: &tauri::AppHandle,
     validated_url: &Url,
     warmup_url: Option<&Url>,
+    cookies: Option<&IsolatedFetchCookies>,
 ) -> Result<(String, String), String> {
     use tauri::Manager;
     use tauri::webview::{NewWindowResponse, PageLoadEvent};
 
+    // Serialize all isolated hidden WebView sessions process-wide; permit is held until this
+    // function (and its RAII guard destroying the window) returns.
+    let _gate_permit = isolated_webview_gate().acquire().await;
+
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let label = format!("fgaa_iso_browser_{}", &nonce[..12]);
-    let profile_dir = std::env::temp_dir().join(format!("fgaa-iso-wv-{}", &nonce[..12]));
+    let profile_dir = isolated_webview_profile_dir();
     let _ = std::fs::create_dir_all(&profile_dir);
 
     struct IsolatedWebviewGuard {
         app: tauri::AppHandle,
         label: String,
-        profile_dir: std::path::PathBuf,
     }
     impl Drop for IsolatedWebviewGuard {
         fn drop(&mut self) {
             if let Some(win) = self.app.get_webview_window(&self.label) {
                 let _ = win.destroy();
             }
-            let _ = std::fs::remove_dir_all(&self.profile_dir);
         }
     }
 
     let _guard = IsolatedWebviewGuard {
         app: app.clone(),
         label: label.clone(),
-        profile_dir: profile_dir.clone(),
+    };
+
+    let cookie_init_js = build_isolated_cookie_init_script(cookies);
+    let init_script = if cookie_init_js.is_empty() {
+        ISOLATED_WEBVIEW_SILENCE_JS.to_owned()
+    } else {
+        format!("{cookie_init_js}\n{ISOLATED_WEBVIEW_SILENCE_JS}")
     };
 
     let (tx, rx) = tokio::sync::oneshot::channel::<(String, String, String)>();
@@ -2046,14 +2325,26 @@ async fn fetch_via_isolated_desktop_webview(
     let in_warmup_load = in_warmup.clone();
     let extracted_once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let extracted_load = extracted_once.clone();
-    let target_url_for_load = validated_url.to_string();
     let initial_url = warmup_url.unwrap_or(validated_url).clone();
+    let warmup_nav_script = build_isolated_warmup_navigation_script(validated_url);
+    let warmup_nav_load = warmup_nav_script.clone();
 
     const READ_ONLY_EXTRACT_JS: &str = r#"(function(){
       var esc = function(s){
         return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
       };
-      var emit = function(allowRetry){
+      var tries = 8;
+      var expectedRoot = function(){
+        var host = String(window.location.hostname || '').toLowerCase();
+        if (host.indexOf('bing.com') !== -1) return document.querySelector('#b_results');
+        if (host.indexOf('baidu.com') !== -1) return document.querySelector('#content_left');
+        return null;
+      };
+      var isSearchHost = function(){
+        var host = String(window.location.hostname || '').toLowerCase();
+        return host.indexOf('bing.com') !== -1 || host.indexOf('baidu.com') !== -1;
+      };
+      var emit = function(){
         try {
           var metaTags = '';
           if (document.head) {
@@ -2067,14 +2358,13 @@ async fn fetch_via_isolated_desktop_webview(
               }
             }
           }
-          var host = String(window.location.hostname || '').toLowerCase();
-          var rootEl = null;
-          if (host.indexOf('bing.com') !== -1) {
-            rootEl = document.querySelector('#b_results');
-          } else if (host.indexOf('baidu.com') !== -1) {
-            rootEl = document.querySelector('#content_left');
-          } else if (host.indexOf('sogou.com') !== -1) {
-            rootEl = document.querySelector('#main .results') || document.querySelector('#main');
+          var rootEl = expectedRoot();
+          // Wait until the search engine's result container exists (lazy/hydrated DOM), not just
+          // for a fixed delay after PageLoadEvent::Finished.
+          if (isSearchHost() && !rootEl && tries > 0) {
+            tries--;
+            setTimeout(emit, 400);
+            return;
           }
           var useOuter = !!rootEl;
           var target = rootEl || document.body;
@@ -2083,8 +2373,9 @@ async fn fetch_via_isolated_desktop_webview(
             clone.querySelectorAll('script,style,noscript,iframe,svg,canvas').forEach(function(n){ n.remove(); });
           }
           var textLen = clone ? (clone.innerText || clone.textContent || '').trim().length : 0;
-          if (allowRetry && textLen < 80) {
-            setTimeout(function(){ emit(false); }, 650);
+          if (textLen < 80 && tries > 0) {
+            tries--;
+            setTimeout(emit, 400);
             return;
           }
           var html = clone ? (useOuter ? clone.outerHTML : clone.innerHTML) : '';
@@ -2098,7 +2389,7 @@ async fn fetch_via_isolated_desktop_webview(
           window.location.href = 'fgaa-extract://done#' + encodeURIComponent(payload);
         } catch (e) {}
       };
-      emit(true);
+      emit();
     })();"#;
 
     let win = tauri::WebviewWindowBuilder::new(
@@ -2115,10 +2406,9 @@ async fn fetch_via_isolated_desktop_webview(
     .resizable(false)
     .inner_size(1280.0, 720.0)
     .position(-32000.0, -32000.0)
-    .incognito(true)
     .data_directory(profile_dir.clone())
     .user_agent(WEB_USER_AGENT)
-    .initialization_script_for_all_frames(ISOLATED_WEBVIEW_SILENCE_JS)
+    .initialization_script_for_all_frames(init_script)
     .on_new_window(|_, _| NewWindowResponse::Deny)
     .on_download(|_, _| false)
     .on_navigation(move |nav_url| {
@@ -2138,10 +2428,13 @@ async fn fetch_via_isolated_desktop_webview(
         {
             if in_warmup_load.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 let win_clone = win.clone();
-                let target_js = serde_json::to_string(&target_url_for_load).unwrap_or_default();
+                // Human-like warmup dwell on the homepage (1.2–3.0s randomized) instead of a
+                // fixed 250ms jump; cookies set by the homepage are then sent with the search.
+                let settle_ms = 1_200 + jitter_ms(1_800);
+                let nav_script = warmup_nav_load.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                    let _ = win_clone.eval(format!("window.location.assign({target_js});"));
+                    tokio::time::sleep(Duration::from_millis(settle_ms)).await;
+                    let _ = win_clone.eval(nav_script);
                 });
                 return;
             }
@@ -2161,19 +2454,19 @@ async fn fetch_via_isolated_desktop_webview(
     let warmup_cap_handle = if warmup_url.is_some() {
         let win_w = win.clone();
         let in_warmup_cap = in_warmup.clone();
-        let target_js = serde_json::to_string(validated_url.as_str()).unwrap_or_default();
+        let nav_script = warmup_nav_script.clone();
         Some(tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(2_800)).await;
+            tokio::time::sleep(Duration::from_millis(4_800)).await;
             if in_warmup_cap.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                let _ = win_w.eval(format!("window.location.assign({target_js});"));
+                let _ = win_w.eval(nav_script);
             }
         }))
     } else {
         None
     };
 
-    let total_timeout_secs = if warmup_url.is_some() { 13 } else { 10 };
-    let soft_delay_ms = if warmup_url.is_some() { 10_500 } else { 7_500 };
+    let total_timeout_secs = if warmup_url.is_some() { 16 } else { 10 };
+    let soft_delay_ms = if warmup_url.is_some() { 13_000 } else { 7_500 };
 
     // Soft-deadline fallback: if a slow third-party subresource stalls `PageLoadEvent::Finished`,
     // still extract whatever DOM is already rendered before hitting the hard timeout.
@@ -2249,13 +2542,26 @@ fn parse_android_isolated_webview_response(
 async fn fetch_via_isolated_android_webview(
     validated_url: &Url,
     warmup_url: Option<&Url>,
+    cookies: Option<&IsolatedFetchCookies>,
 ) -> Result<(String, String), String> {
     let mut payload_obj = serde_json::json!({
         "url": validated_url.as_str(),
-        "timeoutMs": if warmup_url.is_some() { 13_000u64 } else { 10_000u64 },
+        "timeoutMs": if warmup_url.is_some() { 16_000u64 } else { 10_000u64 },
     });
     if let Some(wu) = warmup_url {
         payload_obj["warmupUrl"] = serde_json::Value::String(wu.as_str().to_owned());
+    }
+    if let Some(cookie) = cookies {
+        if !cookie.cookies.is_empty() && !cookie.domain.is_empty() {
+            payload_obj["cookieDomain"] = serde_json::Value::String(cookie.domain.clone());
+            payload_obj["cookies"] = serde_json::Value::Array(
+                cookie
+                    .cookies
+                    .iter()
+                    .map(|(name, value)| serde_json::json!([name, value]))
+                    .collect(),
+            );
+        }
     }
     let payload = payload_obj.to_string();
     let raw = tokio::task::spawn_blocking(move || {
@@ -2270,24 +2576,25 @@ async fn fetch_via_isolated_webview(
     app: Option<&tauri::AppHandle>,
     validated_url: &Url,
     warmup_url: Option<&Url>,
+    cookies: Option<&IsolatedFetchCookies>,
 ) -> Result<(String, String), String> {
     #[cfg(desktop)]
     {
         let Some(handle) = app else {
             return Err("ISOLATED_WEBVIEW_APP_UNAVAILABLE".to_owned());
         };
-        return fetch_via_isolated_desktop_webview(handle, validated_url, warmup_url).await;
+        return fetch_via_isolated_desktop_webview(handle, validated_url, warmup_url, cookies).await;
     }
 
     #[cfg(target_os = "android")]
     {
         let _ = app;
-        return fetch_via_isolated_android_webview(validated_url, warmup_url).await;
+        return fetch_via_isolated_android_webview(validated_url, warmup_url, cookies).await;
     }
 
     #[cfg(not(any(desktop, target_os = "android")))]
     {
-        let _ = (app, validated_url, warmup_url);
+        let _ = (app, validated_url, warmup_url, cookies);
         Err("ISOLATED_WEBVIEW_UNSUPPORTED".to_owned())
     }
 }
@@ -2315,7 +2622,7 @@ async fn read_page_for_browser(
 
     if !allow_loopback_for_test {
         if let Ok((rendered_html, final_url)) =
-            fetch_via_isolated_webview(app, &validated_url, None).await
+            fetch_via_isolated_webview(app, &validated_url, None, None).await
         {
             let doc = extract_web_document(&rendered_html, url, &final_url);
             if !doc.paragraphs.is_empty() || !doc.tables.is_empty() {
@@ -2851,9 +3158,181 @@ mod tests {
         assert!(hits[0].body.contains("四星Saber"));
     }
 
+    fn bing_input(query: &str) -> WebSearchInput {
+        serde_json::from_value(serde_json::json!({ "query": query, "engines": ["bing"] })).unwrap()
+    }
+
+    fn bing_result(outcome: EngineOutcome) -> EngineResult {
+        let hits = vec![websearch_rs::TextResult {
+            title: "摩根".into(),
+            href: "https://fgo.wiki/w/摩根".into(),
+            body: "技能".into(),
+        }];
+        let report = EngineReport {
+            engine: "bing".into(),
+            outcome,
+            http_status: Some(200),
+            landing_domain: Some("cn.bing.com".into()),
+            result_count: hits.len(),
+            elapsed_ms: 42,
+            reason: None,
+        };
+        (hits, report)
+    }
+
+    #[tokio::test]
+    async fn concurrent_search_reuses_same_source_and_region_without_bypassing_offline() {
+        let state = SearchState::default();
+        let calls = std::cell::Cell::new(0);
+        let runner = |_, _| async {
+            calls.set(calls.get() + 1);
+            tokio::task::yield_now().await;
+            bing_result(EngineOutcome::Success)
+        };
+        let input = bing_input("摩根");
+        let mut same = input.clone();
+        same.market = "zh-CN".into();
+        same.max_results = 1;
+        let (a, b) = tokio::join!(
+            run_web_search_with_runner(&state, input.clone(), runner),
+            run_web_search_with_runner(&state, same, runner)
+        );
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(a.hits, b.hits);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(
+            [a, b].iter().filter(|out| out.engine_reports[0]
+                .reason
+                .as_deref()
+                .is_some_and(|s| s.starts_with("SEARCH_CACHE_HIT"))).count(),
+            1
+        );
+        let mut offline = input.clone();
+        offline.online_enabled = false;
+        let out = run_web_search_with_runner(&state, offline, runner).await.unwrap();
+        assert!(out.offline && out.hits.is_empty());
+        let mut disabled = input;
+        disabled.disabled_engines = Some(vec!["bing".into()]);
+        let out = run_web_search_with_runner(&state, disabled, runner).await.unwrap();
+        assert!(out.hits.is_empty());
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn search_cache_respects_region_site_expiration_and_capacity() {
+        let mut source = EngineState::default();
+        let now = Instant::now();
+        let req = TextSearchRequest::new("摩根").region("CN-zh".parse().unwrap());
+        let other = req.clone().region("US-en".parse().unwrap());
+        let mut site = req.clone();
+        site.query = "site:fgo.wiki 摩根".into();
+        let success = bing_result(EngineOutcome::Success);
+        source.record(&req, &success, now);
+        assert!(source.cached(&other, now).is_none());
+        assert!(source.cached(&site, now).is_none());
+        // Query normalization: case/extra-whitespace variants hit the same cache entry.
+        let mut noisy = req.clone();
+        noisy.query = "  摩根  ".into();
+        assert!(source.cached(&noisy, now).is_some());
+        assert!(source.cached(&req, now + Duration::from_secs(299)).is_some());
+        assert!(source.cached(&req, now + Duration::from_secs(300)).is_none());
+        source.record(&req, &bing_result(EngineOutcome::LowRelevance), now);
+        assert!(source.cached(&req, now + Duration::from_secs(59)).is_some());
+        assert!(source.cached(&req, now + Duration::from_secs(60)).is_none());
+        source.record(&req, &bing_result(EngineOutcome::Timeout), now);
+        assert!(source.cached(&req, now).is_none());
+        source.record(&req, &success, now);
+        for i in 0..SEARCH_CACHE_CAPACITY {
+            source.record(&TextSearchRequest::new(format!("FGO {i}")), &success, now);
+        }
+        assert_eq!(source.cache.len(), SEARCH_CACHE_CAPACITY);
+        assert!(source.cached(&req, now).is_none());
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn desktop_cookie_init_script_seeds_engine_cookies_only_on_matching_host() {
+        assert_eq!(build_isolated_cookie_init_script(None), "");
+        let cookies = IsolatedFetchCookies {
+            domain: "bing.com".to_owned(),
+            cookies: vec![
+                ("_EDGE_CD".to_owned(), "m=zh-cn&u=zh-cn".to_owned()),
+                ("_EDGE_S".to_owned(), "mkt=zh-cn&ui=zh-cn".to_owned()),
+            ],
+        };
+        let script = build_isolated_cookie_init_script(Some(&cookies));
+        assert!(script.contains("_EDGE_CD"));
+        assert!(script.contains("_EDGE_S"));
+        assert!(script.contains("\"bing.com\""));
+        assert!(script.contains("endsWith('.'+d)"));
+    }
+
+    #[tokio::test]
+    async fn android_restriction_stops_queued_queries() {
+        let url = Url::parse("https://cn.bing.com/search").unwrap();
+        for status in [403, 429] {
+            let state = SearchState::default();
+            let error = serde_json::json!({
+                "ok": false, "error": format!("ISOLATED_WEBVIEW_HTTP_{status}")
+            });
+            let response = parse_android_isolated_webview_response(&error.to_string(), &url);
+            let restricted = webview_search_result("bing", "FGO 摩根", response, 12).unwrap();
+            assert_eq!(restricted.1.http_status, Some(status));
+            let calls = std::cell::Cell::new(0);
+            let calls_ref = &calls;
+            let runner = |_, _| {
+                let restricted = restricted.clone();
+                let c = calls_ref;
+                async move {
+                    c.set(c.get() + 1);
+                    tokio::task::yield_now().await;
+                    restricted
+                }
+            };
+            let (a, b) = tokio::join!(
+                run_web_search_with_runner(&state, bing_input("FGO 摩根 技能"), runner),
+                run_web_search_with_runner(&state, bing_input("FGO 梅林 技能"), runner)
+            );
+            assert_eq!(calls.get(), 1);
+            for out in [a.unwrap(), b.unwrap()] {
+                assert_eq!(out.engine_reports[0].outcome, EngineOutcome::AccessRestricted);
+                assert!(out.hits.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn degraded_results_apply_risk_cooldown_while_valid_empty_does_not() {
+        let now = Instant::now();
+        let req = TextSearchRequest::new("FGO 摩根 技能 充能 宝具").region("CN-zh".parse().unwrap());
+
+        // Non-empty but irrelevant SERP (Bing multi-term degradation) => risk cooldown.
+        let mut degraded = EngineState::default();
+        degraded.record(&req, &bing_result(EngineOutcome::LowRelevance), now);
+        let until = degraded.cooldown_until.expect("degraded cooldown must be set");
+        assert!(until >= now + Duration::from_secs(DEGRADED_COOLDOWN_SECS));
+
+        // Genuine empty result set => only soft backoff, no risk cooldown.
+        let mut empty = EngineState::default();
+        let empty_result: EngineResult = (
+            Vec::new(),
+            EngineReport {
+                engine: "bing".into(),
+                outcome: EngineOutcome::ValidEmpty,
+                http_status: Some(200),
+                landing_domain: Some("cn.bing.com".into()),
+                result_count: 0,
+                elapsed_ms: 30,
+                reason: None,
+            },
+        );
+        empty.record(&req, &empty_result, now);
+        assert!(empty.cooldown_until.is_none());
+    }
+
     #[tokio::test]
     async fn auto_search_routes_baidu_first_then_bing_and_prefers_bing_for_site_with_cooldown() {
-        clear_engine_cooldowns_for_test();
+        let state = SearchState::default();
 
         // 0. Default auto selection: general queries use Baidu -> Bing; site: queries prefer
         // Mooncell API / Bing ahead of Baidu; Sogou is excluded from auto unless explicitly passed.
@@ -2880,14 +3359,16 @@ mod tests {
             select_search_engines_for_site(None, true, None, Some("game.bilibili.com")),
             (vec!["bing".to_owned(), "baidu".to_owned()], true)
         );
+        // Sogou is permanently disabled: even an explicit request must not select it.
         assert_eq!(
             select_search_engines(Some(&["sogou".to_owned()]), true, None),
-            (vec!["sogou".to_owned()], false)
+            (Vec::<String>::new(), false)
         );
 
         // 1. Auto order puts Baidu FIRST and stops immediately when Baidu succeeds (zero requests to Bing)
         let mut called_engines: Vec<String> = Vec::new();
         let res = run_web_search_with_runner(
+            &state,
             WebSearchInput {
                 query: "FGO 山南敬助 技能".into(),
                 language: "zh".into(),
@@ -2931,6 +3412,7 @@ mod tests {
         // 2. When Baidu hits CAPTCHA (AccessRestricted), auto falls back to Bing and puts Baidu on cooldown
         let mut called_fallback: Vec<String> = Vec::new();
         let res2 = run_web_search_with_runner(
+            &state,
             WebSearchInput {
                 query: "FGO 活动兑换".into(),
                 language: "zh".into(),
@@ -2987,6 +3469,7 @@ mod tests {
         // 3. Subsequent search automatically skips cooled-down Baidu with zero request to Baidu
         let mut called_after_cooldown: Vec<String> = Vec::new();
         let _res3 = run_web_search_with_runner(
+            &state,
             WebSearchInput {
                 query: "FGO 活动公告".into(),
                 language: "zh".into(),
@@ -3023,7 +3506,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(called_after_cooldown, vec!["bing"]);
-        clear_engine_cooldowns_for_test();
     }
 
     #[test]
@@ -3137,22 +3619,30 @@ mod tests {
             search_engine_warmup_url("bing", &us_req).as_ref().map(Url::as_str),
             Some("https://www.bing.com/")
         );
-        assert!(search_engine_warmup_url("baidu", &req).is_none());
+        // Baidu now warms up on its homepage (sets BAIDUID) inside the persistent isolated profile.
+        assert_eq!(
+            search_engine_warmup_url("baidu", &req).as_ref().map(Url::as_str),
+            Some("https://www.baidu.com/")
+        );
+        // Bing market cookies are carried into the WebView session instead of being discarded.
+        let bing_cookies = search_engine_cookie_jar("bing", &req).expect("bing cookies");
+        assert_eq!(bing_cookies.domain, "bing.com");
+        assert_eq!(bing_cookies.cookies[0].0, "_EDGE_CD");
+        assert_eq!(bing_cookies.cookies[1].0, "_EDGE_S");
+        assert!(search_engine_cookie_jar("baidu", &req).is_none());
 
-        assert_eq!(
-            compact_bing_query_for_retry("FGO 摩根 技能 充能 宝具").as_deref(),
-            Some("FGO 摩根")
-        );
-        assert_eq!(
-            compact_bing_query_for_retry("FGO 90++ 周回 杀狐 奥伯龙").as_deref(),
-            Some("FGO 杀狐")
-        );
-        assert_eq!(
-            compact_bing_query_for_retry("FGO Morgan skill NP charge").as_deref(),
-            Some("FGO Morgan")
-        );
-        assert!(compact_bing_query_for_retry("FGO 摩根").is_none());
-        assert!(compact_bing_query_for_retry("site:fgo.wiki 摩根 技能 强化").is_none());
+        // Bing warmup transitions through the real homepage search form (typing + submit) rather
+        // than a direct location.assign, which avoids the risk-controlled degraded SERP.
+        let bing_search_url = build_search_engine_url("bing", &req).unwrap();
+        let bing_nav_script = build_isolated_warmup_navigation_script(&bing_search_url);
+        assert!(bing_nav_script.contains("sb_form_q"));
+        assert!(bing_nav_script.contains("sb_form_go"));
+        assert!(bing_nav_script.contains("FGO 摩根 技能 充能 宝具"));
+        assert!(bing_nav_script.contains("window.location.assign("), "fallback must exist");
+        let baidu_search_url = build_search_engine_url("baidu", &req).unwrap();
+        let baidu_nav_script = build_isolated_warmup_navigation_script(&baidu_search_url);
+        assert!(baidu_nav_script.starts_with("window.location.assign("));
+        assert!(!baidu_nav_script.contains("sb_form_q"));
 
         let bing_html = r#"<!DOCTYPE html><html><head><title>FGO 摩根 技能 充能 宝具 - Bing</title></head><body>
           <ol id="b_results">
@@ -3172,8 +3662,8 @@ mod tests {
         assert!(hits[0].title.contains("摩根"));
 
         // When one engine returns LowRelevance and another returns Success, Success wins cleanly.
-        clear_engine_cooldowns_for_test();
         let merged = run_web_search_with_runner(
+            &SearchState::default(),
             WebSearchInput {
                 query: "FGO 摩根 技能 充能".into(),
                 language: "zh".into(),

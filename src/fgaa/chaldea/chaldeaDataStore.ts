@@ -4,6 +4,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import i18n from 'i18next';
 import { markStartup } from '../startupMetrics';
 import { useHostReadinessStore } from '../hostReadinessStore';
+import { LruCache } from '@/utils/lruCache';
+import { registerMemoryTrimHandler } from '@/utils/memoryTrim';
 
 export const CHALDEA_DATA_STATUS_EVENT = 'fgaa-chaldea-data-status';
 
@@ -237,6 +239,7 @@ export const ALL_WIKI_INDEX_SECTIONS: readonly WikiIndexSection[] = [
 ] as const;
 
 export type WikiSectionStateMap = Record<WikiIndexSection, boolean>;
+export type WikiSectionErrorMap = Record<WikiIndexSection, string | null>;
 
 function createEmptySectionMap(): WikiSectionStateMap {
   return {
@@ -245,6 +248,16 @@ function createEmptySectionMap(): WikiSectionStateMap {
     items: false,
     misc: false,
     enemies: false,
+  };
+}
+
+function createEmptySectionErrorMap(): WikiSectionErrorMap {
+  return {
+    core: null,
+    craftEssences: null,
+    items: null,
+    misc: null,
+    enemies: null,
   };
 }
 
@@ -1034,13 +1047,27 @@ function mergeSectionIntoWikiIndex(
   }
 }
 
-const servantDetailCache = new Map<string, WikiServantDetail>();
-const skillDetailCache = new Map<string, WikiSkillDetail>();
-const ceDetailCache = new Map<string, WikiCeDetail>();
-const itemDetailCache = new Map<string, WikiItemDetail>();
-const mcDetailCache = new Map<string, WikiMysticCodeDetail>();
-const ccDetailCache = new Map<string, WikiCommandCodeDetail>();
-const loreCache = new Map<string, WikiServantLore>();
+export const CHALDEA_DETAIL_CACHE_LIMITS = {
+  servant: 64,
+  skill: 128,
+  ce: 96,
+  item: 128,
+  mc: 64,
+  cc: 96,
+  lore: 64,
+} as const;
+
+const servantDetailCache = new LruCache<string, WikiServantDetail>(
+  CHALDEA_DETAIL_CACHE_LIMITS.servant,
+);
+const skillDetailCache = new LruCache<string, WikiSkillDetail>(
+  CHALDEA_DETAIL_CACHE_LIMITS.skill,
+);
+const ceDetailCache = new LruCache<string, WikiCeDetail>(CHALDEA_DETAIL_CACHE_LIMITS.ce);
+const itemDetailCache = new LruCache<string, WikiItemDetail>(CHALDEA_DETAIL_CACHE_LIMITS.item);
+const mcDetailCache = new LruCache<string, WikiMysticCodeDetail>(CHALDEA_DETAIL_CACHE_LIMITS.mc);
+const ccDetailCache = new LruCache<string, WikiCommandCodeDetail>(CHALDEA_DETAIL_CACHE_LIMITS.cc);
+const loreCache = new LruCache<string, WikiServantLore>(CHALDEA_DETAIL_CACHE_LIMITS.lore);
 
 export interface WikiDetailFetchOptions {
   region?: WikiDataRegion | string;
@@ -1070,6 +1097,55 @@ export function clearChaldeaDetailCaches(): void {
   ccDetailCache.clear();
   loreCache.clear();
 }
+
+/**
+ * Trims all 7 bounded Chaldea detail LRU caches down to at most `keepPerCache` entries each.
+ * Triggered on `visibilitychange -> hidden` (full trim on Android or during active battle).
+ */
+export function trimChaldeaDetailCaches(keepPerCache = 0): number {
+  return (
+    servantDetailCache.trim(keepPerCache) +
+    skillDetailCache.trim(keepPerCache) +
+    ceDetailCache.trim(keepPerCache) +
+    itemDetailCache.trim(keepPerCache) +
+    mcDetailCache.trim(keepPerCache) +
+    ccDetailCache.trim(keepPerCache) +
+    loreCache.trim(keepPerCache)
+  );
+}
+
+export function getChaldeaDetailCacheStats(): {
+  servant: number;
+  skill: number;
+  ce: number;
+  item: number;
+  mc: number;
+  cc: number;
+  lore: number;
+  total: number;
+} {
+  const servant = servantDetailCache.size;
+  const skill = skillDetailCache.size;
+  const ce = ceDetailCache.size;
+  const item = itemDetailCache.size;
+  const mc = mcDetailCache.size;
+  const cc = ccDetailCache.size;
+  const lore = loreCache.size;
+  return {
+    servant,
+    skill,
+    ce,
+    item,
+    mc,
+    cc,
+    lore,
+    total: servant + skill + ce + item + mc + cc + lore,
+  };
+}
+
+registerMemoryTrimHandler(({ android, battleRunning }) => {
+  trimChaldeaDetailCaches(android || battleRunning ? 0 : 16);
+});
 
 export async function fetchServantLore(
   id: number,
@@ -1314,6 +1390,7 @@ interface ChaldeaDataStore {
   wikiIndex: WikiIndexPayload | null;
   loadedSections: WikiSectionStateMap;
   loadingSections: WikiSectionStateMap;
+  sectionErrors: WikiSectionErrorMap;
   /** Active Wiki game server / data region for inspecting CN vs JP/NA/TW/KR release & buff data. */
   wikiRegion: WikiDataRegion;
   setWikiRegion: (region: WikiDataRegion) => void;
@@ -1330,6 +1407,7 @@ interface ChaldeaDataStore {
   syncData: (opts?: { force?: boolean; mirrorCn?: boolean; background?: boolean }) => Promise<void>;
   cancelSync: () => Promise<void>;
   clearCache: () => Promise<void>;
+  trimCaches: (opts?: { keepPerCache?: number }) => number;
   skipBootDownload: (opts?: { cancel?: boolean }) => void;
   resetForTests: (overrides?: Partial<ChaldeaDataStore>) => void;
 }
@@ -1413,6 +1491,7 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
   wikiIndex: null,
   loadedSections: createEmptySectionMap(),
   loadingSections: createEmptySectionMap(),
+  sectionErrors: createEmptySectionErrorMap(),
   wikiRegion: readStoredWikiRegion(),
   setWikiRegion: (region) => {
     writeStoredWikiRegion(region);
@@ -1430,6 +1509,7 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
     set({
       loadedSections: createEmptySectionMap(),
       loadingSections: { ...createEmptySectionMap(), core: true },
+      sectionErrors: createEmptySectionErrorMap(),
     });
 
     let refreshTask!: Promise<WikiIndexPayload | null>;
@@ -1453,6 +1533,7 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
           wikiIndex: idx,
           loadedSections: loaded,
           loadingSections: createEmptySectionMap(),
+          sectionErrors: createEmptySectionErrorMap(),
         });
         markStartup('chaldea_index_ready', {
           once: true,
@@ -1466,10 +1547,12 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
           },
         });
         return idx;
-      } catch {
+      } catch (err) {
         if (gen === indexGeneration) {
+          const message = err instanceof Error ? err.message : String(err);
           set((prev) => ({
             loadingSections: { ...prev.loadingSections, core: false },
+            sectionErrors: { ...prev.sectionErrors, core: message },
           }));
         }
         return null;
@@ -1502,6 +1585,7 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
     const gen = indexGeneration;
     set((prev) => ({
       loadingSections: { ...prev.loadingSections, [section]: true },
+      sectionErrors: { ...prev.sectionErrors, [section]: null },
     }));
 
     let sectionTask!: Promise<void>;
@@ -1514,6 +1598,7 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
             wikiIndex: res.payload,
             loadedSections: createAllLoadedSectionMap(),
             loadingSections: createEmptySectionMap(),
+            sectionErrors: createEmptySectionErrorMap(),
           });
           return;
         }
@@ -1521,11 +1606,14 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
           wikiIndex: mergeSectionIntoWikiIndex(prev.wikiIndex, section, res.payload, prev.status),
           loadedSections: { ...prev.loadedSections, [section]: true },
           loadingSections: { ...prev.loadingSections, [section]: false },
+          sectionErrors: { ...prev.sectionErrors, [section]: null },
         }));
-      } catch {
+      } catch (err) {
         if (gen === indexGeneration) {
+          const message = err instanceof Error ? err.message : String(err);
           set((prev) => ({
             loadingSections: { ...prev.loadingSections, [section]: false },
+            sectionErrors: { ...prev.sectionErrors, [section]: message },
           }));
         }
       } finally {
@@ -1725,9 +1813,12 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
         wikiIndex: null,
         loadedSections: createEmptySectionMap(),
         loadingSections: createEmptySectionMap(),
+        sectionErrors: createEmptySectionErrorMap(),
       });
     }
   },
+
+  trimCaches: (opts) => trimChaldeaDetailCaches(opts?.keepPerCache ?? 0),
 
   skipBootDownload: (opts) => {
     if (opts?.cancel === true) {
@@ -1760,6 +1851,7 @@ export const useChaldeaDataStore = create<ChaldeaDataStore>((set, get) => ({
       wikiIndex: null,
       loadedSections: createEmptySectionMap(),
       loadingSections: createEmptySectionMap(),
+      sectionErrors: createEmptySectionErrorMap(),
       bootGateActive: isTauriRuntime(),
       bootSkipped: false,
       bootStarted: false,

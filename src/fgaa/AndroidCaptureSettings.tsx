@@ -6,6 +6,7 @@ import {
   settingsSecondaryButtonClass,
   SettingsSectionBlock,
 } from '@/components/settings/SettingsPrimitives';
+import { isPageVisible, startVisibilityAwarePolling } from '@/utils/visibilityPolling';
 
 type CaptureStatus = {
   active: boolean;
@@ -27,7 +28,7 @@ export function AndroidCaptureSettings() {
   useEffect(() => {
     let alive = true;
     const refresh = async () => {
-      if (operation.current || document.visibilityState !== 'visible') return;
+      if (operation.current || !isPageVisible()) return;
       const token = ++generation.current;
       try {
         const result = await invoke<CaptureStatus>('fgaa_android_capture_status');
@@ -42,16 +43,16 @@ export function AndroidCaptureSettings() {
         }
       }
     };
-    void refresh();
-    const timer = window.setInterval(refresh, 2000);
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
+    const stopPolling = startVisibilityAwarePolling({
+      intervalMs: 2000,
+      onPoll: () => {
+        void refresh();
+      },
+    });
     return () => {
       alive = false;
       generation.current++;
-      window.clearInterval(timer);
-      window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', refresh);
+      stopPolling();
     };
   }, [revision]);
 

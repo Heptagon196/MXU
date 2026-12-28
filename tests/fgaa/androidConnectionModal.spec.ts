@@ -14,6 +14,7 @@ type MockState = {
     canRequest: boolean;
     uid: number;
     outcome: string;
+    installed?: boolean;
   };
   overlay: {
     granted: boolean;
@@ -25,6 +26,7 @@ type MockState = {
     active: boolean;
     starting: boolean;
     draining: boolean;
+    awaitingFreshFrame?: boolean;
     session: number;
     display_id: number;
     width: number;
@@ -355,6 +357,10 @@ async function mountAndroidMock(
           }
 
           if (command === 'fgaa_android_shizuku_status') return { ...state.shizuku };
+          if (command === 'fgaa_android_open_shizuku_app') {
+            const installed = state.shizuku.installed !== false;
+            return { opened: installed, installed };
+          }
           if (command === 'fgaa_android_shizuku_request') {
             state.shizuku.granted = true;
             state.shizuku.canRequest = false;
@@ -513,6 +519,42 @@ async function mountAndroidMock(
           if (command === 'fgaa_android_set_overlay_server') return {};
           if (command === 'fgaa_android_system_theme') return {};
           if (command === 'fgaa_android_screensaver_status') return { active: false, canActivate: false };
+          if (command === 'fgaa_android_webview_reclaim_status') {
+            return {
+              enabled: true,
+              blocked: false,
+              reason: '',
+              reclaimed: false,
+              mode: 'none',
+              reclaimCount: 0,
+              restoredFromReclaim: false,
+              delayMs: 60000,
+            };
+          }
+          if (command === 'fgaa_android_set_webview_reclaim_enabled') {
+            return {
+              enabled: Boolean(args?.enabled),
+              blocked: false,
+              reason: '',
+              reclaimed: false,
+              mode: 'none',
+              reclaimCount: 0,
+              restoredFromReclaim: false,
+              delayMs: 60000,
+            };
+          }
+          if (command === 'fgaa_android_set_webview_reclaim_blocked') {
+            return {
+              enabled: true,
+              blocked: Boolean(args?.blocked),
+              reason: String(args?.reason ?? ''),
+              reclaimed: false,
+              mode: 'none',
+              reclaimCount: 0,
+              restoredFromReclaim: false,
+              delayMs: 60000,
+            };
+          }
           return {};
         },
       },
@@ -752,11 +794,19 @@ test('capsule modal, Escape focus restore, Shizuku & overlay flows, Local Shizuk
   await expect(modal.getByTestId('connected-status-card')).toHaveCount(0);
   await expect(modal.getByTestId('modal-mode-virtual')).toBeEnabled();
 
-  // 8. Switch to Virtual screen, expand Advanced Options, check 844x390 landscape viewport bounds!
+  // 8. Switch to Virtual screen: resolution selector must be visible OUTSIDE Advanced Options
+  // and default to 1280x720 (with NO 1600x720 preset), then check 844x390 landscape viewport bounds!
   await modal.getByTestId('modal-mode-virtual').click();
   await expect(modal.getByTestId('virtual-single-game')).toBeVisible();
+  const resSelect = modal.getByTestId('virtual-resolution-select');
+  await expect(resSelect).toBeVisible();
+  await expect(resSelect).toHaveValue('1280x720');
+  const resOptions = await resSelect.locator('option').evaluateAll((opts) =>
+    opts.map((opt) => (opt as HTMLOptionElement).value),
+  );
+  expect(resOptions).toEqual(['1280x720', '1920x1080', 'auto']);
   await modal.getByTestId('modal-advanced-toggle').click();
-  await expect(modal.getByTestId('virtual-resolution-select')).toBeVisible();
+  await expect(resSelect).toBeVisible();
 
   await page.setViewportSize({ width: 844, height: 390 });
   await page.waitForTimeout(150);
@@ -1116,4 +1166,303 @@ test('exposes secondary disconnect button when local backend is active but Maa i
     )
     .toBe(true);
   await expect(modal.getByTestId('modal-disconnect-secondary')).toHaveCount(0);
+});
+
+test('keeps Connected state and silently rebinds across Portrait <-> Landscape capture session rotation', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mountAndroidMock(page, {
+    shizuku: {
+      available: true,
+      supported: true,
+      granted: true,
+      requesting: false,
+      canRequest: false,
+      uid: 2000,
+      outcome: 'granted',
+    },
+    overlay: {
+      granted: true,
+      hostType: 'APPLICATION_OVERLAY',
+      showing: false,
+      shizukuFallback: false,
+    },
+  });
+
+  const capsule = page.locator('#fgaa-connection-capsule');
+  await capsule.click();
+  const modal = page.locator('#fgaa-connection-modal');
+  await modal.getByTestId('modal-primary-cta').click();
+  await expect(modal).toHaveCount(0, { timeout: 4000 });
+  await expect(capsule).toContainText('已连接');
+
+  // Simulate switching FGAA (Portrait, session=17) -> FGO (Landscape, session=18) -> FGAA (Portrait, session=19):
+  // First poll lands while fresh Portrait frame is still settling (`awaitingFreshFrame: true`) and Maa reports Disconnected.
+  await page.evaluate(() => {
+    const mock = (window as unknown as { __androidMock: { state: MockState } }).__androidMock;
+    mock.state.localShizuku.session = 19;
+    mock.state.localShizuku.width = 1080;
+    mock.state.localShizuku.height = 2400;
+    mock.state.localShizuku.rotation = 0;
+    mock.state.localShizuku.awaitingFreshFrame = true;
+    mock.state.maa.connected = false;
+    window.dispatchEvent(new Event('focus'));
+  });
+
+  // Must stay "已连接" (never flash "就绪") while rotation frame settles.
+  await page.waitForTimeout(120);
+  await expect(capsule).toContainText('已连接');
+  await expect(capsule).not.toContainText('就绪');
+
+  // Fresh Portrait frame arrives on session=19 -> frontend silently rebinds Maa to capture_session=19.
+  await page.evaluate(() => {
+    const mock = (window as unknown as { __androidMock: { state: MockState } }).__androidMock;
+    mock.state.localShizuku.awaitingFreshFrame = false;
+  });
+
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (
+          window as unknown as {
+            __androidMock: { calls: { command: string; args?: Record<string, unknown> }[] };
+          }
+        ).__androidMock.calls.some(
+          (c) =>
+            c.command === 'maa_connect_controller' &&
+            (c.args?.config as { capture_session?: number } | undefined)?.capture_session === 19,
+        ),
+      ),
+    )
+    .toBe(true);
+
+  await expect(capsule).toContainText('已连接');
+  await capsule.click();
+  await expect(modal.getByTestId('connected-status-card')).toBeVisible();
+  await expect(modal.getByTestId('connected-status-card')).toContainText('1080 × 2400');
+  await expect(modal.getByTestId('modal-primary-cta')).toHaveText('断开并关闭悬浮按钮');
+});
+
+test('Shizuku unavailable & denied guidance: open Shizuku, refresh check, SHIZUKU_NOT_INSTALLED alert, and light/dark + 390x844/844x390 layout audit', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mountAndroidMock(page, {
+    shizuku: {
+      available: false,
+      supported: false,
+      granted: false,
+      requesting: false,
+      canRequest: false,
+      uid: -1,
+      outcome: 'unavailable',
+      installed: true,
+    },
+    accessibility: {
+      enabled: false,
+      pending: false,
+      fault: '',
+    },
+  });
+
+  const modal = page.locator('#fgaa-connection-modal');
+  const openBtn = modal.getByTestId('checklist-shizuku-open');
+  const checkBtn = modal.getByTestId('checklist-shizuku-check');
+  const guide = modal.getByTestId('checklist-shizuku-guide');
+  const primaryCta = modal.getByTestId('modal-primary-cta');
+
+  const assertShizukuGuidanceLayout = async (
+    expectedDark: boolean,
+    viewport: { width: number; height: number },
+  ) => {
+    await page.setViewportSize(viewport);
+    await page.waitForTimeout(120);
+
+    const themeCheck = await page.evaluate(() => {
+      const root = document.documentElement;
+      const guideEl = document.querySelector('[data-testid="checklist-shizuku-guide"]') as HTMLElement | null;
+      const openEl = document.querySelector('[data-testid="checklist-shizuku-open"]') as HTMLElement | null;
+      const checkEl = document.querySelector('[data-testid="checklist-shizuku-check"]') as HTMLElement | null;
+      const modalEl = document.querySelector('#fgaa-connection-modal') as HTMLElement | null;
+      const guideStyle = guideEl ? getComputedStyle(guideEl) : null;
+      const openStyle = openEl ? getComputedStyle(openEl) : null;
+      const checkStyle = checkEl ? getComputedStyle(checkEl) : null;
+      return {
+        isDark: root.classList.contains('dark'),
+        docNoHorizontalOverflow: root.scrollWidth <= window.innerWidth,
+        modalNoHorizontalOverflow: modalEl ? modalEl.scrollWidth <= modalEl.clientWidth + 1 : false,
+        guideColor: guideStyle?.color ?? '',
+        guideBg: guideStyle?.backgroundColor ?? '',
+        openColor: openStyle?.color ?? '',
+        openBg: openStyle?.backgroundColor ?? '',
+        checkColor: checkStyle?.color ?? '',
+        checkBg: checkStyle?.backgroundColor ?? '',
+      };
+    });
+
+    expect(themeCheck.isDark).toBe(expectedDark);
+    expect(themeCheck.docNoHorizontalOverflow).toBe(true);
+    expect(themeCheck.modalNoHorizontalOverflow).toBe(true);
+    expect(themeCheck.guideColor).not.toBe('');
+    expect(themeCheck.guideColor).not.toBe(themeCheck.guideBg);
+    expect(themeCheck.openColor).not.toBe(themeCheck.openBg);
+    expect(themeCheck.checkColor).not.toBe(themeCheck.checkBg);
+
+    // Primary CTA in fixed footer must stay strictly inside viewport bounds.
+    const ctaBox = await primaryCta.boundingBox();
+    expect(ctaBox).not.toBeNull();
+    expect(ctaBox!.x).toBeGreaterThanOrEqual(0);
+    expect(ctaBox!.y).toBeGreaterThanOrEqual(0);
+    expect(ctaBox!.x + ctaBox!.width).toBeLessThanOrEqual(viewport.width + 1);
+    expect(ctaBox!.y + ctaBox!.height).toBeLessThanOrEqual(viewport.height + 1);
+
+    // Scroll Shizuku guidance controls into view (needed on short 390px landscape screens)
+    // and assert visibility, horizontal containment, non-overlap, and unobstructed hit-testing.
+    await openBtn.scrollIntoViewIfNeeded();
+    await expect(openBtn).toBeVisible();
+    await expect(checkBtn).toBeVisible();
+    await guide.scrollIntoViewIfNeeded();
+    await expect(guide).toBeVisible();
+
+    const modalBox = await modal.boundingBox();
+    const openBox = await openBtn.boundingBox();
+    const checkBox = await checkBtn.boundingBox();
+    const guideBox = await guide.boundingBox();
+    expect(modalBox).not.toBeNull();
+    expect(openBox).not.toBeNull();
+    expect(checkBox).not.toBeNull();
+    expect(guideBox).not.toBeNull();
+
+    for (const box of [openBox!, checkBox!, guideBox!]) {
+      expect(box.width).toBeGreaterThan(0);
+      expect(box.height).toBeGreaterThan(0);
+      expect(box.x).toBeGreaterThanOrEqual(modalBox!.x - 1);
+      expect(box.x + box.width).toBeLessThanOrEqual(modalBox!.x + modalBox!.width + 1);
+      expect(box.x + box.width).toBeLessThanOrEqual(viewport.width + 1);
+    }
+
+    // Open & Check buttons must not overlap each other.
+    const buttonsOverlap =
+      openBox!.x < checkBox!.x + checkBox!.width - 1 &&
+      openBox!.x + openBox!.width > checkBox!.x + 1 &&
+      openBox!.y < checkBox!.y + checkBox!.height - 1 &&
+      openBox!.y + openBox!.height > checkBox!.y + 1;
+    expect(buttonsOverlap).toBe(false);
+
+    // Hit-test both buttons after scrolling them into view to ensure neither header nor footer obscures them.
+    await openBtn.scrollIntoViewIfNeeded();
+    const openHit = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="checklist-shizuku-open"]') as HTMLElement | null;
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return Boolean(hit && (hit === el || el.contains(hit)));
+    });
+    expect(openHit).toBe(true);
+
+    await checkBtn.scrollIntoViewIfNeeded();
+    const checkHit = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="checklist-shizuku-check"]') as HTMLElement | null;
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return Boolean(hit && (hit === el || el.contains(hit)));
+    });
+    expect(checkHit).toBe(true);
+    return themeCheck;
+  };
+
+  // Switch to Shizuku checklist while Shizuku is unavailable -> guidance banner + Open/Check buttons visible.
+  await page.locator('#fgaa-connection-capsule').click();
+  await expect(modal).toBeVisible();
+  await modal.getByTestId('switch-local-backend').click();
+  await expect(guide).toContainText('无线调试');
+
+  // Light mode audit on both Portrait (390x844) and Landscape (844x390).
+  const lightTheme = await assertShizukuGuidanceLayout(false, { width: 390, height: 844 });
+  await assertShizukuGuidanceLayout(false, { width: 844, height: 390 });
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  // Clicking "打开 Shizuku" when installed invokes fgaa_android_open_shizuku_app without error alert.
+  await openBtn.click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __androidMock: { calls: { command: string }[] } }).__androidMock.calls.filter(
+            (c) => c.command === 'fgaa_android_open_shizuku_app',
+          ).length,
+      ),
+    )
+    .toBe(1);
+  await expect(modal.getByTestId('modal-error-alert')).toHaveCount(0);
+
+  // Clicking "打开 Shizuku" when NOT installed surfaces localized shizukuNotInstalled alert
+  // (must NOT be swallowed by generic shizukuUnavailable error).
+  await page.evaluate(() => {
+    const mock = (window as unknown as { __androidMock: { state: MockState } }).__androidMock;
+    mock.state.shizuku.installed = false;
+  });
+  await openBtn.click();
+  const errorAlert = modal.getByTestId('modal-error-alert');
+  await expect(errorAlert).toBeVisible();
+  await expect(errorAlert).toContainText('未检测到 Shizuku 应用');
+
+  // Clicking "检测状态" triggers fgaa_android_shizuku_status refresh and picks up denied state guidance.
+  const statusCallsBefore = await page.evaluate(
+    () =>
+      (window as unknown as { __androidMock: { calls: { command: string }[] } }).__androidMock.calls.filter(
+        (c) => c.command === 'fgaa_android_shizuku_status',
+      ).length,
+  );
+  await page.evaluate(() => {
+    const mock = (window as unknown as { __androidMock: { state: MockState } }).__androidMock;
+    mock.state.shizuku.available = true;
+    mock.state.shizuku.supported = true;
+    mock.state.shizuku.granted = false;
+    mock.state.shizuku.canRequest = false;
+    mock.state.shizuku.outcome = 'denied';
+  });
+  await checkBtn.click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __androidMock: { calls: { command: string }[] } }).__androidMock.calls.filter(
+            (c) => c.command === 'fgaa_android_shizuku_status',
+          ).length,
+      ),
+    )
+    .toBeGreaterThan(statusCallsBefore);
+
+  await expect(guide).toBeVisible();
+  await expect(guide).toContainText('已授权应用');
+
+  // Switch to real Dark Mode via Drawer -> Settings -> 外观 -> 深色, reopen modal, and verify
+  // denied guidance across BOTH Portrait (390x844) and Landscape (844x390).
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  await page.locator('#fgaa-mobile-menu-button').click();
+  await page.locator('#fgaa-drawer-section-settings').click();
+  await page.locator('#fgaa-drawer-settings').click();
+  await page.locator('#settings-cat-appearance').click();
+  await page.getByRole('button', { name: /深色/ }).first().click();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
+    .toBe(true);
+  await page.locator('#fgaa-mobile-back-button').click();
+
+  await page.getByRole('tab', { name: '任务', exact: true }).click();
+  await page.locator('#fgaa-connection-capsule').click();
+  await expect(modal).toBeVisible();
+  if ((await openBtn.count()) === 0) {
+    await modal.getByTestId('switch-local-backend').click();
+  }
+  await expect(guide).toContainText('已授权应用');
+
+  const darkTheme = await assertShizukuGuidanceLayout(true, { width: 390, height: 844 });
+  expect(darkTheme.guideBg).not.toBe(lightTheme.guideBg);
+  expect(darkTheme.guideColor).not.toBe(lightTheme.guideColor);
+  await assertShizukuGuidanceLayout(true, { width: 844, height: 390 });
 });

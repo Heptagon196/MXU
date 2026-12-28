@@ -10,6 +10,8 @@ export type ArtifactType =
   | 'BattleDraft'
   | 'ScenarioSet'
   | 'ValidationReport'
+  | 'StressReport'
+  | 'GuardPatch'
   | 'FarmPlan'
   | 'TaskDraft'
   | 'RunEvidence';

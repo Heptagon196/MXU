@@ -57,6 +57,7 @@ impl InstanceStateSnapshot {
 /// 获取单个实例的运行时状态
 #[tauri::command]
 pub async fn maa_get_instance_state(
+    app: tauri::AppHandle,
     state: State<'_, Arc<MaaState>>,
     instance_id: String,
 ) -> Result<InstanceState, String> {
@@ -64,6 +65,17 @@ pub async fn maa_get_instance_state(
         "maa_get_instance_state called, instance_id: {}",
         instance_id
     );
+    #[cfg(target_os = "android")]
+    {
+        let _ = crate::fgaa_android_host::maybe_rebind_rotated_android_native(
+            &app,
+            state.inner(),
+            &instance_id,
+        )
+        .await;
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
     let state = Arc::clone(state.inner());
     tokio::task::spawn_blocking(move || {
         let snapshot = {
@@ -139,9 +151,40 @@ pub(crate) async fn get_all_states(state: Arc<MaaState>) -> Result<AllInstanceSt
 /// 获取所有实例的状态快照（用于前端启动时恢复状态）
 #[tauri::command]
 pub async fn maa_get_all_states(
+    app: tauri::AppHandle,
     state: State<'_, Arc<MaaState>>,
 ) -> Result<AllInstanceStates, String> {
     debug!("maa_get_all_states called");
+    #[cfg(target_os = "android")]
+    {
+        let stale_ids: Vec<String> = state
+            .instances
+            .lock()
+            .map(|instances| {
+                instances
+                    .iter()
+                    .filter_map(|(id, runtime)| {
+                        let is_stale_native = matches!(
+                            runtime.controller_config,
+                            Some(super::types::ControllerConfig::AndroidNative { .. })
+                        ) && runtime.ensure_tasker_idle().is_ok()
+                            && runtime.validate_native_capture().is_err();
+                        is_stale_native.then(|| id.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for id in stale_ids {
+            let _ = crate::fgaa_android_host::maybe_rebind_rotated_android_native(
+                &app,
+                state.inner(),
+                &id,
+            )
+            .await;
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
     get_all_states(Arc::clone(state.inner())).await
 }
 
@@ -204,6 +247,36 @@ mod tests {
             [42]
         );
         assert!(!snapshot.instances["child-desktop"].is_running);
+    }
+
+    #[test]
+    fn push_logs_impl_appends_batch_in_order_and_ignores_empty_batches() {
+        let state = MaaState::default();
+        push_logs_impl(&state, "inst-1", vec![]).unwrap();
+        assert!(state.log_buffer.lock().unwrap().get_all().is_empty());
+
+        let batch = vec![
+            super::super::types::LogEntryDto {
+                id: "1".into(),
+                timestamp: "12:00:00".into(),
+                log_type: "info".into(),
+                message: "first".into(),
+                html: None,
+            },
+            super::super::types::LogEntryDto {
+                id: "2".into(),
+                timestamp: "12:00:01".into(),
+                log_type: "warn".into(),
+                message: "second".into(),
+                html: Some("<b>second</b>".into()),
+            },
+        ];
+        push_logs_impl(&state, "inst-1", batch).unwrap();
+        let logs = state.log_buffer.lock().unwrap();
+        let stored = &logs.get_all()["inst-1"];
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[0].message, "first");
+        assert_eq!(stored[1].message, "second");
     }
 }
 
@@ -271,6 +344,31 @@ pub fn push_log(
     let mut buffer = state.log_buffer.lock().map_err(|e| e.to_string())?;
     buffer.push(&instance_id, entry);
     Ok(())
+}
+
+pub(crate) fn push_logs_impl(
+    state: &MaaState,
+    instance_id: &str,
+    entries: Vec<super::types::LogEntryDto>,
+) -> Result<(), String> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut buffer = state.log_buffer.lock().map_err(|e| e.to_string())?;
+    for entry in entries {
+        buffer.push(instance_id, entry);
+    }
+    Ok(())
+}
+
+/// 前端批量推送运行日志到后端缓冲区（B8）
+#[tauri::command]
+pub fn push_logs(
+    state: State<Arc<MaaState>>,
+    instance_id: String,
+    entries: Vec<super::types::LogEntryDto>,
+) -> Result<(), String> {
+    push_logs_impl(state.inner(), &instance_id, entries)
 }
 
 /// 获取所有实例的运行日志（用于页面刷新后恢复）

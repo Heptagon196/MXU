@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle } from 'lucide-react';
-import { ModalDialog } from '@/components/ui/Modal';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import type { FgaConfig } from './battleLibrary';
 import { useEditorPreferences } from './editorPreferences';
 import { FgoBattleStageEditor, type LiveSimulationHookProps } from './FgoBattleStageEditor';
@@ -85,57 +85,55 @@ export function SkillEditor(props: SkillEditorProps) {
         role="alertdialog"
         ariaLabel={t('conditionalBattle.chaldeaSwitchBlocked.title')}
         zIndexClass="z-[1340]"
-        panelClassName="max-w-md overflow-hidden rounded-2xl border border-border bg-bg-secondary text-text-primary shadow-xl"
+        size="md"
+        data-testid="fgaa-to-chaldea-blocked-modal"
       >
         {blockedCheck && (
-          <div data-testid="fgaa-to-chaldea-blocked-modal" className="space-y-4 p-5">
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-warning/35 bg-warning/12 text-warning">
-                <AlertTriangle size={20} />
-              </div>
-              <div className="min-w-0 space-y-1">
-                <h2 className="text-base font-semibold text-text-primary">
-                  {t('conditionalBattle.chaldeaSwitchBlocked.title')}
-                </h2>
-                <p className="text-xs leading-relaxed text-text-secondary">
-                  {t('conditionalBattle.chaldeaSwitchBlocked.description')}
-                </p>
-              </div>
-            </div>
+          <>
+            <ModalHeader
+              icon={<AlertTriangle size={16} aria-hidden="true" />}
+              iconClassName="border border-warning/35 bg-warning/12 text-warning"
+              title={t('conditionalBattle.chaldeaSwitchBlocked.title')}
+              subtitle={t('conditionalBattle.chaldeaSwitchBlocked.description')}
+              onClose={() => setBlockedCheck(null)}
+              closeLabel={t('conditionalBattle.actions.close')}
+            />
 
-            <ul
-              data-testid="fgaa-to-chaldea-blocked-reasons"
-              className="space-y-1.5 rounded-xl border border-border bg-bg-primary/70 p-3 text-xs text-text-primary"
-            >
-              {blockedCheck.blockers.map((code) => (
-                <li key={code} className="flex items-start gap-2">
-                  <span
-                    aria-hidden="true"
-                    className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
-                  />
-                  <span>
-                    {code === 'extended_flow_control'
-                      ? t('conditionalBattle.chaldeaSwitchBlocked.reasonFlowControl', {
-                          branches: blockedCheck.branchCount,
-                          merges: blockedCheck.mergeCount,
-                        })
-                      : code === 'extended_card_pick'
-                        ? t('conditionalBattle.chaldeaSwitchBlocked.reasonCardPick', {
-                            count: blockedCheck.cardPickCount,
+            <ModalBody className="space-y-3">
+              <ul
+                data-testid="fgaa-to-chaldea-blocked-reasons"
+                className="space-y-1.5 rounded-xl border border-border bg-bg-primary/70 p-3 text-xs text-text-primary"
+              >
+                {blockedCheck.blockers.map((code) => (
+                  <li key={code} className="flex items-start gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
+                    />
+                    <span>
+                      {code === 'extended_flow_control'
+                        ? t('conditionalBattle.chaldeaSwitchBlocked.reasonFlowControl', {
+                            branches: blockedCheck.branchCount,
+                            merges: blockedCheck.mergeCount,
                           })
-                        : code === 'extended_conditional_invalid'
-                          ? t('conditionalBattle.chaldeaSwitchBlocked.reasonInvalid')
-                          : t('conditionalBattle.chaldeaSwitchBlocked.reasonOther')}
-                  </span>
-                </li>
-              ))}
-            </ul>
+                        : code === 'extended_card_pick'
+                          ? t('conditionalBattle.chaldeaSwitchBlocked.reasonCardPick', {
+                              count: blockedCheck.cardPickCount,
+                            })
+                          : code === 'extended_conditional_invalid'
+                            ? t('conditionalBattle.chaldeaSwitchBlocked.reasonInvalid')
+                            : t('conditionalBattle.chaldeaSwitchBlocked.reasonOther')}
+                    </span>
+                  </li>
+                ))}
+              </ul>
 
-            <p className="text-xs leading-relaxed text-text-secondary">
-              {t('conditionalBattle.chaldeaSwitchBlocked.hint')}
-            </p>
+              <p className="text-xs leading-relaxed text-text-secondary">
+                {t('conditionalBattle.chaldeaSwitchBlocked.hint')}
+              </p>
+            </ModalBody>
 
-            <div className="flex justify-end">
+            <ModalFooter>
               <button
                 type="button"
                 data-testid="fgaa-to-chaldea-blocked-ok"
@@ -144,8 +142,8 @@ export function SkillEditor(props: SkillEditorProps) {
               >
                 {t('conditionalBattle.chaldeaSwitchBlocked.confirm')}
               </button>
-            </div>
-          </div>
+            </ModalFooter>
+          </>
         )}
       </ModalDialog>
     </>

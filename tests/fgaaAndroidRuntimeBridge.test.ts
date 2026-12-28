@@ -7,10 +7,13 @@ import {
   fetchScreensaverStatus,
   fetchTapTelemetryStatus,
   fetchVirtualCaptureDiagnostics,
+  fetchWebViewReclaimStatus,
   repairAutomationResources,
   resetTapTelemetry,
   rollbackAutomationResources,
   setTapTimingExperiment,
+  setWebViewReclaimBlocked,
+  setWebViewReclaimEnabled,
   startScreensaver,
   stopScreensaver,
   type AndroidBridgeRuntime,
@@ -255,4 +258,84 @@ test('bridge degrades gracefully on desktop hosts and blocks repair/rollback whi
 
   await assert.rejects(() => setTapTimingExperiment('INVALID' as never, runtime));
   await assert.rejects(() => repairAutomationResources('   ', {}, runtime));
+});
+
+test('Item 6 WebView reclaim bridge invokes exact Android commands and degrades gracefully on desktop', async () => {
+  const { runtime, calls } = mockAndroid({
+    fgaa_android_webview_reclaim_status: {
+      enabled: true,
+      blocked: false,
+      reason: '',
+      reclaimed: false,
+      mode: 'none',
+      reclaimCount: 2,
+      restoredFromReclaim: true,
+      delayMs: 60000,
+    },
+    fgaa_android_set_webview_reclaim_enabled: {
+      enabled: false,
+      blocked: false,
+      reason: '',
+      reclaimed: false,
+      mode: 'none',
+      reclaimCount: 2,
+      restoredFromReclaim: false,
+      delayMs: 60000,
+    },
+    fgaa_android_set_webview_reclaim_blocked: {
+      enabled: true,
+      blocked: true,
+      reason: 'battle_editor_dirty',
+      reclaimed: false,
+      mode: 'none',
+      reclaimCount: 2,
+      restoredFromReclaim: false,
+      delayMs: 60000,
+    },
+  });
+
+  const status = await fetchWebViewReclaimStatus(runtime);
+  assert.equal(status.available, true);
+  assert.equal(status.enabled, true);
+  assert.equal(status.reclaimCount, 2);
+  assert.equal(status.restoredFromReclaim, true);
+  assert.equal(status.delayMs, 60000);
+
+  const disabled = await setWebViewReclaimEnabled(false, runtime);
+  assert.equal(disabled.enabled, false);
+  assert.deepEqual(
+    calls.find((c) => c.command === 'fgaa_android_set_webview_reclaim_enabled')?.args,
+    { enabled: false },
+  );
+
+  const blocked = await setWebViewReclaimBlocked(true, 'battle_editor_dirty', runtime);
+  assert.equal(blocked.blocked, true);
+  assert.equal(blocked.reason, 'battle_editor_dirty');
+  assert.deepEqual(
+    calls.find((c) => c.command === 'fgaa_android_set_webview_reclaim_blocked')?.args,
+    { blocked: true, reason: 'battle_editor_dirty' },
+  );
+
+  // Unblocking with empty reason omits `reason` from payload cleanly.
+  await setWebViewReclaimBlocked(false, '', runtime);
+  const unblockCall = calls
+    .filter((c) => c.command === 'fgaa_android_set_webview_reclaim_blocked')
+    .at(-1);
+  assert.deepEqual(unblockCall?.args, { blocked: false });
+
+  // Desktop degrades safely with default enabled=true and zero native calls.
+  let desktopCalled = false;
+  const desktop: AndroidBridgeRuntime = {
+    isAndroid: () => false,
+    invoke: async () => {
+      desktopCalled = true;
+      return {};
+    },
+  };
+  const desktopStatus = await fetchWebViewReclaimStatus(desktop);
+  assert.equal(desktopStatus.available, false);
+  assert.equal(desktopStatus.enabled, true);
+  assert.equal((await setWebViewReclaimEnabled(false, desktop)).available, false);
+  assert.equal((await setWebViewReclaimBlocked(true, 'dirty', desktop)).available, false);
+  assert.equal(desktopCalled, false);
 });

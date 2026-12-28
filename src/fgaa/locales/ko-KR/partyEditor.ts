@@ -246,7 +246,7 @@ export const partyEditorKoKR = {
         jumpToIssue: '이동',
         liveCapabilitiesOk: '참조된 모든 조건이 실전 검증을 지원하며 호스트 런타임 요구 사항을 충족합니다.',
         liveCapabilitiesMissing: '{{count}}개 조건은 시뮬레이션/샘플 전용이므로 실전에서는 바로 실행할 수 없습니다.',
-        hostRuntimeReady: '호스트 런타임 준비 완료 (확장 서포트 / P0 조건부 전투 검증 통과)',
+        hostRuntimeReady: '호스트 런타임 준비 완료 (확장 서포트 및 조건부 전투 검증 통과)',
       },
     },
     tabs: {

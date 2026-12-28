@@ -1,5 +1,35 @@
 package io.github.heptagon196.fgaa
 
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/** Fresh frame acquisition result returned by [NativeFgaBridge.acquireFreshFrameDirectJson] (API-01). */
+internal data class FreshFrameMetadata(
+    val ok: Boolean,
+    val frameSequence: Long = 0L,
+    val capturedAtMs: Long = 0L,
+    val ageMs: Long = 0L,
+    val displayId: Int = -1,
+    val captureBackend: String? = null,
+    val changed: Boolean = false,
+    val error: String? = null,
+) {
+    fun toJsonString(): String = buildJsonObject {
+        put("ok", ok)
+        if (ok) {
+            put("frameSequence", frameSequence)
+            put("capturedAtMs", capturedAtMs)
+            put("ageMs", ageMs)
+            put("displayId", displayId)
+            if (captureBackend != null) put("captureBackend", captureBackend) else put("captureBackend", JsonNull)
+            put("changed", changed)
+        } else {
+            put("error", error ?: "no_active_capture")
+        }
+    }.toString()
+}
+
 /** Active Android capture/input producer holding or draining NativeFrameBridge. */
 enum class CaptureBackendKind {
     NONE,

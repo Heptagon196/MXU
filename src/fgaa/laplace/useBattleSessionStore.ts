@@ -52,6 +52,32 @@ export interface ReplayShareSessionParams {
   signal?: AbortSignal;
 }
 
+export interface CounterexampleHighlight {
+  clusterId: string;
+  wave: number;
+  turn: number;
+  category: string;
+  deficitMetric: 'hp' | 'np' | 'stars' | 'cards';
+  deficitValue: number;
+  seedHash: string;
+  rngMode: 'min_0.9' | 'sampled';
+  randomRoll?: number;
+  handsByTurn: unknown[][];
+  suggestedRemedyHint?: string;
+}
+
+export interface ReplayCounterexampleParams {
+  highlight: CounterexampleHighlight;
+  configuration?: FgaConfig;
+  region?: ChaldeaRegion;
+  formation?: Formation;
+  questRef?: BattleQuestRef;
+  bundle?: BattleInputBundle;
+  skillCommand?: string;
+  client?: LaplaceWorkerClient;
+  signal?: AbortSignal;
+}
+
 export interface BattleSessionStoreState {
   sessionId: string | null;
   active: boolean;
@@ -71,6 +97,7 @@ export interface BattleSessionStoreState {
   replayLogs: string[];
   replayWarnings: string[];
   convertedPlan: Record<string, unknown> | null;
+  counterexampleHighlight: CounterexampleHighlight | null;
   targetSelectionMode: 'manual' | 'preset';
   presetAllySlot: number; // 0..2
   selectedEnemySlot: number; // 0..5
@@ -81,6 +108,8 @@ export interface BattleSessionStoreState {
   rewind(toStepIndex: number, client?: LaplaceWorkerClient): Promise<BattleSnapshot | null>;
   reset(client?: LaplaceWorkerClient): Promise<BattleSnapshot | null>;
   replayShareData(params: ReplayShareSessionParams): Promise<BattleSnapshot | null>;
+  replayCounterexample(params: ReplayCounterexampleParams): Promise<BattleSnapshot | null>;
+  clearCounterexampleHighlight(): void;
   exportShareData(client?: LaplaceWorkerClient): Promise<ExportShareDataResult | null>;
   setEnvironment(patch: Partial<BattleEnvironmentConfig>, client?: LaplaceWorkerClient): Promise<void>;
   setTargetSelectionMode(mode: 'manual' | 'preset'): void;
@@ -227,6 +256,7 @@ export const useBattleSessionStore = create<BattleSessionStoreState>((set, get) 
   replayLogs: [],
   replayWarnings: [],
   convertedPlan: null,
+  counterexampleHighlight: null,
   targetSelectionMode: 'manual',
   presetAllySlot: 0,
   selectedEnemySlot: 0,
@@ -256,6 +286,7 @@ export const useBattleSessionStore = create<BattleSessionStoreState>((set, get) 
       replayLogs: [],
       replayWarnings: [],
       convertedPlan: null,
+      counterexampleHighlight: null,
     });
 
     try {
@@ -401,6 +432,7 @@ export const useBattleSessionStore = create<BattleSessionStoreState>((set, get) 
 
   async reset(client) {
     const state = get();
+    set({ counterexampleHighlight: null });
     if (!state.bundle && (!state.formation || !state.questRef)) return null;
     return get().startSession({
       configuration: state.configuration ?? undefined,
@@ -411,6 +443,58 @@ export const useBattleSessionStore = create<BattleSessionStoreState>((set, get) 
       environment: state.environment,
       client,
     });
+  },
+
+  async replayCounterexample(params) {
+    const { highlight } = params;
+    const rngRandom =
+      typeof highlight.randomRoll === 'number'
+        ? highlight.randomRoll
+        : highlight.rngMode === 'min_0.9'
+          ? 900
+          : 1000;
+    const firstHand = Array.isArray(highlight.handsByTurn[0]) ? highlight.handsByTurn[0] : undefined;
+    const seedPayload = {
+      rngMode: highlight.rngMode,
+      seedHash: highlight.seedHash,
+      handsByTurn: highlight.handsByTurn,
+      ...(firstHand && firstHand.length > 0 ? { forcedHand: firstHand } : {}),
+    };
+
+    set({ counterexampleHighlight: highlight });
+
+    const started = await get().startSession({
+      configuration: params.configuration,
+      region: params.region,
+      formation: params.formation,
+      questRef: params.questRef,
+      bundle: params.bundle,
+      environment: { random: rngRandom },
+      seed: seedPayload,
+      client: params.client,
+      signal: params.signal,
+    });
+
+    set({ counterexampleHighlight: highlight });
+
+    if (started && params.skillCommand && params.skillCommand.trim()) {
+      try {
+        const { replayLinearFgaCommandIntoSession } = await import('./battleDraftBridge');
+        await replayLinearFgaCommandIntoSession({
+          command: params.skillCommand.trim(),
+          getSnapshot: () => get().snapshot,
+          step: (action) => get().step(action, params.client),
+        });
+      } catch {
+        // Keep the seeded session and counterexample highlight active even if stepping stops early.
+      }
+    }
+
+    return get().snapshot ?? started;
+  },
+
+  clearCounterexampleHighlight() {
+    set({ counterexampleHighlight: null });
   },
 
   async replayShareData(params) {
@@ -578,6 +662,7 @@ export const useBattleSessionStore = create<BattleSessionStoreState>((set, get) 
       replayLogs: [],
       replayWarnings: [],
       convertedPlan: null,
+      counterexampleHighlight: null,
     });
     if (id) {
       await worker.disposeSession(id).catch(() => {});

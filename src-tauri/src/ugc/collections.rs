@@ -7,6 +7,7 @@
 use crate::app_lang::{current_app_lang, tr, AppLang};
 use crate::commands::app_config::AppConfigState;
 use crate::fgaa_storage::{atomic_write, storage_root};
+use crate::ugc::discussions::sanitize_verification_value;
 use crate::ugc::github::{
     compute_subtree_fingerprint, get_active_token_for_requests, normalize_relative_subpath,
     parse_github_repo_url, read_global_mxu_proxy, sha256_hex, validate_repo_ref, GitHubClient,
@@ -125,6 +126,8 @@ pub struct RepoCollectionManifestItem {
     pub notes: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,6 +160,8 @@ pub struct CollectionPreviewItem {
     pub title: String,
     pub notes: Option<String>,
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,6 +189,8 @@ pub struct FetchedCollectionPartyItem {
     pub remote_blob_sha: String,
     pub content_sha256: String,
     pub data: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -256,6 +263,8 @@ pub struct ExportCollectionEntryInput {
     #[serde(default)]
     pub tags: Vec<String>,
     pub data: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -672,6 +681,15 @@ fn fallback_title_from_path(rel_path: &str, data: Option<&serde_json::Value>) ->
         .to_string()
 }
 
+struct DiscoveredCollectionCandidate {
+    rel_path: String,
+    blob_sha: String,
+    title_override: Option<String>,
+    notes: Option<String>,
+    tags: Vec<String>,
+    verification: Option<serde_json::Value>,
+}
+
 struct DiscoveredRepoCollection {
     discovery_mode: String,
     id: Option<String>,
@@ -680,7 +698,7 @@ struct DiscoveredRepoCollection {
     author: Option<String>,
     region: Option<String>,
     tags: Vec<String>,
-    candidates: Vec<(String, String, Option<String>, Option<String>, Vec<String>)>, // (rel_path, blob_sha, title_override, notes, tags)
+    candidates: Vec<DiscoveredCollectionCandidate>,
     warnings: Vec<String>,
 }
 
@@ -747,13 +765,14 @@ async fn discover_collection_entries(
                 });
                 continue;
             };
-            candidates.push((
-                safe_rel,
-                blob.sha.clone(),
-                item.title,
-                item.notes,
-                item.tags,
-            ));
+            candidates.push(DiscoveredCollectionCandidate {
+                rel_path: safe_rel,
+                blob_sha: blob.sha.clone(),
+                title_override: item.title,
+                notes: item.notes,
+                tags: item.tags,
+                verification: item.verification,
+            });
         }
 
         Ok(DiscoveredRepoCollection {
@@ -774,7 +793,14 @@ async fn discover_collection_entries(
         let mut candidates = Vec::new();
         for blob in blobs {
             if is_auto_scan_party_file(&blob.path) {
-                candidates.push((blob.path.clone(), blob.sha.clone(), None, None, vec![]));
+                candidates.push(DiscoveredCollectionCandidate {
+                    rel_path: blob.path.clone(),
+                    blob_sha: blob.sha.clone(),
+                    title_override: None,
+                    notes: None,
+                    tags: vec![],
+                    verification: None,
+                });
             }
         }
         Ok(DiscoveredRepoCollection {
@@ -812,14 +838,19 @@ pub async fn inspect_collection_in_repo(
     let preview_items: Vec<CollectionPreviewItem> = discovered
         .candidates
         .iter()
-        .map(|(path, _, title_opt, notes, tags)| CollectionPreviewItem {
-            path: path.clone(),
-            title: title_opt
+        .map(|cand| CollectionPreviewItem {
+            path: cand.rel_path.clone(),
+            title: cand
+                .title_override
                 .clone()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| fallback_title_from_path(path, None)),
-            notes: notes.clone(),
-            tags: tags.clone(),
+                .unwrap_or_else(|| fallback_title_from_path(&cand.rel_path, None)),
+            notes: cand.notes.clone(),
+            tags: cand.tags.clone(),
+            verification: cand
+                .verification
+                .as_ref()
+                .and_then(sanitize_verification_value),
         })
         .collect();
 
@@ -885,7 +916,16 @@ pub async fn fetch_github_collection_service(
     warnings.extend(discovered.warnings);
 
     let mut items = Vec::new();
-    for (rel_path, blob_sha, title_opt, notes, tags) in discovered.candidates {
+    for cand in discovered.candidates {
+        let rel_path = cand.rel_path;
+        let blob_sha = cand.blob_sha;
+        let title_opt = cand.title_override;
+        let notes = cand.notes;
+        let tags = cand.tags;
+        let verification = cand
+            .verification
+            .as_ref()
+            .and_then(sanitize_verification_value);
         let full_path = join_repo_path(&resolved_repo_ref.subpath, &rel_path);
         let raw_bytes = match client
             .fetch_raw_file(
@@ -955,6 +995,7 @@ pub async fn fetch_github_collection_service(
             remote_blob_sha: blob_sha,
             content_sha256,
             data,
+            verification,
         });
     }
 
@@ -1116,7 +1157,12 @@ pub async fn check_github_collection_update_service(
     let mut updated_clean = Vec::new();
     let mut updated_conflict = Vec::new();
 
-    for (rel_path, blob_sha, title_opt, notes, tags) in discovered.candidates {
+    for cand in discovered.candidates {
+        let rel_path = cand.rel_path;
+        let blob_sha = cand.blob_sha;
+        let title_opt = cand.title_override;
+        let notes = cand.notes;
+        let tags = cand.tags;
         remote_paths_seen.insert(rel_path.clone());
 
         if let Some(tracked) = sub.tracked_items.get(&rel_path) {
@@ -1378,6 +1424,10 @@ pub fn export_collection_repo_bundle_to_root(
             title: Some(title),
             notes: entry.notes.clone(),
             tags: entry.tags.clone(),
+            verification: entry
+                .verification
+                .as_ref()
+                .and_then(sanitize_verification_value),
         });
     }
 
@@ -1518,6 +1568,8 @@ pub struct GitHubRepoInspectResult {
     pub skill_items: Vec<crate::ugc::skills::InspectedRepoSkillItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub localization_repo_summary: Option<crate::ugc::localization::LocalizationRepoInspectSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav_collection_summary: Option<crate::ugc::navigation::NavCollectionIndex>,
     pub warnings: Vec<String>,
 }
 
@@ -1585,6 +1637,7 @@ pub async fn inspect_github_repo_service(
                 collection_summary: Some(summary),
                 skill_items: vec![],
                 localization_repo_summary: None,
+                nav_collection_summary: None,
                 warnings,
             })
         }
@@ -1610,6 +1663,7 @@ pub async fn inspect_github_repo_service(
                 collection_summary: None,
                 skill_items,
                 localization_repo_summary: None,
+                nav_collection_summary: None,
                 warnings,
             })
         }
@@ -1633,6 +1687,30 @@ pub async fn inspect_github_repo_service(
                 collection_summary: None,
                 skill_items: vec![],
                 localization_repo_summary: Some(summary),
+                nav_collection_summary: None,
+                warnings,
+            })
+        }
+        "navigation_pack_collection" => {
+            let summary = crate::ugc::navigation::inspect_nav_collection_in_blobs(
+                &client,
+                &resolved_repo_ref,
+                &commit_sha,
+                &blobs,
+                token.as_deref(),
+            )
+            .await?;
+            Ok(GitHubRepoInspectResult {
+                repo_ref: resolved_repo_ref,
+                resolved_ref,
+                commit_sha,
+                tree_sha,
+                subtree_fingerprint,
+                detected_kind: "navigation_pack_collection".into(),
+                collection_summary: None,
+                skill_items: vec![],
+                localization_repo_summary: None,
+                nav_collection_summary: Some(summary),
                 warnings,
             })
         }

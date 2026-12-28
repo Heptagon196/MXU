@@ -35,12 +35,14 @@
 -keep class io.github.heptagon196.fgaa.LocalTouchArgs { *; }
 -keep class io.github.heptagon196.fgaa.NativeStartGameArgs { *; }
 -keep class io.github.heptagon196.fgaa.MainActivity { *; }
+-keepnames class io.github.heptagon196.fgaa.overlay.OverlayDialog
 
 # --- Shizuku UserService & AIDL binders (instantiated via reflection) ---
 -keep class io.github.heptagon196.fgaa.VirtualDisplayService { *; }
 -keep class io.github.heptagon196.fgaa.IVirtualDisplayService** { *; }
 -keep class io.github.heptagon196.fgaa.LocalShizukuService { *; }
 -keep class io.github.heptagon196.fgaa.ILocalShizukuService** { *; }
+-keep class io.github.heptagon196.fgaa.ILocalShizukuForegroundObserver** { *; }
 -keep class io.github.heptagon196.fgaa.LocalShizukuSessionService { *; }
 -keep class rikka.shizuku.** { *; }
 -keep class moe.shizuku.** { *; }

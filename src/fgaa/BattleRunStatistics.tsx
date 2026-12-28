@@ -10,6 +10,7 @@ import { sharedIncidentRecorder } from './ai/aiHostBridge';
 import { sanitizeIncidentText } from './ai/incidentRecorder';
 import type { RuntimeRun } from './runtimeEvents';
 import { pickLocalizedLookup, type LocalizedLookupEntry } from './supportNames';
+import { RunBreakdownFlameBar } from './telemetry/RunBreakdownFlameBar';
 
 const materials = catalog as Record<string, LocalizedLookupEntry>;
 const numeric = (value: unknown): value is number =>
@@ -353,6 +354,11 @@ export function BattleRunStatistics({
           </div>
         </details>
       </div>
+
+      <RunBreakdownFlameBar
+        planId={activeRun?.taskId ?? resolvedConfigName}
+        questId={reviewCtx.questId ? String(reviewCtx.questId) : null}
+      />
 
       <div
         role="group"

@@ -30,6 +30,7 @@ import { FineTuneField } from './FineTuneField';
 import { BattleTraceLogControl } from './BattleTraceLogControl';
 import { StorageSettings } from './StorageSettings';
 import { useEditorPreferences } from './editorPreferences';
+import { setWebViewReclaimBlockToken } from '@/utils/memoryTrim';
 import { fineTuneSpecs } from './fineTune';
 import {
   bounds,
@@ -138,6 +139,16 @@ export function GlobalSettingsPage({
     setDirty(true);
     setStatus('');
   };
+
+  const hasUnsavedGlobalSettings = dirty || Boolean(recovery);
+  useEffect(() => {
+    setWebViewReclaimBlockToken(
+      'global-settings',
+      hasUnsavedGlobalSettings,
+      'global_settings_dirty',
+    );
+    return () => setWebViewReclaimBlockToken('global-settings', false);
+  }, [hasUnsavedGlobalSettings]);
 
   useEffect(() => {
     const preventLoss = (event: BeforeUnloadEvent) => {

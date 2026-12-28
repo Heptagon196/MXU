@@ -12,6 +12,7 @@ import { maaService, type MaaCallbackDetails } from '@/services/maaService';
 import { useAppStore, type LogEntry } from '@/stores/appStore';
 import { useFgaaRuntimeStore } from '@/stores/fgaaRuntimeStore';
 import { loggers } from '@/utils/logger';
+import { flushPendingLogs } from '@/utils/logStdout';
 import i18n, { getInterfaceLangKey } from '@/i18n';
 import { getMxuSpecialTask, MXU_POWER_ENTRY } from '@/types/specialTasks';
 import {
@@ -409,6 +410,7 @@ function handleCallback(
     if (!isStopRequest && details.task_id !== undefined) {
       markRunTaskFinished(instanceId, details.task_id, taskResult);
     }
+    void flushPendingLogs();
     return;
   }
 
@@ -563,6 +565,7 @@ function handleCallback(
       if (details.task_id !== undefined) {
         markRunTaskFinished(instanceId, details.task_id, 'cancelled');
       }
+      void flushPendingLogs();
       break;
     }
 
@@ -573,6 +576,7 @@ function handleCallback(
           type: 'success',
           message: t('logs.messages.taskSucceeded', { name: t('logs.messages.stopTask') }),
         });
+        void flushPendingLogs();
         break;
       }
       const taskName = getTaskDisplayName(instanceId, details.task_id, details.entry);
@@ -587,6 +591,7 @@ function handleCallback(
       if (details.task_id !== undefined) {
         markRunTaskFinished(instanceId, details.task_id, result);
       }
+      void flushPendingLogs();
       break;
     }
 
@@ -596,6 +601,7 @@ function handleCallback(
           type: 'error',
           message: t('logs.messages.taskFailed', { name: t('logs.messages.stopTask') }),
         });
+        void flushPendingLogs();
         break;
       }
       const taskName = getTaskDisplayName(instanceId, details.task_id, details.entry);
@@ -606,6 +612,7 @@ function handleCallback(
       if (details.task_id !== undefined) {
         markRunTaskFinished(instanceId, details.task_id, 'failed');
       }
+      void flushPendingLogs();
       break;
     }
 

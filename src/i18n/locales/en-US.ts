@@ -104,6 +104,11 @@ export default {
     avoidDisplayCutout: 'Avoid display cutout',
     avoidDisplayCutoutHint: 'Reserve space beside a camera cutout or notch. Off by default; applies immediately, including full-screen editors.',
     displayCutoutError: 'Could not read or save display settings. Please retry.',
+    overlayBurnInProtection: 'Floating button burn-in protection',
+    overlayBurnInProtectionHint: 'Automatically dims after 4s of inactivity and periodically shifts pixels to protect OLED screens. Wakes immediately on touch, drag, or pause expansion. On by default.',
+    overlayEdgeTuck: 'Half-hide on screen edge when idle',
+    overlayEdgeTuckHint: 'Snaps and partially tucks the idle button into the nearest left or right edge to reduce bright area and screen obstruction; single tap still acts immediately.',
+    overlayBurnInError: 'Could not read or save burn-in protection settings. Please retry.',
     skin: 'Built-in Skins',
     skinHint:
       'Choose a color palette and character stickers for your workspace. Try the character’s action in the preview.',

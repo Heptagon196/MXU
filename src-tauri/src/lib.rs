@@ -1,3 +1,4 @@
+pub mod agent_console;
 pub mod app_lang;
 pub mod atlas_cache;
 pub mod automation_component;
@@ -11,6 +12,7 @@ pub mod early_log;
 pub mod host_readiness;
 pub mod models_dev_catalog;
 pub mod navigation_ota;
+pub mod navigation_packs;
 pub mod pinned_downloader;
 pub mod startup_metrics;
 #[cfg(windows)]
@@ -34,6 +36,8 @@ mod fgaa_output;
 mod fgaa_queue;
 mod task_cancellation;
 mod fgaa_storage;
+mod fgaa_stress_store;
+mod fgaa_telemetry_store;
 mod fgaa_skill_validation;
 mod fgaa_recordings;
 mod fgaa_battle_trace;
@@ -81,13 +85,20 @@ static SHARED_APP_CONFIG: OnceLock<Arc<AppConfigState>> = OnceLock::new();
 #[cfg(target_os = "android")]
 static SHARED_WS_BROADCAST: OnceLock<Arc<WsBroadcast>> = OnceLock::new();
 
+#[cfg(target_os = "android")]
+pub(crate) fn shared_maa_state() -> Option<Arc<MaaState>> {
+    SHARED_MAA_STATE.get().cloned()
+}
+
 /// Decide whether Android `RunEvent::Exit` (triggered by `MainActivity.onDestroy()`) should keep
 /// process-wide background runtime state intact instead of tearing down active sessions.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn should_preserve_android_background_on_exit(
     explicit_exit_code: Option<i32>,
     has_active_background_session: bool,
+    intentional_webview_reclaim: bool,
 ) -> bool {
-    explicit_exit_code.is_none() && has_active_background_session
+    explicit_exit_code.is_none() && (has_active_background_session || intentional_webview_reclaim)
 }
 
 #[cfg(target_os = "android")]
@@ -306,6 +317,10 @@ pub fn run() {
             );
 
             if first_process_init {
+                #[cfg(target_os = "android")]
+                {
+                    let _ = commands::utils::init_android_native_heap_decay();
+                }
                 // 加载 interface.json（含 import 处理和翻译）
                 let iface_start = Instant::now();
                 match commands::utils::get_exe_directory() {
@@ -570,12 +585,92 @@ pub fn run() {
             sleep_inhibitor::spawn_monitor(maa_state.clone());
 
             // DLL 加载完成后再注册 maa_state（确保 lib_dir 已设置）
-            app.manage(maa_state);
+            app.manage(maa_state.clone());
+
+            // 初始化 P4-7 局域网外部 Agent 控制台共享宿主运行时（OnceLock 跨 Android Activity 重建保活）
+            let agent_storage_root = commands::utils::get_app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("fgaa-agent-console"));
+            let agent_runtime = agent_console::init_shared_runtime(agent_storage_root)
+                .expect("failed to initialize AgentConsoleRuntime");
+            let agent_host = agent_console::commands::AgentConsoleHostState::init_shared(
+                agent_runtime.clone(),
+            )
+            .expect("failed to initialize AgentConsoleHostState");
+            agent_host.attach_app(app.handle().clone());
+            app.manage(agent_runtime.clone());
+            app.manage(agent_host.clone());
+            if agent_runtime.get_settings().enabled && !agent_runtime.is_listener_running() {
+                let host_clone = agent_host.clone();
+                let app_handle = app.handle().clone();
+                let maa_clone = maa_state.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = host_clone.start_or_restart(app_handle, maa_clone).await {
+                        log::warn!("Agent Console auto-start failed: {err}");
+                    }
+                });
+            }
 
             // 初始化系统托盘
             #[cfg(desktop)]
             if let Err(e) = tray::init_tray(app.handle()) {
                 log::error!("Failed to initialize system tray: {}", e);
+            }
+
+            // B3 + PC-#5: Periodically evict idle ~163 MiB Chaldea RawLookupCache (and ~15-25 MiB
+            // INDEX_STORE/CORE_SECTION_BYTES_STORE when hidden/minimized) during long desktop
+            // farming runs or while the main window is hidden/minimized.
+            #[cfg(desktop)]
+            {
+                let idle_app = app.handle().clone();
+                let idle_maa = maa_state.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    interval.tick().await; // skip immediate tick at t=0
+                    loop {
+                        interval.tick().await;
+                        let (window_hidden, window_hidden_or_minimized) = idle_app
+                            .get_webview_window("main")
+                            .map(|w| {
+                                let visible = w.is_visible().unwrap_or(true);
+                                let minimized = w.is_minimized().unwrap_or(false);
+                                (!visible, !visible || minimized)
+                            })
+                            .unwrap_or((false, false));
+                        tray::set_main_window_hidden_to_tray(window_hidden);
+
+                        let has_lookup = chaldea_data::is_raw_lookup_loaded();
+                        let has_index = chaldea_data::is_index_or_core_loaded();
+                        if !has_lookup && !(window_hidden_or_minimized && has_index) {
+                            continue;
+                        }
+                        let any_running = idle_maa
+                            .instances
+                            .lock()
+                            .map(|map| map.values().any(|rt| rt.is_running()))
+                            .unwrap_or(false);
+                        let decision = if window_hidden_or_minimized {
+                            Some((60u64, "desktop_window_hidden_idle", true))
+                        } else if any_running && has_lookup {
+                            Some((180u64, "desktop_farming_idle", false))
+                        } else {
+                            None
+                        };
+                        if let Some((idle_secs, reason, evict_index)) = decision {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                if has_lookup {
+                                    let _ = chaldea_data::evict_raw_lookup_if_stale(
+                                        idle_secs, reason,
+                                    );
+                                }
+                                if evict_index && has_index {
+                                    let _ = chaldea_data::evict_index_and_core_if_idle(reason);
+                                }
+                            })
+                            .await;
+                        }
+                    }
+                });
             }
 
             #[cfg(target_os = "macos")]
@@ -596,6 +691,7 @@ pub fn run() {
             startup_metrics::record_frontend_startup_mark,
             fgaa_display::fgaa_enter_skill_display,
             fgaa_display::fgaa_display_cutout,
+            fgaa_display::fgaa_overlay_burn_in_settings,
             fgaa_overlay_launcher::fgaa_set_overlay_presets,
             fgaa_display::fgaa_leave_skill_display,
             fgaa_support::fgaa_support_storage_info,
@@ -617,6 +713,16 @@ pub fn run() {
             fgaa_battle_trace::fgaa_clear_battle_trace_logs,
             fgaa_storage::fgaa_read_document,
             fgaa_storage::fgaa_save_document,
+            fgaa_stress_store::fgaa_stress_report_save,
+            fgaa_stress_store::fgaa_stress_report_load,
+            fgaa_stress_store::fgaa_stress_report_list,
+            fgaa_stress_store::fgaa_stress_report_delete,
+            fgaa_telemetry_store::fgaa_telemetry_append_run,
+            fgaa_telemetry_store::fgaa_telemetry_query_runs,
+            fgaa_telemetry_store::fgaa_telemetry_load_liquidity,
+            fgaa_telemetry_store::fgaa_telemetry_save_liquidity,
+            fgaa_telemetry_store::fgaa_telemetry_get_storage_stats,
+            fgaa_telemetry_store::fgaa_telemetry_clear,
             fgaa_skill_validation::fgaa_validate_skill,
             fgaa_ai::fgaa_ai_load_config,
             fgaa_ai::fgaa_ai_save_config,
@@ -628,6 +734,7 @@ pub fn run() {
             fgaa_ai::fgaa_ai_proxy_chat_stream,
             fgaa_ai::fgaa_ai_proxy_cancel,
             fgaa_ai::fgaa_ai_usage_stats,
+            fgaa_ai::fgaa_ai_notify_recovery_state,
             fgaa_ai::fgaa_ai_runtime_capabilities,
             models_dev_catalog::fgaa_ai_load_models_catalog_cache,
             models_dev_catalog::fgaa_ai_check_models_catalog,
@@ -649,6 +756,7 @@ pub fn run() {
             fgaa_android_runtime::fgaa_android_input_status,
             fgaa_android_runtime::fgaa_android_shizuku_status,
             fgaa_android_runtime::fgaa_android_shizuku_request,
+            fgaa_android_runtime::fgaa_android_open_shizuku_app,
             fgaa_android_runtime::fgaa_android_local_shizuku_status,
             fgaa_android_runtime::fgaa_android_local_shizuku_start,
             fgaa_android_runtime::fgaa_android_local_shizuku_stop,
@@ -683,6 +791,9 @@ pub fn run() {
             fgaa_android_runtime::fgaa_android_screensaver_status,
             fgaa_android_runtime::fgaa_android_screensaver_start,
             fgaa_android_runtime::fgaa_android_screensaver_stop,
+            fgaa_android_runtime::fgaa_android_webview_reclaim_status,
+            fgaa_android_runtime::fgaa_android_set_webview_reclaim_enabled,
+            fgaa_android_runtime::fgaa_android_set_webview_reclaim_blocked,
             fgaa_android_runtime::fgaa_android_export_diagnostics,
             fgaa_android_runtime::fgaa_android_component_versions,
             fgaa_android_runtime::fgaa_android_repair_automation_resources,
@@ -692,6 +803,7 @@ pub fn run() {
             fgaa_android_runtime::fgaa_android_task_supervisor_cancel,
             fgaa_android_runtime::fgaa_android_get_overlay_server,
             fgaa_android_runtime::fgaa_android_set_overlay_server,
+            fgaa_android_runtime::fgaa_android_set_overlay_appearance,
             fgaa_android_runtime::fgaa_android_pi_capabilities,
             fgaa_android_runtime::fgaa_android_pi_recovery_status,
             fgaa_android_runtime::fgaa_android_pi_trigger_recovery,
@@ -750,6 +862,7 @@ pub fn run() {
             commands::state::maa_get_cached_gamescope_instances,
             commands::state::log_to_stdout,
             commands::state::push_log,
+            commands::state::push_logs,
             commands::state::get_all_logs,
             commands::state::clear_instance_logs,
             // 运行历史记录
@@ -830,6 +943,27 @@ pub fn run() {
             navigation_ota::navigation_ota_check_only,
             navigation_ota::navigation_ota_check_and_install,
             navigation_ota::navigation_ota_rollback,
+            // Phase 4 P4-6c Unified Quest Navigation Packs & Authoring commands
+            navigation_packs::commands::nav_catalog_get,
+            navigation_packs::commands::nav_pack_list,
+            navigation_packs::commands::nav_pack_preview_file,
+            navigation_packs::commands::nav_pack_install_file,
+            navigation_packs::commands::nav_pack_set_enabled,
+            navigation_packs::commands::nav_pack_remove,
+            navigation_packs::commands::nav_pack_select_source,
+            navigation_packs::commands::nav_pack_rollback,
+            navigation_packs::commands::nav_authoring_list_projects,
+            navigation_packs::commands::nav_authoring_create_project,
+            navigation_packs::commands::nav_authoring_get_project,
+            navigation_packs::commands::nav_authoring_delete_project,
+            navigation_packs::commands::nav_authoring_seed,
+            navigation_packs::commands::nav_authoring_import_frames,
+            navigation_packs::commands::nav_authoring_capture_session_frame,
+            navigation_packs::commands::nav_authoring_inspect_project_frame,
+            navigation_packs::commands::nav_authoring_calibrate,
+            navigation_packs::commands::nav_authoring_replay,
+            navigation_packs::commands::nav_authoring_export,
+            navigation_packs::commands::nav_authoring_export_sanitized_project,
             // Phase 2 Avatar Vision v2 OTA commands
             avatar_vision_ota::avatar_vision_ota_status,
             avatar_vision_ota::avatar_vision_ota_check_only,
@@ -934,6 +1068,15 @@ pub fn run() {
             ugc::localization::fgaa_wiki_loc_sync_all_repos,
             ugc::localization::fgaa_wiki_loc_build_servant_pack,
             ugc::localization::fgaa_wiki_loc_export_repo_bundle,
+            // Phase 4 P4-6c Community UGC Navigation Pack & Collection commands
+            ugc::navigation::ugc_nav_pack_install_from_discussion,
+            ugc::navigation::ugc_nav_pack_publish_file,
+            ugc::navigation::ugc_nav_collection_inspect,
+            ugc::navigation::ugc_nav_collection_install_pack,
+            ugc::navigation::ugc_nav_collection_subscribe,
+            ugc::navigation::ugc_nav_collection_list,
+            ugc::navigation::ugc_nav_collection_check_updates,
+            ugc::navigation::ugc_nav_collection_unsubscribe,
             // Phase 4 Servant Voice Transcription (whisper.cpp) commands
             voice_asr::commands::fgaa_voice_get_status,
             voice_asr::commands::fgaa_voice_get_download_source,
@@ -957,11 +1100,80 @@ pub fn run() {
             voice_asr::commands::fgaa_voice_delete_transcript,
             voice_asr::commands::fgaa_voice_export_sync_payload,
             voice_asr::commands::fgaa_voice_import_sync_payload,
+            // Phase 4 P4-7 LAN Self-Describing Agent Console & Peer Bridge commands
+            agent_console::commands::fgaa_agent_console_status,
+            agent_console::commands::fgaa_agent_console_set_active_instance,
+            agent_console::commands::fgaa_agent_console_set_locale,
+            agent_console::commands::fgaa_agent_console_get_settings,
+            agent_console::commands::fgaa_agent_console_update_settings,
+            agent_console::commands::fgaa_agent_console_update_screenshot_settings,
+            agent_console::commands::fgaa_agent_console_update_sq_policy,
+            agent_console::commands::fgaa_agent_console_update_fallback_input_policy,
+            agent_console::commands::fgaa_agent_console_update_local_webhook,
+            agent_console::commands::fgaa_agent_console_get_recent_traces,
+            agent_console::commands::fgaa_agent_console_get_campaign_ledger,
+            agent_console::commands::fgaa_agent_console_reset_campaign_ledger,
+            agent_console::commands::fgaa_agent_console_sim_reply,
+            agent_console::commands::fgaa_agent_console_start,
+            agent_console::commands::fgaa_agent_console_stop,
+            agent_console::commands::fgaa_agent_console_restart,
+            agent_console::commands::fgaa_agent_console_local_interfaces,
+            agent_console::commands::fgaa_agent_console_list_sessions,
+            agent_console::commands::fgaa_agent_console_create_session,
+            agent_console::commands::fgaa_agent_console_rotate_session,
+            agent_console::commands::fgaa_agent_console_revoke_session,
+            agent_console::commands::fgaa_agent_console_revoke_all_sessions,
+            agent_console::commands::fgaa_agent_console_list_mcp_clients,
+            agent_console::commands::fgaa_agent_console_create_mcp_client,
+            agent_console::commands::fgaa_agent_console_revoke_mcp_client,
+            agent_console::commands::fgaa_agent_console_update_authorization,
+            agent_console::commands::fgaa_agent_console_local_takeover,
+            agent_console::commands::fgaa_agent_console_local_emergency_stop,
+            agent_console::commands::fgaa_agent_console_get_runtime_snapshot,
+            agent_console::commands::fgaa_agent_console_list_drafts,
+            agent_console::commands::fgaa_agent_console_get_draft,
+            agent_console::commands::fgaa_agent_console_reject_draft,
+            agent_console::commands::fgaa_agent_console_promote_draft,
+            agent_console::commands::fgaa_agent_console_get_audit_summary,
+            agent_console::commands::fgaa_agent_console_scan_lan_peers,
+            agent_console::commands::fgaa_agent_console_list_inbound_trusted_peers,
+            agent_console::commands::fgaa_agent_console_approve_pair_challenge,
+            agent_console::commands::fgaa_agent_console_deny_pair_challenge,
+            agent_console::commands::fgaa_agent_console_revoke_inbound_peer,
+            agent_console::commands::fgaa_agent_console_list_remote_peers,
+            agent_console::commands::fgaa_agent_console_pair_remote_peer,
+            agent_console::commands::fgaa_agent_console_poll_remote_pair,
+            agent_console::commands::fgaa_agent_console_remove_remote_peer,
+            agent_console::commands::fgaa_agent_console_remote_proxy_status,
+            agent_console::commands::fgaa_agent_console_remote_proxy_action,
+            agent_console::commands::fgaa_agent_console_remote_proxy_validate_patch,
+            agent_console::commands::fgaa_agent_console_remote_proxy_stage_patch,
+            agent_console::commands::fgaa_agent_console_remote_proxy_save_draft,
+            agent_console::commands::fgaa_agent_console_remote_proxy_traces,
+            agent_console::commands::fgaa_agent_console_remote_proxy_ledger,
+            agent_console::commands::fgaa_agent_console_remote_proxy_recovery,
         ])
         .on_window_event(|window, event| {
             match event {
-                #[cfg(target_os = "macos")]
+                #[cfg(desktop)]
                 tauri::WindowEvent::Focused(true) => {
+                    if window.label() == "main"
+                        && tray::is_main_window_hidden_to_tray()
+                        && window.is_visible().unwrap_or(false)
+                    {
+                        tray::set_main_window_hidden_to_tray(false);
+                        if let Some(webview_window) = window.app_handle().get_webview_window("main")
+                        {
+                            #[cfg(target_os = "windows")]
+                            tray::set_windows_webview_visible(&webview_window, true);
+                            let _ = tauri::Emitter::emit(
+                                &webview_window,
+                                tray::HOST_VISIBILITY_EVENT,
+                                true,
+                            );
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
                     commands::notification::mark_macos_notifications_read();
                 }
                 // 窗口关闭请求：检查是否最小化到托盘
@@ -997,6 +1209,8 @@ pub fn run() {
                     }
                     #[cfg(target_os = "android")]
                     {
+                        commands::utils::on_android_activity_destroyed();
+                        fgaa_android_host::on_webview_detached_or_reclaimed();
                         log::info!(
                             "[exit] Android window '{}' destroyed; leaving background services and MaaState untouched",
                             window.label()
@@ -1043,13 +1257,22 @@ pub fn run() {
         if matches!(event, tauri::RunEvent::Exit) {
             #[cfg(target_os = "android")]
             {
+                commands::utils::on_android_activity_destroyed();
+                fgaa_android_host::on_webview_detached_or_reclaimed();
                 let has_bg = fgaa_android_host::has_active_background_session()
                     || _app_handle
                         .try_state::<Arc<MaaState>>()
                         .is_some_and(|state| has_running_android_maa_task(&state));
-                if should_preserve_android_background_on_exit(requested_exit_code.get(), has_bg) {
+                let intentional_reclaim = commands::utils::is_android_reclaim_intentional();
+                if should_preserve_android_background_on_exit(
+                    requested_exit_code.get(),
+                    has_bg,
+                    intentional_reclaim,
+                ) {
                     log::info!(
-                        "[exit] Android Activity event loop exiting while background session/task is active; preserving MaaState and foreground services"
+                        "[exit] Android Activity event loop exiting (has_bg={}, intentional_reclaim={}); preserving MaaState and foreground services",
+                        has_bg,
+                        intentional_reclaim
                     );
                     return;
                 }
@@ -1109,10 +1332,15 @@ mod android_lifecycle_tests {
 
     #[test]
     fn preserves_background_session_when_activity_destroyed_without_explicit_exit() {
-        assert!(should_preserve_android_background_on_exit(None, true));
-        assert!(!should_preserve_android_background_on_exit(None, false));
-        assert!(!should_preserve_android_background_on_exit(Some(0), true));
-        assert!(!should_preserve_android_background_on_exit(Some(1), true));
+        assert!(should_preserve_android_background_on_exit(None, true, false));
+        assert!(should_preserve_android_background_on_exit(None, true, true));
+        // Intentional Item 6 reclaim preserves runtime even in the narrow window where a battle
+        // finished right before RunEvent::Exit executed.
+        assert!(should_preserve_android_background_on_exit(None, false, true));
+        assert!(!should_preserve_android_background_on_exit(None, false, false));
+        assert!(!should_preserve_android_background_on_exit(Some(0), true, false));
+        assert!(!should_preserve_android_background_on_exit(Some(0), true, true));
+        assert!(!should_preserve_android_background_on_exit(Some(1), false, true));
     }
 }
 

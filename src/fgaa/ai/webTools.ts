@@ -328,6 +328,22 @@ export function registerWebTools(
   const includeBingInAuto = deps.includeBingInAuto ?? (() => true);
   const isForegroundAvailable = deps.isForegroundAvailable ?? (() => true);
 
+  // Per-run search budget: caps how many web.search calls one chat turn may issue, so an agent
+  // cannot spam paraphrased queries and trip search-engine anti-bot verification.
+  const MAX_SEARCHES_PER_RUN = 6;
+  let budgetRunId: string | undefined;
+  let searchesInRun = 0;
+  const consumeSearchBudget = (runId: string | undefined): boolean => {
+    if (!runId) return true;
+    if (runId !== budgetRunId) {
+      budgetRunId = runId;
+      searchesInRun = 0;
+    }
+    if (searchesInRun >= MAX_SEARCHES_PER_RUN) return false;
+    searchesInRun += 1;
+    return true;
+  };
+
   registry.register({
     name: 'web.search',
     label: tai('ai.tools.web.searchLabel', '联网检索公开来源'),
@@ -348,7 +364,7 @@ export function registerWebTools(
         maxResults: { type: 'number', description: 'Max merged hits (1..20, default 8)' },
         engines: {
           type: 'array',
-          description: 'Optional explicit engine order (auto defaults to Baidu -> Bing, or Mooncell/Bing first for site: queries; sogou available only when explicitly specified)',
+          description: 'Optional explicit engine order (auto defaults to Baidu -> Bing, or Mooncell/Bing first for site: queries; valid engines: baidu, bing, mooncell; sogou is permanently disabled)',
           items: { type: 'string' },
         },
       },
@@ -372,6 +388,17 @@ export function registerWebTools(
         .replace(/\b(profileId|inventory|cookie|token|apiKey)\s*[:=]\s*\S+/gi, '')
         .trim();
       const online = isOnline();
+      if (online && !consumeSearchBudget(ctx.runId)) {
+        return {
+          status: 'incomplete',
+          summary: tai(
+            'ai.tools.web.searchBudgetExhausted',
+            '本轮检索次数已达上限（{{limit}} 次），已停止联网检索以避免触发搜索引擎风控；请用已获取的结果配合 web.read / web.find 核实，或在新一轮对话继续。',
+            { limit: MAX_SEARCHES_PER_RUN },
+          ),
+          failureReason: 'WEB_SEARCH_BUDGET_EXHAUSTED',
+        };
+      }
       const out = await bridge.search({
         query: sanitizedQuery,
         language: p.language?.trim() || defaults.language,

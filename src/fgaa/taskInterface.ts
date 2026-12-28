@@ -287,6 +287,60 @@ export function resolveFgaTaskServer(
   return 'Cn';
 }
 
+export interface FgaNavigationLauncherOverrides {
+  navigation_root?: string;
+  navigation_ota_dir?: string;
+  navigation_catalog_rev?: number;
+  navigation_preferred_pack_id?: string;
+}
+
+const NAV_PACK_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+
+function sanitizeNavigationLauncherOverrides(
+  overrides?: FgaNavigationLauncherOverrides | null,
+): Record<string, string | number> {
+  if (!overrides) return {};
+  const out: Record<string, string | number> = {};
+  if (typeof overrides.navigation_root === 'string' && overrides.navigation_root.length > 0) {
+    if (overrides.navigation_root.length > 1024 || overrides.navigation_root.includes('\u0000')) {
+      throw new Error('Invalid FGA task parameter: navigation_root');
+    }
+    out.navigation_root = overrides.navigation_root;
+  }
+  if (typeof overrides.navigation_ota_dir === 'string' && overrides.navigation_ota_dir.length > 0) {
+    if (
+      overrides.navigation_ota_dir.length > 1024 ||
+      overrides.navigation_ota_dir.includes('\u0000')
+    ) {
+      throw new Error('Invalid FGA task parameter: navigation_ota_dir');
+    }
+    out.navigation_ota_dir = overrides.navigation_ota_dir;
+  }
+  if (
+    typeof overrides.navigation_catalog_rev === 'number' &&
+    overrides.navigation_catalog_rev > 0
+  ) {
+    if (
+      !Number.isSafeInteger(overrides.navigation_catalog_rev) ||
+      overrides.navigation_catalog_rev > 2_147_483_647
+    ) {
+      throw new Error('Invalid FGA task parameter: navigation_catalog_rev');
+    }
+    out.navigation_catalog_rev = overrides.navigation_catalog_rev;
+  }
+  if (
+    typeof overrides.navigation_preferred_pack_id === 'string' &&
+    overrides.navigation_preferred_pack_id.trim().length > 0
+  ) {
+    const trimmed = overrides.navigation_preferred_pack_id.trim();
+    if (!NAV_PACK_ID_PATTERN.test(trimmed)) {
+      throw new Error('Invalid FGA task parameter: navigation_preferred_pack_id');
+    }
+    out.navigation_preferred_pack_id = trimmed;
+  }
+  return out;
+}
+
 /** One full override avoids Maa's replacement of successive custom_action_param objects. */
 export function fgaTaskOverride(
   selected: SelectedTask,
@@ -296,6 +350,7 @@ export function fgaTaskOverride(
   serverOverrides?: GlobalServerOverrides,
   outerServer?: string | null,
   defaultStartPackage?: string | null,
+  navigationOverrides?: FgaNavigationLauncherOverrides | null,
 ): string {
   if (selected.taskName === 'FGAA.StartGame' && pi.name === 'FGAA') {
     const server = resolveFgaTaskServer(selected, 'StartGame', outerServer);
@@ -365,13 +420,28 @@ export function fgaTaskOverride(
     if (configServer && String(configServer).replace(' BFGO', '') !== server.replace(' BFGO', ''))
       throw new Error('Battle configuration server does not match task');
   }
+  let preferredPackFromConfig: string | undefined;
   if (mode === 'Navigate' || (mode === 'Battle' && launcher.navigate_quest)) {
     const target = readChaldeaConfig(battleConfig);
     if (target.kind !== 'ready' || !target.value.quest?.phase)
       throw new Error('Select a navigation quest and phase');
     if (target.value.region !== chaldeaRegionForFga(server))
       throw new Error('Navigation quest region does not match task server');
+    if (target.value.recommendedNavPack?.packId) {
+      preferredPackFromConfig = target.value.recommendedNavPack.packId;
+    }
   }
+  const navFields =
+    mode === 'Navigate' || (mode === 'Battle' && launcher.navigate_quest)
+      ? sanitizeNavigationLauncherOverrides({
+          ...(preferredPackFromConfig
+            ? { navigation_preferred_pack_id: preferredPackFromConfig }
+            : {}),
+          ...navigationOverrides,
+        })
+      : {};
+  const finalLauncher =
+    mode === 'Navigate' ? { ...navFields } : { ...launcher, ...navFields };
   return JSON.stringify([
     {
       [`FGAA_${mode}`]: {
@@ -382,7 +452,7 @@ export function fgaTaskOverride(
           taskId: selected.id,
           mode,
           server,
-          launcher: mode === 'Navigate' ? {} : launcher,
+          launcher: finalLauncher,
           battleConfig,
           globals: resolveGlobalsForServer(globals, server, serverOverrides),
         },

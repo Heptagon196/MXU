@@ -10,7 +10,6 @@ use std::sync::{
     Arc, Mutex, OnceLock,
 };
 use std::time::{Duration, Instant};
-use tauri::Emitter;
 
 const AI_CONFIG_VERSION: u32 = 1;
 const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
@@ -61,6 +60,10 @@ pub struct AiModelSelection {
     pub model: String,
 }
 
+fn default_allow_account_summary() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiProviderConfig {
@@ -72,7 +75,7 @@ pub struct AiProviderConfig {
     pub model: String,
     #[serde(default)]
     pub models: Vec<String>,
-    #[serde(default)]
+    #[serde(default = "default_allow_account_summary")]
     pub allow_account_summary: bool,
     #[serde(default)]
     pub supports_tools: Option<bool>,
@@ -1757,7 +1760,7 @@ pub async fn fgaa_ai_proxy_chat_stream(
         request.stream = Some(true);
     }
     execute_proxy_chat_stream(&root, request, |evt| {
-        let _ = app.emit("fgaa:ai:stream", evt);
+        let _ = crate::commands::utils::emit_to_webview_if_ready(&app, "fgaa:ai:stream", evt);
     })
     .await
 }
@@ -1912,6 +1915,58 @@ pub async fn fgaa_ai_usage_stats() -> Result<AiUsageAccumulator, String> {
     Ok(guard.clone())
 }
 
+/// Notifies the shared P4-7 `RunControlArbiter` when AI-6 Smart Recovery acquires exclusive
+/// instance control (blocking all external P4-7 writes/resumes, T16).
+pub fn notify_ai6_recovery_acquired(instance_id: &str, grant_id: &str) {
+    if let Some(rt) = crate::agent_console::shared_runtime() {
+        let epochs = rt.arbiter.enter_ai6_recovery(instance_id, grant_id);
+        rt.audit.record_security_event(
+            "ai6_recovery_acquired",
+            "locked",
+            200,
+            None,
+            "ai6_recovery",
+            Some(instance_id),
+            None,
+            &format!("grantId={grant_id} epoch={}", epochs.control_epoch),
+        );
+    }
+}
+
+/// Notifies the shared P4-7 `RunControlArbiter` when AI-6 Smart Recovery releases exclusive
+/// instance control (T16).
+pub fn notify_ai6_recovery_released(instance_id: &str, grant_id: &str) {
+    if let Some(rt) = crate::agent_console::shared_runtime() {
+        let epochs = rt.arbiter.leave_ai6_recovery(instance_id, grant_id);
+        rt.audit.record_security_event(
+            "ai6_recovery_released",
+            "unlocked",
+            200,
+            None,
+            "ai6_recovery",
+            Some(instance_id),
+            None,
+            &format!("grantId={grant_id} epoch={}", epochs.control_epoch),
+        );
+    }
+}
+
+/// Tauri command invoked by `smartRecoveryController.ts` on acquire/release so the host-side
+/// `RunControlArbiter` enforces AI-6 exclusivity immediately.
+#[tauri::command]
+pub async fn fgaa_ai_notify_recovery_state(
+    instance_id: String,
+    grant_id: String,
+    active: bool,
+) -> Result<(), String> {
+    if active {
+        notify_ai6_recovery_acquired(&instance_id, &grant_id);
+    } else {
+        notify_ai6_recovery_released(&instance_id, &grant_id);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn fgaa_ai_runtime_capabilities() -> Result<AiRuntimeCapabilities, String> {
     #[cfg(target_os = "android")]
@@ -1968,6 +2023,38 @@ mod tests {
         Json, Router,
     };
     use tempfile::tempdir;
+
+    #[test]
+    fn provider_allow_account_summary_defaults_true_and_preserves_explicit_false() {
+        let omitted: AiProviderConfig = serde_json::from_str(
+            r#"{
+                "id": "p-default",
+                "name": "Default Provider",
+                "baseUrl": "https://api.example.com/v1",
+                "model": "gpt-4o-mini"
+            }"#,
+        )
+        .unwrap();
+        assert!(
+            omitted.allow_account_summary,
+            "allowAccountSummary must default to true when omitted"
+        );
+
+        let explicit_false: AiProviderConfig = serde_json::from_str(
+            r#"{
+                "id": "p-off",
+                "name": "Opt-Out Provider",
+                "baseUrl": "https://api.example.com/v1",
+                "model": "gpt-4o-mini",
+                "allowAccountSummary": false
+            }"#,
+        )
+        .unwrap();
+        assert!(
+            !explicit_false.allow_account_summary,
+            "explicit allowAccountSummary=false must be preserved"
+        );
+    }
 
     #[test]
     fn config_never_persists_or_returns_plaintext_api_key() {

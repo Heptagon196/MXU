@@ -25,6 +25,8 @@ object VirtualDisplaySession {
     @Volatile private var healthState = CaptureHealthState.DISCONNECTED
     @Volatile private var recoveryAction = CaptureRecoveryAction.NONE
     @Volatile private var remote: IVirtualDisplayService? = null
+    private var remoteBinder: IBinder? = null
+    private var remoteDeath: IBinder.DeathRecipient? = null
     private var args: Shizuku.UserServiceArgs? = null
     private var connection: ServiceConnection? = null
     private var owner: Binder? = null
@@ -55,7 +57,7 @@ object VirtualDisplaySession {
         recoveryAction = CaptureRecoveryAction.NONE
         val lease = Binder(); owner = lease
         val serviceArgs = Shizuku.UserServiceArgs(ComponentName(context.packageName, VirtualDisplayService::class.java.name))
-            .daemon(true).processNameSuffix("fgaa_virtual_$token").tag("fgaa_virtual_${processSession}_$token").version(1)
+            .daemon(true).processNameSuffix("fgaa_virtual_$token").tag("fgaa_virtual_${processSession}_$token").version(2)
         val callback = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 if (token != epoch) return
@@ -65,13 +67,30 @@ object VirtualDisplaySession {
                         val service = IVirtualDisplayService.Stub.asInterface(binder)
                         val identity = JSONObject(service.attach(lease))
                         check(identity.getInt("protocol") == 1 && identity.getInt("uid") in listOf(0, 2000)) { "Unexpected virtual service identity" }
+                        val recipient = IBinder.DeathRecipient {
+                            main.post {
+                                if (token == epoch && remoteBinder === binder) {
+                                    disconnectInternal(
+                                        reason = "Virtual display service process died; reconnect before continuing",
+                                        health = CaptureHealthState.DISCONNECTED,
+                                        recovery = CaptureRecoveryAction.RECONNECT_SERVICE,
+                                    )
+                                }
+                            }
+                        }
+                        runCatching { binder.linkToDeath(recipient, 0) }
                         main.post {
                             if (token == epoch) {
                                 remote = service
+                                remoteBinder = binder
+                                remoteDeath = recipient
                                 state = "connected"
                                 phase = "ready"
                                 healthState = CaptureHealthState.WAITING_FIRST_FRAME
                                 recoveryAction = CaptureRecoveryAction.NONE
+                            } else {
+                                runCatching { binder.unlinkToDeath(recipient, 0) }
+                                runCatching { service.destroy() }
                             }
                         }
                     } catch (failure: Exception) {
@@ -146,6 +165,12 @@ object VirtualDisplaySession {
         VirtualSessionService.stop()
         epoch++
         val oldRemote = remote; remote = null
+        val oldBinder = remoteBinder
+        val oldDeath = remoteDeath
+        remoteBinder = null; remoteDeath = null
+        if (oldBinder != null && oldDeath != null) {
+            runCatching { oldBinder.unlinkToDeath(oldDeath, 0) }
+        }
         val oldArgs = args; val oldConnection = connection
         args = null; connection = null; owner = null
         state = "disconnected"
@@ -174,6 +199,7 @@ object VirtualDisplaySession {
         .put("phase", phase)
         .put("healthState", healthState.name)
         .put("recoveryAction", recoveryAction.name)
+        .put("inputFaulted", false)
 
     // Worker only. Reject results from a connection that was replaced during the call.
     private fun call(action: (IVirtualDisplayService) -> String): JSObject {
@@ -221,6 +247,7 @@ object VirtualDisplaySession {
         if (data.has("lastFrameWallMs")) status.put("lastFrameWallMs", data.optLong("lastFrameWallMs", 0L))
         if (data.has("frameAgeMs")) status.put("frameAgeMs", data.optLong("frameAgeMs", -1L))
         if (data.has("focusMode")) status.put("focusMode", data.optString("focusMode"))
+        if (data.has("inputFaulted")) status.put("inputFaulted", data.optBoolean("inputFaulted", false))
         return status
     }
 
@@ -239,8 +266,10 @@ object VirtualDisplaySession {
     fun touch(generation: Long, args: LocalTouchArgs): JSObject = call {
         it.touch(generation, args.method, args.contact, args.x, args.y, args.width, args.height)
     }
+    fun pressKey(generation: Long, keyCode: Int): JSObject = call { it.pressKey(generation, keyCode) }
     fun cancelTouches(generation: Long): JSObject = call { it.cancelTouches(generation) }
-    fun frame(generation: Long): VirtualFrame = captureLease(generation).frame()
+    fun frame(generation: Long): VirtualFrame =
+        VirtualNativeCapture.latestFrameForGeneration(generation) ?: captureLease(generation).frame()
 
     fun captureLease(generation: Long): VirtualDisplayLease {
         val token = epoch

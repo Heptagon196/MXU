@@ -5,7 +5,7 @@ internal object NativeTaskReadiness {
     fun check(identity: LongArray?, accessibilityAvailable: Boolean) {
         val backend = when {
             identity == null || identity.isEmpty() -> CaptureBackendKind.NONE
-            identity.size == 5 && identity[2] > 0L -> CaptureBackendKind.VIRTUAL_SHIZUKU
+            (identity.size == 5 || identity.size == 7) && identity[2] > 0L -> CaptureBackendKind.VIRTUAL_SHIZUKU
             else -> CaptureBackendKind.LOCAL_ACCESSIBILITY
         }
         check(
@@ -26,7 +26,8 @@ internal object NativeTaskReadiness {
     ) {
         checkNotNull(identity) { "Task controller identity unavailable; reconnect before starting" }
         if (identity.isEmpty()) return // External controller owns its input permissions.
-        check(identity.size == 5 && identity[0] >= 0 && identity[1] > 0 &&
+        val validShape = (identity.size == 5 || (identity.size == 7 && identity[5] > 0 && identity[6] > 0))
+        check(validShape && identity[0] >= 0 && identity[1] > 0 &&
             identity[2] >= 0 && identity[3] > 0 && identity[4] > 0) {
             "Task capture identity invalid; reconnect before starting"
         }

@@ -239,6 +239,27 @@ test('battle trace debug log stats and one-click clear flow work with confirm di
   await expect(page.getByTestId('battle-trace-stats')).toContainText('日志文件 3 个');
   await expect(page.getByTestId('battle-trace-stats')).toContainText('截图 12 张');
   await expect(page.getByTestId('battle-trace-stats')).toContainText('2.5 MB');
+  const retention = page.getByText(/新版截图.*日志和旧版截图/);
+  for (const dark of [false, true]) {
+    await page.evaluate((value) => document.documentElement.classList.toggle('dark', value), dark);
+    for (const [width, height] of [[1280, 720], [390, 844], [844, 390]]) {
+      await page.setViewportSize({ width, height });
+      await expect(retention).toContainText('384 MiB');
+      await retention.scrollIntoViewIfNeeded();
+      await expect(retention).toBeInViewport();
+      expect(await retention.evaluate((el) => {
+        let verticalScrollers = 0;
+        for (let node: HTMLElement | null = el as HTMLElement; node; node = node.parentElement) {
+          if (node.scrollWidth > node.clientWidth + 1) return false;
+          if (node.scrollHeight > node.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(node).overflowY)) {
+            verticalScrollers++;
+          }
+        }
+        return verticalScrollers <= 1;
+      })).toBe(true);
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
 
   const clearBtn = page.getByTestId('battle-trace-clear-btn');
   await expect(clearBtn).toBeEnabled();

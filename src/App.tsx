@@ -21,6 +21,7 @@ import { BackgroundOverlay } from '@/components/BackgroundOverlay';
 import { BuiltinSkinShell } from '@/components/skins/BuiltinSkinShell';
 import { isAllowedSettingsHotkey } from '@/components/FormControls';
 import { isDesktopTauri } from '@/utils/paths';
+import { setHostWindowHidden } from '@/utils/visibilityPolling';
 import type { BadPathType } from '@/components';
 import {
   autoLoadInterface,
@@ -66,6 +67,13 @@ import type { ProjectInterface } from '@/types/interface';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { useOverlayPresets } from '@/fgaa/useOverlayPresets';
+import { isAndroidNativeHost } from '@/fgaa/androidConnection';
+import {
+  hydrateWebViewReclaimStatus,
+  shouldSkipAutoLaunchSideEffects,
+  shouldSuppressStartupPrompts,
+  useAndroidWebViewReclaimRestoreStore,
+} from '@/fgaa/androidWebViewReclaimGuard';
 import { resolveStartupScheduleConfig } from '@/fgaa/startupConfig';
 import { markStartup } from '@/fgaa/startupMetrics';
 import { useShellNavigationStore } from '@/fgaa/shellNavigationStore';
@@ -81,7 +89,8 @@ async function getGlobalShortcut() {
 }
 import { loggers } from '@/utils/logger';
 import { getApiBase } from '@/utils/backendApi';
-import { getAllLogsFromBackend } from '@/utils/logStdout';
+import { flushPendingLogs, getAllLogsFromBackend } from '@/utils/logStdout';
+import { isPageVisible } from '@/utils/visibilityPolling';
 import { useMaaCallbackLogger, useMaaAgentLogger } from '@/utils/useMaaCallbackLogger';
 import i18n, { getInterfaceLangKey } from '@/i18n';
 import {
@@ -224,6 +233,12 @@ function AppContent({
 
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const restoredFromReclaim = useAndroidWebViewReclaimRestoreStore((s) => s.restoredFromReclaim);
+  const anyInstanceRunning = useAppStore((s) => s.instances.some((inst) => inst.isRunning));
+  const suppressStartupPrompts = shouldSuppressStartupPrompts({
+    anyInstanceRunning,
+    restoredFromReclaim,
+  });
   const useInstanceRail = useMediaQuery('(min-width: 1200px)');
   const [mobileNavSlot, setMobileNavSlot] = useState<HTMLDivElement | null>(null);
   const [mobileScreenshotOpen, setMobileScreenshotOpen] = useState(false);
@@ -240,6 +255,23 @@ function AppContent({
       }
     };
   }, [mobileSurface]);
+
+  // Auto-close mobile screenshot modal when app is backgrounded or automation tab is hidden
+  // so switching to FGO on Android never keeps polling maa_get_cached_image / Shizuku preview.
+  useEffect(() => {
+    if (!mobileScreenshotOpen) return;
+    if (!automationVisible || !isPageVisible()) {
+      setMobileScreenshotOpen(false);
+      return;
+    }
+    const handleVisibilityChange = () => {
+      if (!isPageVisible()) {
+        setMobileScreenshotOpen(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [mobileScreenshotOpen, automationVisible]);
 
   // 启用 MAA 回调日志监听
   useMaaCallbackLogger();
@@ -477,6 +509,16 @@ function AppContent({
       }
     };
   }, [backgroundImage]);
+
+  // 同步壁纸模式类名至 document.documentElement，确保挂载在 document.body 下的 ModalPortal 浮层
+  // 正确命中 `.has-background-image .mxu-overlay-surface` 与 prefers-reduced-transparency 规则。
+  useEffect(() => {
+    const hasBg = Boolean(backgroundImageDataUrl);
+    document.documentElement.classList.toggle('has-background-image', hasBg);
+    return () => {
+      document.documentElement.classList.remove('has-background-image');
+    };
+  }, [backgroundImageDataUrl]);
 
   const isResizingRef = useRef(false);
 
@@ -979,16 +1021,31 @@ function AppContent({
         }
       }
 
-      // 从后端恢复 MAA 运行时状态（连接状态、资源加载状态、设备缓存等）
+      // 从后端恢复 MAA 运行时状态（连接状态、资源加载状态、设备缓存等），并行等待 Android WebView 回收恢复标记
+      const reclaimHydrationPromise = isAndroidNativeHost()
+        ? hydrateWebViewReclaimStatus()
+        : Promise.resolve(null);
+      let anyBackendInstanceRunning = false;
       try {
         const backendStates = await maaService.getAllStates();
         if (backendStates) {
+          anyBackendInstanceRunning = Object.values(backendStates.instances ?? {}).some((inst) =>
+            Boolean(inst?.isRunning),
+          );
           restoreBackendStates(backendStates);
           log.info('已恢复后端状态:', Object.keys(backendStates.instances).length, '个实例');
         }
       } catch (err) {
         log.warn('恢复后端状态失败:', err);
       }
+
+      const reclaimStatus = await reclaimHydrationPromise;
+      const skipAutoLaunchSideEffects = shouldSkipAutoLaunchSideEffects({
+        anyBackendInstanceRunning,
+        restoredFromReclaim:
+          reclaimStatus?.restoredFromReclaim ??
+          useAndroidWebViewReclaimRestoreStore.getState().restoredFromReclaim,
+      });
 
       // 从后端恢复运行日志（跨页面刷新持久化）
       try {
@@ -1005,7 +1062,7 @@ function AppContent({
           }));
         }
 
-        if (store.autoClearLogsOnLaunch) {
+        if (store.autoClearLogsOnLaunch && !skipAutoLaunchSideEffects) {
           if (isTauri()) {
             try {
               const deleted = await invoke<number>('clear_log_files', {
@@ -1111,8 +1168,9 @@ function AppContent({
           const targetInstanceId = cliInstanceId || autoStartInstanceId;
           // 开机自启动 或 手动启动且勾选了"手动启动时也自动执行"
           const shouldAutoRun =
-            isAutoStart ||
-            (autoRunOnLaunch && !(await invoke<boolean>('should_skip_startup_tasks')));
+            !skipAutoLaunchSideEffects &&
+            (isAutoStart ||
+              (autoRunOnLaunch && !(await invoke<boolean>('should_skip_startup_tasks'))));
           if (shouldAutoRun && targetInstanceId) {
             const targetInstance = useAppStore
               .getState()
@@ -1390,6 +1448,7 @@ function AppContent({
   // beforeunload：刷新/关闭前强制保存一次配置，防止防抖窗口内的修改丢失
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      void flushPendingLogs();
       const config = captureConfigForDraft();
       const projectName = useAppStore.getState().projectInterface?.name;
       if (isTauri()) {
@@ -2054,6 +2113,7 @@ function AppContent({
 
     let unlistenStart: (() => void) | null = null;
     let unlistenStop: (() => void) | null = null;
+    let unlistenHostVisibility: (() => void) | null = null;
 
     const setupTrayListeners = async () => {
       try {
@@ -2071,6 +2131,10 @@ function AppContent({
           document.dispatchEvent(new CustomEvent('mxu-stop-tasks', { detail: { source: 'tray' } }));
         });
 
+        unlistenHostVisibility = await listen<boolean>('mxu-host-visibility', (event) => {
+          setHostWindowHidden(event.payload === false);
+        });
+
         log.info('托盘事件监听已注册');
       } catch (err) {
         log.warn('注册托盘事件监听失败:', err);
@@ -2080,8 +2144,10 @@ function AppContent({
     setupTrayListeners();
 
     return () => {
+      setHostWindowHidden(false);
       if (unlistenStart) unlistenStart();
       if (unlistenStop) unlistenStop();
+      if (unlistenHostVisibility) unlistenHostVisibility();
     };
   }, []);
 
@@ -2216,7 +2282,7 @@ function AppContent({
         <WebUIBetaBanner />
 
         {/* 欢迎弹窗 */}
-        {projectInterface.welcome && (
+        {projectInterface.welcome && !suppressStartupPrompts && (
           <Suspense
             fallback={<div className="fixed inset-0 z-50 pointer-events-none" aria-hidden />}
           >
@@ -2225,7 +2291,12 @@ function AppContent({
         )}
 
         {/* 新用户引导覆盖层 - 仅在桌面端右侧面板可见时显示 */}
-        {automationVisible && !mobileSurface && !onboardingCompleted && !rightPanelCollapsed && currentPage === 'main' && (
+        {automationVisible &&
+          !mobileSurface &&
+          !onboardingCompleted &&
+          !rightPanelCollapsed &&
+          currentPage === 'main' &&
+          !suppressStartupPrompts && (
           <Suspense fallback={null}>
             <LazyOnboardingOverlay />
           </Suspense>
@@ -2281,7 +2352,7 @@ function AppContent({
                   {isSettingsPage ? (
                     <LazySettingsPage mobileNavSlot={mobileNavSlot} />
                   ) : (
-                    <LazyDashboardView />
+                    <LazyDashboardView automationVisible={automationVisible} />
                   )}
                 </Suspense>
               </div>
@@ -2302,6 +2373,7 @@ function AppContent({
               <ScreenshotPanel
                 modalMode
                 modalOpen={mobileScreenshotOpen}
+                automationVisible={automationVisible}
                 onCloseModal={() => setMobileScreenshotOpen(false)}
               />
             </div>
@@ -2336,10 +2408,10 @@ function AppContent({
                   className="grid gap-3 p-3"
                 >
                   <ConnectionPanel />
-                  <ScreenshotPanel />
+                  <ScreenshotPanel automationVisible={automationVisible} />
                 </section>
                 <div className="px-3 pb-3">
-                  <LogsPanel />
+                  <LogsPanel active={automationVisible} />
                 </div>
               </div>
               {addTaskPanel}
@@ -2425,12 +2497,12 @@ function AppContent({
                       <ConnectionPanel />
 
                       {/* 实时截图 */}
-                      <ScreenshotPanel />
+                      <ScreenshotPanel automationVisible={automationVisible} />
                     </div>
                   </div>
 
                   {/* 运行日志 */}
-                  <LogsPanel />
+                  <LogsPanel active={automationVisible} />
                 </div>
               )}
             </div>

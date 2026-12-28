@@ -3,9 +3,23 @@ import type { AccountSnapshotStore } from './accountSnapshot';
 import { ensureAccountSnapshotArtifact } from './accountTools';
 import type { ArtifactRecord } from './types';
 import { tai } from './aiLocaleText';
-import type { Formation } from '../formation';
+import { emptyFormation, type Formation } from '../formation';
 import { buildFormationRoster } from '../actionRoster';
 import type { CardColor, ConditionalBattlePlan } from '../conditionalBattle';
+import { runStressTest } from '../stress/runner';
+import {
+  DEFAULT_GUARD_SYNTHESIS_CONSTRAINTS,
+  normalizeGuardConstraints,
+  synthesizeGuardPatches,
+  type SlackSkillHint,
+} from '../stress/synthesizer';
+import type {
+  GuardSynthesisConstraints,
+  StressPlanInput,
+  StressReport,
+  StressTestConfig,
+  StressTestProfile,
+} from '../stress/types';
 import {
   computeDamageRollKillRate,
   computeNpDeficitWithFgoRounding,
@@ -1225,6 +1239,310 @@ export function registerVerifyBattleTools(
         summary,
         data: report,
         evidence,
+      };
+    },
+  });
+
+  // Helper to construct a StressPlanInput from a BattleDraftData without mutating the draft
+  const buildStressInputFromDraft = async (params: {
+    draft: BattleDraftData;
+    quest?: QuestRefData;
+    snapshotVersion?: number;
+  }): Promise<StressPlanInput> => {
+    const { draft, quest, snapshotVersion } = params;
+    let formation: Formation;
+    if (draft.formation) {
+      formation = structuredClone(draft.formation);
+    } else {
+      formation = emptyFormation();
+      for (const s of draft.slots) {
+        const idx = Math.max(0, Math.min(5, (s.position ?? 1) - 1));
+        formation.slots[idx].svtId = s.servantId ?? null;
+        if (s.ceId) formation.slots[idx].ceId = s.ceId;
+        if (s.role === 'support') formation.supportSlot = idx;
+      }
+    }
+
+    let bundle = draft.battleBundle ?? null;
+    if (!bundle && quest && draft.formation) {
+      try {
+        bundle = await chaldeaBuildBattleBundle({
+          region: quest.region.toLowerCase(),
+          formation,
+          questRef: {
+            questId: quest.questId,
+            phase: quest.phase,
+            enemyHash: quest.enemyHash ?? null,
+            questName: quest.name,
+          },
+        });
+      } catch {
+        bundle = null;
+      }
+    }
+
+    return {
+      planId: draft.draftId,
+      formation,
+      skillCommand: draft.autoskillCmd,
+      conditionalPlan: draft.conditionalBattle ? structuredClone(draft.conditionalBattle) : null,
+      bundle,
+      servantDecks: draft.servantDecks,
+      chaldeaDataVersion: bundle?.dataVersion ?? '0',
+      accountSnapshotVersion: snapshotVersion ?? 0,
+    };
+  };
+
+  registry.register({
+    name: 'battle.stressTest',
+    label: tai('ai.tools.battle.stressTestLabel', '战局乱数与发牌压力测试'),
+    description:
+      'Run deterministic local stress test (0.90 min damage roll & card deal space: fast/standard/exhaustive) on a BattleDraft without modifying any saved plan, storing a StressReport artifact with pass rates, failure clusters, and reproducible counterexample seeds.',
+    effect: 'local_compute',
+    allowedScopes: ['chat', 'mcp'],
+    parameters: {
+      type: 'object',
+      properties: {
+        draftRef: { type: 'string', description: 'ArtifactRef for BattleDraft' },
+        questRef: {
+          type: 'string',
+          description: 'Optional ArtifactRef for QuestRef when draft has no pre-built battleBundle',
+        },
+        profile: {
+          type: 'string',
+          enum: ['fast', 'standard', 'exhaustive'],
+          description: 'Stress test profile (default: fast)',
+        },
+        seedConfig: {
+          type: 'object',
+          description:
+            'Optional stress test parameters ({ rngMode?, critPolicy?, sampleCount?, customWaveRandoms?, targetTurnLimit?, seed?, p0Only?, starsByTurn?, orderChangeColorMode? })',
+        },
+      },
+      required: ['draftRef'],
+      additionalProperties: false,
+    },
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const draftRec = ctx.artifacts.get<BattleDraftData>(String(params.draftRef), ctx.scope);
+      const questRec = params.questRef
+        ? ctx.artifacts.get<QuestRefData>(String(params.questRef), ctx.scope)
+        : undefined;
+      const latestSnapshot = ctx.artifacts.latestByType<AccountSnapshotData>(
+        ctx.scope,
+        'AccountSnapshot',
+      );
+
+      const profile = (
+        params.profile === 'standard' || params.profile === 'exhaustive' ? params.profile : 'fast'
+      ) as StressTestProfile;
+      const rawSeed =
+        params.seedConfig && typeof params.seedConfig === 'object'
+          ? (params.seedConfig as Record<string, unknown>)
+          : {};
+
+      const config: StressTestConfig = {
+        profile,
+        rngMode:
+          rawSeed.rngMode === 'sampled' || rawSeed.rngMode === 'wave_custom'
+            ? rawSeed.rngMode
+            : 'min_0.9',
+        critPolicy: rawSeed.critPolicy === 'star_weighted' ? 'star_weighted' : 'guaranteed_only',
+        ...(typeof rawSeed.sampleCount === 'number' ? { sampleCount: rawSeed.sampleCount } : {}),
+        ...(rawSeed.customWaveRandoms && typeof rawSeed.customWaveRandoms === 'object'
+          ? { customWaveRandoms: rawSeed.customWaveRandoms as Record<number, number> }
+          : {}),
+        ...(typeof rawSeed.targetTurnLimit === 'number'
+          ? { targetTurnLimit: rawSeed.targetTurnLimit }
+          : {}),
+        ...(typeof rawSeed.seed === 'number' || typeof rawSeed.seed === 'string'
+          ? { seed: rawSeed.seed }
+          : { seed: `tool:${draftRec.refId}:${profile}` }),
+        ...(typeof rawSeed.p0Only === 'boolean' ? { p0Only: rawSeed.p0Only } : {}),
+        ...(rawSeed.starsByTurn && typeof rawSeed.starsByTurn === 'object'
+          ? { starsByTurn: rawSeed.starsByTurn as Record<number, number> }
+          : {}),
+        ...(rawSeed.orderChangeColorMode === 'uniform_subset' ||
+        rawSeed.orderChangeColorMode === 'index_map'
+          ? { orderChangeColorMode: rawSeed.orderChangeColorMode }
+          : {}),
+        allowLongTask: false,
+      };
+
+      const input = await buildStressInputFromDraft({
+        draft: draftRec.data,
+        quest: questRec?.data,
+        snapshotVersion: latestSnapshot?.data.snapshotVersion,
+      });
+
+      const report = await runStressTest({
+        input,
+        config,
+        client: kernelOptions?.client,
+        signal: ctx.signal,
+      });
+
+      const deps = [{ refId: draftRec.refId, version: draftRec.version }];
+      if (questRec) deps.push({ refId: questRec.refId, version: questRec.version });
+      if (latestSnapshot) {
+        deps.push({ refId: latestSnapshot.refId, version: latestSnapshot.version });
+      }
+
+      const simPct = (report.simPassRate * 100).toFixed(1);
+      const execPct = (report.execSafePassRate * 100).toFixed(1);
+      const reportRef = ctx.artifacts.put<StressReport>({
+        type: 'StressReport',
+        scope: ctx.scope,
+        summary: `${draftRec.data.name} [${profile}]: sim ${simPct}% / execSafe ${execPct}% (${report.failureClusters.length} failure clusters)`,
+        data: report,
+        source: 'battle.stressTest',
+        dependencies: deps,
+      });
+
+      return {
+        status: 'ok',
+        summary: tai(
+          'ai.tools.battle.stressTestSummary',
+          '压测完成({{profile}}, {{total}} 局): 0.90 模拟通过率 {{sim}}%，实战可执行通过率 {{exec}}%，最坏 {{worst}}T，发现 {{clusters}} 个翻车簇（报告 {{refId}}）',
+          {
+            profile,
+            total: report.totalScenarios,
+            sim: simPct,
+            exec: execPct,
+            worst: report.worstTurns,
+            clusters: report.failureClusters.length,
+            refId: reportRef.refId,
+          },
+        ),
+        data: report,
+        artifactRef: reportRef.refId,
+        evidence: [
+          reportRef.refId,
+          `draft:${draftRec.refId}@v${draftRec.version}`,
+          ...(questRec ? [`quest:${questRec.refId}@v${questRec.version}`] : []),
+        ],
+      };
+    },
+  });
+
+  registry.register({
+    name: 'battle.synthesizeGuard',
+    label: tai('ai.tools.battle.synthesizeGuardLabel', '自动综合最小条件补救分支（草稿）'),
+    description:
+      'Synthesize up to 3 minimal incremental guard-branch draft patches for failure clusters in a StressReport, gated by live runtime capability manifest. Read-only / draft-only: NEVER mutates saved plans or the original BattleDraft.',
+    effect: 'local_compute',
+    allowedScopes: ['chat', 'mcp'],
+    parameters: {
+      type: 'object',
+      properties: {
+        draftRef: { type: 'string', description: 'ArtifactRef for BattleDraft' },
+        stressReportRef: { type: 'string', description: 'ArtifactRef for StressReport' },
+        constraints: {
+          type: 'object',
+          description:
+            'Optional GuardSynthesisConstraints ({ allowUnusedSkills?, allowMasterShuffle?, maxFollowupTurns?, p0Only?, forbidNewOrderChange?, maxDepth?, maxAddedSteps? })',
+        },
+        skillHints: {
+          type: 'array',
+          description: 'Optional SlackSkillHint[] annotating unused master/servant skill roles',
+          items: { type: 'object' },
+        },
+      },
+      required: ['draftRef', 'stressReportRef'],
+      additionalProperties: false,
+    },
+    execute: async (params, ctx): Promise<StructuredToolOutput> => {
+      const draftRec = ctx.artifacts.get<BattleDraftData>(String(params.draftRef), ctx.scope);
+      const reportRec = ctx.artifacts.get<StressReport>(String(params.stressReportRef), ctx.scope);
+      const latestSnapshot = ctx.artifacts.latestByType<AccountSnapshotData>(
+        ctx.scope,
+        'AccountSnapshot',
+      );
+
+      const constraints: GuardSynthesisConstraints = normalizeGuardConstraints(
+        params.constraints && typeof params.constraints === 'object'
+          ? (params.constraints as Partial<GuardSynthesisConstraints>)
+          : DEFAULT_GUARD_SYNTHESIS_CONSTRAINTS,
+      );
+
+      const input = await buildStressInputFromDraft({
+        draft: draftRec.data,
+        snapshotVersion: latestSnapshot?.data.snapshotVersion,
+      });
+
+      const synthResult = await synthesizeGuardPatches({
+        input,
+        baselineReport: reportRec.data,
+        constraints,
+        stressConfig: {
+          profile: reportRec.data.profile,
+          rngMode: 'min_0.9',
+          critPolicy: 'guaranteed_only',
+          p0Only: constraints.p0Only,
+          seed: `tool-synth:${draftRec.refId}`,
+        },
+        client: kernelOptions?.client,
+        skillHints: Array.isArray(params.skillHints)
+          ? (params.skillHints as SlackSkillHint[])
+          : undefined,
+        signal: ctx.signal,
+      });
+
+      // Store each candidate (up to 3) as an immutable draft GuardPatch artifact; never mutate draftRec
+      const patchArtifactRefs: string[] = [];
+      for (const candidate of synthResult.candidates) {
+        const ref = ctx.artifacts.put({
+          type: 'GuardPatch',
+          scope: ctx.scope,
+          summary: `${candidate.title} (${(candidate.beforeSimPassRate * 100).toFixed(1)}% -> ${(candidate.afterSimPassRate * 100).toFixed(1)}%, ${candidate.capabilityTier})`,
+          data: {
+            draftRef: draftRec.refId,
+            stressReportRef: reportRec.refId,
+            readOnlyDraft: true,
+            candidate,
+          },
+          source: 'battle.synthesizeGuard',
+          dependencies: [
+            { refId: draftRec.refId, version: draftRec.version },
+            { refId: reportRec.refId, version: reportRec.version },
+          ],
+        });
+        patchArtifactRefs.push(ref.refId);
+      }
+
+      const top = synthResult.candidates[0];
+      return {
+        status: 'ok',
+        summary: top
+          ? tai(
+              'ai.tools.battle.synthGuardSummary',
+              '已生成 {{count}} 份只读补救草稿（最优: {{title}}，通过率 {{before}}% → {{after}}%，等级 {{tier}}，过滤不可执行候选 {{filtered}} 份）',
+              {
+                count: synthResult.candidates.length,
+                title: top.title,
+                before: (top.beforeSimPassRate * 100).toFixed(1),
+                after: (top.afterSimPassRate * 100).toFixed(1),
+                tier: top.capabilityTier,
+                filtered: synthResult.filteredSimOnlyCount,
+              },
+            )
+          : tai(
+              'ai.tools.battle.synthGuardEmpty',
+              '在当前约束下未找到可提升稳定率的补救分支（已探索 {{explored}} 份，过滤不可执行候选 {{filtered}} 份）',
+              {
+                explored: synthResult.exploredCount,
+                filtered: synthResult.filteredSimOnlyCount,
+              },
+            ),
+        data: {
+          ...synthResult,
+          patchArtifactRefs,
+        },
+        ...(patchArtifactRefs[0] ? { artifactRef: patchArtifactRefs[0] } : {}),
+        evidence: [
+          ...patchArtifactRefs,
+          `draft:${draftRec.refId}@v${draftRec.version}`,
+          `stress:${reportRec.refId}@v${reportRec.version}`,
+        ],
       };
     },
   });

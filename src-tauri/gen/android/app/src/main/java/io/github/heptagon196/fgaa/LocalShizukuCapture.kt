@@ -1,10 +1,16 @@
 package io.github.heptagon196.fgaa
 
 import android.content.Context
+import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.DisplayMetrics
+import android.view.Display
 import app.tauri.plugin.JSObject
+import io.github.fgaa.host.CapturedFrame
+import io.github.fgaa.host.DirectMatFrame
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -99,6 +105,26 @@ internal fun isRecoverableRotationFrameError(message: String?): Boolean {
 }
 
 /**
+ * Pure JVM-testable decision for [LocalShizukuCapture.ensureCurrentGeometryFrame].
+ * Returns true when a freshly queried display geometry differs from the producer's active
+ * [ControllerSessionKey], or when the producer has not yet published a post-rotation frame.
+ */
+internal fun shouldSyncGeometryBeforeControllerResolve(
+    currentKey: ControllerSessionKey,
+    observedWidth: Int,
+    observedHeight: Int,
+    observedRotation: Int,
+    hasLatestFrame: Boolean,
+    awaitingFreshFrame: Boolean,
+): Boolean {
+    if (!hasLatestFrame || awaitingFreshFrame) return true
+    if (observedWidth <= 0 || observedHeight <= 0) return false
+    return observedWidth != currentKey.width ||
+        observedHeight != currentKey.height ||
+        observedRotation != currentKey.orientation
+}
+
+/**
  * Pure JVM-testable adaptive pump cadence tracker for [LocalShizukuCapture].
  * Separates local preview bumps (`latestFrame` / `prepareForOverlayLaunch`) from external Rust
  * live-screenshot subscriptions (`bumpPreviewWindow`), so unsubscribing from `实时截图 • LIVE`
@@ -106,6 +132,15 @@ internal fun isRecoverableRotationFrameError(message: String?): Boolean {
  * an in-flight local overlay refresh.
  */
 internal class LocalShizukuPreviewCadence {
+    private var fastUntilMs: Long? = null
+
+    @Synchronized
+    fun onInteraction(nowMonoMs: Long): Boolean {
+        val wasWaiting = fastUntilMs?.let { nowMonoMs >= it } == true
+        fastUntilMs = nowMonoMs + 2_000L
+        return wasWaiting
+    }
+
     @Volatile private var localPreviewUntilMonoMs = 0L
     @Volatile private var externalPreviewUntilMonoMs = 0L
 
@@ -150,21 +185,36 @@ internal class LocalShizukuPreviewCadence {
         taskRunning: Boolean,
         detecting: Boolean,
         nowMonoMs: Long,
-    ): Boolean = taskRunning || detecting || isPreviewActiveLocked(nowMonoMs)
+        demandOnly: Boolean = false,
+        requested: Boolean = false,
+    ): Boolean = requested || (taskRunning && !demandOnly) || detecting || isPreviewActiveLocked(nowMonoMs)
 
     @Synchronized
     fun pollIntervalMs(
         taskRunning: Boolean,
         detecting: Boolean,
         nowMonoMs: Long,
-    ): Long = if (isHighCadence(taskRunning, detecting, nowMonoMs)) {
-        ACTIVE_POLL_INTERVAL_MS
-    } else {
-        IDLE_POLL_INTERVAL_MS
+        demandOnly: Boolean = false,
+        relaxedStatusOnly: Boolean = false,
+    ): Long {
+        if (!taskRunning) fastUntilMs = null
+        else if (fastUntilMs == null) onInteraction(nowMonoMs)
+        return when {
+            detecting || isPreviewActiveLocked(nowMonoMs) -> ACTIVE_POLL_INTERVAL_MS
+            demandOnly -> if (relaxedStatusOnly) {
+                BattleFrameRequests.RELAXED_STATUS_INTERVAL_MS
+            } else {
+                BattleFrameRequests.STATUS_INTERVAL_MS
+            }
+            !taskRunning -> IDLE_POLL_INTERVAL_MS
+            nowMonoMs < checkNotNull(fastUntilMs) -> ACTIVE_POLL_INTERVAL_MS
+            else -> 300L
+        }
     }
 
     @Synchronized
     fun reset() {
+        fastUntilMs = null
         localPreviewUntilMonoMs = 0L
         externalPreviewUntilMonoMs = 0L
     }
@@ -186,8 +236,7 @@ internal class LocalShizukuPreviewCadence {
  * - Zero MediaProjection consent dialogs, zero AccessibilityService dependency.
  * - Survives portrait -> landscape rotations by rebuilding geometry & session cleanly while
  *   strictly canceling held touches and stopping any mid-flight task.
- * - Adaptive polling: 100ms while a task/detection/preview is active; lightweight 500ms status
- *   heartbeat (0 frame-pipe work) when idle across all tiers.
+ * - Direct battles request images on demand. Status checks, live preview and recording stay independent.
  * - Enforces anti-self-tap barrier via [RunControlsCoordinator] before injecting display-0 touches.
  */
 object LocalShizukuCapture {
@@ -197,6 +246,10 @@ object LocalShizukuCapture {
         val serviceToken: Int,
         @Volatile var tier: LocalShizukuCaptureTier,
         val startedAtMs: Long,
+        @Volatile var captureWidth: Int,
+        @Volatile var captureHeight: Int,
+        @Volatile var surfaceDirect: Boolean = false,
+        @Volatile var surfaceReader: AppSurfaceImageReader? = null,
     )
 
     private val lock = Any()
@@ -204,6 +257,7 @@ object LocalShizukuCapture {
     private val pumpWakeLock = ReentrantLock()
     private val pumpWakeCondition = pumpWakeLock.newCondition()
     private var pumpWakeEpoch = 0L
+    private val clientBufferPool = FrameBufferPool(2)
 
     @Volatile private var appContext: Context? = null
     @Volatile private var producer: Producer? = null
@@ -221,8 +275,16 @@ object LocalShizukuCapture {
     @Volatile private var screenLocked = false
     @Volatile private var foregroundPkg = ""
     @Volatile private var guardState = ForegroundAppGuardState.DISABLED
+    @Volatile private var foregroundObserverRegistered = false
+    @Volatile private var remoteForegroundObserverActive = false
     private val previewCadence = LocalShizukuPreviewCadence()
+    @Volatile private var battleRequests: BattleFrameRequests? = null
+    private val cumulativeReads = java.util.concurrent.atomic.AtomicLong(0L)
+    private val cumulativePulls = java.util.concurrent.atomic.AtomicLong(0L)
+    private val cumulativeStaticHits = java.util.concurrent.atomic.AtomicLong(0L)
+    private val cumulativeStatusOnly = java.util.concurrent.atomic.AtomicLong(0L)
     private var overlayForegroundInitialized = false
+    private var overlayTracker = ShizukuForegroundTracker()
     private var lastOverlayForegroundPkg = ""
     private var lastOverlayInteractive = true
     private var lastOverlayLocked = false
@@ -231,6 +293,136 @@ object LocalShizukuCapture {
     private val geometryGuard = CaptureGeometryGuard()
     private val healthTracker = CaptureHealthTracker()
     private var foregroundGuard = ForegroundAppGuard(ownerPackage = "io.github.heptagon196.fgaa")
+    private val idleSurfaceController = MirrorIdleSurfaceController(
+        idleGraceMs = MirrorVirtualDisplayPolicy.DEFAULT_IDLE_DETACH_GRACE_MS,
+        clockMs = { SystemClock.elapsedRealtime() },
+        isBusy = { isCaptureBusyForIdleDetach() },
+        onDetach = { detachActiveMirrorSurface() },
+        onReattach = { waitForFreshFrame -> reattachActiveMirrorSurface(waitForFreshFrame) },
+    )
+
+    private fun isCaptureBusyForIdleDetach(): Boolean {
+        val current = producer ?: return true
+        if (current.tier != LocalShizukuCaptureTier.MIRROR_SURFACE) return true
+        return battleRequests != null ||
+            NativeFgaBridge.isRunning() ||
+            NativeFgaBridge.isDetecting() ||
+            NativeFgaBridge.isRecordingActive() ||
+            RunControlsCoordinator.isDetecting() ||
+            previewCadence.isPreviewActive(SystemClock.elapsedRealtime())
+    }
+
+    private fun detachActiveMirrorSurface(): Boolean {
+        val current = producer ?: return false
+        if (current.tier != LocalShizukuCaptureTier.MIRROR_SURFACE) return false
+        if (Looper.myLooper() == Looper.getMainLooper()) return false
+        val reply = runCatching {
+            LocalShizukuSession.setMirrorSurfaceAttached(
+                generation = current.generation,
+                attached = false,
+                surface = null,
+            )
+        }.onFailure { error ->
+            android.util.Log.w("FGAA", "LocalShizukuCapture idle surface detach RPC failed: ${error.message}")
+        }.getOrNull() ?: return false
+        val ok = reply.optBoolean("ok", false)
+        if (ok) {
+            FgaaLog.i("LocalShizukuCapture mirror surface detached while idle (gen=${current.generation})")
+        } else {
+            val err = reply.optString("error", "unsupported")
+            android.util.Log.w("FGAA", "LocalShizukuCapture idle surface detach disabled for session: $err")
+        }
+        return ok
+    }
+
+    private fun reattachActiveMirrorSurface(waitForFreshFrame: Boolean): Boolean {
+        val current = producer ?: return false
+        if (current.tier != LocalShizukuCaptureTier.MIRROR_SURFACE) return true
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            // Never block main thread on Binder/frame wait: wake pump worker to reattach immediately.
+            wakePump()
+            return false
+        }
+        val directReader = current.surfaceReader
+        val ok = if (current.surfaceDirect && directReader != null && !directReader.isClosed) {
+            runCatching {
+                directReader.runWithReattachFrameWait(
+                    timeoutMs = MirrorVirtualDisplayPolicy.REATTACH_FRAME_WAIT_MS,
+                    waitForFrame = waitForFreshFrame,
+                ) {
+                    val reply = LocalShizukuSession.setMirrorSurfaceAttached(
+                        generation = current.generation,
+                        attached = true,
+                        surface = directReader.surface,
+                    )
+                    reply.optBoolean("ok", false)
+                }
+            }.onFailure { error ->
+                android.util.Log.w("FGAA", "LocalShizukuCapture surface-direct reattach failed: ${error.message}")
+            }.getOrDefault(false)
+        } else {
+            runCatching {
+                LocalShizukuSession.setMirrorSurfaceAttached(
+                    generation = current.generation,
+                    attached = true,
+                    surface = null,
+                ).optBoolean("ok", false)
+            }.onFailure { error ->
+                android.util.Log.w("FGAA", "LocalShizukuCapture pipe mirror reattach failed: ${error.message}")
+            }.getOrDefault(false)
+        }
+        if (ok) {
+            FgaaLog.i("LocalShizukuCapture mirror surface reattached on demand (gen=${current.generation})")
+        }
+        return ok
+    }
+
+    internal fun ensureMirrorSurfaceAttached(waitForFreshFrame: Boolean = true) {
+        if (producer == null) return
+        val nowMono = SystemClock.elapsedRealtime()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            // Never allow main thread to invoke blocking Binder reattach under any race interleaving.
+            // Record demand to cancel pending detach, flag worker reattach if detached, and wake pump.
+            idleSurfaceController.recordDemandWithoutReattach(nowMono)
+            wakePump()
+            return
+        }
+        idleSurfaceController.noteDemandAndEnsureAttached(
+            waitForFreshFrame = waitForFreshFrame,
+            nowMonoMs = nowMono,
+        )
+    }
+
+    internal fun onConsumersIdleChanged() {
+        if (producer == null) return
+        val nowMono = SystemClock.elapsedRealtime()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            idleSurfaceController.onConsumerStateChanged(nowMono, allowReattach = false)
+            if (idleSurfaceController.isReattachPending ||
+                (idleSurfaceController.isDetached && isCaptureBusyForIdleDetach())
+            ) {
+                wakePump()
+            }
+            return
+        }
+        idleSurfaceController.onConsumerStateChanged(nowMono, allowReattach = true)
+    }
+
+    private val foregroundObserverStub = object : ILocalShizukuForegroundObserver.Stub() {
+        override fun onForegroundStateChanged(
+            foregroundPkg: String?,
+            screenInteractive: Boolean,
+            screenLocked: Boolean,
+            generation: Long,
+            observedAtNs: Long,
+        ): Boolean = onPushedForegroundState(
+            rawForegroundPkg = foregroundPkg,
+            interactive = screenInteractive,
+            locked = screenLocked,
+            generation = generation,
+            observedAtNs = observedAtNs,
+        )
+    }
 
     init {
         LocalShizukuSession.setDisconnectListener { reason ->
@@ -255,6 +447,132 @@ object LocalShizukuCapture {
 
     fun foregroundAppGuardState(): ForegroundAppGuardState = guardState
 
+    fun currentForegroundPackage(): String = foregroundPkg
+
+    fun setTargetPackage(targetPackage: String) {
+        val normalized = targetPackage.trim()
+        val isActive = synchronized(lock) {
+            foregroundGuard.targetPackage = normalized
+            producer != null
+        }
+        if (isActive) {
+            Thread({
+                runCatching { LocalShizukuSession.setForegroundObserver(foregroundObserverStub, normalized) }
+            }, "FGAA local shizuku target sync").start()
+        }
+    }
+
+    fun launchGame(packageName: String): JSONObject {
+        val pkg = packageName.trim()
+        require(pkg in io.github.fate_grand_automata.scripts.enums.GameServers.packageNames) {
+            "Unsupported game package: $pkg"
+        }
+        return LocalShizukuSession.launchGame(pkg)
+    }
+
+    internal data class LiveSafetySnapshot(
+        val active: Boolean,
+        val session: Int,
+        val width: Int,
+        val height: Int,
+        val screenInteractive: Boolean,
+        val screenLocked: Boolean,
+        val foregroundPackage: String,
+        val guardState: ForegroundAppGuardState,
+        val inputReady: Boolean,
+        val secureBlocked: Boolean,
+        val geometryMatched: Boolean,
+        val error: String = "",
+    )
+
+    internal fun refreshLiveSafetySnapshot(): LiveSafetySnapshot {
+        val current = producer ?: return LiveSafetySnapshot(
+            active = false,
+            session = -1,
+            width = 0,
+            height = 0,
+            screenInteractive = false,
+            screenLocked = true,
+            foregroundPackage = "",
+            guardState = guardState,
+            inputReady = false,
+            secureBlocked = false,
+            geometryMatched = false,
+            error = "Local Shizuku capture is stopped",
+        )
+        val snap = try {
+            LocalShizukuSession.status()
+        } catch (error: Exception) {
+            return LiveSafetySnapshot(
+                active = false,
+                session = current.key.captureSession,
+                width = current.key.width,
+                height = current.key.height,
+                screenInteractive = false,
+                screenLocked = true,
+                foregroundPackage = foregroundPkg,
+                guardState = guardState,
+                inputReady = false,
+                secureBlocked = false,
+                geometryMatched = false,
+                error = error.message ?: "Unable to query Local Shizuku status",
+            )
+        }
+        return synchronized(lock) {
+            val live = producer
+            if (live == null || live !== current) {
+                LiveSafetySnapshot(
+                    active = false,
+                    session = -1,
+                    width = 0,
+                    height = 0,
+                    screenInteractive = false,
+                    screenLocked = true,
+                    foregroundPackage = "",
+                    guardState = guardState,
+                    inputReady = false,
+                    secureBlocked = false,
+                    geometryMatched = false,
+                    error = "Local Shizuku capture session changed",
+                )
+            } else {
+                updateGuardFromSnapshotLocked(snap)
+                val remoteActive = snap.optBoolean("active", false)
+                val obsW = snap.optInt("width", live.key.width)
+                val obsH = snap.optInt("height", live.key.height)
+                val obsRot = snap.optInt("rotation", live.key.orientation)
+                val geometryMatched = obsW > 0 && obsH > 0 &&
+                    obsW == live.key.width &&
+                    obsH == live.key.height &&
+                    obsRot == live.key.orientation
+                val secureBlocked = snap.optBoolean("secureBlocked", false)
+                val awaiting = geometryGuard.awaitingFreshFrame || snap.optBoolean("awaitingFreshFrame", false)
+                val ready = remoteActive &&
+                    geometryMatched &&
+                    !awaiting &&
+                    !secureBlocked &&
+                    screenInteractive &&
+                    !screenLocked &&
+                    guardState != ForegroundAppGuardState.PAUSED_LOCKED &&
+                    guardState != ForegroundAppGuardState.PAUSED_FOREIGN_APP
+                LiveSafetySnapshot(
+                    active = remoteActive,
+                    session = live.key.captureSession,
+                    width = live.key.width,
+                    height = live.key.height,
+                    screenInteractive = screenInteractive,
+                    screenLocked = screenLocked,
+                    foregroundPackage = foregroundPkg,
+                    guardState = guardState,
+                    inputReady = ready,
+                    secureBlocked = secureBlocked,
+                    geometryMatched = geometryMatched,
+                    error = snap.optString("error", lastError),
+                )
+            }
+        }
+    }
+
     fun isInputReady(session: Int): Boolean = synchronized(lock) {
         val current = producer ?: return@synchronized false
         current.key.captureSession == session &&
@@ -275,6 +593,14 @@ object LocalShizukuCapture {
     /** Wakes the idle frame pump immediately when a task starts while LOCAL_SHIZUKU is active. */
     fun wakePumpIfActive() {
         if (producer != null) {
+            val nowMono = SystemClock.elapsedRealtime()
+            previewCadence.onInteraction(nowMono)
+            if (isCaptureBusyForIdleDetach()) {
+                // Non-blocking: records demand (cancelling pending detach and arming worker reattach
+                // if detached) so Binder callbacks never nest RPCs back to LocalShizukuService and
+                // battle/pump reattach always completes with fresh-frame settle under transitionLock.
+                idleSurfaceController.recordDemandWithoutReattach(nowMono)
+            }
             wakePump()
         }
     }
@@ -288,16 +614,507 @@ object LocalShizukuCapture {
     fun bumpPreviewWindow(durationMs: Long) {
         if (producer == null) return
         val shouldWake = previewCadence.setExternalWindow(SystemClock.elapsedRealtime(), durationMs)
-        if (shouldWake) {
+        if (durationMs > 0L) {
+            ensureMirrorSurfaceAttached(waitForFreshFrame = false)
+            if (shouldWake) {
+                wakePump()
+            }
+        } else {
+            onConsumersIdleChanged()
+        }
+        BattleMemoryLifecycleRuntime.onGuardStateChanged()
+    }
+
+    fun isPreviewActive(): Boolean =
+        producer != null && previewCadence.isPreviewActive(SystemClock.elapsedRealtime())
+
+    internal fun isForegroundObserverActive(): Boolean =
+        foregroundObserverRegistered && remoteForegroundObserverActive
+
+    internal fun beginBattleRequests(session: Int) {
+        synchronized(lock) {
+            val current = checkNotNull(producer) { "Local Shizuku capture is stopped" }
+            check(current.key.captureSession == session && battleRequests == null)
+            battleRequests = BattleFrameRequests(session)
+            if (current.surfaceDirect) {
+                current.surfaceReader?.releaseByteArrayPool()
+                latestFrameSnapshot = null
+                clientBufferPool.clear()
+            }
+        }
+        ensureMirrorSurfaceAttached(waitForFreshFrame = true)
+    }
+
+    private fun foldBattleRequestsLocked(requests: BattleFrameRequests) {
+        val snap = requests.snapshot()
+        cumulativeReads.addAndGet(snap.batchReads)
+        cumulativePulls.addAndGet(snap.batchPulls)
+        cumulativeStaticHits.addAndGet(snap.batchStaticHits)
+        cumulativeStatusOnly.addAndGet(snap.batchStatusOnly)
+    }
+
+    internal fun endBattleRequests() {
+        synchronized(lock) {
+            val requests = battleRequests ?: return
+            battleRequests = null
+            requests.close()
+            foldBattleRequestsLocked(requests)
+            FgaaLog.i(requests.summary())
             wakePump()
+        }
+        idleSurfaceController.onConsumerStateChanged(SystemClock.elapsedRealtime())
+    }
+
+    internal fun captureCountersSnapshot(): CaptureCounterSnapshot = synchronized(lock) {
+        val inFlight = battleRequests?.snapshot() ?: CaptureCounterSnapshot()
+        CaptureCounterSnapshot(
+            batchReads = cumulativeReads.get(),
+            batchPulls = cumulativePulls.get(),
+            batchStaticHits = cumulativeStaticHits.get(),
+            batchStatusOnly = cumulativeStatusOnly.get(),
+        ) + inFlight
+    }
+
+    internal fun battleMat(color: Boolean): DirectMatFrame? {
+        val current = producer ?: error("No local Shizuku battle frame available")
+        val directReader = current.surfaceReader
+        if (!current.surfaceDirect || directReader == null || directReader.isClosed) {
+            return null
+        }
+        ensureMirrorSurfaceAttached(waitForFreshFrame = true)
+        val requests = battleRequests
+        check(requests == null || requests.session == current.key.captureSession) {
+            "Battle capture session changed"
+        }
+        check(isInputReady(current.key.captureSession)) {
+            lastError.ifEmpty { "Local Shizuku capture is not ready" }
+        }
+        val read = directReader.acquireLatestMat(color) ?: return null
+        try {
+            synchronized(lock) {
+                check(producer === current && current.key.captureSession == (requests?.session ?: current.key.captureSession)) {
+                    "Battle capture session changed"
+                }
+                val nowMono = SystemClock.elapsedRealtime()
+                val nowWall = System.currentTimeMillis()
+                val capMono = read.capturedAtMonoMs.takeIf { it > 0L } ?: nowMono
+                val capWall = read.capturedAtWallMs.takeIf { it > 0L } ?: nowWall
+                lastPublishedSequence = read.sequence
+                lastFrameAtMs = capMono
+                lastFrameWallMs = capWall
+                geometryGuard.onFrameCaptured(current.key, geometryGuard.geometryEpoch, read.sequence, nowMono)
+                if (read.changed) {
+                    check(
+                        NativeFrameBridge.publishMeta(
+                            session = current.key.captureSession,
+                            captureWidth = read.width,
+                            captureHeight = read.height,
+                            displayWidth = current.key.width,
+                            displayHeight = current.key.height,
+                            sequence = read.sequence,
+                        ),
+                    ) {
+                        "Local Shizuku capture session changed"
+                    }
+                    TapRuntimeTelemetry.collector.onFrameObserved(displayId = 0, frameChanged = true, nowMs = nowMono)
+                    latestFrameSnapshot = null
+                }
+            }
+            requests?.recordDirectRead(read.changed)
+            return DirectMatFrame(
+                width = read.width,
+                height = read.height,
+                mat = read.mat,
+                isColor = read.isColor,
+                materializeFrame = {
+                    if (directReader.isClosed) {
+                        null
+                    } else {
+                        directReader.acquireLatestBgrCopy()?.let { bytes ->
+                            CapturedFrame.fromBgr(read.width, read.height, bytes)
+                        }
+                    }
+                },
+            )
+        } catch (error: Throwable) {
+            runCatching { read.mat.release() }
+            throw error
         }
     }
 
+    internal fun battleFrame(): LocalCaptureService.Frame {
+        val current = producer ?: error("No local Shizuku battle frame available")
+        val directReader = current.surfaceReader
+        if (current.surfaceDirect && directReader != null && !directReader.isClosed) {
+            ensureMirrorSurfaceAttached(waitForFreshFrame = true)
+            val requests = battleRequests
+            check(requests == null || requests.session == current.key.captureSession) {
+                "Battle capture session changed"
+            }
+            check(isInputReady(current.key.captureSession)) {
+                lastError.ifEmpty { "Local Shizuku capture is not ready" }
+            }
+            val read = directReader.acquireLatestOrReuse()
+            val snapshot = synchronized(lock) {
+                check(producer === current && current.key.captureSession == (requests?.session ?: current.key.captureSession)) {
+                    "Battle capture session changed"
+                }
+                val nowMono = SystemClock.elapsedRealtime()
+                val nowWall = System.currentTimeMillis()
+                val capMono = read.capturedAtMonoMs.takeIf { it > 0L } ?: nowMono
+                val capWall = read.capturedAtWallMs.takeIf { it > 0L } ?: nowWall
+                lastPublishedSequence = read.sequence
+                lastFrameAtMs = capMono
+                lastFrameWallMs = capWall
+                geometryGuard.onFrameCaptured(current.key, geometryGuard.geometryEpoch, read.sequence, nowMono)
+                if (read.changed) {
+                    check(
+                        NativeFrameBridge.publishFrameSmart(
+                            session = current.key.captureSession,
+                            captureWidth = read.width,
+                            captureHeight = read.height,
+                            displayWidth = current.key.width,
+                            displayHeight = current.key.height,
+                            sequence = read.sequence,
+                            bgr = read.bgr,
+                            preferLazyPull = true,
+                        ),
+                    ) {
+                        "Local Shizuku capture session changed"
+                    }
+                    TapRuntimeTelemetry.collector.onFrameObserved(displayId = 0, frameChanged = true, nowMs = nowMono)
+                }
+                LocalCaptureService.Frame(
+                    width = read.width,
+                    height = read.height,
+                    bgr = read.bgr,
+                    timestamp = capMono,
+                    wallTimestamp = capWall,
+                    orientation = current.key.orientation,
+                    geometryEpoch = geometryGuard.geometryEpoch,
+                    session = current.key.captureSession,
+                    displayWidth = current.key.width,
+                    displayHeight = current.key.height,
+                    sequence = read.sequence,
+                ).also { latestFrameSnapshot = it }
+            }
+            requests?.recordDirectRead(read.changed)
+            return snapshot
+        }
+
+        val requests = battleRequests
+        if (requests != null) {
+            requests.refresh(::wakePump)
+            check(requests === battleRequests && requests.session == currentSession()) {
+                "Battle capture session changed"
+            }
+        }
+        return checkNotNull(latestFrameSnapshot) { "No local Shizuku battle frame available" }
+    }
+
+    internal fun acquireFreshFrameMetadata(): FreshFrameMetadata {
+        val current = producer ?: return FreshFrameMetadata(ok = false, error = "no_active_capture")
+        ensureMirrorSurfaceAttached(waitForFreshFrame = true)
+        val directReader = current.surfaceReader
+        if (current.surfaceDirect && directReader != null && !directReader.isClosed) {
+            val read = runCatching { directReader.acquireLatestOrReuse() }.getOrElse { error ->
+                return FreshFrameMetadata(
+                    ok = false,
+                    error = error.message?.takeIf { it.isNotBlank() } ?: "surface_acquire_failed",
+                )
+            }
+            return synchronized(lock) {
+                if (producer !== current) {
+                    return@synchronized FreshFrameMetadata(ok = false, error = "capture_session_changed")
+                }
+                val nowMono = SystemClock.elapsedRealtime()
+                val nowWall = System.currentTimeMillis()
+                val capMono = read.capturedAtMonoMs.takeIf { it > 0L } ?: nowMono
+                val capWall = read.capturedAtWallMs.takeIf { it > 0L } ?: nowWall
+                val changed = read.changed || read.sequence != lastPublishedSequence
+                lastPublishedSequence = read.sequence
+                lastFrameAtMs = capMono
+                lastFrameWallMs = capWall
+                latestFrameSnapshot = LocalCaptureService.Frame(
+                    width = read.width,
+                    height = read.height,
+                    bgr = read.bgr,
+                    timestamp = capMono,
+                    wallTimestamp = capWall,
+                    orientation = current.key.orientation,
+                    geometryEpoch = geometryGuard.geometryEpoch,
+                    session = current.key.captureSession,
+                    displayWidth = current.key.width,
+                    displayHeight = current.key.height,
+                    sequence = read.sequence,
+                )
+                val published = NativeFrameBridge.publishFrameSmart(
+                    session = current.key.captureSession,
+                    captureWidth = read.width,
+                    captureHeight = read.height,
+                    displayWidth = current.key.width,
+                    displayHeight = current.key.height,
+                    sequence = read.sequence,
+                    bgr = read.bgr,
+                    preferLazyPull = true,
+                )
+                if (!published) {
+                    return@synchronized FreshFrameMetadata(ok = false, error = "publish_failed")
+                }
+                if (changed) {
+                    geometryGuard.onFrameCaptured(current.key, geometryGuard.geometryEpoch, read.sequence, nowMono)
+                    TapRuntimeTelemetry.collector.onFrameObserved(displayId = 0, frameChanged = true, nowMs = nowMono)
+                }
+                FreshFrameMetadata(
+                    ok = true,
+                    frameSequence = read.sequence,
+                    capturedAtMs = capWall,
+                    ageMs = (nowMono - capMono).coerceAtLeast(0L),
+                    displayId = 0,
+                    captureBackend = AgentLaunchGameOrchestrator.BACKEND_LOCAL_SHIZUKU,
+                    changed = changed,
+                )
+            }
+        }
+
+        // Pipe mode: pull fresh off main thread via frameIfChanged + publishFrameLocked.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return synchronized(lock) {
+                if (producer !== current) {
+                    return@synchronized FreshFrameMetadata(ok = false, error = "capture_session_changed")
+                }
+                val nowMono = SystemClock.elapsedRealtime()
+                val capWall = lastFrameWallMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                val ageMs = if (lastFrameAtMs > 0L) (nowMono - lastFrameAtMs).coerceAtLeast(0L) else 0L
+                FreshFrameMetadata(
+                    ok = true,
+                    frameSequence = lastPublishedSequence,
+                    capturedAtMs = capWall,
+                    ageMs = ageMs,
+                    displayId = 0,
+                    captureBackend = AgentLaunchGameOrchestrator.BACKEND_LOCAL_SHIZUKU,
+                    changed = false,
+                )
+            }
+        }
+        val reusable = nextClientPipeBuffer(current)
+        val fetched = runCatching {
+            LocalShizukuSession.frameIfChanged(current.generation, lastPublishedSequence, reusable)
+        }.getOrElse { error ->
+            return FreshFrameMetadata(
+                ok = false,
+                error = error.message?.takeIf { it.isNotBlank() } ?: "pipe_acquire_failed",
+            )
+        }
+        val (frame, snapshot) = fetched
+        return synchronized(lock) {
+            if (producer !== current) {
+                return@synchronized FreshFrameMetadata(ok = false, error = "capture_session_changed")
+            }
+            updateGuardFromSnapshotLocked(snapshot)
+            if (frame != null) {
+                if (frame.width == current.captureWidth && frame.height == current.captureHeight) {
+                    publishFrameLocked(current, frame, snapshot)
+                }
+                val nowMono = SystemClock.elapsedRealtime()
+                val ageMs = if (lastFrameAtMs > 0L) (nowMono - lastFrameAtMs).coerceAtLeast(0L) else 0L
+                FreshFrameMetadata(
+                    ok = true,
+                    frameSequence = lastPublishedSequence,
+                    capturedAtMs = lastFrameWallMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    ageMs = ageMs,
+                    displayId = 0,
+                    captureBackend = AgentLaunchGameOrchestrator.BACKEND_LOCAL_SHIZUKU,
+                    changed = true,
+                )
+            } else {
+                val nowMono = SystemClock.elapsedRealtime()
+                val capWall = lastFrameWallMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                val ageMs = if (lastFrameAtMs > 0L) (nowMono - lastFrameAtMs).coerceAtLeast(0L) else 0L
+                FreshFrameMetadata(
+                    ok = true,
+                    frameSequence = lastPublishedSequence,
+                    capturedAtMs = capWall,
+                    ageMs = ageMs,
+                    displayId = 0,
+                    captureBackend = AgentLaunchGameOrchestrator.BACKEND_LOCAL_SHIZUKU,
+                    changed = false,
+                )
+            }
+        }
+    }
+
+    internal fun pullPixelsForBridge(
+        expectedSession: Int,
+        expectedCaptureWidth: Int,
+        expectedCaptureHeight: Int,
+    ): ByteArray? {
+        val current = producer ?: return null
+        if (current.key.captureSession != expectedSession ||
+            current.captureWidth != expectedCaptureWidth ||
+            current.captureHeight != expectedCaptureHeight
+        ) {
+            return null
+        }
+        val directReader = current.surfaceReader
+        if (current.surfaceDirect && directReader != null && !directReader.isClosed) {
+            ensureMirrorSurfaceAttached(waitForFreshFrame = true)
+            val read = runCatching { directReader.acquireLatestOrReuse() }.getOrNull() ?: return null
+            if (read.changed) {
+                synchronized(lock) {
+                    if (producer === current && current.key.captureSession == expectedSession) {
+                        val nowMono = SystemClock.elapsedRealtime()
+                        val nowWall = System.currentTimeMillis()
+                        val capMono = read.capturedAtMonoMs.takeIf { it > 0L } ?: nowMono
+                        val capWall = read.capturedAtWallMs.takeIf { it > 0L } ?: nowWall
+                        lastPublishedSequence = read.sequence
+                        lastFrameAtMs = capMono
+                        lastFrameWallMs = capWall
+                        geometryGuard.onFrameCaptured(current.key, geometryGuard.geometryEpoch, read.sequence, nowMono)
+                        latestFrameSnapshot = LocalCaptureService.Frame(
+                            width = read.width,
+                            height = read.height,
+                            bgr = read.bgr,
+                            timestamp = capMono,
+                            wallTimestamp = capWall,
+                            orientation = current.key.orientation,
+                            geometryEpoch = geometryGuard.geometryEpoch,
+                            session = current.key.captureSession,
+                            displayWidth = current.key.width,
+                            displayHeight = current.key.height,
+                            sequence = read.sequence,
+                        )
+                        NativeFrameBridge.publishFrameSmart(
+                            session = current.key.captureSession,
+                            captureWidth = read.width,
+                            captureHeight = read.height,
+                            displayWidth = current.key.width,
+                            displayHeight = current.key.height,
+                            sequence = read.sequence,
+                            bgr = read.bgr,
+                            preferLazyPull = true,
+                        )
+                        TapRuntimeTelemetry.collector.onFrameObserved(displayId = 0, frameChanged = true, nowMs = nowMono)
+                    }
+                }
+            }
+            return read.bgr.copyOf()
+        }
+        if (previewCadence.bumpLocal(SystemClock.elapsedRealtime())) {
+            wakePump()
+        }
+        return latestFrameSnapshot?.takeIf {
+            it.session == expectedSession &&
+                it.width == expectedCaptureWidth &&
+                it.height == expectedCaptureHeight
+        }?.bgr?.copyOf()
+    }
+
     fun latestFrame(): LocalCaptureService.Frame {
+        val current = producer
+        val directReader = current?.surfaceReader
+        if (current != null && current.surfaceDirect && directReader != null && !directReader.isClosed) {
+            ensureMirrorSurfaceAttached(waitForFreshFrame = true)
+            val read = runCatching { directReader.acquireLatestOrReuse() }.getOrNull()
+            if (read != null) {
+                return synchronized(lock) {
+                    val nowMono = SystemClock.elapsedRealtime()
+                    val nowWall = System.currentTimeMillis()
+                    val capMono = read.capturedAtMonoMs.takeIf { it > 0L } ?: nowMono
+                    val capWall = read.capturedAtWallMs.takeIf { it > 0L } ?: nowWall
+                    lastPublishedSequence = read.sequence
+                    lastFrameAtMs = capMono
+                    lastFrameWallMs = capWall
+                    LocalCaptureService.Frame(
+                        width = read.width,
+                        height = read.height,
+                        bgr = read.bgr,
+                        timestamp = capMono,
+                        wallTimestamp = capWall,
+                        orientation = current.key.orientation,
+                        geometryEpoch = geometryGuard.geometryEpoch,
+                        session = current.key.captureSession,
+                        displayWidth = current.key.width,
+                        displayHeight = current.key.height,
+                        sequence = read.sequence,
+                    ).also { latestFrameSnapshot = it }
+                }
+            }
+        }
         if (previewCadence.bumpLocal(SystemClock.elapsedRealtime())) {
             wakePump()
         }
         return latestFrameSnapshot ?: error("No local Shizuku frame available")
+    }
+
+    /**
+     * Synchronizes display rotation, post-rotation frame publication, and foreground/screen guard
+     * state on demand before [NativeFgaBridge.resolveNativeControllerConfig] resolves a session.
+     * Unlike [prepareForOverlayLaunch], this does NOT extend high-cadence preview polling.
+     */
+    fun ensureCurrentGeometryFrame() {
+        val current = producer ?: return
+        runCatching {
+            val initialSnap = LocalShizukuSession.status()
+            val remoteActive = initialSnap.optBoolean("active", false)
+            val secureBlocked = initialSnap.optBoolean("secureBlocked", false)
+            val obsW = initialSnap.optInt("width", current.key.width)
+            val obsH = initialSnap.optInt("height", current.key.height)
+            val obsRot = initialSnap.optInt("rotation", current.key.orientation)
+            val needsFrameSync = synchronized(lock) {
+                if (producer !== current) return@synchronized false
+                updateGuardFromSnapshotLocked(initialSnap)
+                remoteActive && !secureBlocked && shouldSyncGeometryBeforeControllerResolve(
+                    currentKey = current.key,
+                    observedWidth = obsW,
+                    observedHeight = obsH,
+                    observedRotation = obsRot,
+                    hasLatestFrame = latestFrameSnapshot != null || (current.surfaceDirect && lastPublishedSequence > 0L),
+                    awaitingFreshFrame = geometryGuard.awaitingFreshFrame,
+                )
+            }
+            if (!needsFrameSync) return
+            if (obsW != current.key.width || obsH != current.key.height || obsRot != current.key.orientation) {
+                rebuildSurfaceOrPipeForRotation(current, obsW, obsH, obsRot, initialSnap)
+            } else if (current.surfaceDirect && current.surfaceReader != null) {
+                ensureMirrorSurfaceAttached(waitForFreshFrame = true)
+                val read = current.surfaceReader!!.acquireLatestOrReuse()
+                synchronized(lock) {
+                    if (producer === current) {
+                        publishFrameLocked(
+                            owner = current,
+                            frame = VirtualFrame(current.generation, read.sequence, read.width, read.height, read.bgr),
+                            snapshot = initialSnap,
+                        )
+                        updateGuardFromSnapshotLocked(initialSnap)
+                    }
+                }
+            } else {
+                if (current.tier == LocalShizukuCaptureTier.MIRROR_SURFACE) {
+                    ensureMirrorSurfaceAttached(waitForFreshFrame = true)
+                }
+                val (frame, postSnap) = fetchFrameWithStatusRotationRetry(current.generation, lastSequence = 0L)
+                val postW = postSnap.optInt("width", obsW)
+                val postH = postSnap.optInt("height", obsH)
+                val settledRot = postSnap.optInt("rotation", obsRot)
+                synchronized(lock) {
+                    if (producer !== current) return@synchronized
+                    if (frame != null) {
+                        if (postW != current.key.width ||
+                            postH != current.key.height ||
+                            settledRot != current.key.orientation
+                        ) {
+                            handleRotationLocked(current, frame, postW, postH, settledRot, surfaceDirect = false)
+                        } else {
+                            publishFrameLocked(current, frame, postSnap)
+                        }
+                    }
+                    updateGuardFromSnapshotLocked(postSnap)
+                }
+            }
+        }.onFailure {
+            android.util.Log.w("FGAA", "On-demand local Shizuku geometry sync failed", it)
+        }
     }
 
     /**
@@ -311,27 +1128,61 @@ object LocalShizukuCapture {
         }
         val current = producer ?: return
         runCatching {
-            val snap = LocalShizukuSession.status()
-            val obsW = snap.optInt("width", current.key.width)
-            val obsH = snap.optInt("height", current.key.height)
-            val obsRot = snap.optInt("rotation", current.key.orientation)
-            val frame = fetchFrameWithRotationRetry(current.generation)
+            val initialSnap = LocalShizukuSession.status()
+            val obsW = initialSnap.optInt("width", current.key.width)
+            val obsH = initialSnap.optInt("height", current.key.height)
+            val obsRot = initialSnap.optInt("rotation", current.key.orientation)
+            if (obsW != current.key.width || obsH != current.key.height || obsRot != current.key.orientation) {
+                rebuildSurfaceOrPipeForRotation(current, obsW, obsH, obsRot, initialSnap)
+                return@runCatching
+            }
+            if (current.surfaceDirect && current.surfaceReader != null) {
+                ensureMirrorSurfaceAttached(waitForFreshFrame = true)
+                val read = current.surfaceReader!!.acquireLatestOrReuse()
+                synchronized(lock) {
+                    if (producer === current) {
+                        publishFrameLocked(
+                            owner = current,
+                            frame = VirtualFrame(current.generation, read.sequence, read.width, read.height, read.bgr),
+                            snapshot = initialSnap,
+                        )
+                        updateGuardFromSnapshotLocked(initialSnap)
+                    }
+                }
+                return@runCatching
+            }
+            if (current.tier == LocalShizukuCaptureTier.MIRROR_SURFACE) {
+                ensureMirrorSurfaceAttached(waitForFreshFrame = true)
+            }
+            val (frame, postSnap) = fetchFrameWithStatusRotationRetry(current.generation, lastSequence = 0L)
+            val postW = postSnap.optInt("width", obsW)
+            val postH = postSnap.optInt("height", obsH)
+            val settledRot = postSnap.optInt("rotation", obsRot)
             synchronized(lock) {
                 if (producer !== current) return@synchronized
-                if (frame.width != current.key.width ||
-                    frame.height != current.key.height ||
-                    obsRot != current.key.orientation ||
-                    obsW != current.key.width ||
-                    obsH != current.key.height
-                ) {
-                    handleRotationLocked(current, frame, obsRot)
-                } else {
-                    publishFrameLocked(current, frame, snap)
+                if (frame != null) {
+                    if (postW != current.key.width ||
+                        postH != current.key.height ||
+                        settledRot != current.key.orientation
+                    ) {
+                        handleRotationLocked(current, frame, postW, postH, settledRot, surfaceDirect = false)
+                    } else {
+                        publishFrameLocked(current, frame, postSnap)
+                    }
                 }
+                updateGuardFromSnapshotLocked(postSnap)
             }
         }.onFailure {
             android.util.Log.w("FGAA", "Overlay launch frame refresh failed", it)
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readAppDefaultDisplaySize(ctx: Context): Pair<Int, Int> {
+        val metrics = DisplayMetrics()
+        val display = ctx.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+        display?.getRealMetrics(metrics)
+        return metrics.widthPixels to metrics.heightPixels
     }
 
     fun start(
@@ -361,7 +1212,10 @@ object LocalShizukuCapture {
                 configure(enabled = foregroundAppGuardEnabled, targetPackage = targetPackage)
             }
             guardState = if (foregroundAppGuardEnabled) ForegroundAppGuardState.MATCHED else ForegroundAppGuardState.DISABLED
+            overlayTracker = ShizukuForegroundTracker()
             overlayForegroundInitialized = false
+            foregroundObserverRegistered = false
+            remoteForegroundObserverActive = false
             lastOverlayForegroundPkg = ""
             lastOverlayInteractive = true
             lastOverlayLocked = false
@@ -371,13 +1225,88 @@ object LocalShizukuCapture {
 
         RunControlsCoordinator.resetForegroundState()
         val serviceToken = synchronized(lock) { ++serviceTokenCounter }
+        var createdSurfaceReader: AppSurfaceImageReader? = null
+        var startedGeneration = 0L
         try {
             LocalShizukuSessionService.start(ctx, serviceToken)
-            LocalShizukuSession.connectAndWait(ctx)
-            val startedStatus = LocalShizukuSession.startCapture(preferredTier)
-            val generation = startedStatus.getLong("generation")
-            val firstFrame = fetchFrameWithRotationRetry(generation)
-            val freshStatus = LocalShizukuSession.status()
+            val identitySnap = LocalShizukuSession.connectAndWait(ctx)
+            val (fallbackDispW, fallbackDispH) = readAppDefaultDisplaySize(ctx)
+            val initialDispW = identitySnap.optInt("displayWidth", identitySnap.optInt("width", fallbackDispW))
+                .takeIf { it > 0 } ?: fallbackDispW
+            val initialDispH = identitySnap.optInt("displayHeight", identitySnap.optInt("height", fallbackDispH))
+                .takeIf { it > 0 } ?: fallbackDispH
+
+            var startedStatus: JSONObject
+            var generation: Long
+            var firstFrame: VirtualFrame
+            var freshStatus: JSONObject
+            var surfaceDirect = false
+
+            val trySurfaceDirect = (preferredTier == 0 || preferredTier == 1) &&
+                CaptureScaling.isSurfaceDirectEnabled() &&
+                initialDispW > 0 && initialDispH > 0
+
+            if (trySurfaceDirect) {
+                val targetCapture = CaptureScaling.recognitionCaptureSize(initialDispW, initialDispH)
+                val appReader = AppSurfaceImageReader(targetCapture.width, targetCapture.height)
+                createdSurfaceReader = appReader
+                startedStatus = LocalShizukuSession.startCaptureWithSurface(
+                    preferredTier = preferredTier,
+                    surface = appReader.surface,
+                    captureWidth = targetCapture.width,
+                    captureHeight = targetCapture.height,
+                )
+                generation = startedStatus.getLong("generation")
+                startedGeneration = generation
+                if (startedStatus.optBoolean("surfaceDirect", false)) {
+                    val surfaceFirst = runCatching { appReader.awaitFirstFrameAndRead() }
+                    if (surfaceFirst.isSuccess) {
+                        val read = surfaceFirst.getOrThrow()
+                        firstFrame = VirtualFrame(generation, read.sequence, read.width, read.height, read.bgr)
+                        freshStatus = LocalShizukuSession.status()
+                        surfaceDirect = true
+                    } else {
+                        android.util.Log.w(
+                            "FGAA",
+                            "LocalShizukuCapture Surface-direct first frame failed (${surfaceFirst.exceptionOrNull()?.message}); falling back to pipe",
+                        )
+                        // Switch Shizuku off appReader.surface BEFORE closing appReader so SurfaceFlinger
+                        // never composites into an abandoned BufferQueue.
+                        try {
+                            startedStatus = LocalShizukuSession.startCapture(preferredTier)
+                            generation = startedStatus.getLong("generation")
+                            startedGeneration = generation
+                        } finally {
+                            runCatching { appReader.close() }
+                            createdSurfaceReader = null
+                        }
+                        val (pipeFrame, pipeStatus) = fetchFrameWithStatusRotationRetry(generation, lastSequence = 0L)
+                        firstFrame = checkNotNull(pipeFrame) { "Unable to acquire fallback local Shizuku frame" }
+                        freshStatus = pipeStatus
+                        surfaceDirect = false
+                    }
+                } else {
+                    appReader.close()
+                    createdSurfaceReader = null
+                    val (pipeFrame, pipeStatus) = fetchFrameWithStatusRotationRetry(generation, lastSequence = 0L)
+                    firstFrame = checkNotNull(pipeFrame) { "Unable to acquire local Shizuku pipe frame" }
+                    freshStatus = pipeStatus
+                    surfaceDirect = false
+                }
+            } else {
+                startedStatus = LocalShizukuSession.startCapture(preferredTier)
+                generation = startedStatus.getLong("generation")
+                startedGeneration = generation
+                val (pipeFrame, pipeStatus) = fetchFrameWithStatusRotationRetry(generation, lastSequence = 0L)
+                firstFrame = checkNotNull(pipeFrame) { "Unable to acquire local Shizuku frame" }
+                freshStatus = pipeStatus
+                surfaceDirect = false
+            }
+
+            val displayW = freshStatus.optInt("width", startedStatus.optInt("width", firstFrame.width))
+                .takeIf { it > 0 } ?: firstFrame.width
+            val displayH = freshStatus.optInt("height", startedStatus.optInt("height", firstFrame.height))
+                .takeIf { it > 0 } ?: firstFrame.height
             val rotation = freshStatus.optInt("rotation", startedStatus.optInt("rotation", 0))
             val tier = runCatching {
                 LocalShizukuCaptureTier.valueOf(freshStatus.optString("tier", startedStatus.optString("tier", "NONE")))
@@ -389,10 +1318,21 @@ object LocalShizukuCapture {
                 check(session >= 0) { "Stop the current capture before starting another" }
                 CaptureOwnerTracker.recordOwner(CaptureBackendKind.LOCAL_SHIZUKU, session, 0)
                 try {
-                    check(NativeFrameBridge.publish(session, firstFrame.width, firstFrame.height, firstFrame.bgr)) {
+                    check(
+                        NativeFrameBridge.publishFrameSmart(
+                            session = session,
+                            captureWidth = firstFrame.width,
+                            captureHeight = firstFrame.height,
+                            displayWidth = displayW,
+                            displayHeight = displayH,
+                            sequence = firstFrame.sequence,
+                            bgr = firstFrame.bgr,
+                            preferLazyPull = surfaceDirect,
+                        ),
+                    ) {
                         "Unable to publish local Shizuku frame"
                     }
-                    val key = ControllerSessionKey(session, 0, firstFrame.width, firstFrame.height, rotation)
+                    val key = ControllerSessionKey(session, 0, displayW, displayH, rotation)
                     val epoch = geometryGuard.startSession(key)
                     healthTracker.activateSession(session, epoch)
                     val nowMono = SystemClock.elapsedRealtime()
@@ -410,12 +1350,26 @@ object LocalShizukuCapture {
                         orientation = rotation,
                         geometryEpoch = epoch,
                         session = session,
+                        displayWidth = displayW,
+                        displayHeight = displayH,
+                        sequence = firstFrame.sequence,
                     )
                     updateGuardFromSnapshotLocked(freshStatus)
                     TapRuntimeTelemetry.collector.onFrameObserved(displayId = 0, frameChanged = true, nowMs = nowMono)
-                    Producer(key, generation, serviceToken, tier, nowMono).also {
+                    Producer(
+                        key = key,
+                        generation = generation,
+                        serviceToken = serviceToken,
+                        tier = tier,
+                        startedAtMs = nowMono,
+                        captureWidth = firstFrame.width,
+                        captureHeight = firstFrame.height,
+                        surfaceDirect = surfaceDirect,
+                        surfaceReader = if (surfaceDirect) createdSurfaceReader else null,
+                    ).also {
                         producer = it
                         starting = false
+                        createdSurfaceReader = null
                     }
                 } catch (failure: Exception) {
                     CaptureOwnerTracker.markDraining(CaptureBackendKind.LOCAL_SHIZUKU, session, 0)
@@ -425,12 +1379,32 @@ object LocalShizukuCapture {
                 }
             }
 
+            FgaaLog.i(
+                "LocalShizukuCapture active tier=${owner.tier.name} surfaceDirect=${owner.surfaceDirect} display=${displayW}x${displayH} capture=${owner.captureWidth}x${owner.captureHeight}",
+            )
+            if (owner.tier == LocalShizukuCaptureTier.MIRROR_SURFACE) {
+                val nowMono = SystemClock.elapsedRealtime()
+                idleSurfaceController.activate(nowMono)
+                idleSurfaceController.onFirstFramePublished(nowMono)
+            } else {
+                idleSurfaceController.stop()
+            }
             val overlayGranted = isOverlayPermissionGranted(ctx)
             RunControlsCoordinator.updateLocalShizukuOverlayState(active = true, overlayGranted = overlayGranted)
             RunControlsCoordinator.refresh()
+            runCatching {
+                LocalShizukuSession.setForegroundObserver(foregroundObserverStub, targetPackage.trim())
+                foregroundObserverRegistered = true
+            }.onFailure {
+                foregroundObserverRegistered = false
+                remoteForegroundObserverActive = false
+                android.util.Log.w("FGAA", "Unable to register local Shizuku foreground observer", it)
+            }
             startFramePump(owner)
             return status(ctx)
         } catch (failure: Exception) {
+            val pendingReader = createdSurfaceReader
+            createdSurfaceReader = null
             synchronized(lock) {
                 if (token == revision) {
                     starting = false
@@ -439,16 +1413,33 @@ object LocalShizukuCapture {
             }
             RunControlsCoordinator.updateLocalShizukuOverlayState(active = false, overlayGranted = isOverlayPermissionGranted(ctx))
             LocalShizukuSessionService.stop()
+            // Detach Shizuku mirror BEFORE closing pendingReader so SurfaceFlinger never writes to an abandoned BufferQueue.
+            if (startedGeneration > 0L) {
+                runCatching { LocalShizukuSession.stopCapture(startedGeneration) }
+            }
             runCatching { LocalShizukuSession.disconnect() }
+            runCatching { pendingReader?.close() }
             throw failure
         }
     }
 
-    private fun fetchFrameWithRotationRetry(generation: Long): VirtualFrame {
+    private fun nextClientPipeBuffer(owner: Producer?): ByteArray? {
+        val w = owner?.captureWidth ?: return null
+        val h = owner.captureHeight
+        val size = w.toLong() * h * 3L
+        if (size <= 0L || size > Int.MAX_VALUE) return null
+        return clientBufferPool.nextBufferExcluding(size.toInt(), latestFrameSnapshot?.bgr)
+    }
+
+    private fun fetchFrameWithStatusRotationRetry(
+        generation: Long,
+        lastSequence: Long,
+        reusable: ByteArray? = null,
+    ): Pair<VirtualFrame?, JSONObject> {
         var lastFailure: Exception? = null
         repeat(3) { attempt ->
             try {
-                return LocalShizukuSession.frame(generation)
+                return LocalShizukuSession.frameIfChanged(generation, lastSequence, reusable)
             } catch (error: Exception) {
                 if (attempt < 2 &&
                     isRecoverableRotationFrameError(error.message) &&
@@ -468,18 +1459,136 @@ object LocalShizukuCapture {
         throw lastFailure ?: IllegalStateException("Unable to acquire local Shizuku frame")
     }
 
+    private fun rebuildSurfaceOrPipeForRotation(
+        owner: Producer,
+        obsW: Int,
+        obsH: Int,
+        obsRot: Int,
+        initialSnap: JSONObject,
+    ): Boolean {
+        idleSurfaceController.onResized(SystemClock.elapsedRealtime())
+        if (owner.surfaceDirect && CaptureScaling.isSurfaceDirectEnabled() && obsW > 0 && obsH > 0) {
+            val oldReader = owner.surfaceReader
+            owner.surfaceReader = null
+            val nextCapture = CaptureScaling.recognitionCaptureSize(obsW, obsH)
+            val newReader = AppSurfaceImageReader(nextCapture.width, nextCapture.height)
+            val updateResult = try {
+                // Swap Shizuku's mirror off oldReader.surface BEFORE closing oldReader so
+                // SurfaceFlinger never composites into an abandoned BufferQueue.
+                runCatching {
+                    LocalShizukuSession.updateCaptureSurface(
+                        generation = owner.generation,
+                        surface = newReader.surface,
+                        captureWidth = nextCapture.width,
+                        captureHeight = nextCapture.height,
+                    )
+                }
+            } finally {
+                runCatching { oldReader?.close() }
+            }
+            val postSnap = updateResult.getOrNull()
+            if (postSnap != null && postSnap.optBoolean("surfaceDirect", false)) {
+                val readResult = runCatching { newReader.awaitFirstFrameAndRead() }
+                if (readResult.isSuccess) {
+                    val first = readResult.getOrThrow()
+                    val postW = postSnap.optInt("width", obsW).takeIf { it > 0 } ?: obsW
+                    val postH = postSnap.optInt("height", obsH).takeIf { it > 0 } ?: obsH
+                    val postRot = postSnap.optInt("rotation", obsRot)
+                    var adopted = false
+                    synchronized(lock) {
+                        if (producer === owner) {
+                            owner.surfaceReader = newReader
+                            owner.surfaceDirect = true
+                            adopted = true
+                            handleRotationLocked(
+                                owner = owner,
+                                freshFrame = VirtualFrame(owner.generation, first.sequence, first.width, first.height, first.bgr),
+                                newDisplayWidth = postW,
+                                newDisplayHeight = postH,
+                                newRotation = postRot,
+                                surfaceDirect = true,
+                            )
+                            updateGuardFromSnapshotLocked(postSnap)
+                        }
+                    }
+                    if (adopted) {
+                        idleSurfaceController.onFirstFramePublished(SystemClock.elapsedRealtime())
+                    }
+                    if (!adopted) {
+                        // Session stopped while rebuilding: ensure Shizuku mirror stops before
+                        // releasing newReader's BufferQueue.
+                        synchronized(inputLock) {
+                            runCatching { LocalShizukuSession.stopCapture(owner.generation) }
+                        }
+                        runCatching { newReader.close() }
+                    }
+                    return true
+                }
+                // First frame on newReader failed: detach newReader.surface on Shizuku (falling back
+                // to pipe) BEFORE closing newReader.
+                runCatching {
+                    LocalShizukuSession.updateCaptureSurface(
+                        generation = owner.generation,
+                        surface = null,
+                        captureWidth = 0,
+                        captureHeight = 0,
+                    )
+                }
+            }
+            runCatching { newReader.close() }
+            owner.surfaceDirect = false
+        }
+
+        val fetched = runCatching { fetchFrameWithStatusRotationRetry(owner.generation, lastSequence = 0L) }.getOrNull()
+        val freshFrame = fetched?.first
+        val postSnap = fetched?.second ?: initialSnap
+        val postW = postSnap.optInt("width", obsW).takeIf { it > 0 } ?: obsW
+        val postH = postSnap.optInt("height", obsH).takeIf { it > 0 } ?: obsH
+        val settledRot = postSnap.optInt("rotation", obsRot)
+        synchronized(lock) {
+            if (producer === owner) {
+                owner.surfaceDirect = false
+                owner.surfaceReader = null
+                if (freshFrame != null) {
+                    if (postW != owner.key.width ||
+                        postH != owner.key.height ||
+                        settledRot != owner.key.orientation ||
+                        freshFrame.width != owner.captureWidth ||
+                        freshFrame.height != owner.captureHeight
+                    ) {
+                        handleRotationLocked(owner, freshFrame, postW, postH, settledRot, surfaceDirect = false)
+                    } else {
+                        publishFrameLocked(owner, freshFrame, postSnap)
+                    }
+                } else {
+                    invalidateSessionForRotationLocked(owner, obsW, obsH, obsRot)
+                }
+                updateGuardFromSnapshotLocked(postSnap)
+            }
+        }
+        if (freshFrame != null && producer === owner && owner.tier == LocalShizukuCaptureTier.MIRROR_SURFACE) {
+            idleSurfaceController.onFirstFramePublished(SystemClock.elapsedRealtime())
+        }
+        return freshFrame != null
+    }
+
     private fun startFramePump(owner: Producer) {
         Thread({
             try {
                 while (producer === owner) {
                     val observedWakeEpoch = pumpWakeLock.withLock { pumpWakeEpoch }
+                    val demandOnly = battleRequests != null
+                    val relaxedStatus = demandOnly && owner.surfaceDirect && isForegroundObserverActive()
                     val waitMs = previewCadence.pollIntervalMs(
                         taskRunning = NativeFgaBridge.isRunning(),
                         detecting = RunControlsCoordinator.isDetecting(),
                         nowMonoMs = SystemClock.elapsedRealtime(),
+                        demandOnly = demandOnly,
+                        relaxedStatusOnly = relaxedStatus,
                     )
                     pumpWakeLock.withLock {
-                        if (producer === owner && pumpWakeEpoch == observedWakeEpoch) {
+                        // Also check the ticket: a request may have arrived during the previous IPC.
+                        if (producer === owner && pumpWakeEpoch == observedWakeEpoch && battleRequests?.pending == null) {
                             runCatching { pumpWakeCondition.await(waitMs, TimeUnit.MILLISECONDS) }
                         }
                     }
@@ -487,46 +1596,95 @@ object LocalShizukuCapture {
 
                     // Re-evaluate cadence AFTER waking so an immediate wake from bumpPreviewWindow()
                     // grabs and publishes a fresh frame on this exact iteration instead of waiting another cycle.
+                    val requests = battleRequests
+                    val ticket = requests?.pending
                     val highCadence = previewCadence.isHighCadence(
                         taskRunning = NativeFgaBridge.isRunning(),
                         detecting = RunControlsCoordinator.isDetecting(),
                         nowMonoMs = SystemClock.elapsedRealtime(),
+                        demandOnly = requests != null,
+                        requested = ticket != null,
                     )
 
-                    val snapshot = LocalShizukuSession.status()
-                    val obsW = snapshot.optInt("width", owner.key.width)
-                    val obsH = snapshot.optInt("height", owner.key.height)
-                    val obsRot = snapshot.optInt("rotation", owner.key.orientation)
-                    val obsTier = runCatching {
-                        LocalShizukuCaptureTier.valueOf(snapshot.optString("tier", owner.tier.name))
-                    }.getOrDefault(owner.tier)
-                    owner.tier = obsTier
+                    fun finishRequest(valid: Boolean) {
+                        if (requests != null && ticket != null) {
+                            requests.complete(
+                                ticket,
+                                valid && producer === owner && owner.key.captureSession == requests.session &&
+                                    latestFrameSnapshot?.session == requests.session,
+                            )
+                        }
+                    }
 
-                    val geometryChanged = obsW > 0 && obsH > 0 &&
-                        (obsW != owner.key.width || obsH != owner.key.height || obsRot != owner.key.orientation)
-
-                    if (geometryChanged) {
-                        // Rotation / fold / split-screen: keep session alive, stop any running task,
-                        // cancel touches, rebuild native session, and publish fresh post-rotation frame.
-                        val freshFrame = runCatching { LocalShizukuSession.frame(owner.generation) }.getOrNull()
+                    // Surface-direct mode: zero pipe IPC! Pump only checks lightweight status for
+                    // rotation / lockscreen / foreground app changes (battle & preview read ImageReader directly).
+                    if (owner.surfaceDirect) {
+                        val snapshot = LocalShizukuSession.status()
                         synchronized(lock) {
                             if (producer === owner) {
-                                if (freshFrame != null) {
-                                    handleRotationLocked(owner, freshFrame, obsRot)
-                                } else {
-                                    // Still waiting for fresh frame after rotation: stop task & clear old frame.
-                                    invalidateSessionForRotationLocked(owner, obsW, obsH, obsRot)
-                                }
                                 updateGuardFromSnapshotLocked(snapshot)
+                            }
+                        }
+                        val obsW = snapshot.optInt("width", owner.key.width)
+                        val obsH = snapshot.optInt("height", owner.key.height)
+                        val obsRot = snapshot.optInt("rotation", owner.key.orientation)
+                        val obsTier = runCatching {
+                            LocalShizukuCaptureTier.valueOf(snapshot.optString("tier", owner.tier.name))
+                        }.getOrDefault(owner.tier)
+                        owner.tier = obsTier
+
+                        val geometryChanged = obsW > 0 && obsH > 0 &&
+                            (obsW != owner.key.width || obsH != owner.key.height || obsRot != owner.key.orientation)
+                        if (geometryChanged) {
+                            val ok = rebuildSurfaceOrPipeForRotation(owner, obsW, obsH, obsRot, snapshot)
+                            finishRequest(ok)
+                        } else {
+                            if (ticket != null) {
+                                ensureMirrorSurfaceAttached(waitForFreshFrame = true)
+                                val read = runCatching { owner.surfaceReader?.acquireLatestOrReuse() }.getOrNull()
+                                if (read != null) {
+                                    synchronized(lock) {
+                                        if (producer === owner) {
+                                            publishFrameLocked(
+                                                owner = owner,
+                                                frame = VirtualFrame(owner.generation, read.sequence, read.width, read.height, read.bgr),
+                                                snapshot = snapshot,
+                                            )
+                                        }
+                                    }
+                                    finishRequest(true)
+                                } else {
+                                    finishRequest(false)
+                                }
+                            } else {
+                                requests?.onStatusOnly()
+                                val nowMono = SystemClock.elapsedRealtime()
+                                if (isCaptureBusyForIdleDetach() || idleSurfaceController.isReattachPending) {
+                                    if (idleSurfaceController.isDetached) {
+                                        idleSurfaceController.noteDemandAndEnsureAttached(
+                                            waitForFreshFrame = true,
+                                            nowMonoMs = nowMono,
+                                        )
+                                    }
+                                } else {
+                                    idleSurfaceController.evaluateIdleDetachIfDue(nowMono)
+                                }
                             }
                         }
                         continue
                     }
 
+                    // Pipe fallback path:
+                    // When highCadence is true, combine status + sequence check + conditional frame transfer
+                    // into ONE Binder RTT via frameIfChanged() (halving Binder RTTs and skipping static pipe writes!).
                     if (highCadence) {
+                        if (owner.tier == LocalShizukuCaptureTier.MIRROR_SURFACE) {
+                            ensureMirrorSurfaceAttached(waitForFreshFrame = true)
+                        }
                         val frameStartNs = System.nanoTime()
-                        val frame = try {
-                            LocalShizukuSession.frame(owner.generation)
+                        val (frame, snapshot) = try {
+                            val reusable = nextClientPipeBuffer(owner)
+                            LocalShizukuSession.frameIfChanged(owner.generation, lastPublishedSequence, reusable)
                         } catch (error: Exception) {
                             val msg = error.message.orEmpty()
                             if (msg.contains("FLAG_SECURE", ignoreCase = true) || msg.contains("secure", ignoreCase = true)) {
@@ -534,9 +1692,9 @@ object LocalShizukuCapture {
                                     if (producer === owner) {
                                         lastError = msg
                                         latestFrameSnapshot = null
-                                        updateGuardFromSnapshotLocked(snapshot)
                                     }
                                 }
+                                finishRequest(false)
                                 continue
                             }
                             if (isRecoverableRotationFrameError(msg) && LocalShizukuSession.isConnected()) {
@@ -545,37 +1703,59 @@ object LocalShizukuCapture {
                                     "LocalShizukuCapture frame interrupted by display rotation ($msg); recovering",
                                 )
                                 val freshSnap = runCatching { LocalShizukuSession.status() }.getOrNull()
-                                if (freshSnap != null && freshSnap.optBoolean("active", false)) {
+                                val ok = if (freshSnap != null && freshSnap.optBoolean("active", false)) {
                                     val recW = freshSnap.optInt("width", owner.key.width)
                                     val recH = freshSnap.optInt("height", owner.key.height)
                                     val recRot = freshSnap.optInt("rotation", owner.key.orientation)
-                                    val recTier = runCatching {
-                                        LocalShizukuCaptureTier.valueOf(freshSnap.optString("tier", owner.tier.name))
-                                    }.getOrDefault(owner.tier)
-                                    owner.tier = recTier
-                                    val freshFrame = runCatching { LocalShizukuSession.frame(owner.generation) }.getOrNull()
-                                    synchronized(lock) {
-                                        if (producer === owner) {
-                                            if (freshFrame != null) {
-                                                if (freshFrame.width != owner.key.width ||
-                                                    freshFrame.height != owner.key.height ||
-                                                    recRot != owner.key.orientation
-                                                ) {
-                                                    handleRotationLocked(owner, freshFrame, recRot)
-                                                } else {
-                                                    publishFrameLocked(owner, freshFrame, freshSnap)
-                                                }
-                                            } else if (recW > 0 && recH > 0) {
-                                                invalidateSessionForRotationLocked(owner, recW, recH, recRot)
-                                            }
-                                            updateGuardFromSnapshotLocked(freshSnap)
-                                        }
-                                    }
+                                    rebuildSurfaceOrPipeForRotation(owner, recW, recH, recRot, freshSnap)
+                                } else {
+                                    false
                                 }
+                                finishRequest(ok)
                                 continue
                             }
                             throw error
                         }
+
+                        synchronized(lock) {
+                            if (producer === owner) {
+                                updateGuardFromSnapshotLocked(snapshot)
+                            }
+                        }
+                        val obsW = snapshot.optInt("width", owner.key.width)
+                        val obsH = snapshot.optInt("height", owner.key.height)
+                        val obsRot = snapshot.optInt("rotation", owner.key.orientation)
+                        val obsTier = runCatching {
+                            LocalShizukuCaptureTier.valueOf(snapshot.optString("tier", owner.tier.name))
+                        }.getOrDefault(owner.tier)
+                        owner.tier = obsTier
+
+                        val geometryChanged = obsW > 0 && obsH > 0 &&
+                            (obsW != owner.key.width || obsH != owner.key.height || obsRot != owner.key.orientation)
+                        if (geometryChanged) {
+                            if (frame != null) {
+                                synchronized(lock) {
+                                    if (producer === owner) {
+                                        handleRotationLocked(owner, frame, obsW, obsH, obsRot, surfaceDirect = false)
+                                        updateGuardFromSnapshotLocked(snapshot)
+                                    }
+                                }
+                                finishRequest(true)
+                            } else {
+                                val ok = rebuildSurfaceOrPipeForRotation(owner, obsW, obsH, obsRot, snapshot)
+                                finishRequest(ok)
+                            }
+                            continue
+                        }
+
+                        if (frame == null) {
+                            // Unchanged static frame confirmed in a single Binder RTT with 0 pipe bytes!
+                            requests?.onStaticMirror()
+                            finishRequest(latestFrameSnapshot != null && !snapshot.optBoolean("secureBlocked", false))
+                            continue
+                        }
+
+                        requests?.onPull()
                         val frameMs = (System.nanoTime() - frameStartNs) / 1_000_000.0
                         if (frame.sequence <= 40L || frame.sequence % 25L == 0L) {
                             android.util.Log.i(
@@ -593,36 +1773,81 @@ object LocalShizukuCapture {
                         }
                         synchronized(lock) {
                             if (producer === owner) {
-                                if (frame.width != owner.key.width || frame.height != owner.key.height) {
-                                    handleRotationLocked(owner, frame, obsRot)
+                                if (frame.width != owner.captureWidth || frame.height != owner.captureHeight) {
+                                    handleRotationLocked(owner, frame, obsW, obsH, obsRot, surfaceDirect = false)
                                 } else {
                                     publishFrameLocked(owner, frame, snapshot)
                                 }
                                 updateGuardFromSnapshotLocked(snapshot)
                             }
                         }
+                        finishRequest(true)
                     } else {
+                        val snapshot = LocalShizukuSession.status()
+                        synchronized(lock) {
+                            if (producer === owner) {
+                                updateGuardFromSnapshotLocked(snapshot)
+                            }
+                        }
+                        val obsW = snapshot.optInt("width", owner.key.width)
+                        val obsH = snapshot.optInt("height", owner.key.height)
+                        val obsRot = snapshot.optInt("rotation", owner.key.orientation)
+                        val obsTier = runCatching {
+                            LocalShizukuCaptureTier.valueOf(snapshot.optString("tier", owner.tier.name))
+                        }.getOrDefault(owner.tier)
+                        owner.tier = obsTier
+
+                        val geometryChanged = obsW > 0 && obsH > 0 &&
+                            (obsW != owner.key.width || obsH != owner.key.height || obsRot != owner.key.orientation)
+                        if (geometryChanged) {
+                            rebuildSurfaceOrPipeForRotation(owner, obsW, obsH, obsRot, snapshot)
+                            continue
+                        }
                         val needsPostRotationFrame = latestFrameSnapshot == null &&
                             !snapshot.optBoolean("secureBlocked", false) &&
                             snapshot.optBoolean("active", false)
-                        val recoveredFrame = if (needsPostRotationFrame) {
-                            runCatching { LocalShizukuSession.frame(owner.generation) }.getOrNull()
-                        } else {
-                            null
-                        }
-                        synchronized(lock) {
-                            if (producer === owner) {
-                                if (recoveredFrame != null) {
-                                    if (recoveredFrame.width != owner.key.width ||
-                                        recoveredFrame.height != owner.key.height ||
-                                        obsRot != owner.key.orientation
-                                    ) {
-                                        handleRotationLocked(owner, recoveredFrame, obsRot)
-                                    } else {
-                                        publishFrameLocked(owner, recoveredFrame, snapshot)
+                        if (!needsPostRotationFrame) {
+                            requests?.onStatusOnly()
+                            if (owner.tier == LocalShizukuCaptureTier.MIRROR_SURFACE) {
+                                val nowMono = SystemClock.elapsedRealtime()
+                                if (isCaptureBusyForIdleDetach() || idleSurfaceController.isReattachPending) {
+                                    if (idleSurfaceController.isDetached) {
+                                        idleSurfaceController.noteDemandAndEnsureAttached(
+                                            waitForFreshFrame = true,
+                                            nowMonoMs = nowMono,
+                                        )
                                     }
+                                } else {
+                                    idleSurfaceController.evaluateIdleDetachIfDue(nowMono)
                                 }
-                                updateGuardFromSnapshotLocked(snapshot)
+                            }
+                        }
+                        if (needsPostRotationFrame) {
+                            if (owner.tier == LocalShizukuCaptureTier.MIRROR_SURFACE) {
+                                ensureMirrorSurfaceAttached(waitForFreshFrame = true)
+                            }
+                            val fetched = runCatching { fetchFrameWithStatusRotationRetry(owner.generation, lastSequence = 0L) }.getOrNull()
+                            val recoveredFrame = fetched?.first
+                            val postSnap = fetched?.second ?: snapshot
+                            val postW = postSnap.optInt("width", obsW)
+                            val postH = postSnap.optInt("height", obsH)
+                            val settledRot = postSnap.optInt("rotation", obsRot)
+                            synchronized(lock) {
+                                if (producer === owner) {
+                                    if (recoveredFrame != null) {
+                                        if (postW != owner.key.width ||
+                                            postH != owner.key.height ||
+                                            settledRot != owner.key.orientation ||
+                                            recoveredFrame.width != owner.captureWidth ||
+                                            recoveredFrame.height != owner.captureHeight
+                                        ) {
+                                            handleRotationLocked(owner, recoveredFrame, postW, postH, settledRot, surfaceDirect = false)
+                                        } else {
+                                            publishFrameLocked(owner, recoveredFrame, postSnap)
+                                        }
+                                    }
+                                    updateGuardFromSnapshotLocked(postSnap)
+                                }
                             }
                         }
                     }
@@ -646,6 +1871,7 @@ object LocalShizukuCapture {
         CaptureOwnerTracker.markDraining(CaptureBackendKind.LOCAL_SHIZUKU, oldSession, 0)
         NativeFrameBridge.clear(oldSession)
         latestFrameSnapshot = null
+        clientBufferPool.clear()
         val nextSession = NativeFrameBridge.begin(0)
         if (nextSession >= 0) {
             CaptureOwnerTracker.recordOwner(CaptureBackendKind.LOCAL_SHIZUKU, nextSession, 0)
@@ -657,7 +1883,14 @@ object LocalShizukuCapture {
         RunControlsCoordinator.refresh()
     }
 
-    private fun handleRotationLocked(owner: Producer, freshFrame: VirtualFrame, newRotation: Int) {
+    private fun handleRotationLocked(
+        owner: Producer,
+        freshFrame: VirtualFrame,
+        newDisplayWidth: Int,
+        newDisplayHeight: Int,
+        newRotation: Int,
+        surfaceDirect: Boolean,
+    ) {
         NativeFgaBridge.stopActiveTask()
         runCatching { LocalShizukuSession.cancelTouches(owner.generation) }
         RunControlsCoordinator.onShizukuTouchesCancelled()
@@ -669,11 +1902,24 @@ object LocalShizukuCapture {
         val nextSession = NativeFrameBridge.begin(0)
         check(nextSession >= 0) { "Unable to allocate capture session after display rotation" }
         CaptureOwnerTracker.recordOwner(CaptureBackendKind.LOCAL_SHIZUKU, nextSession, 0)
-        check(NativeFrameBridge.publish(nextSession, freshFrame.width, freshFrame.height, freshFrame.bgr)) {
+        check(
+            NativeFrameBridge.publishFrameSmart(
+                session = nextSession,
+                captureWidth = freshFrame.width,
+                captureHeight = freshFrame.height,
+                displayWidth = newDisplayWidth,
+                displayHeight = newDisplayHeight,
+                sequence = freshFrame.sequence,
+                bgr = freshFrame.bgr,
+                preferLazyPull = surfaceDirect,
+            ),
+        ) {
             "Unable to publish post-rotation local Shizuku frame"
         }
-        val newKey = ControllerSessionKey(nextSession, 0, freshFrame.width, freshFrame.height, newRotation)
+        val newKey = ControllerSessionKey(nextSession, 0, newDisplayWidth, newDisplayHeight, newRotation)
         owner.key = newKey
+        owner.captureWidth = freshFrame.width
+        owner.captureHeight = freshFrame.height
         val directive = geometryGuard.onGeometryChanged(newKey)
         healthTracker.activateSession(nextSession, directive.geometryEpoch)
         val nowMono = SystemClock.elapsedRealtime()
@@ -691,13 +1937,27 @@ object LocalShizukuCapture {
             orientation = newRotation,
             geometryEpoch = directive.geometryEpoch,
             session = nextSession,
+            displayWidth = newDisplayWidth,
+            displayHeight = newDisplayHeight,
+            sequence = freshFrame.sequence,
         )
         lastError = ""
         RunControlsCoordinator.refresh()
     }
 
     private fun publishFrameLocked(owner: Producer, frame: VirtualFrame, snapshot: JSONObject) {
-        check(NativeFrameBridge.publish(owner.key.captureSession, frame.width, frame.height, frame.bgr)) {
+        check(
+            NativeFrameBridge.publishFrameSmart(
+                session = owner.key.captureSession,
+                captureWidth = frame.width,
+                captureHeight = frame.height,
+                displayWidth = owner.key.width,
+                displayHeight = owner.key.height,
+                sequence = frame.sequence,
+                bgr = frame.bgr,
+                preferLazyPull = owner.surfaceDirect,
+            ),
+        ) {
             "Local Shizuku capture session changed"
         }
         val nowMono = SystemClock.elapsedRealtime()
@@ -716,6 +1976,9 @@ object LocalShizukuCapture {
             orientation = owner.key.orientation,
             geometryEpoch = geometryGuard.geometryEpoch,
             session = owner.key.captureSession,
+            displayWidth = owner.key.width,
+            displayHeight = owner.key.height,
+            sequence = frame.sequence,
         )
         TapRuntimeTelemetry.collector.onFrameObserved(displayId = 0, frameChanged = frameChanged, nowMs = nowMono)
         if (!snapshot.optBoolean("secureBlocked", false)) {
@@ -723,33 +1986,41 @@ object LocalShizukuCapture {
         }
     }
 
-    private fun updateGuardFromSnapshotLocked(snapshot: JSONObject) {
-        val interactive = snapshot.optBoolean("screenInteractive", true)
-        val locked = snapshot.optBoolean("screenLocked", false)
-        val fg = snapshot.optString("foregroundPkg", "").trim()
-        val targetPkg = foregroundGuard.targetPackage
-        screenInteractive = interactive
-        screenLocked = locked
-        foregroundPkg = fg
-        val overlayStateChanged = !overlayForegroundInitialized ||
-            lastOverlayForegroundPkg != fg ||
-            lastOverlayInteractive != interactive ||
-            lastOverlayLocked != locked ||
-            lastOverlayTargetPkg != targetPkg
-        if (overlayStateChanged) {
+    /**
+     * Invoked on a Binder thread when [LocalShizukuService] pushes a foreground/screen transition
+     * (or sync-binder wake after an OEM freezer froze the app process). Synchronously flushes
+     * [RunControlsCoordinator] on the main thread before returning so `WindowManager.addView`
+     * finishes while the host process is actively thawed.
+     */
+    internal fun onPushedForegroundState(
+        rawForegroundPkg: String?,
+        interactive: Boolean,
+        locked: Boolean,
+        generation: Long,
+        observedAtNs: Long,
+    ): Boolean {
+        val fg = rawForegroundPkg?.trim().orEmpty()
+        var showOverlay = false
+        var guardTransition: Pair<ForegroundAppGuardState, Long>? = null
+        var taskRunningSnapshot = false
+        synchronized(lock) {
+            val live = producer ?: return true
+            if (live.generation != generation) return true
+            val targetPkg = foregroundGuard.targetPackage
+            val overlayPkg = overlayTracker.observe(observedAtNs, fg, interactive, locked, targetPkg)
+                ?: return false
+            screenInteractive = interactive
+            screenLocked = locked
+            foregroundPkg = fg
             overlayForegroundInitialized = true
-            lastOverlayForegroundPkg = fg
+            lastOverlayForegroundPkg = overlayPkg
             lastOverlayInteractive = interactive
             lastOverlayLocked = locked
             lastOverlayTargetPkg = targetPkg
-            RunControlsCoordinator.updateForegroundState(
-                packageName = fg,
-                screenInteractive = interactive,
-                screenLocked = locked,
-                targetPackage = targetPkg,
-            )
-            val showOverlay = OverlayVisibilityPolicy.shouldShowOverlay(
-                foregroundPackage = fg,
+            // Publish while still ordered with respect to polls. Never wait for the UI under lock.
+            RunControlsCoordinator.updateForegroundState(overlayPkg, interactive, locked, targetPkg)
+            showOverlay = OverlayVisibilityPolicy.shouldShowOverlay(
+                foregroundPackage = overlayPkg,
                 screenInteractive = interactive,
                 screenLocked = locked,
                 inputHidden = false,
@@ -757,10 +2028,133 @@ object LocalShizukuCapture {
                 bridgeOverlayHidden = NativeFgaBridge.isOverlayHidden(),
                 targetPackage = targetPkg,
             )
+            val running = NativeFgaBridge.isRunning()
+            taskRunningSnapshot = running
+            val nextGuard = foregroundGuard.evaluate(
+                screenInteractive = interactive,
+                screenLocked = locked,
+                foregroundPackage = fg,
+                taskRunning = running,
+            )
+            val prevGuard = guardState
+            guardState = nextGuard
+            if (prevGuard != nextGuard) {
+                android.util.Log.i(
+                    "FGAA",
+                    "LocalShizukuCapture pushed guard $prevGuard -> $nextGuard interactive=$interactive locked=$locked fg=$fg running=$running",
+                )
+                guardTransition = nextGuard to live.generation
+            }
+        }
+
+        val transition = guardTransition
+        if (transition != null) {
+            val (nextGuard, gen) = transition
+            val cancelTouches = {
+                if (gen > 0L) {
+                    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                        Thread({ runCatching { LocalShizukuSession.cancelTouches(gen) } }, "FGAA local shizuku cancel").start()
+                    } else {
+                        runCatching { LocalShizukuSession.cancelTouches(gen) }
+                    }
+                }
+            }
+            when (nextGuard) {
+                ForegroundAppGuardState.PAUSED_LOCKED -> {
+                    cancelTouches()
+                    RunControlsCoordinator.onShizukuTouchesCancelled()
+                    if (taskRunningSnapshot) {
+                        NativeTaskSupervisorRuntime.requestCancel("SCREEN_LOCKED")
+                    }
+                }
+                ForegroundAppGuardState.PAUSED_FOREIGN_APP -> {
+                    cancelTouches()
+                    RunControlsCoordinator.onShizukuTouchesCancelled()
+                    if (taskRunningSnapshot && !NativeFgaBridge.isPaused()) {
+                        NativeFgaBridge.pauseActiveTaskForGuard()
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        RunControlsCoordinator.flushForegroundState(timeoutMs = if (showOverlay) 350L else 200L)
+        wakePumpIfActive()
+
+        return if (!showOverlay) {
+            !RunControlsCoordinator.isShowing()
+        } else if (
+            RunControlsCoordinator.activeHostType() == OverlayHostType.NONE ||
+            RunControlsCoordinator.isOverlayTemporarilyHidden() ||
+            NativeFgaBridge.isOverlayHidden()
+        ) {
+            true
+        } else {
+            RunControlsCoordinator.isShowing()
+        }
+    }
+
+    private fun updateGuardFromSnapshotLocked(snapshot: JSONObject) {
+        if (snapshot.has("foregroundObserverActive")) {
+            remoteForegroundObserverActive = snapshot.optBoolean("foregroundObserverActive", false)
+        }
+        if (!snapshot.optBoolean("foregroundCurrent", true)) return
+        val live = producer
+        if (live != null && snapshot.optLong("generation", live.generation) != live.generation) return
+        val interactive = snapshot.optBoolean("screenInteractive", true)
+        val locked = snapshot.optBoolean("screenLocked", false)
+        val fg = snapshot.optString("foregroundPkg", "").trim()
+        val targetPkg = foregroundGuard.targetPackage
+        val overlayPkg = overlayTracker.observe(
+            snapshot.optLong("foregroundObservedAtNs", 0L), fg, interactive, locked, targetPkg,
+        ) ?: return
+        screenInteractive = interactive
+        screenLocked = locked
+        foregroundPkg = fg
+        val showOverlay = OverlayVisibilityPolicy.shouldShowOverlay(
+            foregroundPackage = overlayPkg,
+            screenInteractive = interactive,
+            screenLocked = locked,
+            inputHidden = false,
+            barrierHidden = false,
+            bridgeOverlayHidden = NativeFgaBridge.isOverlayHidden(),
+            targetPackage = targetPkg,
+        )
+        val overlayStateChanged = !overlayForegroundInitialized ||
+            lastOverlayForegroundPkg != overlayPkg ||
+            lastOverlayInteractive != interactive ||
+            lastOverlayLocked != locked ||
+            lastOverlayTargetPkg != targetPkg
+        val needsOverlaySelfHeal = showOverlay &&
+            RunControlsCoordinator.activeHostType() != OverlayHostType.NONE &&
+            !RunControlsCoordinator.isShowing() &&
+            !RunControlsCoordinator.isOverlayTemporarilyHidden() &&
+            !NativeFgaBridge.isOverlayHidden()
+        if (overlayStateChanged) {
+            overlayForegroundInitialized = true
+            lastOverlayForegroundPkg = overlayPkg
+            lastOverlayInteractive = interactive
+            lastOverlayLocked = locked
+            lastOverlayTargetPkg = targetPkg
+            RunControlsCoordinator.updateForegroundState(
+                packageName = overlayPkg,
+                screenInteractive = interactive,
+                screenLocked = locked,
+                targetPackage = targetPkg,
+            )
             android.util.Log.i(
                 "FGAA",
-                "LocalShizuku foreground=$fg showOverlay=$showOverlay interactive=$interactive locked=$locked",
+                "LocalShizuku foreground=$fg showOverlay=$showOverlay interactive=$interactive locked=$locked host=${RunControlsCoordinator.activeHostType()} showing=${RunControlsCoordinator.isShowing()}",
             )
+        } else if (needsOverlaySelfHeal) {
+            // Self-heal if an earlier addView raced with service startup or display transition and left panel detached.
+            RunControlsCoordinator.updateForegroundState(
+                packageName = overlayPkg,
+                screenInteractive = interactive,
+                screenLocked = locked,
+                targetPackage = targetPkg,
+            )
+            RunControlsCoordinator.refresh()
         }
         val running = NativeFgaBridge.isRunning()
         val nextGuard = foregroundGuard.evaluate(
@@ -822,11 +2216,21 @@ object LocalShizukuCapture {
         starting = false
         val previous = producer
         producer = null
+        val previousSurfaceReader = previous?.surfaceReader
+        previous?.surfaceReader = null
+        clientBufferPool.clear()
+        battleRequests?.let { activeReqs ->
+            activeReqs.close()
+            foldBattleRequestsLocked(activeReqs)
+        }
+        battleRequests = null
         previewCadence.reset()
+        idleSurfaceController.stop()
         wakePump()
         lastPublishedSequence = 0L
         latestFrameSnapshot = null
         geometryGuard.stop()
+        CaptureBlackFrameMonitor.reset()
         if (!fault) {
             lastError = ""
             lastFrameAtMs = 0L
@@ -841,6 +2245,8 @@ object LocalShizukuCapture {
         }
         guardState = if (foregroundGuard.enabled) ForegroundAppGuardState.MATCHED else ForegroundAppGuardState.DISABLED
         overlayForegroundInitialized = false
+        foregroundObserverRegistered = false
+        remoteForegroundObserverActive = false
         lastOverlayForegroundPkg = ""
         lastOverlayInteractive = true
         lastOverlayLocked = false
@@ -858,6 +2264,7 @@ object LocalShizukuCapture {
             Thread({
                 try {
                     synchronized(inputLock) {
+                        runCatching { LocalShizukuSession.setForegroundObserver(null, "") }
                         runCatching { LocalShizukuSession.cancelTouches(previous.generation) }
                         runCatching { LocalShizukuSession.stopCapture(previous.generation) }
                     }
@@ -865,13 +2272,18 @@ object LocalShizukuCapture {
                         runCatching { LocalShizukuSession.disconnect() }
                     }
                 } finally {
+                    // Close the App-side ImageReader AFTER Shizuku stops compositing into its Surface.
+                    runCatching { previousSurfaceReader?.close() }
                     synchronized(lock) {
                         if (drainingCount > 0) drainingCount--
                     }
                 }
             }, "FGAA local shizuku stop").start()
-        } else if (disconnectSession) {
-            Thread({ runCatching { LocalShizukuSession.disconnect() } }, "FGAA local shizuku disconnect").start()
+        } else {
+            runCatching { previousSurfaceReader?.close() }
+            if (disconnectSession) {
+                Thread({ runCatching { LocalShizukuSession.disconnect() } }, "FGAA local shizuku disconnect").start()
+            }
         }
     }
 
@@ -908,11 +2320,18 @@ object LocalShizukuCapture {
             "Local Shizuku input permission revoked"
         }
 
-        // Anti-self-tap barrier: hide overlay + wait ~90ms ONLY when overlapping floating controls.
+        // Anti-self-tap barrier: block whenever workbench is interactive, or hide overlapping controls
+        // synchronously within strict 250ms timeout (refusing injection on timeout — Astra P1 #5).
         val touchStartNs = System.nanoTime()
-        RunControlsCoordinator.prepareShizukuTouchBarrier(args.method, args.x, args.y)
+        val barrierDecision = RunControlsCoordinator.prepareShizukuTouchBarrier(args.method, args.x, args.y)
+        if (barrierDecision.blocked) {
+            runCatching { LocalShizukuSession.cancelTouches(current.generation) }
+            RunControlsCoordinator.onShizukuTouchesCancelled()
+            error("Overlay anti-self-tap barrier blocked touch (${barrierDecision.blockReason ?: "blocked"})")
+        }
 
         val response = LocalShizukuSession.touch(current.generation, args)
+        if (battleRequests == null && args.method != 7 && previewCadence.onInteraction(SystemClock.elapsedRealtime())) wakePump()
         val touchMs = (System.nanoTime() - touchStartNs) / 1_000_000.0
         if (args.method != 7 || touchMs >= 25.0) {
             android.util.Log.i(
@@ -944,6 +2363,55 @@ object LocalShizukuCapture {
             connectionMode = TapConnectionMode.NORMAL,
             focusState = TapFocusState.UNKNOWN,
         )
+    }
+
+    fun pressKey(captureSession: Int, inputGeneration: Long, keyCode: Int): JSONObject = synchronized(inputLock) {
+        val current = checkNotNull(producer) { "Local Shizuku capture is stopped" }
+        if (!screenInteractive || screenLocked || guardState == ForegroundAppGuardState.PAUSED_LOCKED) {
+            runCatching { LocalShizukuSession.cancelTouches(current.generation) }
+            RunControlsCoordinator.onShizukuTouchesCancelled()
+            error("SCREEN_LOCKED: Display is off or locked; refusing key injection")
+        }
+        if (guardState == ForegroundAppGuardState.PAUSED_FOREIGN_APP) {
+            runCatching { LocalShizukuSession.cancelTouches(current.generation) }
+            RunControlsCoordinator.onShizukuTouchesCancelled()
+            error("Foreground app guard paused input (foreign app: $foregroundPkg)")
+        }
+        val validation = synchronized(lock) {
+            geometryGuard.validateInput(
+                captureSession = captureSession,
+                displayId = 0,
+                width = current.key.width,
+                height = current.key.height,
+            )
+        }
+        if (validation is GeometryValidation.Rejected) {
+            runCatching { LocalShizukuSession.cancelTouches(current.generation) }
+            RunControlsCoordinator.onShizukuTouchesCancelled()
+            error(validation.reason)
+        }
+        check(
+            captureSession == current.key.captureSession &&
+                NativeFrameBridge.authorized(current.key.captureSession, inputGeneration),
+        ) {
+            "Local Shizuku input permission revoked"
+        }
+        if (RunControlsCoordinator.isWorkbenchInteractive()) {
+            runCatching { LocalShizukuSession.cancelTouches(current.generation) }
+            RunControlsCoordinator.onShizukuTouchesCancelled()
+            error("Overlay workbench is interactive; refusing display-0 key injection")
+        }
+        LocalShizukuSession.pressKey(current.generation, keyCode).also {
+            if (battleRequests == null && previewCadence.onInteraction(SystemClock.elapsedRealtime())) wakePump()
+        }
+    }
+
+    fun cancelActiveTouches() = synchronized(inputLock) {
+        producer?.let { current ->
+            TapRuntimeTelemetry.collector.onTouchesCancelled(0, SystemClock.elapsedRealtime())
+            runCatching { LocalShizukuSession.cancelTouches(current.generation) }
+        }
+        RunControlsCoordinator.onShizukuTouchesCancelled()
     }
 
     fun releaseTouches(generation: Long) = synchronized(inputLock) {
@@ -979,7 +2447,8 @@ object LocalShizukuCapture {
                 sessionGeneration = geometryGuard.geometryEpoch,
                 permissionAlive = LocalShizukuSession.isConnected(),
                 serviceAlive = current != null,
-                awaitingFreshFrame = geometryGuard.awaitingFreshFrame || latestFrameSnapshot == null,
+                awaitingFreshFrame = geometryGuard.awaitingFreshFrame ||
+                    (latestFrameSnapshot == null && !(current?.surfaceDirect == true && lastPublishedSequence > 0L)),
                 sessionStartedAtMs = current?.startedAtMs ?: 0L,
                 lastFrameSequence = lastPublishedSequence,
                 lastFrameAtMs = lastFrameAtMs,
@@ -1003,7 +2472,19 @@ object LocalShizukuCapture {
             .put("display_id", 0)
             .put("width", current?.key?.width ?: 0)
             .put("height", current?.key?.height ?: 0)
+            .put("displayWidth", current?.key?.width ?: 0)
+            .put("displayHeight", current?.key?.height ?: 0)
+            .put("captureWidth", current?.captureWidth ?: 0)
+            .put("captureHeight", current?.captureHeight ?: 0)
+            .put("surfaceDirect", current?.surfaceDirect == true)
+            .put("mirrorSurfaceDetached", idleSurfaceController.isDetached)
             .put("rotation", current?.key?.orientation ?: 0)
+            .put("foregroundObserverActive", isForegroundObserverActive())
+            .put(
+                "awaitingFreshFrame",
+                current == null || geometryGuard.awaitingFreshFrame ||
+                    (latestFrameSnapshot == null && !(current.surfaceDirect && lastPublishedSequence > 0L)),
+            )
             .put("captureTier", (current?.tier ?: LocalShizukuCaptureTier.NONE).name)
             .put("overlayHostType", overlayHostType)
             .put("overlayGranted", overlayGranted)

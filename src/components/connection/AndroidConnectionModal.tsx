@@ -6,15 +6,16 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   Info,
   Loader2,
+  Monitor,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   Tv,
-  X,
 } from 'lucide-react';
-import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import {
   SwitchButton,
   formButtonClass,
@@ -26,9 +27,11 @@ import {
   classifyAndroidConnectionError,
   isLocalAccessibilityReady,
   isLocalShizukuReady,
+  isPresetVirtualDisplayResolution,
   isShizukuUsable,
   isVirtualCaptureReady,
   resolveActiveAndroidBackend,
+  resolveVirtualDisplayResolution,
   type AndroidOrchestrationStep,
   type AndroidRepairAction,
   type AndroidScreenMode,
@@ -77,6 +80,7 @@ export interface AndroidConnectionModalProps {
   onChangeForegroundAppGuardEnabled: (next: boolean) => void;
   onRefreshAll: () => void;
   onRequestShizuku: () => void;
+  onOpenShizukuApp?: () => void;
   onGrantOverlay: () => void;
   onOpenOverlaySettings: () => void;
   onOpenAccessibilitySettings: () => void;
@@ -119,6 +123,7 @@ export function AndroidConnectionModal({
   onChangeForegroundAppGuardEnabled,
   onRefreshAll,
   onRequestShizuku,
+  onOpenShizukuApp,
   onGrantOverlay,
   onOpenOverlaySettings,
   onOpenAccessibilitySettings,
@@ -132,7 +137,7 @@ export function AndroidConnectionModal({
 }: AndroidConnectionModalProps) {
   const { t } = useTranslation('fgaa');
   const titleId = useId();
-  const panelRef = useRef<HTMLDivElement>(null);
+  const virtualResolutionSelectId = useId();
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
@@ -147,13 +152,6 @@ export function AndroidConnectionModal({
     if (busy) return;
     onClose();
   };
-
-  useModalFocusTrap({
-    active: open,
-    containerRef: panelRef,
-    initialFocusRef: closeBtnRef,
-    onEscape: handleRequestClose,
-  });
 
   const onRefreshAllRef = useRef(onRefreshAll);
   useEffect(() => {
@@ -199,6 +197,8 @@ export function AndroidConnectionModal({
   const effectiveSelectedPackage = games.some((game) => game.packageName === selectedPackage)
     ? selectedPackage
     : (games[0]?.packageName ?? '');
+  const normalizedResolution = resolveVirtualDisplayResolution(resolution);
+  const isCustomResolution = !isPresetVirtualDisplayResolution(normalizedResolution);
 
   const classifiedError = rawError ? classifyAndroidConnectionError(rawError) : null;
   const friendlyErrorText = classifiedError
@@ -313,125 +313,149 @@ export function AndroidConnectionModal({
     resources.length > 0;
 
   const renderShizukuRow = () => {
-    const isUnavailable = !shizuku || !shizuku.available;
+    const isChecking = shizuku === null;
+    const isUnavailable = Boolean(shizuku && !shizuku.available);
     const isUnsupported = Boolean(shizuku?.available && !shizuku.supported);
     const isRequesting = Boolean(shizuku?.requesting);
-    const isDenied = Boolean(shizuku?.outcome === 'denied' || (shizukuUsable && !shizuku?.granted && !shizuku?.canRequest));
+    const isDenied = Boolean(
+      shizuku &&
+        (shizuku.outcome === 'denied' || (shizukuUsable && !shizuku.granted && !shizuku.canRequest)),
+    );
+
+    const showShizukuGuidance =
+      !isChecking && !shizukuGranted && !isRequesting && (isUnavailable || isDenied);
 
     return (
-      <div className="flex items-center justify-between gap-2.5 px-3 py-2.5" data-testid="checklist-shizuku">
-        <div className="flex min-w-0 items-center gap-2.5">
-          {shizukuGranted ? (
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
-          ) : isRequesting ? (
-            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" aria-hidden="true" />
-          ) : (
-            <AlertCircle
-              className={clsx(
-                'h-4 w-4 shrink-0',
-                isUnavailable || isUnsupported || isDenied
-                  ? 'text-error'
-                  : 'text-amber-600 dark:text-amber-400',
-              )}
-              aria-hidden="true"
-            />
-          )}
-          <div className="min-w-0">
-            <div className="text-xs font-medium text-text-primary">
-              {t('connectionModal.shizukuLabel')}
-            </div>
-            <div className="text-[11px] text-text-secondary">
-              {shizukuGranted
-                ? t('connectionModal.shizukuReady')
-                : isRequesting
-                  ? t('connectionModal.shizukuRequesting')
-                  : !shizuku
-                    ? t('androidPrivilege.checking')
-                    : isUnavailable
-                      ? t('connectionModal.shizukuUnavailable')
-                      : isUnsupported
-                        ? t('connectionModal.shizukuUnsupported')
-                        : isDenied
-                          ? t('connectionModal.shizukuDenied')
-                          : t('connectionModal.shizukuNotGranted')}
+      <div className="space-y-2 px-3 py-2.5" data-testid="checklist-shizuku">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            {shizukuGranted ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+            ) : isChecking || isRequesting ? (
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" aria-hidden="true" />
+            ) : (
+              <AlertCircle
+                className={clsx(
+                  'h-4 w-4 shrink-0',
+                  isUnavailable || isUnsupported || isDenied
+                    ? 'text-error'
+                    : 'text-amber-600 dark:text-amber-400',
+                )}
+                aria-hidden="true"
+              />
+            )}
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-text-primary">
+                {t('connectionModal.shizukuLabel')}
+              </div>
+              <div className="text-[11px] text-text-secondary">
+                {shizukuGranted
+                  ? t('connectionModal.shizukuReady')
+                  : isRequesting
+                    ? t('connectionModal.shizukuRequesting')
+                    : isChecking
+                      ? t('androidPrivilege.checking')
+                      : isUnavailable
+                        ? t('connectionModal.shizukuUnavailable')
+                        : isUnsupported
+                          ? t('connectionModal.shizukuUnsupported')
+                          : isDenied
+                            ? t('connectionModal.shizukuDenied')
+                            : t('connectionModal.shizukuNotGranted')}
+              </div>
             </div>
           </div>
+          {shizukuGranted ? (
+            <span className="shrink-0 text-[11px] font-medium text-success">
+              {t('connectionModal.shizukuReady')}
+            </span>
+          ) : shizukuUsable && !isRequesting && !isDenied ? (
+            <button
+              type="button"
+              data-testid="checklist-shizuku-grant"
+              disabled={busy || !shizuku?.canRequest}
+              onClick={onRequestShizuku}
+              className="shrink-0 rounded-lg border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent transition-colors hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+            >
+              {t('connectionModal.grantAction')}
+            </button>
+          ) : !isChecking && !isRequesting ? (
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {onOpenShizukuApp && (isUnavailable || isDenied) && (
+                <button
+                  type="button"
+                  data-testid="checklist-shizuku-open"
+                  disabled={busy}
+                  onClick={onOpenShizukuApp}
+                  className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2 py-1 text-xs font-medium text-accent transition-colors hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                >
+                  <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{t('connectionModal.openShizukuAction')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="checklist-shizuku-check"
+                disabled={busy}
+                onClick={onRefreshAll}
+                className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+              >
+                <RefreshCw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{t('connectionModal.checkStatusAction')}</span>
+              </button>
+            </div>
+          ) : null}
         </div>
-        {shizukuGranted ? (
-          <span className="shrink-0 text-[11px] font-medium text-success">
-            {t('connectionModal.shizukuReady')}
-          </span>
-        ) : shizukuUsable && !isRequesting ? (
-          <button
-            type="button"
-            data-testid="checklist-shizuku-grant"
-            disabled={busy || !shizuku?.canRequest}
-            onClick={onRequestShizuku}
-            className="shrink-0 rounded-lg border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent transition-colors hover:bg-accent/15 disabled:opacity-50"
+        {showShizukuGuidance && (
+          <div
+            data-testid="checklist-shizuku-guide"
+            className="rounded-lg border border-border/70 bg-bg-tertiary/60 px-2.5 py-2 text-[11px] leading-relaxed text-text-secondary"
           >
-            {t('connectionModal.grantAction')}
-          </button>
-        ) : null}
+            {isDenied
+              ? t('connectionModal.shizukuDeniedHint')
+              : t('connectionModal.shizukuStartupHint')}
+          </div>
+        )}
       </div>
     );
   };
 
   return (
-    <ModalPortal>
-      <div
-        id="fgaa-connection-modal-backdrop"
-        data-testid="android-connection-modal-backdrop"
-        className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-sm sm:items-center sm:p-4"
-        onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !busy) {
-            onClose();
-          }
-        }}
-      >
-        <div
-          ref={panelRef}
-          id="fgaa-connection-modal"
-          data-testid="android-connection-modal"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={titleId}
-          className="mxu-overlay-surface flex max-h-[85vh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-bg-primary shadow-2xl sm:max-w-md sm:rounded-xl"
-          onMouseDown={(event) => event.stopPropagation()}
-        >
-          {/* Mobile bottom-sheet grip bar */}
-          <div className="flex shrink-0 justify-center bg-bg-secondary pt-2 sm:hidden" aria-hidden="true">
-            <span className="h-1 w-9 rounded-full bg-border-strong/70" />
-          </div>
+    <ModalDialog
+      open={open}
+      onClose={handleRequestClose}
+      ariaLabelledBy={titleId}
+      mobileVariant="sheet"
+      closeOnBackdrop={!busy}
+      closeOnEscape={!busy}
+      initialFocusRef={closeBtnRef}
+      id="fgaa-connection-modal"
+      data-testid="android-connection-modal"
+      backdropId="fgaa-connection-modal-backdrop"
+      backdropTestId="android-connection-modal-backdrop"
+      panelClassName="sm:max-w-md"
+    >
+      <ModalHeader
+        titleId={titleId}
+        title={t('connectionModal.title')}
+        rightSlot={
+          <span
+            role="status"
+            data-testid="modal-connection-badge"
+            className={clsx('rounded-full px-2 py-0.5 text-[11px] font-medium', headerBadge.cls)}
+          >
+            {headerBadge.label}
+          </span>
+        }
+        onClose={handleRequestClose}
+        closeDisabled={busy}
+        closeButtonRef={closeBtnRef}
+        closeLabel={t('connectionModal.close')}
+        closeTestId="android-connection-modal-close"
+      />
 
-          {/* Fixed Header */}
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-bg-secondary px-4 py-3">
-            <h2 id={titleId} className="truncate text-sm font-semibold text-text-primary">
-              {t('connectionModal.title')}
-            </h2>
-            <div className="flex shrink-0 items-center gap-2">
-              <span
-                role="status"
-                data-testid="modal-connection-badge"
-                className={clsx('rounded-full px-2 py-0.5 text-[11px] font-medium', headerBadge.cls)}
-              >
-                {headerBadge.label}
-              </span>
-              <button
-                ref={closeBtnRef}
-                type="button"
-                data-testid="android-connection-modal-close"
-                aria-label={t('connectionModal.close')}
-                disabled={busy}
-                onClick={handleRequestClose}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-40"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Scrollable Body */}
-          <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-4 py-3.5">
+      {/* Scrollable Body */}
+      <ModalBody className="space-y-3.5 bg-bg-primary py-3.5">
             {/* Dual Mode Cards */}
             <div className="space-y-1.5">
               <div className="text-xs font-medium text-text-secondary">
@@ -817,6 +841,54 @@ export function AndroidConnectionModal({
                             </div>
                           )}
                         </div>
+                        <div className="space-y-2 px-3 py-2.5" data-testid="virtual-resolution-row">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <Monitor
+                                className="h-4 w-4 shrink-0 text-text-secondary"
+                                aria-hidden="true"
+                              />
+                              <label
+                                htmlFor={virtualResolutionSelectId}
+                                className="truncate text-xs font-medium text-text-primary"
+                              >
+                                {t('virtualConnection.resolution')}
+                              </label>
+                            </div>
+                            <span className="shrink-0 font-mono text-[11px] text-text-muted">
+                              {normalizedResolution === 'auto'
+                                ? t('virtualConnection.matchDeviceShort')
+                                : normalizedResolution.replace('x', ' × ')}
+                            </span>
+                          </div>
+                          <div className="space-y-1 pl-6">
+                            <select
+                              id={virtualResolutionSelectId}
+                              aria-label={t('virtualConnection.resolution')}
+                              data-testid="virtual-resolution-select"
+                              className={`${formInputClass} w-full text-xs`}
+                              value={normalizedResolution}
+                              disabled={busy || running}
+                              onChange={(event) => onChangeResolution(event.target.value)}
+                            >
+                              <option value="1280x720">
+                                {t('virtualConnection.resolutionPreset720p')}
+                              </option>
+                              <option value="1920x1080">
+                                {t('virtualConnection.resolutionPreset1080p')}
+                              </option>
+                              <option value="auto">{t('virtualConnection.matchDevice')}</option>
+                              {isCustomResolution && (
+                                <option value={normalizedResolution}>
+                                  {normalizedResolution.replace('x', ' × ')}
+                                </option>
+                              )}
+                            </select>
+                            <p className="text-[11px] leading-snug text-text-muted">
+                              {t('virtualConnection.resolutionHint')}
+                            </p>
+                          </div>
+                        </div>
                       </>
                     )}
                   </div>
@@ -871,41 +943,22 @@ export function AndroidConnectionModal({
                     {advancedOpen && (
                       <div className="space-y-3 border-t border-border px-3 py-2.5 text-xs">
                         {source === 'virtual' && (
-                          <>
-                            <label className="block space-y-1 text-text-primary">
-                              <span className="text-text-secondary">
-                                {t('virtualConnection.resolution')}
-                              </span>
-                              <select
-                                aria-label={t('virtualConnection.resolution')}
-                                data-testid="virtual-resolution-select"
-                                className={`${formInputClass} w-full text-xs`}
-                                value={resolution}
-                                disabled={busy || running}
-                                onChange={(event) => onChangeResolution(event.target.value)}
-                              >
-                                <option value="auto">{t('virtualConnection.matchDevice')}</option>
-                                <option value="1280x720">1280 × 720</option>
-                                <option value="1920x1080">1920 × 1080</option>
-                              </select>
-                            </label>
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0">
-                                <div className="font-medium text-text-primary">
-                                  {t('connectionModal.compatibleFocusLabel')}
-                                </div>
-                                <p className="text-[11px] text-text-muted">
-                                  {t('connectionModal.compatibleFocusHint')}
-                                </p>
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="font-medium text-text-primary">
+                                {t('connectionModal.compatibleFocusLabel')}
                               </div>
-                              <SwitchButton
-                                value={compatibleFocusOnly}
-                                onChange={onChangeCompatibleFocusOnly}
-                                disabled={busy || running}
-                                aria-label={t('connectionModal.compatibleFocusLabel')}
-                              />
+                              <p className="text-[11px] text-text-muted">
+                                {t('connectionModal.compatibleFocusHint')}
+                              </p>
                             </div>
-                          </>
+                            <SwitchButton
+                              value={compatibleFocusOnly}
+                              onChange={onChangeCompatibleFocusOnly}
+                              disabled={busy || running}
+                              aria-label={t('connectionModal.compatibleFocusLabel')}
+                            />
+                          </div>
                         )}
 
                         {source === 'local' && localBackend === 'shizuku' && (
@@ -994,10 +1047,10 @@ export function AndroidConnectionModal({
                 )}
               </div>
             )}
-          </div>
+      </ModalBody>
 
-          {/* Fixed Footer: Primary CTA (plus secondary disconnect when backend is alive but Maa disconnected) */}
-          <div className="shrink-0 space-y-2 border-t border-border bg-bg-secondary px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      {/* Fixed Footer: Primary CTA (plus secondary disconnect when backend is alive but Maa disconnected) */}
+      <ModalFooter className="flex-col items-stretch justify-start gap-2 bg-bg-secondary/95">
             {(connected || activeBackend !== 'NONE') && running && (
               <p
                 data-testid="modal-task-running-hint"
@@ -1100,9 +1153,7 @@ export function AndroidConnectionModal({
                 )}
               </button>
             )}
-          </div>
-        </div>
-      </div>
-    </ModalPortal>
+      </ModalFooter>
+    </ModalDialog>
   );
 }

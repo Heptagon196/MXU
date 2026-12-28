@@ -1,6 +1,8 @@
+import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ShieldAlert, Loader2 } from 'lucide-react';
 import clsx from 'clsx';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 
 interface PermissionModalProps {
   isOpen: boolean;
@@ -16,55 +18,62 @@ export function PermissionModal({
   onRestart,
 }: PermissionModalProps) {
   const { t } = useTranslation();
-
-  if (!isOpen) return null;
+  const titleId = useId();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-      <div className="mxu-overlay-surface bg-bg-primary rounded-xl shadow-xl max-w-md w-full mx-4 overflow-hidden">
-        {/* 标题栏 */}
-        <div className="flex items-center gap-3 px-5 py-4 border-b border-border bg-bg-secondary">
-          <ShieldAlert className="w-5 h-5 text-warning" />
-          <h3 className="font-medium text-text-primary">{t('permission.title')}</h3>
-        </div>
+    <ModalDialog
+      open={isOpen}
+      onClose={onCancel}
+      ariaLabelledBy={titleId}
+      closeOnBackdrop={!isRestarting}
+      closeOnEscape={!isRestarting}
+      panelClassName="max-w-md"
+    >
+      <ModalHeader
+        titleId={titleId}
+        title={t('permission.title')}
+        icon={<ShieldAlert className="h-4 w-4" />}
+        iconClassName="bg-warning/15 text-warning"
+        onClose={!isRestarting ? onCancel : undefined}
+        closeLabel={t('common.close')}
+      />
 
-        {/* 内容 */}
-        <div className="px-5 py-4">
-          <p className="text-text-secondary text-sm leading-relaxed">{t('permission.message')}</p>
-          <p className="text-text-muted text-xs mt-3">{t('permission.hint')}</p>
-        </div>
+      <ModalBody>
+        <p className="text-sm leading-relaxed text-text-secondary">{t('permission.message')}</p>
+        <p className="mt-3 text-xs leading-relaxed text-text-muted">{t('permission.hint')}</p>
+      </ModalBody>
 
-        {/* 按钮 */}
-        <div className="flex justify-end gap-2 px-5 py-4 border-t border-border bg-bg-secondary">
-          <button
-            onClick={onCancel}
-            disabled={isRestarting}
-            className="px-4 py-2 rounded-lg text-sm text-text-secondary hover:bg-bg-hover transition-colors"
-          >
-            {t('common.cancel')}
-          </button>
-          <button
-            onClick={onRestart}
-            disabled={isRestarting}
-            className={clsx(
-              'flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors',
-              isRestarting ? 'bg-accent text-on-accent cursor-wait' : 'accent-action',
-            )}
-          >
-            {isRestarting ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>{t('permission.restarting')}</span>
-              </>
-            ) : (
-              <>
-                <ShieldAlert className="w-4 h-4" />
-                <span>{t('permission.restart')}</span>
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-    </div>
+      <ModalFooter>
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={isRestarting}
+          className="min-h-[38px] rounded-xl border border-border bg-bg-primary/80 px-4 py-2 text-sm font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {t('common.cancel')}
+        </button>
+        <button
+          type="button"
+          onClick={onRestart}
+          disabled={isRestarting}
+          className={clsx(
+            'flex min-h-[38px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition-colors',
+            isRestarting ? 'cursor-wait bg-accent text-on-accent opacity-80' : 'accent-action',
+          )}
+        >
+          {isRestarting ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              <span>{t('permission.restarting')}</span>
+            </>
+          ) : (
+            <>
+              <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+              <span>{t('permission.restart')}</span>
+            </>
+          )}
+        </button>
+      </ModalFooter>
+    </ModalDialog>
   );
 }

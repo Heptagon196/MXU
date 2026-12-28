@@ -21,6 +21,12 @@ class DisplayLeaseArgs { var token: Int = 0 }
 @InvokeArg
 class CutoutArgs { var avoid: Boolean? = null }
 
+@InvokeArg
+class OverlayBurnInArgs {
+    var enabled: Boolean? = null
+    var edgeTuck: Boolean? = null
+}
+
 /** Restore only this editor's display changes; ignore stale releases. */
 @TauriPlugin
 class SkillDisplayPlugin(private val activity: Activity) : Plugin(activity) {
@@ -31,6 +37,28 @@ class SkillDisplayPlugin(private val activity: Activity) : Plugin(activity) {
             val host = activity as MainActivity
             args.avoid?.let(host::setAvoidDisplayCutout)
             invoke.resolve(JSObject().put("avoid", host.avoidDisplayCutout()))
+        }
+    }
+
+    @Command
+    fun overlayBurnIn(invoke: Invoke) {
+        val args = invoke.parseArgs(OverlayBurnInArgs::class.java)
+        activity.runOnUiThread {
+            val appCtx = activity.applicationContext
+            val mutated = args.enabled != null || args.edgeTuck != null
+            val current = if (mutated) {
+                OverlayBurnInPrefs.update(appCtx, enabled = args.enabled, edgeTuck = args.edgeTuck)
+            } else {
+                OverlayBurnInPrefs.current(appCtx)
+            }
+            if (mutated) {
+                RunControlsCoordinator.refresh()
+            }
+            invoke.resolve(
+                JSObject()
+                    .put("enabled", current.enabled)
+                    .put("edgeTuck", current.edgeTuck),
+            )
         }
     }
     private data class Previous(val orientation: Int, val layoutOrientation: Int, val behavior: Int,

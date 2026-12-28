@@ -50,16 +50,55 @@ const initialChaldeaData = (): ChaldeaDataState => ({
   moduleMissing: false,
 });
 
+export interface MobileSubHeaderMenuItem {
+  id: string;
+  label: string;
+  description?: string;
+  badge?: string;
+  icon?: 'sparkles' | 'swords' | 'languages' | 'refresh' | 'download' | 'share' | 'globe';
+  active?: boolean;
+  disabled?: boolean;
+  testId?: string;
+  onSelect: () => void;
+}
+
+export interface MobileSubHeaderMenuGroup {
+  id: string;
+  label: string;
+  items: MobileSubHeaderMenuItem[];
+}
+
+export interface MobileSubHeaderMenu {
+  ariaLabel: string;
+  icon?: 'more' | 'ai';
+  active?: boolean;
+  busy?: boolean;
+  badgeCount?: number;
+  testId?: string;
+  groups: MobileSubHeaderMenuGroup[];
+}
+
+export interface MobileSubHeaderTocAction {
+  ariaLabel: string;
+  onClick: () => void;
+  active?: boolean;
+  testId?: string;
+}
+
 export interface MobileSubHeader {
   id: string;
   depth?: number;
   title: string;
   onBack: () => void;
+  backAriaLabel?: string;
+  hideDrawerMenu?: boolean;
+  tocAction?: MobileSubHeaderTocAction;
   rightAction?: {
     label: string;
     onClick: () => void;
     disabled?: boolean;
   };
+  rightMenu?: MobileSubHeaderMenu;
 }
 
 export interface PendingWikiTarget {
@@ -67,6 +106,10 @@ export interface PendingWikiTarget {
   detail?: {
     kind: 'servant' | 'craftEssence' | 'item' | 'mysticCode' | 'commandCode';
     id: number;
+  };
+  traitFilter?: {
+    exprCompact?: string;
+    title?: string;
   };
   search?: string;
   nonce: number;

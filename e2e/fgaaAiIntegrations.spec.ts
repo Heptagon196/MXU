@@ -68,7 +68,7 @@ const MOCK_WIKI_INDEX = {
       cost: 16,
       cards: [1, 1, 2, 3, 3],
       npCard: 3,
-      npCategory: 'st',
+      npType: 'st',
       atkMax: 12183,
       hpMax: 14450,
       obtain: '限定',
@@ -92,7 +92,7 @@ const MOCK_WIKI_INDEX = {
       cost: 16,
       cards: [1, 1, 1, 2, 3],
       npCard: 1,
-      npCategory: 'support',
+      npType: 'support',
       atkMax: 10546,
       hpMax: 14553,
       obtain: '限定',
@@ -580,10 +580,13 @@ test('Direction 1 & 2 (Desktop Light/Dark): Wiki/Battle/Laplace AI entries + Ric
   await expect(page.locator('#fgaa-page-assistant')).toContainText('6503');
   await expect(page.locator('#fgaa-page-assistant')).toContainText('materials.sources');
 
-  // Switch back to Chaldea -> Servant detail -> Growth & Team AI buttons
+  // Switch back to Chaldea -> Servant detail -> Ask AI header menu -> Growth & Team AI buttons
   await page.getByRole('tab', { name: 'Chaldea', exact: true }).click();
   await page.locator('#fgaa-page-chaldea').getByRole('button', { name: /从者/ }).first().click();
   await page.locator('#fgaa-page-chaldea').getByText('美杜莎(Saber)').first().click();
+  const svtAskAiMenuBtn = page.getByTestId('wiki-servant-ask-ai-menu-btn');
+  await expect(svtAskAiMenuBtn).toBeVisible();
+  await svtAskAiMenuBtn.click();
   const svtGrowthBtn = page.getByTestId('wiki-servant-ai-growth-btn');
   const svtTeamBtn = page.getByTestId('wiki-servant-ai-team-btn');
   await expect(svtGrowthBtn).toBeVisible();

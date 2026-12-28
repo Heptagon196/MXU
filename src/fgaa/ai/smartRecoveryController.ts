@@ -2,6 +2,7 @@ import type { IncidentRecorder } from './incidentRecorder';
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
 import type { ProfileScope } from './types';
 import { tai } from './aiLocaleText';
+import { agentConsoleBridge } from '../agentConsole/agentConsoleBridge';
 
 export type AllowedRecoverySemantic =
   | 'network_retry'
@@ -86,6 +87,7 @@ export interface RecoveryRunGrant {
   grantId: string;
   kind: 'recovery_run' | 'chat_single_capture' | 'chat_single_click';
   runId: string;
+  instanceId?: string;
   profileId: string;
   region: string;
   connectionGeneration: number;
@@ -158,6 +160,7 @@ export class SmartRecoveryController {
   private readonly grants = new Map<string, RecoveryRunGrant>();
   private readonly frameLeases = new Map<string, IssuedFrameLease>();
   private readonly executedOperationIds = new Map<string, StructuredToolOutput>();
+  private readonly activeArbiterGrants = new Map<string, { instanceId: string; grantId: string }>();
   private readonly controller: RecordingGameController;
   private readonly recorder?: IncidentRecorder;
   private grantSeq = 0;
@@ -168,9 +171,24 @@ export class SmartRecoveryController {
     this.recorder = recorder;
   }
 
+  private resolveGrantInstanceId(grant: RecoveryRunGrant): string {
+    return grant.instanceId?.trim() || grant.profileId?.trim() || 'default';
+  }
+
+  private notifyHostArbiter(instanceId: string, grantId: string, active: boolean): void {
+    try {
+      void agentConsoleBridge
+        .notifyAi6RecoveryState({ instanceId, grantId, active })
+        .catch(() => {});
+    } catch {
+      // Gracefully no-op outside Tauri host / in browser unit tests.
+    }
+  }
+
   /** Authorize a recovery grant bound strictly to one task run, device generation, display, and game package. */
   createRecoveryRunGrant(params: {
     runId: string;
+    instanceId?: string;
     scope: ProfileScope;
     connectionGeneration: number;
     displayId: number;
@@ -182,6 +200,7 @@ export class SmartRecoveryController {
       grantId: `grant_rec_${++this.grantSeq}`,
       kind: 'recovery_run',
       runId: params.runId,
+      instanceId: params.instanceId ?? params.scope.profileId,
       profileId: params.scope.profileId,
       region: params.scope.region,
       connectionGeneration: params.connectionGeneration,
@@ -288,6 +307,11 @@ export class SmartRecoveryController {
     if (g) {
       g.revoked = true;
       this.controller.releaseExclusiveControl(g.runId);
+      const activeArbiter = this.activeArbiterGrants.get(grantId);
+      if (activeArbiter) {
+        this.activeArbiterGrants.delete(grantId);
+        this.notifyHostArbiter(activeArbiter.instanceId, activeArbiter.grantId, false);
+      }
     }
     for (const [fid, lease] of this.frameLeases.entries()) {
       if (lease.grantId === grantId) this.frameLeases.delete(fid);
@@ -299,6 +323,10 @@ export class SmartRecoveryController {
     for (const g of this.grants.values()) {
       g.revoked = true;
     }
+    for (const activeArbiter of this.activeArbiterGrants.values()) {
+      this.notifyHostArbiter(activeArbiter.instanceId, activeArbiter.grantId, false);
+    }
+    this.activeArbiterGrants.clear();
     this.frameLeases.clear();
   }
 
@@ -346,12 +374,48 @@ export class SmartRecoveryController {
     if (!this.controller.acquireExclusiveControl(grant.runId)) {
       return { ok: false, reason: 'EXCLUSIVE_CONTROL_UNAVAILABLE' };
     }
+    const instanceId = this.resolveGrantInstanceId(grant);
+    this.activeArbiterGrants.set(grant.grantId, { instanceId, grantId: grant.grantId });
+    this.notifyHostArbiter(instanceId, grant.grantId, true);
     grant.faultsHandled += 1;
     grant.currentFaultDecisions = 0;
     grant.currentFaultUploads = 0;
     grant.currentFaultClicks = 0;
     grant.currentFaultStartedAtMs = nowMs;
     return { ok: true };
+  }
+
+  /** Explicitly release exclusive recovery control and notify the host RunControlArbiter (T16). */
+  endFaultRecovery(grantId: string): void {
+    const grant = this.grants.get(grantId);
+    if (grant) {
+      this.controller.releaseExclusiveControl(grant.runId);
+    }
+    const activeArbiter = this.activeArbiterGrants.get(grantId);
+    if (activeArbiter) {
+      this.activeArbiterGrants.delete(grantId);
+      this.notifyHostArbiter(activeArbiter.instanceId, activeArbiter.grantId, false);
+    }
+  }
+
+  /**
+   * Executes a recovery callback under exclusive AI-6 control and guarantees host RunControlArbiter
+   * release in `finally` even when the callback throws.
+   */
+  async runWithExclusiveRecovery<T>(
+    grantId: string,
+    task: () => Promise<T> | T,
+    nowMs = Date.now(),
+  ): Promise<T> {
+    const acquired = this.beginFaultRecovery(grantId, nowMs);
+    if (!acquired.ok) {
+      throw new Error(acquired.reason ?? 'EXCLUSIVE_CONTROL_UNAVAILABLE');
+    }
+    try {
+      return await task();
+    } finally {
+      this.endFaultRecovery(grantId);
+    }
   }
 
   captureGame(params: {

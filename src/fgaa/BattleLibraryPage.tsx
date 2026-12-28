@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import {
   ArrowDown,
   ArrowUp,
+  BarChart3,
   Copy,
   Download,
   FlaskConical,
@@ -48,8 +49,16 @@ import {
   sanitizePartyForSharing,
 } from './ugc/partySanitizer';
 import { ugcExportCollectionRepoBundle } from './ugc/ugcBridge';
-import type { BattleCollectionRecord, GitHubRepoRef } from './ugc/types';
+import type { BattleCollectionRecord, GitHubRepoRef, UgcRegion } from './ugc/types';
+import { PartyNavigationPanel } from './navigation/PartyNavigationPanel';
+import type { NavRegion } from './navigation/types';
 import { ModalDialog } from '@/components/ui/Modal';
+
+const LazyNavigationAuthoringModal = lazy(() =>
+  import('./navigation/NavigationAuthoringModal').then((m) => ({
+    default: m.NavigationAuthoringModal,
+  })),
+);
 
 const LazySkillEditor = lazy(() =>
   import('./SkillEditor').then((m) => ({ default: m.SkillEditor })),
@@ -72,6 +81,11 @@ const LazyLaplaceVerticalEditor = lazy(() =>
     default: m.LaplaceVerticalEditor,
   })),
 );
+const LazyParetoComparisonModal = lazy(() =>
+  import('./telemetry/ParetoComparisonModal').then((m) => ({
+    default: m.ParetoComparisonModal,
+  })),
+);
 
 const button = formButtonClass;
 const serverOrder = ['', 'En', 'En BFGO', 'Jp', 'Jp BFGO', 'Cn', 'Tw', 'Kr'];
@@ -81,6 +95,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
   const wikiIndex = useChaldeaDataStore((s) => s.wikiIndex);
   const [chaldeaTeamsOpen, setChaldeaTeamsOpen] = useState(false);
   const [laplaceReplayOpen, setLaplaceReplayOpen] = useState(false);
+  const [paretoOpen, setParetoOpen] = useState(false);
   const state = useBattleStore();
   const android = '__FGAA_ANDROID__' in window;
   const battleDrawerSlot = useShellNavigationStore((s) => s.battleDrawerSlot);
@@ -120,14 +135,26 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
   const [deletingCollection, setDeletingCollection] = useState<BattleCollectionRecord | null>(null);
   const [repoModalState, setRepoModalState] = useState<{
     mode: 'subscribe' | 'update';
+    kind?: 'party_collection' | 'navigation_pack_collection';
     initialUrl?: string;
+    initialQuestKeyFilter?: string | null;
     discussionUrl?: string | null;
     collectionId?: string;
   } | null>(null);
   const [plazaState, setPlazaState] = useState<{
+    kind: 'party' | 'navigation';
     tab: 'browse' | 'publish';
     sharePartyId?: string;
     shareCollectionId?: string;
+    initialQuery?: string;
+    initialQuestKey?: string | null;
+    initialRegion?: UgcRegion | null;
+    initialPublishNavFilePath?: string | null;
+  } | null>(null);
+  const [navAuthoringState, setNavAuthoringState] = useState<{
+    entryMode: 'current_party' | 'chapter_batch';
+    questKey?: string;
+    region: NavRegion;
   } | null>(null);
 
   useEffect(() => {
@@ -338,6 +365,13 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
     }
   };
 
+  const closeDrawerThenOpen = (openModal: () => void) => {
+    if (android) {
+      closeGlobalDrawer();
+    }
+    openModal();
+  };
+
   const managementActions = <>
         <button
           type="button"
@@ -373,13 +407,19 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
           type="button"
           data-testid="battle-library-search-chaldea-teams-btn"
           className={button}
-          onClick={() => {
-            if (android) closeGlobalDrawer();
-            setChaldeaTeamsOpen(true);
-          }}
+          onClick={() => closeDrawerThenOpen(() => setChaldeaTeamsOpen(true))}
         >
           <FlaskConical size={15} />
           <span>{t('laplace.teams.title')}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="battle-library-pareto-btn"
+          className={button}
+          onClick={() => closeDrawerThenOpen(() => setParetoOpen(true))}
+        >
+          <BarChart3 size={15} />
+          <span>{t('telemetry.pareto.buttonLabel')}</span>
         </button>
   </>;
   const navigation = (
@@ -441,12 +481,14 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     !checkedEntries.length || state.blocked || state.loading || state.saving
                   }
                   onClick={() =>
-                    setDeleting({
-                      ids: checkedEntries.map((entry) => entry.id),
-                      name: checkedEntries
-                        .map((entry) => String(entry.data.autoskill_name || t('newName')))
-                        .join('、'),
-                    })
+                    closeDrawerThenOpen(() =>
+                      setDeleting({
+                        ids: checkedEntries.map((entry) => entry.id),
+                        name: checkedEntries
+                          .map((entry) => String(entry.data.autoskill_name || t('newName')))
+                          .join('、'),
+                      }),
+                    )
                   }
                 >
                   {t('deleteSelectedBattles', { count: checkedEntries.length })}
@@ -460,11 +502,13 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
               <button
                 type="button"
                 className={`${button} text-xs ${android ? 'justify-center' : ''}`}
-                onClick={() => {
-                  setNewCollectionName('');
-                  setNewCollectionDesc('');
-                  setShowCreateCollection(true);
-                }}
+                onClick={() =>
+                  closeDrawerThenOpen(() => {
+                    setNewCollectionName('');
+                    setNewCollectionDesc('');
+                    setShowCreateCollection(true);
+                  })
+                }
               >
                 <FolderPlus size={13} />
                 <span>
@@ -476,7 +520,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
               <button
                 type="button"
                 className={`${button} text-xs ${android ? 'justify-center' : ''}`}
-                onClick={() => setRepoModalState({ mode: 'subscribe' })}
+                onClick={() => closeDrawerThenOpen(() => setRepoModalState({ mode: 'subscribe' }))}
               >
                 <GitBranch size={13} />
                 <span>{t('ugc.collections.subscribeRepo')}</span>
@@ -484,7 +528,9 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
               <button
                 type="button"
                 className={`${button} text-xs ${android ? 'col-span-2 justify-center' : ''}`}
-                onClick={() => setPlazaState({ tab: 'browse' })}
+                onClick={() =>
+                  closeDrawerThenOpen(() => setPlazaState({ kind: 'party', tab: 'browse' }))
+                }
               >
                 <Globe size={13} />
                 <span>{t('ugc.collections.communityPlaza')}</span>
@@ -878,7 +924,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
               type="button"
               className={button}
               onClick={() =>
-                setPlazaState({ tab: 'publish', shareCollectionId: activeCollection.id })
+                setPlazaState({ kind: 'party', tab: 'publish', shareCollectionId: activeCollection.id })
               }
             >
               <Share2 size={13} />
@@ -976,7 +1022,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                   <button
                     type="button"
                     className={button}
-                    onClick={() => setPlazaState({ tab: 'browse' })}
+                    onClick={() => setPlazaState({ kind: 'party', tab: 'browse' })}
                   >
                     <Globe size={15} />
                     {t('ugc.collections.communityPlaza')}
@@ -1052,7 +1098,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     title={t('ugc.collections.shareParty')}
                     className="inline-flex h-10 w-10 sm:h-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary"
                     onClick={() =>
-                      setPlazaState({ tab: 'publish', sharePartyId: selected!.id })
+                      setPlazaState({ kind: 'party', tab: 'publish', sharePartyId: selected!.id })
                     }
                   >
                     <Share2 size={15} />
@@ -1092,6 +1138,27 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                 data={data}
                 onChanged={state.update}
                 onOpenSkills={openEditor}
+              />
+              <PartyNavigationPanel
+                key={`nav-${selected!.id}`}
+                entryId={selected!.id}
+                data={data}
+                onSearchPlaza={(qk, reg) =>
+                  setPlazaState({
+                    kind: 'navigation',
+                    tab: 'browse',
+                    initialQuery: qk,
+                    initialQuestKey: qk,
+                    initialRegion: reg,
+                  })
+                }
+                onOpenAuthoring={(params) =>
+                  setNavAuthoringState({
+                    entryMode: params.entryMode,
+                    questKey: params.questKey,
+                    region: params.region,
+                  })
+                }
               />
               <div className="space-y-4">
                 <BattleSettings key={selected!.id} data={data} onChanged={state.update} />
@@ -1325,7 +1392,9 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
         <Suspense fallback={null}>
           <LazyCollectionRepoSubscribeModal
             mode={repoModalState.mode}
+            kind={repoModalState.kind ?? 'party_collection'}
             initialUrl={repoModalState.initialUrl}
+            initialQuestKeyFilter={repoModalState.initialQuestKeyFilter}
             discussionUrl={repoModalState.discussionUrl}
             collectionId={repoModalState.collectionId}
             updatePreview={
@@ -1335,12 +1404,14 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
             }
             onClose={() => setRepoModalState(null)}
             onCompleted={(colId) => {
-              collectionsState.setActiveCollectionId(colId);
-              setUgcStatusMessage(
-                repoModalState.mode === 'subscribe'
-                  ? t('battleLibrary.repoSubscribed')
-                  : t('battleLibrary.repoUpdated'),
-              );
+              if ((repoModalState.kind ?? 'party_collection') === 'party_collection') {
+                collectionsState.setActiveCollectionId(colId);
+                setUgcStatusMessage(
+                  repoModalState.mode === 'subscribe'
+                    ? t('battleLibrary.repoSubscribed')
+                    : t('battleLibrary.repoUpdated'),
+                );
+              }
             }}
           />
         </Suspense>
@@ -1349,8 +1420,12 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
       {plazaState && (
         <Suspense fallback={null}>
           <LazyUgcPlazaModal
-            kind="party"
+            kind={plazaState.kind}
             initialTab={plazaState.tab}
+            initialQuery={plazaState.initialQuery}
+            initialQuestKey={plazaState.initialQuestKey}
+            initialRegion={plazaState.initialRegion}
+            initialPublishNavFilePath={plazaState.initialPublishNavFilePath}
             initialShareParty={
               plazaState.sharePartyId
                 ? state.library.entries.find((e) => e.id === plazaState.sharePartyId) ?? null
@@ -1366,8 +1441,42 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
             onSubscribePartyRepo={(repoRef: GitHubRepoRef, discussionUrl: string) => {
               setRepoModalState({
                 mode: 'subscribe',
+                kind: 'party_collection',
                 initialUrl: repoRef.canonicalUrl,
                 discussionUrl,
+              });
+            }}
+            onSubscribeNavigationRepo={(repoRef: GitHubRepoRef, discussionUrl: string) => {
+              setRepoModalState({
+                mode: 'subscribe',
+                kind: 'navigation_pack_collection',
+                initialUrl: repoRef.canonicalUrl,
+                initialQuestKeyFilter: plazaState.initialQuestKey ?? null,
+                discussionUrl,
+              });
+            }}
+            onInstalledNavigationPack={() => {
+              // User Story 1: close plaza and return immediately to the SAME party ready to auto-locate!
+              setPlazaState(null);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {navAuthoringState && (
+        <Suspense fallback={null}>
+          <LazyNavigationAuthoringModal
+            open={Boolean(navAuthoringState)}
+            initialEntryMode={navAuthoringState.entryMode}
+            initialRegion={navAuthoringState.region}
+            initialQuestKey={navAuthoringState.questKey ?? null}
+            onClose={() => setNavAuthoringState(null)}
+            onPublishExportedPack={(exported) => {
+              setNavAuthoringState(null);
+              setPlazaState({
+                kind: 'navigation',
+                tab: 'publish',
+                initialPublishNavFilePath: exported.outputZipPath,
               });
             }}
           />
@@ -1397,8 +1506,8 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
           onClose={() => setChaldeaTeamsOpen(false)}
           ariaLabel={t('laplace.teams.title')}
           zIndexClass="z-50"
-          backdropClassName="p-0 sm:p-4"
-          panelClassName="h-[100dvh] sm:h-[90vh] max-h-[100dvh] sm:max-h-[90vh] max-w-6xl rounded-none sm:rounded-2xl bg-bg-primary"
+          mobileVariant="sheet"
+          panelClassName="h-[92dvh] max-h-[92dvh] max-w-6xl bg-bg-primary sm:h-[90vh] sm:max-h-[90vh]"
         >
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <Suspense fallback={null}>
@@ -1428,6 +1537,16 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
               state.add(draft);
               setLaplaceReplayOpen(false);
             }}
+          />
+        </Suspense>
+      )}
+
+      {paretoOpen && (
+        <Suspense fallback={null}>
+          <LazyParetoComparisonModal
+            open={paretoOpen}
+            onClose={() => setParetoOpen(false)}
+            entries={state.library.entries}
           />
         </Suspense>
       )}

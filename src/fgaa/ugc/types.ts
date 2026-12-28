@@ -1,5 +1,12 @@
 import type { BattleEntry, FgaConfig } from '../battleLibrary';
 import type { LocalizationModule, LocalizationQuality } from '../chaldea/localization/types';
+import type {
+  NavCollectionIndex,
+  OnlineNavigationPackMeta,
+} from '../navigation/types';
+import type { UgcTelemetrySummary } from '../telemetry/types';
+
+export type { OnlineNavigationPackMeta, UgcTelemetrySummary };
 
 export type UgcRegion = 'cn' | 'jp' | 'tw' | 'na' | 'kr';
 
@@ -15,7 +22,8 @@ export type UgcExpectedRepoKind =
   | 'party_collection'
   | 'ai_skill_single'
   | 'ai_skill_directory'
-  | 'wiki_localization_repo';
+  | 'wiki_localization_repo'
+  | 'navigation_pack_collection';
 
 export type UgcStorageManifest =
   | {
@@ -72,6 +80,7 @@ export interface UgcSourceConfig {
   partyCategory: string;
   skillCategory: string;
   localizationCategory?: string;
+  navigationCategory?: string;
   enabled: boolean;
   readonly: boolean;
 }
@@ -99,13 +108,14 @@ export interface UgcTestSourceResult {
   categoryFound: boolean;
 }
 
-export type UgcDiscussionKind = 'party' | 'skill' | 'localization';
+export type UgcDiscussionKind = 'party' | 'skill' | 'localization' | 'navigation';
 export type UgcMarkerKind =
   | 'party'
   | 'collection'
   | 'skill'
   | 'servant_localization'
-  | 'localization_repo';
+  | 'localization_repo'
+  | 'navigation_pack';
 
 export interface OnlineServantLocalizationMeta {
   schemaVersion: 1;
@@ -154,6 +164,110 @@ export interface OnlineLocalizationRepoMeta {
   updatedAt: string;
 }
 
+export type UgcVerificationProfile =
+  | 'fast_0.9'
+  | 'standard_0.9'
+  | 'exhaustive_0.9';
+
+export interface UgcAssumedRequirements {
+  classBoardMin: Record<string, number>;
+  grandBoardMin: number;
+  usesCritLuck: boolean;
+  requiresOrderChange: boolean;
+}
+
+export interface UgcSimulationProof {
+  profile: UgcVerificationProfile;
+  sampleCount: number;
+  passRate: number;
+  execSafePassRate: number;
+  assumedRequirements: UgcAssumedRequirements;
+  planFingerprint: string;
+  proofDigest: string;
+}
+
+export interface UgcVerificationWaiver {
+  reason: 'unsupported_mechanic';
+  note?: string;
+}
+
+export interface UgcVerificationMeta {
+  schemaVersion: 1;
+  chaldeaDataVersion: string;
+  capabilityVersion: string;
+  simulationProof?: UgcSimulationProof | null;
+  waiver?: UgcVerificationWaiver | null;
+  telemetrySummary?: UgcTelemetrySummary | null;
+}
+
+export type LocalVerificationStatus =
+  | 'none'
+  | 'unverified_claim'
+  | 'waived_unverified'
+  | 'verified'
+  | 'fits_my_box'
+  | 'mismatch'
+  | 'stale';
+
+export interface LocalVerificationVerdict {
+  status: LocalVerificationStatus;
+  verifiedAt: string;
+  claimedPassRate?: number | null;
+  claimedExecSafePassRate?: number | null;
+  actualPassRate?: number | null;
+  actualExecSafePassRate?: number | null;
+  boxPassRate?: number | null;
+  mismatchReasons: string[];
+  chaldeaDataVersion?: string | null;
+  claimedChaldeaDataVersion?: string | null;
+  cachedKey: string;
+}
+
+export interface PublishVerificationGateResult {
+  canPublish: boolean;
+  mode: 'verified' | 'waived' | 'blocked';
+  blockReason?: 'not_verified' | 'pass_rate_zero' | 'invalid_config';
+  verificationMeta?: UgcVerificationMeta | null;
+}
+
+export type PartyBoxFitTier =
+  | 'ready'
+  | 'buildable_or_support'
+  | 'missing_core'
+  | 'unknown';
+
+export interface PartyBoxFitResult {
+  tier: PartyBoxFitTier;
+  missingServantIds: number[];
+  missingCeIds: number[];
+  upgradeableGaps: string[];
+  supportCoverable: boolean;
+  missingCount: number;
+}
+
+export type PlazaSortMode = 'box_smart' | 'default' | 'stability' | 'efficiency';
+
+export interface PlazaFilterOptions {
+  minPassRate95?: boolean;
+  excludeCritLuck?: boolean;
+  excludeMismatch?: boolean;
+  hideWaivedUnverified?: boolean;
+}
+
+export interface RankedPlazaItem<T> {
+  item: T;
+  boxFit: PartyBoxFitResult;
+  verificationStatus: LocalVerificationStatus;
+  verification: UgcVerificationMeta | null;
+  verdict: LocalVerificationVerdict | null;
+  effectivePassRate: number | null;
+  medianDurationSec: number | null;
+  supportHitRate: number | null;
+  amortizedSupportCostSec: number | null;
+  effectiveDurationSec: number | null;
+  usesCritLuck: boolean;
+}
+
 export interface OnlinePartyMeta {
   schemaVersion: 1;
   kind: 'fgaa.onlineParty';
@@ -167,6 +281,8 @@ export interface OnlinePartyMeta {
   servantIds: number[];
   craftEssenceIds: number[];
   hasConditionalBattle: boolean;
+  telemetrySummary?: UgcTelemetrySummary | null;
+  verification?: UgcVerificationMeta | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -181,7 +297,13 @@ export interface OnlinePartyCollectionMeta {
   tags: string[];
   itemCount: number;
   isRepoSubscription: boolean;
-  previewItems: Array<{ title: string; questId?: number | null; servantIds?: number[] }>;
+  previewItems: Array<{
+    title: string;
+    questId?: number | null;
+    servantIds?: number[];
+    craftEssenceIds?: number[];
+    verification?: UgcVerificationMeta | null;
+  }>;
   createdAt: string;
   updatedAt: string;
 }
@@ -237,6 +359,8 @@ export interface UgcDiscussionSummary {
     | 'skill'
     | 'servant_localization'
     | 'localization_repo'
+    | 'navigation_pack'
+    | 'navigation_collection'
     | 'unknown';
   region: string | null;
   tags: string[];
@@ -312,6 +436,9 @@ export interface GitHubRepoCollectionPreviewItem {
   title: string;
   notes?: string | null;
   tags: string[];
+  servantIds?: number[];
+  craftEssenceIds?: number[];
+  verification?: UgcVerificationMeta | null;
 }
 
 export interface GitHubRepoCollectionSummary {
@@ -377,10 +504,12 @@ export interface GitHubRepoInspectResult {
     | 'ai_skill_single'
     | 'ai_skill_directory'
     | 'wiki_localization_repo'
+    | 'navigation_pack_collection'
     | string;
   collectionSummary: GitHubRepoCollectionSummary | null;
   skillItems: GitHubRepoSkillInspectItem[];
   localizationRepoSummary?: GitHubRepoLocalizationSummary | null;
+  navigationCollectionIndex?: NavCollectionIndex | null;
   warnings: string[];
 }
 
@@ -392,6 +521,7 @@ export interface FetchedGitHubCollectionItem {
   remoteBlobSha: string;
   contentSha256: string;
   data: FgaConfig;
+  verification?: UgcVerificationMeta | null;
 }
 
 export interface FetchedGitHubCollection {
@@ -507,6 +637,7 @@ export interface ExportBundleEntryInput {
   notes?: string | null;
   tags?: string[];
   data: FgaConfig;
+  verification?: UgcVerificationMeta | null;
 }
 
 export interface ExportBundleResult {

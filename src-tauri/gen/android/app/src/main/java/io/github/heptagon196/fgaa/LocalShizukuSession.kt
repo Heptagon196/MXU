@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.view.Surface
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import java.util.concurrent.CountDownLatch
@@ -18,7 +19,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Manages the Shizuku UserService binder connection for [LocalShizukuService].
- * Never silently falls back to accessibility or MediaProjection on Binder death.
+ * Enforces bidirectional `linkToDeath` (both Shizuku->App and App->Shizuku) and never silently
+ * falls back to accessibility or MediaProjection on Binder death.
  */
 object LocalShizukuSession {
     private val processSession = java.util.UUID.randomUUID().toString()
@@ -29,6 +31,8 @@ object LocalShizukuSession {
     @Volatile private var state = "disconnected"
     @Volatile private var error = ""
     @Volatile private var remote: ILocalShizukuService? = null
+    private var remoteBinder: IBinder? = null
+    private var remoteDeath: IBinder.DeathRecipient? = null
     private var args: Shizuku.UserServiceArgs? = null
     private var connection: ServiceConnection? = null
     private var owner: Binder? = null
@@ -120,7 +124,7 @@ object LocalShizukuSession {
             .daemon(true)
             .processNameSuffix("fgaa_local_shizuku_$token")
             .tag("fgaa_local_shizuku_${processSession}_$token")
-            .version(1)
+            .version(6) // Task-stack invalidations, generation-stamped foreground observations, and mirror idle surface detach.
 
         var completed = false
         fun completeOnce(identity: JSONObject?, failure: String?) {
@@ -146,12 +150,23 @@ object LocalShizukuSession {
                         check(protocol == 1 && uid in listOf(0, 2000)) {
                             "Unexpected local Shizuku service identity (protocol=$protocol, uid=$uid)"
                         }
+                        val recipient = IBinder.DeathRecipient {
+                            main.post {
+                                if (token == epoch && remoteBinder === binder) {
+                                    disconnectInternal("Local Shizuku service process died; reconnect to continue")
+                                }
+                            }
+                        }
+                        runCatching { binder.linkToDeath(recipient, 0) }
                         main.post {
                             if (token == epoch) {
                                 remote = service
+                                remoteBinder = binder
+                                remoteDeath = recipient
                                 state = "connected"
                                 completeOnce(identity, null)
                             } else {
+                                runCatching { binder.unlinkToDeath(recipient, 0) }
                                 runCatching { service.destroy() }
                                 completeOnce(null, "Local Shizuku connection cancelled")
                             }
@@ -206,6 +221,13 @@ object LocalShizukuSession {
         epoch++
         val oldRemote = remote
         remote = null
+        val oldBinder = remoteBinder
+        val oldDeath = remoteDeath
+        remoteBinder = null
+        remoteDeath = null
+        if (oldBinder != null && oldDeath != null) {
+            runCatching { oldBinder.unlinkToDeath(oldDeath, 0) }
+        }
         val oldArgs = args
         val oldConnection = connection
         args = null
@@ -245,14 +267,55 @@ object LocalShizukuSession {
 
     fun startCapture(preferredTier: Int): JSONObject = JSONObject(call { it.startCapture(preferredTier) })
 
+    fun startCaptureWithSurface(
+        preferredTier: Int,
+        surface: Surface,
+        captureWidth: Int,
+        captureHeight: Int,
+    ): JSONObject = JSONObject(call { it.startCaptureWithSurface(preferredTier, surface, captureWidth, captureHeight) })
+
+    fun updateCaptureSurface(
+        generation: Long,
+        surface: Surface?,
+        captureWidth: Int,
+        captureHeight: Int,
+    ): JSONObject = JSONObject(call { it.updateCaptureSurface(generation, surface, captureWidth, captureHeight) })
+
+    fun setMirrorSurfaceAttached(
+        generation: Long,
+        attached: Boolean,
+        surface: Surface?,
+    ): JSONObject = JSONObject(call { it.setMirrorSurfaceAttached(generation, attached, surface) })
+
     fun stopCapture(generation: Long): JSONObject = JSONObject(call { it.stopCapture(generation) })
 
     fun status(): JSONObject = JSONObject(call { it.status() })
 
-    fun frame(generation: Long): VirtualFrame = call { service ->
+    fun frame(generation: Long, reusable: ByteArray? = null): VirtualFrame = call { service ->
         ParcelFileDescriptor.AutoCloseInputStream(service.frame(generation)).use {
-            VirtualFrame.read(it, generation)
+            VirtualFrame.read(it, generation, reusable)
         }
+    }
+
+    /**
+     * Single Binder RTT combining status snapshot + static-sequence check + conditional pipe transfer.
+     * Returns `(null, status)` when the frame sequence is unchanged (zero pipe transfer).
+     */
+    fun frameIfChanged(
+        generation: Long,
+        lastSequence: Long,
+        reusable: ByteArray? = null,
+    ): Pair<VirtualFrame?, JSONObject> = call { service ->
+        val outStatus = arrayOfNulls<String>(1)
+        val pfd = service.frameIfChanged(generation, lastSequence, outStatus)
+        val frame = pfd?.let { descriptor ->
+            ParcelFileDescriptor.AutoCloseInputStream(descriptor).use {
+                VirtualFrame.read(it, generation, reusable)
+            }
+        }
+        val statusJson = outStatus[0]?.takeIf { it.isNotBlank() }?.let(::JSONObject)
+            ?: JSONObject(service.status())
+        frame to statusJson
     }
 
     fun touch(generation: Long, args: LocalTouchArgs): JSONObject = JSONObject(
@@ -271,5 +334,13 @@ object LocalShizukuSession {
 
     fun cancelTouches(generation: Long): JSONObject = JSONObject(call { it.cancelTouches(generation) })
 
+    fun pressKey(generation: Long, keyCode: Int): JSONObject = JSONObject(call { it.pressKey(generation, keyCode) })
+
     fun grantOwnOverlayPermission(): JSONObject = JSONObject(call { it.grantOwnOverlayPermission() })
+
+    fun launchGame(packageName: String): JSONObject = JSONObject(call { it.launchGame(packageName) })
+
+    fun setForegroundObserver(observer: ILocalShizukuForegroundObserver?, targetPackage: String) {
+        call { it.setForegroundObserver(observer, targetPackage) }
+    }
 }

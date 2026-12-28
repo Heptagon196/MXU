@@ -2,16 +2,29 @@ package io.github.heptagon196.fgaa
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Path
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 
-/** Default-display input boundary. Observes window-state package changes only (no UI tree inspection). */
+/**
+ * Default-display input boundary.
+ * Observes window-state and interactive window changes only to track the active foreground
+ * application package on Display 0 (reads only root `packageName`, never inspects UI trees or text).
+ */
 class LocalInputService : AccessibilityService() {
     companion object { @Volatile var instance: LocalInputService? = null; private set }
     private val main = Handler(Looper.getMainLooper())
@@ -29,6 +42,43 @@ class LocalInputService : AccessibilityService() {
     private var draining = false
     private var releaseInFlight = false
     private val releaseWaiters = mutableListOf<(String?) -> Unit>()
+    private val activityLookupCache = object : LinkedHashMap<String, Boolean>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > 64
+    }
+    // All tracker and retry state is confined to the accessibility service's main looper.
+    private val foregroundTracker = AccessibilityForegroundTracker()
+    internal var gameWindowId: Int? = null
+        private set
+    internal var surfacePill: GameWindowPill? = null
+    private var checksRemaining = 0
+    private val postEventRecheckRunnable = Runnable {
+        checksRemaining--
+        syncForegroundFromInteractiveWindows(trigger = "post_event_recheck")
+    }
+    private var screenReceiverRegistered = false
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (LocalShizukuCapture.active() || LocalCaptureService.instance == null) return
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    RunControlsCoordinator.updateScreenPowerState(screenInteractive = false, screenLocked = true)
+                }
+                Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> {
+                    val interactive = runCatching {
+                        getSystemService(PowerManager::class.java)?.isInteractive ?: true
+                    }.getOrDefault(true)
+                    val locked = runCatching {
+                        getSystemService(KeyguardManager::class.java)?.isKeyguardLocked ?: false
+                    }.getOrDefault(false)
+                    if (interactive && !locked) {
+                        syncForegroundFromInteractiveWindows(resetTracker = false, trigger = "screen_unlock")
+                    } else {
+                        RunControlsCoordinator.updateScreenPowerState(screenInteractive = interactive, screenLocked = locked)
+                    }
+                }
+            }
+        }
+    }
 
     fun health() = app.tauri.plugin.JSObject().put("heldContacts", contacts.size)
         .put("pending", pending != null || draining).put("fault", fault ?: "")
@@ -36,16 +86,246 @@ class LocalInputService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        if (!screenReceiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    registerReceiver(screenReceiver, filter)
+                }
+                screenReceiverRegistered = true
+            }
+        }
         RunControlsCoordinator.registerAccessibilityHost(overlayHost)
+        val info = runCatching { serviceInfo }.getOrNull()
+        android.util.Log.i(
+            "FGAA",
+            "LocalInputService connected flags=${info?.flags ?: -1} eventTypes=${info?.eventTypes ?: -1}",
+        )
+        if (!LocalShizukuCapture.active() && LocalCaptureService.instance != null) {
+            syncForegroundFromInteractiveWindows(resetTracker = true, trigger = "service_connected")
+        }
     }
+
+    private fun isRegisteredActivity(pkg: String, cls: String): Boolean {
+        if (pkg.isEmpty() || cls.isEmpty() || !cls.contains('.')) return false
+        if (cls.startsWith("android.widget.") || cls.startsWith("android.view.") || cls.startsWith("android.app.")) {
+            return false
+        }
+        val key = "$pkg/$cls"
+        activityLookupCache[key]?.let { return it }
+        val resolved = runCatching {
+            packageManager.getActivityInfo(ComponentName(pkg, cls), 0)
+            true
+        }.getOrDefault(false)
+        activityLookupCache[key] = resolved
+        return resolved
+    }
+
+    private fun readRootPackageOnly(window: AccessibilityWindowInfo): String? {
+        val root = runCatching { window.root }.getOrNull() ?: return null
+        return try {
+            root.packageName?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        } finally {
+            if (Build.VERSION.SDK_INT < 33) {
+                @Suppress("DEPRECATION")
+                runCatching { root.recycle() }
+            }
+        }
+    }
+
+    private fun snapshotInteractiveWindows(rechecking: Boolean = false): List<OverlayVisibilityPolicy.ObservedA11yWindow> {
+        val rawWindows = runCatching { windows }.getOrNull().orEmpty()
+        val rect = Rect()
+        val result = ArrayList<OverlayVisibilityPolicy.ObservedA11yWindow>(rawWindows.size)
+        for (w in rawWindows) {
+            val displayId = if (Build.VERSION.SDK_INT >= 30) {
+                runCatching { w.displayId }.getOrDefault(Display.DEFAULT_DISPLAY)
+            } else {
+                Display.DEFAULT_DISPLAY
+            }
+            val type = w.type
+            val focused = w.isFocused
+            val active = w.isActive
+            val pip = if (Build.VERSION.SDK_INT >= 26) w.isInPictureInPictureMode else false
+            // Only query root packageName for Display-0 application windows (or focused system windows)
+            // to keep Binder overhead minimal and never inspect UI trees.
+            val pkg = if (displayId == Display.DEFAULT_DISPLAY &&
+                (type == AccessibilityWindowInfo.TYPE_APPLICATION ||
+                    (type == AccessibilityWindowInfo.TYPE_SYSTEM && focused))
+            ) {
+                readRootPackageOnly(w)
+            } else {
+                null
+            }
+            val title = if (type == AccessibilityWindowInfo.TYPE_SYSTEM && focused) w.title?.toString()?.trim() else null
+            rect.setEmpty()
+            runCatching { w.getBoundsInScreen(rect) }
+            if (Build.VERSION.SDK_INT >= 34 && surfacePill?.matchesPill(w.id, pkg, rect) == true) continue
+            result.add(
+                OverlayVisibilityPolicy.ObservedA11yWindow(
+                    id = w.id,
+                    type = type,
+                    displayId = displayId,
+                    layer = w.layer,
+                    isFocused = focused,
+                    isActive = active,
+                    isInPictureInPicture = pip,
+                    packageName = pkg,
+                    title = title,
+                    widthPx = rect.width().coerceAtLeast(0),
+                    heightPx = rect.height().coerceAtLeast(0),
+                    leftPx = rect.left,
+                    topPx = rect.top,
+                ),
+            )
+        }
+        // Some ROMs temporarily omit the app from getWindows() during rotation. Query only
+        // the active root's identity on a delayed retry. Never treat our overlay as an app.
+        val hasKnownFocus = result.any {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.displayId == 0 && it.isFocused && it.packageName != null
+        }
+        if (rechecking && !hasKnownFocus) {
+            val root = runCatching { rootInActiveWindow }.getOrNull() ?: return result
+            try {
+                val pkg = root.packageName?.toString()?.trim().orEmpty()
+                val id = root.windowId
+                val index = result.indexOfFirst { it.id == id }
+                if (index >= 0) {
+                    val window = result[index]
+                    if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION && window.packageName == null) {
+                        result[index] = window.copy(packageName = pkg)
+                    }
+                } else if (id >= 0 && OverlayVisibilityPolicy.isFgoPackage(pkg) &&
+                    result.none { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.displayId == 0 }
+                ) {
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        val active = runCatching { root.window }.getOrNull() ?: return result
+                        if (active.displayId != Display.DEFAULT_DISPLAY || active.isInPictureInPictureMode ||
+                            active.type != AccessibilityWindowInfo.TYPE_APPLICATION
+                        ) return result
+                    }
+                    result.add(OverlayVisibilityPolicy.ObservedA11yWindow(
+                        id, AccessibilityWindowInfo.TYPE_APPLICATION, isActive = true, packageName = pkg,
+                    ))
+                }
+            } finally {
+                if (Build.VERSION.SDK_INT < 33) {
+                    @Suppress("DEPRECATION")
+                    root.recycle()
+                }
+            }
+        }
+        return result
+    }
+
+    internal fun syncForegroundFromInteractiveWindows(
+        resetTracker: Boolean = false,
+        trigger: String = "sync",
+    ) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { syncForegroundFromInteractiveWindows(resetTracker, trigger) }
+            return
+        }
+        if (resetTracker) {
+            foregroundTracker.reset()
+            gameWindowId = null
+        }
+        val inactive = instance !== this || LocalShizukuCapture.active() || LocalCaptureService.instance == null
+        if (resetTracker || inactive) {
+            main.removeCallbacks(postEventRecheckRunnable)
+            checksRemaining = 0
+        }
+        if (!inactive) readForeground(null, trigger)
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        if (LocalShizukuCapture.active()) return
+        if (event == null || LocalShizukuCapture.active() || LocalCaptureService.instance == null) return
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> readForeground(null, "windows")
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> readForeground(event, "event")
+        }
+    }
+
+    private fun readForeground(event: AccessibilityEvent?, trigger: String) {
+        val interactive = runCatching {
+            getSystemService(PowerManager::class.java)?.isInteractive ?: true
+        }.getOrDefault(true)
+        val locked = runCatching {
+            getSystemService(KeyguardManager::class.java)?.isKeyguardLocked ?: false
+        }.getOrDefault(false)
+        if (locked || !interactive) {
+            main.removeCallbacks(postEventRecheckRunnable)
+            checksRemaining = 0
+            RunControlsCoordinator.updateScreenPowerState(interactive, locked)
+            return
+        }
+        val checking = trigger == "post_event_recheck"
+        val decision = if (event == null) {
+            foregroundTracker.onWindowsChanged(snapshotInteractiveWindows(rechecking = checking))
+        } else {
+            readWindowEvent(event) ?: return
+        }
+        val pkg = decision.resolvedPackage
+        val previousId = gameWindowId
+        gameWindowId = if (Build.VERSION.SDK_INT >= 34 && OverlayVisibilityPolicy.isFgoPackage(pkg)) {
+            val metrics = dimensions()
+            OverlayVisibilityPolicy.attachmentWindowId(
+                Build.VERSION.SDK_INT, foregroundTracker.confirmedWindow, pkg, metrics.widthPixels, metrics.heightPixels,
+            )
+        } else null
+        if (decision.shouldUpdate || pkg != RunControlsCoordinator.currentForegroundPackage()) {
+            android.util.Log.i("FGAA", "LocalInputService foreground -> '$pkg' ($trigger/${decision.reason})")
+        }
+        // Propagate unlock and explicit timeout clears even when the package hasn't changed.
+        RunControlsCoordinator.updateForegroundState(pkg, interactive, locked)
+        // Unity can replace its window without changing the foreground package.
+        if (previousId != gameWindowId && !decision.shouldUpdate) RunControlsCoordinator.refresh()
+        val retryAttach = RunControlsCoordinator.shouldShowForForeground() &&
+            !RunControlsCoordinator.isShowing() && !RunControlsCoordinator.isOverlayTemporarilyHidden() &&
+            !NativeFgaBridge.isOverlayHidden()
+        if (checking) {
+            if (retryAttach) RunControlsCoordinator.refresh()
+            if (checksRemaining == 0 && decision.recheck && OverlayVisibilityPolicy.isFgoPackage(pkg)) {
+                checksRemaining = 1 // Uncertainty began mid-burst. Keep checking until its deadline.
+            }
+            if (checksRemaining > 0) main.postDelayed(postEventRecheckRunnable, 280L)
+        } else if ((decision.recheck || retryAttach) && checksRemaining == 0) {
+            // Don't postpone a pending check as more events arrive during rotation.
+            checksRemaining = 4
+            main.postDelayed(postEventRecheckRunnable, 120L)
+        }
+    }
+
+    private fun readWindowEvent(event: AccessibilityEvent): AccessibilityForegroundTracker.Decision? {
         val pkg = event.packageName?.toString()?.trim().orEmpty()
         val cls = event.className?.toString()?.trim().orEmpty()
-        if (OverlayVisibilityPolicy.shouldIgnoreAccessibilityWindowEvent(packageName, pkg, cls)) return
-        RunControlsCoordinator.updateForegroundPackage(pkg)
+        val isFullScreen = event.isFullScreen
+        val windowId = event.windowId
+        val contentChangeTypes = event.contentChangeTypes
+        val lowerCls = cls.lowercase()
+        if (pkg == "com.android.systemui" && (lowerCls.contains("keyguard") || lowerCls.contains("bouncer"))) {
+            RunControlsCoordinator.updateScreenPowerState(screenInteractive = true, screenLocked = true)
+            return null
+        }
+        val known = if (!isFullScreen || pkg == packageName) isRegisteredActivity(pkg, cls) else null
+        return foregroundTracker.onWindowStateChanged(
+            eventPackage = pkg,
+            eventClass = cls,
+            windowId = windowId,
+            isFullScreen = isFullScreen,
+            isKnownActivity = known,
+            contentChangeTypes = contentChangeTypes,
+            interactiveWindows = snapshotInteractiveWindows(),
+            eventTimeMs = event.eventTime,
+        ).takeUnless { it.reason == "ignored_event" }
     }
+
     override fun onInterrupt() {
         NativeFgaBridge.stopActiveTask()
         finish("Accessibility service interrupted")
@@ -54,6 +334,12 @@ class LocalInputService : AccessibilityService() {
         // Revoke availability before stopping: a queued task may begin while
         // requestStop runs and must not bind to this departing service.
         if (instance === this) instance = null
+        main.removeCallbacks(postEventRecheckRunnable)
+        foregroundTracker.reset()
+        if (screenReceiverRegistered) {
+            runCatching { unregisterReceiver(screenReceiver) }
+            screenReceiverRegistered = false
+        }
         NativeFgaBridge.stopActiveTask()
         RunControlsCoordinator.unregisterAccessibilityHost(overlayHost)
         finish("Accessibility service disconnected")
@@ -313,7 +599,10 @@ class LocalInputService : AccessibilityService() {
     private fun dispatchProtected(description: GestureDescription, token: Long,
                                   callback: GestureResultCallback, accepted: () -> Unit = {}) {
         try {
-            RunControlsCoordinator.prepareGestureInput(description) {
+            RunControlsCoordinator.prepareGestureInput(
+                gesture = description,
+                onBlocked = { reason -> finish(reason, token) },
+            ) {
                 if (token == generation && pending != null && instance === this) {
                     try {
                         if (dispatchGesture(description, callback, main)) accepted()

@@ -3,7 +3,12 @@ import { useTranslation } from 'react-i18next';
 import { formButtonClass, formInputClass } from '../FormControls';
 import { AndroidPrivilegeSettings } from '@/fgaa/AndroidPrivilegeSettings';
 import { useAndroidServerStore } from '@/stores/androidServerStore';
-import { orchestrateVirtualShizukuConnect } from '@/fgaa/androidConnection';
+import {
+  VIRTUAL_DISPLAY_RESOLUTION_STORAGE_KEY,
+  isPresetVirtualDisplayResolution,
+  orchestrateVirtualShizukuConnect,
+  resolveVirtualDisplayResolution,
+} from '@/fgaa/androidConnection';
 
 export function AndroidVirtualSetup({
   disabled,
@@ -23,10 +28,11 @@ export function AndroidVirtualSetup({
   const failed = useAndroidServerStore((s) => s.gamesFailed);
   const setPackageName = useAndroidServerStore((s) => s.setPackageName);
   const refreshInstalledGames = useAndroidServerStore((s) => s.refreshInstalledGames);
-  const [resolution, setResolution] = useState(() => {
-    const saved = localStorage.getItem('fgaa-android-display-mode');
-    return saved === '1280x720' || saved === '1920x1080' ? saved : 'auto';
-  });
+  const [resolution, setResolution] = useState(() =>
+    resolveVirtualDisplayResolution(localStorage.getItem(VIRTUAL_DISPLAY_RESOLUTION_STORAGE_KEY)),
+  );
+  const normalizedResolution = resolveVirtualDisplayResolution(resolution);
+  const isCustomResolution = !isPresetVirtualDisplayResolution(normalizedResolution);
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
@@ -77,16 +83,22 @@ export function AndroidVirtualSetup({
         <span>{t('virtualConnection.resolution')}</span>
         <select
           className={`${formInputClass} w-full`}
-          value={resolution}
+          value={normalizedResolution}
           disabled={disabled || active}
           onChange={(event) => {
-            setResolution(event.target.value);
-            localStorage.setItem('fgaa-android-display-mode', event.target.value);
+            const next = resolveVirtualDisplayResolution(event.target.value);
+            setResolution(next);
+            localStorage.setItem(VIRTUAL_DISPLAY_RESOLUTION_STORAGE_KEY, next);
           }}
         >
+          <option value="1280x720">{t('virtualConnection.resolutionPreset720p')}</option>
+          <option value="1920x1080">{t('virtualConnection.resolutionPreset1080p')}</option>
           <option value="auto">{t('virtualConnection.matchDevice')}</option>
-          <option value="1280x720">1280 × 720</option>
-          <option value="1920x1080">1920 × 1080</option>
+          {isCustomResolution && (
+            <option value={normalizedResolution}>
+              {normalizedResolution.replace('x', ' × ')}
+            </option>
+          )}
         </select>
       </label>
       <div className="flex flex-wrap gap-2">

@@ -10,7 +10,6 @@ import {
   Unplug,
   Maximize2,
   Copy,
-  X,
   Wifi,
   WifiOff,
   CheckCircle,
@@ -24,12 +23,13 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useAppStore } from '@/stores/appStore';
+import { useBattleStore } from '@/fgaa/battleStore';
 import { maaService } from '@/services/maaService';
 import { preservesTaskRun } from '@/utils/taskErrors';
 import { buildTaskOptionSummary } from '@/services/telemetryService';
 import { collectPasswordPlaintextsFromRunnableTasks } from '@/utils/passwordOptionValues';
 import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
-import { ModalPortal, useModalFocusTrap } from './ui/Modal';
+import { ModalBody, ModalDialog, ModalHeader } from './ui/Modal';
 import { FrameRateSelector, getFrameInterval } from './FrameRateSelector';
 import { resolveI18nText } from '@/services/contentResolver';
 import { loggers, generateTaskPipelineOverride } from '@/utils';
@@ -62,10 +62,17 @@ interface InstanceCardProps {
   instanceId: string;
   instanceName: string;
   isActive: boolean;
+  automationVisible: boolean;
   onSelect: () => void;
 }
 
-function InstanceCard({ instanceId, instanceName, isActive, onSelect }: InstanceCardProps) {
+function InstanceCard({
+  instanceId,
+  instanceName,
+  isActive,
+  automationVisible,
+  onSelect,
+}: InstanceCardProps) {
   const { t } = useTranslation();
   const {
     instances,
@@ -106,7 +113,6 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   const [screenshot, setScreenshot] = useState<Blob | null>(null);
   const screenshotUrl = useObjectUrl(screenshot);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const fullscreenRef = useRef<HTMLDivElement>(null);
   const instanceButtonRef = useRef<HTMLButtonElement>(null);
   const isStarting = !!instanceStarting[instanceId];
   const [isStopping, setIsStopping] = useState(false);
@@ -324,6 +330,11 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             return;
           }
 
+          // Issue #24: Reload fresh battle-library.json from disk if externally modified before building task snapshots.
+          if (projectInterface?.name === 'FGAA') {
+            await useBattleStore.getState().reloadFromDiskIfChanged().catch(() => false);
+          }
+
           const taskConfigs: TaskConfig[] = runnableTasks.map(
             ({ selectedTask, taskDef, specialTask }) => {
               const taskDisplayName =
@@ -480,20 +491,11 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
 
   useScreenshotStream(
     instanceId,
-    isConnected && isStreaming,
+    isConnected && isStreaming && automationVisible,
     getFrameInterval(screenshotFrameRate),
     captureFrame,
     setScreenshot,
   );
-
-  useModalFocusTrap({
-    active: isFullscreen && !!screenshotUrl,
-    containerRef: fullscreenRef,
-    onEscape: () => {
-      // 预览内的右键菜单会自行处理本次 Escape。
-      if (!menuState.isOpen) setIsFullscreen(false);
-    },
-  });
 
   // 保存截图
   const saveScreenshot = useCallback(async () => {
@@ -642,7 +644,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             {/* 流状态指示器 */}
             {isStreaming && (
               <div className="absolute top-2 right-2 flex items-center gap-1 px-1.5 py-0.5 bg-success rounded text-on-accent text-xs">
-                <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
+                <span className="w-1.5 h-1.5 bg-current rounded-full" />
                 LIVE
               </div>
             )}
@@ -788,10 +790,10 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         </div>
       </div>
 
-      {/* 运行中动画边框 */}
+      {/* 运行中静态边框高亮（避免长跑期间 60 FPS animate-pulse 持续唤醒 WebView2 合成器） */}
       {taskStatus === 'Running' && (
         <div className="absolute inset-0 pointer-events-none">
-          <div className="absolute inset-0 rounded-xl border-2 border-green-500/50 animate-pulse" />
+          <div className="absolute inset-0 rounded-xl border-2 border-success/60" />
         </div>
       )}
     </div>
@@ -806,61 +808,58 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       )}
 
       {/* 全屏模态框 */}
-      {isFullscreen && screenshotUrl && (
-        <ModalPortal>
-          <div
-            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-8"
-            onClick={() => setIsFullscreen(false)}
-          >
-            {/* 卡片容器 */}
-            <div
-              ref={fullscreenRef}
-              role="dialog"
-              aria-modal="true"
-              aria-label={instanceName}
-              className="mxu-overlay-surface relative bg-bg-secondary rounded-xl border border-border shadow-2xl max-w-[90vw] max-h-[90vh] flex flex-col overflow-hidden"
-              onClick={(e) => e.stopPropagation()}
-              onContextMenu={handleContextMenu}
-            >
-              {/* 卡片标题栏 */}
-              <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-bg-tertiary/50">
-                <div className="flex items-center gap-2">
-                  <Monitor className="w-4 h-4 text-text-secondary" />
-                  <span className="text-sm font-medium text-text-primary">{instanceName}</span>
-                  {/* 流模式指示器 */}
-                  {isStreaming && (
-                    <div className="flex items-center gap-1 px-2 py-0.5 bg-success rounded text-on-accent text-xs ml-2">
-                      <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
-                      LIVE
-                    </div>
-                  )}
-                </div>
-                <button
-                  onClick={() => setIsFullscreen(false)}
-                  className="p-1.5 rounded-md hover:bg-bg-hover text-text-secondary hover:text-text-primary transition-colors"
-                  title={t('screenshot.exitFullscreen')}
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              {/* 图片内容区 */}
-              <div className="p-4 bg-bg-primary flex items-center justify-center overflow-auto">
-                <img
-                  src={screenshotUrl}
-                  alt="Screenshot"
-                  className="max-w-full max-h-[calc(90vh-80px)] object-contain rounded-md"
-                />
-              </div>
-            </div>
-          </div>
-        </ModalPortal>
-      )}
+      <ModalDialog
+        open={isFullscreen && Boolean(screenshotUrl)}
+        onClose={() => setIsFullscreen(false)}
+        closeOnBackdrop={!menuState.isOpen}
+        onEscape={() => {
+          // 优先关闭预览内的右键菜单，第二次按 Escape 再退出全屏预览。
+          if (menuState.isOpen) {
+            hideMenu();
+            return;
+          }
+          setIsFullscreen(false);
+        }}
+        ariaLabel={instanceName}
+        zIndexClass="z-[1500]"
+        backdropClassName="p-4 sm:p-8"
+        panelClassName="max-w-[90vw] max-h-[90vh]"
+        onPanelContextMenu={handleContextMenu}
+      >
+        <ModalHeader
+          title={instanceName}
+          icon={<Monitor className="h-4 w-4" />}
+          badge={
+            isStreaming ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-success px-2 py-0.5 text-[11px] font-medium text-on-accent">
+                <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                LIVE
+              </span>
+            ) : undefined
+          }
+          onClose={() => setIsFullscreen(false)}
+          closeLabel={t('screenshot.exitFullscreen')}
+          closeTitle={t('screenshot.exitFullscreen')}
+        />
+        <ModalBody className="flex items-center justify-center bg-bg-primary p-4">
+          {screenshotUrl && (
+            <img
+              src={screenshotUrl}
+              alt="Screenshot"
+              className="max-h-[calc(90vh-80px)] max-w-full rounded-md object-contain"
+            />
+          )}
+        </ModalBody>
+      </ModalDialog>
     </>
   );
 }
 
-export function DashboardView() {
+export function DashboardView({
+  automationVisible = true,
+}: {
+  automationVisible?: boolean;
+} = {}) {
   const { t } = useTranslation();
   const { instances, activeInstanceId, openInstance } = useAppStore();
 
@@ -1004,6 +1003,7 @@ export function DashboardView() {
                   instanceId={instance.id}
                   instanceName={instance.name}
                   isActive={instance.id === activeInstanceId}
+                  automationVisible={automationVisible}
                   onSelect={() => openInstance(instance.id)}
                 />
               ))}

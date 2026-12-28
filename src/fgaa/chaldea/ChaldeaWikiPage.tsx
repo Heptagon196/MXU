@@ -1,7 +1,20 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  AlertTriangle,
   ArrowDownUp,
+  Check,
+  ChevronDown,
   ChevronRight,
   CloudDownload,
   Filter,
@@ -11,8 +24,10 @@ import {
   Layers,
   List,
   Loader2,
+  MoreHorizontal,
   Package,
   RefreshCw,
+  RotateCcw,
   Search,
   Shirt,
   Sparkles,
@@ -20,8 +35,6 @@ import {
   UserRound,
   X,
 } from 'lucide-react';
-import { ModalDialog } from '@/components/ui/Modal';
-import { settingsSelectClass } from '@/components/settings/SettingsPrimitives';
 import { FgoAssetImage } from '../FgoAssetImage';
 import {
   ALL_WIKI_DATA_REGIONS,
@@ -38,25 +51,46 @@ import {
 import type { WikiDetailTarget } from './WikiDetailViews';
 import {
   MAIN_CLASS_FILTER_ORDER,
-  MOONCELL_ATTRIBUTE_OPTIONS,
-  MOONCELL_GENDER_OPTIONS,
-  MOONCELL_OTHER_TRAIT_OPTIONS,
-  MOONCELL_PERSONALITY_OPTIONS,
-  MOONCELL_POLICY_OPTIONS,
-  battleTraitOptionLabel,
   cardMeta,
   ceCategoryLabel,
   classFilterShortLabel,
   classNameDisplay,
   formatBytes,
+  formatNumericStat,
   itemCategoryLabel,
   matchesLocalizedEntityQuery,
+  npCardShortLabel,
   npTypeLabel,
   pickLocalizedEntityName,
   rarityFrameClass,
   rarityTextClass,
 } from './wikiHelpers';
-import { useShellNavigationStore, type ChaldeaSubRoute } from '../shellNavigationStore';
+import {
+  EMPTY_SERVANT_PANEL_FILTERS,
+  buildAppliedPanelSummary,
+  clonePanelFilters,
+  countActivePanelFilters,
+  filterAndSortServants,
+  hasAnyServantFilter,
+  removePanelFilterChip,
+  resolveServantDisplayMeta,
+  type AppliedPanelChip,
+  type ServantPanelFilters,
+  type ServantQuickFilters,
+  type ServantSortKey,
+} from './servantListLogic';
+import {
+  ServantTraitFilterModal,
+  type ServantTraitAdvancedSnapshot,
+} from './ServantTraitFilterModal';
+import { parseTraitExprCompact } from './wikiTraitExpr';
+import { ServantDesktopTable } from './ServantDesktopTable';
+import {
+  useShellNavigationStore,
+  type ChaldeaSubRoute,
+  type MobileSubHeaderMenu,
+  type MobileSubHeaderTocAction,
+} from '../shellNavigationStore';
 import { markStartup } from '../startupMetrics';
 import { useBattleStore } from '../battleStore';
 import { useWikiLocalizationStore } from './localization/useWikiLocalizationStore';
@@ -121,7 +155,14 @@ function WikiLazyFallback() {
 }
 
 type WikiTab = ChaldeaSubRoute;
-type SortKey = 'no' | 'rarity' | 'atk' | 'hp';
+type DetailHeaderAction = { label: string; onClick: () => void; disabled?: boolean };
+type ListDetailKind = 'servant' | 'craftEssence' | 'item' | 'mysticCode' | 'commandCode';
+
+interface PendingFilterModalReturn {
+  draft: ServantPanelFilters;
+  traitSearch: string;
+  scrollTop: number;
+}
 
 const PAGE_STEP = 48;
 
@@ -139,6 +180,385 @@ function wikiSectionForTab(tab: WikiTab): WikiIndexSection | null {
     default:
       return null;
   }
+}
+
+function computeIsMobileLandscape(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.innerWidth > window.innerHeight && window.innerHeight <= 520;
+}
+
+function captureFirstVisibleItemKey(container: HTMLElement | null): string | null {
+  if (!container) return null;
+  const containerRect = container.getBoundingClientRect();
+  if (containerRect.height <= 0) return null;
+  const stickyHeader = container.querySelector<HTMLElement>(
+    '[data-testid="servant-desktop-table-header"]',
+  );
+  const topThreshold =
+    containerRect.top + (stickyHeader ? stickyHeader.getBoundingClientRect().height + 4 : 0);
+  const items = container.querySelectorAll<HTMLElement>('[data-wiki-item-key]');
+  for (const el of items) {
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    if (rect.bottom > topThreshold + 4) {
+      return el.dataset.wikiItemKey ?? null;
+    }
+  }
+  return null;
+}
+
+function findItemByKey(container: HTMLElement | null, key: string): HTMLElement | null {
+  if (!container || !key) return null;
+  const items = container.querySelectorAll<HTMLElement>('[data-wiki-item-key]');
+  for (const el of items) {
+    if (el.dataset.wikiItemKey === key) return el;
+  }
+  return null;
+}
+
+function ServantSortMenu({
+  sortKey,
+  sortDesc,
+  android,
+  onSelectField,
+  onSelectDirection,
+  closeSignal,
+}: {
+  sortKey: ServantSortKey;
+  sortDesc: boolean;
+  android: boolean;
+  onSelectField: (key: ServantSortKey) => void;
+  onSelectDirection: (desc: boolean) => void;
+  closeSignal: number;
+}) {
+  const { t } = useTranslation('fgaa');
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const fieldOptions: Array<{ key: ServantSortKey; label: string }> = useMemo(
+    () => [
+      { key: 'no', label: t('wiki.sort.no', '编号') },
+      { key: 'rarity', label: t('wiki.sort.rarity', '星级') },
+      { key: 'atk', label: t('wiki.sort.atk', 'ATK') },
+      { key: 'hp', label: t('wiki.sort.hp', 'HP') },
+    ],
+    [t],
+  );
+
+  const activeFieldLabel =
+    fieldOptions.find((f) => f.key === sortKey)?.label ?? t('wiki.sort.no', '编号');
+  const dirArrow = sortDesc ? '↓' : '↑';
+  const currentLabel = `${activeFieldLabel} ${dirArrow}`;
+
+  useEffect(() => {
+    setOpen(false);
+  }, [closeSignal]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [open]);
+
+  const handleMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = menuRef.current
+      ? Array.from(
+          menuRef.current.querySelectorAll<HTMLButtonElement>('button[role="menuitemradio"]'),
+        )
+      : [];
+    if (items.length === 0) return;
+    const currentIndex = items.findIndex((el) => el === document.activeElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      items[(currentIndex + 1 + items.length) % items.length]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(currentIndex - 1 + items.length) % items.length]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  };
+
+  return (
+    <div ref={rootRef} className="relative shrink-0">
+      <button
+        ref={triggerRef}
+        type="button"
+        data-testid="wiki-sort-menu-btn"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={t('wiki.sort.menuAria', {
+          defaultValue: '排序方式：{{current}}',
+          current: currentLabel,
+        })}
+        title={t('wiki.sort.menuAria', {
+          defaultValue: '排序方式：{{current}}',
+          current: currentLabel,
+        })}
+        onClick={() => setOpen((v) => !v)}
+        className={`inline-flex ${android ? 'h-10 min-w-[40px] gap-0.5 px-2' : 'h-9 gap-1 px-2.5'} items-center rounded-xl border text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          open
+            ? 'border-accent bg-accent/12 text-accent'
+            : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+        }`}
+      >
+        <ArrowDownUp size={14} aria-hidden="true" className="shrink-0 text-accent" />
+        <span className="whitespace-nowrap font-mono tabular-nums">{currentLabel}</span>
+        <ChevronDown
+          size={12}
+          aria-hidden="true"
+          className={`shrink-0 text-text-muted transition-transform ${open ? 'rotate-180' : ''}`}
+        />
+      </button>
+
+      {open && (
+        <div
+          ref={menuRef}
+          role="menu"
+          aria-label={t('wiki.sort.label', '排序')}
+          data-testid="wiki-sort-menu-popover"
+          onKeyDown={handleMenuKeyDown}
+          className="mxu-overlay-surface absolute right-0 top-full z-30 mt-1.5 w-44 rounded-xl border border-border bg-bg-secondary p-1.5 shadow-lg"
+        >
+          <div className="px-2 py-1 text-[11px] font-semibold text-text-muted">
+            {t('wiki.sort.label', '排序')}
+          </div>
+          {fieldOptions.map((opt) => {
+            const active = sortKey === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active}
+                data-testid={`wiki-sort-field-${opt.key}`}
+                onClick={() => {
+                  onSelectField(opt.key);
+                  setOpen(false);
+                }}
+                className={`flex w-full ${android ? 'min-h-[40px]' : 'min-h-[32px]'} items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  active
+                    ? 'bg-accent/12 font-semibold text-accent'
+                    : 'text-text-primary hover:bg-bg-hover'
+                }`}
+              >
+                <span className="truncate">{opt.label}</span>
+                {active && (
+                  <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px]">
+                    <span>{dirArrow}</span>
+                    <Check size={13} aria-hidden="true" />
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
+          <div role="separator" className="my-1 border-t border-border/70" />
+
+          <div className="px-2 py-1 text-[11px] font-semibold text-text-muted">
+            {t('wiki.sort.direction', '排序方向')}
+          </div>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={sortDesc}
+            data-testid="wiki-sort-dir-desc"
+            onClick={() => {
+              onSelectDirection(true);
+              setOpen(false);
+            }}
+            className={`flex w-full ${android ? 'min-h-[40px]' : 'min-h-[32px]'} items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              sortDesc
+                ? 'bg-accent/12 font-semibold text-accent'
+                : 'text-text-primary hover:bg-bg-hover'
+            }`}
+          >
+            <span>{t('wiki.sort.descShort', '降序')} ↓</span>
+            {sortDesc && <Check size={13} aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={!sortDesc}
+            data-testid="wiki-sort-dir-asc"
+            onClick={() => {
+              onSelectDirection(false);
+              setOpen(false);
+            }}
+            className={`flex w-full ${android ? 'min-h-[40px]' : 'min-h-[32px]'} items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              !sortDesc
+                ? 'bg-accent/12 font-semibold text-accent'
+                : 'text-text-primary hover:bg-bg-hover'
+            }`}
+          >
+            <span>{t('wiki.sort.ascShort', '升序')} ↑</span>
+            {!sortDesc && <Check size={13} aria-hidden="true" />}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LandscapeMoreMenu({
+  showViewToggle,
+  viewMode,
+  onToggleViewMode,
+  locPendingUpdateCount,
+  locSyncing,
+  onOpenLocDrawer,
+  closeSignal,
+}: {
+  showViewToggle: boolean;
+  viewMode: 'list' | 'grid';
+  onToggleViewMode: () => void;
+  locPendingUpdateCount: number;
+  locSyncing: boolean;
+  onOpenLocDrawer: () => void;
+  closeSignal: number;
+}) {
+  const { t } = useTranslation('fgaa');
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    setOpen(false);
+  }, [closeSignal]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [open]);
+
+  return (
+    <div ref={rootRef} className="relative shrink-0">
+      <button
+        ref={triggerRef}
+        type="button"
+        data-testid="wiki-landscape-more-btn"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={t('wiki.actions.moreActions', '更多操作')}
+        title={t('wiki.actions.moreActions', '更多操作')}
+        onClick={() => setOpen((v) => !v)}
+        className={`relative inline-flex h-10 w-10 items-center justify-center rounded-xl border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          open || locPendingUpdateCount > 0
+            ? 'border-accent bg-accent/12 text-accent'
+            : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+        }`}
+      >
+        <MoreHorizontal size={16} aria-hidden="true" />
+        {locPendingUpdateCount > 0 && (
+          <span
+            aria-hidden="true"
+            className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent"
+          />
+        )}
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          aria-label={t('wiki.actions.moreActions', '更多操作')}
+          data-testid="wiki-landscape-more-menu"
+          className="mxu-overlay-surface absolute right-0 top-full z-30 mt-1.5 w-48 rounded-xl border border-border bg-bg-secondary p-1.5 shadow-lg"
+        >
+          {showViewToggle && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="wiki-view-toggle-btn"
+              onClick={() => {
+                onToggleViewMode();
+                setOpen(false);
+              }}
+              className="flex min-h-[40px] w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-text-primary transition hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              {viewMode === 'list' ? (
+                <Grid2x2 size={15} aria-hidden="true" className="shrink-0 text-text-secondary" />
+              ) : (
+                <List size={15} aria-hidden="true" className="shrink-0 text-text-secondary" />
+              )}
+              <span className="truncate">
+                {viewMode === 'list'
+                  ? t('wiki.view.switchToGrid', '切换网格视图')
+                  : t('wiki.view.switchToList', '切换列表视图')}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="wiki-open-localization-drawer-btn"
+            onClick={() => {
+              setOpen(false);
+              onOpenLocDrawer();
+            }}
+            className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-text-primary transition hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <Globe
+                size={15}
+                aria-hidden="true"
+                className={locSyncing ? 'shrink-0 animate-spin text-accent' : 'shrink-0 text-accent'}
+              />
+              <span className="truncate">{t('wikiLoc.toolbar.communityLoc')}</span>
+            </span>
+            {locPendingUpdateCount > 0 && (
+              <span
+                data-testid="wiki-loc-update-badge"
+                className="shrink-0 rounded-full bg-accent px-1.5 text-[10px] font-bold text-on-accent"
+              >
+                {locPendingUpdateCount}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function ChaldeaWikiPage({
@@ -163,6 +583,7 @@ export function ChaldeaWikiPage({
   const wikiIndex = useChaldeaDataStore((s) => s.wikiIndex);
   const loadedSections = useChaldeaDataStore((s) => s.loadedSections);
   const loadingSections = useChaldeaDataStore((s) => s.loadingSections);
+  const sectionErrors = useChaldeaDataStore((s) => s.sectionErrors);
   const ensureSection = useChaldeaDataStore((s) => s.ensureSection);
   const wikiRegion = useChaldeaDataStore((s) => s.wikiRegion);
   const setWikiRegion = useChaldeaDataStore((s) => s.setWikiRegion);
@@ -171,6 +592,18 @@ export function ChaldeaWikiPage({
   const refreshIndex = useChaldeaDataStore((s) => s.refreshIndex);
 
   const locMergedIndex = useWikiLocalizationStore((s) => s.mergedIndex);
+  const communityServantEntries = useMemo<
+    Record<string, { nameCn?: string; modules?: readonly unknown[] }>
+  >(() => {
+    const out: Record<string, { nameCn?: string; modules?: readonly unknown[] }> = {};
+    for (const [key, entry] of Object.entries(locMergedIndex.servants)) {
+      out[key] = {
+        nameCn: entry.nameCn ?? undefined,
+        modules: entry.modules,
+      };
+    }
+    return out;
+  }, [locMergedIndex.servants]);
   const locPendingUpdateCount = useWikiLocalizationStore((s) => s.pendingUpdateCount);
   const locSyncing = useWikiLocalizationStore((s) => s.syncing);
   const loadLocConfig = useWikiLocalizationStore((s) => s.loadConfig);
@@ -178,12 +611,16 @@ export function ChaldeaWikiPage({
   const [locDrawerOpen, setLocDrawerOpen] = useState(false);
   const prevChaldeaDataVersionRef = useRef<number | null>(null);
 
+  const [isMobileLandscape, setIsMobileLandscape] = useState<boolean>(() =>
+    android ? computeIsMobileLandscape() : false,
+  );
+
   // Auto-load compiled Wiki index as soon as background/boot sync marks data ready.
   useEffect(() => {
-    if (status.ready && !wikiIndex) {
+    if (status.ready && !wikiIndex && !loadingSections.core && !sectionErrors.core) {
       void refreshIndex();
     }
-  }, [status.ready, wikiIndex, refreshIndex]);
+  }, [status.ready, wikiIndex, loadingSections.core, sectionErrors.core, refreshIndex]);
 
   // Load localization index & schedule 15s delayed startup check once Wiki index is ready (§4.3 #1).
   useEffect(() => {
@@ -216,26 +653,38 @@ export function ChaldeaWikiPage({
   const [tab, setTab] = useState<WikiTab>(chaldeaRoute);
   const [laplaceSubTab, setLaplaceSubTab] = useState<'search' | 'sandbox'>('search');
   const addBattleEntry = useBattleStore((s) => s.add);
-  const [search, setSearch] = useState('');
+
+  // Keep per-tab search terms so switching categories never unexpectedly clears queries.
+  const [searchByTab, setSearchByTab] = useState<Record<WikiTab, string>>({
+    servants: '',
+    craftEssences: '',
+    items: '',
+    mysticCodes: '',
+    commandCodes: '',
+    laplace: '',
+  });
+  const search = searchByTab[tab] ?? '';
+
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [filterOpen, setFilterOpen] = useState(false);
+  const [pendingFilterReturn, setPendingFilterReturn] = useState<PendingFilterModalReturn | null>(
+    null,
+  );
 
   // Servant quick filters (Class icon bar + Rarity/Card bar)
   const [svtRarity, setSvtRarity] = useState<number | null>(null);
   const [svtClassId, setSvtClassId] = useState<number | null>(null);
   const [svtNpCard, setSvtNpCard] = useState<number | null>(null);
-  const [svtNpType, setSvtNpType] = useState<string | null>(null);
-  const [sortKey, setSortKey] = useState<SortKey>('no');
+  const [panelFilters, setPanelFilters] = useState<ServantPanelFilters>(() =>
+    clonePanelFilters(EMPTY_SERVANT_PANEL_FILTERS),
+  );
+  const [sortKey, setSortKey] = useState<ServantSortKey>('no');
   const [sortDesc, setSortDesc] = useState(true);
 
-  // Mooncell Battle-Trait Filter Modal states (non-overlapping with quick bars)
-  const [selGenders, setSelGenders] = useState<number[]>([]);
-  const [selPolicies, setSelPolicies] = useState<number[]>([]);
-  const [selPersonalities, setSelPersonalities] = useState<number[]>([]);
-  const [selAttributes, setSelAttributes] = useState<number[]>([]);
-  const [selOtherTraits, setSelOtherTraits] = useState<number[]>([]);
-  const [traitMatchAll, setTraitMatchAll] = useState(false);
-  const [traitInvert, setTraitInvert] = useState(false);
+  const quickFilters = useMemo<ServantQuickFilters>(
+    () => ({ rarity: svtRarity, classId: svtClassId, npCard: svtNpCard }),
+    [svtRarity, svtClassId, svtNpCard],
+  );
 
   // CE & Item filters
   const [ceRarity, setCeRarity] = useState<number | null>(null);
@@ -244,65 +693,369 @@ export function ChaldeaWikiPage({
 
   // Navigation stack for rich cross-linked details (Servant -> Material -> Servant -> Bond CE...)
   const [detailStack, setDetailStack] = useState<WikiDetailTarget[]>([]);
+  const detailStackRef = useRef(detailStack);
+  detailStackRef.current = detailStack;
   const activeDetail = detailStack.length > 0 ? detailStack[detailStack.length - 1] : null;
   const hasDetailOpen = activeDetail !== null;
+  const hasDetailOpenRef = useRef(hasDetailOpen);
+  hasDetailOpenRef.current = hasDetailOpen;
+  const filterOpenRef = useRef(filterOpen);
+  filterOpenRef.current = filterOpen;
 
-  useLayoutEffect(() => {
-    if (!hasDetailOpen && listScrollRef.current) {
-      listScrollRef.current.scrollTop = savedListScrollTopRef.current;
-    }
-  }, [hasDetailOpen]);
-  const [detailRightAction, setDetailRightAction] = useState<
-    { label: string; onClick: () => void; disabled?: boolean } | undefined
-  >(undefined);
-  const [detailTitleOverride, setDetailTitleOverride] = useState<string | undefined>(undefined);
+  // Per-stack dynamic titles, actions, menus, and TOC triggers so layers never clobber each other
+  const [detailTitleOverrides, setDetailTitleOverrides] = useState<Record<number, string>>({});
+  const [detailRightActionByIdx, setDetailRightActionByIdx] = useState<
+    Record<number, DetailHeaderAction | undefined>
+  >({});
+  const [detailRightMenuByIdx, setDetailRightMenuByIdx] = useState<
+    Record<number, MobileSubHeaderMenu | undefined>
+  >({});
+  const [detailTocActionByIdx, setDetailTocActionByIdx] = useState<
+    Record<number, MobileSubHeaderTocAction | undefined>
+  >({});
 
-  useEffect(() => {
-    setDetailRightAction(undefined);
-    setDetailTitleOverride(undefined);
-  }, [activeDetail]);
+  const clearDetailHeaderState = useCallback(() => {
+    setDetailTitleOverrides({});
+    setDetailRightActionByIdx({});
+    setDetailRightMenuByIdx({});
+    setDetailTocActionByIdx({});
+  }, []);
 
-  // Progressive rendering count
+  const updateStackTitleOverride = useCallback((idx: number, title: string | undefined) => {
+    setDetailTitleOverrides((prev) => {
+      const trimmed = title?.trim() || undefined;
+      if (trimmed === undefined) {
+        if (!(idx in prev)) return prev;
+        const next = { ...prev };
+        delete next[idx];
+        return next;
+      }
+      if (prev[idx] === trimmed) return prev;
+      return { ...prev, [idx]: trimmed };
+    });
+  }, []);
+
+  const updateStackAction = useCallback((idx: number, action: DetailHeaderAction | undefined) => {
+    setDetailRightActionByIdx((prev) => {
+      if (action === undefined) {
+        if (!(idx in prev)) return prev;
+        const next = { ...prev };
+        delete next[idx];
+        return next;
+      }
+      if (prev[idx] === action) return prev;
+      return { ...prev, [idx]: action };
+    });
+  }, []);
+
+  const updateStackMenu = useCallback((idx: number, menu: MobileSubHeaderMenu | undefined) => {
+    setDetailRightMenuByIdx((prev) => {
+      if (menu === undefined) {
+        if (!(idx in prev)) return prev;
+        const next = { ...prev };
+        delete next[idx];
+        return next;
+      }
+      if (prev[idx] === menu) return prev;
+      return { ...prev, [idx]: menu };
+    });
+  }, []);
+
+  const updateStackTocAction = useCallback(
+    (idx: number, tocAction: MobileSubHeaderTocAction | undefined) => {
+      setDetailTocActionByIdx((prev) => {
+        if (tocAction === undefined) {
+          if (!(idx in prev)) return prev;
+          const next = { ...prev };
+          delete next[idx];
+          return next;
+        }
+        if (prev[idx] === tocAction) return prev;
+        return { ...prev, [idx]: tocAction };
+      });
+    },
+    [],
+  );
+
+  // Referentially stable per-index callbacks to prevent child useEffect churn
+  const stackTitleHandlersRef = useRef<Map<number, (title: string | undefined) => void>>(new Map());
+  const getStackTitleHandler = useCallback(
+    (idx: number) => {
+      let fn = stackTitleHandlersRef.current.get(idx);
+      if (!fn) {
+        fn = (title: string | undefined) => updateStackTitleOverride(idx, title);
+        stackTitleHandlersRef.current.set(idx, fn);
+      }
+      return fn;
+    },
+    [updateStackTitleOverride],
+  );
+
+  const stackActionHandlersRef = useRef<Map<number, (a: DetailHeaderAction | undefined) => void>>(
+    new Map(),
+  );
+  const getStackActionHandler = useCallback(
+    (idx: number) => {
+      let fn = stackActionHandlersRef.current.get(idx);
+      if (!fn) {
+        fn = (action: DetailHeaderAction | undefined) => updateStackAction(idx, action);
+        stackActionHandlersRef.current.set(idx, fn);
+      }
+      return fn;
+    },
+    [updateStackAction],
+  );
+
+  const stackMenuHandlersRef = useRef<Map<number, (m: MobileSubHeaderMenu | undefined) => void>>(
+    new Map(),
+  );
+  const getStackMenuHandler = useCallback(
+    (idx: number) => {
+      let fn = stackMenuHandlersRef.current.get(idx);
+      if (!fn) {
+        fn = (menu: MobileSubHeaderMenu | undefined) => updateStackMenu(idx, menu);
+        stackMenuHandlersRef.current.set(idx, fn);
+      }
+      return fn;
+    },
+    [updateStackMenu],
+  );
+
+  const stackTocHandlersRef = useRef<
+    Map<number, (a: MobileSubHeaderTocAction | undefined) => void>
+  >(new Map());
+  const getStackTocHandler = useCallback(
+    (idx: number) => {
+      let fn = stackTocHandlersRef.current.get(idx);
+      if (!fn) {
+        fn = (tocAction: MobileSubHeaderTocAction | undefined) =>
+          updateStackTocAction(idx, tocAction);
+        stackTocHandlersRef.current.set(idx, fn);
+      }
+      return fn;
+    },
+    [updateStackTocAction],
+  );
+
+  // Progressive rendering, scroll restoration, anchor preservation & focus restoration
   const [visibleCount, setVisibleCount] = useState(PAGE_STEP);
+  const [scrollResetSeq, setScrollResetSeq] = useState(0);
+  const [anchorRestoreSeq, setAnchorRestoreSeq] = useState(0);
+  const [menuCloseSignal, setMenuCloseSignal] = useState(0);
+
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const classStripRef = useRef<HTMLDivElement | null>(null);
   const savedListScrollTopRef = useRef(0);
+  const lastOpenedItemKeyRef = useRef<string | null>(null);
+  const firstVisibleItemKeyRef = useRef<string | null>(null);
+  const pendingAnchorKeyRef = useRef<string | null>(null);
+  const prevHasDetailOpenRef = useRef(false);
+  const scrollCaptureRafRef = useRef<number | null>(null);
+
+  const triggerListReset = useCallback(() => {
+    setVisibleCount(PAGE_STEP);
+    savedListScrollTopRef.current = 0;
+    firstVisibleItemKeyRef.current = null;
+    pendingAnchorKeyRef.current = null;
+    setScrollResetSeq((n) => n + 1);
+  }, []);
+
+  // Reset list scroll position to top strictly when query/filter/sort resets occur.
+  useLayoutEffect(() => {
+    if (scrollResetSeq === 0) return;
+    if (listScrollRef.current) {
+      listScrollRef.current.scrollTop = 0;
+    }
+  }, [scrollResetSeq]);
+
+  // Restore exact scroll position & keyboard focus when returning from detail stack to list.
+  useLayoutEffect(() => {
+    const wasOpen = prevHasDetailOpenRef.current;
+    prevHasDetailOpenRef.current = hasDetailOpen;
+    if (wasOpen && !hasDetailOpen) {
+      const container = listScrollRef.current;
+      if (container) {
+        container.scrollTop = savedListScrollTopRef.current;
+      }
+      if (!filterOpenRef.current && lastOpenedItemKeyRef.current && container) {
+        const target = findItemByKey(container, lastOpenedItemKeyRef.current);
+        if (target) {
+          target.focus({ preventScroll: true });
+        }
+      }
+    }
+  }, [hasDetailOpen]);
+
+  // Keep the first visible item anchored near top on viewMode toggle or orientation/viewport resize.
+  useLayoutEffect(() => {
+    if (hasDetailOpen || !pendingAnchorKeyRef.current) return;
+    const container = listScrollRef.current;
+    const key = pendingAnchorKeyRef.current;
+    pendingAnchorKeyRef.current = null;
+    if (!container || !key) return;
+    const target = findItemByKey(container, key);
+    if (!target) return;
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const stickyHeader = container.querySelector<HTMLElement>(
+      '[data-testid="servant-desktop-table-header"]',
+    );
+    const headerOffset = stickyHeader ? stickyHeader.getBoundingClientRect().height + 8 : 8;
+    const nextTop = Math.max(
+      0,
+      targetRect.top - containerRect.top + container.scrollTop - headerOffset,
+    );
+    container.scrollTop = nextTop;
+    savedListScrollTopRef.current = nextTop;
+    firstVisibleItemKeyRef.current = key;
+  }, [viewMode, isMobileLandscape, anchorRestoreSeq, hasDetailOpen]);
+
+  // Track compact mobile landscape + viewport rotation/resize anchor preservation.
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    let lastWidth = window.innerWidth;
+    let lastHeight = window.innerHeight;
+    const handleViewportChange = () => {
+      const nextWidth = window.innerWidth;
+      const nextHeight = window.innerHeight;
+      const orientationFlipped = (lastWidth > lastHeight) !== (nextWidth > nextHeight);
+      const significantWidthChange = Math.abs(nextWidth - lastWidth) >= 40;
+      lastWidth = nextWidth;
+      lastHeight = nextHeight;
+
+      if (android) {
+        setIsMobileLandscape(computeIsMobileLandscape());
+      }
+      if (
+        (orientationFlipped || significantWidthChange) &&
+        !hasDetailOpenRef.current &&
+        (listScrollRef.current?.scrollTop ?? 0) > 0 &&
+        firstVisibleItemKeyRef.current
+      ) {
+        pendingAnchorKeyRef.current = firstVisibleItemKeyRef.current;
+        setAnchorRestoreSeq((n) => n + 1);
+      }
+    };
+    window.addEventListener('resize', handleViewportChange);
+    window.addEventListener('orientationchange', handleViewportChange);
+    return () => {
+      window.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('orientationchange', handleViewportChange);
+    };
+  }, [android]);
+
+  // Cleanup pending scroll rAF on unmount.
+  useEffect(() => {
+    return () => {
+      if (scrollCaptureRafRef.current !== null) {
+        cancelAnimationFrame(scrollCaptureRafRef.current);
+      }
+    };
+  }, []);
+
+  // Auto-scroll active class icon into view when class selection or layout changes.
+  useEffect(() => {
+    if (tab !== 'servants' || hasDetailOpen) return;
+    const strip = classStripRef.current;
+    if (!strip) return;
+    const targetId = svtClassId === null ? 'all' : String(svtClassId);
+    const btn = strip.querySelector<HTMLElement>(`[data-class-filter-id="${targetId}"]`);
+    if (btn && typeof btn.scrollIntoView === 'function') {
+      btn.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'auto' });
+    }
+  }, [tab, svtClassId, isMobileLandscape, hasDetailOpen]);
+
+  // Close transient dropdown popovers when entering details, modal, or switching modes.
+  useEffect(() => {
+    setMenuCloseSignal((n) => n + 1);
+  }, [tab, hasDetailOpen, filterOpen, isMobileLandscape]);
 
   // Sync external drawer navigation (`chaldeaRoute`) into local tab
   useEffect(() => {
     setTab(chaldeaRoute);
     if (!useShellNavigationStore.getState().pendingWikiTarget) {
       setDetailStack([]);
+      clearDetailHeaderState();
+      setPendingFilterReturn(null);
     }
-  }, [chaldeaRoute]);
+  }, [chaldeaRoute, clearDetailHeaderState]);
 
   // Consume deep-link jumps from AI Assistant or other pages (e.g. Servant/CE/Item detail or search)
   useEffect(() => {
     if (!pendingWikiTarget) return;
+    const targetTab: WikiTab = pendingWikiTarget.route ?? tab;
     if (pendingWikiTarget.route) {
       setTab(pendingWikiTarget.route);
     }
     if (pendingWikiTarget.search !== undefined) {
-      setSearch(pendingWikiTarget.search);
-      setVisibleCount(PAGE_STEP);
+      setSearchByTab((prev) => ({ ...prev, [targetTab]: pendingWikiTarget.search ?? '' }));
+      triggerListReset();
     }
-    if (pendingWikiTarget.detail) {
+    if (pendingWikiTarget.traitFilter) {
       prewarmWikiDetailViews();
+      clearDetailHeaderState();
+      setPendingFilterReturn(null);
+      const traitNameMap = new Map<number, string>();
+      for (const entry of wikiIndex?.traitCatalog ?? []) {
+        traitNameMap.set(entry.id, entry.name);
+      }
+      const parsedExpr = pendingWikiTarget.traitFilter.exprCompact
+        ? parseTraitExprCompact(pendingWikiTarget.traitFilter.exprCompact, (id) =>
+            traitNameMap.get(id),
+          )
+        : null;
+      setDetailStack([
+        {
+          kind: 'traitFilter',
+          expr: parsedExpr,
+          ...(pendingWikiTarget.traitFilter.title
+            ? { title: pendingWikiTarget.traitFilter.title }
+            : {}),
+        },
+      ]);
+    } else if (pendingWikiTarget.detail) {
+      prewarmWikiDetailViews();
+      clearDetailHeaderState();
+      setPendingFilterReturn(null);
       setDetailStack([pendingWikiTarget.detail]);
     } else if (pendingWikiTarget.route || pendingWikiTarget.search !== undefined) {
       setDetailStack([]);
+      clearDetailHeaderState();
+      setPendingFilterReturn(null);
     }
     clearPendingWikiTarget();
-  }, [pendingWikiTarget, clearPendingWikiTarget]);
+  }, [
+    pendingWikiTarget,
+    clearPendingWikiTarget,
+    tab,
+    triggerListReset,
+    clearDetailHeaderState,
+    wikiIndex,
+  ]);
 
   const activeTabSection = wikiSectionForTab(tab);
   // Lazily fetch domain section chunks (craftEssences / items / misc) on demand when switching tabs.
   useEffect(() => {
     if (!activeTabSection) return;
     if (!status.ready && !wikiIndex) return;
-    if (loadedSections[activeTabSection]) return;
+    if (
+      loadedSections[activeTabSection] ||
+      loadingSections[activeTabSection] ||
+      sectionErrors[activeTabSection]
+    ) {
+      return;
+    }
     void ensureSection(activeTabSection);
-  }, [activeTabSection, status.ready, wikiIndex, loadedSections, ensureSection]);
+  }, [
+    activeTabSection,
+    status.ready,
+    wikiIndex,
+    loadedSections,
+    loadingSections,
+    sectionErrors,
+    ensureSection,
+  ]);
 
   // Ensure cross-linked detail jumps (e.g. Servant -> Bond CE / Material) hydrate their section for header titles.
   useEffect(() => {
@@ -315,101 +1068,214 @@ export function ChaldeaWikiPage({
           : activeDetail.kind === 'mysticCode' || activeDetail.kind === 'commandCode'
             ? 'misc'
             : null;
-    if (needed && !loadedSections[needed]) {
+    if (needed && !loadedSections[needed] && !loadingSections[needed] && !sectionErrors[needed]) {
       void ensureSection(needed);
     }
-  }, [activeDetail, status.ready, wikiIndex, loadedSections, ensureSection]);
+  }, [
+    activeDetail,
+    status.ready,
+    wikiIndex,
+    loadedSections,
+    loadingSections,
+    sectionErrors,
+    ensureSection,
+  ]);
 
-  const handleSwitchTab = (next: WikiTab) => {
-    setTab(next);
-    setSearch('');
-    setFilterOpen(false);
-    setDetailStack([]);
-    setVisibleCount(PAGE_STEP);
-    setChaldeaRoute(next);
-  };
+  const handleSearchChange = useCallback(
+    (nextValue: string) => {
+      setSearchByTab((prev) => (prev[tab] === nextValue ? prev : { ...prev, [tab]: nextValue }));
+      triggerListReset();
+    },
+    [tab, triggerListReset],
+  );
+
+  const handleSwitchTab = useCallback(
+    (next: WikiTab) => {
+      setTab(next);
+      setFilterOpen(false);
+      setPendingFilterReturn(null);
+      setDetailStack([]);
+      clearDetailHeaderState();
+      triggerListReset();
+      setChaldeaRoute(next);
+    },
+    [clearDetailHeaderState, triggerListReset, setChaldeaRoute],
+  );
 
   const openDetail = useCallback((target: WikiDetailTarget) => {
     setDetailStack((prev) => [...prev, target]);
   }, []);
 
+  const openDetailFromList = useCallback(
+    (kind: ListDetailKind, id: number) => {
+      lastOpenedItemKeyRef.current = `${kind}:${id}`;
+      savedListScrollTopRef.current =
+        listScrollRef.current?.scrollTop ?? savedListScrollTopRef.current;
+      prewarmWikiDetailViews();
+      openDetail({ kind, id });
+    },
+    [openDetail],
+  );
+
   const popDetail = useCallback(() => {
-    setDetailStack((prev) => prev.slice(0, -1));
+    const current = detailStackRef.current;
+    if (current.length === 0) return;
+    const poppedIdx = current.length - 1;
+    const popped = current[poppedIdx];
+    setDetailStack(current.slice(0, -1));
+    setDetailTitleOverrides((prev) => {
+      if (!(poppedIdx in prev)) return prev;
+      const next = { ...prev };
+      delete next[poppedIdx];
+      return next;
+    });
+    setDetailRightActionByIdx((prev) => {
+      if (!(poppedIdx in prev)) return prev;
+      const next = { ...prev };
+      delete next[poppedIdx];
+      return next;
+    });
+    setDetailRightMenuByIdx((prev) => {
+      if (!(poppedIdx in prev)) return prev;
+      const next = { ...prev };
+      delete next[poppedIdx];
+      return next;
+    });
+    setDetailTocActionByIdx((prev) => {
+      if (!(poppedIdx in prev)) return prev;
+      const next = { ...prev };
+      delete next[poppedIdx];
+      return next;
+    });
+    if (popped.kind === 'traitFilter' && popped.returnToFilterModal) {
+      setFilterOpen(true);
+    }
   }, []);
 
-  // Resolve active detail title for Mobile TopBar
-  const activeDetailTitle = useMemo(() => {
-    if (!activeDetail || !wikiIndex) return '';
-    switch (activeDetail.kind) {
-      case 'servant': {
-        const s = wikiIndex.servants.find((x) => x.id === activeDetail.id);
-        return (s && pickLocalizedEntityName(s, displayLang)) || t('wiki.detailTitle.servant', '从者详情');
-      }
-      case 'craftEssence': {
-        const c = wikiIndex.craftEssences.find((x) => x.id === activeDetail.id);
-        return (c && pickLocalizedEntityName(c, displayLang)) || t('wiki.detailTitle.craftEssence', '礼装详情');
-      }
-      case 'item': {
-        const i = wikiIndex.items.find((x) => x.id === activeDetail.id);
-        return (i && pickLocalizedEntityName(i, displayLang)) || t('wiki.detailTitle.item', '素材详情');
-      }
-      case 'mysticCode': {
-        const m = wikiIndex.mysticCodes.find((x) => x.id === activeDetail.id);
-        return (m && pickLocalizedEntityName(m, displayLang)) || t('wiki.detailTitle.mysticCode', '魔术礼装');
-      }
-      case 'commandCode': {
-        const c = wikiIndex.commandCodes.find((x) => x.id === activeDetail.id);
-        return (c && pickLocalizedEntityName(c, displayLang)) || t('wiki.detailTitle.commandCode', '指令纹章');
-      }
-      case 'traitFilter':
-        return activeDetail.title
-          ? t('wiki.detailTitle.traitWithTitle', {
-              defaultValue: '特性 · {{title}}',
-              title: activeDetail.title,
-            })
-          : t('wiki.detailTitle.traitFilter', '特性筛选');
-    }
-  }, [activeDetail, wikiIndex, displayLang, t]);
+  const handleTraitJump = useCallback(
+    (link: { expr: TraitExprNode; title: string }) => {
+      openDetail({
+        kind: 'traitFilter',
+        expr: link.expr,
+        title: link.title,
+      });
+    },
+    [openDetail],
+  );
 
-  // Register mobile sub-header for Android hardware Back & TopBar back button (+ right-side AI translate action)
+  // Resolve display title for any detail stack entry (respecting dynamic overrides & community names)
+  const resolveDetailEntryTitle = useCallback(
+    (entry: WikiDetailTarget, idx: number): string => {
+      const override = detailTitleOverrides[idx]?.trim();
+      if (override) return override;
+      switch (entry.kind) {
+        case 'servant': {
+          const s = wikiIndex?.servants.find((x) => x.id === entry.id);
+          if (s) {
+            return resolveServantDisplayMeta(s, displayLang, communityServantEntries).displayName;
+          }
+          return t('wiki.detailTitle.servant', '从者详情');
+        }
+        case 'craftEssence': {
+          const c = wikiIndex?.craftEssences.find((x) => x.id === entry.id);
+          return (
+            (c && pickLocalizedEntityName(c, displayLang)) ||
+            t('wiki.detailTitle.craftEssence', '礼装详情')
+          );
+        }
+        case 'item': {
+          const i = wikiIndex?.items.find((x) => x.id === entry.id);
+          return (
+            (i && pickLocalizedEntityName(i, displayLang)) ||
+            t('wiki.detailTitle.item', '素材详情')
+          );
+        }
+        case 'mysticCode': {
+          const m = wikiIndex?.mysticCodes.find((x) => x.id === entry.id);
+          return (
+            (m && pickLocalizedEntityName(m, displayLang)) ||
+            t('wiki.detailTitle.mysticCode', '魔术礼装')
+          );
+        }
+        case 'commandCode': {
+          const c = wikiIndex?.commandCodes.find((x) => x.id === entry.id);
+          return (
+            (c && pickLocalizedEntityName(c, displayLang)) ||
+            t('wiki.detailTitle.commandCode', '指令纹章')
+          );
+        }
+        case 'traitFilter':
+          return entry.title
+            ? t('wiki.detailTitle.traitWithTitle', {
+                defaultValue: '特性 · {{title}}',
+                title: entry.title,
+              })
+            : t('wiki.detailTitle.traitFilter', '特性筛选');
+      }
+    },
+    [detailTitleOverrides, wikiIndex, displayLang, communityServantEntries, t],
+  );
+
+  const backLabelForIndex = useCallback(
+    (idx: number): string => {
+      if (idx <= 0) {
+        return t('wiki.actions.backToList', '返回列表');
+      }
+      const prevEntry = detailStack[idx - 1];
+      if (!prevEntry) {
+        return t('wiki.actions.backToList', '返回列表');
+      }
+      return t('wiki.actions.backToTarget', {
+        defaultValue: '返回{{target}}',
+        target: resolveDetailEntryTitle(prevEntry, idx - 1),
+      });
+    },
+    [detailStack, resolveDetailEntryTitle, t],
+  );
+
+  const topDetailIdx = detailStack.length - 1;
+  const activeDetailTitle =
+    activeDetail && topDetailIdx >= 0 ? resolveDetailEntryTitle(activeDetail, topDetailIdx) : '';
+  const activeBackAriaLabel =
+    activeDetail && topDetailIdx >= 0 ? backLabelForIndex(topDetailIdx) : undefined;
+  const activeDetailRightMenu =
+    topDetailIdx >= 0 ? detailRightMenuByIdx[topDetailIdx] : undefined;
+  const activeDetailRightAction =
+    topDetailIdx >= 0 ? detailRightActionByIdx[topDetailIdx] : undefined;
+  const activeDetailTocAction =
+    topDetailIdx >= 0 ? detailTocActionByIdx[topDetailIdx] : undefined;
+
+  // Register mobile sub-header for Android hardware Back, contextual back aria-label, TOC icon & grouped actions menu
   useEffect(() => {
     const headerId = 'chaldea-wiki-detail';
     if (android && active && activeDetail) {
       pushMobileSubHeader({
         id: headerId,
         depth: 10,
-        title: detailTitleOverride || activeDetailTitle || t('wiki.detailTitle.fallback', '图鉴详情'),
+        title: activeDetailTitle || t('wiki.detailTitle.fallback', '图鉴详情'),
         onBack: popDetail,
-        rightAction: detailRightAction,
+        backAriaLabel: activeBackAriaLabel,
+        tocAction: activeDetailTocAction,
+        rightAction: activeDetailRightMenu ? undefined : activeDetailRightAction,
+        rightMenu: activeDetailRightMenu,
       });
       return () => removeMobileSubHeader(headerId);
     }
     removeMobileSubHeader(headerId);
     return undefined;
-  }, [android, active, activeDetail, activeDetailTitle, detailTitleOverride, detailRightAction, popDetail, pushMobileSubHeader, removeMobileSubHeader, t]);
-
-  // Reset pagination when filters/search/tab change
-  useEffect(() => {
-    setVisibleCount(PAGE_STEP);
   }, [
-    tab,
-    search,
-    svtRarity,
-    svtClassId,
-    svtNpCard,
-    svtNpType,
-    selGenders,
-    selPolicies,
-    selPersonalities,
-    selAttributes,
-    selOtherTraits,
-    traitMatchAll,
-    traitInvert,
-    sortKey,
-    sortDesc,
-    ceRarity,
-    ceCategory,
-    itemCategory,
+    android,
+    active,
+    activeDetail,
+    activeDetailTitle,
+    activeBackAriaLabel,
+    activeDetailTocAction,
+    activeDetailRightAction,
+    activeDetailRightMenu,
+    popDetail,
+    pushMobileSubHeader,
+    removeMobileSubHeader,
+    t,
   ]);
 
   // Resolve official class icons from playable servants for the dedicated Class Icon Bar
@@ -418,7 +1284,6 @@ export function ChaldeaWikiPage({
     const iconByClass = new Map<number, string>();
     for (const s of wikiIndex.servants) {
       if (s.collectionNo <= 0 || !s.classIcon) continue;
-      // Prefer gold (4★/5★) icon when available so the class bar looks uniform & crisp
       if (!iconByClass.has(s.classId) || s.rarity >= 4) {
         iconByClass.set(s.classId, s.classIcon);
       }
@@ -440,107 +1305,15 @@ export function ChaldeaWikiPage({
   // Filtered lists
   const filteredServants = useMemo<WikiServantSummary[]>(() => {
     if (!wikiIndex) return [];
-    const q = search.trim().toLowerCase();
-    const activeClassEntry =
-      svtClassId !== null
-        ? MAIN_CLASS_FILTER_ORDER.find((c) => c.id === svtClassId)
-        : undefined;
-    const activeClassIds = activeClassEntry
-      ? activeClassEntry.matchIds ?? [activeClassEntry.id]
-      : svtClassId !== null
-        ? [svtClassId]
-        : null;
-
-    const list = wikiIndex.servants.filter((s) => {
-      // Hide unnumbered transformation/special forms (collectionNo === 0) and enemy-only records
-      if (s.collectionNo <= 0 || s.svtType === 'enemyCollectionDetail') return false;
-      if (svtRarity !== null && s.rarity !== svtRarity) return false;
-      if (activeClassIds !== null && !activeClassIds.includes(s.classId)) return false;
-      if (svtNpCard !== null && s.npCard !== svtNpCard) return false;
-      if (svtNpType !== null && s.npType !== svtNpType) return false;
-
-      const tIds = s.traitIds ?? [];
-      const hasTrait = (tid: number): boolean => {
-        if (tid === -2008) return !tIds.includes(2008); // EA不特攻
-        if (tid === -303) {
-          // 善/恶 其他（非善/中庸/恶，如狂、夏、花嫁等）
-          return !tIds.includes(303) && !tIds.includes(304) && !tIds.includes(305);
-        }
-        return tIds.includes(tid);
-      };
-
-      if (selGenders.length > 0) {
-        const gOk = selGenders.some((tid) => {
-          if (tIds.length > 0) return hasTrait(tid);
-          return (
-            (tid === 1 && s.gender === 'male') ||
-            (tid === 2 && s.gender === 'female') ||
-            (tid === 3 && s.gender === 'unknown')
-          );
-        });
-        if (!gOk) return false;
-      }
-
-      if (selPolicies.length > 0 && !selPolicies.some(hasTrait)) return false;
-      if (selPersonalities.length > 0 && !selPersonalities.some(hasTrait)) return false;
-
-      if (selAttributes.length > 0) {
-        const aOk = selAttributes.some((tid) => {
-          if (tIds.length > 0) return hasTrait(tid);
-          return (
-            (tid === 200 && s.attribute === 'sky') ||
-            (tid === 201 && s.attribute === 'earth') ||
-            (tid === 202 && s.attribute === 'human') ||
-            (tid === 203 && s.attribute === 'star') ||
-            (tid === 204 && s.attribute === 'beast')
-          );
-        });
-        if (!aOk) return false;
-      }
-
-      if (selOtherTraits.length > 0) {
-        const matched = traitMatchAll
-          ? selOtherTraits.every(hasTrait)
-          : selOtherTraits.some(hasTrait);
-        if (traitInvert ? matched : !matched) return false;
-      }
-
-      if (!q) return true;
-      const commName = locMergedIndex.servants[String(s.id)]?.nameCn?.toLowerCase() ?? '';
-      return (
-        matchesLocalizedEntityQuery(s, q) ||
-        (commName.length > 0 && commName.includes(q)) ||
-        String(s.collectionNo).includes(q) ||
-        String(s.id).includes(q)
-      );
+    return filterAndSortServants(wikiIndex.servants, {
+      search,
+      quick: quickFilters,
+      panel: panelFilters,
+      communityNames: communityServantEntries,
+      sortKey,
+      sortDesc,
     });
-    const dir = sortDesc ? -1 : 1;
-    return [...list].sort((a, b) => {
-      let cmp = 0;
-      if (sortKey === 'no') cmp = a.collectionNo - b.collectionNo;
-      else if (sortKey === 'rarity') cmp = a.rarity - b.rarity || a.collectionNo - b.collectionNo;
-      else if (sortKey === 'atk') cmp = a.atkMax - b.atkMax;
-      else if (sortKey === 'hp') cmp = a.hpMax - b.hpMax;
-      return cmp * dir;
-    });
-  }, [
-    wikiIndex,
-    search,
-    svtRarity,
-    svtClassId,
-    svtNpCard,
-    svtNpType,
-    selGenders,
-    selPolicies,
-    selPersonalities,
-    selAttributes,
-    selOtherTraits,
-    traitMatchAll,
-    traitInvert,
-    sortKey,
-    sortDesc,
-    locMergedIndex,
-  ]);
+  }, [wikiIndex, search, quickFilters, panelFilters, communityServantEntries, sortKey, sortDesc]);
 
   const filteredCes = useMemo<WikiCeSummary[]>(() => {
     if (!wikiIndex) return [];
@@ -566,10 +1339,7 @@ export function ChaldeaWikiPage({
     return wikiIndex.items.filter((i) => {
       if (itemCategory !== null && i.category !== itemCategory) return false;
       if (!q) return true;
-      return (
-        matchesLocalizedEntityQuery(i, q) ||
-        String(i.id).includes(q)
-      );
+      return matchesLocalizedEntityQuery(i, q) || String(i.id).includes(q);
     });
   }, [wikiIndex, search, itemCategory]);
 
@@ -595,12 +1365,13 @@ export function ChaldeaWikiPage({
             c.skillBrief.toLowerCase().includes(q) ||
             String(c.collectionNo).includes(q),
         );
-    return [...list].sort((a, b) => (sortDesc ? b.collectionNo - a.collectionNo : a.collectionNo - b.collectionNo));
+    return [...list].sort((a, b) =>
+      sortDesc ? b.collectionNo - a.collectionNo : a.collectionNo - b.collectionNo,
+    );
   }, [wikiIndex, search, sortDesc]);
 
   // Record startup mark as soon as first visible Wiki rows paint, and quietly prewarm the
-  // slim WikiDetailViews chunk during idle so touch users (Android, no hover) get zero JS parse
-  // stutter on their very first Servant tap.
+  // slim WikiDetailViews chunk during idle so touch users get zero JS parse stutter.
   useEffect(() => {
     if (!active || filteredServants.length === 0) return undefined;
     const frame = requestAnimationFrame(() => {
@@ -663,126 +1434,346 @@ export function ChaldeaWikiPage({
     return () => io.disconnect();
   }, [visibleCount, activeTotalCount, tab]);
 
-  const toggleIdInList = (list: number[], id: number): number[] =>
-    list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+  // Servant filter / sort / modal callbacks
+  const activePanelFilterCount = countActivePanelFilters(panelFilters);
+  const hasServantFilters = hasAnyServantFilter(quickFilters, panelFilters);
+  const appliedPanelSummary = useMemo(
+    () => buildAppliedPanelSummary(panelFilters, t),
+    [panelFilters, t],
+  );
 
-  const clearBattleTraitFilters = () => {
-    setSelGenders([]);
-    setSelPolicies([]);
-    setSelPersonalities([]);
-    setSelAttributes([]);
-    setSelOtherTraits([]);
-    setTraitMatchAll(false);
-    setTraitInvert(false);
-    setSvtNpType(null);
-  };
-
-  // Badge count on the search-bar Filter button reflects ONLY modal filters (battle traits / NP type)
-  const battleTraitFilterCount =
-    selGenders.length +
-    selPolicies.length +
-    selPersonalities.length +
-    selAttributes.length +
-    selOtherTraits.length +
-    (svtNpType !== null ? 1 : 0);
-
-  const activeFilterCount =
+  const ceFilterCount = [ceRarity, ceCategory].filter((x) => x !== null).length;
+  const activeFilterBadgeCount =
     tab === 'servants'
-      ? battleTraitFilterCount
+      ? activePanelFilterCount
       : tab === 'craftEssences'
-        ? [ceRarity, ceCategory].filter((x) => x !== null).length
-        : tab === 'items' && itemCategory !== null
-          ? 1
-          : 0;
+        ? ceFilterCount
+        : 0;
 
-  const hasAnyQuickSvtFilter = svtRarity !== null || svtClassId !== null || svtNpCard !== null;
+  const handleSelectSvtClass = useCallback(
+    (classId: number | null) => {
+      setSvtClassId((prev) => (prev === classId ? null : classId));
+      triggerListReset();
+    },
+    [triggerListReset],
+  );
 
-  const clearFilters = () => {
+  const handleClearSvtClass = useCallback(() => {
+    setSvtClassId((prev) => {
+      if (prev !== null) triggerListReset();
+      return null;
+    });
+  }, [triggerListReset]);
+
+  const handleToggleSvtRarity = useCallback(
+    (rarity: number) => {
+      setSvtRarity((prev) => (prev === rarity ? null : rarity));
+      triggerListReset();
+    },
+    [triggerListReset],
+  );
+
+  const handleToggleSvtNpCard = useCallback(
+    (cardId: number) => {
+      setSvtNpCard((prev) => (prev === cardId ? null : cardId));
+      triggerListReset();
+    },
+    [triggerListReset],
+  );
+
+  const handleApplyPanelFilters = useCallback(
+    (next: ServantPanelFilters, changed: boolean) => {
+      setFilterOpen(false);
+      setPendingFilterReturn(null);
+      if (changed) {
+        setPanelFilters(clonePanelFilters(next));
+        triggerListReset();
+      }
+    },
+    [triggerListReset],
+  );
+
+  const handleCloseFilterModal = useCallback(() => {
+    setFilterOpen(false);
+    setPendingFilterReturn(null);
+  }, []);
+
+  const handleOpenAdvancedFromModal = useCallback(
+    (snapshot: ServantTraitAdvancedSnapshot) => {
+      setPendingFilterReturn({
+        draft: clonePanelFilters(snapshot.draft),
+        traitSearch: snapshot.traitSearch,
+        scrollTop: snapshot.scrollTop,
+      });
+      setFilterOpen(false);
+      savedListScrollTopRef.current =
+        listScrollRef.current?.scrollTop ?? savedListScrollTopRef.current;
+      lastOpenedItemKeyRef.current = null;
+      openDetail({
+        kind: 'traitFilter',
+        expr: snapshot.expr,
+        omittedFilters: snapshot.omitted,
+        returnToFilterModal: true,
+      });
+    },
+    [openDetail],
+  );
+
+  const handleRemovePanelChip = useCallback(
+    (chip: Pick<AppliedPanelChip, 'group' | 'value'>) => {
+      setPanelFilters((prev) => removePanelFilterChip(prev, chip));
+      triggerListReset();
+    },
+    [triggerListReset],
+  );
+
+  // Clears ONLY servant quick + panel filters — preserves search, sortKey, sortDesc & other tabs
+  const resetServantFilters = useCallback(() => {
     setSvtRarity(null);
     setSvtClassId(null);
     setSvtNpCard(null);
-    clearBattleTraitFilters();
+    setPanelFilters(clonePanelFilters(EMPTY_SERVANT_PANEL_FILTERS));
+    triggerListReset();
+  }, [triggerListReset]);
+
+  const resetCeFilters = useCallback(() => {
     setCeRarity(null);
     setCeCategory(null);
+    triggerListReset();
+  }, [triggerListReset]);
+
+  const resetItemFilters = useCallback(() => {
     setItemCategory(null);
-  };
+    triggerListReset();
+  }, [triggerListReset]);
 
-  const navItems: { id: WikiTab; label: string; shortLabel: string; icon: typeof UserRound }[] = [
-    { id: 'servants', label: t('wiki.nav.servants', '从者图鉴'), shortLabel: t('wiki.nav.servantsShort', '从者'), icon: UserRound },
-    { id: 'craftEssences', label: t('wiki.nav.craftEssences', '概念礼装'), shortLabel: t('wiki.nav.craftEssencesShort', '礼装'), icon: Layers },
-    { id: 'items', label: t('wiki.nav.items', '素材道具'), shortLabel: t('wiki.nav.itemsShort', '素材'), icon: Package },
-    { id: 'mysticCodes', label: t('wiki.nav.mysticCodes', '魔术礼装'), shortLabel: t('wiki.nav.mysticCodesShort', '御主礼装'), icon: Shirt },
-    { id: 'commandCodes', label: t('wiki.nav.commandCodes', '指令纹章'), shortLabel: t('wiki.nav.commandCodesShort', '纹章'), icon: Sparkles },
-    { id: 'laplace', label: t('wiki.nav.laplace', '战斗模拟'), shortLabel: t('wiki.nav.laplaceShort', '模拟'), icon: FlaskConical },
-  ];
+  const handleSortColumn = useCallback(
+    (key: ServantSortKey) => {
+      if (key === sortKey) {
+        setSortDesc((prev) => !prev);
+      } else {
+        setSortKey(key);
+        setSortDesc(true);
+      }
+      triggerListReset();
+    },
+    [sortKey, triggerListReset],
+  );
 
-  // Offline / background-downloading / skipped state
+  const handleSetSortDirection = useCallback(
+    (desc: boolean) => {
+      if (desc === sortDesc) return;
+      setSortDesc(desc);
+      triggerListReset();
+    },
+    [sortDesc, triggerListReset],
+  );
+
+  const handleToggleSimpleSortDesc = useCallback(() => {
+    setSortDesc((prev) => !prev);
+    triggerListReset();
+  }, [triggerListReset]);
+
+  const handleToggleViewMode = useCallback(() => {
+    const container = listScrollRef.current;
+    if (container && container.scrollTop > 0) {
+      const anchor = captureFirstVisibleItemKey(container) ?? firstVisibleItemKeyRef.current;
+      pendingAnchorKeyRef.current = anchor;
+    } else {
+      pendingAnchorKeyRef.current = null;
+    }
+    setViewMode((m) => (m === 'list' ? 'grid' : 'list'));
+  }, []);
+
+  const handleListScroll = useCallback(
+    (e: React.UIEvent<HTMLDivElement>) => {
+      if (hasDetailOpen) return;
+      const el = e.currentTarget;
+      savedListScrollTopRef.current = el.scrollTop;
+      if (scrollCaptureRafRef.current !== null) return;
+      scrollCaptureRafRef.current = requestAnimationFrame(() => {
+        scrollCaptureRafRef.current = null;
+        if (!hasDetailOpenRef.current && listScrollRef.current) {
+          firstVisibleItemKeyRef.current = captureFirstVisibleItemKey(listScrollRef.current);
+        }
+      });
+    },
+    [hasDetailOpen],
+  );
+
+  const navItems: { id: WikiTab; label: string; shortLabel: string; icon: typeof UserRound }[] =
+    useMemo(
+      () => [
+        {
+          id: 'servants',
+          label: t('wiki.nav.servants', '从者图鉴'),
+          shortLabel: t('wiki.nav.servantsShort', '从者'),
+          icon: UserRound,
+        },
+        {
+          id: 'craftEssences',
+          label: t('wiki.nav.craftEssences', '概念礼装'),
+          shortLabel: t('wiki.nav.craftEssencesShort', '礼装'),
+          icon: Layers,
+        },
+        {
+          id: 'items',
+          label: t('wiki.nav.items', '素材道具'),
+          shortLabel: t('wiki.nav.itemsShort', '素材'),
+          icon: Package,
+        },
+        {
+          id: 'mysticCodes',
+          label: t('wiki.nav.mysticCodes', '魔术礼装'),
+          shortLabel: t('wiki.nav.mysticCodesShort', '御主礼装'),
+          icon: Shirt,
+        },
+        {
+          id: 'commandCodes',
+          label: t('wiki.nav.commandCodes', '指令纹章'),
+          shortLabel: t('wiki.nav.commandCodesShort', '纹章'),
+          icon: Sparkles,
+        },
+        {
+          id: 'laplace',
+          label: t('wiki.nav.laplace', '战斗模拟'),
+          shortLabel: t('wiki.nav.laplaceShort', '模拟'),
+          icon: FlaskConical,
+        },
+      ],
+      [t],
+    );
+
+  const activeNavLabel = useMemo(
+    () => navItems.find((item) => item.id === tab)?.label ?? '',
+    [navItems, tab],
+  );
+
+  const npCardOptions = useMemo(
+    () => [
+      {
+        id: 2,
+        label: t('wiki.npCard.buster', '红宝具'),
+        activeCls: 'border-red-500 bg-red-500/15 text-red-600 dark:text-red-400',
+      },
+      {
+        id: 1,
+        label: t('wiki.npCard.arts', '蓝宝具'),
+        activeCls: 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-400',
+      },
+      {
+        id: 3,
+        label: t('wiki.npCard.quick', '绿宝具'),
+        activeCls: 'border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+      },
+    ],
+    [t],
+  );
+
+  // Offline / background-downloading / core-index-error state
   if (!wikiIndex && tab !== 'laplace') {
     const isSyncing = status.phase === 'downloading' || status.phase === 'compiling';
-    const isLoadingIndex = status.ready;
+    const hasCoreError = Boolean(sectionErrors.core) && !loadingSections.core && !isSyncing;
+    const isLoadingIndex = (status.ready || loadingSections.core) && !hasCoreError;
     const pct = Math.max(2, Math.min(100, Math.round((status.progress || 0) * 100)));
     return (
       <div className="flex h-full flex-col items-center justify-center bg-bg-primary p-6 text-center">
-        <div className="w-full max-w-sm space-y-4 rounded-2xl border border-border bg-bg-secondary p-6 shadow-xs">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-accent/12 text-accent">
-            {isLoadingIndex ? (
-              <RefreshCw size={24} className="animate-spin" />
+        <div
+          role={hasCoreError ? 'alert' : isLoadingIndex ? 'status' : undefined}
+          data-testid={hasCoreError ? 'wiki-core-load-error' : undefined}
+          className="w-full max-w-sm space-y-4 rounded-2xl border border-border bg-bg-secondary p-6 shadow-xs"
+        >
+          <div
+            className={`mx-auto flex h-12 w-12 items-center justify-center rounded-2xl ${
+              hasCoreError ? 'bg-error/12 text-error' : 'bg-accent/12 text-accent'
+            }`}
+          >
+            {hasCoreError ? (
+              <AlertTriangle size={24} aria-hidden="true" />
+            ) : isLoadingIndex ? (
+              <RefreshCw size={24} aria-hidden="true" className="animate-spin" />
             ) : (
-              <CloudDownload size={24} />
+              <CloudDownload size={24} aria-hidden="true" />
             )}
           </div>
           <div className="space-y-1">
             <h2 className="text-base font-bold text-text-primary">
-              {isLoadingIndex
-                ? t('wiki.offline.loadingIndex', '正在载入本地图鉴索引…')
-                : isSyncing
-                  ? t('wiki.offline.downloading', '正在下载 FGO 图鉴数据…')
-                  : t('wiki.offline.notDownloaded', '尚未下载 FGO 图鉴数据')}
+              {hasCoreError
+                ? t('wiki.state.loadFailed', '读取本地图鉴索引失败')
+                : isLoadingIndex
+                  ? t('wiki.offline.loadingIndex', '正在载入本地图鉴索引…')
+                  : isSyncing
+                    ? t('wiki.offline.downloading', '正在下载 FGO 图鉴数据…')
+                    : t('wiki.offline.notDownloaded', '尚未下载 FGO 图鉴数据')}
             </h2>
             <p className="text-xs text-text-secondary">
-              {t('wiki.offline.description', '下载一次（约 5 MB）即可离线毫秒级浏览全部从者、礼装、素材与御主礼装。')}
+              {hasCoreError
+                ? t('wiki.state.loadFailedDetail', {
+                    defaultValue: '读取本地图鉴索引失败：{{error}}',
+                    error: sectionErrors.core,
+                  })
+                : t(
+                    'wiki.offline.description',
+                    '下载一次（约 5 MB）即可离线毫秒级浏览全部从者、礼装、素材与御主礼装。',
+                  )}
             </p>
           </div>
           {isSyncing && (
             <div className="space-y-1.5">
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-border">
-                <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${pct}%` }} />
+                <div
+                  className="h-full rounded-full bg-accent transition-all"
+                  style={{ width: `${pct}%` }}
+                />
               </div>
               <p className="text-[11px] text-text-secondary">
                 {status.detail} ({pct}%)
               </p>
             </div>
           )}
-          {!isSyncing && !isLoadingIndex && status.error && (
+          {hasCoreError && (
+            <div className="flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                data-testid="wiki-retry-section-btn"
+                onClick={() => void refreshIndex()}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl accent-action px-4 py-2 text-xs font-semibold hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+                <span>{t('wiki.actions.retry', '重试')}</span>
+              </button>
+            </div>
+          )}
+          {!isSyncing && !isLoadingIndex && !hasCoreError && status.error && (
             <p className="text-xs text-error">{status.error}</p>
           )}
-          {!isLoadingIndex && (
+          {!isLoadingIndex && !hasCoreError && (
             <div className="flex flex-wrap justify-center gap-2">
               {isSyncing ? (
                 <button
                   type="button"
                   onClick={() => void cancelSync()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-4 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-4 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
-                  <X size={14} />
+                  <X size={14} aria-hidden="true" />
                   <span>{t('wiki.offline.cancelDownload', '取消下载')}</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => void syncData({ force: false, mirrorCn: status.mirrorCn })}
-                  className="inline-flex items-center gap-1.5 rounded-xl accent-action px-4 py-2 text-xs font-semibold hover:opacity-95"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl accent-action px-4 py-2 text-xs font-semibold hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
-                  <CloudDownload size={14} />
+                  <CloudDownload size={14} aria-hidden="true" />
                   <span>{t('wiki.offline.downloadNow', '立即下载图鉴数据')}</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => void syncData({ force: false, mirrorCn: !status.mirrorCn })}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs text-text-primary hover:bg-bg-hover"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
-                <Globe size={13} className="text-accent" />
+                <Globe size={13} aria-hidden="true" className="text-accent" />
                 <span>
                   {status.mirrorCn
                     ? t('wiki.offline.switchGlobalSource', '切换国际源')
@@ -796,26 +1787,19 @@ export function ChaldeaWikiPage({
     );
   }
 
-  const handleTraitJump = useCallback(
-    (link: { expr: TraitExprNode; title: string }) => {
-      openDetail({
-        kind: 'traitFilter',
-        expr: link.expr,
-        title: link.title,
-      });
-    },
-    [openDetail],
-  );
-
   // Render the full detail stack mounted so returning from Material / CE / Servant preserves exact tab & scroll position
-  const renderDetailEntry = (entry: WikiDetailTarget, isTop: boolean) => {
+  const renderDetailEntry = (entry: WikiDetailTarget, idx: number, isTop: boolean) => {
+    const backLabel = backLabelForIndex(idx);
     const common = {
       onOpenDetail: openDetail,
       onBack: popDetail,
+      backLabel,
       showDesktopBack: !android,
       isActive: isTop,
-      onHeaderActionChange: setDetailRightAction,
-      onHeaderTitleChange: setDetailTitleOverride,
+      onHeaderActionChange: isTop ? getStackActionHandler(idx) : undefined,
+      onHeaderMenuChange: isTop ? getStackMenuHandler(idx) : undefined,
+      onHeaderTocActionChange: isTop ? getStackTocHandler(idx) : undefined,
+      onHeaderTitleChange: getStackTitleHandler(idx),
     };
     if (entry.kind === 'traitFilter') {
       return (
@@ -823,10 +1807,12 @@ export function ChaldeaWikiPage({
           <LazyWikiTraitFilterView
             initialExpr={entry.expr}
             initialTitle={entry.title}
+            backLabel={backLabel}
+            omittedFilters={entry.omittedFilters}
             onOpenServant={(id) => openDetail({ kind: 'servant', id })}
             onBack={popDetail}
             showDesktopBack={!android}
-            onHeaderTitleChange={isTop ? setDetailTitleOverride : undefined}
+            onHeaderTitleChange={getStackTitleHandler(idx)}
           />
         </Suspense>
       );
@@ -851,12 +1837,318 @@ export function ChaldeaWikiPage({
     }
     return (
       <Suspense fallback={<WikiLazyFallback />}>
-        <LazyWikiTraitJumpProvider onJump={handleTraitJump}>
-          {detailNode}
-        </LazyWikiTraitJumpProvider>
+        <LazyWikiTraitJumpProvider onJump={handleTraitJump}>{detailNode}</LazyWikiTraitJumpProvider>
       </Suspense>
     );
   };
+
+  const searchPlaceholder =
+    tab === 'servants'
+      ? t('wiki.search.servants', '搜索从者 / 昵称 / 编号…')
+      : tab === 'craftEssences'
+        ? t('wiki.search.craftEssences', '搜索礼装 / 效果 / 编号…')
+        : tab === 'items'
+          ? t('wiki.search.items', '搜索素材名称 / ID…')
+          : t('wiki.search.generic', '搜索名称…');
+
+  const simpleSortLabel = `${t('wiki.sort.no', '编号')} ${sortDesc ? '↓' : '↑'}`;
+
+  const renderFilterButton = (compactIconOnly: boolean) => {
+    if (tab !== 'servants' && tab !== 'craftEssences') return null;
+    const isActive = filterOpen || activeFilterBadgeCount > 0;
+    return (
+      <button
+        type="button"
+        data-testid="wiki-filter-btn"
+        aria-label={t('wiki.actions.filter', '筛选')}
+        title={t('wiki.actions.filter', '筛选')}
+        aria-pressed={filterOpen}
+        onClick={() => {
+          if (tab === 'servants') {
+            setPendingFilterReturn(null);
+            setFilterOpen(true);
+          } else {
+            setFilterOpen((v) => !v);
+          }
+        }}
+        className={`relative inline-flex ${android ? 'h-10 min-w-[40px]' : 'h-9'} ${compactIconOnly ? 'px-2' : 'px-2.5'} shrink-0 items-center justify-center gap-1 rounded-xl border text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          isActive
+            ? 'border-accent bg-accent/12 text-accent'
+            : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+        }`}
+      >
+        <Filter size={14} aria-hidden="true" />
+        {!compactIconOnly && (
+          <span className="hidden sm:inline">{t('wiki.actions.filter', '筛选')}</span>
+        )}
+        {activeFilterBadgeCount > 0 && (
+          <span
+            data-testid="wiki-filter-badge"
+            className="rounded-full bg-accent px-1.5 text-[10px] font-bold text-on-accent"
+          >
+            {activeFilterBadgeCount}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  const renderSortControl = () => {
+    if (tab === 'servants') {
+      return (
+        <ServantSortMenu
+          sortKey={sortKey}
+          sortDesc={sortDesc}
+          android={android}
+          onSelectField={handleSortColumn}
+          onSelectDirection={handleSetSortDirection}
+          closeSignal={menuCloseSignal}
+        />
+      );
+    }
+    if (tab === 'craftEssences' || tab === 'commandCodes') {
+      return (
+        <button
+          type="button"
+          data-testid="wiki-sort-direction-btn"
+          aria-label={
+            sortDesc
+              ? t('wiki.sort.descTooltip', '当前降序（点击切换升序）')
+              : t('wiki.sort.ascTooltip', '当前升序（点击切换降序）')
+          }
+          title={
+            sortDesc
+              ? t('wiki.sort.descTooltip', '当前降序（点击切换升序）')
+              : t('wiki.sort.ascTooltip', '当前升序（点击切换降序）')
+          }
+          onClick={handleToggleSimpleSortDesc}
+          className={`inline-flex ${android ? 'h-10 min-w-[40px] gap-0.5 px-2' : 'h-9 gap-1 px-2.5'} shrink-0 items-center rounded-xl border border-border bg-bg-primary text-xs font-medium text-text-primary transition hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
+        >
+          <ArrowDownUp size={14} aria-hidden="true" className="shrink-0 text-accent" />
+          <span className="whitespace-nowrap font-mono tabular-nums">{simpleSortLabel}</span>
+        </button>
+      );
+    }
+    return null;
+  };
+
+  const renderResetServantButton = (compact = false) => {
+    if (tab !== 'servants' || !hasServantFilters) return null;
+    return (
+      <button
+        type="button"
+        data-testid="wiki-servant-reset-filters-btn"
+        onClick={resetServantFilters}
+        className={`inline-flex ${android ? 'h-10' : 'h-9'} shrink-0 items-center gap-1 rounded-xl border border-error/30 bg-error/10 ${compact ? 'px-2' : 'px-2.5'} text-xs font-medium text-error transition hover:bg-error/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
+      >
+        <RotateCcw size={13} aria-hidden="true" className="shrink-0" />
+        <span className="whitespace-nowrap">{t('wiki.actions.resetFilters', '重置筛选')}</span>
+      </button>
+    );
+  };
+
+  const renderClassIconButtons = (mobileMode: boolean) => (
+    <>
+      <button
+        type="button"
+        data-testid="wiki-class-filter-all"
+        data-class-filter-id="all"
+        aria-pressed={svtClassId === null}
+        onClick={handleClearSvtClass}
+        className={`shrink-0 rounded-xl border font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          mobileMode
+            ? 'inline-flex h-10 min-w-[44px] items-center justify-center px-2.5 text-xs'
+            : 'inline-flex h-8 items-center justify-center px-2.5 text-[11px]'
+        } ${
+          svtClassId === null
+            ? 'border-accent accent-action shadow-xs'
+            : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+        }`}
+      >
+        {t('wiki.common.all', '全部')}
+      </button>
+      {classIconBarItems.map((cls) => {
+        const selected = svtClassId === cls.id;
+        return (
+          <button
+            key={cls.id}
+            type="button"
+            data-testid={`wiki-class-filter-${cls.id}`}
+            data-class-filter-id={String(cls.id)}
+            aria-pressed={selected}
+            title={`${classFilterShortLabel(cls)} · ${cls.name}`}
+            aria-label={cls.name}
+            onClick={() => handleSelectSvtClass(cls.id)}
+            className={`flex shrink-0 items-center justify-center rounded-xl border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              mobileMode ? 'h-10 w-10 p-1.5' : 'h-8 w-8 p-1'
+            } ${
+              selected
+                ? 'border-accent bg-accent/18 ring-1 ring-accent/50 shadow-xs'
+                : 'border-border/80 bg-bg-primary/90 hover:border-accent/40 hover:bg-bg-hover'
+            }`}
+          >
+            <FgoAssetImage
+              src={cls.icon!}
+              alt={cls.name}
+              className={mobileMode ? 'h-6 w-6 object-contain' : 'h-5 w-5 object-contain'}
+            />
+          </button>
+        );
+      })}
+    </>
+  );
+
+  const renderRarityAndCardButtons = (mobileMode: boolean) => (
+    <>
+      {[5, 4, 3, 2, 1].map((r) => {
+        const selected = svtRarity === r;
+        return (
+          <button
+            key={r}
+            type="button"
+            data-testid={`wiki-rarity-filter-${r}`}
+            aria-pressed={selected}
+            onClick={() => handleToggleSvtRarity(r)}
+            className={`inline-flex shrink-0 items-center justify-center rounded-full border font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              mobileMode ? 'h-10 min-w-[34px] px-1.5 text-[11px]' : 'h-7 px-2 text-[11px]'
+            } ${
+              selected
+                ? 'border-amber-500 bg-amber-500/20 text-amber-600 dark:text-amber-300'
+                : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+            }`}
+          >
+            {r}★
+          </button>
+        );
+      })}
+      <span aria-hidden="true" className="shrink-0 text-[10px] text-border">
+        |
+      </span>
+      {npCardOptions.map((c) => {
+        const selected = svtNpCard === c.id;
+        return (
+          <button
+            key={c.id}
+            type="button"
+            data-testid={`wiki-np-card-filter-${c.id}`}
+            aria-pressed={selected}
+            onClick={() => handleToggleSvtNpCard(c.id)}
+            className={`inline-flex shrink-0 items-center justify-center rounded-full border font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              mobileMode ? 'h-10 min-w-[40px] px-2 text-[11px]' : 'h-7 px-2.5 text-[11px]'
+            } ${
+              selected
+                ? c.activeCls
+                : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+            }`}
+          >
+            {c.label}
+          </button>
+        );
+      })}
+    </>
+  );
+
+  const renderSecondaryFilterRow = () => (
+    <>
+      {filterOpen && tab === 'craftEssences' && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-bg-primary p-2 text-[11px]">
+          {[5, 4, 3, 2, 1].map((r) => (
+            <button
+              key={r}
+              type="button"
+              aria-pressed={ceRarity === r}
+              onClick={() => {
+                setCeRarity((prev) => (prev === r ? null : r));
+                triggerListReset();
+              }}
+              className={`rounded-lg border px-2 ${android ? 'min-h-[40px] min-w-[40px]' : 'py-0.5'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                ceRarity === r
+                  ? 'border-accent accent-action'
+                  : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
+              }`}
+            >
+              {r}★
+            </button>
+          ))}
+          <span aria-hidden="true" className="mx-1 text-border">
+            |
+          </span>
+          {['normal', 'bond', 'valentine', 'exp'].map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              aria-pressed={ceCategory === cat}
+              onClick={() => {
+                setCeCategory((prev) => (prev === cat ? null : cat));
+                triggerListReset();
+              }}
+              className={`rounded-lg border px-2.5 ${android ? 'min-h-[40px]' : 'py-0.5'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                ceCategory === cat
+                  ? 'border-accent accent-action'
+                  : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
+              }`}
+            >
+              {ceCategoryLabel(cat)}
+            </button>
+          ))}
+          {ceFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={resetCeFilters}
+              className={`ml-auto rounded-lg px-2 text-error hover:bg-error/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${android ? 'min-h-[40px]' : 'py-0.5'}`}
+            >
+              {t('wiki.actions.resetFilters', '重置筛选')}
+            </button>
+          )}
+        </div>
+      )}
+
+      {tab === 'items' && (
+        <div className="fgaa-no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
+          <button
+            type="button"
+            aria-pressed={itemCategory === null}
+            onClick={resetItemFilters}
+            className={`shrink-0 rounded-full border px-2.5 ${android ? 'min-h-[40px]' : 'py-0.5'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              itemCategory === null
+                ? 'border-accent accent-action'
+                : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+            }`}
+          >
+            {t('wiki.common.allWithCount', {
+              defaultValue: '全部 ({{count}})',
+              count: wikiIndex?.items.length ?? 0,
+            })}
+          </button>
+          {['material', 'gem', 'piece', 'special', 'currency', 'event'].map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              aria-pressed={itemCategory === cat}
+              onClick={() => {
+                setItemCategory(cat);
+                triggerListReset();
+              }}
+              className={`shrink-0 rounded-full border px-2.5 ${android ? 'min-h-[40px]' : 'py-0.5'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                itemCategory === cat
+                  ? 'border-accent accent-action'
+                  : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+              }`}
+            >
+              {itemCategoryLabel(cat)}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+
+  const activeSectionError = activeTabSection ? sectionErrors[activeTabSection] : null;
+  const activeSectionLoading = Boolean(
+    activeTabSection &&
+      (loadingSections[activeTabSection] ||
+        (!loadedSections[activeTabSection] && !activeSectionError)),
+  );
 
   return (
     <div
@@ -876,16 +2168,21 @@ export function ChaldeaWikiPage({
               <span>{t('wiki.serverDataRegion', '数据区服')}</span>
               <span className="font-mono uppercase text-accent">{wikiRegion}</span>
             </div>
-            <div className="grid grid-cols-5 gap-1" role="group" aria-label={t('wiki.serverDataRegion', '数据区服')}>
+            <div
+              className="grid grid-cols-5 gap-1"
+              role="group"
+              aria-label={t('wiki.serverDataRegion', '数据区服')}
+            >
               {ALL_WIKI_DATA_REGIONS.map((reg) => {
                 const selected = wikiRegion === reg;
                 return (
                   <button
                     key={reg}
                     type="button"
+                    aria-pressed={selected}
                     data-testid={`fgaa-wiki-region-btn-${reg}`}
                     onClick={() => setWikiRegion(reg)}
-                    className={`rounded-md py-1 text-[10px] font-bold uppercase transition ${
+                    className={`rounded-md py-1 text-[10px] font-bold uppercase transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                       selected
                         ? 'accent-action shadow-xs'
                         : 'bg-bg-secondary text-text-secondary hover:bg-bg-hover hover:text-text-primary'
@@ -904,14 +2201,13 @@ export function ChaldeaWikiPage({
                 <button
                   key={id}
                   type="button"
+                  aria-current={selected ? 'page' : undefined}
                   onClick={() => handleSwitchTab(id)}
-                  className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
-                    selected
-                      ? 'accent-action shadow-xs'
-                      : 'text-text-primary hover:bg-bg-hover'
+                  className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    selected ? 'accent-action shadow-xs' : 'text-text-primary hover:bg-bg-hover'
                   }`}
                 >
-                  <Icon size={15} className="shrink-0" />
+                  <Icon size={15} aria-hidden="true" className="shrink-0" />
                   <span className="truncate">{label}</span>
                 </button>
               );
@@ -926,9 +2222,9 @@ export function ChaldeaWikiPage({
                   aria-label={t('wiki.checkDataUpdate', '检查图鉴数据更新')}
                   title={t('wiki.checkDataUpdate', '检查图鉴数据更新')}
                   onClick={() => void syncData({ force: false, background: true })}
-                  className="text-accent hover:underline"
+                  className="rounded text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
-                  <RefreshCw size={11} />
+                  <RefreshCw size={11} aria-hidden="true" />
                 </button>
               </div>
               <div className="font-mono">
@@ -964,1185 +2260,1011 @@ export function ChaldeaWikiPage({
               key={entryKey}
               className={isTop ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
             >
-              {renderDetailEntry(entry, isTop)}
+              {renderDetailEntry(entry, idx, isTop)}
             </div>
           );
         })}
 
-        <div className={hasDetailOpen ? 'hidden' : 'flex min-h-0 flex-1 flex-col overflow-hidden'}>
-        {tab === 'laplace' ? (
-          /* Native Headless Laplace Sandbox + Online Team Search Center (zero Flutter iframe!) */
-          <div className="flex h-full min-h-0 flex-col overflow-hidden" data-testid="wiki-laplace-center">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bg-secondary px-4 py-2 text-xs">
-              <div className="flex items-center gap-1.5" role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  data-testid="wiki-laplace-tab-search"
-                  aria-selected={laplaceSubTab === 'search'}
-                  onClick={() => setLaplaceSubTab('search')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold ${
-                    laplaceSubTab === 'search'
-                      ? 'accent-action'
-                      : 'border border-border bg-bg-primary text-text-secondary hover:text-text-primary'
-                  }`}
-                >
-                  <Search size={13} />
-                  <span>{t('laplace.wiki.tabSearch')}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  data-testid="wiki-laplace-tab-sandbox"
-                  aria-selected={laplaceSubTab === 'sandbox'}
-                  onClick={() => setLaplaceSubTab('sandbox')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold ${
-                    laplaceSubTab === 'sandbox'
-                      ? 'accent-action'
-                      : 'border border-border bg-bg-primary text-text-secondary hover:text-text-primary'
-                  }`}
-                >
-                  <FlaskConical size={13} />
-                  <span>{t('laplace.wiki.tabSandbox')}</span>
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPage('battle')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-primary px-3 py-1.5 font-medium text-text-primary hover:bg-bg-hover"
-              >
-                <Swords size={13} />
-                <span>{t('wiki.laplace.openBattlePage', '前往战斗配置与模拟')}</span>
-              </button>
-            </div>
-            <div className="min-h-0 flex-1 overflow-hidden">
-              <Suspense fallback={<WikiLazyFallback />}>
-                {laplaceSubTab === 'search' ? (
-                  <LazyChaldeaTeamsSearchPage
-                    region={wikiRegion}
-                    onReplayTeamInVerticalEditor={() => setLaplaceSubTab('sandbox')}
-                    onImportDraftToLibrary={(draft) => {
-                      addBattleEntry(draft);
-                    }}
-                  />
-                ) : (
-                  <LazyLaplaceVerticalEditor
-                    onSaveExtendedDraft={(draft) => {
-                      addBattleEntry(draft);
-                      setPage('battle');
-                    }}
-                  />
-                )}
-              </Suspense>
-            </div>
-          </div>
-        ) : (
-          <>
-            {/* Mobile Horizontal Category Pill Strip + Data Server Region Selector */}
-            {android && (
-              <div className="fgaa-no-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-bg-secondary/70 px-2.5 py-1.5">
-                {navItems
-                  .filter((n) => n.id !== 'laplace')
-                  .map(({ id, shortLabel, icon: Icon }) => {
-                    const selected = tab === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => handleSwitchTab(id)}
-                        className={`inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold transition ${
-                          selected
-                            ? 'accent-action shadow-xs'
-                            : 'bg-bg-primary/80 text-text-secondary hover:bg-bg-hover hover:text-text-primary'
-                        }`}
-                      >
-                        <Icon size={13} />
-                        <span>{shortLabel}</span>
-                      </button>
-                    );
-                  })}
-                <select
-                  data-testid="fgaa-wiki-region-select"
-                  aria-label={t('wiki.serverDataRegion', '数据区服')}
-                  value={wikiRegion}
-                  onChange={(e) => setWikiRegion(e.target.value as WikiDataRegion)}
-                  className={`${settingsSelectClass} ml-auto min-h-0 shrink-0 rounded-full px-2 py-1 text-[11px] font-bold uppercase text-accent`}
-                >
-                  {ALL_WIKI_DATA_REGIONS.map((reg) => (
-                    <option key={reg} value={reg}>
-                      {reg.toUpperCase()}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {/* Mooncell + Chaldea Search & Controls Toolbar */}
-            <div className="shrink-0 space-y-2 border-b border-border bg-bg-secondary/40 px-3 py-2">
-              <div className="flex items-center gap-2">
-                <div className="relative flex-1">
-                  <Search
-                    size={15}
-                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-muted"
-                  />
-                  <input
-                    id="fgaa-wiki-search-input"
-                    type="text"
-                    inputMode="search"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder={
-                      tab === 'servants'
-                        ? t('wiki.search.servants', '搜索从者 / 昵称 / 编号…')
-                        : tab === 'craftEssences'
-                          ? t('wiki.search.craftEssences', '搜索礼装 / 效果 / 编号…')
-                          : tab === 'items'
-                            ? t('wiki.search.items', '搜索素材名称 / ID…')
-                            : t('wiki.search.generic', '搜索名称…')
-                    }
-                    className="w-full rounded-xl border border-border bg-bg-primary py-2 pl-9 pr-8 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                  />
-                  {search && (
-                    <button
-                      type="button"
-                      aria-label={t('wiki.actions.clearSearch', '清空搜索')}
-                      onClick={() => setSearch('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary"
-                    >
-                      <X size={14} />
-                    </button>
-                  )}
-                </div>
-
-                {(tab === 'servants' || tab === 'craftEssences') && (
-                  <button
-                    type="button"
-                    onClick={() => setFilterOpen((v) => !v)}
-                    className={`relative inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition ${
-                      filterOpen || activeFilterCount > 0
-                        ? 'border-accent bg-accent/12 text-accent'
-                        : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
-                    }`}
-                  >
-                    <Filter size={14} />
-                    <span className="hidden sm:inline">{t('wiki.actions.filter', '筛选')}</span>
-                    {activeFilterCount > 0 && (
-                      <span className="rounded-full bg-accent px-1.5 text-[10px] font-bold text-on-accent">
-                        {activeFilterCount}
-                      </span>
-                    )}
-                  </button>
-                )}
-
-                {(tab === 'servants' || tab === 'craftEssences' || tab === 'commandCodes') && (
-                  <button
-                    type="button"
-                    aria-label={
-                      sortDesc
-                        ? t('wiki.sort.descTooltip', '当前降序（点击切换升序）')
-                        : t('wiki.sort.ascTooltip', '当前升序（点击切换降序）')
-                    }
-                    title={
-                      sortDesc
-                        ? t('wiki.sort.descTooltip', '当前降序（点击切换升序）')
-                        : t('wiki.sort.ascTooltip', '当前升序（点击切换降序）')
-                    }
-                    onClick={() => setSortDesc((v) => !v)}
-                    className="inline-flex h-9 items-center gap-1 rounded-xl border border-border bg-bg-primary px-2.5 text-xs text-text-primary hover:bg-bg-hover"
-                  >
-                    <ArrowDownUp size={14} />
-                  </button>
-                )}
-
-                {(tab === 'servants' || tab === 'craftEssences' || tab === 'items') && (
-                  <button
-                    type="button"
-                    aria-label={
-                      viewMode === 'list'
-                        ? t('wiki.view.switchToGrid', '切换网格视图')
-                        : t('wiki.view.switchToList', '切换列表视图')
-                    }
-                    title={
-                      viewMode === 'list'
-                        ? t('wiki.view.switchToGrid', '切换网格视图')
-                        : t('wiki.view.switchToList', '切换列表视图')
-                    }
-                    onClick={() => setViewMode((m) => (m === 'list' ? 'grid' : 'list'))}
-                    className="inline-flex h-9 items-center justify-center rounded-xl border border-border bg-bg-primary px-2.5 text-text-primary hover:bg-bg-hover"
-                  >
-                    {viewMode === 'list' ? <Grid2x2 size={15} /> : <List size={15} />}
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  data-testid="wiki-open-localization-drawer-btn"
-                  onClick={() => setLocDrawerOpen(true)}
-                  className={`relative inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition ${
-                    locPendingUpdateCount > 0
-                      ? 'border-accent bg-accent/12 text-accent'
-                      : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
-                  }`}
-                >
-                  <Globe size={14} className={locSyncing ? 'animate-spin text-accent' : 'text-accent'} />
-                  <span className="hidden sm:inline">{t('wikiLoc.toolbar.communityLoc')}</span>
-                  {locPendingUpdateCount > 0 && (
-                    <span
-                      data-testid="wiki-loc-update-badge"
-                      className="rounded-full bg-accent px-1.5 text-[10px] font-bold text-on-accent"
-                    >
-                      {locPendingUpdateCount}
-                    </span>
-                  )}
-                </button>
-              </div>
-
-              {/* Row 1: Dedicated Official Class Icon Filter Strip for Servants */}
-              {tab === 'servants' && classIconBarItems.length > 0 && (
-                <div className="fgaa-no-scrollbar flex items-center gap-1.5 overflow-x-auto py-1">
-                  <button
-                    type="button"
-                    onClick={() => setSvtClassId(null)}
-                    className={`shrink-0 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition ${
-                      svtClassId === null
-                        ? 'border-accent accent-action shadow-xs'
-                        : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
-                    }`}
-                  >
-                    {t('wiki.common.all', '全部')}
-                  </button>
-                  {classIconBarItems.map((cls) => {
-                    const selected = svtClassId === cls.id;
-                    return (
-                      <button
-                        key={cls.id}
-                        type="button"
-                        title={`${classFilterShortLabel(cls)} · ${cls.name}`}
-                        aria-label={cls.name}
-                        onClick={() => setSvtClassId(selected ? null : cls.id)}
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border p-1.5 transition ${
-                          selected
-                            ? 'border-accent bg-accent/18 ring-1 ring-accent/50 shadow-xs'
-                            : 'border-border/80 bg-bg-primary/90 hover:border-accent/40 hover:bg-bg-hover'
-                        }`}
-                      >
-                        <FgoAssetImage
-                          src={cls.icon!}
-                          alt={cls.name}
-                          className="h-6 w-6 object-contain"
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Row 2: Quick Rarity + NP Card Filter Strip (no total count, 5★~1★ & cards only) */}
-              {tab === 'servants' && (
-                <div className="fgaa-no-scrollbar flex items-center gap-1.5 overflow-x-auto py-0.5 text-[11px]">
-                  {[5, 4, 3, 2, 1].map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      onClick={() => setSvtRarity(svtRarity === r ? null : r)}
-                      className={`shrink-0 rounded-full border px-2 py-0.5 font-semibold transition ${
-                        svtRarity === r
-                          ? 'border-amber-500 bg-amber-500/20 text-amber-600 dark:text-amber-300'
-                          : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
-                      }`}
-                    >
-                      {r}★
-                    </button>
-                  ))}
-                  <span className="shrink-0 text-border">|</span>
-                  {[
-                    { id: 2, label: t('wiki.npCard.buster', '红宝具'), cls: 'border-red-500 bg-red-500/15 text-red-600 dark:text-red-400' },
-                    { id: 1, label: t('wiki.npCard.arts', '蓝宝具'), cls: 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-400' },
-                    { id: 3, label: t('wiki.npCard.quick', '绿宝具'), cls: 'border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' },
-                  ].map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setSvtNpCard(svtNpCard === c.id ? null : c.id)}
-                      className={`shrink-0 rounded-full border px-2 py-0.5 font-medium transition ${
-                        svtNpCard === c.id ? c.cls : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
-                      }`}
-                    >
-                      {c.label}
-                    </button>
-                  ))}
-                  {(hasAnyQuickSvtFilter || battleTraitFilterCount > 0) && (
-                    <button
-                      type="button"
-                      onClick={clearFilters}
-                      className="shrink-0 rounded-full bg-error/10 px-2 py-0.5 text-error hover:bg-error/20"
-                    >
-                      {t('wiki.actions.reset', '重置')}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Mooncell Battle-Trait Filter Modal for Servants (Zero duplication of Class/Rarity/Card) */}
-              <ModalDialog
-                open={filterOpen && tab === 'servants'}
-                onClose={() => setFilterOpen(false)}
-                ariaLabel={t('wiki.traitModal.title', '战斗特性筛选')}
-                backdropClassName="items-end sm:items-center p-0 sm:p-4"
-                panelClassName="rounded-t-2xl sm:rounded-2xl max-w-3xl max-h-[84vh] bg-bg-primary"
-              >
-                    {/* Modal Header */}
-                    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-bg-secondary px-4 py-3">
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-bold text-text-primary">
-                          {t('wiki.traitModal.title', '战斗特性筛选')}
-                        </h3>
-                        <span className="rounded-full bg-accent/12 px-2 py-0.5 font-mono text-[11px] font-semibold text-accent">
-                          {t('wiki.traitModal.matchedCount', {
-                            defaultValue: '匹配 {{count}} 骑',
-                            count: filteredServants.length,
-                          })}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 sm:gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const clauses: TraitExprNode[] = [];
-                            const makeOptNode = (
-                              ids: number[],
-                              opts: Array<{ key: string; label: string; traitId: number }>,
-                              op: 'and' | 'or',
-                              negateGroup = false,
-                            ): TraitExprNode | null => {
-                              const terms: TraitExprNode[] = [];
-                              for (const id of ids) {
-                                const opt = opts.find((o) => o.traitId === id);
-                                if (!opt) continue;
-                                if (id === -2008) {
-                                  terms.push({
-                                    kind: 'term',
-                                    traitId: 2008,
-                                    name: t('wiki.traits.eaWeak', '从者(EA特攻)'),
-                                    negated: true,
-                                  });
-                                } else if (id === -303) {
-                                  terms.push({
-                                    kind: 'group',
-                                    op: 'and',
-                                    children: [
-                                      { kind: 'term', traitId: 303, name: t('wiki.traits.good', '善'), negated: true },
-                                      { kind: 'term', traitId: 304, name: t('wiki.traits.evil', '恶'), negated: true },
-                                      { kind: 'term', traitId: 305, name: t('wiki.traits.balanced', '中庸'), negated: true },
-                                    ],
-                                  });
-                                } else if (id > 0) {
-                                  terms.push({
-                                    kind: 'term',
-                                    traitId: id,
-                                    name: battleTraitOptionLabel(opt),
-                                    negated: false,
-                                  });
-                                }
-                              }
-                              if (terms.length === 0) return null;
-                              if (terms.length === 1 && !negateGroup) return terms[0];
-                              return {
-                                kind: 'group',
-                                op,
-                                negated: negateGroup,
-                                children: terms,
-                              };
-                            };
-                            const gNode = makeOptNode(selGenders, MOONCELL_GENDER_OPTIONS, 'or');
-                            if (gNode) clauses.push(gNode);
-                            const pNode = makeOptNode(selPolicies, MOONCELL_POLICY_OPTIONS, 'or');
-                            if (pNode) clauses.push(pNode);
-                            const psNode = makeOptNode(selPersonalities, MOONCELL_PERSONALITY_OPTIONS, 'or');
-                            if (psNode) clauses.push(psNode);
-                            const aNode = makeOptNode(selAttributes, MOONCELL_ATTRIBUTE_OPTIONS, 'or');
-                            if (aNode) clauses.push(aNode);
-                            const oNode = makeOptNode(
-                              selOtherTraits,
-                              MOONCELL_OTHER_TRAIT_OPTIONS,
-                              traitMatchAll ? 'and' : 'or',
-                              traitInvert,
-                            );
-                            if (oNode) clauses.push(oNode);
-                            const initExpr: TraitExprNode | null =
-                              clauses.length === 0
-                                ? null
-                                : clauses.length === 1
-                                  ? clauses[0]
-                                  : { kind: 'group', op: 'and', negated: false, children: clauses };
-                            setFilterOpen(false);
-                            openDetail({ kind: 'traitFilter', expr: initExpr });
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-accent/45 bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent hover:bg-accent/20"
-                        >
-                          <Sparkles size={12} />
-                          {t('wiki.traitModal.advancedFilter', '高级筛选')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={clearBattleTraitFilters}
-                          className="rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-error hover:bg-error/10"
-                        >
-                          {t('wiki.actions.clear', '清空')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setFilterOpen(false)}
-                          className="rounded-lg accent-action px-3 py-1 text-xs font-semibold hover:opacity-95"
-                        >
-                          {t('wiki.actions.confirm', '确定')}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Modal Scrollable Body */}
-                    <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5 pb-8 text-xs">
-                      {/* 1. Gender */}
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-text-secondary">{t('wiki.traitModal.gender', '性别')}</span>
-                          <div className="flex items-center gap-1.5 text-[11px]">
-                            <button
-                              type="button"
-                              onClick={() => setSelGenders(MOONCELL_GENDER_OPTIONS.map((o) => o.traitId))}
-                              className="rounded border border-border bg-bg-secondary px-2 py-0.5 text-text-secondary hover:bg-bg-hover"
-                            >
-                              {t('wiki.actions.selectAll', '全选')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setSelGenders([])}
-                              className="rounded border border-border bg-bg-secondary px-2 py-0.5 text-text-secondary hover:bg-bg-hover"
-                            >
-                              {t('wiki.actions.clearSelection', '清除')}
-                            </button>
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          {MOONCELL_GENDER_OPTIONS.map((opt) => {
-                            const activeOpt = selGenders.includes(opt.traitId);
-                            return (
-                              <button
-                                key={opt.key}
-                                type="button"
-                                onClick={() => setSelGenders((prev) => toggleIdInList(prev, opt.traitId))}
-                                className={`rounded-lg border py-1.5 text-center text-xs font-medium transition ${
-                                  activeOpt
-                                    ? 'border-accent accent-action shadow-xs'
-                                    : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
-                                }`}
-                              >
-                                {battleTraitOptionLabel(opt)}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {/* 2. Alignment & Attribute */}
-                      <div className="space-y-2 border-t border-border/70 pt-3">
-                        <span className="block font-bold text-text-secondary">{t('wiki.traitModal.attributeAndAlignment', '属性')}</span>
-
-                        {/* Policy */}
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setSelPolicies(MOONCELL_POLICY_OPTIONS.map((o) => o.traitId))}
-                            className="shrink-0 rounded-md border border-border bg-bg-secondary px-2 py-1 text-[10px] text-text-secondary hover:bg-bg-hover"
-                          >
-                            {t('wiki.actions.selectAll', '全选')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setSelPolicies([])}
-                            className="shrink-0 rounded-md border border-border bg-bg-secondary px-2 py-1 text-[10px] text-text-secondary hover:bg-bg-hover"
-                          >
-                            {t('wiki.actions.clearSelection', '清除')}
-                          </button>
-                          <div className="grid flex-1 grid-cols-3 gap-1.5">
-                            {MOONCELL_POLICY_OPTIONS.map((opt) => {
-                              const activeOpt = selPolicies.includes(opt.traitId);
-                              return (
-                                <button
-                                  key={opt.key}
-                                  type="button"
-                                  onClick={() => setSelPolicies((prev) => toggleIdInList(prev, opt.traitId))}
-                                  className={`rounded-lg border py-1 text-center text-[11px] font-medium transition ${
-                                    activeOpt
-                                      ? 'border-accent accent-action shadow-xs'
-                                      : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
-                                  }`}
-                                >
-                                  {battleTraitOptionLabel(opt)}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Personality */}
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setSelPersonalities(MOONCELL_PERSONALITY_OPTIONS.map((o) => o.traitId))}
-                            className="shrink-0 rounded-md border border-border bg-bg-secondary px-2 py-1 text-[10px] text-text-secondary hover:bg-bg-hover"
-                          >
-                            {t('wiki.actions.selectAll', '全选')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setSelPersonalities([])}
-                            className="shrink-0 rounded-md border border-border bg-bg-secondary px-2 py-1 text-[10px] text-text-secondary hover:bg-bg-hover"
-                          >
-                            {t('wiki.actions.clearSelection', '清除')}
-                          </button>
-                          <div className="grid flex-1 grid-cols-4 gap-1.5">
-                            {MOONCELL_PERSONALITY_OPTIONS.map((opt) => {
-                              const activeOpt = selPersonalities.includes(opt.traitId);
-                              return (
-                                <button
-                                  key={opt.key}
-                                  type="button"
-                                  onClick={() => setSelPersonalities((prev) => toggleIdInList(prev, opt.traitId))}
-                                  className={`rounded-lg border py-1 text-center text-[11px] font-medium transition ${
-                                    activeOpt
-                                      ? 'border-accent accent-action shadow-xs'
-                                      : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
-                                  }`}
-                                >
-                                  {battleTraitOptionLabel(opt)}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Attribute */}
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setSelAttributes(MOONCELL_ATTRIBUTE_OPTIONS.map((o) => o.traitId))}
-                            className="shrink-0 rounded-md border border-border bg-bg-secondary px-2 py-1 text-[10px] text-text-secondary hover:bg-bg-hover"
-                          >
-                            {t('wiki.actions.selectAll', '全选')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setSelAttributes([])}
-                            className="shrink-0 rounded-md border border-border bg-bg-secondary px-2 py-1 text-[10px] text-text-secondary hover:bg-bg-hover"
-                          >
-                            {t('wiki.actions.clearSelection', '清除')}
-                          </button>
-                          <div className="grid flex-1 grid-cols-5 gap-1.5">
-                            {MOONCELL_ATTRIBUTE_OPTIONS.map((opt) => {
-                              const activeOpt = selAttributes.includes(opt.traitId);
-                              return (
-                                <button
-                                  key={opt.key}
-                                  type="button"
-                                  onClick={() => setSelAttributes((prev) => toggleIdInList(prev, opt.traitId))}
-                                  className={`rounded-lg border py-1 text-center text-[11px] font-medium transition ${
-                                    activeOpt
-                                      ? 'border-accent accent-action shadow-xs'
-                                      : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
-                                  }`}
-                                >
-                                  {battleTraitOptionLabel(opt)}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* 3. Other Traits */}
-                      <div className="space-y-2 border-t border-border/70 pt-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-bold text-text-secondary">{t('wiki.traitModal.otherTraits', '其他特性')}</span>
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                            <button
-                              type="button"
-                              onClick={() => setTraitMatchAll((v) => !v)}
-                              className={`rounded-md border px-2 py-0.5 font-medium transition ${
-                                traitMatchAll
-                                  ? 'border-accent bg-accent/15 text-accent'
-                                  : 'border-border bg-bg-secondary text-text-secondary hover:bg-bg-hover'
-                              }`}
-                            >
-                              {t('wiki.traitModal.matchAll', '同时满足')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setTraitInvert((v) => !v)}
-                              className={`rounded-md border px-2 py-0.5 font-medium transition ${
-                                traitInvert
-                                  ? 'border-amber-500 bg-amber-500/15 text-amber-600 dark:text-amber-300'
-                                  : 'border-border bg-bg-secondary text-text-secondary hover:bg-bg-hover'
-                              }`}
-                            >
-                              {t('wiki.traitModal.invert', '反向筛选')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setSelOtherTraits(MOONCELL_OTHER_TRAIT_OPTIONS.map((o) => o.traitId))}
-                              className="rounded-md border border-border bg-bg-secondary px-2 py-0.5 text-text-secondary hover:bg-bg-hover"
-                            >
-                              {t('wiki.actions.selectAll', '全选')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setSelOtherTraits([])}
-                              className="rounded-md border border-border bg-bg-secondary px-2 py-0.5 text-text-secondary hover:bg-bg-hover"
-                            >
-                              {t('wiki.actions.clearSelection', '清除')}
-                            </button>
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
-                          {MOONCELL_OTHER_TRAIT_OPTIONS.map((opt) => {
-                            const activeOpt = selOtherTraits.includes(opt.traitId);
-                            return (
-                              <button
-                                key={opt.key}
-                                type="button"
-                                onClick={() => setSelOtherTraits((prev) => toggleIdInList(prev, opt.traitId))}
-                                className={`truncate rounded-lg border px-1.5 py-1.5 text-center text-[11px] font-medium transition ${
-                                  activeOpt
-                                    ? 'border-accent accent-action shadow-xs'
-                                    : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
-                                }`}
-                              >
-                                {battleTraitOptionLabel(opt)}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {/* 4. NP Type & Sort */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[11px] font-bold text-text-secondary">
-                            {t('wiki.traitModal.npType', '宝具类型')}
-                          </span>
-                          {[
-                            { id: 'aoe', label: npTypeLabel('aoe') },
-                            { id: 'st', label: npTypeLabel('st') },
-                            { id: 'support', label: npTypeLabel('support') },
-                          ].map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setSvtNpType(svtNpType === opt.id ? null : opt.id)}
-                              className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium ${
-                                svtNpType === opt.id
-                                  ? 'border-accent accent-action'
-                                  : 'border-border bg-bg-secondary text-text-primary'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[11px] font-bold text-text-secondary">
-                            {t('wiki.sort.label', '排序')}
-                          </span>
-                          {([
-                            ['no', t('wiki.sort.no', '编号')],
-                            ['rarity', t('wiki.sort.rarity', '星级')],
-                            ['atk', 'ATK'],
-                            ['hp', 'HP'],
-                          ] as const).map(([k, lbl]) => (
-                            <button
-                              key={k}
-                              type="button"
-                              onClick={() => setSortKey(k)}
-                              className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium ${
-                                sortKey === k
-                                  ? 'border-accent accent-action'
-                                  : 'border-border bg-bg-secondary text-text-primary'
-                              }`}
-                            >
-                              {lbl}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-              </ModalDialog>
-
-              {filterOpen && tab === 'craftEssences' && (
-                <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-bg-primary p-2.5 text-[11px]">
-                  {[5, 4, 3, 2, 1].map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      onClick={() => setCeRarity(ceRarity === r ? null : r)}
-                      className={`rounded-lg border px-2 py-0.5 ${
-                        ceRarity === r ? 'border-accent accent-action' : 'border-border bg-bg-secondary'
-                      }`}
-                    >
-                      {r}★
-                    </button>
-                  ))}
-                  <span className="mx-1 text-border">|</span>
-                  {['normal', 'bond', 'valentine', 'exp'].map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setCeCategory(ceCategory === cat ? null : cat)}
-                      className={`rounded-lg border px-2 py-0.5 ${
-                        ceCategory === cat ? 'border-accent accent-action' : 'border-border bg-bg-secondary'
-                      }`}
-                    >
-                      {ceCategoryLabel(cat)}
-                    </button>
-                  ))}
-                  {activeFilterCount > 0 && (
-                    <button type="button" onClick={clearFilters} className="ml-auto text-error">
-                      {t('wiki.actions.reset', '重置')}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {tab === 'items' && (
-                <div className="fgaa-no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setItemCategory(null)}
-                    className={`shrink-0 rounded-full border px-2.5 py-0.5 ${
-                      itemCategory === null ? 'border-accent accent-action' : 'border-border bg-bg-primary text-text-secondary'
-                    }`}
-                  >
-                    {t('wiki.common.allWithCount', {
-                      defaultValue: '全部 ({{count}})',
-                      count: wikiIndex?.items.length ?? 0,
-                    })}
-                  </button>
-                  {['material', 'gem', 'piece', 'special', 'currency', 'event'].map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setItemCategory(cat)}
-                      className={`shrink-0 rounded-full border px-2.5 py-0.5 ${
-                        itemCategory === cat ? 'border-accent accent-action' : 'border-border bg-bg-primary text-text-secondary'
-                      }`}
-                    >
-                      {itemCategoryLabel(cat)}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Scrollable Wiki List / Grid */}
+        <div
+          className={
+            hasDetailOpen ? 'hidden' : 'flex min-h-0 flex-1 flex-col overflow-hidden'
+          }
+        >
+          {tab === 'laplace' ? (
+            /* Native Headless Laplace Sandbox + Online Team Search Center */
             <div
-              ref={listScrollRef}
-              onScroll={(e) => {
-                if (!hasDetailOpen) {
-                  savedListScrollTopRef.current = e.currentTarget.scrollTop;
-                }
-              }}
-              className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2.5 sm:px-4"
+              className="flex h-full min-h-0 flex-col overflow-hidden"
+              data-testid="wiki-laplace-center"
             >
-              {/* 1. Servants */}
-              {tab === 'servants' &&
-                (viewMode === 'list' ? (
-                  <div className="space-y-1.5">
-                    {filteredServants.slice(0, visibleCount).map((s) => {
-                      const npCm = cardMeta(s.npCard);
-                      const locEntry = locMergedIndex.servants[String(s.id)];
-                      const missingOfficialCn =
-                        displayLang.toLowerCase().startsWith('zh') &&
-                        (!s.nameCn?.trim() || s.nameCn.trim() === s.nameJp.trim());
-                      const displayName =
-                        missingOfficialCn && locEntry?.nameCn?.trim()
-                          ? locEntry.nameCn.trim()
-                          : pickLocalizedEntityName(s, displayLang);
-                      const showCommunityBadge = Boolean(locEntry && locEntry.modules.length > 0);
-                      return (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onPointerEnter={prewarmWikiDetailViews}
-                          onClick={() => openDetail({ kind: 'servant', id: s.id })}
-                          className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover active:scale-[0.995]"
-                        >
-                          <div className="relative h-12 w-12 shrink-0">
-                            <FgoAssetImage
-                              src={s.icon}
-                              alt={displayName}
-                              className={`h-12 w-12 rounded-xl border-2 object-cover ${rarityFrameClass(s.rarity)}`}
-                              fallback={
-                                <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-bg-primary text-xs font-bold">
-                                  {s.collectionNo}
-                                </div>
-                              }
-                            />
-                            {s.classIcon && (
-                              <FgoAssetImage
-                                src={s.classIcon}
-                                alt={s.className}
-                                className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-bg-primary/90 p-0.5 shadow-xs"
-                              />
-                            )}
-                          </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bg-secondary px-4 py-2 text-xs">
+                <div className="flex items-center gap-1.5" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="wiki-laplace-tab-search"
+                    aria-selected={laplaceSubTab === 'search'}
+                    onClick={() => setLaplaceSubTab('search')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      laplaceSubTab === 'search'
+                        ? 'accent-action'
+                        : 'border border-border bg-bg-primary text-text-secondary hover:text-text-primary'
+                    }`}
+                  >
+                    <Search size={13} aria-hidden="true" />
+                    <span>{t('laplace.wiki.tabSearch')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="wiki-laplace-tab-sandbox"
+                    aria-selected={laplaceSubTab === 'sandbox'}
+                    onClick={() => setLaplaceSubTab('sandbox')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      laplaceSubTab === 'sandbox'
+                        ? 'accent-action'
+                        : 'border border-border bg-bg-primary text-text-secondary hover:text-text-primary'
+                    }`}
+                  >
+                    <FlaskConical size={13} aria-hidden="true" />
+                    <span>{t('laplace.wiki.tabSandbox')}</span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPage('battle')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-primary px-3 py-1.5 font-medium text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <Swords size={13} aria-hidden="true" />
+                  <span>{t('wiki.laplace.openBattlePage', '前往战斗配置与模拟')}</span>
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-hidden">
+                <Suspense fallback={<WikiLazyFallback />}>
+                  {laplaceSubTab === 'search' ? (
+                    <LazyChaldeaTeamsSearchPage
+                      region={wikiRegion}
+                      onReplayTeamInVerticalEditor={() => setLaplaceSubTab('sandbox')}
+                      onImportDraftToLibrary={(draft) => {
+                        addBattleEntry(draft);
+                      }}
+                    />
+                  ) : (
+                    <LazyLaplaceVerticalEditor
+                      onSaveExtendedDraft={(draft) => {
+                        addBattleEntry(draft);
+                        setPage('battle');
+                      }}
+                    />
+                  )}
+                </Suspense>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* 1. Android Landscape Compact 2-Row Toolbar (844×390 budget <= 104px) */}
+              {android && isMobileLandscape ? (
+                <div
+                  data-testid="wiki-landscape-toolbar"
+                  className="relative z-20 shrink-0 space-y-1 border-b border-border bg-bg-secondary/60 px-2.5 py-1.5"
+                >
+                  {/* Row 1: Category Select + Region Select + Search + Filter + Sort + Reset + Overflow Menu */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      data-testid="wiki-landscape-category-select"
+                      aria-label={t('wiki.nav.categorySelectAria', '切换图鉴分类')}
+                      value={tab}
+                      onChange={(e) => handleSwitchTab(e.target.value as WikiTab)}
+                      className="h-10 max-w-[116px] shrink-0 rounded-xl border border-border bg-bg-primary px-2 text-xs font-semibold text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      {navItems
+                        .filter((n) => n.id !== 'laplace')
+                        .map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.shortLabel}
+                          </option>
+                        ))}
+                    </select>
 
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-sm font-bold text-text-primary">
-                                {displayName}
+                    <select
+                      data-testid="fgaa-wiki-region-select"
+                      aria-label={t('wiki.serverDataRegion', '数据区服')}
+                      value={wikiRegion}
+                      onChange={(e) => setWikiRegion(e.target.value as WikiDataRegion)}
+                      className="h-10 shrink-0 rounded-xl border border-border bg-bg-primary px-2 text-xs font-bold uppercase text-accent focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      {ALL_WIKI_DATA_REGIONS.map((reg) => (
+                        <option key={reg} value={reg}>
+                          {reg.toUpperCase()}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="relative min-w-[110px] flex-1">
+                      <Search
+                        size={14}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted"
+                      />
+                      <input
+                        id="fgaa-wiki-search-input"
+                        type="text"
+                        inputMode="search"
+                        value={search}
+                        onChange={(e) => handleSearchChange(e.target.value)}
+                        placeholder={searchPlaceholder}
+                        aria-label={searchPlaceholder}
+                        className="h-10 w-full rounded-xl border border-border bg-bg-primary pl-8 pr-8 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      />
+                      {search && (
+                        <button
+                          type="button"
+                          aria-label={t('wiki.actions.clearSearch', '清空搜索')}
+                          onClick={() => handleSearchChange('')}
+                          className="absolute right-0.5 top-1/2 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-text-muted hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+
+                    {renderFilterButton(true)}
+                    {renderSortControl()}
+                    {renderResetServantButton(true)}
+
+                    <LandscapeMoreMenu
+                      showViewToggle={
+                        tab === 'servants' || tab === 'craftEssences' || tab === 'items'
+                      }
+                      viewMode={viewMode}
+                      onToggleViewMode={handleToggleViewMode}
+                      locPendingUpdateCount={locPendingUpdateCount}
+                      locSyncing={locSyncing}
+                      onOpenLocDrawer={() => setLocDrawerOpen(true)}
+                      closeSignal={menuCloseSignal}
+                    />
+                  </div>
+
+                  {/* Row 2 (Servants): Left horizontally scrollable Class Icons + Right reserved Rarity & NP Card */}
+                  {tab === 'servants' && (
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                      {classIconBarItems.length > 0 && (
+                        <div
+                          ref={classStripRef}
+                          className="fgaa-no-scrollbar flex min-w-[160px] flex-1 items-center gap-1 overflow-x-auto"
+                        >
+                          {renderClassIconButtons(true)}
+                        </div>
+                      )}
+                      <div className="flex shrink-0 flex-wrap items-center gap-1 text-[11px]">
+                        {renderRarityAndCardButtons(true)}
+                      </div>
+                    </div>
+                  )}
+
+                  {renderSecondaryFilterRow()}
+                </div>
+              ) : (
+                <>
+                  {/* 2. Android Portrait Category Bar (Scrollable Pills + Pinned Right Region Select) */}
+                  {android && (
+                    <div className="flex shrink-0 items-center gap-2 border-b border-border bg-bg-secondary/70 px-2.5 py-1.5">
+                      <div className="fgaa-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+                        {navItems
+                          .filter((n) => n.id !== 'laplace')
+                          .map(({ id, shortLabel, icon: Icon }) => {
+                            const selected = tab === id;
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                aria-pressed={selected}
+                                onClick={() => handleSwitchTab(id)}
+                                className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                                  selected
+                                    ? 'accent-action shadow-xs'
+                                    : 'bg-bg-primary/80 text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                                }`}
+                              >
+                                <Icon size={13} aria-hidden="true" />
+                                <span>{shortLabel}</span>
+                              </button>
+                            );
+                          })}
+                      </div>
+                      <select
+                        data-testid="fgaa-wiki-region-select"
+                        aria-label={t('wiki.serverDataRegion', '数据区服')}
+                        value={wikiRegion}
+                        onChange={(e) => setWikiRegion(e.target.value as WikiDataRegion)}
+                        className="h-10 shrink-0 rounded-full border border-border bg-bg-primary px-2.5 text-xs font-bold uppercase text-accent focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        {ALL_WIKI_DATA_REGIONS.map((reg) => (
+                          <option key={reg} value={reg}>
+                            {reg.toUpperCase()}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {/* 3. Desktop & Android Portrait Search + Controls Toolbar */}
+                  <div className="relative z-20 shrink-0 space-y-2 border-b border-border bg-bg-secondary/40 px-2.5 py-2 sm:px-3">
+                    <div className={`flex flex-wrap items-center ${android ? 'gap-1' : 'gap-2'}`}>
+                      <div className={`relative flex-1 ${android ? 'min-w-[96px]' : 'min-w-[160px]'}`}>
+                        <Search
+                          size={15}
+                          aria-hidden="true"
+                          className={`pointer-events-none absolute ${android ? 'left-2.5' : 'left-3'} top-1/2 -translate-y-1/2 text-text-muted`}
+                        />
+                        <input
+                          id="fgaa-wiki-search-input"
+                          type="text"
+                          inputMode="search"
+                          value={search}
+                          onChange={(e) => handleSearchChange(e.target.value)}
+                          placeholder={searchPlaceholder}
+                          aria-label={searchPlaceholder}
+                          className={`w-full rounded-xl border border-border bg-bg-primary text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                            android ? 'h-10 pl-8 pr-8' : 'h-9 pl-9 pr-9'
+                          }`}
+                        />
+                        {search && (
+                          <button
+                            type="button"
+                            aria-label={t('wiki.actions.clearSearch', '清空搜索')}
+                            onClick={() => handleSearchChange('')}
+                            className="absolute right-0.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-text-muted hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          >
+                            <X size={14} aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+
+                      {renderFilterButton(android)}
+                      {renderSortControl()}
+
+                      {(tab === 'servants' || tab === 'craftEssences' || tab === 'items') && (
+                        <button
+                          type="button"
+                          data-testid="wiki-view-toggle-btn"
+                          aria-label={
+                            viewMode === 'list'
+                              ? t('wiki.view.switchToGrid', '切换网格视图')
+                              : t('wiki.view.switchToList', '切换列表视图')
+                          }
+                          title={
+                            viewMode === 'list'
+                              ? t('wiki.view.switchToGrid', '切换网格视图')
+                              : t('wiki.view.switchToList', '切换列表视图')
+                          }
+                          onClick={handleToggleViewMode}
+                          className={`inline-flex ${android ? 'h-10 w-10' : 'h-9 px-2.5'} shrink-0 items-center justify-center rounded-xl border border-border bg-bg-primary text-text-primary transition hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
+                        >
+                          {viewMode === 'list' ? (
+                            <Grid2x2 size={15} aria-hidden="true" />
+                          ) : (
+                            <List size={15} aria-hidden="true" />
+                          )}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid="wiki-open-localization-drawer-btn"
+                        aria-label={t('wikiLoc.toolbar.communityLoc')}
+                        title={t('wikiLoc.toolbar.communityLoc')}
+                        onClick={() => setLocDrawerOpen(true)}
+                        className={`relative inline-flex ${android ? 'h-10 min-w-[40px] px-2' : 'h-9 px-2.5'} shrink-0 items-center justify-center gap-1 rounded-xl border text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                          locPendingUpdateCount > 0
+                            ? 'border-accent bg-accent/12 text-accent'
+                            : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+                        }`}
+                      >
+                        <Globe
+                          size={14}
+                          aria-hidden="true"
+                          className={locSyncing ? 'animate-spin text-accent' : 'text-accent'}
+                        />
+                        {!android && (
+                          <span className="hidden sm:inline">
+                            {t('wikiLoc.toolbar.communityLoc')}
+                          </span>
+                        )}
+                        {locPendingUpdateCount > 0 && (
+                          <span
+                            data-testid="wiki-loc-update-badge"
+                            className="rounded-full bg-accent px-1.5 text-[10px] font-bold text-on-accent"
+                          >
+                            {locPendingUpdateCount}
+                          </span>
+                        )}
+                      </button>
+
+                      {/* Desktop non-scrolling Reset Filter button */}
+                      {!android && renderResetServantButton(false)}
+                    </div>
+
+                    {/* Desktop Quick Filters: side-by-side flex-wrap Class Strip + Rarity/NP Card */}
+                    {!android && tab === 'servants' && (
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                        {classIconBarItems.length > 0 && (
+                          <div
+                            ref={classStripRef}
+                            className="fgaa-no-scrollbar flex min-w-0 flex-1 basis-[420px] items-center gap-1 overflow-x-auto py-0.5"
+                          >
+                            {renderClassIconButtons(false)}
+                          </div>
+                        )}
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[11px]">
+                          {renderRarityAndCardButtons(false)}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Android Portrait Quick Filter Row 1: Class Icons */}
+                    {android && tab === 'servants' && classIconBarItems.length > 0 && (
+                      <div
+                        ref={classStripRef}
+                        className="fgaa-no-scrollbar flex items-center gap-1 overflow-x-auto"
+                      >
+                        {renderClassIconButtons(true)}
+                      </div>
+                    )}
+
+                    {/* Android Portrait Quick Filter Row 2: Rarity + NP Card + Pinned Visible Reset Button */}
+                    {android && tab === 'servants' && (
+                      <div className="flex items-center gap-1.5">
+                        <div className="fgaa-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-[11px]">
+                          {renderRarityAndCardButtons(true)}
+                        </div>
+                        {renderResetServantButton(true)}
+                      </div>
+                    )}
+
+                    {renderSecondaryFilterRow()}
+                  </div>
+                </>
+              )}
+
+              {/* Battle-Trait Filter Modal (Desktop Dialog / Mobile Bottom Sheet) */}
+              <ServantTraitFilterModal
+                open={filterOpen && tab === 'servants'}
+                mobileVariant="sheet"
+                appliedFilters={panelFilters}
+                initialDraft={pendingFilterReturn?.draft ?? null}
+                initialTraitSearch={pendingFilterReturn?.traitSearch}
+                initialScrollTop={pendingFilterReturn?.scrollTop}
+                allServants={wikiIndex?.servants ?? []}
+                search={search}
+                quickFilters={quickFilters}
+                communityNames={communityServantEntries}
+                onApply={handleApplyPanelFilters}
+                onClose={handleCloseFilterModal}
+                onOpenAdvanced={handleOpenAdvancedFromModal}
+              />
+
+              {/* Scrollable Wiki List / Grid (single vertical scroll container) */}
+              <div
+                ref={listScrollRef}
+                onScroll={handleListScroll}
+                className={`min-h-0 flex-1 overflow-y-auto ${
+                  android && isMobileLandscape ? 'px-2.5 py-2' : 'px-2.5 py-2.5 sm:px-4'
+                }`}
+              >
+                {/* Applied Panel Condition Summary Bar (Servants) */}
+                {tab === 'servants' && appliedPanelSummary.totalCount > 0 && (
+                  <div
+                    role="region"
+                    aria-label={t('wiki.traitSummary.regionLabel', '已应用筛选条件')}
+                    data-testid="wiki-servant-applied-filters"
+                    className="mb-2 flex flex-wrap items-center gap-1.5 rounded-xl border border-border/80 bg-bg-secondary/70 px-2.5 py-1.5"
+                  >
+                    {appliedPanelSummary.chips.map((chip) => (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        data-testid={`wiki-applied-chip-${chip.id}`}
+                        aria-label={t('wiki.actions.removeFilter', {
+                          defaultValue: '移除 {{label}}',
+                          label: chip.label,
+                        })}
+                        onClick={() => handleRemovePanelChip(chip)}
+                        className={`inline-flex ${android ? 'min-h-[40px]' : 'min-h-[28px]'} items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-2.5 py-0.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
+                      >
+                        <span>{chip.label}</span>
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    ))}
+
+                    {appliedPanelSummary.otherTraitsGroup && (
+                      <div
+                        data-testid="wiki-applied-other-traits-group"
+                        className={`inline-flex flex-wrap items-center gap-1 rounded-xl border px-2 py-0.5 ${
+                          appliedPanelSummary.otherTraitsGroup.inverted
+                            ? 'border-amber-500/35 bg-amber-500/10'
+                            : 'border-border/80 bg-bg-primary/70'
+                        }`}
+                      >
+                        <span
+                          data-testid="wiki-applied-other-traits-mode"
+                          className={`text-[11px] font-semibold ${
+                            appliedPanelSummary.otherTraitsGroup.inverted
+                              ? 'text-amber-700 dark:text-amber-300'
+                              : 'text-text-secondary'
+                          }`}
+                        >
+                          {appliedPanelSummary.otherTraitsGroup.modeLabel}
+                        </span>
+                        {appliedPanelSummary.otherTraitsGroup.items.map((chip) => (
+                          <button
+                            key={chip.id}
+                            type="button"
+                            data-testid={`wiki-applied-chip-${chip.id}`}
+                            aria-label={t('wiki.actions.removeFilter', {
+                              defaultValue: '移除 {{label}}',
+                              label: chip.label,
+                            })}
+                            onClick={() => handleRemovePanelChip(chip)}
+                            className={`inline-flex ${android ? 'min-h-[40px]' : 'min-h-[26px]'} items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                              appliedPanelSummary.otherTraitsGroup?.inverted
+                                ? 'border-amber-500/40 bg-amber-500/15 text-amber-800 hover:bg-amber-500/25 dark:text-amber-200'
+                                : 'border-accent/35 bg-accent/10 text-accent hover:bg-accent/18'
+                            }`}
+                          >
+                            <span>{chip.label}</span>
+                            <X size={12} aria-hidden="true" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 1. Servants */}
+                {tab === 'servants' &&
+                  filteredServants.length > 0 &&
+                  (viewMode === 'list' ? (
+                    !android ? (
+                      <ServantDesktopTable
+                        servants={filteredServants.slice(0, visibleCount)}
+                        displayLang={displayLang}
+                        communityEntries={communityServantEntries}
+                        sortKey={sortKey}
+                        sortDesc={sortDesc}
+                        onSortColumn={handleSortColumn}
+                        onOpenServant={(id) => openDetailFromList('servant', id)}
+                        onPrewarmDetail={prewarmWikiDetailViews}
+                      />
+                    ) : (
+                      <div className="space-y-1.5">
+                        {filteredServants.slice(0, visibleCount).map((s) => {
+                          const hasKnownCard =
+                            s.npCard === 1 || s.npCard === 2 || s.npCard === 3;
+                          const npCm = cardMeta(s.npCard);
+                          const npTypeText = npTypeLabel(s.npType);
+                          const { displayName, showCommunityBadge } = resolveServantDisplayMeta(
+                            s,
+                            displayLang,
+                            communityServantEntries,
+                          );
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              data-wiki-item-key={`servant:${s.id}`}
+                              data-testid={`wiki-servant-card-${s.id}`}
+                              onPointerEnter={prewarmWikiDetailViews}
+                              onClick={() => openDetailFromList('servant', s.id)}
+                              className="flex w-full min-w-0 items-center gap-2.5 rounded-2xl border border-border/80 bg-bg-secondary/90 px-2.5 py-1.5 text-left transition hover:border-accent/50 hover:bg-bg-hover active:scale-[0.995] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            >
+                              <div className="relative h-12 w-12 shrink-0">
+                                <FgoAssetImage
+                                  src={s.icon}
+                                  alt={displayName}
+                                  className={`h-12 w-12 rounded-xl border-2 object-cover ${rarityFrameClass(s.rarity)}`}
+                                  fallback={
+                                    <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-bg-primary text-xs font-bold">
+                                      {s.collectionNo}
+                                    </div>
+                                  }
+                                />
+                                {s.classIcon && (
+                                  <FgoAssetImage
+                                    src={s.classIcon}
+                                    alt={classNameDisplay(s.className)}
+                                    className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-bg-primary/90 p-0.5 shadow-xs"
+                                  />
+                                )}
+                              </div>
+
+                              <div className="min-w-0 flex-1">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <span className="truncate text-sm font-bold leading-tight text-text-primary">
+                                    {displayName}
+                                  </span>
+                                  {showCommunityBadge && (
+                                    <span
+                                      data-testid={`wiki-servant-community-badge-${s.id}`}
+                                      title={t('wikiLoc.toolbar.communityBadgeTitle')}
+                                      className="shrink-0 rounded bg-accent/15 px-1 py-0.2 text-[10px] font-semibold text-accent"
+                                    >
+                                      {t('wikiLoc.toolbar.communityBadge')}
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`shrink-0 text-[11px] font-bold ${rarityTextClass(s.rarity)}`}
+                                  >
+                                    {s.rarity}★
+                                  </span>
+                                </div>
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                  {hasKnownCard ? (
+                                    <span
+                                      className={`rounded-md border px-1.5 py-0.2 text-[10px] font-bold ${npCm.bg} ${npCm.border} ${npCm.text}`}
+                                    >
+                                      {npCardShortLabel(s.npCard, displayLang)} · {npTypeText}
+                                    </span>
+                                  ) : (
+                                    <span className="rounded-md border border-border bg-bg-primary px-1.5 py-0.2 text-[10px] font-medium text-text-muted">
+                                      {npTypeText}
+                                    </span>
+                                  )}
+                                  <div className="flex items-center gap-0.5">
+                                    {s.cards.map((c, idx) => {
+                                      const cm = cardMeta(c);
+                                      return (
+                                        <span
+                                          key={idx}
+                                          className={`inline-flex h-4 w-4 items-center justify-center rounded text-[9px] font-bold ${cm.bg} ${cm.text}`}
+                                        >
+                                          {cm.code}
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                  <span className="truncate text-[10px] text-text-muted">
+                                    {classNameDisplay(s.className)}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="shrink-0 text-right font-mono tabular-nums">
+                                <div className="text-[10px] text-text-muted">
+                                  No.{String(s.collectionNo).padStart(3, '0')}
+                                </div>
+                                <div className="text-[11px] font-semibold text-text-primary">
+                                  {formatNumericStat(s.atkMax)}
+                                </div>
+                                <div className="text-[10px] text-text-secondary">
+                                  {formatNumericStat(s.hpMax)}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )
+                  ) : (
+                    <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
+                      {filteredServants.slice(0, visibleCount).map((s) => {
+                        const { displayName, showCommunityBadge } = resolveServantDisplayMeta(
+                          s,
+                          displayLang,
+                          communityServantEntries,
+                        );
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            data-wiki-item-key={`servant:${s.id}`}
+                            data-testid={`wiki-servant-grid-card-${s.id}`}
+                            onPointerEnter={prewarmWikiDetailViews}
+                            onClick={() => openDetailFromList('servant', s.id)}
+                            className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-1.5 text-center transition hover:border-accent/60 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          >
+                            <div className="relative aspect-square w-full">
+                              {s.icon && (
+                                <FgoAssetImage
+                                  src={s.icon}
+                                  alt={displayName}
+                                  className={`h-full w-full rounded-lg border-2 object-cover ${rarityFrameClass(s.rarity)}`}
+                                />
+                              )}
+                              <span className="absolute left-0.5 top-0.5 rounded bg-bg-primary/85 px-1 text-[9px] font-bold text-warning">
+                                {s.rarity}★
                               </span>
                               {showCommunityBadge && (
                                 <span
                                   data-testid={`wiki-servant-community-badge-${s.id}`}
                                   title={t('wikiLoc.toolbar.communityBadgeTitle')}
-                                  className="shrink-0 rounded bg-accent/15 px-1 py-0.2 text-[10px] font-semibold text-accent"
+                                  className="absolute right-0.5 top-0.5 rounded bg-accent/90 px-1 text-[9px] font-bold text-on-accent"
                                 >
                                   {t('wikiLoc.toolbar.communityBadge')}
                                 </span>
                               )}
-                              <span className={`shrink-0 text-[11px] font-bold ${rarityTextClass(s.rarity)}`}>
-                                {s.rarity}★
-                              </span>
+                              {s.classIcon && (
+                                <FgoAssetImage
+                                  src={s.classIcon}
+                                  alt=""
+                                  className="absolute bottom-0.5 right-0.5 h-4 w-4 rounded-full bg-bg-primary/90 p-0.5"
+                                />
+                              )}
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                              <span
-                                className={`rounded-md border px-1.5 py-0.2 text-[10px] font-bold ${npCm.bg} ${npCm.border} ${npCm.text}`}
-                              >
-                                {npCm.code}·{npTypeLabel(s.npType)}
-                              </span>
-                              <div className="flex items-center gap-0.5">
-                                {s.cards.map((c, idx) => {
-                                  const cm = cardMeta(c);
-                                  return (
-                                    <span
-                                      key={idx}
-                                      className={`inline-flex h-4 w-4 lg:h-5 lg:w-5 items-center justify-center rounded text-[9px] font-bold ${cm.bg} ${cm.text}`}
-                                    >
-                                      {cm.code}
-                                    </span>
-                                  );
-                                })}
+                            <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
+                              {displayName}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+
+                {/* 2. Craft Essences */}
+                {tab === 'craftEssences' &&
+                  filteredCes.length > 0 &&
+                  (viewMode === 'list' ? (
+                    <div className="space-y-1.5">
+                      {filteredCes.slice(0, visibleCount).map((c) => {
+                        const displayName = pickLocalizedEntityName(c, displayLang);
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            data-wiki-item-key={`craftEssence:${c.id}`}
+                            onPointerEnter={prewarmWikiDetailViews}
+                            onClick={() => openDetailFromList('craftEssence', c.id)}
+                            className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          >
+                            {c.icon && (
+                              <FgoAssetImage
+                                src={c.icon}
+                                alt={displayName}
+                                className={`h-12 w-12 shrink-0 rounded-xl border-2 object-cover ${rarityFrameClass(c.rarity)}`}
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-sm font-bold text-text-primary">
+                                  {displayName}
+                                </span>
+                                <span
+                                  className={`shrink-0 text-[11px] font-bold ${rarityTextClass(c.rarity)}`}
+                                >
+                                  {c.rarity}★
+                                </span>
                               </div>
-                              <span className="truncate text-[10px] text-text-muted">
-                                {classNameDisplay(s.className)}
-                              </span>
+                              <p className="mt-0.5 line-clamp-1 text-[11px] text-text-secondary">
+                                {c.skillBrief || ceCategoryLabel(c.category)}
+                              </p>
+                            </div>
+                            <div className="shrink-0 text-right font-mono text-[10px] text-text-muted">
+                              <div>No.{c.collectionNo}</div>
+                              <div>COST {formatNumericStat(c.cost)}</div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
+                      {filteredCes.slice(0, visibleCount).map((c) => {
+                        const displayName = pickLocalizedEntityName(c, displayLang);
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            data-wiki-item-key={`craftEssence:${c.id}`}
+                            onPointerEnter={prewarmWikiDetailViews}
+                            onClick={() => openDetailFromList('craftEssence', c.id)}
+                            className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-1.5 text-center hover:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          >
+                            {c.icon && (
+                              <FgoAssetImage
+                                src={c.icon}
+                                alt={displayName}
+                                className={`aspect-square w-full rounded-lg border-2 object-cover ${rarityFrameClass(c.rarity)}`}
+                              />
+                            )}
+                            <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
+                              {displayName}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+
+                {/* 3. Items */}
+                {tab === 'items' &&
+                  filteredItems.length > 0 &&
+                  (viewMode === 'list' ? (
+                    <div className="grid gap-1.5 sm:grid-cols-2">
+                      {filteredItems.slice(0, visibleCount).map((i) => {
+                        const displayName = pickLocalizedEntityName(i, displayLang);
+                        return (
+                          <button
+                            key={i.id}
+                            type="button"
+                            data-wiki-item-key={`item:${i.id}`}
+                            onPointerEnter={prewarmWikiDetailViews}
+                            onClick={() => openDetailFromList('item', i.id)}
+                            className="flex items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          >
+                            {i.icon && (
+                              <FgoAssetImage
+                                src={i.icon}
+                                alt={displayName}
+                                className={`h-11 w-11 shrink-0 rounded-xl border object-contain p-0.5 ${rarityFrameClass(i.rarity + 1)}`}
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-sm font-semibold text-text-primary">
+                                {displayName}
+                              </div>
+                              <div className="truncate text-[11px] text-text-muted">
+                                {itemCategoryLabel(i.category)} · ID {i.id}
+                              </div>
+                            </div>
+                            <ChevronRight
+                              size={15}
+                              aria-hidden="true"
+                              className="shrink-0 text-text-muted"
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
+                      {filteredItems.slice(0, visibleCount).map((i) => {
+                        const displayName = pickLocalizedEntityName(i, displayLang);
+                        return (
+                          <button
+                            key={i.id}
+                            type="button"
+                            data-wiki-item-key={`item:${i.id}`}
+                            onPointerEnter={prewarmWikiDetailViews}
+                            onClick={() => openDetailFromList('item', i.id)}
+                            className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-2 text-center hover:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          >
+                            {i.icon && (
+                              <FgoAssetImage
+                                src={i.icon}
+                                alt={displayName}
+                                className="h-11 w-11 object-contain"
+                              />
+                            )}
+                            <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
+                              {displayName}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+
+                {/* 4. Mystic Codes */}
+                {tab === 'mysticCodes' && filteredMcs.length > 0 && (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {filteredMcs.slice(0, visibleCount).map((m) => {
+                      const displayName = pickLocalizedEntityName(m, displayLang);
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          data-wiki-item-key={`mysticCode:${m.id}`}
+                          onPointerEnter={prewarmWikiDetailViews}
+                          onClick={() => openDetailFromList('mysticCode', m.id)}
+                          className="flex items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 p-3 text-left transition hover:border-accent/50 hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          {(m.masterFaceFemale || m.icon) && (
+                            <FgoAssetImage
+                              src={m.masterFaceFemale}
+                              fallbackSrc={m.icon}
+                              alt={displayName}
+                              className="h-14 w-14 shrink-0 rounded-xl border border-border bg-bg-primary object-cover"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-sm font-bold text-text-primary">
+                              {displayName}
+                            </div>
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {m.skillNames.map((sn, idx) => (
+                                <span
+                                  key={idx}
+                                  className="rounded-md bg-bg-primary px-1.5 py-0.5 text-[10px] text-text-secondary"
+                                >
+                                  {sn}
+                                </span>
+                              ))}
                             </div>
                           </div>
+                          <ChevronRight
+                            size={15}
+                            aria-hidden="true"
+                            className="shrink-0 text-text-muted"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
-                          <div className="shrink-0 text-right font-mono">
-                            <div className="text-[10px] text-text-muted">
-                              No.{String(s.collectionNo).padStart(3, '0')}
+                {/* 5. Command Codes */}
+                {tab === 'commandCodes' && filteredCcs.length > 0 && (
+                  <div className="space-y-1.5">
+                    {filteredCcs.slice(0, visibleCount).map((c) => {
+                      const displayName = pickLocalizedEntityName(c, displayLang);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          data-wiki-item-key={`commandCode:${c.id}`}
+                          onPointerEnter={prewarmWikiDetailViews}
+                          onClick={() => openDetailFromList('commandCode', c.id)}
+                          className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          {c.icon && (
+                            <FgoAssetImage
+                              src={c.icon}
+                              alt={displayName}
+                              className={`h-11 w-11 shrink-0 rounded-xl border-2 object-cover ${rarityFrameClass(c.rarity)}`}
+                            />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-sm font-bold text-text-primary">
+                                {displayName}
+                              </span>
+                              <span
+                                className={`shrink-0 text-[11px] font-bold ${rarityTextClass(c.rarity)}`}
+                              >
+                                {c.rarity}★
+                              </span>
                             </div>
-                            <div className="text-[11px] font-semibold text-text-primary">
-                              {s.atkMax.toLocaleString()}
-                            </div>
-                            <div className="text-[10px] text-text-secondary">
-                              {s.hpMax.toLocaleString()}
-                            </div>
+                            <p className="mt-0.5 line-clamp-1 text-[11px] text-text-secondary">
+                              {c.skillBrief || `No.${c.collectionNo}`}
+                            </p>
+                          </div>
+                          <div className="shrink-0 text-right font-mono text-[10px] text-text-muted">
+                            No.{c.collectionNo}
                           </div>
                         </button>
                       );
                     })}
                   </div>
-                ) : (
-                  <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
-                    {filteredServants.slice(0, visibleCount).map((s) => {
-                      const locEntry = locMergedIndex.servants[String(s.id)];
-                      const missingOfficialCn =
-                        displayLang.toLowerCase().startsWith('zh') &&
-                        (!s.nameCn?.trim() || s.nameCn.trim() === s.nameJp.trim());
-                      const displayName =
-                        missingOfficialCn && locEntry?.nameCn?.trim()
-                          ? locEntry.nameCn.trim()
-                          : pickLocalizedEntityName(s, displayLang);
-                      const showCommunityBadge = Boolean(locEntry && locEntry.modules.length > 0);
-                      return (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onPointerEnter={prewarmWikiDetailViews}
-                        onClick={() => openDetail({ kind: 'servant', id: s.id })}
-                        className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-1.5 text-center transition hover:border-accent/60 active:scale-95"
-                      >
-                        <div className="relative w-full aspect-square">
-                          {s.icon && (
-                            <FgoAssetImage
-                              src={s.icon}
-                              alt={displayName}
-                              className={`h-full w-full rounded-lg border-2 object-cover ${rarityFrameClass(s.rarity)}`}
-                            />
-                          )}
-                          <span className="absolute left-0.5 top-0.5 rounded bg-black/65 px-1 text-[9px] font-bold text-amber-300">
-                            {s.rarity}★
-                          </span>
-                          {showCommunityBadge && (
-                            <span
-                              title={t('wikiLoc.toolbar.communityBadgeTitle')}
-                              className="absolute right-0.5 top-0.5 rounded bg-accent/90 px-1 text-[9px] font-bold text-on-accent"
-                            >
-                              {t('wikiLoc.toolbar.communityBadge')}
-                            </span>
-                          )}
-                          {s.classIcon && (
-                            <FgoAssetImage
-                              src={s.classIcon}
-                              alt=""
-                              className="absolute bottom-0.5 right-0.5 h-4 w-4 rounded-full bg-black/55 p-0.5"
-                            />
-                          )}
-                        </div>
-                        <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
-                          {displayName}
-                        </span>
-                      </button>
-                      );
-                    })}
-                  </div>
-                ))}
+                )}
 
-              {/* 2. Craft Essences */}
-              {tab === 'craftEssences' &&
-                (viewMode === 'list' ? (
-                  <div className="space-y-1.5">
-                    {filteredCes.slice(0, visibleCount).map((c) => {
-                      const displayName = pickLocalizedEntityName(c, displayLang);
-                      return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onPointerEnter={prewarmWikiDetailViews}
-                        onClick={() => openDetail({ kind: 'craftEssence', id: c.id })}
-                        className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover"
-                      >
-                        {c.icon && (
-                          <FgoAssetImage
-                            src={c.icon}
-                            alt={displayName}
-                            className={`h-12 w-12 shrink-0 rounded-xl border-2 object-cover ${rarityFrameClass(c.rarity)}`}
-                          />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-sm font-bold text-text-primary">{displayName}</span>
-                            <span className={`shrink-0 text-[11px] font-bold ${rarityTextClass(c.rarity)}`}>
-                              {c.rarity}★
-                            </span>
-                          </div>
-                          <p className="mt-0.5 line-clamp-1 text-[11px] text-text-secondary">
-                            {c.skillBrief || ceCategoryLabel(c.category)}
-                          </p>
-                        </div>
-                        <div className="shrink-0 text-right font-mono text-[10px] text-text-muted">
-                          <div>No.{c.collectionNo}</div>
-                          <div>COST {c.cost}</div>
-                        </div>
-                      </button>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
-                    {filteredCes.slice(0, visibleCount).map((c) => {
-                      const displayName = pickLocalizedEntityName(c, displayLang);
-                      return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onPointerEnter={prewarmWikiDetailViews}
-                        onClick={() => openDetail({ kind: 'craftEssence', id: c.id })}
-                        className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-1.5 text-center hover:border-accent/60"
-                      >
-                        {c.icon && (
-                          <FgoAssetImage
-                            src={c.icon}
-                            alt={displayName}
-                            className={`aspect-square w-full rounded-lg border-2 object-cover ${rarityFrameClass(c.rarity)}`}
-                          />
-                        )}
-                        <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
-                          {displayName}
-                        </span>
-                      </button>
-                      );
-                    })}
-                  </div>
-                ))}
-
-              {/* 3. Items */}
-              {tab === 'items' &&
-                (viewMode === 'list' ? (
-                  <div className="grid gap-1.5 sm:grid-cols-2">
-                    {filteredItems.slice(0, visibleCount).map((i) => {
-                      const displayName = pickLocalizedEntityName(i, displayLang);
-                      return (
-                      <button
-                        key={i.id}
-                        type="button"
-                        onPointerEnter={prewarmWikiDetailViews}
-                        onClick={() => openDetail({ kind: 'item', id: i.id })}
-                        className="flex items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover"
-                      >
-                        {i.icon && (
-                          <FgoAssetImage
-                            src={i.icon}
-                            alt={displayName}
-                            className={`h-11 w-11 shrink-0 rounded-xl border p-0.5 object-contain ${rarityFrameClass(i.rarity + 1)}`}
-                          />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-semibold text-text-primary">{displayName}</div>
-                          <div className="truncate text-[11px] text-text-muted">
-                            {itemCategoryLabel(i.category)} · ID {i.id}
-                          </div>
-                        </div>
-                        <ChevronRight size={15} className="shrink-0 text-text-muted" />
-                      </button>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
-                    {filteredItems.slice(0, visibleCount).map((i) => {
-                      const displayName = pickLocalizedEntityName(i, displayLang);
-                      return (
-                      <button
-                        key={i.id}
-                        type="button"
-                        onPointerEnter={prewarmWikiDetailViews}
-                        onClick={() => openDetail({ kind: 'item', id: i.id })}
-                        className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-2 text-center hover:border-accent/60"
-                      >
-                        {i.icon && (
-                          <FgoAssetImage
-                            src={i.icon}
-                            alt={displayName}
-                            className="h-11 w-11 object-contain"
-                          />
-                        )}
-                        <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
-                          {displayName}
-                        </span>
-                      </button>
-                      );
-                    })}
-                  </div>
-                ))}
-
-              {/* 4. Mystic Codes */}
-              {tab === 'mysticCodes' && (
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {filteredMcs.slice(0, visibleCount).map((m) => {
-                    const displayName = pickLocalizedEntityName(m, displayLang);
-                    return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onPointerEnter={prewarmWikiDetailViews}
-                      onClick={() => openDetail({ kind: 'mysticCode', id: m.id })}
-                      className="flex items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 p-3 text-left transition hover:border-accent/50 hover:bg-bg-hover"
+                {/* Loading / Error+Retry / Contextual Zero-Match States */}
+                {activeTotalCount === 0 &&
+                  (activeSectionLoading ? (
+                    <div
+                      role="status"
+                      data-testid="wiki-section-loading"
+                      className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-text-secondary"
                     >
-                      {(m.masterFaceFemale || m.icon) && (
-                        <FgoAssetImage
-                          src={m.masterFaceFemale}
-                          fallbackSrc={m.icon}
-                          alt={displayName}
-                          className="h-14 w-14 shrink-0 rounded-xl border border-border bg-bg-primary object-cover"
-                        />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-bold text-text-primary">{displayName}</div>
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {m.skillNames.map((sn, idx) => (
-                            <span
-                              key={idx}
-                              className="rounded-md bg-bg-primary px-1.5 py-0.5 text-[10px] text-text-secondary"
-                            >
-                              {sn}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                      <ChevronRight size={15} className="shrink-0 text-text-muted" />
-                    </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* 5. Command Codes */}
-              {tab === 'commandCodes' && (
-                <div className="space-y-1.5">
-                  {filteredCcs.slice(0, visibleCount).map((c) => {
-                    const displayName = pickLocalizedEntityName(c, displayLang);
-                    return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onPointerEnter={prewarmWikiDetailViews}
-                      onClick={() => openDetail({ kind: 'commandCode', id: c.id })}
-                      className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover"
+                      <Loader2 className="h-5 w-5 animate-spin text-accent" aria-hidden="true" />
+                      <span>
+                        {t('wiki.state.loadingSection', {
+                          defaultValue: '正在载入{{section}}索引…',
+                          section: activeNavLabel,
+                        })}
+                      </span>
+                    </div>
+                  ) : activeSectionError && activeTabSection ? (
+                    <div
+                      role="alert"
+                      data-testid="wiki-section-error"
+                      className="mx-auto my-8 max-w-md rounded-2xl border border-error/30 bg-error/10 p-4 text-center"
                     >
-                      {c.icon && (
-                        <FgoAssetImage
-                          src={c.icon}
-                          alt={displayName}
-                          className={`h-11 w-11 shrink-0 rounded-xl border-2 object-cover ${rarityFrameClass(c.rarity)}`}
-                        />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-sm font-bold text-text-primary">{displayName}</span>
-                          <span className={`shrink-0 text-[11px] font-bold ${rarityTextClass(c.rarity)}`}>{c.rarity}★</span>
+                      <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-xl bg-error/15 text-error">
+                        <AlertTriangle size={18} aria-hidden="true" />
+                      </div>
+                      <p className="text-xs font-semibold text-text-primary">
+                        {t('wiki.state.loadFailed', '读取本地图鉴索引失败')}
+                      </p>
+                      <p className="mt-1 break-words text-[11px] text-text-secondary">
+                        {t('wiki.state.loadFailedDetail', {
+                          defaultValue: '读取本地图鉴索引失败：{{error}}',
+                          error: activeSectionError,
+                        })}
+                      </p>
+                      <button
+                        type="button"
+                        data-testid="wiki-retry-section-btn"
+                        onClick={() => {
+                          if (activeTabSection === 'core') {
+                            void refreshIndex();
+                          } else {
+                            void ensureSection(activeTabSection);
+                          }
+                        }}
+                        className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl accent-action px-4 py-2 text-xs font-semibold hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        <RefreshCw size={14} aria-hidden="true" />
+                        <span>{t('wiki.actions.retry', '重试')}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="wiki-empty-state"
+                      className="mx-auto my-8 max-w-md rounded-2xl border border-border/80 bg-bg-secondary/60 px-4 py-8 text-center"
+                    >
+                      <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-bg-tertiary text-text-muted">
+                        <Search size={18} aria-hidden="true" />
+                      </div>
+                      <p className="text-xs font-medium text-text-secondary">
+                        {tab === 'servants'
+                          ? t('wiki.state.emptyServants', '当前条件下没有匹配的从者')
+                          : t('wiki.state.emptyWithQuery', '当前搜索或筛选条件下没有匹配的条目')}
+                      </p>
+                      {(search.trim().length > 0 ||
+                        (tab === 'servants' && hasServantFilters) ||
+                        (tab === 'craftEssences' && ceFilterCount > 0) ||
+                        (tab === 'items' && itemCategory !== null)) && (
+                        <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+                          {search.trim().length > 0 && (
+                            <button
+                              type="button"
+                              data-testid="wiki-empty-clear-search-btn"
+                              onClick={() => handleSearchChange('')}
+                              className={`inline-flex ${android ? 'min-h-[40px]' : 'min-h-[34px]'} items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3.5 py-1.5 text-xs font-medium text-text-primary transition hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
+                            >
+                              <X size={13} aria-hidden="true" />
+                              <span>{t('wiki.actions.clearSearch', '清空搜索')}</span>
+                            </button>
+                          )}
+                          {tab === 'servants' && hasServantFilters && (
+                            <button
+                              type="button"
+                              data-testid="wiki-empty-reset-filters-btn"
+                              onClick={resetServantFilters}
+                              className={`inline-flex ${android ? 'min-h-[40px]' : 'min-h-[34px]'} items-center gap-1.5 rounded-xl accent-action px-3.5 py-1.5 text-xs font-semibold hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
+                            >
+                              <RotateCcw size={13} aria-hidden="true" />
+                              <span>{t('wiki.actions.resetFilters', '重置筛选')}</span>
+                            </button>
+                          )}
+                          {tab === 'craftEssences' && ceFilterCount > 0 && (
+                            <button
+                              type="button"
+                              data-testid="wiki-empty-reset-filters-btn"
+                              onClick={resetCeFilters}
+                              className={`inline-flex ${android ? 'min-h-[40px]' : 'min-h-[34px]'} items-center gap-1.5 rounded-xl accent-action px-3.5 py-1.5 text-xs font-semibold hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
+                            >
+                              <RotateCcw size={13} aria-hidden="true" />
+                              <span>{t('wiki.actions.resetFilters', '重置筛选')}</span>
+                            </button>
+                          )}
+                          {tab === 'items' && itemCategory !== null && (
+                            <button
+                              type="button"
+                              data-testid="wiki-empty-reset-filters-btn"
+                              onClick={resetItemFilters}
+                              className={`inline-flex ${android ? 'min-h-[40px]' : 'min-h-[34px]'} items-center gap-1.5 rounded-xl accent-action px-3.5 py-1.5 text-xs font-semibold hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
+                            >
+                              <RotateCcw size={13} aria-hidden="true" />
+                              <span>{t('wiki.actions.resetFilters', '重置筛选')}</span>
+                            </button>
+                          )}
                         </div>
-                        <p className="mt-0.5 line-clamp-1 text-[11px] text-text-secondary">
-                          {c.skillBrief || `No.${c.collectionNo}`}
-                        </p>
-                      </div>
-                      <div className="shrink-0 text-right font-mono text-[10px] text-text-muted">
-                        No.{c.collectionNo}
-                      </div>
-                    </button>
-                    );
-                  })}
-                </div>
-              )}
+                      )}
+                    </div>
+                  ))}
 
-              {activeTotalCount === 0 &&
-                (activeTabSection &&
-                (loadingSections[activeTabSection] || !loadedSections[activeTabSection]) ? (
-                  <div
-                    role="status"
-                    className="flex items-center justify-center py-12 text-text-secondary"
-                  >
-                    <Loader2 className="h-5 w-5 animate-spin text-accent" aria-hidden="true" />
+                {visibleCount < activeTotalCount && (
+                  <div ref={sentinelRef} className="py-4 text-center text-xs text-text-muted">
+                    {t('wiki.loadMoreProgress', {
+                      defaultValue: '已显示 {{shown}} / {{total}}，下滑继续加载…',
+                      shown: visibleCount,
+                      total: activeTotalCount,
+                    })}
                   </div>
-                ) : (
-                  <div className="py-12 text-center text-xs text-text-muted">
-                    {t('wiki.emptySearch', '没有找到匹配的条目，试试放宽搜索或筛选条件')}
-                  </div>
-                ))}
-
-              {visibleCount < activeTotalCount && (
-                <div ref={sentinelRef} className="py-4 text-center text-xs text-text-muted">
-                  {t('wiki.loadMoreProgress', {
-                    defaultValue: '已显示 {{shown}} / {{total}}，下滑继续加载…',
-                    shown: visibleCount,
-                    total: activeTotalCount,
-                  })}
-                </div>
-              )}
-            </div>
-          </>
-        )}
+                )}
+              </div>
+            </>
+          )}
         </div>
       </div>
       {locDrawerOpen && (

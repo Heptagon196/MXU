@@ -63,6 +63,20 @@ export interface ScreensaverViewModel {
   refreshPreviewRequested: boolean;
 }
 
+export type WebViewReclaimMode = 'none' | 'background_finish' | 'screensaver_blank';
+
+export interface WebViewReclaimStatusViewModel {
+  available: boolean;
+  enabled: boolean;
+  blocked: boolean;
+  reason: string;
+  reclaimed: boolean;
+  mode: WebViewReclaimMode;
+  reclaimCount: number;
+  restoredFromReclaim: boolean;
+  delayMs: number;
+}
+
 export interface AndroidDiagnosticsSummary {
   protocol: 1;
   kind: 'fgaa_android_diagnostics';
@@ -316,6 +330,37 @@ export function decodeScreensaverStatus(raw: unknown): ScreensaverViewModel {
         : null,
     lastExitReason: asString(raw.lastExitReason, 'NONE'),
     refreshPreviewRequested: asBool(raw.refreshPreviewRequested, false),
+  };
+}
+
+/** Decodes Android WebView long-farming memory reclaim status JSON (safe on desktop / older builds). */
+export function decodeWebViewReclaimStatus(raw: unknown): WebViewReclaimStatusViewModel {
+  if (!isRecord(raw)) {
+    return {
+      available: false,
+      enabled: true,
+      blocked: false,
+      reason: '',
+      reclaimed: false,
+      mode: 'none',
+      reclaimCount: 0,
+      restoredFromReclaim: false,
+      delayMs: 60_000,
+    };
+  }
+  const rawMode = raw.mode;
+  const mode: WebViewReclaimMode =
+    rawMode === 'background_finish' || rawMode === 'screensaver_blank' ? rawMode : 'none';
+  return {
+    available: true,
+    enabled: asBool(raw.enabled, true),
+    blocked: asBool(raw.blocked, false),
+    reason: asString(raw.reason),
+    reclaimed: asBool(raw.reclaimed, false),
+    mode,
+    reclaimCount: Math.max(0, Math.floor(asNumber(raw.reclaimCount, 0))),
+    restoredFromReclaim: asBool(raw.restoredFromReclaim, false),
+    delayMs: Math.max(0, Math.floor(asNumber(raw.delayMs, 60_000))),
   };
 }
 

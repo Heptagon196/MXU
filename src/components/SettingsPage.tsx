@@ -391,7 +391,7 @@ export function SettingsPage({
       subtitle: android
         ? t('fgaa:settingsHub.generalSubtitleAndroid')
         : t('fgaa:settingsHub.generalSubtitleDesktop'),
-      keywords: [t('settings.general'), 'general', 'cutout', 'fps', 'startup', 'log'],
+      keywords: [t('settings.general'), 'general', 'cutout', 'burn-in', 'oled', 'overlay', '烧屏', 'fps', 'startup', 'log'],
     });
     if (settingsSections.length > 0) {
       list.push({
@@ -648,6 +648,72 @@ export function SettingsPage({
             categoryId: 'fgaa-ugc',
             icon: ugcCat.icon,
             iconTone: ugcCat.iconTone,
+          });
+        }
+      }
+    }
+
+    const agentConsoleCat = categories.find((c) => c.id === 'fgaa-agent-console');
+    if (agentConsoleCat) {
+      const agentConsoleKeywords = [
+        {
+          key: 'listener',
+          title: t('fgaa:agentConsole.listener.sectionTitle'),
+          kw: 'agent console lan bridge http 12702 token qr mcp pair 局域网 外部 控制台 配对 令牌 二维码',
+        },
+        {
+          key: 'sessions',
+          title: t('fgaa:agentConsole.sessions.sectionTitle'),
+          kw: 'session token url prompt qr revoke rotate observer tuner operator 会话 链接 提示词 吊销',
+        },
+        {
+          key: 'lan-peers',
+          title: t('fgaa:agentConsole.lanPeers.sectionTitle'),
+          kw: 'lan discovery mdns pair android pc trusted peer 6-digit 自动发现 配对 核对码 双端协同',
+        },
+        {
+          key: 'drafts',
+          title: t('fgaa:agentConsole.drafts.sectionTitle'),
+          kw: 'agent draft inbox promote battle library audit 草稿 审阅 入库 审计日志',
+        },
+      ];
+      for (const item of agentConsoleKeywords) {
+        if (`${item.title} ${item.kw}`.toLowerCase().includes(q)) {
+          hits.push({
+            key: `agent-console-sub:${item.key}`,
+            title: item.title,
+            path: `${agentConsoleCat.label}`,
+            categoryId: 'fgaa-agent-console',
+            icon: agentConsoleCat.icon,
+            iconTone: agentConsoleCat.iconTone,
+          });
+        }
+      }
+    }
+
+    const privacyCat = categories.find((c) => c.id === 'fgaa-privacy');
+    if (privacyCat) {
+      const privacyKeywords = [
+        {
+          key: 'telemetry',
+          title: t('fgaa:telemetry.privacy.sectionTitle'),
+          kw: 'telemetry privacy clear runs breakdown liquidity support 遥测 隐私 清空 好友池 画像',
+        },
+        {
+          key: 'clear',
+          title: t('fgaa:telemetry.privacy.clearSectionTitle'),
+          kw: 'clear wipe reset delete telemetry liquidity 清空 清除 遥测 好友池',
+        },
+      ];
+      for (const item of privacyKeywords) {
+        if (`${item.title} ${item.kw}`.toLowerCase().includes(q)) {
+          hits.push({
+            key: `privacy-sub:${item.key}`,
+            title: item.title,
+            path: `${privacyCat.label}`,
+            categoryId: 'fgaa-privacy',
+            icon: privacyCat.icon,
+            iconTone: privacyCat.iconTone,
           });
         }
       }

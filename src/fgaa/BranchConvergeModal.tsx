@@ -225,11 +225,13 @@ export function BranchConvergeModal({
       onClose={onClose}
       ariaLabel={title}
       zIndexClass={zIndexClass}
+      mobileVariant={compactLandscape ? 'center' : 'sheet'}
+      size={compactLandscape ? undefined : 'md'}
       backdropClassName={compactLandscape ? 'p-0 items-stretch bg-black/55' : undefined}
       panelClassName={
         compactLandscape
           ? 'max-w-none h-dvh max-h-dvh rounded-none border-0'
-          : 'max-w-md max-h-[85vh]'
+          : undefined
       }
       data-testid="branch-converge-modal"
     >
@@ -307,9 +309,9 @@ export function BranchConvergeModal({
             onClick={onClose}
             aria-label={t('conditionalBattle.actions.close')}
             title={t('conditionalBattle.actions.close')}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border/80 bg-bg-primary/80 text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         )}
       </div>

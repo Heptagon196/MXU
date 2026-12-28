@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use tauri::Emitter;
 
 use super::types::GitHubRelease;
 use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
@@ -493,7 +492,8 @@ pub async fn download_file(
                         0.0
                     };
 
-                    let _ = app_for_emitter.emit(
+                    let _ = super::utils::emit_to_webview_if_ready(
+                        &app_for_emitter,
                         "download-progress",
                         DownloadProgressEvent {
                             session_id,
@@ -656,7 +656,8 @@ pub async fn download_file(
     }
 
     // 发送最终进度
-    let _ = app.emit(
+    let _ = super::utils::emit_to_webview_if_ready(
+        &app,
         "download-progress",
         DownloadProgressEvent {
             session_id,

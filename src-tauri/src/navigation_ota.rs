@@ -124,7 +124,16 @@ fn now_epoch_ms() -> i64 {
 }
 
 fn ota_root_dir() -> Result<PathBuf, String> {
-    Ok(crate::commands::utils::get_app_data_dir()?.join("navigation-ota"))
+    let app_data = crate::fgaa_storage::storage_root()?;
+    Ok(crate::navigation_packs::resolve_ota_dir_with_migration(&app_data))
+}
+
+fn nav_root_for_ota_dir(root: &Path) -> Option<&Path> {
+    if root.file_name().and_then(|s| s.to_str()) == Some("ota") {
+        root.parent()
+    } else {
+        None
+    }
 }
 
 fn versions_dir(root: &Path) -> PathBuf {
@@ -521,12 +530,20 @@ pub fn navigation_ota_status_in_dir(root: &Path) -> NavigationOtaStatus {
     let can_rollback = state.previous_valid_version.as_ref().is_some_and(|v| {
         is_safe_version(v) && versions_dir(root).join(v).join("manifest.json").is_file()
     });
+    let mut pinned_runs = current_pinned_runs();
+    if let Some(nav_root) = nav_root_for_ota_dir(root) {
+        for run_id in crate::navigation_packs::leases::leased_ota_run_ids(nav_root) {
+            if !pinned_runs.contains(&run_id) {
+                pinned_runs.push(run_id);
+            }
+        }
+    }
     NavigationOtaStatus {
         active_version: state.active_version,
         previous_version: state.previous_valid_version,
         active_root,
         manifest_url: state.manifest_url,
-        pinned_runs: current_pinned_runs(),
+        pinned_runs,
         can_rollback,
         last_error: state.last_error,
     }
@@ -894,7 +911,12 @@ pub async fn navigation_ota_check_and_install_in_dir(
     // Atomic swap into `versions/<version>` and update `state.json` under lock.
     let swap_res = {
         let _guard = ota_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let pinned_versions = current_pinned_versions();
+        let mut pinned_versions = current_pinned_versions();
+        if let Some(nav_root) = nav_root_for_ota_dir(root) {
+            pinned_versions.extend(crate::navigation_packs::leases::leased_ota_versions(
+                nav_root,
+            ));
+        }
         if pinned_versions.contains(&manifest.resource_version) {
             let _ = fs::remove_dir_all(&tx_dir);
             Err((
@@ -1076,16 +1098,49 @@ pub async fn navigation_ota_check_only(
 
 #[tauri::command]
 pub async fn navigation_ota_check_and_install(
+    app: tauri::AppHandle,
     manifest_url: String,
 ) -> Result<NavigationOtaInstallResult, String> {
     let root = ota_root_dir()?;
-    Ok(navigation_ota_check_and_install_in_dir(&root, manifest_url, false).await)
+    let res = navigation_ota_check_and_install_in_dir(&root, manifest_url, false).await;
+    if res.status == "installed" {
+        if let Some(nav_root) = nav_root_for_ota_dir(&root) {
+            let nav_root_owned = nav_root.to_path_buf();
+            let app_clone = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = crate::navigation_packs::catalog::refresh_catalog_after_ota_change(
+                    &nav_root_owned,
+                    &crate::navigation_packs::kotlin_bridge::HostKotlinNavBackend,
+                    Some(&app_clone),
+                );
+            })
+            .await;
+        }
+    }
+    Ok(res)
 }
 
 #[tauri::command]
-pub async fn navigation_ota_rollback() -> Result<NavigationOtaRollbackResult, String> {
+pub async fn navigation_ota_rollback(
+    app: tauri::AppHandle,
+) -> Result<NavigationOtaRollbackResult, String> {
     let root = ota_root_dir()?;
-    Ok(navigation_ota_rollback_in_dir(&root))
+    let res = navigation_ota_rollback_in_dir(&root);
+    if res.ok {
+        if let Some(nav_root) = nav_root_for_ota_dir(&root) {
+            let nav_root_owned = nav_root.to_path_buf();
+            let app_clone = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = crate::navigation_packs::catalog::refresh_catalog_after_ota_change(
+                    &nav_root_owned,
+                    &crate::navigation_packs::kotlin_bridge::HostKotlinNavBackend,
+                    Some(&app_clone),
+                );
+            })
+            .await;
+        }
+    }
+    Ok(res)
 }
 
 #[cfg(test)]

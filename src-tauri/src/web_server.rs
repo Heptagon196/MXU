@@ -25,8 +25,8 @@ use crate::commands::{
     maa_core::{
         connect_controller_impl, destroy_instance_impl, find_adb_devices_impl,
         find_gamescope_instances_impl, find_win32_windows_impl, find_wlroots_sockets_impl,
-        get_cached_image_impl, load_resource_impl, override_pipeline_impl, post_click_impl,
-        post_screencap_impl, run_task_impl, stop_task_impl,
+        get_cached_image_png_bytes_impl, load_resource_impl, override_pipeline_impl,
+        post_click_impl, post_screencap_impl, run_task_impl, stop_task_impl,
     },
     types::{AgentConfig, ControllerConfig, ControllerInfo, MaaState, TaskConfig},
     utils::{emit_callback_event, emit_config_changed, emit_state_changed},
@@ -149,7 +149,8 @@ async fn serve_embedded(
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
 
-    let resolver = app_handle.asset_resolver();
+    let active_handle = crate::commands::utils::active_app_handle(&app_handle);
+    let resolver = active_handle.asset_resolver();
     if let Some(asset) = resolver.get(path.to_string()) {
         return (
             StatusCode::OK,
@@ -179,6 +180,12 @@ struct WebState {
     maa_state: Arc<MaaState>,
     app_handle: tauri::AppHandle,
     ws_broadcast: Arc<WsBroadcast>,
+}
+
+impl WebState {
+    fn current_app(&self) -> tauri::AppHandle {
+        crate::commands::utils::active_app_handle(&self.app_handle)
+    }
 }
 
 /// 启动 Web 服务器（在独立的 tokio 任务中运行，不阻塞 Tauri 启动）
@@ -314,6 +321,7 @@ pub async fn start_web_server(
             "/logs/:id",
             axum::routing::post(handle_push_log).delete(handle_clear_instance_logs),
         )
+        .route("/logs/:id/batch", axum::routing::post(handle_push_logs))
         // 运行历史记录（WebUI 只读取和清空，记录由桌面端写入）
         .route(
             "/history/:id",
@@ -681,7 +689,8 @@ async fn handle_put_config(
     let client_id = request.client_id.clone();
     match state.app_config.save_web_config(request) {
         Ok(snapshot) => {
-            emit_config_changed(&state.app_handle, &client_id, &snapshot.revision);
+            let app_handle = state.current_app();
+            emit_config_changed(&app_handle, &client_id, &snapshot.revision);
             Json(snapshot).into_response()
         }
         Err(error) => {
@@ -989,7 +998,8 @@ async fn handle_connect_controller(
     }
     ensure_instance_exists(&state.maa_state, &instance_id);
 
-    let app_handle = state.app_handle.clone();
+    let app_handle = state.current_app();
+    let emit_app = app_handle.clone();
     let callback_instance_id = instance_id.clone();
     let on_event = Arc::new(move |msg: &str, detail: &str| {
         emit_callback_event(&app_handle, &callback_instance_id, msg, detail);
@@ -1005,7 +1015,7 @@ async fn handle_connect_controller(
     .await
     {
         Ok(conn_id) => {
-            emit_state_changed(&state.app_handle, &instance_id, "connected");
+            emit_state_changed(&emit_app, &instance_id, "connected");
             Json(serde_json::json!({ "connId": conn_id })).into_response()
         }
         Err(e) => (
@@ -1040,7 +1050,8 @@ async fn handle_load_resource(
         }
     };
 
-    let app_handle = state.app_handle.clone();
+    let app_handle = state.current_app();
+    let load_app = app_handle.clone();
     let callback_instance_id = instance_id.clone();
     let on_event: Arc<dyn Fn(&str, &str) + Send + Sync + 'static> =
         Arc::new(move |msg: &str, detail: &str| {
@@ -1052,10 +1063,10 @@ async fn handle_load_resource(
         &instance_id,
         &paths,
         on_event,
-        Some(&state.app_handle),
+        Some(&load_app),
     ) {
         Ok(res_ids) => {
-            emit_state_changed(&state.app_handle, &instance_id, "resource-loading");
+            emit_state_changed(&load_app, &instance_id, "resource-loading");
             Json(serde_json::json!({ "resIds": res_ids })).into_response()
         }
         Err(e) => (
@@ -1075,11 +1086,12 @@ async fn handle_run_task(
     Json(tasks): Json<Vec<TaskConfig>>,
 ) -> impl IntoResponse {
     let mut task_ids = Vec::new();
+    let app_handle = state.current_app();
     let maa = state.maa_state;
 
     for task in &tasks {
         match run_task_impl(
-            &state.app_handle,
+            &app_handle,
             &maa,
             &instance_id,
             &task.entry,
@@ -1097,7 +1109,7 @@ async fn handle_run_task(
         }
     }
 
-    emit_state_changed(&state.app_handle, &instance_id, "task-started");
+    emit_state_changed(&app_handle, &instance_id, "task-started");
 
     Json(serde_json::json!({ "taskIds": task_ids })).into_response()
 }
@@ -1153,7 +1165,7 @@ async fn handle_start_tasks(
     };
 
     match start_tasks_impl(
-        state.app_handle,
+        state.current_app(),
         &state.maa_state,
         instance_id,
         body.tasks,
@@ -1182,9 +1194,10 @@ async fn handle_stop_task(
     State(state): State<WebState>,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
 ) -> impl IntoResponse {
-    match stop_task_impl(&state.app_handle, &state.maa_state, &instance_id) {
+    let app_handle = state.current_app();
+    match stop_task_impl(&app_handle, &state.maa_state, &instance_id) {
         Ok(()) => {
-            emit_state_changed(&state.app_handle, &instance_id, "task-stopped");
+            emit_state_changed(&app_handle, &instance_id, "task-stopped");
             Json(serde_json::json!({ "ok": true })).into_response()
         }
         Err(e) => (
@@ -1291,16 +1304,10 @@ async fn handle_get_screenshot(
     let mut fallback_triggered = false;
 
     loop {
-        match get_cached_image_impl(&state.maa_state, &instance_id) {
-            Ok(data_url) if !data_url.is_empty() => {
-                if let Some(b64) = data_url.strip_prefix("data:image/png;base64,") {
-                    use base64::{engine::general_purpose::STANDARD, Engine as _};
-                    if let Ok(bytes) = STANDARD.decode(b64) {
-                        return (StatusCode::OK, [(header::CONTENT_TYPE, "image/png")], bytes)
-                            .into_response();
-                    }
-                }
-                return Json(serde_json::json!({ "dataUrl": data_url })).into_response();
+        match get_cached_image_png_bytes_impl(&state.maa_state, &instance_id) {
+            Ok(bytes) if !bytes.is_empty() => {
+                return (StatusCode::OK, [(header::CONTENT_TYPE, "image/png")], bytes)
+                    .into_response();
             }
             _ => {}
         }
@@ -1539,6 +1546,26 @@ async fn handle_push_log(
     }
 }
 
+/// POST /api/logs/:id/batch — 批量推送运行日志
+async fn handle_push_logs(
+    State(state): State<WebState>,
+    axum::extract::Path(instance_id): axum::extract::Path<String>,
+    Json(entries): Json<Vec<crate::commands::types::LogEntryDto>>,
+) -> impl IntoResponse {
+    if entries.is_empty() {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    match state.maa_state.log_buffer.lock() {
+        Ok(mut buffer) => {
+            for entry in entries {
+                buffer.push(&instance_id, entry);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 /// DELETE /api/logs/:id — 清空指定实例的运行日志
 async fn handle_clear_instance_logs(
     State(state): State<WebState>,
@@ -1591,7 +1618,7 @@ async fn handle_is_elevated() -> impl IntoResponse {
 /// POST /api/system/restart-as-admin
 /// 以管理员权限重启应用
 async fn handle_restart_as_admin(State(state): State<WebState>) -> impl IntoResponse {
-    match crate::commands::system::restart_as_admin(state.app_handle) {
+    match crate::commands::system::restart_as_admin(state.current_app()) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1631,7 +1658,7 @@ async fn handle_run_pretask(
             .map(|path| path.clone())
     });
     match crate::commands::system::run_pretask_impl(
-        state.app_handle,
+        state.current_app(),
         &state.maa_state,
         instance_id,
         body.program,
@@ -1789,7 +1816,7 @@ async fn handle_chaldea_catalog(
 }
 
 async fn handle_chaldea_sync(State(state): State<WebState>) -> impl IntoResponse {
-    match crate::chaldea_data::sync_data_impl(Some(state.app_handle), false, None).await {
+    match crate::chaldea_data::sync_data_impl(Some(state.current_app()), false, None).await {
         Ok(st) => (StatusCode::OK, Json(serde_json::to_value(st).unwrap_or_default())).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
     }

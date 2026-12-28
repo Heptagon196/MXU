@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Swords, BookOpen, Sparkles, Cloud, Globe } from 'lucide-react';
+import { Swords, BookOpen, Sparkles, Cloud, Globe, ShieldCheck, Radio, Compass } from 'lucide-react';
 import { SettingsPage as FrameworkSettings } from '@/components/SettingsPage';
 import { GlobalSettingsPage, type FgaSubView } from './GlobalSettingsPage';
 import { ChaldeaSettingsPage } from './ChaldeaSettingsPage';
@@ -9,7 +9,12 @@ import { WebDavSyncSettingsPage } from './sync/WebDavSyncSettingsPage';
 import { UgcSettingsSection } from './ugc/UgcSettingsSection';
 import { AndroidRuntimeStatusPanel } from './AndroidRuntimeStatusPanel';
 import { AutomationComponentPanel } from './AutomationComponentPanel';
-import { NavigationOtaSettingsSection } from './NavigationOtaSettingsSection';
+import {
+  NavigationOtaSettingsSection,
+  NavigationPacksSettingsPage,
+} from './NavigationOtaSettingsSection';
+import { DataPrivacySettingsSection } from './telemetry/DataPrivacySettingsSection';
+import { AgentConsoleSettingsPage } from './agentConsole/AgentConsoleSettingsPage';
 
 export function ProductSettingsPage({ active, onClose }: { active: boolean; onClose(): void }) {
   const { t } = useTranslation('fgaa');
@@ -72,6 +77,33 @@ export function ProductSettingsPage({ active, onClose }: { active: boolean; onCl
         iconTone: 'emerald' as const,
         group: 'system' as const,
         content: <UgcSettingsSection embedded />,
+      },
+      {
+        id: 'fgaa-navigation',
+        labelKey: 'fgaa:nav.settings.navLabel',
+        subtitle: t('nav.settings.navSubtitle'),
+        icon: Compass,
+        iconTone: 'accent' as const,
+        group: 'system' as const,
+        content: <NavigationPacksSettingsPage />,
+      },
+      {
+        id: 'fgaa-agent-console',
+        labelKey: 'fgaa:agentConsole.navLabel',
+        subtitle: t('agentConsole.navSubtitle'),
+        icon: Radio,
+        iconTone: 'accent' as const,
+        group: 'system' as const,
+        content: <AgentConsoleSettingsPage />,
+      },
+      {
+        id: 'fgaa-privacy',
+        labelKey: 'fgaa:telemetry.privacy.navLabel',
+        subtitle: t('telemetry.privacy.navSubtitle'),
+        icon: ShieldCheck,
+        iconTone: 'rose' as const,
+        group: 'system' as const,
+        content: <DataPrivacySettingsSection />,
       },
     ],
     [active, fgaSubView, t],
