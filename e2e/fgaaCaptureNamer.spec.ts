@@ -45,7 +45,8 @@ test('capture completion opens naming, saves selected images and keeps failed ca
               ces: 0,
               friends: 0,
             };
-          if (command === 'fgaa_list_support_image_files') return [];
+          if (command === 'fgaa_list_support_image_files' || command === 'fgaa_list_recordings')
+            return [];
           if (args.session !== '12345678-1234-1234-1234-123456789abc') throw Error('Wrong session');
           if (command === 'fgaa_list_captured_support_images') return [...files];
           if (command === 'fgaa_preview_captured_support_image')
@@ -62,9 +63,12 @@ test('capture completion opens naming, saves selected images and keeps failed ca
     });
   });
   await expect.poll(() => Boolean(socket)).toBe(true);
-  const instanceId = await page.evaluate(
-    () => JSON.parse(localStorage.getItem('mxu-config-FGAA')!).instances[0].id,
+  const storedInstances = await page.evaluate(
+    () => JSON.parse(localStorage.getItem('mxu-config-FGAA')!).instances as Array<{ id: string }>,
   );
+  // 已有实例启动不得被默认预设新建重复 Tab 或抢占焦点
+  expect(storedInstances).toHaveLength(1);
+  const instanceId = storedInstances[0].id;
   const send = (event: string, sequence: number, payload: object) =>
     socket!.send(
       JSON.stringify({
@@ -93,11 +97,16 @@ test('capture completion opens naming, saves selected images and keeps failed ca
   const dialog = page.getByRole('dialog', { name: '命名截取的助战图片' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('checkbox').first().check();
-  await dialog.getByRole('textbox').fill('Existing');
+  // B-P1-4: Naming uses split Group (optional) + Name inputs with live resolved path preview
+  const groupInput = dialog.getByLabel('分组（可选）', { exact: true });
+  const nameInput = dialog.getByLabel('名称', { exact: true });
+  await nameInput.fill('Existing');
   await dialog.getByRole('button', { name: '保存勾选的图片' }).click();
   await expect(dialog.getByRole('alert')).toBeVisible();
   await expect(dialog.getByRole('checkbox')).toHaveCount(2);
-  await dialog.getByRole('textbox').fill('Custom/portrait');
+  await groupInput.fill('Custom');
+  await nameInput.fill('portrait');
+  await expect(dialog.getByText('保存路径：Custom/portrait.png', { exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: '保存勾选的图片' }).click();
   await expect(dialog.getByRole('checkbox')).toHaveCount(1);
   await page.keyboard.press('Escape');

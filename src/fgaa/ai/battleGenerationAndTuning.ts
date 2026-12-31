@@ -14,6 +14,7 @@ import {
 } from './toolRegistry';
 import type { AiRegion } from './types';
 import { tai } from './aiLocaleText';
+import { formatEntityMarkdownLink } from './fgaaDeepLinks';
 import {
   resolveAccountSnapshotRecord,
   type BattleDraftData,
@@ -1431,10 +1432,13 @@ export function registerBattleGenerationAndTuningTools(
                     : reg?.classId !== undefined
                       ? (FGO_CLASS_NAMES_BY_ID[reg.classId] ?? String(reg.classId))
                       : undefined;
+                const displayName = reg?.name ?? String(aligned.id);
+                const link = formatEntityMarkdownLink(aligned.kind, aligned.id, displayName);
                 return {
                   id: aligned.id,
                   kind: aligned.kind,
-                  name: reg?.name ?? String(aligned.id),
+                  name: displayName,
+                  ...(link ? { link } : {}),
                   ...(reg?.classId !== undefined ? { classId: reg.classId } : {}),
                   ...(rawClassName ? { className: rawClassName } : {}),
                   ...(reg?.rarity !== undefined ? { rarity: reg.rarity } : {}),
@@ -1443,6 +1447,10 @@ export function registerBattleGenerationAndTuningTools(
                   jpOnlyRelease: aligned.jpOnlyRelease,
                 };
               });
+
+          const primaryLink = first
+            ? formatEntityMarkdownLink(first.kind, first.id, primaryName)
+            : null;
 
           return {
             status: single ? 'ok' : 'incomplete',
@@ -1471,7 +1479,11 @@ export function registerBattleGenerationAndTuningTools(
               ambiguous: !single,
               ...(questArtifactRef ? { questRef: questArtifactRef } : {}),
               ...(single
-                ? { entity: first, candidates: compactCandidates }
+                ? {
+                    entity: first,
+                    ...(primaryLink ? { link: primaryLink } : {}),
+                    candidates: compactCandidates,
+                  }
                 : {
                     totalCandidates: lookup.alignedEntities.length,
                     candidates: compactCandidates,
@@ -1627,6 +1639,11 @@ export function registerBattleGenerationAndTuningTools(
           const primary =
             aligned.regions[ctx.scope.region] ?? aligned.regions.JP ?? Object.values(aligned.regions)[0];
           const skillNames = (primary?.entry.skillChoices ?? []).map((s) => `${s.slot}.${s.name}`).join(' / ');
+          const entityLink = formatEntityMarkdownLink(
+            aligned.kind,
+            aligned.id,
+            primary?.name ?? String(entityId),
+          );
           return {
             status: 'ok',
             summary: tai(
@@ -1648,6 +1665,7 @@ export function registerBattleGenerationAndTuningTools(
               queriedRegions: lookup.queriedRegions,
               deduped: lookup.deduped,
               regionStatuses: lookup.byRegion,
+              ...(entityLink ? { link: entityLink } : {}),
               entity: aligned,
             },
           };

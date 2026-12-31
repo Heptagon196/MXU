@@ -4,6 +4,7 @@ import clsx from 'clsx';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   CloudDownload,
   CloudUpload,
   Download,
@@ -42,6 +43,151 @@ import type {
 export interface AccountSyncConflictDecision {
   conflict: ReviewConflictItem;
   resolution: 'keep_local' | 'use_chaldea';
+}
+
+type SyncTranslateFn = (key: string, params?: Record<string, string | number>) => string;
+
+export function resolveSyncEntityTypeLabel(
+  entityType: string | undefined,
+  t: SyncTranslateFn,
+): string {
+  switch (entityType) {
+    case 'inventory':
+    case 'material':
+    case 'materials':
+      return t('laplace.account.conflictEntity.inventory');
+    case 'servant':
+    case 'servants':
+      return t('laplace.account.conflictEntity.servant');
+    case 'craft_essence':
+    case 'ce':
+    case 'ces':
+      return t('laplace.account.conflictEntity.craftEssence');
+    case 'mystic_code':
+    case 'mystic_codes':
+      return t('laplace.account.conflictEntity.mysticCode');
+    case 'class_board':
+    case 'grand_board':
+    case 'board':
+    case 'boards':
+      return t('laplace.account.conflictEntity.board');
+    default:
+      return t('laplace.account.conflictEntity.other');
+  }
+}
+
+export function formatSyncFieldValue(
+  value: unknown,
+  field: string | undefined,
+  t: SyncTranslateFn,
+): string {
+  if (value === null || value === undefined) {
+    return t('laplace.account.valueUnset');
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value.toLocaleString() : String(value);
+  }
+  if (typeof value === 'boolean') {
+    return value ? t('laplace.upload.yes') : t('laplace.upload.no');
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === null || item === undefined ? '-' : String(item))).join('/');
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    if (field === 'growth' || 'level' in obj || 'npLevel' in obj || 'skills' in obj) {
+      const parts: string[] = [];
+      if (typeof obj.level === 'number') {
+        parts.push(`Lv.${obj.level}`);
+      }
+      if (typeof obj.npLevel === 'number') {
+        parts.push(t('laplace.account.growthNpShort', { np: obj.npLevel }));
+      }
+      if (Array.isArray(obj.skills)) {
+        const skillsStr = obj.skills
+          .map((s) => (s === null || s === undefined ? '-' : String(s)))
+          .join('/');
+        parts.push(t('laplace.account.growthSkillsPrefix', { skills: skillsStr }));
+      }
+      if (parts.length > 0) {
+        return parts.join(' · ');
+      }
+    }
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
+}
+
+export interface ConflictDisplayInfo {
+  entityTypeLabel: string;
+  entityName: string;
+  fieldLabel: string;
+  localText: string;
+  chaldeaText: string;
+}
+
+export function resolveConflictDisplayInfo(
+  conflict: ReviewConflictItem,
+  snapshot: ProfileAccountSnapshot,
+  pulled: ChaldeaPulledUserDataSummary | null,
+  t: SyncTranslateFn,
+): ConflictDisplayInfo {
+  const entityTypeLabel = resolveSyncEntityTypeLabel(conflict.entityType, t);
+  let entityName = conflict.entityKey;
+
+  if (conflict.entityType === 'inventory') {
+    const fromLocal = snapshot.inventory[conflict.entityKey]?.name;
+    const fromMapped = pulled?.mappedSnapshot?.inventory.find(
+      (i) => i.itemId === conflict.entityKey,
+    )?.name;
+    const patchInv = (
+      pulled?.partialPatch as { inventory?: Array<{ itemId?: string; name?: string }> } | undefined
+    )?.inventory;
+    const fromPatch = patchInv?.find((i) => i.itemId === conflict.entityKey)?.name;
+    entityName =
+      fromLocal ||
+      fromMapped ||
+      fromPatch ||
+      t('laplace.account.conflictFallbackItem', { id: conflict.entityKey });
+  } else if (conflict.entityType === 'servant') {
+    const fromLocal = snapshot.servants[conflict.entityKey]?.name;
+    const fromMapped = pulled?.mappedSnapshot?.servants.find(
+      (s) => s.instanceId === conflict.entityKey,
+    )?.name;
+    const patchSvt = (
+      pulled?.partialPatch as
+        | { servants?: Array<{ instanceId?: string; name?: string }> }
+        | undefined
+    )?.servants;
+    const fromPatch = patchSvt?.find((s) => s.instanceId === conflict.entityKey)?.name;
+    entityName =
+      fromLocal ||
+      fromMapped ||
+      fromPatch ||
+      t('laplace.account.conflictFallbackServant', { id: conflict.entityKey });
+  }
+
+  const fieldLabel =
+    conflict.field === 'quantity'
+      ? t('laplace.account.conflictField.quantity')
+      : conflict.field === 'growth'
+        ? t('laplace.account.conflictField.growth')
+        : conflict.field;
+
+  return {
+    entityTypeLabel,
+    entityName,
+    fieldLabel,
+    localText: formatSyncFieldValue(conflict.previousValue, conflict.field, t),
+    chaldeaText: formatSyncFieldValue(conflict.observedValue, conflict.field, t),
+  };
 }
 
 /**
@@ -282,6 +428,7 @@ export function ChaldeaAccountSyncModal({
   // Push state
   const [patchPreview, setPatchPreview] = useState<ChaldeaPatchPreview | null>(null);
   const [diffConfirmed, setDiffConfirmed] = useState(false);
+  const [techDetailsOpen, setTechDetailsOpen] = useState(false);
 
   const effectiveSnapshot = useMemo<ProfileAccountSnapshot>(
     () =>
@@ -317,6 +464,11 @@ export function ChaldeaAccountSyncModal({
       .then((res) => {
         if (!alive) return;
         setStatus(res);
+        if (res.server === 'cn' || res.server === 'global') {
+          setServer(res.server);
+        } else if (typeof res.apiMirrorCn === 'boolean') {
+          setServer(res.apiMirrorCn ? 'cn' : 'global');
+        }
         onStatusChanged?.(res);
         if (res.loggedIn) {
           void chaldeaAccountListBackups()
@@ -363,6 +515,7 @@ export function ChaldeaAccountSyncModal({
       const next = await chaldeaAccountLogin({
         username: username.trim(),
         password,
+        server,
       });
       setPassword('');
       setStatus(next);
@@ -469,6 +622,7 @@ export function ChaldeaAccountSyncModal({
     setError(null);
     setNotice(null);
     setDiffConfirmed(false);
+    setTechDetailsOpen(false);
     try {
       const userIdx = /^\d+$/.test(selectedUserKey) ? Number(selectedUserKey) : undefined;
       const preview = await chaldeaAccountPreviewPatch({
@@ -643,22 +797,30 @@ export function ChaldeaAccountSyncModal({
               </button>
             ) : (
               <div className="space-y-2.5 rounded-xl border border-border bg-bg-secondary p-4">
-                <div className="flex gap-2">
-                  {(['cn', 'global'] as const).map((srv) => (
-                    <button
-                      key={srv}
-                      type="button"
-                      aria-pressed={server === srv}
-                      onClick={() => setServer(srv)}
-                      className={`rounded-lg border px-3 py-1 font-medium ${
-                        server === srv
-                          ? 'border-accent bg-accent/15 text-accent'
-                          : 'border-border bg-bg-primary text-text-secondary'
-                      }`}
-                    >
-                      {srv === 'cn' ? 'api-cn.chaldea.center' : 'api.chaldea.center'}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-medium text-text-secondary">
+                    {t('laplace.account.serverLabel')}
+                  </span>
+                  <div className="flex flex-wrap gap-2" role="group" aria-label={t('laplace.account.serverLabel')}>
+                    {(['cn', 'global'] as const).map((srv) => (
+                      <button
+                        key={srv}
+                        type="button"
+                        data-testid={`chaldea-login-server-${srv}`}
+                        aria-pressed={server === srv}
+                        onClick={() => setServer(srv)}
+                        className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                          server === srv
+                            ? 'border-accent bg-accent/15 text-accent'
+                            : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                        }`}
+                      >
+                        {srv === 'cn'
+                          ? t('laplace.account.serverCn')
+                          : t('laplace.account.serverGlobal')}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <input
                   type="text"
@@ -850,23 +1012,36 @@ export function ChaldeaAccountSyncModal({
                     <ul className="space-y-1.5">
                       {conflicts.map((c) => {
                         const decision = conflictDecisions[c.reviewId] ?? 'keep_local';
+                        const info = resolveConflictDisplayInfo(
+                          c,
+                          effectiveSnapshot,
+                          pulled,
+                          (key, params) => t(key, params),
+                        );
                         return (
                           <li
                             key={c.reviewId}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bg-primary p-2"
+                            data-testid={`chaldea-conflict-item-${c.entityKey}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-bg-primary p-2.5"
                           >
-                            <div className="min-w-0">
-                              <div className="font-semibold">
-                                {c.entityType} · {c.entityKey} ({c.field})
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5 font-semibold text-text-primary">
+                                <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-medium text-text-secondary">
+                                  {info.entityTypeLabel}
+                                </span>
+                                <span className="truncate">{info.entityName}</span>
+                                <span className="text-[11px] font-normal text-text-muted">
+                                  · {info.fieldLabel}
+                                </span>
                               </div>
-                              <div className="font-mono text-[11px] text-text-secondary">
+                              <div className="text-[11px] text-text-secondary">
                                 {t('laplace.account.conflictValues', {
-                                  local: JSON.stringify(c.previousValue),
-                                  chaldea: JSON.stringify(c.observedValue),
+                                  local: info.localText,
+                                  chaldea: info.chaldeaText,
                                 })}
                               </div>
                             </div>
-                            <div className="flex gap-1">
+                            <div className="flex shrink-0 gap-1.5">
                               <button
                                 type="button"
                                 aria-pressed={decision === 'keep_local'}
@@ -876,10 +1051,10 @@ export function ChaldeaAccountSyncModal({
                                     [c.reviewId]: 'keep_local',
                                   }))
                                 }
-                                className={`rounded-md px-2 py-1 text-[11px] ${
+                                className={`min-h-[34px] rounded-lg px-2.5 py-1 text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                                   decision === 'keep_local'
                                     ? 'accent-action font-semibold'
-                                    : 'border border-border'
+                                    : 'border border-border bg-bg-secondary text-text-secondary hover:bg-bg-hover hover:text-text-primary'
                                 }`}
                               >
                                 {t('laplace.account.keepLocal')}
@@ -893,10 +1068,10 @@ export function ChaldeaAccountSyncModal({
                                     [c.reviewId]: 'use_chaldea',
                                   }))
                                 }
-                                className={`rounded-md px-2 py-1 text-[11px] ${
+                                className={`min-h-[34px] rounded-lg px-2.5 py-1 text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                                   decision === 'use_chaldea'
                                     ? 'accent-action font-semibold'
-                                    : 'border border-border'
+                                    : 'border border-border bg-bg-secondary text-text-secondary hover:bg-bg-hover hover:text-text-primary'
                                 }`}
                               >
                                 {t('laplace.account.useChaldea')}
@@ -975,30 +1150,124 @@ export function ChaldeaAccountSyncModal({
                       })}
                     </p>
 
-                    {preservedKeys.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {preservedKeys.map((k) => (
-                          <span
-                            key={k}
-                            className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-300"
-                          >
-                            {k}
-                          </span>
-                        ))}
+                    {entries.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-semibold text-text-secondary">
+                          {t('laplace.account.changesListTitle', { count: entries.length })}
+                        </div>
+                        <ul
+                          data-testid="chaldea-readable-changes-list"
+                          className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-border bg-bg-primary p-2"
+                        >
+                          {entries.map((ent, idx) => {
+                            const catLabel = resolveSyncEntityTypeLabel(
+                              ent.category ?? ent.domain,
+                              (key, params) => t(key, params),
+                            );
+                            const beforeStr = formatSyncFieldValue(
+                              ent.before,
+                              ent.field,
+                              (key, params) => t(key, params),
+                            );
+                            const afterStr = formatSyncFieldValue(
+                              ent.after,
+                              ent.field,
+                              (key, params) => t(key, params),
+                            );
+                            return (
+                              <li
+                                key={`readable-${ent.key}-${idx}`}
+                                className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1 text-xs"
+                              >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  <span className="shrink-0 rounded-full bg-bg-tertiary px-1.5 py-0.5 text-[11px] text-text-secondary">
+                                    {catLabel}
+                                  </span>
+                                  <span className="truncate font-medium text-text-primary">
+                                    {ent.label || `#${ent.key}`}
+                                  </span>
+                                </span>
+                                <span className="shrink-0 font-mono text-[11px] text-text-secondary">
+                                  {beforeStr} → {afterStr}
+                                </span>
+                              </li>
+                            );
+                          })}
+                        </ul>
                       </div>
                     )}
 
-                    {entries.length > 0 && (
-                      <ul className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-border bg-bg-primary p-2">
-                        {entries.map((ent, idx) => (
-                          <li key={`${ent.key}-${idx}`} className="flex justify-between gap-2 font-mono text-[11px]">
-                            <span className="truncate">{ent.label || `${ent.domain ?? ent.category} · ${ent.key}${ent.field ? `.${ent.field}` : ''}`}</span>
-                            <span className="shrink-0 text-text-secondary">
-                              {JSON.stringify(ent.before)} → {JSON.stringify(ent.after)}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
+                    {(preservedKeys.length > 0 || entries.length > 0) && (
+                      <details
+                        data-testid="chaldea-tech-details"
+                        open={techDetailsOpen}
+                        onToggle={(e) => setTechDetailsOpen(e.currentTarget.open)}
+                        className="overflow-hidden rounded-xl border border-border bg-bg-primary"
+                      >
+                        <summary className="flex min-h-[42px] cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover/70 hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-text-primary">
+                              {t('laplace.account.techDetailsTitle')}
+                            </div>
+                            <div className="text-[11px] text-text-muted">
+                              {t('laplace.account.techDetailsSubtitle', {
+                                preserved: preservedKeys.length,
+                              })}
+                            </div>
+                          </div>
+                          <ChevronDown
+                            size={15}
+                            aria-hidden="true"
+                            className={clsx(
+                              'shrink-0 text-text-secondary transition-transform duration-150',
+                              techDetailsOpen && 'rotate-180',
+                            )}
+                          />
+                        </summary>
+                        <div className="space-y-3 border-t border-border/70 p-3">
+                          {preservedKeys.length > 0 && (
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-semibold text-text-secondary">
+                                {t('laplace.account.techPreservedKeysTitle', {
+                                  count: preservedKeys.length,
+                                })}
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {preservedKeys.map((k) => (
+                                  <span
+                                    key={k}
+                                    className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-300"
+                                  >
+                                    {k}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {entries.length > 0 && (
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-semibold text-text-secondary">
+                                {t('laplace.account.techRawDiffTitle', { version })}
+                              </div>
+                              <ul className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-border bg-bg-secondary p-2">
+                                {entries.map((ent, idx) => (
+                                  <li
+                                    key={`raw-${ent.key}-${idx}`}
+                                    className="flex justify-between gap-2 font-mono text-[11px]"
+                                  >
+                                    <span className="truncate">
+                                      {`${ent.domain ?? ent.category ?? 'field'} · ${ent.key}${ent.field ? `.${ent.field}` : ''}`}
+                                    </span>
+                                    <span className="shrink-0 text-text-secondary">
+                                      {JSON.stringify(ent.before)} → {JSON.stringify(ent.after)}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      </details>
                     )}
 
                     <label className="flex items-center gap-2 font-medium cursor-pointer">

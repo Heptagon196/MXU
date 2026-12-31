@@ -54,6 +54,53 @@ export const globalGroups: Record<string, GlobalKey[]> = {
   timing: ['wait_multiplier'],
 };
 export const fineTuneGroups = ['support', 'recognition', 'clicks', 'swipes', 'timing'] as const;
+
+/** High-frequency battle preferences rendered directly on the root FGA settings screen. */
+export const coreBattleGlobalKeys = [
+  'story_skip',
+  'withdraw_enabled',
+  'stop_on_ce_get',
+  'stop_on_first_clear_rewards',
+  'hide_sq_in_ap_resources',
+] as const satisfies readonly GlobalKey[];
+
+/** Secondary battle preferences folded into "More Battle Preferences" by default. */
+export const moreBattleGlobalKeys = [
+  'screenshot_drops',
+  'screenshot_drops_unmodified',
+  'screenshot_bond',
+  'selected_boost_item',
+  'skip_servant_face_card_check',
+  'treat_support_like_own_servant',
+] as const satisfies readonly GlobalKey[];
+
+export function getVisibleMoreBattleGlobalKeys(
+  settings: Pick<GlobalSettings, 'screenshot_drops'>,
+): GlobalKey[] {
+  return moreBattleGlobalKeys.filter(
+    (key) => key !== 'screenshot_drops_unmodified' || Boolean(settings.screenshot_drops),
+  );
+}
+
+export function getVisibleInventoryGlobalKeys(
+  settings: Pick<GlobalSettings, 'inventory_full_servant_action' | 'inventory_full_ce_action'>,
+): GlobalKey[] {
+  const servantAuto = settings.inventory_full_servant_action !== 'stop';
+  const ceAuto = settings.inventory_full_ce_action !== 'stop';
+  const keys: GlobalKey[] = ['inventory_full_servant_action'];
+  if (servantAuto) {
+    keys.push('inventory_full_ember_max_rarity');
+  }
+  keys.push('inventory_full_ce_action');
+  if (ceAuto) {
+    keys.push('inventory_full_archive_bond_ce');
+  }
+  if (servantAuto || ceAuto) {
+    keys.push('inventory_full_max_clear_count');
+  }
+  return keys;
+}
+
 export const settingsKey = 'fgaa.global-settings.v1';
 export function bounds(key: GlobalKey): [number, number] {
   return key === 'selected_boost_item'

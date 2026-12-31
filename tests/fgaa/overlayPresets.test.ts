@@ -100,9 +100,9 @@ test('Battle preset enriches label, subtitle, mode, server, and badges (conditio
 
   assert.equal(presets.length, 2);
 
-  // Without customName, label uses selected battle config name instead of generic "Default · Battle".
+  // O-P1-3: Single-instance omits `${source.name} · ` prefix so real battle config names are never clipped.
   const first = presets[0];
-  assert.equal(first.label, 'Default · 90++ 摩根 3T');
+  assert.equal(first.label, '90++ 摩根 3T');
   assert.equal(first.mode, 'Battle');
   assert.equal(first.server, 'Cn');
   assert.ok(first.subtitle?.includes('奥尔良 90++ · P2'));
@@ -111,12 +111,218 @@ test('Battle preset enriches label, subtitle, mode, server, and badges (conditio
   assert.ok(first.badges?.some((b) => /Cond\. \d+T/.test(b)));
   assert.ok(first.badges?.includes('Card pick'));
   assert.ok(first.badges?.includes('Locate quest'));
+  // O-P1-3: Parameters already shown in subtitle must NOT be repeated verbatim in badges.
+  assert.ok(!first.badges?.includes('Gold ×5'));
+  assert.ok(!first.badges?.includes('10 runs'));
   assert.ok((first.badges?.length ?? 0) <= 5);
 
-  // With customName, label keeps customName and subtitle includes the battle config name.
+  // With customName, single-instance label keeps customName and subtitle includes the battle config name.
   const second = presets[1];
-  assert.equal(second.label, 'Default · 无限池主力队');
+  assert.equal(second.label, '无限池主力队');
   assert.ok(second.subtitle?.startsWith('90++ 摩根 3T'));
+});
+
+test('O-P1-3: multi-instance keeps source prefix, deduplicates non-Battle subtitle/badges, and shows nav badges only on anomaly', () => {
+  const library: BattleLibrary = {
+    version: 1,
+    entries: [
+      {
+        id: 'cfg-nav-ok',
+        data: {
+          autoskill_name: '验证过导航队',
+          autoskill_cmd: 'a1',
+          battle_config_server: 'Cn',
+          [chaldeaConfigKey]: { version: 1, region: 'cn', quest: { id: 94000001, phase: 1 } },
+        },
+      },
+      {
+        id: 'cfg-nav-expired',
+        data: {
+          autoskill_name: '过期活动队',
+          autoskill_cmd: 'a1',
+          battle_config_server: 'Cn',
+          [chaldeaConfigKey]: { version: 1, region: 'cn', quest: { id: 94000002, phase: 1 } },
+        },
+      },
+      {
+        id: 'cfg-nav-candidate',
+        data: {
+          autoskill_name: '候选草稿队',
+          autoskill_cmd: 'a1',
+          battle_config_server: 'Cn',
+          [chaldeaConfigKey]: { version: 1, region: 'cn', quest: { id: 94000003, phase: 1 } },
+        },
+      },
+      {
+        id: 'cfg-nav-missing',
+        data: {
+          autoskill_name: '缺导航队',
+          autoskill_cmd: 'a1',
+          battle_config_server: 'Cn',
+          [chaldeaConfigKey]: { version: 1, region: 'cn', quest: { id: 94000004, phase: 1 } },
+        },
+      },
+    ],
+  };
+
+  const makeBattleTask = (id: string, cfgId: string): SelectedTask => ({
+    id,
+    taskName: 'FGAA.Battle',
+    enabled: true,
+    expanded: false,
+    optionValues: {
+      [taskOptionKey('Battle', 'battle_config')]: { type: 'select', caseName: cfgId },
+      [taskOptionKey('Battle', 'navigate_quest')]: { type: 'switch', value: true },
+    },
+  });
+
+  const navTranslate = (key: string, fallback: string) => {
+    const zhMap: Record<string, string> = {
+      'overlay.badgeNavigateQuest': '定位关卡',
+      'nav.badge.missing': '缺适配',
+      'nav.badge.expired': '已过期',
+      'nav.badge.rulesReplayed': '规则复算通过',
+      'nav.badge.authorReportedDevice': '作者自报实测',
+      'nav.badge.candidateOnly': '仅候选',
+    };
+    return zhMap[key] ?? fallback;
+  };
+
+  const catalog = {
+    schemaVersion: 1 as const,
+    catalogRev: 1,
+    generatedAtEpochMs: Date.now(),
+    hostCapabilityVersion: 1,
+    canRollback: false,
+    activeLeases: [],
+    packs: [],
+    conflicts: [],
+    coverageSummary: {
+      totalEntries: 3,
+      readyToLocateCount: 1,
+      partialStartOnlyCount: 0,
+      localDeviceVerifiedCount: 0,
+      authorReportedDeviceCount: 0,
+      rulesReplayedCount: 1,
+      expiredCount: 1,
+      conflictCount: 0,
+    },
+    entries: [
+      {
+        questKey: 'CN/94000001/1',
+        region: 'cn',
+        questId: 94000001,
+        phase: 1,
+        name: '活动 90++',
+        category: 'event',
+        apCost: 40,
+        halfApAllowed: false,
+        runnerKind: 'graph_v1' as const,
+        status: 'ready_to_locate' as const,
+        autoNavSupported: true,
+        verifiedStarts: ['terminal'],
+        estimatedActionsByStart: { terminal: 3 },
+        verificationTier: 'rules_replayed' as const,
+        winningSource: { priorityTier: 'official' as const, packId: 'p1', packVersion: '1.0.0' },
+        hasConflict: false,
+        alternativePackIds: [],
+      },
+      {
+        questKey: 'CN/94000002/1',
+        region: 'cn',
+        questId: 94000002,
+        phase: 1,
+        name: '已结束活动',
+        category: 'event',
+        apCost: 40,
+        halfApAllowed: false,
+        runnerKind: 'graph_v1' as const,
+        status: 'expired' as const,
+        autoNavSupported: true,
+        verifiedStarts: ['terminal'],
+        estimatedActionsByStart: { terminal: 3 },
+        verificationTier: 'author_reported_device' as const,
+        winningSource: { priorityTier: 'official' as const, packId: 'p2', packVersion: '1.0.0' },
+        hasConflict: false,
+        alternativePackIds: [],
+      },
+      {
+        questKey: 'CN/94000003/1',
+        region: 'cn',
+        questId: 94000003,
+        phase: 1,
+        name: '候选关卡',
+        category: 'event',
+        apCost: 40,
+        halfApAllowed: false,
+        runnerKind: 'graph_v1' as const,
+        status: 'candidate_only' as const,
+        autoNavSupported: false,
+        verifiedStarts: [],
+        estimatedActionsByStart: {},
+        verificationTier: 'unverified' as const,
+        winningSource: { priorityTier: 'community' as const, packId: 'p3', packVersion: '1.0.0' },
+        hasConflict: false,
+        alternativePackIds: [],
+      },
+    ],
+  };
+
+  const project = withBattleChoices(createFgaInterface(), library);
+  const instances: Instance[] = [
+    {
+      id: 'inst-a',
+      name: '大号',
+      resourceName: 'Cn',
+      isRunning: false,
+      selectedTasks: [
+        makeBattleTask('b1', 'cfg-nav-ok'),
+        makeBattleTask('b2', 'cfg-nav-expired'),
+        makeBattleTask('b3', 'cfg-nav-candidate'),
+        makeBattleTask('b4', 'cfg-nav-missing'),
+      ],
+    },
+    {
+      id: 'inst-b',
+      name: '小号',
+      resourceName: 'Cn',
+      isRunning: false,
+      selectedTasks: [
+        {
+          id: 'sv-1',
+          taskName: 'FGAA.ServantLevel',
+          enabled: true,
+          expanded: false,
+          optionValues: {
+            [taskOptionKey('ServantLevel', 'level_redirect_servant_ascension')]: { type: 'switch', value: true },
+            [taskOptionKey('ServantLevel', 'level_perform_servant_ascension')]: { type: 'switch', value: true },
+            [taskOptionKey('ServantLevel', 'level_redirect_servant_grail')]: { type: 'switch', value: true },
+          },
+        },
+      ],
+    },
+  ];
+
+  const presets = collectOverlayPresets(
+    instances,
+    'inst-a',
+    project,
+    (task, pi) => fgaTaskOverride(task, pi, globalDefaults, library, undefined, 'Cn'),
+    navTranslate,
+    { library, activeServer: 'Cn' },
+  );
+
+  // Multi-instance retains `${source.name} · ` prefix
+  const navOk = presets.find((p) => p.id === 'inst-a/b1')!;
+  assert.equal(navOk.label, '大号 · 验证过导航队');
+  // Simplified OCR navigation always exposes the clean `定位关卡` badge without pack-status gating
+  assert.deepEqual(navOk.badges, ['定位关卡']);
+
+  // ServantLevel keeps options in subtitle without duplicating them verbatim in badges
+  const sv = presets.find((p) => p.id === 'inst-b/sv-1')!;
+  assert.ok(sv.label.startsWith('小号 · '));
+  assert.equal(sv.subtitle, 'Auto ascend · Go to grail');
+  assert.equal(sv.badges, undefined);
 });
 
 test('non-Battle presets emit concise subtitle, mode, server, and badges', () => {
@@ -129,6 +335,22 @@ test('non-Battle presets emit concise subtitle, mode, server, and badges', () =>
     optionValues: {
       [taskOptionKey('FP', 'should_fp_limit')]: { type: 'switch', value: true },
       [taskOptionKey('FP', 'fp_limit')]: { type: 'input', values: { value: '25' } },
+    },
+  };
+  const claimMailboxDefaultTask: SelectedTask = {
+    id: 'cm-1',
+    taskName: 'FGAA.ClaimMailbox',
+    enabled: true,
+    expanded: false,
+    optionValues: {},
+  };
+  const claimMailboxTicketsTask: SelectedTask = {
+    id: 'cm-2',
+    taskName: 'FGAA.ClaimMailbox',
+    enabled: true,
+    expanded: false,
+    optionValues: {
+      [taskOptionKey('ClaimMailbox', 'claim_exchange_tickets')]: { type: 'switch', value: true },
     },
   };
   const ceBombTask: SelectedTask = {
@@ -168,7 +390,14 @@ test('non-Battle presets emit concise subtitle, mode, server, and badges', () =>
       name: 'JP',
       resourceName: 'Jp',
       isRunning: false,
-      selectedTasks: [fpTask, ceBombTask, startGameTask, navTask],
+      selectedTasks: [
+        fpTask,
+        claimMailboxDefaultTask,
+        claimMailboxTicketsTask,
+        ceBombTask,
+        startGameTask,
+        navTask,
+      ],
     },
   ];
 
@@ -181,16 +410,27 @@ test('non-Battle presets emit concise subtitle, mode, server, and badges', () =>
     { activeServer: 'Jp' },
   );
 
-  assert.equal(presets.length, 4);
+  assert.equal(presets.length, 6);
+
+  const cmDefault = presets.find((p) => p.id === 'home/cm-1')!;
+  assert.equal(cmDefault.mode, 'ClaimMailbox');
+  assert.equal(cmDefault.entry, 'FGAA_ClaimMailbox');
+  assert.equal(cmDefault.server, 'Jp');
+  assert.equal(cmDefault.subtitle, 'Claim regular Present Box gifts from Home');
+
+  const cmTickets = presets.find((p) => p.id === 'home/cm-2')!;
+  assert.equal(cmTickets.mode, 'ClaimMailbox');
+  assert.equal(cmTickets.entry, 'FGAA_ClaimMailbox');
+  assert.equal(cmTickets.subtitle, 'Includes exchange tickets (lowest stock)');
 
   const fp = presets.find((p) => p.mode === 'FP')!;
   assert.equal(fp.server, 'Jp');
   assert.equal(fp.subtitle, '25 rolls');
-  assert.deepEqual(fp.badges, ['25 rolls']);
+  assert.equal(fp.badges, undefined);
 
   const ce = presets.find((p) => p.mode === 'CEBomb')!;
   assert.equal(ce.subtitle, '2★ CEs');
-  assert.deepEqual(ce.badges, ['2★ CEs']);
+  assert.equal(ce.badges, undefined);
 
   const sg = presets.find((p) => p.mode === 'StartGame')!;
   assert.equal(sg.server, 'Jp');

@@ -1,6 +1,7 @@
 pub mod agent_console;
 pub mod app_lang;
 pub mod atlas_cache;
+pub mod atlas_map_data;
 pub mod automation_component;
 pub mod avatar_vision_ota;
 pub mod battle_bundle;
@@ -11,8 +12,6 @@ pub mod commands;
 pub mod early_log;
 pub mod host_readiness;
 pub mod models_dev_catalog;
-pub mod navigation_ota;
-pub mod navigation_packs;
 pub mod pinned_downloader;
 pub mod startup_metrics;
 #[cfg(windows)]
@@ -40,6 +39,7 @@ mod fgaa_stress_store;
 mod fgaa_telemetry_store;
 mod fgaa_skill_validation;
 mod fgaa_recordings;
+mod fgaa_inapp_browser;
 mod fgaa_battle_trace;
 #[cfg(desktop)]
 mod fgaa_data_location;
@@ -709,6 +709,7 @@ pub fn run() {
             fgaa_document_storage::fgaa_choose_data_directory,
             fgaa_recordings::fgaa_list_recordings,
             fgaa_recordings::fgaa_open_recording,
+            fgaa_inapp_browser::fgaa_open_in_app_web_viewer,
             fgaa_battle_trace::fgaa_get_battle_trace_stats,
             fgaa_battle_trace::fgaa_clear_battle_trace_logs,
             fgaa_storage::fgaa_read_document,
@@ -739,6 +740,12 @@ pub fn run() {
             models_dev_catalog::fgaa_ai_load_models_catalog_cache,
             models_dev_catalog::fgaa_ai_check_models_catalog,
             models_dev_catalog::fgaa_ai_update_models_catalog,
+            atlas_map_data::fgaa_atlas_map_check_update,
+            atlas_map_data::fgaa_atlas_map_update,
+            atlas_map_data::fgaa_atlas_quest_list_wars,
+            atlas_map_data::fgaa_atlas_quest_war_detail,
+            atlas_map_data::fgaa_atlas_quest_search,
+            atlas_map_data::fgaa_atlas_quest_lookup,
             fgaa_ai_store::fgaa_ai_store_load,
             fgaa_ai_store::fgaa_ai_store_save,
             fgaa_ai_store::fgaa_ai_store_commit_job,
@@ -938,32 +945,6 @@ pub fn run() {
             automation_component::github_accelerator_get_config,
             automation_component::github_accelerator_set_config,
             automation_component::github_accelerator_test,
-            // Phase 3 M5 Independent Navigation Resource OTA commands
-            navigation_ota::navigation_ota_status,
-            navigation_ota::navigation_ota_check_only,
-            navigation_ota::navigation_ota_check_and_install,
-            navigation_ota::navigation_ota_rollback,
-            // Phase 4 P4-6c Unified Quest Navigation Packs & Authoring commands
-            navigation_packs::commands::nav_catalog_get,
-            navigation_packs::commands::nav_pack_list,
-            navigation_packs::commands::nav_pack_preview_file,
-            navigation_packs::commands::nav_pack_install_file,
-            navigation_packs::commands::nav_pack_set_enabled,
-            navigation_packs::commands::nav_pack_remove,
-            navigation_packs::commands::nav_pack_select_source,
-            navigation_packs::commands::nav_pack_rollback,
-            navigation_packs::commands::nav_authoring_list_projects,
-            navigation_packs::commands::nav_authoring_create_project,
-            navigation_packs::commands::nav_authoring_get_project,
-            navigation_packs::commands::nav_authoring_delete_project,
-            navigation_packs::commands::nav_authoring_seed,
-            navigation_packs::commands::nav_authoring_import_frames,
-            navigation_packs::commands::nav_authoring_capture_session_frame,
-            navigation_packs::commands::nav_authoring_inspect_project_frame,
-            navigation_packs::commands::nav_authoring_calibrate,
-            navigation_packs::commands::nav_authoring_replay,
-            navigation_packs::commands::nav_authoring_export,
-            navigation_packs::commands::nav_authoring_export_sanitized_project,
             // Phase 2 Avatar Vision v2 OTA commands
             avatar_vision_ota::avatar_vision_ota_status,
             avatar_vision_ota::avatar_vision_ota_check_only,
@@ -1068,15 +1049,6 @@ pub fn run() {
             ugc::localization::fgaa_wiki_loc_sync_all_repos,
             ugc::localization::fgaa_wiki_loc_build_servant_pack,
             ugc::localization::fgaa_wiki_loc_export_repo_bundle,
-            // Phase 4 P4-6c Community UGC Navigation Pack & Collection commands
-            ugc::navigation::ugc_nav_pack_install_from_discussion,
-            ugc::navigation::ugc_nav_pack_publish_file,
-            ugc::navigation::ugc_nav_collection_inspect,
-            ugc::navigation::ugc_nav_collection_install_pack,
-            ugc::navigation::ugc_nav_collection_subscribe,
-            ugc::navigation::ugc_nav_collection_list,
-            ugc::navigation::ugc_nav_collection_check_updates,
-            ugc::navigation::ugc_nav_collection_unsubscribe,
             // Phase 4 Servant Voice Transcription (whisper.cpp) commands
             voice_asr::commands::fgaa_voice_get_status,
             voice_asr::commands::fgaa_voice_get_download_source,

@@ -353,3 +353,32 @@ export function isAllowedMarkdownHref(href: string | null | undefined): boolean 
   if (/^https?:\/\//i.test(trimmed)) return true;
   return parseFgaaDeepLink(trimmed) !== null;
 }
+
+const ENTITY_LINK_PATH_SEGMENT: Record<FgaaEntityKind, string> = {
+  servant: 'servant',
+  craftEssence: 'ce',
+  item: 'item',
+  mysticCode: 'mc',
+  commandCode: 'cc',
+};
+
+/**
+ * Formats a ready-to-paste Markdown entity deep link (`[name](fgaa://servant|ce|item|mc|cc/id)`).
+ * Escapes ASCII `[` / `]` in the label so entity names never break Markdown link syntax.
+ */
+export function formatEntityMarkdownLink(
+  kind: FgaaEntityKind | string,
+  idOrName: number | string,
+  label?: string,
+): string | null {
+  const normalizedKind = normalizeEntityKind(kind);
+  if (!normalizedKind) return null;
+  const rawTarget = String(idOrName).trim();
+  if (!rawTarget) return null;
+  const display = (label?.trim() || rawTarget)
+    .replace(/\[/g, '〔')
+    .replace(/\]/g, '〕');
+  const seg = ENTITY_LINK_PATH_SEGMENT[normalizedKind];
+  const encodedTarget = /^\d+$/.test(rawTarget) ? rawTarget : encodeURIComponent(rawTarget);
+  return `[${display}](fgaa://${seg}/${encodedTarget})`;
+}

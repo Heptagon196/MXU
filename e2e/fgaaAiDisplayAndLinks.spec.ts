@@ -158,8 +158,9 @@ test('Android portrait (390x844) & landscape (844x390) AI layout uses full width
   await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
   await expect(page.locator('#fgaa-page-assistant')).toBeVisible();
 
-  // Open seeded session from History tab on mobile
-  await page.locator('#fgaa-ai-tab-history').click();
+  // C-P0-3: Open seeded session from mobile recent-sessions drawer trigger (history tab converged)
+  await expect(page.locator('#fgaa-ai-tab-history')).toHaveCount(0);
+  await page.getByTestId('fgaa-ai-mobile-history-btn').click();
   await page.getByRole('button', { name: /AI 显示优化验证/ }).first().click();
 
   const mobileMd = page.locator('.fgaa-ai-markdown').first();

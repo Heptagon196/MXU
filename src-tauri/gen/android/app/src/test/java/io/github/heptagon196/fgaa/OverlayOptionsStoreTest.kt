@@ -1,12 +1,26 @@
 package io.github.heptagon196.fgaa
 
+import io.github.heptagon196.fgaa.overlay.OverlayBattleMoreConditionsPolicy
+import io.github.heptagon196.fgaa.overlay.OverlayBattleRefillVisibilityPolicy
+import io.github.heptagon196.fgaa.overlay.OverlayCeBombRarityPolicy
 import io.github.heptagon196.fgaa.overlay.OverlayConsumptionTracker
+import io.github.heptagon196.fgaa.overlay.OverlayEmberFieldLabelPolicy
+import io.github.heptagon196.fgaa.overlay.OverlayLotteryEmberVisibilityPolicy
+import io.github.heptagon196.fgaa.overlay.OverlayRefillPolicy
+import io.github.heptagon196.fgaa.overlay.OverlayRunLimitPolicy
+import io.github.heptagon196.fgaa.overlay.OverlayServantAscensionPolicy
+import io.github.heptagon196.fgaa.overlay.OverlayTemplateFieldParser
 import io.github.heptagon196.fgaa.overlay.OverlayWorkbenchState
+import io.github.heptagon196.fgaa.overlay.ParsedOverlayField
+import io.github.heptagon196.fgaa.overlay.RefillDraftUpdate
+import io.github.heptagon196.fgaa.overlay.RunLimitDraftUpdate
+import io.github.heptagon196.fgaa.overlay.ServantAscensionMode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import org.junit.Assert.assertEquals
@@ -358,8 +372,11 @@ class OverlayOptionsStoreTest {
         tracker.onNativeRunEnded("home", 77L)
 
         val hydrated = store.hydrateForTemplate("Jp", "Battle", battleFields())
-        assertEquals("Silver", hydrated["refill_resource"])
+        assertEquals("none", hydrated["refill_resource"])
         assertEquals(0L, hydrated["refill_count"])
+        val rawPersisted = store.loadRaw("Jp", "Battle")
+        assertEquals("none", (rawPersisted["refill_resource"] as? JsonPrimitive)?.contentOrNull)
+        assertEquals(0L, (rawPersisted["refill_count"] as? JsonPrimitive)?.longOrNull)
         assertEquals(false, hydrated["should_limit_runs"])
         assertEquals(1L, hydrated["limit_runs"])
         assertEquals(false, hydrated["should_limit_mats"])
@@ -811,5 +828,437 @@ class OverlayOptionsStoreTest {
         assertFalse(state.requiresSqConfirmation("Cn", "Battle", presetId = "preset-b"))
         assertFalse(state.canStartCurrentPage("Cn", "Battle", hasSelectedTemplate = true, presetId = "preset-a"))
         assertTrue(state.canStartCurrentPage("Cn", "Battle", hasSelectedTemplate = true, presetId = "preset-b"))
+    }
+
+    private fun servantLevelFields(): List<OverlayOptionFieldSpec> = listOf(
+        OverlayOptionFieldSpec.BoolField("level_redirect_servant_ascension", false),
+        OverlayOptionFieldSpec.BoolField("level_perform_servant_ascension", false),
+        OverlayOptionFieldSpec.BoolField("level_redirect_servant_grail", false),
+    )
+
+    @Test
+    fun applyConsumptionResetsRefillResourceToNoneThroughSharedBridgeWhenExhausted() {
+        val storage = DurableMemoryStorage()
+        val bridge = FakeSharedPresetOptionsBridge()
+        val store = OverlayOptionsStore(storage, sharedBridge = bridge)
+
+        store.saveValues(
+            server = "Cn",
+            mode = "Battle",
+            presetId = "preset-exhaust",
+            synchronous = true,
+            values = mapOf(
+                "refill_resource" to "Gold",
+                "refill_count" to 2L,
+                "should_limit_runs" to true,
+                "limit_runs" to 5L,
+            ),
+        )
+        val savesBefore = bridge.saveCalls.size
+
+        // Simulate Rust bridge apply_delta returning refill_count=0 while still keeping "Gold"
+        bridge.consumptionResponder = { _, _ ->
+            """{"refill_resource":"Gold","refill_count":0,"wait_for_ap_regeneration":false,"should_limit_runs":true,"limit_runs":3,"should_limit_mats":false,"limit_mats":1,"should_limit_ces":false,"limit_ces":1,"navigate_quest":false}"""
+        }
+
+        val changed = store.applyConsumption(
+            server = "Cn",
+            mode = "Battle",
+            delta = OverlayConsumptionDelta(refills = 2, runs = 2),
+            presetId = "preset-exhaust",
+        )
+        assertTrue(changed)
+
+        val rawLocal = store.loadRaw("Cn", "Battle", presetId = "preset-exhaust")
+        assertEquals("none", (rawLocal["refill_resource"] as? JsonPrimitive)?.contentOrNull)
+        assertEquals(0L, (rawLocal["refill_count"] as? JsonPrimitive)?.longOrNull)
+
+        // Mirrored back to Rust bridge so subsequent bridge.load() also observes "none"
+        assertEquals(savesBefore + 1, bridge.saveCalls.size)
+        val mirrored = Json.parseToJsonElement(bridge.saveCalls.last().second).jsonObject
+        assertEquals("none", (mirrored["refill_resource"] as? JsonPrimitive)?.contentOrNull)
+        assertEquals(0L, (mirrored["refill_count"] as? JsonPrimitive)?.longOrNull)
+
+        val hydrated = store.hydrateForTemplate("Cn", "Battle", battleFields(), presetId = "preset-exhaust")
+        assertEquals("none", hydrated["refill_resource"])
+        assertEquals(0L, hydrated["refill_count"])
+    }
+
+    @Test
+    fun hydrateNormalizesLegacyZeroRefillAndContradictoryServantAscensionBooleans() {
+        val storage = DurableMemoryStorage()
+        val store = OverlayOptionsStore(storage)
+
+        // Legacy persisted apple with 0 refills (e.g. from pre-fix build) heals to "none"
+        store.saveValues(
+            server = "Cn",
+            mode = "Battle",
+            values = mapOf("refill_resource" to "SQ", "refill_count" to 0L),
+        )
+        val hydratedBattle = store.hydrateForTemplate("Cn", "Battle", battleFields(includeSq = true))
+        assertEquals("none", hydratedBattle["refill_resource"])
+        assertEquals(0L, hydratedBattle["refill_count"])
+
+        // Legacy persisted "none" with non-zero count heals to 0
+        store.saveValues(
+            server = "Jp",
+            mode = "Battle",
+            values = mapOf("refill_resource" to "none", "refill_count" to 6L),
+        )
+        val hydratedJp = store.hydrateForTemplate("Jp", "Battle", battleFields(includeSq = true))
+        assertEquals("none", hydratedJp["refill_resource"])
+        assertEquals(0L, hydratedJp["refill_count"])
+
+        // Legacy ServantLevel with perform=true while redirect=false normalizes to perform=false
+        store.saveValues(
+            server = "Cn",
+            mode = "ServantLevel",
+            values = mapOf(
+                "level_redirect_servant_ascension" to false,
+                "level_perform_servant_ascension" to true,
+                "level_redirect_servant_grail" to true,
+            ),
+        )
+        val hydratedServant = store.hydrateForTemplate("Cn", "ServantLevel", servantLevelFields())
+        assertEquals(false, hydratedServant["level_redirect_servant_ascension"])
+        assertEquals(false, hydratedServant["level_perform_servant_ascension"])
+        assertEquals(true, hydratedServant["level_redirect_servant_grail"])
+    }
+
+    @Test
+    fun overlayRefillPolicyPreventsZeroTrapAndContradictorySqLock() {
+        val allowed = listOf("none", "Copper", "Bronze", "Silver", "Gold", "SQ")
+
+        // Selecting an apple from none (0) automatically bumps count to 1
+        assertEquals(
+            RefillDraftUpdate("Gold", 1L),
+            OverlayRefillPolicy.onResourceSelected("none", "Gold", 0L, hasNoneChoice = true, minCount = 0L, maxCount = 999L),
+        )
+        // Switching directly between apples preserves positive count
+        assertEquals(
+            RefillDraftUpdate("Silver", 5L),
+            OverlayRefillPolicy.onResourceSelected("Gold", "Silver", 5L, hasNoneChoice = true, minCount = 0L, maxCount = 999L),
+        )
+        // Clicking the active apple again (or none) resets to ("none", 0)
+        assertEquals(
+            RefillDraftUpdate("none", 0L),
+            OverlayRefillPolicy.onResourceSelected("Silver", "Silver", 5L, hasNoneChoice = true, minCount = 0L, maxCount = 999L),
+        )
+        assertEquals(
+            RefillDraftUpdate("none", 0L),
+            OverlayRefillPolicy.onResourceSelected("Silver", "none", 5L, hasNoneChoice = true, minCount = 0L, maxCount = 999L),
+        )
+        // Decrementing count to 0 while SQ is selected auto-switches to "none" and unlocks Start!
+        val state = OverlayWorkbenchState()
+        state.syncServer("Cn", "Cn")
+        state.draftFor("Cn", "Battle", mapOf("refill_resource" to "none", "refill_count" to 0L), presetId = "p1")
+
+        val pickedSq = OverlayRefillPolicy.onResourceSelected("none", "SQ", 0L, hasNoneChoice = true, minCount = 0L, maxCount = 999L)
+        assertEquals(RefillDraftUpdate("SQ", 1L), pickedSq)
+        state.updateDraftField("Cn", "Battle", "refill_resource", pickedSq.refillResource, presetId = "p1")
+        state.updateDraftField("Cn", "Battle", "refill_count", pickedSq.refillCount, presetId = "p1")
+        assertTrue(state.requiresSqConfirmation("Cn", "Battle", presetId = "p1"))
+        assertFalse(state.canStartCurrentPage("Cn", "Battle", hasSelectedTemplate = true, presetId = "p1"))
+
+        val decremented = OverlayRefillPolicy.onCountChanged("SQ", 0L, hasNoneChoice = true, minCount = 0L, maxCount = 999L)
+        assertEquals(RefillDraftUpdate("none", 0L), decremented)
+        state.updateDraftField("Cn", "Battle", "refill_count", decremented.refillCount, presetId = "p1")
+        state.updateDraftField("Cn", "Battle", "refill_resource", decremented.refillResource, presetId = "p1")
+        assertFalse(state.isSqSelected("Cn", "Battle", presetId = "p1"))
+        assertFalse(state.requiresSqConfirmation("Cn", "Battle", presetId = "p1"))
+        assertTrue(state.canStartCurrentPage("Cn", "Battle", hasSelectedTemplate = true, presetId = "p1"))
+
+        // Initial normalization heals ("SQ", 0) -> ("none", 0)
+        assertEquals(
+            RefillDraftUpdate("none", 0L),
+            OverlayRefillPolicy.normalizeInitial("SQ", 0L, allowed, minCount = 0L, maxCount = 999L),
+        )
+    }
+
+    @Test
+    fun overlayServantAscensionPolicyMapsThreeWayModesToLegacyProtocolBooleansAndParsesUiMetadata() {
+        assertEquals(ServantAscensionMode.NONE, OverlayServantAscensionPolicy.modeFromBooleans(redirect = false, perform = false))
+        assertEquals(ServantAscensionMode.REDIRECT, OverlayServantAscensionPolicy.modeFromBooleans(redirect = true, perform = false))
+        assertEquals(ServantAscensionMode.PERFORM, OverlayServantAscensionPolicy.modeFromBooleans(redirect = true, perform = true))
+        // Legacy contradictory (false, true) maps to NONE to match AutoServantLevel.kt:186-200
+        assertEquals(ServantAscensionMode.NONE, OverlayServantAscensionPolicy.modeFromBooleans(redirect = false, perform = true))
+
+        assertEquals(false to false, OverlayServantAscensionPolicy.booleansForMode(ServantAscensionMode.NONE))
+        assertEquals(true to false, OverlayServantAscensionPolicy.booleansForMode(ServantAscensionMode.REDIRECT))
+        assertEquals(true to true, OverlayServantAscensionPolicy.booleansForMode(ServantAscensionMode.PERFORM))
+
+        val state = OverlayWorkbenchState()
+        state.syncServer("Cn", "Cn")
+        val draft = state.draftFor(
+            server = "Cn",
+            mode = "ServantLevel",
+            hydratedBaseline = mapOf(
+                OverlayServantAscensionPolicy.KEY_REDIRECT to false,
+                OverlayServantAscensionPolicy.KEY_PERFORM to false,
+                "level_redirect_servant_grail" to true,
+            ),
+        )
+        OverlayServantAscensionPolicy.applyModeToDraft(state, "Cn", "ServantLevel", ServantAscensionMode.PERFORM)
+        assertEquals(true, draft[OverlayServantAscensionPolicy.KEY_REDIRECT])
+        assertEquals(true, draft[OverlayServantAscensionPolicy.KEY_PERFORM])
+        assertEquals(true, draft["level_redirect_servant_grail"])
+
+        OverlayServantAscensionPolicy.applyModeToDraft(state, "Cn", "ServantLevel", ServantAscensionMode.REDIRECT)
+        assertEquals(true, draft[OverlayServantAscensionPolicy.KEY_REDIRECT])
+        assertEquals(false, draft[OverlayServantAscensionPolicy.KEY_PERFORM])
+
+        OverlayServantAscensionPolicy.applyModeToDraft(state, "Cn", "ServantLevel", ServantAscensionMode.NONE)
+        assertEquals(false, draft[OverlayServantAscensionPolicy.KEY_REDIRECT])
+        assertEquals(false, draft[OverlayServantAscensionPolicy.KEY_PERFORM])
+
+        // Parser reads optional ascensionUi cleanly while preserving boolean field contract
+        val fieldsJson = Json.parseToJsonElement(
+            """
+            [
+              {
+                "key": "level_redirect_servant_ascension",
+                "label": "升级后前往灵基再临",
+                "kind": "boolean",
+                "value": false,
+                "ascensionUi": {
+                  "label": "满级灵基再临",
+                  "noneLabel": "不处理",
+                  "redirectLabel": "仅跳转",
+                  "performLabel": "自动再临",
+                  "duplicateHint": "不支持对重复从者的灵基再临。"
+                }
+              },
+              {
+                "key": "level_perform_servant_ascension",
+                "label": "自动执行灵基再临",
+                "kind": "boolean",
+                "value": false
+              },
+              {
+                "key": "level_redirect_servant_grail",
+                "label": "升级后前往圣杯转临",
+                "kind": "boolean",
+                "value": false
+              }
+            ]
+            """.trimIndent(),
+        ).jsonArray
+        val parsed = OverlayTemplateFieldParser.parseFields(fieldsJson)
+        assertEquals(3, parsed.size)
+        val redirectField = parsed[0] as ParsedOverlayField.BoolField
+        assertEquals("满级灵基再临", redirectField.ascensionUi?.groupLabel)
+        assertEquals("不处理", redirectField.ascensionUi?.noneLabel)
+        assertEquals("仅跳转", redirectField.ascensionUi?.redirectLabel)
+        assertEquals("自动再临", redirectField.ascensionUi?.performLabel)
+        assertEquals("不支持对重复从者的灵基再临。", redirectField.ascensionUi?.duplicateHint)
+        assertTrue(redirectField.toOptionSpec() is OverlayOptionFieldSpec.BoolField)
+    }
+
+    @Test
+    fun battleFormHidesRefillCountWhenNoneAutoEnablesRunLimitOnPresetOrPlusAndAutoExpandsActiveMoreConditions() {
+        // 1. O-P0-1: refill_count visibility hidden when refill_resource == "none", visible on any apple/SQ
+        assertFalse(OverlayBattleRefillVisibilityPolicy.shouldShowRefillCount("none"))
+        assertFalse(OverlayBattleRefillVisibilityPolicy.shouldShowRefillCount(""))
+        assertFalse(OverlayBattleRefillVisibilityPolicy.shouldShowRefillCount("  "))
+        for (res in listOf("Copper", "Bronze", "Silver", "Gold", "SQ")) {
+            assertTrue("Expected refill_count visible for $res", OverlayBattleRefillVisibilityPolicy.shouldShowRefillCount(res))
+        }
+
+        // 2. O-P0-1: Run Limit quick presets (1/3/5/10) and '+' / direct input auto-enable should_limit_runs
+        assertEquals(listOf(1L, 3L, 5L, 10L), OverlayRunLimitPolicy.QUICK_PRESETS)
+        assertEquals(
+            RunLimitDraftUpdate(shouldLimitRuns = true, limitRuns = 5L),
+            OverlayRunLimitPolicy.onPresetSelected(5L, min = 1L, max = 999L),
+        )
+        assertEquals(
+            RunLimitDraftUpdate(shouldLimitRuns = true, limitRuns = 10L),
+            OverlayRunLimitPolicy.onPresetSelected(10L, min = 1L, max = 999L),
+        )
+        // Clicking '+' while disabled automatically enables limit_runs and bumps 1 -> 2
+        assertEquals(
+            RunLimitDraftUpdate(shouldLimitRuns = true, limitRuns = 2L),
+            OverlayRunLimitPolicy.onIncrementClicked(currentlyEnabled = false, currentValue = 1L, min = 1L, max = 999L),
+        )
+        // Clicking '+' while enabled bumps normally and clamps at max
+        assertEquals(
+            RunLimitDraftUpdate(shouldLimitRuns = true, limitRuns = 999L),
+            OverlayRunLimitPolicy.onIncrementClicked(currentlyEnabled = true, currentValue = 999L, min = 1L, max = 999L),
+        )
+        // Clicking '-' while disabled stays disabled; while enabled decrements down to min=1
+        assertEquals(
+            RunLimitDraftUpdate(shouldLimitRuns = false, limitRuns = 1L),
+            OverlayRunLimitPolicy.onDecrementClicked(currentlyEnabled = false, currentValue = 1L, min = 1L, max = 999L),
+        )
+        assertEquals(
+            RunLimitDraftUpdate(shouldLimitRuns = true, limitRuns = 4L),
+            OverlayRunLimitPolicy.onDecrementClicked(currentlyEnabled = true, currentValue = 5L, min = 1L, max = 999L),
+        )
+        // Direct typing auto-enables limit_runs
+        assertEquals(
+            RunLimitDraftUpdate(shouldLimitRuns = true, limitRuns = 12L),
+            OverlayRunLimitPolicy.onDirectInput(12L, min = 1L, max = 999L),
+        )
+
+        // 3. O-P0-1: Collapsible "More conditions" defaults collapsed, auto-expands whenever ANY item is active,
+        // and ignores should_limit_mats when omitted from the battle template's fields!
+        val fullKeys = setOf("wait_for_ap_regeneration", "should_limit_mats", "should_limit_ces")
+        val noMatsKeys = setOf("wait_for_ap_regeneration", "should_limit_ces")
+
+        val allOff = mapOf<String, Any>(
+            "wait_for_ap_regeneration" to false,
+            "should_limit_mats" to false,
+            "should_limit_ces" to false,
+        )
+        assertEquals(0, OverlayBattleMoreConditionsPolicy.activeConditionCount(allOff, fullKeys))
+        assertFalse(OverlayBattleMoreConditionsPolicy.shouldAutoExpand(allOff, fullKeys))
+        assertFalse(OverlayBattleMoreConditionsPolicy.resolveInitialExpanded(null, allOff, fullKeys))
+        assertTrue(OverlayBattleMoreConditionsPolicy.resolveInitialExpanded(true, allOff, fullKeys))
+
+        // Each of the 3 low-frequency toggles independently triggers auto-expand when enabled
+        for (activeKey in OverlayBattleMoreConditionsPolicy.MORE_CONDITION_TOGGLE_KEYS) {
+            val activeDraft = allOff + (activeKey to true)
+            assertEquals(1, OverlayBattleMoreConditionsPolicy.activeConditionCount(activeDraft, fullKeys))
+            assertTrue("Expected auto-expand for $activeKey", OverlayBattleMoreConditionsPolicy.shouldAutoExpand(activeDraft, fullKeys))
+            assertTrue(OverlayBattleMoreConditionsPolicy.resolveInitialExpanded(false, activeDraft, fullKeys))
+        }
+
+        // When a battle config has no tracked materials (should_limit_mats absent from fields),
+        // stale persisted should_limit_mats=true does NOT falsely expand More conditions
+        val staleMatDraft = allOff + ("should_limit_mats" to true)
+        assertEquals(0, OverlayBattleMoreConditionsPolicy.activeConditionCount(staleMatDraft, noMatsKeys))
+        assertFalse(OverlayBattleMoreConditionsPolicy.shouldAutoExpand(staleMatDraft, noMatsKeys))
+        assertFalse(OverlayBattleMoreConditionsPolicy.resolveInitialExpanded(null, staleMatDraft, noMatsKeys))
+    }
+
+    @Test
+    fun emberFieldLabelPolicyIdentifiesLegacyVerboseLabelsForLocalizedFallback() {
+        // H-P1-5: Legacy verbose labels and bare keys trigger Android strings.xml plain-language fallback
+        for (legacy in listOf(
+            "max_gold_ember_set_size",
+            "每组金种火数量上限",
+            "每組金種火數量上限",
+            "Maximum gold ember stack",
+            "金種火 1 枠あたりの最大数",
+            "금종화 묶음당 최대 수량",
+        )) {
+            assertTrue(
+                "Expected legacy fallback for set size '$legacy'",
+                OverlayEmberFieldLabelPolicy.shouldUseLocalizedFallback("max_gold_ember_set_size", legacy),
+            )
+        }
+        assertFalse(
+            OverlayEmberFieldLabelPolicy.shouldUseLocalizedFallback("max_gold_ember_set_size", "单格最多领几张金种火"),
+        )
+        for (legacy in listOf(
+            "max_gold_ember_total_count",
+            "金种火总数上限",
+            "金種火總數上限",
+            "Maximum total gold embers",
+            "金種火の合計上限数",
+            "금종화 총 수량 상한",
+        )) {
+            assertTrue(
+                "Expected legacy fallback for total count '$legacy'",
+                OverlayEmberFieldLabelPolicy.shouldUseLocalizedFallback("max_gold_ember_total_count", legacy),
+            )
+        }
+        assertFalse(
+            OverlayEmberFieldLabelPolicy.shouldUseLocalizedFallback("max_gold_ember_total_count", "总共最多领几张金种火"),
+        )
+        assertFalse(
+            OverlayEmberFieldLabelPolicy.shouldUseLocalizedFallback("limit_runs", "每组金种火数量上限"),
+        )
+    }
+
+    @Test
+    fun lotteryEmberVisibilityPolicyHidesBothEmberLimitsWhenDisabledAndAlwaysShowsForPresentBox() {
+        // O-P2-1: Lottery hides both ember limit rows (`View.GONE`) when receive_embers_when_gift_box_full is false
+        assertTrue(OverlayLotteryEmberVisibilityPolicy.isEmberLimitField("max_gold_ember_set_size"))
+        assertTrue(OverlayLotteryEmberVisibilityPolicy.isEmberLimitField("max_gold_ember_total_count"))
+        assertFalse(OverlayLotteryEmberVisibilityPolicy.isEmberLimitField("receive_embers_when_gift_box_full"))
+        assertFalse(OverlayLotteryEmberVisibilityPolicy.isEmberLimitField("limit_runs"))
+
+        assertFalse(
+            OverlayLotteryEmberVisibilityPolicy.shouldShowEmberLimitField(
+                mode = "Lottery",
+                receiveEmbersWhenGiftBoxFull = false,
+            ),
+        )
+        assertTrue(
+            OverlayLotteryEmberVisibilityPolicy.shouldShowEmberLimitField(
+                mode = "Lottery",
+                receiveEmbersWhenGiftBoxFull = true,
+            ),
+        )
+        // PresentBox mode always keeps both gold ember limit rows visible
+        assertTrue(
+            OverlayLotteryEmberVisibilityPolicy.shouldShowEmberLimitField(
+                mode = "PresentBox",
+                receiveEmbersWhenGiftBoxFull = false,
+            ),
+        )
+    }
+
+    @Test
+    fun ceBombRarityPolicyParsesDualPillLabelsAndWritesStrictIntegerProtocolValues() {
+        // O-P2-1: CEBomb `ce_bomb_target_rarity` (1..2) uses 1★/2★ dual pills while preserving integer 1/2 wire contract
+        val enrichedFieldsJson = Json.parseToJsonElement(
+            """
+            [
+              {
+                "key": "ce_bomb_target_rarity",
+                "label": "目标礼装星级",
+                "kind": "number",
+                "value": 1,
+                "min": 1,
+                "max": 2,
+                "ceBombRarityUi": {
+                  "star1Label": "1★ 礼装",
+                  "star2Label": "2★ 礼装"
+                }
+              }
+            ]
+            """.trimIndent(),
+        ).jsonArray
+        val enrichedParsed = OverlayTemplateFieldParser.parseFields(enrichedFieldsJson)
+        assertEquals(1, enrichedParsed.size)
+        val enrichedField = enrichedParsed[0] as ParsedOverlayField.NumberField
+        assertTrue(OverlayCeBombRarityPolicy.isCeBombRarityField("CEBomb", enrichedField))
+        assertFalse(OverlayCeBombRarityPolicy.isCeBombRarityField("Battle", enrichedField))
+        assertEquals("1★ 礼装", enrichedField.ceBombRarityUi?.star1Label)
+        assertEquals("2★ 礼装", enrichedField.ceBombRarityUi?.star2Label)
+        assertTrue(enrichedField.toOptionSpec() is OverlayOptionFieldSpec.NumberField)
+
+        // Legacy template without `ceBombRarityUi` still qualifies for dual-pill UI with fallback XML labels
+        val legacyFieldsJson = Json.parseToJsonElement(
+            """[{"key":"ce_bomb_target_rarity","label":"CE bomb target rarity","kind":"number","value":2,"min":1,"max":2}]""",
+        ).jsonArray
+        val legacyField = OverlayTemplateFieldParser.parseFields(legacyFieldsJson)[0] as ParsedOverlayField.NumberField
+        assertTrue(OverlayCeBombRarityPolicy.isCeBombRarityField("CEBomb", legacyField))
+        assertNull(legacyField.ceBombRarityUi)
+        assertEquals(2L, legacyField.defaultValue)
+
+        // Wider numeric bounds do not trigger CEBomb dual-pill mode
+        val wideField = ParsedOverlayField.NumberField("ce_bomb_target_rarity", "Rarity", 1L, 1L, 3L)
+        assertFalse(OverlayCeBombRarityPolicy.isCeBombRarityField("CEBomb", wideField))
+
+        // Normalization & draft/store round-trip keep strict integer 1L / 2L values
+        assertEquals(1L, OverlayCeBombRarityPolicy.normalizeRarity(0L))
+        assertEquals(1L, OverlayCeBombRarityPolicy.normalizeRarity(1L))
+        assertEquals(2L, OverlayCeBombRarityPolicy.normalizeRarity(2L))
+        assertEquals(1L, OverlayCeBombRarityPolicy.normalizeRarity(5L))
+
+        val state = OverlayWorkbenchState()
+        state.syncServer("Cn", "Cn")
+        val draft = state.draftFor("Cn", "CEBomb", mapOf("ce_bomb_target_rarity" to 1L))
+        OverlayCeBombRarityPolicy.applyRarityToDraft(state, "Cn", "CEBomb", 2L)
+        assertEquals(2L, draft["ce_bomb_target_rarity"])
+        OverlayCeBombRarityPolicy.applyRarityToDraft(state, "Cn", "CEBomb", 1L)
+        assertEquals(1L, draft["ce_bomb_target_rarity"])
+
+        val store = OverlayOptionsStore(DurableMemoryStorage())
+        store.saveValues("Cn", "CEBomb", mapOf("ce_bomb_target_rarity" to 2L))
+        val hydrated = store.hydrateForTemplate("Cn", "CEBomb", listOf(enrichedField.toOptionSpec()))
+        assertEquals(2L, hydrated["ce_bomb_target_rarity"])
     }
 }

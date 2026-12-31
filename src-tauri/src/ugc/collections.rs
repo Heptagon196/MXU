@@ -1568,8 +1568,6 @@ pub struct GitHubRepoInspectResult {
     pub skill_items: Vec<crate::ugc::skills::InspectedRepoSkillItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub localization_repo_summary: Option<crate::ugc::localization::LocalizationRepoInspectSummary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nav_collection_summary: Option<crate::ugc::navigation::NavCollectionIndex>,
     pub warnings: Vec<String>,
 }
 
@@ -1637,7 +1635,6 @@ pub async fn inspect_github_repo_service(
                 collection_summary: Some(summary),
                 skill_items: vec![],
                 localization_repo_summary: None,
-                nav_collection_summary: None,
                 warnings,
             })
         }
@@ -1663,7 +1660,6 @@ pub async fn inspect_github_repo_service(
                 collection_summary: None,
                 skill_items,
                 localization_repo_summary: None,
-                nav_collection_summary: None,
                 warnings,
             })
         }
@@ -1687,30 +1683,6 @@ pub async fn inspect_github_repo_service(
                 collection_summary: None,
                 skill_items: vec![],
                 localization_repo_summary: Some(summary),
-                nav_collection_summary: None,
-                warnings,
-            })
-        }
-        "navigation_pack_collection" => {
-            let summary = crate::ugc::navigation::inspect_nav_collection_in_blobs(
-                &client,
-                &resolved_repo_ref,
-                &commit_sha,
-                &blobs,
-                token.as_deref(),
-            )
-            .await?;
-            Ok(GitHubRepoInspectResult {
-                repo_ref: resolved_repo_ref,
-                resolved_ref,
-                commit_sha,
-                tree_sha,
-                subtree_fingerprint,
-                detected_kind: "navigation_pack_collection".into(),
-                collection_summary: None,
-                skill_items: vec![],
-                localization_repo_summary: None,
-                nav_collection_summary: Some(summary),
                 warnings,
             })
         }

@@ -349,9 +349,17 @@ export function SkillProgressCard({
                 <p className="mt-1 text-xs text-text-secondary whitespace-pre-wrap">{stage.summary}</p>
               )}
               {stage.artifactRefs.length > 0 && (
-                <p className="mt-1 text-[11px] text-text-secondary">
-                  {t('ai.progress.artifactRefs', { refs: stage.artifactRefs.join(', ') })}
-                </p>
+                <details
+                  data-testid="skill-progress-tech-details"
+                  className="mt-1.5 rounded-md border border-border/60 bg-bg-secondary/60 px-2 py-1 text-[11px] text-text-secondary"
+                >
+                  <summary className="cursor-pointer select-none font-medium text-text-muted hover:text-text-primary">
+                    {t('ai.progress.techDetails')}
+                  </summary>
+                  <p className="mt-1 font-mono text-[10px] text-text-muted break-all">
+                    {t('ai.progress.artifactRefs', { refs: stage.artifactRefs.join(', ') })}
+                  </p>
+                </details>
               )}
               <StageVisualView stage={stage} />
             </div>

@@ -44,22 +44,33 @@ export function FrameRateSelector({ compact = false, className }: FrameRateSelec
   const { screenshotFrameRate, setScreenshotFrameRate } = useAppStore();
 
   if (compact) {
-    // 紧凑模式：仅下拉框，用于中控台
+    // 紧凑模式：带预览不影响刷本速度说明，用于中控台视图选项菜单
     return (
-      <div className={clsx('flex items-center gap-2', className)}>
-        <Camera className="w-4 h-4 text-text-secondary" />
-        <select
-          aria-label={t('screenshot.frameRate.title')}
-          value={screenshotFrameRate}
-          onChange={(e) => setScreenshotFrameRate(e.target.value as ScreenshotFrameRate)}
-          className="px-2 py-1 text-sm bg-bg-tertiary border border-border rounded-md text-text-primary focus:outline-none focus:ring-2 focus:ring-accent/50"
+      <div className={clsx('space-y-1.5', className)} data-testid="frame-rate-selector-compact">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+            <Camera className="w-3.5 h-3.5 shrink-0 text-accent" aria-hidden="true" />
+            <span>{t('screenshot.frameRate.title')}</span>
+          </span>
+          <select
+            aria-label={t('screenshot.frameRate.title')}
+            value={screenshotFrameRate}
+            onChange={(e) => setScreenshotFrameRate(e.target.value as ScreenshotFrameRate)}
+            className="px-2 py-1 text-xs bg-bg-tertiary border border-border rounded-md text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            {FRAME_RATE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {t(option.labelKey)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <p
+          data-testid="frame-rate-compact-hint"
+          className="text-[11px] leading-snug text-text-muted"
         >
-          {FRAME_RATE_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>
-              {t(option.labelKey)}
-            </option>
-          ))}
-        </select>
+          {t('screenshot.frameRate.compactHint')}
+        </p>
       </div>
     );
   }

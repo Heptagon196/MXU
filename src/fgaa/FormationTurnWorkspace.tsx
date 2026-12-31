@@ -1,13 +1,59 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { GitBranch, Layers, Swords } from 'lucide-react';
+import type { MemberInstance, RosterSnapshot } from './actionRoster';
 import type { CatalogEntry } from './chaldeaCatalog';
 import { formatInstructionReadable } from './conditionalBattleEditor';
 import { summarizeConditionalBattle } from './conditionalBattleSummary';
 import { FgoAssetImage } from './FgoAssetImage';
 import type { Formation } from './formation';
+import { formatSkillPlanError } from './FormationWorkspaceCheck';
 import { partyEditorConfigKey, type PartyEditorConfig } from './partyEditorConfig';
 import type { WorkspaceCheckReport } from './partyWorkspace';
+
+function skillSlotNumber(skillToken: string): number {
+  const index = 'abcdefghi'.indexOf(skillToken);
+  return index >= 0 ? (index % 3) + 1 : 1;
+}
+
+function masterSkillSlotNumber(skillToken: string): number {
+  const index = 'jkl'.indexOf(skillToken);
+  return index >= 0 ? index + 1 : 1;
+}
+
+export function formatTimelineMemberLabel(
+  member: MemberInstance | null | undefined,
+  roster: RosterSnapshot | null | undefined,
+  entries: Record<string, CatalogEntry>,
+  t: TFunction<'fgaa'>,
+): string {
+  if (!member) return t('formation.empty');
+
+  let positionLabel: string;
+  const frontIdx = roster?.frontline.findIndex((m) => m?.instanceId === member.instanceId) ?? -1;
+  const backIdx = roster?.backline.findIndex((m) => m?.instanceId === member.instanceId) ?? -1;
+  if (frontIdx >= 0) {
+    positionLabel = t('conditionalBattle.member.frontSlot', { slot: frontIdx + 1 });
+  } else if (backIdx >= 0) {
+    positionLabel = t('conditionalBattle.member.backSlot', { slot: backIdx + 1 });
+  } else if (member.initialSlot < 3) {
+    positionLabel = t('conditionalBattle.member.frontSlot', { slot: member.initialSlot + 1 });
+  } else {
+    positionLabel = t('conditionalBattle.member.backSlot', { slot: member.initialSlot - 2 });
+  }
+
+  const svtName = member.svtId
+    ? (entries[`servant:${member.svtId}`]?.name ??
+      t('formation.unresolvedEntry', { kind: t('catalog.kinds.servant') }))
+    : member.isSupport
+      ? t('formation.support')
+      : t('formation.empty');
+
+  const supportSuffix =
+    member.isSupport && member.svtId ? ` (${t('formation.support')})` : '';
+  return `${positionLabel} · ${svtName}${supportSuffix}`;
+}
 
 export function FormationTurnWorkspace({
   partyEditor,
@@ -29,16 +75,6 @@ export function FormationTurnWorkspace({
     () => summarizeConditionalBattle({ [partyEditorConfigKey]: partyEditor }),
     [partyEditor],
   );
-
-  const memberLabel = (
-    instanceId: string | undefined | null,
-    svtId?: number | null,
-    isSupport?: boolean,
-  ) => {
-    if (!instanceId) return t('formation.empty');
-    const svtName = svtId ? (entries[`servant:${svtId}`]?.name ?? `ID ${svtId}`) : t('formation.empty');
-    return `${svtName} [${instanceId}${isSupport ? ` · ${t('formation.support')}` : ''}]`;
-  };
 
   return (
     <div className="formation-workspace-tab">
@@ -65,7 +101,7 @@ export function FormationTurnWorkspace({
         )}
         {report.skillPlanError && (
           <p role="alert" className="formation-warning">
-            {report.skillPlanError}
+            {formatSkillPlanError(report.skillPlanError, t)}
           </p>
         )}
         {report.rosterTimeline && report.rosterTimeline.steps.length > 0 && (
@@ -83,60 +119,99 @@ export function FormationTurnWorkspace({
               </p>
             )}
             <ol className="formation-timeline-list">
-              {report.rosterTimeline.steps.map((step) => (
-                <li
-                  key={step.key}
-                  className={
-                    step.conflicts.length > 0
-                      ? 'formation-timeline-step formation-cond-error'
-                      : 'formation-timeline-step'
-                  }
-                >
-                  <strong>
-                    W{step.address.wave + 1} T{step.address.turn + 1} #{step.address.actionIndex + 1}
-                  </strong>{' '}
-                  {step.actor?.svtId && entries[`servant:${step.actor.svtId}`]?.icon && (
-                    <FgoAssetImage
-                      src={entries[`servant:${step.actor.svtId}`]?.icon}
-                      className="fgo-mini-avatar"
-                    />
-                  )}
-                  <code>{step.action.type}</code>{' '}
-                  {step.action.type === 'servantSkill' && (
-                    <span>
-                      {t('formation.workspace.turns.stepActor', {
-                        actor: memberLabel(
-                          step.actor?.instanceId,
-                          step.actor?.svtId,
-                          step.actor?.isSupport,
-                        ),
+              {report.rosterTimeline.steps.map((step) => {
+                const actionTypeLabel = t(
+                  `formation.workspace.turns.actionTypes.${step.action.type}`,
+                  { defaultValue: step.action.type },
+                );
+                return (
+                  <li
+                    key={step.key}
+                    className={
+                      step.conflicts.length > 0
+                        ? 'formation-timeline-step formation-cond-error'
+                        : 'formation-timeline-step'
+                    }
+                  >
+                    <strong>
+                      {t('formation.workspace.turns.stepHeader', {
+                        wave: step.address.wave + 1,
+                        turn: step.address.turn + 1,
+                        step: step.address.actionIndex + 1,
                       })}
-                    </span>
-                  )}
-                  {step.action.type === 'orderChange' && (
-                    <span>
-                      {t('formation.workspace.turns.stepSwap', {
-                        front: step.action.starting,
-                        sub: step.action.sub,
-                      })}
-                    </span>
-                  )}
-                  {step.action.type === 'attack' && step.npActors.length > 0 && (
-                    <span>
-                      {t('formation.workspace.turns.stepNp', {
-                        actors: step.npActors
-                          .map((m) => memberLabel(m?.instanceId, m?.svtId, m?.isSupport))
-                          .join(', '),
-                      })}
-                    </span>
-                  )}
-                  {step.conflicts.length > 0 && (
-                    <span className="formation-badge">
-                      {step.conflicts.map((c) => c.code).join(', ')}
-                    </span>
-                  )}
-                </li>
-              ))}
+                    </strong>{' '}
+                    {step.actor?.svtId && entries[`servant:${step.actor.svtId}`]?.icon && (
+                      <FgoAssetImage
+                        src={entries[`servant:${step.actor.svtId}`]?.icon}
+                        className="fgo-mini-avatar"
+                      />
+                    )}
+                    <span className="inline-flex items-center rounded-md border border-border bg-bg-tertiary px-1.5 py-0.5 text-[11px] font-medium text-text-primary">
+                      {actionTypeLabel}
+                    </span>{' '}
+                    {step.action.type === 'servantSkill' && (
+                      <span>
+                        {t('formation.workspace.turns.stepSkillDetail', {
+                          slot: skillSlotNumber(step.action.skill),
+                          actor: formatTimelineMemberLabel(
+                            step.actor,
+                            step.rosterBefore,
+                            entries,
+                            t,
+                          ),
+                        })}
+                      </span>
+                    )}
+                    {step.action.type === 'masterSkill' && (
+                      <span>
+                        {t('formation.workspace.turns.stepMasterSkillDetail', {
+                          slot: masterSkillSlotNumber(step.action.skill),
+                        })}
+                      </span>
+                    )}
+                    {step.action.type === 'commandSpell' && (
+                      <span>{t('formation.workspace.turns.stepCommandSpell')}</span>
+                    )}
+                    {step.action.type === 'enemyTarget' && (
+                      <span>
+                        {t('formation.workspace.turns.stepEnemyTarget', {
+                          target: step.action.target,
+                        })}
+                      </span>
+                    )}
+                    {step.action.type === 'orderChange' && (
+                      <span>
+                        {t('formation.workspace.turns.stepSwap', {
+                          front: step.action.starting,
+                          sub: step.action.sub,
+                        })}
+                      </span>
+                    )}
+                    {step.action.type === 'attack' && step.npActors.length > 0 && (
+                      <span>
+                        {t('formation.workspace.turns.stepNp', {
+                          actors: step.npActors
+                            .map((m) =>
+                              formatTimelineMemberLabel(m, step.rosterBefore, entries, t),
+                            )
+                            .join(', '),
+                        })}
+                      </span>
+                    )}
+                    {step.conflicts.length > 0 && (
+                      <span className="formation-badge">
+                        {step.conflicts
+                          .map((c) =>
+                            t(`formation.workspace.check.issueCodes.${c.code}`, {
+                              defaultValue: c.code,
+                            }),
+                          )
+                          .join(' · ')}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
             </ol>
           </>
         )}

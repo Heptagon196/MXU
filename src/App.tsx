@@ -48,6 +48,7 @@ import {
 } from '@/services';
 import type { ConfigRecoveryNotice } from '@/services';
 import { isConfigRevisionError, type ConfigChangedEvent } from '@/utils/configSync';
+import { initializeStartupInstances } from '@/utils/presetInitialization';
 import { clearIconDataUrlCache, loadIconAsDataUrl } from '@/services/contentResolver';
 import * as wsService from '@/services/wsService';
 import {
@@ -350,7 +351,6 @@ function AppContent({
     setConfigPersistenceReady,
     basePath,
     importConfig,
-    createInstance,
     theme,
     currentPage,
     projectInterface,
@@ -389,7 +389,6 @@ function AppContent({
       setConfigPersistenceReady: state.setConfigPersistenceReady,
       basePath: state.basePath,
       importConfig: state.importConfig,
-      createInstance: state.createInstance,
       theme: state.theme,
       currentPage: state.currentPage,
       projectInterface: state.projectInterface,
@@ -1108,30 +1107,24 @@ function AppContent({
       // 检查是否缺少 VC++ 运行库
       checkVCRedistMissing();
 
-      // 预设初始化：首次启动（或老用户升级）时，自动为每个预设创建一个 tab
+      // 预设初始化：仅当尚无实例（空白首次启动）时为每个预设创建 tab；
+      // 已有实例的老用户升级后仅置 presetInitialized=true，不新建重复 tab 也不切换活跃焦点。
       setTimeout(() => {
         const storeState = useAppStore.getState();
         const currentInstances = storeState.instances;
-        const pi = storeState.projectInterface;
-        const presets = pi?.preset;
-
-        if (presets && presets.length > 0 && !storeState.presetInitialized) {
-          // 有预设且尚未完成预设初始化 → 为每个预设创建一个 tab 并应用
-          const langKey = getInterfaceLangKey(storeState.language);
-          let firstInstanceId: string | null = null;
-          for (const preset of presets) {
-            const label = storeState.resolveI18nText(preset.label, langKey) || preset.name;
-            const instanceId = storeState.createInstance(label, true);
-            storeState.applyPreset(instanceId, preset.name);
-            if (!firstInstanceId) firstInstanceId = instanceId;
-          }
-          // 创建完成后选中第一个预设 tab
-          if (firstInstanceId) storeState.setActiveInstance(firstInstanceId);
-          storeState.setPresetInitialized(true);
-        } else if (currentInstances.length === 0) {
-          // 无预设或已初始化且无实例 → 创建默认实例
-          createInstance(t('instance.defaultName'));
-        }
+        const langKey = getInterfaceLangKey(storeState.language);
+        initializeStartupInstances({
+          existingInstanceCount: currentInstances.length,
+          presets: storeState.projectInterface?.preset,
+          presetInitialized: storeState.presetInitialized,
+          defaultInstanceName: t('instance.defaultName'),
+          resolveLabel: (preset) => storeState.resolveI18nText(preset.label, langKey) || preset.name,
+          createInstance: (name, skipDefaultTasks) =>
+            storeState.createInstance(name, skipDefaultTasks),
+          applyPreset: (instanceId, presetName) => storeState.applyPreset(instanceId, presetName),
+          setActiveInstance: (instanceId) => storeState.setActiveInstance(instanceId),
+          setPresetInitialized: (value) => storeState.setPresetInitialized(value),
+        });
       }, 0);
 
       // 检查是否为开机自启动，若配置了自动执行的实例则激活并启动任务

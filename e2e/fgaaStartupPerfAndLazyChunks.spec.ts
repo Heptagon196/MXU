@@ -530,7 +530,9 @@ test.describe('Startup Performance, Per-Locale Lazy i18n & On-Demand Chaldea Wik
     await expect(page.getByText('阿尔托莉雅·潘德拉贡').first()).toBeVisible();
 
     await page.getByRole('button', { name: '筛选', exact: true }).click();
-    await page.getByRole('button', { name: '高级筛选', exact: true }).click();
+    const advancedComboBtn = page.getByTestId('servant-trait-open-advanced-btn');
+    await expect(advancedComboBtn).toContainText('高级条件组合');
+    await advancedComboBtn.click();
     await expect
       .poll(() => requestedSections.includes('enemies'), { timeout: 5000 })
       .toBe(true);
@@ -539,8 +541,13 @@ test.describe('Startup Performance, Per-Locale Lazy i18n & On-Demand Chaldea Wik
         timeout: 5000,
       })
       .toBe(true);
-    // Navigate back from Trait Filter to Servants list
+    // Navigate back from Trait Filter to Servants list (closes restored filter modal if present)
     await page.getByRole('button', { name: /返回/ }).first().click();
+    const restoredFilterDialog = page.getByRole('dialog');
+    if (await restoredFilterDialog.isVisible({ timeout: 2000 }).catch(() => false)) {
+      await page.keyboard.press('Escape');
+      await expect(restoredFilterDialog).toHaveCount(0);
+    }
     await expect(page.getByText('阿尔托莉雅·潘德拉贡').first()).toBeVisible();
 
     // =========================================================================

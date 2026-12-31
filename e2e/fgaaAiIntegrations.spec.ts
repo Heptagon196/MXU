@@ -626,8 +626,8 @@ test('Direction 1 & 2 (Desktop Light/Dark): Wiki/Battle/Laplace AI entries + Ric
   // Laplace Vertical Editor toolbar -> Ask AI button (via fgaa-party "在 Laplace 模拟器试跑")
   await page.getByRole('button', { name: /AI 富媒体小组件验收/ }).first().click();
   await page.getByTestId('ai-rich-widget-party').getByRole('button', { name: '在 Laplace 模拟器试跑' }).click();
-  await expect(page.locator('#fgaa-page-chaldea')).toBeVisible();
-  const sandboxTab = page.getByRole('tab', { name: /Laplace 沙盒|竖版 Laplace/ });
+  await expect(page.locator('#fgaa-page-chaldea')).toBeVisible({ timeout: 10000 });
+  const sandboxTab = page.getByRole('tab', { name: /Laplace 沙盒|竖版 Laplace|战斗模拟器/ });
   if (await sandboxTab.isVisible({ timeout: 3000 }).catch(() => false)) {
     await sandboxTab.click();
   }
@@ -780,10 +780,13 @@ test('Direction 3 (Desktop): BattleRunStatistics failure review, LogsPanel sanit
     }),
   );
 
-  // 3a: BattleRunStatistics review button (expand "战斗统计" disclosure in FGA runtime status panel)
+  // 3a: BattleRunStatistics review button (H-P0-4: expand collapsible run report panel in RuntimeStatus)
   const runtimeStatus = page.getByRole('region', { name: 'FGA 任务状态' });
   await expect(runtimeStatus).toBeVisible({ timeout: 10000 });
-  await runtimeStatus.getByText('战斗统计', { exact: true }).click();
+  await expect(runtimeStatus.getByTestId('runtime-status-ai-review-btn')).toBeVisible();
+  const reportToggle = runtimeStatus.getByTestId('runtime-report-toggle-btn');
+  await expect(reportToggle).toHaveAttribute('aria-expanded', 'false');
+  await reportToggle.click();
   const reviewBtn = page.getByTestId('fgaa-stats-ai-review-btn').first();
   const syncPlanBtn = page.getByTestId('fgaa-stats-ai-sync-plan-btn').first();
   await expect(reviewBtn).toBeVisible({ timeout: 10000 });
@@ -829,7 +832,17 @@ test('Direction 3 (Desktop): BattleRunStatistics failure review, LogsPanel sanit
   await expect(recalcBanner).toBeVisible({ timeout: 10000 });
   await page.getByTestId('fgaa-post-run-recalc-action').click();
   await expect(recalcBanner).toBeHidden();
-  await expect(page.locator('#fgaa-page-assistant')).toContainText('plans.recalculate');
+  // C-P1-1: Player-visible queued prompt uses natural Chinese summary without leaking raw tool IDs
+  const presetModal = page.getByTestId('ai-provider-preset-modal');
+  if (await presetModal.isVisible({ timeout: 2000 }).catch(() => false)) {
+    await page.keyboard.press('Escape');
+    await expect(presetModal).toBeHidden();
+  }
+  const queuedBanner = page.getByTestId('fgaa-ai-queued-prompt-banner');
+  await expect(queuedBanner).toBeVisible();
+  await expect(queuedBanner).toContainText('校准养成计划');
+  await expect(queuedBanner).toContainText('美杜莎(Saber) 310 养成计划');
+  await expect(queuedBanner).not.toContainText('plans.recalculate');
 
   // 3c: LogsPanel AI anomaly analyze button & redaction check
   await page.getByRole('tab', { name: '自动化', exact: true }).click();
@@ -1047,8 +1060,9 @@ test('Direction 4 (Desktop): UGC Plaza & Chaldea Teams AI Substitute Adapt butto
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
   await expect(page.locator('#fgaa-page-battle')).toBeVisible();
 
-  // 4a: Open UGC Community Plaza modal -> click AI adapt on party card
-  await page.getByRole('button', { name: /社区广场/ }).first().click();
+  // 4a: Open UGC Community Plaza modal via Import/Acquire menu (B-P0-2) -> click AI adapt on party card
+  await page.getByTestId('battle-library-acquire-btn').click();
+  await page.getByTestId('battle-library-plaza-btn').click();
   const ugcAdaptBtn = page.getByTestId('ugc-plaza-ai-adapt-card-disc_party_001');
   await expect(ugcAdaptBtn).toBeVisible({ timeout: 10000 });
   await checkNoHorizontalOverflow(page);
@@ -1060,9 +1074,10 @@ test('Direction 4 (Desktop): UGC Plaza & Chaldea Teams AI Substitute Adapt butto
   await expect(page.locator('#fgaa-page-assistant')).toContainText('安条克 90++ 六加成不换人蓝卡队');
   await expect(page.locator('#fgaa-page-assistant')).toContainText('find_and_adapt_team');
 
-  // 4b: Open Chaldea Public Teams modal -> search -> click AI adapt on team card
+  // 4b: Open Chaldea Public Teams modal via Import/Acquire menu (B-P0-2) -> search -> click AI adapt on team card
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
-  await page.getByRole('button', { name: /Chaldea 在线查队/ }).first().click();
+  await page.getByTestId('battle-library-acquire-btn').click();
+  await page.getByTestId('battle-library-search-chaldea-teams-btn').click();
   await expect(page.getByTestId('chaldea-teams-search-page')).toBeVisible({ timeout: 10000 });
   await page.getByTestId('teams-quest-id-input').fill('94095012');
   await page.getByTestId('teams-search-submit-btn').click();
@@ -1125,7 +1140,9 @@ test('Mobile Android Portrait (390x844 Light & Dark) & Landscape (844x390): Rich
   await expect(page.locator('#fgaa-page-assistant')).toBeVisible();
   await expect(page.locator('header.fgaa-mobile-topbar')).toHaveCount(1);
 
-  await page.locator('#fgaa-ai-tab-history').click();
+  // C-P0-3: History tab converged into mobile recent-sessions drawer trigger
+  await expect(page.locator('#fgaa-ai-tab-history')).toHaveCount(0);
+  await page.getByTestId('fgaa-ai-mobile-history-btn').click();
   await page.getByRole('button', { name: /AI 富媒体小组件验收/ }).first().click();
 
   await expect(page.getByTestId('ai-rich-widget-party')).toBeVisible();
@@ -1154,7 +1171,7 @@ test('Mobile Android Portrait (390x844 Light & Dark) & Landscape (844x390): Rich
   // Back to AI Assistant Dark Mode 390x844
   await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
   if (!(await page.getByTestId('ai-rich-widget-party').isVisible().catch(() => false))) {
-    await page.locator('#fgaa-ai-tab-history').click();
+    await page.getByTestId('fgaa-ai-mobile-history-btn').click();
     await page.getByRole('button', { name: /AI 富媒体小组件验收/ }).first().click();
   }
   await expect(page.getByTestId('ai-rich-widget-party')).toBeVisible();

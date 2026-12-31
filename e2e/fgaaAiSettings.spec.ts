@@ -33,8 +33,15 @@ test('Desktop AI settings preset picker, model picker, dual model, light & dark 
   await presetModal.locator('input').fill('DeepSeek');
   await presetModal.getByRole('option', { name: /DeepSeek/ }).first().click();
 
-  // Now in provider detail subpage
+  // Now in provider detail subpage: built-in preset keeps advanced API endpoint collapsed by default (S-P2-1)
   await expect(presetModal).toBeHidden();
+  const advancedApiToggle = root
+    .getByTestId('ai-provider-advanced-api-card')
+    .getByRole('button', { name: /高级接口参数/ });
+  await expect(advancedApiToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(root.getByTestId('ai-provider-resolved-endpoint')).toHaveCount(0);
+  await advancedApiToggle.click();
+  await expect(advancedApiToggle).toHaveAttribute('aria-expanded', 'true');
   await expect(root.getByText('POST https://api.deepseek.com/v1/chat/completions')).toBeVisible();
   await expect(root.getByRole('switch', { name: '允许向此服务发送所选账号的养成摘要' })).toBeChecked();
   await checkNoHorizontalOverflow(page);
@@ -123,6 +130,13 @@ test('Mobile Android AI settings single topbar and no overflow in portrait & lan
   // Provider detail subpage on Android: strictly ONE topbar (single topbar iron law)
   await expect(page.locator('header.fgaa-mobile-topbar')).toHaveCount(1);
   await expect(page.locator('#fgaa-mobile-back-button')).toBeVisible();
+  const mobileAdvancedApiToggle = root
+    .getByTestId('ai-provider-advanced-api-card')
+    .getByRole('button', { name: /高级接口参数/ });
+  await expect(mobileAdvancedApiToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(root.getByTestId('ai-provider-resolved-endpoint')).toHaveCount(0);
+  await mobileAdvancedApiToggle.click();
+  await expect(mobileAdvancedApiToggle).toHaveAttribute('aria-expanded', 'true');
   await expect(root.getByText('POST http://127.0.0.1:11434/v1/chat/completions')).toBeVisible();
   await checkNoHorizontalOverflow(page);
   await page.screenshot({ path: 'test-results/ai-settings-mobile-390.png' });

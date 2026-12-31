@@ -1,32 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  AlertCircle,
-  AppWindowMac,
-  BrushCleaning,
-  Check,
-  ChevronDown,
-  CopyX,
-  HeartHandshake,
-  ListChecks,
-  Maximize2,
-  Play,
-  Power,
-  Rocket,
-  Settings2,
-} from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, Settings2 } from 'lucide-react';
 
 import { useAppStore } from '@/stores/appStore';
+import type { ProjectInterface } from '@/types/interface';
 import { isTelemetryBlockedByBuild } from '@/services/telemetryService';
 import { defaultAddTaskPanelHeight, defaultWindowSize } from '@/types/config';
 import { isDesktopTauri, isTauri } from '@/utils/paths';
-import { SwitchButton } from '@/components/FormControls';
 import { DesktopOnlyWrapper } from '@/components/ui/DesktopOnlyWrapper';
+import {
+  SettingsCollapsibleCard,
+  SettingsControlRow,
+  SettingsSectionBlock,
+  SettingsSwitchRow,
+  settingsSecondaryButtonClass,
+} from '@/components/settings/SettingsPrimitives';
 import { FrameRateSelector } from '../FrameRateSelector';
 import { DisplayCutoutSetting } from './DisplayCutoutSetting';
 import { OverlayBurnInSetting } from './OverlayBurnInSetting';
 
-export function GeneralSection() {
+export function GeneralSection({
+  defaultAdvancedOpen = false,
+  projectInterfaceOverrideForTest,
+  autoStartInstanceIdOverrideForTest,
+}: {
+  defaultAdvancedOpen?: boolean;
+  projectInterfaceOverrideForTest?: ProjectInterface | null;
+  autoStartInstanceIdOverrideForTest?: string;
+} = {}) {
   const { t } = useTranslation();
   const {
     showOptionPreview,
@@ -42,7 +43,7 @@ export function GeneralSection() {
     setRightPanelCollapsed,
     setAddTaskPanelHeight,
     instances,
-    autoStartInstanceId,
+    autoStartInstanceId: storeAutoStartInstanceId,
     setAutoStartInstanceId,
     autoRunOnLaunch,
     setAutoRunOnLaunch,
@@ -51,9 +52,20 @@ export function GeneralSection() {
     setAutoClearLogsOnLaunch,
     helpImproveSoftware,
     setHelpImproveSoftware,
-    projectInterface,
+    projectInterface: storeProjectInterface,
   } = useAppStore();
 
+  const projectInterface =
+    projectInterfaceOverrideForTest !== undefined
+      ? projectInterfaceOverrideForTest
+      : storeProjectInterface;
+  const autoStartInstanceId =
+    autoStartInstanceIdOverrideForTest !== undefined
+      ? autoStartInstanceIdOverrideForTest
+      : storeAutoStartInstanceId;
+
+  // 仅当 interface.json 配置了有效 Sentry DSN 时才展示遥测开关；避免 FGAA 无 DSN 时呈现永久灰置项
+  const hasSentryDsn = Boolean(projectInterface?.telemetry?.sentry?.dsn?.trim());
   // 调试 / 开发版本禁用遥测开关（不可开启）
   const telemetryBlocked = isTelemetryBlockedByBuild(projectInterface);
 
@@ -153,289 +165,205 @@ export function GeneralSection() {
   ];
   const selectedOption = dropdownOptions.find((opt) => opt.id === (autoStartInstanceId ?? ''));
 
-  const isAndroid = '__FGAA_ANDROID__' in window;
+  const isAndroid = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
+  const desktopTauri = isDesktopTauri();
+  const isWindowsTauri = isTauri() && backendOS === 'windows';
 
   return (
     <section id="section-general" className="space-y-4 scroll-mt-4">
       {!isAndroid && (
-        <h2 className="text-sm font-semibold text-text-primary uppercase tracking-wider flex items-center gap-2">
-          <Settings2 className="w-4 h-4" />
+        <h2 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-text-primary">
+          <Settings2 className="h-4 w-4" />
           {t('settings.general')}
         </h2>
       )}
 
-      {/* 自动化启动设置组（Android 端不适用桌面开机自启与托盘，隐藏） */}
+      {/* 1. 启动与托盘（Android 端不适用桌面开机自启与托盘，隐藏） */}
       {!isAndroid && (
         <DesktopOnlyWrapper>
-        <div className="bg-bg-secondary rounded-xl p-4 border border-border space-y-4">
-          {/* ① 开机自启动 */}
-          {isDesktopTauri() && (
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <Power className="w-5 h-5 text-accent" />
-                <div>
-                  <span className="font-medium text-text-primary">{t('settings.autoStart')}</span>
-                  <p className="text-xs text-text-muted mt-0.5">{t('settings.autoStartHint')}</p>
-                </div>
-              </div>
-              <SwitchButton
-                value={autoStartEnabled}
-                onChange={handleAutoStartToggle}
+          <SettingsSectionBlock title={t('settings.generalStartupGroup')}>
+            {desktopTauri && (
+              <SettingsSwitchRow
+                title={t('settings.autoStart')}
+                subtitle={t('settings.autoStartHint')}
+                checked={autoStartEnabled}
                 disabled={autoStartLoading}
+                onChange={handleAutoStartToggle}
               />
-            </div>
-          )}
-
-          {/* ② 启动后自动执行 */}
-          <div className={isDesktopTauri() ? 'pt-4 border-t border-border' : ''}>
-            <div className="flex items-center gap-3 mb-3">
-              <Play className="w-5 h-5 text-accent" />
-              <div>
-                <span className="font-medium text-text-primary">
-                  {t('settings.autoStartInstance')}
-                </span>
-                <p className="text-xs text-text-muted mt-0.5">
-                  {t('settings.autoStartInstanceHint')}
-                </p>
-              </div>
-            </div>
-
-            {/* 自定义下拉框 */}
-            <div className="relative" ref={dropdownRef}>
-              <button
-                type="button"
-                onClick={() => setInstanceDropdownOpen((prev) => !prev)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setInstanceDropdownOpen(false);
-                }}
-                className="w-full px-3 py-2.5 text-sm rounded-lg border flex items-center justify-between gap-2 bg-bg-tertiary border-border text-text-primary hover:bg-bg-hover transition-colors focus:outline-none focus:ring-2 focus:ring-accent/50"
-                aria-haspopup="listbox"
-                aria-expanded={instanceDropdownOpen}
-              >
-                <span className="truncate">
-                  {selectedOption?.name ?? t('settings.autoStartInstanceNone')}
-                </span>
-                <ChevronDown
-                  className={`w-4 h-4 text-text-muted shrink-0 transition-transform ${instanceDropdownOpen ? 'rotate-180' : ''}`}
-                />
-              </button>
-
-              {instanceDropdownOpen && (
-                <div
-                  className="mxu-overlay-surface absolute right-0 z-20 mt-1 w-full min-w-[160px] max-h-60 overflow-y-auto rounded-lg border border-border bg-bg-primary shadow-lg"
-                  role="listbox"
-                >
-                  {dropdownOptions.map((opt) => {
-                    const isSelected = opt.id === (autoStartInstanceId ?? '');
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        role="option"
-                        aria-selected={isSelected}
-                        className={`w-full px-3 py-2 text-sm text-left flex items-center gap-2 transition-colors ${
-                          isSelected
-                            ? 'bg-accent/10 text-accent font-medium'
-                            : 'text-text-primary hover:bg-bg-hover'
-                        }`}
-                        onClick={() => {
-                          setAutoStartInstanceId(opt.id || undefined);
-                          setInstanceDropdownOpen(false);
-                        }}
-                      >
-                        <Check
-                          className={`w-4 h-4 shrink-0 ${isSelected ? 'opacity-100' : 'opacity-0'}`}
-                        />
-                        <span className="truncate">{opt.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* 被删除的自动执行配置提示 */}
-            {autoStartRemovedInstanceName && (
-              <div className="flex items-center gap-2 mt-2 px-2.5 py-1.5 rounded-md bg-error/10 text-error text-xs">
-                <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                <span>
-                  {t('settings.autoStartInstanceRemoved', { name: autoStartRemovedInstanceName })}
-                </span>
-              </div>
             )}
-          </div>
 
-          {/* ③ 手动启动时也自动执行 */}
-          <div className="flex items-center justify-between pt-4 border-t border-border">
-            <div className="flex items-center gap-3">
-              <Rocket className="w-5 h-5 text-accent" />
-              <div>
-                <span className="font-medium text-text-primary">
-                  {t('settings.autoRunOnLaunch')}
-                </span>
-                <p className="text-xs text-text-muted mt-0.5">
-                  {t('settings.autoRunOnLaunchHint')}
-                </p>
-              </div>
-            </div>
-            <SwitchButton
-              value={autoRunOnLaunch}
-              onChange={(v) => setAutoRunOnLaunch(v)}
-              disabled={!autoStartInstanceId}
-            />
-          </div>
-        </div>
-        </DesktopOnlyWrapper>
-      )}
+            <SettingsControlRow
+              stacked
+              title={t('settings.autoStartInstance')}
+              subtitle={t('settings.autoStartInstanceHint')}
+              control={
+                <div className="space-y-2">
+                  <div className="relative" ref={dropdownRef}>
+                    <button
+                      type="button"
+                      onClick={() => setInstanceDropdownOpen((prev) => !prev)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') setInstanceDropdownOpen(false);
+                      }}
+                      className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 text-sm text-text-primary transition-colors hover:bg-bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      aria-haspopup="listbox"
+                      aria-expanded={instanceDropdownOpen}
+                    >
+                      <span className="truncate">
+                        {selectedOption?.name ?? t('settings.autoStartInstanceNone')}
+                      </span>
+                      <ChevronDown
+                        className={`h-4 w-4 shrink-0 text-text-muted transition-transform ${
+                          instanceDropdownOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
 
-      {/* ④ 最小化到托盘（仅桌面端） */}
-      {!isAndroid && (
-        <DesktopOnlyWrapper>
-          <div className="bg-bg-secondary rounded-xl p-4 border border-border">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <AppWindowMac className="w-5 h-5 text-accent" />
-                <div>
-                  <span className="font-medium text-text-primary">
-                    {t('settings.minimizeToTray')}
-                  </span>
-                  <p className="text-xs text-text-muted mt-0.5">{t('settings.minimizeToTrayHint')}</p>
+                    {instanceDropdownOpen && (
+                      <div
+                        className="mxu-overlay-surface absolute right-0 z-20 mt-1 max-h-60 w-full min-w-[160px] overflow-y-auto rounded-xl border border-border bg-bg-primary shadow-lg"
+                        role="listbox"
+                      >
+                        {dropdownOptions.map((opt) => {
+                          const isSelected = opt.id === (autoStartInstanceId ?? '');
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="option"
+                              aria-selected={isSelected}
+                              className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors ${
+                                isSelected
+                                  ? 'bg-accent/10 font-medium text-accent'
+                                  : 'text-text-primary hover:bg-bg-hover'
+                              }`}
+                              onClick={() => {
+                                setAutoStartInstanceId(opt.id || undefined);
+                                setInstanceDropdownOpen(false);
+                              }}
+                            >
+                              <Check
+                                className={`h-4 w-4 shrink-0 ${isSelected ? 'opacity-100' : 'opacity-0'}`}
+                              />
+                              <span className="truncate">{opt.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {autoStartRemovedInstanceName && (
+                    <div
+                      role="alert"
+                      className="flex items-center gap-2 rounded-xl bg-error/10 px-3 py-2 text-xs text-error"
+                    >
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {t('settings.autoStartInstanceRemoved', {
+                          name: autoStartRemovedInstanceName,
+                        })}
+                      </span>
+                    </div>
+                  )}
                 </div>
-              </div>
-              <SwitchButton value={minimizeToTray} onChange={(v) => setMinimizeToTray(v)} />
-            </div>
-          </div>
+              }
+            />
+
+            {Boolean(autoStartInstanceId) && (
+              <SettingsSwitchRow
+                title={t('settings.autoRunOnLaunch')}
+                subtitle={t('settings.autoRunOnLaunchHint')}
+                checked={autoRunOnLaunch}
+                onChange={(v) => setAutoRunOnLaunch(v)}
+              />
+            )}
+
+            <SettingsSwitchRow
+              title={t('settings.minimizeToTray')}
+              subtitle={t('settings.minimizeToTrayHint')}
+              checked={minimizeToTray}
+              onChange={(v) => setMinimizeToTray(v)}
+            />
+          </SettingsSectionBlock>
         </DesktopOnlyWrapper>
       )}
 
-      {/* ⑤ 多开检测（仅 Windows，重启生效） */}
-      {isTauri() && backendOS === 'windows' && (
-        <div className="bg-bg-secondary rounded-xl p-4 border border-border">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <CopyX className="w-5 h-5 text-accent" />
-              <div>
-                <span className="font-medium text-text-primary">
-                  {t('settings.singleInstance')}
-                </span>
-                <p className="text-xs text-text-muted mt-0.5">{t('settings.singleInstanceHint')}</p>
-              </div>
-            </div>
-            <SwitchButton value={singleInstance} onChange={(v) => setSingleInstance(v)} />
-          </div>
-        </div>
-      )}
+      {/* Android 屏幕避让与悬浮防烧屏 */}
+      {isAndroid && <DisplayCutoutSetting />}
+      {isAndroid && <OverlayBurnInSetting />}
 
-      {/* ⑥ 显示选项预览 */}
-      {'__FGAA_ANDROID__' in window && <DisplayCutoutSetting />}
-      {'__FGAA_ANDROID__' in window && <OverlayBurnInSetting />}
-      <div className="bg-bg-secondary rounded-xl p-4 border border-border">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <ListChecks className="w-5 h-5 text-accent" />
-            <div>
-              <span className="font-medium text-text-primary">
-                {t('settings.showOptionPreview')}
-              </span>
-              <p className="text-xs text-text-muted mt-0.5">
-                {t('settings.showOptionPreviewHint')}
-              </p>
-            </div>
-          </div>
-          <SwitchButton value={showOptionPreview} onChange={(v) => setShowOptionPreview(v)} />
-        </div>
-      </div>
-
-      {/* ⑥ 帧率选择器 */}
-      <FrameRateSelector />
-
-      {/* 自动清理运行日志 */}
-      <div className="bg-bg-secondary rounded-xl p-4 border border-border">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <BrushCleaning className="w-5 h-5 text-accent" />
-            <div>
-              <span className="font-medium text-text-primary">
-                {t('settings.autoClearLogsOnLaunch')}
-              </span>
-              <p className="text-xs text-text-muted mt-0.5">
-                {t('settings.autoClearLogsOnLaunchHint')}
-              </p>
-            </div>
-          </div>
-          <SwitchButton
-            value={autoClearLogsOnLaunch}
-            onChange={(v) => setAutoClearLogsOnLaunch(v)}
-          />
-        </div>
-      </div>
-
-      {/* ⑦ 删除确认 */}
-      <div className="bg-bg-secondary rounded-xl p-4 border border-border">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <AlertCircle className="w-5 h-5 text-accent" />
-            <div>
-              <span className="font-medium text-text-primary">
-                {t('settings.confirmBeforeDelete')}
-              </span>
-              <p className="text-xs text-text-muted mt-0.5">
-                {t('settings.confirmBeforeDeleteHint')}
-              </p>
-            </div>
-          </div>
-          <SwitchButton value={confirmBeforeDelete} onChange={(v) => setConfirmBeforeDelete(v)} />
-        </div>
-      </div>
-
-      {/* ⑧ 帮助改进软件（匿名遥测） */}
-      <div className="bg-bg-secondary rounded-xl p-4 border border-border">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <HeartHandshake className="w-5 h-5 text-accent" />
-            <div>
-              <span className="font-medium text-text-primary">
-                {t('settings.helpImproveSoftware')}
-              </span>
-              <p className="text-xs text-text-muted mt-0.5">
-                {telemetryBlocked
-                  ? t('settings.helpImproveSoftwareDisabledHint')
-                  : t('settings.helpImproveSoftwareHint')}
-              </p>
-            </div>
-          </div>
-          <SwitchButton
-            value={telemetryBlocked ? false : helpImproveSoftware}
+      {/* 2. 日常行为与安全 */}
+      <SettingsSectionBlock title={t('settings.generalBehaviorGroup')}>
+        <SettingsSwitchRow
+          title={t('settings.autoClearLogsOnLaunch')}
+          subtitle={t('settings.autoClearLogsOnLaunchHint')}
+          checked={autoClearLogsOnLaunch}
+          onChange={(v) => setAutoClearLogsOnLaunch(v)}
+        />
+        <SettingsSwitchRow
+          title={t('settings.confirmBeforeDelete')}
+          subtitle={t('settings.confirmBeforeDeleteHint')}
+          checked={confirmBeforeDelete}
+          onChange={(v) => setConfirmBeforeDelete(v)}
+        />
+        {hasSentryDsn && (
+          <SettingsSwitchRow
+            title={t('settings.helpImproveSoftware')}
+            subtitle={
+              telemetryBlocked
+                ? t('settings.helpImproveSoftwareDisabledHint')
+                : t('settings.helpImproveSoftwareHint')
+            }
+            checked={telemetryBlocked ? false : helpImproveSoftware}
             disabled={telemetryBlocked}
             onChange={(v) => setHelpImproveSoftware(v)}
           />
-        </div>
-      </div>
+        )}
+      </SettingsSectionBlock>
 
-      {/* ⑨ 重置窗口布局 */}
-      {isDesktopTauri() && (
-        <div className="bg-bg-secondary rounded-xl p-4 border border-border">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <Maximize2 className="w-5 h-5 text-accent" />
-              <div>
-                <span className="font-medium text-text-primary">
-                  {t('settings.resetWindowLayout')}
-                </span>
-                <p className="text-xs text-text-muted mt-0.5">
-                  {t('settings.resetWindowLayoutHint')}
-                </p>
-              </div>
-            </div>
-            <button
-              onClick={handleResetWindowLayout}
-              className="px-4 py-2 text-sm font-medium bg-bg-tertiary hover:bg-bg-hover rounded-lg transition-colors"
-            >
-              {t('common.reset')}
-            </button>
-          </div>
-        </div>
-      )}
+      {/* 3. 次级折叠区：界面预览、实时帧率、多开检测与窗口布局 */}
+      <div data-testid="general-advanced-card">
+        <SettingsCollapsibleCard
+          title={t('settings.generalAdvancedTitle')}
+          subtitle={t('settings.generalAdvancedSubtitle')}
+          defaultOpen={defaultAdvancedOpen}
+        >
+          <SettingsSwitchRow
+            title={t('settings.showOptionPreview')}
+            subtitle={t('settings.showOptionPreviewHint')}
+            checked={showOptionPreview}
+            onChange={(v) => setShowOptionPreview(v)}
+          />
+
+          <FrameRateSelector className="!rounded-none !border-0 !bg-transparent !px-4 !py-3" />
+
+          {isWindowsTauri && (
+            <SettingsSwitchRow
+              title={t('settings.singleInstance')}
+              subtitle={t('settings.singleInstanceHint')}
+              checked={singleInstance}
+              onChange={(v) => setSingleInstance(v)}
+            />
+          )}
+
+          {desktopTauri && (
+            <SettingsControlRow
+              title={t('settings.resetWindowLayout')}
+              subtitle={t('settings.resetWindowLayoutHint')}
+              control={
+                <button
+                  type="button"
+                  onClick={handleResetWindowLayout}
+                  className={settingsSecondaryButtonClass}
+                >
+                  {t('common.reset')}
+                </button>
+              }
+            />
+          )}
+        </SettingsCollapsibleCard>
+      </div>
     </section>
   );
 }

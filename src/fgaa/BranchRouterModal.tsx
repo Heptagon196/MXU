@@ -113,7 +113,9 @@ export function BranchRouterModal({
         }),
   );
   const [editingBranchId, setEditingBranchId] = useState<string | null>(null);
-  const [activeInspectorRouteId, setActiveInspectorRouteId] = useState<string | null>(null);
+  const [activeInspectorRouteId, setActiveInspectorRouteId] = useState<string | null>(
+    () => draft.routes[0]?.id ?? null,
+  );
   const [inspectorHasAtom, setInspectorHasAtom] = useState(false);
   const [inspectorHost, setInspectorHost] = useState<HTMLDivElement | null>(null);
 
@@ -587,7 +589,7 @@ export function BranchRouterModal({
                 compact={compactLandscape}
                 inspectorHost={splitPane ? inspectorHost : null}
                 inspectorActive={!splitPane || activeInspectorRouteId === route.id}
-                autoSelectFirst={compactLandscape && routeIdx === 0 && activeInspectorRouteId === route.id}
+                autoSelectFirst={splitPane && routeIdx === 0 && activeInspectorRouteId === route.id}
                 onActivateInspector={() => setActiveInspectorRouteId(route.id)}
                 onHasSelectedAtomChange={handleInspectorPresence}
                 onChange={(nextCondition) =>

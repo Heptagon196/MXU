@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Command } from 'cmdk';
-import { Check, Filter, ImageOff, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Check, Filter, ImageOff, Plus, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { CheckboxInput, formInputClass } from '@/components/FormControls';
 import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
+import { AtlasQuestPicker } from './AtlasQuestPicker';
+import { useChaldeaDataStore } from './chaldea/chaldeaDataStore';
+import { TraitPickerModal } from './chaldea/TraitPickerModal';
 import { queryChaldeaCatalog, type CatalogEntry, type CatalogKind, type CatalogResult } from './chaldeaCatalog';
 import type { ChaldeaRegion } from './chaldeaConfig';
 import type {
@@ -32,7 +35,6 @@ import {
   loadServantPickerPrefs,
   NP_COLORS,
   NP_TARGET_SCOPES,
-  parseTraitIdsInput,
   resetCePickerState,
   resetServantPickerState,
   saveCePickerPrefs,
@@ -43,6 +45,17 @@ import {
   type EnrichedCatalogEntry,
 } from './catalogPickerAdapter';
 import './catalogPicker.css';
+
+const LazyChaldeaAccountSyncModal = lazy(() =>
+  import('./laplace/ChaldeaAccountSyncModal').then((m) => ({
+    default: m.ChaldeaAccountSyncModal,
+  })),
+);
+
+/** Player-facing sort keys (omits internal raw `id` since `collectionNo` is already provided). */
+export const VISIBLE_CATALOG_SORT_KEYS: readonly CatalogSortKey[] = CATALOG_SORT_KEYS.filter(
+  (key) => key !== 'id',
+);
 
 function CatalogImage({ entry }: { entry: CatalogEntry }) {
   const [failed, setFailed] = useState(false);
@@ -60,35 +73,67 @@ function parseOptionalInt(raw: string, min: number, max: number): number | null 
   return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
 }
 
-export function CatalogPicker({
-  kind,
-  region,
-  selected,
-  multiple = false,
-  excludedIds = [],
-  inventory = null,
-  onClose,
-  onApply,
-}: {
+export interface CatalogPickerProps {
   kind: CatalogKind;
   region: ChaldeaRegion;
   selected: number[];
   multiple?: boolean;
   excludedIds?: number[];
   inventory?: PersonalInventory | null;
+  onOpenBoxSync?: () => void;
   onClose(): void;
   onApply(ids: number[], dataVersion: number): void;
-}) {
+}
+
+export function CatalogPicker(props: CatalogPickerProps) {
+  if (props.kind === 'quest') {
+    return (
+      <AtlasQuestPicker
+        region={props.region}
+        selected={props.selected}
+        multiple={props.multiple}
+        onClose={props.onClose}
+        onApply={props.onApply}
+      />
+    );
+  }
+  return <CatalogPickerInner {...props} />;
+}
+
+function CatalogPickerInner({
+  kind,
+  region,
+  selected,
+  multiple = false,
+  excludedIds = [],
+  inventory = null,
+  onOpenBoxSync,
+  onClose,
+  onApply,
+}: CatalogPickerProps) {
   const { t } = useTranslation('fgaa');
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const isAndroid = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
+  const [traitPickerOpen, setTraitPickerOpen] = useState(false);
+  const [boxSyncOpen, setBoxSyncOpen] = useState(false);
   useModalFocusTrap({
+    active: !traitPickerOpen && !boxSyncOpen,
     containerRef: root,
     initialFocusRef: isAndroid ? root : input,
     onEscape: onClose,
+    zIndex: 1300,
   });
   const storage = useMemo(() => createBrowserStoragePort(), []);
+  const wikiIndex = useChaldeaDataStore((s) => s.wikiIndex);
+  const traitCatalog = useMemo(() => wikiIndex?.traitCatalog ?? [], [wikiIndex]);
+  const traitNameById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const entry of traitCatalog) {
+      map.set(entry.id, entry.name);
+    }
+    return map;
+  }, [traitCatalog]);
   const isServant = kind === 'servant';
   const isCe = kind === 'craftEssence';
   const hasInventory = inventoryFiltersEnabled(inventory);
@@ -111,12 +156,17 @@ export function CatalogPicker({
   const [cePrefs, setCePrefs] = useState<{ filter: CeAdvancedFilter; sort: CatalogSortSpec }>(() =>
     loadCePickerPrefs(storage),
   );
-  const [traitText, setTraitText] = useState(() => servantPrefs.filter.traits.ids.join(', '));
+  const [pickedTraitNames, setPickedTraitNames] = useState<Record<number, string>>({});
   const [ceSourceText, setCeSourceText] = useState(() => cePrefs.filter.sources.join(', '));
   // Pure Base / MLB effect preview toggle for Craft Essences — never mutates selection, filter, or inventory.
   const [previewMlb, setPreviewMlb] = useState(false);
 
   const initialIds = useRef(selected);
+
+  useEffect(() => {
+    if (!isServant || !showFilters || traitCatalog.length > 0) return;
+    void useChaldeaDataStore.getState().ensureSection('core').catch(() => {});
+  }, [isServant, showFilters, traitCatalog.length]);
 
   useEffect(() => {
     if (isServant) {
@@ -261,7 +311,7 @@ export function CatalogPicker({
         excludedIds,
       });
       setServantPrefs({ filter: reset.filter, sort: reset.sort });
-      setTraitText('');
+      setPickedTraitNames({});
     } else if (isCe) {
       const reset = resetCePickerState({
         filter: cePrefs.filter,
@@ -272,6 +322,44 @@ export function CatalogPicker({
       setCePrefs({ filter: reset.filter, sort: reset.sort });
       setCeSourceText('');
     }
+  };
+
+  const handleOpenBoxSync = () => {
+    if (onOpenBoxSync) {
+      onOpenBoxSync();
+    } else {
+      setBoxSyncOpen(true);
+    }
+  };
+
+  const handleAddTraits = (items: Array<{ id: number; name: string }>) => {
+    if (items.length === 0) return;
+    setPickedTraitNames((prev) => {
+      const next = { ...prev };
+      for (const item of items) next[item.id] = item.name;
+      return next;
+    });
+    setServantPrefs((p) => {
+      const existing = new Set(p.filter.traits.ids);
+      for (const item of items) existing.add(item.id);
+      return {
+        ...p,
+        filter: {
+          ...p.filter,
+          traits: { ...p.filter.traits, ids: [...existing] },
+        },
+      };
+    });
+  };
+
+  const handleRemoveTrait = (id: number) => {
+    setServantPrefs((p) => ({
+      ...p,
+      filter: {
+        ...p.filter,
+        traits: { ...p.filter.traits, ids: p.filter.traits.ids.filter((x) => x !== id) },
+      },
+    }));
   };
 
   const displayedCount = isServant
@@ -682,9 +770,7 @@ export function CatalogPicker({
                         className="fgaa-catalog-filter-reset"
                         onClick={handleResetFilters}
                       >
-                        {isServant || isCe
-                          ? t('catalog.advanced.resetPreserveExclusions')
-                          : t('catalog.resetFilters')}
+                        {t('wiki.actions.resetFilters')}
                       </button>
                       <button
                         type="button"
@@ -737,10 +823,12 @@ export function CatalogPicker({
                             <select
                               className={formInputClass}
                               aria-label={t('catalog.advanced.sortBy')}
-                              value={currentSort.key}
+                              value={
+                                currentSort.key === 'id' ? 'collectionNo' : currentSort.key
+                              }
                               onChange={(e) => setSortKey(e.target.value as CatalogSortKey)}
                             >
-                              {CATALOG_SORT_KEYS.map((k) => (
+                              {VISIBLE_CATALOG_SORT_KEYS.map((k) => (
                                 <option key={k} value={k}>
                                   {t(`catalog.advanced.sortKeys.${k}`)}
                                 </option>
@@ -831,10 +919,10 @@ export function CatalogPicker({
 
                             <div className="fgaa-catalog-adv-row">
                               <label>
-                                {t('catalog.advanced.npColor')}
+                                {t('wiki.picker.npColor')}
                                 <select
                                   className={formInputClass}
-                                  aria-label={t('catalog.advanced.npColor')}
+                                  aria-label={t('wiki.picker.npColor')}
                                   value={servantPrefs.filter.npMatch.color ?? ''}
                                   onChange={(e) =>
                                     setServantPrefs((p) => ({
@@ -858,10 +946,10 @@ export function CatalogPicker({
                                 </select>
                               </label>
                               <label>
-                                {t('catalog.advanced.npTarget')}
+                                {t('wiki.picker.npTarget')}
                                 <select
                                   className={formInputClass}
-                                  aria-label={t('catalog.advanced.npTarget')}
+                                  aria-label={t('wiki.picker.npTarget')}
                                   value={servantPrefs.filter.npMatch.target ?? ''}
                                   onChange={(e) =>
                                     setServantPrefs((p) => ({
@@ -885,23 +973,6 @@ export function CatalogPicker({
                                 </select>
                               </label>
                               <label>
-                                {t('catalog.advanced.traits')}
-                                <input
-                                  type="text"
-                                  className={formInputClass}
-                                  value={traitText}
-                                  placeholder={t('catalog.traitIdsPlaceholder')}
-                                  onChange={(e) => {
-                                    setTraitText(e.target.value);
-                                    const ids = parseTraitIdsInput(e.target.value);
-                                    setServantPrefs((p) => ({
-                                      ...p,
-                                      filter: { ...p.filter, traits: { ...p.filter.traits, ids } },
-                                    }));
-                                  }}
-                                />
-                              </label>
-                              <label>
                                 {t('catalog.advanced.traitsMode')}
                                 <select
                                   className={formInputClass}
@@ -923,57 +994,128 @@ export function CatalogPicker({
                               </label>
                             </div>
 
-                            <div className="fgaa-catalog-adv-row">
-                              <label className="fgaa-catalog-inline-check">
-                                <CheckboxInput
-                                  disabled={!hasInventory}
-                                  checked={servantPrefs.filter.ownedOnly}
-                                  onChange={(e) =>
-                                    setServantPrefs((p) => ({
-                                      ...p,
-                                      filter: { ...p.filter, ownedOnly: e.target.checked },
-                                    }))
-                                  }
-                                />
-                                {t('catalog.advanced.ownedOnly')}
-                              </label>
-                              <label>
-                                {t('catalog.advanced.bondMin')}
-                                <input
-                                  type="number"
-                                  className={formInputClass}
-                                  min={0}
-                                  max={15}
-                                  disabled={!hasInventory}
-                                  value={servantPrefs.filter.bondMin ?? ''}
-                                  onChange={(e) =>
-                                    setServantPrefs((p) => ({
-                                      ...p,
-                                      filter: { ...p.filter, bondMin: parseOptionalInt(e.target.value, 0, 15) },
-                                    }))
-                                  }
-                                />
-                              </label>
-                              <label>
-                                {t('catalog.advanced.bondMax')}
-                                <input
-                                  type="number"
-                                  className={formInputClass}
-                                  min={0}
-                                  max={15}
-                                  disabled={!hasInventory}
-                                  value={servantPrefs.filter.bondMax ?? ''}
-                                  onChange={(e) =>
-                                    setServantPrefs((p) => ({
-                                      ...p,
-                                      filter: { ...p.filter, bondMax: parseOptionalInt(e.target.value, 0, 15) },
-                                    }))
-                                  }
-                                />
-                              </label>
+                            {/* Localized Trait Multi-Select Pills powered by TraitPickerModal */}
+                            <div
+                              className="fgaa-catalog-adv-row"
+                              data-testid="catalog-trait-pills"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5 w-full">
+                                <span className="text-xs font-medium text-text-secondary">
+                                  {t('wiki.picker.traitsLabel')}:
+                                </span>
+                                {servantPrefs.filter.traits.ids.length === 0 ? (
+                                  <span className="text-xs text-text-muted">
+                                    {t('wiki.picker.noTraitsSelected')}
+                                  </span>
+                                ) : (
+                                  servantPrefs.filter.traits.ids.map((traitId) => {
+                                    const traitLabel =
+                                      traitNameById.get(traitId) ??
+                                      pickedTraitNames[traitId] ??
+                                      t('wiki.picker.traitFallback', { id: traitId });
+                                    return (
+                                      <button
+                                        key={`trait-chip-${traitId}`}
+                                        type="button"
+                                        aria-label={t('wiki.picker.removeTraitAria', {
+                                          name: traitLabel,
+                                        })}
+                                        onClick={() => handleRemoveTrait(traitId)}
+                                        className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/12 px-2.5 py-0.5 text-xs font-medium text-accent hover:bg-accent/20"
+                                      >
+                                        <span>{traitLabel}</span>
+                                        <X size={11} aria-hidden="true" />
+                                      </button>
+                                    );
+                                  })
+                                )}
+                                <button
+                                  type="button"
+                                  data-testid="catalog-open-trait-picker-btn"
+                                  onClick={() => {
+                                    if (traitCatalog.length === 0) {
+                                      void useChaldeaDataStore
+                                        .getState()
+                                        .ensureSection('core')
+                                        .catch(() => {});
+                                    }
+                                    setTraitPickerOpen(true);
+                                  }}
+                                  className="inline-flex min-h-[32px] items-center gap-1 rounded-full border border-border bg-bg-primary px-2.5 py-0.5 text-xs font-medium text-text-primary hover:border-accent/60 hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                                >
+                                  <Plus size={12} aria-hidden="true" />
+                                  <span>
+                                    {servantPrefs.filter.traits.ids.length > 0
+                                      ? t('wiki.picker.addMoreTraitsBtn')
+                                      : t('wiki.picker.pickTraitsBtn')}
+                                  </span>
+                                </button>
+                              </div>
                             </div>
-                            {!hasInventory && (
-                              <p className="fgaa-catalog-hint">{t('catalog.advanced.inventoryDisabledHint')}</p>
+
+                            {hasInventory ? (
+                              <div className="fgaa-catalog-adv-row">
+                                <label className="fgaa-catalog-inline-check">
+                                  <CheckboxInput
+                                    checked={servantPrefs.filter.ownedOnly}
+                                    onChange={(e) =>
+                                      setServantPrefs((p) => ({
+                                        ...p,
+                                        filter: { ...p.filter, ownedOnly: e.target.checked },
+                                      }))
+                                    }
+                                  />
+                                  {t('catalog.advanced.ownedOnly')}
+                                </label>
+                                <label>
+                                  {t('catalog.advanced.bondMin')}
+                                  <input
+                                    type="number"
+                                    className={formInputClass}
+                                    min={0}
+                                    max={15}
+                                    value={servantPrefs.filter.bondMin ?? ''}
+                                    onChange={(e) =>
+                                      setServantPrefs((p) => ({
+                                        ...p,
+                                        filter: { ...p.filter, bondMin: parseOptionalInt(e.target.value, 0, 15) },
+                                      }))
+                                    }
+                                  />
+                                </label>
+                                <label>
+                                  {t('catalog.advanced.bondMax')}
+                                  <input
+                                    type="number"
+                                    className={formInputClass}
+                                    min={0}
+                                    max={15}
+                                    value={servantPrefs.filter.bondMax ?? ''}
+                                    onChange={(e) =>
+                                      setServantPrefs((p) => ({
+                                        ...p,
+                                        filter: { ...p.filter, bondMax: parseOptionalInt(e.target.value, 0, 15) },
+                                      }))
+                                    }
+                                  />
+                                </label>
+                              </div>
+                            ) : (
+                              <div
+                                data-testid="catalog-no-box-prompt"
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary/70 px-3 py-2 text-xs text-text-secondary"
+                              >
+                                <span className="min-w-0 flex-1">{t('wiki.picker.noBoxHint')}</span>
+                                <button
+                                  type="button"
+                                  data-testid="catalog-go-sync-box-btn"
+                                  onClick={handleOpenBoxSync}
+                                  className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg border border-accent/40 bg-accent/12 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                                >
+                                  <RefreshCw size={12} aria-hidden="true" />
+                                  <span>{t('wiki.picker.goSyncBox')}</span>
+                                </button>
+                              </div>
                             )}
                           </>
                         )}
@@ -981,25 +1123,6 @@ export function CatalogPicker({
                         {isCe && (
                           <>
                             <div className="fgaa-catalog-adv-row">
-                              <div className="fgaa-catalog-pill-group" role="group" aria-label={t('catalog.advanced.previewMode')}>
-                                <span>{t('catalog.advanced.previewMode')}:</span>
-                                <button
-                                  type="button"
-                                  className="fgaa-catalog-pill"
-                                  aria-pressed={!previewMlb}
-                                  onClick={() => setPreviewMlb(false)}
-                                >
-                                  {t('catalog.advanced.previewBase')}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="fgaa-catalog-pill"
-                                  aria-pressed={previewMlb}
-                                  onClick={() => setPreviewMlb(true)}
-                                >
-                                  {t('catalog.advanced.previewMlb')}
-                                </button>
-                              </div>
                               <div className="fgaa-catalog-pill-group" role="group" aria-label={t('catalog.advanced.ceType')}>
                                 <span>{t('catalog.advanced.ceType')}:</span>
                                 {CE_KINDS.map((ceType) => (
@@ -1155,7 +1278,7 @@ export function CatalogPicker({
                                     }))
                                   }
                                 />
-                                {t('catalog.advanced.includeConditionalNp')}
+                                {t('wiki.picker.includeConditionalNp')}
                               </label>
                               <label className="fgaa-catalog-inline-check">
                                 <CheckboxInput
@@ -1193,35 +1316,51 @@ export function CatalogPicker({
                                 />
                                 {t('catalog.advanced.bondBonusOnly')}
                               </label>
-                              <label className="fgaa-catalog-inline-check">
-                                <CheckboxInput
-                                  disabled={!hasInventory}
-                                  checked={cePrefs.filter.ownedOnly}
-                                  onChange={(e) =>
-                                    setCePrefs((p) => ({
-                                      ...p,
-                                      filter: { ...p.filter, ownedOnly: e.target.checked },
-                                    }))
-                                  }
-                                />
-                                {t('catalog.advanced.ownedOnly')}
-                              </label>
-                              <label className="fgaa-catalog-inline-check">
-                                <CheckboxInput
-                                  disabled={!hasInventory}
-                                  checked={cePrefs.filter.confirmedMlbOnly}
-                                  onChange={(e) =>
-                                    setCePrefs((p) => ({
-                                      ...p,
-                                      filter: { ...p.filter, confirmedMlbOnly: e.target.checked },
-                                    }))
-                                  }
-                                />
-                                {t('catalog.advanced.confirmedMlbOnly')}
-                              </label>
+                              {hasInventory && (
+                                <>
+                                  <label className="fgaa-catalog-inline-check">
+                                    <CheckboxInput
+                                      checked={cePrefs.filter.ownedOnly}
+                                      onChange={(e) =>
+                                        setCePrefs((p) => ({
+                                          ...p,
+                                          filter: { ...p.filter, ownedOnly: e.target.checked },
+                                        }))
+                                      }
+                                    />
+                                    {t('catalog.advanced.ownedOnly')}
+                                  </label>
+                                  <label className="fgaa-catalog-inline-check">
+                                    <CheckboxInput
+                                      checked={cePrefs.filter.confirmedMlbOnly}
+                                      onChange={(e) =>
+                                        setCePrefs((p) => ({
+                                          ...p,
+                                          filter: { ...p.filter, confirmedMlbOnly: e.target.checked },
+                                        }))
+                                      }
+                                    />
+                                    {t('catalog.advanced.confirmedMlbOnly')}
+                                  </label>
+                                </>
+                              )}
                             </div>
                             {!hasInventory && (
-                              <p className="fgaa-catalog-hint">{t('catalog.advanced.inventoryDisabledHint')}</p>
+                              <div
+                                data-testid="catalog-no-box-prompt"
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary/70 px-3 py-2 text-xs text-text-secondary"
+                              >
+                                <span className="min-w-0 flex-1">{t('wiki.picker.noBoxHint')}</span>
+                                <button
+                                  type="button"
+                                  data-testid="catalog-go-sync-box-btn"
+                                  onClick={handleOpenBoxSync}
+                                  className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg border border-accent/40 bg-accent/12 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                                >
+                                  <RefreshCw size={12} aria-hidden="true" />
+                                  <span>{t('wiki.picker.goSyncBox')}</span>
+                                </button>
+                              </div>
                             )}
                           </>
                         )}
@@ -1262,6 +1401,26 @@ export function CatalogPicker({
           </Command>
         </div>
       </div>
+
+      {traitPickerOpen && (
+        <TraitPickerModal
+          catalog={traitCatalog}
+          existingTraitIds={new Set(servantPrefs.filter.traits.ids)}
+          zIndexClass="z-[1320]"
+          onConfirmTraits={handleAddTraits}
+          onClose={() => setTraitPickerOpen(false)}
+        />
+      )}
+
+      {boxSyncOpen && (
+        <Suspense fallback={null}>
+          <LazyChaldeaAccountSyncModal
+            region={region}
+            zIndexClass="z-[1320]"
+            onClose={() => setBoxSyncOpen(false)}
+          />
+        </Suspense>
+      )}
     </ModalPortal>
   );
 }

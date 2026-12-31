@@ -249,35 +249,6 @@ export function sanitizePartyForSharing(
     validated.autoskill_notes = '';
   }
 
-  if (
-    validated.fgaa_chaldea &&
-    typeof validated.fgaa_chaldea === 'object' &&
-    !Array.isArray(validated.fgaa_chaldea)
-  ) {
-    const chaldeaObj = validated.fgaa_chaldea as Record<string, JsonValue>;
-    if (
-      chaldeaObj.recommendedNavPack &&
-      typeof chaldeaObj.recommendedNavPack === 'object' &&
-      !Array.isArray(chaldeaObj.recommendedNavPack)
-    ) {
-      const rec = chaldeaObj.recommendedNavPack as Record<string, JsonValue>;
-      if (typeof rec.sourceHint === 'string' && detectLocalPaths(rec.sourceHint).length > 0) {
-        warnings.push({
-          field: 'fgaa_chaldea.recommendedNavPack.sourceHint',
-          kind: 'local_path',
-          message: tugc(
-            'ugc.sanitizer.warnLocalPath',
-            'Field fgaa_chaldea.recommendedNavPack.sourceHint appears to contain a local absolute path',
-            { field: 'fgaa_chaldea.recommendedNavPack.sourceHint' },
-          ),
-          sample: rec.sourceHint.slice(0, 64),
-        });
-        rec.sourceHint = null;
-        strippedPathFields.push('fgaa_chaldea.recommendedNavPack.sourceHint');
-      }
-    }
-  }
-
   const sanitized = scanAndSanitizeValue(
     validated,
     '',

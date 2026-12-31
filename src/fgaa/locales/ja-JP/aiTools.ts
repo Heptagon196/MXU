@@ -320,6 +320,17 @@ export const aiToolsJaJP = {
         filterMcsSummary: '図鑑魔術礼装絞り込みで {{total}} 着一致（{{from}}–{{to}} 件目を表示）',
         filterCcsSummary: '図鑑コマンドコード絞り込みで {{total}} 枚一致（{{from}}–{{to}} 件目を表示）',
       },
+      extra: {
+        skillsFindLabel: '内蔵・外部スキルを検索',
+        skillsOpenLabel: 'スキル手順を読み込み',
+        userAskLabel: 'ユーザーへ追加確認を依頼',
+        permissionRequestLabel: '高リスク操作の承認を申請',
+        rankCardOrdersLabel: 'カード選択順を比較・順位付け',
+        stressTestLabel: '安定率を一括ストレステスト',
+        synthesizeGuardLabel: '事故防止の補救分岐を自動生成',
+        recoveryRecordLabel: '異常と復旧ログを記録',
+        navAuthoringLabel: '自動ナビゲーションを作成・検証',
+      },
     },
   },
 } as const;

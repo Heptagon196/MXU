@@ -111,18 +111,6 @@ test('A3-1, A3-5 & A2-d: readiness probe fallback, sandbox dep check, and Naviga
         selectedOpIds: readonly string[],
       ) => Array<{ opId: string; opLabel: string; missingDepId: string }>;
     };
-    const navOta = (await load('/src/fgaa/NavigationOtaSettingsSection.tsx')) as {
-      fetchNavigationOtaStatus: (
-        invokeFn: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-      ) => Promise<{ activeVersion: string | null; canRollback: boolean }>;
-      checkAndInstallNavigationOta: (
-        manifestUrl: string,
-        invokeFn: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-      ) => Promise<{ status: string }>;
-      rollbackNavigationOta: (
-        invokeFn: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-      ) => Promise<{ ok: boolean }>;
-    };
 
     // 1. A3-1: chaldea_get_local_readiness primary probe
     const calls: string[] = [];
@@ -174,64 +162,6 @@ test('A3-1, A3-5 & A2-d: readiness probe fallback, sandbox dep check, and Naviga
     );
     assert.equal(unmet.length, 1);
     assert.equal(unmet[0].missingDepId, 'op_mc');
-
-    // 4. A2-d: Navigation OTA IPC calls match Rust #96 signatures
-    const seen: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
-    const mockInvoke = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
-      seen.push({ cmd, args });
-      if (cmd === 'navigation_ota_status') {
-        return {
-          activeVersion: '2026.12.22-m5',
-          previousVersion: '2026.10.31-m2',
-          activeRoot: 'C:/data/navigation-ota/versions/2026.12.22-m5',
-          manifestUrl: 'https://example.com/nav/manifest.json',
-          pinnedRuns: 0,
-          canRollback: true,
-          lastError: null,
-        } as T;
-      }
-      if (cmd === 'navigation_ota_check_and_install') {
-        return {
-          status: 'installed',
-          activeVersion: '2026.12.23-m5',
-          previousVersion: '2026.12.22-m5',
-          reason: null,
-          message: 'installed ok',
-        } as T;
-      }
-      if (cmd === 'navigation_ota_rollback') {
-        return {
-          ok: true,
-          activeVersion: '2026.12.22-m5',
-          previousVersion: null,
-          reason: null,
-          message: 'rolled back',
-        } as T;
-      }
-      throw new Error(`unexpected cmd: ${cmd}`);
-    };
-
-    const st = await navOta.fetchNavigationOtaStatus(mockInvoke);
-    assert.equal(st.activeVersion, '2026.12.22-m5');
-    assert.equal(st.canRollback, true);
-
-    const emptyRejected = await navOta.checkAndInstallNavigationOta('   ', mockInvoke);
-    assert.equal(emptyRejected.status, 'rejected');
-
-    const installed = await navOta.checkAndInstallNavigationOta(
-      'https://example.com/nav/manifest.json',
-      mockInvoke,
-    );
-    assert.equal(installed.status, 'installed');
-
-    const rb = await navOta.rollbackNavigationOta(mockInvoke);
-    assert.equal(rb.ok, true);
-
-    assert.deepEqual(
-      seen.map((s) => s.cmd),
-      ['navigation_ota_status', 'navigation_ota_check_and_install', 'navigation_ota_rollback'],
-    );
-    assert.equal(seen[1].args?.manifestUrl, 'https://example.com/nav/manifest.json');
 
     // 5. Multimodal supportsVision persistence from fgaa_ai_test_connection
     const baseCfg: AiHostConfig = {

@@ -21,8 +21,14 @@ async function openConfig(page: Page) {
           { id: 5, name: 'Caster', grand: false, squares: [{ id: 1, name: '刻痕技能测试', level: 1 }, { id: 2, name: '刻痕技能测试二', level: 1 }] },
           { id: 10005, name: 'Grand Caster', grand: true, squares: [{ id: 3, name: '冠位刻痕测试', level: 1 }] },
         ],
-        skillChoices: [{ id: 111, slot: 1, name: '技能版本测试', strengthStatus: 0 }],
-        npChoices: [{ id: 222, slot: 1, name: '宝具版本测试', strengthStatus: 0 }],
+        skillChoices: [
+          { id: 111, slot: 1, name: '技能版本测试', strengthStatus: 0 },
+          { id: 112, slot: 1, name: '技能版本强化', strengthStatus: 1 },
+        ],
+        npChoices: [
+          { id: 222, slot: 1, name: '宝具版本测试', strengthStatus: 0 },
+          { id: 223, slot: 1, name: '宝具版本强化', strengthStatus: 1 },
+        ],
       },
       { id: 505600, name: '变身原始测试', transformId: 505700, skillChoices: [{ id: 333, slot: 1, name: '原始技能', strengthStatus: 0 }], npChoices: [{ id: 444, slot: 1, name: '原始宝具', strengthStatus: 0 }] },
       { id: 505700, name: '变身目标测试', transformId: 505600, skillChoices: [{ id: 555, slot: 1, name: '变身技能', strengthStatus: 0 }], npChoices: [{ id: 666, slot: 1, name: '变身宝具', strengthStatus: 0 }] },
@@ -103,6 +109,7 @@ async function cancelFormation(page: Page) {
 
 test('catalog search, filters, keyboard choice, cancellation and legacy restoration preserve source fields', async ({ page }) => {
   await openConfig(page);
+  await page.getByTestId('advanced-battle-strategy-toggle').click();
   await page.getByRole('button', { name: '选择素材', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '素材', exact: true });
   const choices = dialog.getByRole('listbox').getByRole('option');
@@ -124,10 +131,13 @@ test('catalog search, filters, keyboard choice, cancellation and legacy restorat
   await dialog.getByRole('button', { name: '清空', exact: true }).click();
   await page.keyboard.press('Escape');
   expect((await saved(page)).fgaa_chaldea.itemIds).toEqual([6516]);
-  await page.getByRole('button', { name: '恢复使用历史引用', exact: true }).click();
+  await page.getByRole('button', { name: '选择素材', exact: true }).click();
+  await dialog.getByRole('button', { name: '清空', exact: true }).click();
+  await dialog.getByRole('button', { name: '确认选择', exact: true }).click();
   data = await saved(page);
-  expect(data.fgaa_chaldea.itemIds).toBeUndefined();
+  expect(data.fgaa_chaldea.itemIds).toEqual([]);
   expect(data.battle_config_mat).toEqual(['Proof']);
+  expect(data.fgaa_chaldea.futureNote).toEqual({ preserved: true });
 });
 
 test('full-screen party edits an isolated draft, moves support with its slot and restores through undo', async ({ page }) => {
@@ -151,6 +161,9 @@ test('full-screen party edits an isolated draft, moves support with its slot and
   await expect(editor.getByRole('slider', { name: '追加技能 5 等级', exact: true })).toHaveValue('10');
   await expect(editor.getByRole('slider', { name: '羁绊等级', exact: true })).toHaveAttribute('data-empty', 'true');
   await setSlider(editor, '羁绊等级', '16');
+  const formVersionsDetails = editor.getByTestId('formation-form-versions-details');
+  await expect(formVersionsDetails).not.toHaveAttribute('open');
+  await formVersionsDetails.locator('summary').click();
   await editor.getByLabel('技能 1 版本', { exact: true }).selectOption({ value: '111' });
   await editor.getByLabel('宝具版本', { exact: true }).selectOption({ value: '222' });
   await memberPage(page, '其它');
@@ -228,6 +241,9 @@ test('transformation changes available skills, clears prior versions and persist
   await picker.getByRole('option', { name: /变身原始测试/ }).click();
   await picker.getByRole('button', { name: '确认选择', exact: true }).click();
   await memberPage(page, '从者');
+  const formVersionsDetails = editor.getByTestId('formation-form-versions-details');
+  await expect(formVersionsDetails).not.toHaveAttribute('open');
+  await formVersionsDetails.locator('summary').click();
   const form = editor.getByLabel('战斗形态', { exact: true });
   const skill = editor.getByLabel('技能 1 版本', { exact: true });
   const np = editor.getByLabel('宝具版本', { exact: true });
@@ -250,12 +266,103 @@ test('transformation changes available skills, clears prior versions and persist
   await page.getByRole('button', { name: '全屏编辑编队', exact: true }).click();
   await editor.locator('.formation-position').nth(2).click();
   await memberPage(page, '从者');
+  await formVersionsDetails.locator('summary').click();
   await expect(form).toHaveValue('505700');
   await expect(skill).toHaveValue('555');
 });
 
 test('mobile quest selection requires an explicit phase and right click cancels a draft', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  // Install quest variant probe + ready boot status mocks before navigation so automatic probing works before and after reload
+  await page.addInitScript(() => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      configurable: true,
+      value: {
+        transformCallback: () => 0,
+        convertFileSrc: (path: string) => path,
+        invoke: async (cmd: string, args?: Record<string, unknown>) => {
+          if (cmd === 'chaldea_data_status') {
+            return {
+              phase: 'ready',
+              ready: true,
+              hasCache: true,
+              dataVersion: 1792854400,
+              updatedUtc: '2026-12-26T00:00:00Z',
+              progress: 1,
+              completedFiles: 1,
+              totalFiles: 1,
+              currentFile: '',
+              detail: 'ready',
+              error: null,
+              mirrorCn: true,
+              atlasMirrorCn: true,
+              servantCount: 3,
+              ceCount: 1,
+              itemCount: 2,
+              mcCount: 1,
+              ccCount: 1,
+              cacheSizeBytes: 4096,
+            };
+          }
+          if (cmd === 'automation_component_status') {
+            return {
+              componentId: 'fgaa-automation-core',
+              state: 'ready',
+              platform: 'windows',
+              arch: 'x86_64',
+              targetVersion: '6.1.0',
+              maaVersion: '6.1.0',
+              ocrRevision: 'v4',
+              installedVersion: '6.1.0',
+              previousVersion: null,
+              canRollback: false,
+              maaDir: null,
+              ocrResourceDir: null,
+              downloadTotalBytes: 0,
+              installedDiskBytes: 0,
+              maaLoaded: true,
+              maaLoadedVersion: '6.1.0',
+              requiresRestart: false,
+              activeRouteLabel: null,
+              activeRouteThirdParty: false,
+              missingFiles: [],
+              corruptFiles: [],
+              lastError: null,
+              failures: [],
+              accelerator: { mode: 'auto', proxyProvider: 'gh_proxy', customUrl: '' },
+              hasResumableCache: false,
+            };
+          }
+          if (cmd === 'chaldea_get_wiki_index' || cmd === 'chaldea_get_wiki_section') {
+            return {
+              dataVersion: 1792854400,
+              updatedUtc: '2026-12-26T00:00:00Z',
+              atlasMirrorCn: true,
+              servants: [],
+              craftEssences: [],
+              items: [],
+              mysticCodes: [],
+              commandCodes: [],
+              traitCatalog: [],
+              enemies: [],
+            };
+          }
+          if (cmd === 'chaldea_fetch_quest_phase') {
+            return { enemyHashes: ['variant-one', 'variant-two'] };
+          }
+          if (cmd === 'chaldea_query_catalog') {
+            const resp = await fetch('/api/chaldea/catalog', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(args?.query ?? {}),
+            });
+            return resp.json();
+          }
+          return null;
+        },
+      },
+    });
+  });
   await openConfig(page);
   await page.getByRole('button', { name: '选择关卡', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '关卡', exact: true });
@@ -273,35 +380,21 @@ test('mobile quest selection requires an explicit phase and right click cancels 
   await dialog.click({ button: 'right' });
   await expect(dialog).toHaveCount(0);
   expect((await saved(page)).fgaa_chaldea.quest).toEqual({ id: 93050101, phase: 3 });
-  const installQuestVariantMock = () => {
-    Object.defineProperty(window, '__TAURI_INTERNALS__', {
-      configurable: true,
-      value: {
-        invoke: async (cmd: string, args?: Record<string, unknown>) => {
-          if (cmd === 'chaldea_fetch_quest_phase') return { enemyHashes: ['variant-one', 'variant-two'] };
-          if (cmd === 'chaldea_query_catalog') {
-            const resp = await fetch('/api/chaldea/catalog', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(args?.query ?? {}) });
-            return resp.json();
-          }
-          return null;
-        },
-      },
-    });
-  };
-  await page.evaluate(installQuestVariantMock);
-  await page.getByRole('button', { name: '读取敌人版本', exact: true }).click();
-  await expect(page.getByLabel('敌人版本', { exact: true })).toHaveValue('');
-  await page.getByLabel('敌人版本', { exact: true }).selectOption('variant-two');
+  const enemyVariantSelect = page.getByLabel('敌人版本', { exact: true });
+  await expect(enemyVariantSelect).toBeVisible();
+  await expect(enemyVariantSelect).toBeEnabled();
+  await expect(enemyVariantSelect).toHaveValue('');
+  await enemyVariantSelect.selectOption('variant-two');
   expect((await saved(page)).fgaa_chaldea.quest.enemyHash).toBe('variant-two');
   await page.reload();
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
-  await page.evaluate(installQuestVariantMock);
-  await expect(page.getByLabel('敌人版本', { exact: true })).toHaveValue('variant-two');
+  await expect(enemyVariantSelect).toBeVisible();
+  await expect(enemyVariantSelect).toHaveValue('variant-two');
   await page.getByLabel('关卡阶段', { exact: true }).selectOption('1');
   expect((await saved(page)).fgaa_chaldea.quest.enemyHash).toBeUndefined();
-  await page.getByRole('button', { name: '读取敌人版本', exact: true }).click();
-  await page.getByLabel('敌人版本', { exact: true }).selectOption('variant-one');
-  await page.getByLabel('数据区服', { exact: true }).selectOption('jp');
+  await expect(enemyVariantSelect).toBeEnabled();
+  await enemyVariantSelect.selectOption('variant-one');
+  await page.getByLabel('游戏区服', { exact: true }).selectOption('jp');
   expect((await saved(page)).fgaa_chaldea.quest.enemyHash).toBeUndefined();
 });
 
@@ -310,7 +403,7 @@ test('Grand extra equipment has independent picker drafts and survives saving an
   await page.getByRole('button',{name:'全屏编辑编队',exact:true}).click();
   const editor=page.getByRole('dialog',{name:'编队',exact:true});
   await memberPage(page, '礼装');
-  await setChoice(editor, '冠位从者', '是');
+  await setChoice(editor, '设为冠位从者（3 礼装）', '是');
   await expect(editor.locator('.formation-anchor-extra-ces')).toBeVisible();
   await setChoice(editor, '冠位羁绊礼装技能转换', '是');
   for(const kind of ['羁绊礼装','奖励礼装']) {
@@ -332,7 +425,7 @@ test('Grand extra equipment has independent picker drafts and survives saving an
   await page.getByRole('button',{name:'全屏编辑编队',exact:true}).click();
   await memberPage(page, '礼装');
   await expect(editor.getByRole('slider',{name:'羁绊礼装等级',exact:true})).toHaveValue('80');
-  await setChoice(editor, '冠位从者', '否');
+  await setChoice(editor, '设为冠位从者（3 礼装）', '否');
   await cancelFormation(page);
   expect((await saved(page)).fgaa_chaldea.formation).toEqual(first.fgaa_chaldea.formation);
 });
@@ -343,14 +436,19 @@ test('class board selection and statistics survive save while cancelling preserv
  await editor.getByRole('button',{name:'选择位置 1 的从者',exact:true}).click();await editor.locator('.formation-member-choice').click();
  const picker=page.getByRole('dialog',{name:'从者',exact:true});await picker.getByRole('option',{name:/阿尔托莉雅/}).click();await picker.getByRole('button',{name:'确认选择',exact:true}).click();
  await memberPage(page, '纹章与星图');
+ const boardsCard = editor.getByTestId('formation-class-boards-card');
+ const boardsDetails = editor.getByTestId('formation-class-boards-details');
+ await expect(boardsDetails).not.toHaveAttribute('open');
+ await boardsDetails.locator('summary').click();
  const ordinary=editor.getByRole('region',{name:'普通刻痕',exact:true});
  await expect(ordinary.getByRole('checkbox').first()).toBeChecked();
  await setSlider(editor, '从者羁绊总等级', '123');
  await editor.getByRole('button',{name:'保存编队',exact:true}).click();
  const first=await saved(page);expect(first.fgaa_chaldea.formation.slots[0]).toMatchObject({classBoardSquares:[1,2],classStatistics:[{classId:5,type:2,typeVal:123}]});
  await page.getByRole('button',{name:'全屏编辑编队',exact:true}).click();await memberPage(page, '纹章与星图');
+ await boardsDetails.locator('summary').click();
  await expect(editor.getByRole('slider',{name:'从者羁绊总等级',exact:true})).toHaveValue('123');
- await ordinary.getByRole('button',{name:'全部清空',exact:true}).click();await cancelFormation(page);
+ await boardsCard.getByRole('button',{name:'全部清空',exact:true}).first().click();await cancelFormation(page);
  expect((await saved(page)).fgaa_chaldea.formation).toEqual(first.fgaa_chaldea.formation);
 });
 
@@ -389,11 +487,11 @@ test('custom passive picker uses grid search filters and preserves levels throug
  await picker.getByRole('button',{name:'筛选',exact:true}).click();await picker.getByLabel('技能类型',{exact:true}).selectOption('active');
  await picker.getByLabel('搜索名称或 ID',{exact:true}).fill('5150');await expect(picker.locator('.fgaa-catalog-grid')).toBeVisible();
  await picker.getByRole('option',{name:/自定义攻击力测试/}).click();await picker.getByRole('button',{name:'确认选择',exact:true}).click();
- await expect(section.getByRole('slider',{name:'技能 5150 等级',exact:true})).toHaveAttribute('data-empty', 'true');
- await setSlider(section, '技能 5150 等级', '10');await editor.getByRole('button',{name:'保存编队',exact:true}).click();
+ await expect(section.getByRole('slider',{name:'自定义攻击力测试 等级',exact:true})).toHaveAttribute('data-empty', 'true');
+ await setSlider(section, '自定义攻击力测试 等级', '10');await editor.getByRole('button',{name:'保存编队',exact:true}).click();
  const first=await saved(page);expect(first.fgaa_chaldea.formation.slots[0].customPassives).toEqual([{id:5150,level:10}]);
  await page.getByRole('button',{name:'全屏编辑编队',exact:true}).click();await memberPage(page, '其它');await section.locator('summary').click();
- await expect(section.getByRole('slider',{name:'技能 5150 等级',exact:true})).toHaveValue('10');await section.getByRole('button',{name:'全部清空',exact:true}).click();
+ await expect(section.getByRole('slider',{name:'自定义攻击力测试 等级',exact:true})).toHaveValue('10');await section.getByRole('button',{name:'全部清空',exact:true}).click();
  await cancelFormation(page);expect((await saved(page)).fgaa_chaldea.formation).toEqual(first.fgaa_chaldea.formation);
 });
 

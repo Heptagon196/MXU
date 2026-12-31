@@ -44,7 +44,7 @@ test('Desktop Wave 2: Wiki-home always-visible trigger, non-Wiki zero-noise, 8-p
         ugc_collections: { status: 'up_to_date' },
         ugc_skills: { status: 'up_to_date' },
         wiki_localization: { status: 'up_to_date' },
-        navigation_ota: { status: 'up_to_date', currentVersion: '2026.12.22' },
+        atlas_map_data: { status: 'up_to_date', currentVersion: '5/5 · e037e4' },
       },
     });
   });
@@ -65,19 +65,28 @@ test('Desktop Wave 2: Wiki-home always-visible trigger, non-Wiki zero-noise, 8-p
   await checkNoHorizontalOverflow(page);
   await page.screenshot({ path: shotPath('bg-updates-v2-desktop-wiki-idle.png') });
 
-  // Clicking opens the 7-provider grouped modal so user can manually re-check
+  // Clicking opens the update center modal: H-P1-3 shows compact all-clear card & folds all 8 modules by default
   await topbarBtn.click();
   const modal = page.getByTestId('bg-update-center-modal');
   await expect(modal).toBeVisible();
   await expect(modal).toHaveAttribute('role', 'dialog');
   await expect(modal).toHaveAttribute('aria-modal', 'true');
-  await expect(modal.getByTestId('bg-update-group-core')).toContainText('核心数据与组件');
-  await expect(modal.getByTestId('bg-update-group-extension')).toContainText('目录、社区与热更新');
+  await expect(modal.getByTestId('bg-update-all-clear-card')).toBeVisible();
+  await expect(modal.getByTestId('bg-update-all-clear-card')).toContainText('全部已是最新');
 
-  // Verify empty-actionable up-to-date state
-  await modal.getByTestId('bg-update-filter-actionable').click();
-  await expect(modal.getByTestId('bg-update-empty-actionable')).toBeVisible();
-  await expect(modal.getByTestId('bg-update-empty-actionable')).toContainText('全部数据已是最新');
+  const idleModulesToggle = modal.getByTestId('bg-update-all-modules-toggle');
+  await expect(idleModulesToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(idleModulesToggle).toContainText('查看全部数据模块');
+  await expect(idleModulesToggle).toContainText('共 8 项');
+  await expect(modal.getByTestId('bg-update-group-core')).toHaveCount(0);
+
+  await idleModulesToggle.click();
+  await expect(idleModulesToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(modal.getByTestId('bg-update-group-core')).toContainText('核心数据与组件');
+  await expect(modal.getByTestId('bg-update-group-extension')).toContainText('扩展与社区资源');
+  await idleModulesToggle.click();
+  await expect(idleModulesToggle).toHaveAttribute('aria-expanded', 'false');
+
   await modal.getByRole('button', { name: '完成', exact: true }).click();
   await expect(modal).toBeHidden();
 
@@ -155,8 +164,8 @@ test('Desktop Wave 2: Wiki-home always-visible trigger, non-Wiki zero-noise, 8-p
       wiki_localization: {
         check: async () => ({ hasUpdate: false }),
       },
-      navigation_ota: {
-        check: async () => ({ hasUpdate: false, currentVersion: '2026.12.22' }),
+      atlas_map_data: {
+        check: async () => ({ hasUpdate: false, currentVersion: '5/5 · e037e4' }),
       },
     });
 
@@ -189,41 +198,36 @@ test('Desktop Wave 2: Wiki-home always-visible trigger, non-Wiki zero-noise, 8-p
   expect(midCounts.counts).toEqual({ chaldea_data: 1, automation_component: 1, ugc_skills: 0 });
   expect(midCounts.skillStatus).toBe('requires_review');
 
-  // Open 7-provider modal in Light Mode
+  // Open update center modal in Light Mode
   await topbarBtn.click();
   await expect(modal).toBeVisible();
   await expect(modal.getByTestId('bg-update-network-badge')).toContainText('Wi-Fi / 桌面自动下载');
   await expect(modal.getByTestId('bg-update-metered-banner')).toHaveCount(0);
 
-  // Verify all 4 filter tabs & counts
-  await expect(modal.getByTestId('bg-update-filter-all')).toContainText('全部');
-  await expect(modal.getByTestId('bg-update-filter-all')).toContainText('(8)');
-  await expect(modal.getByTestId('bg-update-filter-actionable')).toContainText('有更新');
-  await expect(modal.getByTestId('bg-update-filter-actionable')).toContainText('3');
-  await expect(modal.getByTestId('bg-update-filter-core')).toContainText('核心数据');
-  await expect(modal.getByTestId('bg-update-filter-core')).toContainText('(3)');
-  await expect(modal.getByTestId('bg-update-filter-extension')).toContainText('目录与社区');
-  await expect(modal.getByTestId('bg-update-filter-extension')).toContainText('(5)');
+  // H-P1-3: Primary section surfaces ONLY actionable items (3), while full 8-module list is folded by default
+  const actionableSection = modal.getByTestId('bg-update-actionable-section');
+  await expect(actionableSection).toBeVisible();
+  const activeModulesToggle = modal.getByTestId('bg-update-all-modules-toggle');
+  await expect(activeModulesToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(modal.getByTestId('bg-update-card-models_dev')).toHaveCount(0);
 
-  // Verify 2 grouped sections
-  const coreGroup = modal.getByTestId('bg-update-group-core');
-  const extGroup = modal.getByTestId('bg-update-group-extension');
-  await expect(coreGroup).toContainText('核心数据与组件');
-  await expect(extGroup).toContainText('目录、社区与热更新');
-
-  // Verify Chaldea + Maa progress bars
-  const chaldeaCard = modal.getByTestId('bg-update-card-chaldea_data');
-  const autoCard = modal.getByTestId('bg-update-card-automation_component');
+  // Verify Chaldea + Maa progress bars inside actionable section
+  const chaldeaCard = actionableSection.getByTestId('bg-update-card-chaldea_data');
+  const autoCard = actionableSection.getByTestId('bg-update-card-automation_component');
   await expect(chaldeaCard).toContainText('下载中 48%');
-  await expect(modal.getByTestId('bg-update-progress-chaldea_data')).toBeVisible();
+  await expect(actionableSection.getByTestId('bg-update-progress-chaldea_data')).toBeVisible();
   await expect(autoCard).toContainText('下载中 74%');
-  await expect(modal.getByTestId('bg-update-progress-automation_component')).toBeVisible();
+  await expect(
+    actionableSection.getByTestId('bg-update-progress-automation_component'),
+  ).toBeVisible();
 
   // Verify skill review card shows localized warning and NOT raw snake_case code
-  const skillsCard = modal.getByTestId('bg-update-card-ugc_skills');
+  const skillsCard = actionableSection.getByTestId('bg-update-card-ugc_skills');
   await expect(skillsCard).toContainText('需人工复核');
   await expect(skillsCard).not.toContainText('skill_permission_reapproval');
-  await expect(modal.getByTestId('bg-update-action-ugc_skills')).toContainText('前往设置复核');
+  await expect(actionableSection.getByTestId('bg-update-action-ugc_skills')).toContainText(
+    '前往设置复核',
+  );
 
   // Verify Collapsible Download Policy card (collapsed by default, toggles cleanly)
   const policyToggle = modal.getByTestId('bg-update-policy-toggle');
@@ -236,25 +240,22 @@ test('Desktop Wave 2: Wiki-home always-visible trigger, non-Wiki zero-noise, 8-p
   await policyToggle.click();
   await expect(policyToggle).toHaveAttribute('aria-expanded', 'false');
 
-  // Verify filter switching works cleanly across all 4 tabs
-  await modal.getByTestId('bg-update-filter-core').click();
-  await expect(chaldeaCard).toBeVisible();
-  await expect(autoCard).toBeVisible();
-  await expect(modal.getByTestId('bg-update-card-avatar_vision')).toBeVisible();
-  await expect(modal.getByTestId('bg-update-card-models_dev')).toHaveCount(0);
+  // Expand all 8 data modules disclosure and verify both grouped sections & all 8 providers
+  await activeModulesToggle.click();
+  await expect(activeModulesToggle).toHaveAttribute('aria-expanded', 'true');
+  const allModulesPanel = modal.getByTestId('bg-update-all-modules-panel');
+  await expect(allModulesPanel).toBeVisible();
+  const coreGroup = allModulesPanel.getByTestId('bg-update-group-core');
+  const extGroup = allModulesPanel.getByTestId('bg-update-group-extension');
+  await expect(coreGroup).toContainText('核心数据与组件');
+  await expect(extGroup).toContainText('扩展与社区资源');
+  await expect(coreGroup.getByTestId('bg-update-card-chaldea_data')).toBeVisible();
+  await expect(coreGroup.getByTestId('bg-update-card-atlas_map_data')).toBeVisible();
+  await expect(coreGroup.getByTestId('bg-update-card-automation_component')).toBeVisible();
+  await expect(coreGroup.getByTestId('bg-update-card-avatar_vision')).toBeVisible();
+  await expect(extGroup.getByTestId('bg-update-card-models_dev')).toBeVisible();
+  await expect(extGroup.getByTestId('bg-update-card-ugc_skills')).toBeVisible();
 
-  await modal.getByTestId('bg-update-filter-extension').click();
-  await expect(modal.getByTestId('bg-update-card-models_dev')).toBeVisible();
-  await expect(skillsCard).toBeVisible();
-  await expect(modal.getByTestId('bg-update-card-chaldea_data')).toHaveCount(0);
-
-  await modal.getByTestId('bg-update-filter-actionable').click();
-  await expect(chaldeaCard).toBeVisible();
-  await expect(autoCard).toBeVisible();
-  await expect(skillsCard).toBeVisible();
-  await expect(modal.getByTestId('bg-update-card-models_dev')).toHaveCount(0);
-
-  await modal.getByTestId('bg-update-filter-all').click();
   await page.waitForTimeout(220);
   await checkNoHorizontalOverflow(page);
   await page.screenshot({ path: shotPath('bg-updates-v2-desktop-light.png') });
@@ -269,12 +270,14 @@ test('Desktop Wave 2: Wiki-home always-visible trigger, non-Wiki zero-noise, 8-p
     w.__FGAA_BG_RESOLVE_AUTO__?.();
   });
 
-  await expect(chaldeaCard).toContainText('已更新');
+  await expect(allModulesPanel.getByTestId('bg-update-card-chaldea_data')).toContainText('已更新');
   await expect(autoCard).toContainText('已更新');
-  await expect(modal.getByTestId('bg-update-restart-automation_component')).toBeVisible();
-  await expect(modal.getByTestId('bg-update-restart-automation_component')).toContainText(
-    '更新完成，重启应用后生效',
-  );
+  await expect(
+    actionableSection.getByTestId('bg-update-restart-automation_component'),
+  ).toBeVisible();
+  await expect(
+    actionableSection.getByTestId('bg-update-restart-automation_component'),
+  ).toContainText('更新完成，重启应用后生效');
   await expect(skillsCard).toContainText('需人工复核');
 
   // Close modal, switch to real Dark Theme via Settings -> 外观 -> 深色, re-open modal
@@ -330,7 +333,7 @@ test('Android Mobile Wave 2: Wiki-home always-visible inside single topbar, non-
         ugc_collections: { status: 'up_to_date' },
         ugc_skills: { status: 'up_to_date' },
         wiki_localization: { status: 'up_to_date' },
-        navigation_ota: { status: 'up_to_date', currentVersion: '2026.12.22' },
+        atlas_map_data: { status: 'up_to_date', currentVersion: '5/5 · e037e4' },
       },
     });
   });
@@ -431,8 +434,8 @@ test('Android Mobile Wave 2: Wiki-home always-visible inside single topbar, non-
       wiki_localization: {
         check: async () => ({ hasUpdate: false }),
       },
-      navigation_ota: {
-        check: async () => ({ hasUpdate: false, currentVersion: '2026.12.22' }),
+      atlas_map_data: {
+        check: async () => ({ hasUpdate: false, currentVersion: '5/5 · e037e4' }),
       },
     });
 
@@ -496,10 +499,21 @@ test('Android Mobile Wave 2: Wiki-home always-visible inside single topbar, non-
   // Mobile icon-only check-all button must have accessible aria-label
   await expect(modal.getByTestId('bg-update-check-all-btn')).toHaveAttribute('aria-label', /.+/);
 
-  // Both groups and localized review warning preserved
-  await expect(modal.getByTestId('bg-update-group-core')).toContainText('核心数据与组件');
-  await expect(modal.getByTestId('bg-update-group-extension')).toContainText('目录、社区与热更新');
-  const skillsCard = modal.getByTestId('bg-update-card-ugc_skills');
+  // H-P1-3: Full 8-module groups start collapsed; expand to inspect both groups & localized review warning
+  const mobileActionable = modal.getByTestId('bg-update-actionable-section');
+  await expect(mobileActionable).toBeVisible();
+  const mobileModulesToggle = modal.getByTestId('bg-update-all-modules-toggle');
+  await expect(mobileModulesToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(modal.getByTestId('bg-update-group-core')).toHaveCount(0);
+  await mobileModulesToggle.click();
+  const mobileModulesPanel = modal.getByTestId('bg-update-all-modules-panel');
+  await expect(mobileModulesPanel.getByTestId('bg-update-group-core')).toContainText(
+    '核心数据与组件',
+  );
+  await expect(mobileModulesPanel.getByTestId('bg-update-group-extension')).toContainText(
+    '扩展与社区资源',
+  );
+  const skillsCard = mobileActionable.getByTestId('bg-update-card-ugc_skills');
   await expect(skillsCard).toContainText('需人工复核');
   await expect(skillsCard).not.toContainText('skill_permission_reapproval');
 
@@ -517,10 +531,16 @@ test('Android Mobile Wave 2: Wiki-home always-visible inside single topbar, non-
   await page.setViewportSize({ width: 390, height: 844 });
   await confirmAllBtn.click();
 
-  await expect(modal.getByTestId('bg-update-card-chaldea_data')).toContainText('已更新');
-  await expect(modal.getByTestId('bg-update-card-automation_component')).toContainText('已更新');
-  await expect(modal.getByTestId('bg-update-restart-automation_component')).toBeVisible();
-  await expect(modal.getByTestId('bg-update-card-models_dev')).toContainText('已更新');
+  await expect(mobileModulesPanel.getByTestId('bg-update-card-chaldea_data')).toContainText(
+    '已更新',
+  );
+  await expect(mobileActionable.getByTestId('bg-update-card-automation_component')).toContainText(
+    '已更新',
+  );
+  await expect(
+    mobileActionable.getByTestId('bg-update-restart-automation_component'),
+  ).toBeVisible();
+  await expect(mobileModulesPanel.getByTestId('bg-update-card-models_dev')).toContainText('已更新');
   await expect(meteredBanner).toHaveCount(0);
   await expect(skillsCard).toContainText('需人工复核');
 

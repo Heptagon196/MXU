@@ -47,7 +47,15 @@ test('Android input settings report permission state and refresh without saving 
     });
   });
   await page.getByRole('button', { name: /^Android 运行时与权限/ }).click();
+  await expect(page.getByTestId('android-runtime-connection-summary')).toBeVisible();
+  const diagnosticsToggle = page
+    .getByTestId('android-runtime-diagnostics-card')
+    .getByRole('button', { name: /连接排障与底层诊断/ });
   const section = page.getByRole('region', { name: '本机输入服务', exact: true });
+  await expect(diagnosticsToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(section).toHaveCount(0);
+  await diagnosticsToggle.click();
+  await expect(diagnosticsToggle).toHaveAttribute('aria-expanded', 'true');
   await expect(section.getByRole('status')).toHaveText('服务未启用');
   await section.getByRole('button', { name: '打开系统无障碍设置', exact: true }).click();
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));

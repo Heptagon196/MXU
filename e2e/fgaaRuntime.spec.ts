@@ -74,8 +74,8 @@ for (const taskState of ['pending', 'stopped', 'failed'] as const) {
       );
     });
     await page.goto('/');
-    await page.getByRole('button', { name: '跳过（DEV）', exact: true }).click();
     if (taskState !== 'pending') {
+      await page.getByRole('button', { name: '跳过（DEV）', exact: true }).click();
       const label = taskState === 'stopped' ? '已停止' : '执行失败';
       await expect(page.getByTitle(label, { exact: true })).toBeVisible();
       await expect(
@@ -88,7 +88,9 @@ for (const taskState of ['pending', 'stopped', 'failed'] as const) {
       );
       return;
     }
+    // 运行中实例自动抑制新手引导弹窗（shouldSuppressStartupPrompts），不打断运行态展示
     await expect(page.getByText(zh.queuedSnapshot, { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '跳过（DEV）', exact: true })).toHaveCount(0);
     await expect(
       page.getByRole('switch', { name: '限制友情点召唤次数', exact: true }),
     ).toBeDisabled();
@@ -232,7 +234,11 @@ test('production event batches render localized runtime state through MXU WebSoc
   await expect(status.getByText('需要处理', { exact: true })).toBeVisible();
   await expect(overlay).toHaveCount(0);
   await expect(status.getByText('背包已满', { exact: true })).toBeVisible();
-  await status.getByText('战斗统计', { exact: true }).click();
+  const reportToggle = status.getByTestId('runtime-report-toggle-btn');
+  await expect(reportToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(status.getByTestId('runtime-run-report-panel')).toHaveCount(0);
+  await reportToggle.click();
+  await expect(status.getByTestId('runtime-run-report-panel')).toBeVisible();
   const statistic = (label: string) =>
     status
       .locator('dl > div')
@@ -270,7 +276,7 @@ test('production event batches render localized runtime state through MXU WebSoc
       runId: emptyRun,
     }),
   );
-  await expect(status.getByText('战斗统计', { exact: true })).toHaveCount(0);
+  await expect(reportToggle).toHaveCount(0);
   send(
     JSON.stringify({
       ...JSON.parse(
@@ -296,7 +302,8 @@ test('production event batches render localized runtime state through MXU WebSoc
       runId: emptyRun,
     }),
   );
-  await status.getByText('战斗统计', { exact: true }).click();
+  await expect(reportToggle).toHaveAttribute('aria-expanded', 'false');
+  await reportToggle.click();
   await expect(statistic('最少回合')).toHaveText('暂无数据');
   await expect(statistic('最多回合')).toHaveText('暂无数据');
   await expect(statistic('平均每局耗时')).toHaveText('暂无数据');
@@ -321,33 +328,43 @@ test('production event batches render localized runtime state through MXU WebSoc
       },
     } });
   });
-  await status.getByRole('button', { name: '暂停', exact: true }).click();
+  const pauseBtn = status.getByTestId('runtime-pause-btn');
+  const stopAfterBtn = status.getByTestId('runtime-stop-after-run-btn');
+  await pauseBtn.click();
   await expect(status.getByRole('button', { name: zh.runtime.controlPending })).toBeDisabled();
   await expect(status.getByText('运行中', { exact: true })).toBeVisible();
   await expect.poll(() => controls).toEqual([{ instanceId, nativeTaskId: 5, paused: true }]);
   pauseEvent('runState', 2, { state: 'paused' });
-  await expect(status.getByRole('button', { name: '继续', exact: true })).toBeEnabled();
-  await status.getByRole('button', { name: '继续', exact: true }).click();
+  await expect(pauseBtn).toBeEnabled();
+  await expect(pauseBtn).toContainText('继续');
+  await expect(status.getByTestId('runtime-paused-badge')).toHaveText('已暂停');
+  await pauseBtn.click();
   await expect.poll(() => controls.length).toBe(2);
   expect(controls[1]).toEqual({ instanceId, nativeTaskId: 5, paused: false });
   pauseEvent('runState', 3, { state: 'running' });
-  await expect(status.getByRole('button', { name: '暂停', exact: true })).toBeEnabled();
+  await expect(pauseBtn).toBeEnabled();
+  await expect(pauseBtn).toHaveText('暂停');
   pauseEvent('runState', 4, { state: 'paused' });
-  await status.getByRole('button', { name: zh.runtime.stopAfterRun, exact: true }).click();
+  await expect(stopAfterBtn).toHaveText(zh.runtime.stopAfterRun);
+  await stopAfterBtn.click();
   await expect(status.getByRole('button', { name: zh.runtime.controlPending })).toBeDisabled();
   await expect.poll(() => controls.length).toBe(3);
   expect(controls[2]).toEqual({ instanceId, nativeTaskId: 5, enabled: true });
-  await expect(status.getByText('已暂停', { exact: true })).toBeVisible();
+  await expect(status.getByRole('status').getByText('已暂停', { exact: true }).first()).toBeVisible();
   pauseEvent('runOptions', 5, { stopAfterRun: true });
-  const cancelStop = status.getByRole('button', { name: zh.runtime.cancelStopAfterRun, exact: true });
-  await expect(cancelStop).toHaveAttribute('aria-pressed', 'true');
-  await cancelStop.click();
+  await expect(stopAfterBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(stopAfterBtn).toContainText(zh.runtime.cancelStopAfterRun);
+  await expect(status.getByTestId('runtime-stop-after-run-badge')).toHaveText('已预约');
+  await stopAfterBtn.click();
   await expect.poll(() => controls.length).toBe(4);
   expect(controls[3]).toEqual({ instanceId, nativeTaskId: 5, enabled: false });
   pauseEvent('runOptions', 6, { stopAfterRun: false });
-  await expect(status.getByRole('button', { name: zh.runtime.stopAfterRun, exact: true })).toBeEnabled();
+  await expect(stopAfterBtn).toBeEnabled();
+  await expect(stopAfterBtn).toHaveText(zh.runtime.stopAfterRun);
   pauseEvent('finished', 7, { status: 'stopped', reason: 'cancelled', details: {} });
-  await expect(status.getByRole('button')).toHaveCount(0);
+  await expect(pauseBtn).toHaveCount(0);
+  await expect(stopAfterBtn).toHaveCount(0);
+  await expect(status.getByTestId('runtime-status-dismiss-btn')).toBeVisible();
   pauseEvent('runState', 8, { state: 'running' });
   await expect(status.getByText('已停止', { exact: true })).toBeVisible();
   await page.evaluate(() => Reflect.deleteProperty(window, '__TAURI_INTERNALS__'));
@@ -378,17 +395,19 @@ test('production event batches render localized runtime state through MXU WebSoc
   failureEvent('started', 1, { taskId: '权限错误测试', mode: 'Battle' });
   const failureMessage = 'Accessibility input permission unavailable; reconnect before starting\n<img src=x onerror=alert(1)>\n' + 'x'.repeat(4200);
   failureEvent('finished', 2, { status: 'failed', reason: 'execution_error', details: { message: failureMessage } });
-  const disclosure = status.locator('details').filter({ has: page.locator('summary', { hasText: zh.runtime.errorDetails }) });
-  await expect(disclosure.locator('p')).toBeHidden();
-  await disclosure.locator('summary').click();
-  await expect(disclosure.locator('p')).toHaveText(failureMessage.slice(0, 4096));
-  await expect(disclosure.locator('img')).toHaveCount(0);
+  await expect(status.getByTestId('runtime-status-ai-review-btn')).toBeVisible();
+  await expect(reportToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(status.getByTestId('runtime-run-report-panel')).toHaveCount(0);
+  await reportToggle.click();
+  const failureAlert = status.getByTestId('runtime-run-report-panel').getByRole('alert');
+  await expect(failureAlert.locator('p')).toHaveText(failureMessage.slice(0, 4096));
+  await expect(failureAlert.locator('img')).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: 'test-results/fgaa-runtime-error-mobile.png', fullPage: true });
   send(JSON.stringify({ ...JSON.parse(event('started', 1, { taskId: '恢复后任务', mode: 'Battle' })),
     runId: '62345678-1234-1234-1234-123456789abc' }));
-  await expect(status.getByText(zh.runtime.errorDetails, { exact: true })).toHaveCount(0);
+  await expect(reportToggle).toHaveCount(0);
   await expect(status.getByText('运行中', { exact: true })).toBeVisible();
   const navigationEvent = (name: string, sequence: number, payload: object) => send(JSON.stringify({
     ...JSON.parse(event(name, sequence, payload)), runId: '72345678-1234-1234-1234-123456789abc',
@@ -409,10 +428,14 @@ test('production event batches render localized runtime state through MXU WebSoc
   const evidence = '<img src=x onerror=alert(1)>\n' + 'f'.repeat(4200);
   blockedEvent('finished', 2, { status: 'attention', reason: 'quest_unavailable', details: { evidence, navigationImage: 'a'.repeat(64) } });
   await expect(status.getByRole('status')).toContainText(zh.runtime.reasons.quest_unavailable);
-  const diagnostics = status.locator('details').filter({ has: page.locator('summary', { hasText: zh.runtime.navigationDetails }) });
-  await expect(diagnostics.locator('pre')).toBeHidden();
-  await diagnostics.locator('summary').first().click();
-  await expect(diagnostics.locator('pre')).toHaveText(JSON.stringify({reason:'quest_unavailable',evidence:evidence.slice(0,4096)},null,2));
+  const diagnostics = status.getByTestId('runtime-navigation-diagnostic-summary');
+  await expect(reportToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(diagnostics).toHaveCount(0);
+  await reportToggle.click();
+  await expect(diagnostics).toBeVisible();
+  await expect(diagnostics).toContainText(zh.runtime.reasons.quest_unavailable);
+  await expect(diagnostics).toContainText(evidence.slice(0, 96));
+  await expect(diagnostics.getByTestId('runtime-copy-nav-diagnostic-btn')).toBeVisible();
   await expect(diagnostics.locator('img')).toHaveCount(0);
   await diagnostics.getByText(zh.runtime.navigationImage, { exact: true }).click();
   await expect(diagnostics.getByText(zh.runtime.navigationImageUnavailable, { exact: true })).toBeVisible();
@@ -424,9 +447,10 @@ test('production event batches render localized runtime state through MXU WebSoc
   await expect(diagnostics).toHaveCount(0);
   missingEvent('finished', 2, { status: 'attention', reason: 'navigation_resource_missing', details: {region:'cn',questId:93000002,phase:3} });
   await expect(status.getByRole('status')).toContainText(zh.runtime.reasons.navigation_resource_missing);
-  await expect(diagnostics.locator('pre')).toBeHidden();
-  await diagnostics.locator('summary').first().click();
-  await expect(diagnostics.locator('pre')).toContainText('93000002');
+  await expect(reportToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(diagnostics).toHaveCount(0);
+  await reportToggle.click();
+  await expect(diagnostics).toContainText('93000002');
   await page.screenshot({path:'test-results/fgaa-navigation-diagnostics-mobile.png',fullPage:true});
 
 });

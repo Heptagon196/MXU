@@ -18,7 +18,7 @@ const task = (mode: string): SelectedTask => ({
 });
 test('FGA and navigation modes expose launch values as per-task options while server lives in outer resource', () => {
   const pi = createFgaInterface();
-  assert.equal(pi.task.length, 9);
+  assert.equal(pi.task.length, 10);
   assert.deepEqual(
     pi.resource.map((r) => r.name),
     ['Cn', 'Jp', 'Jp BFGO', 'En', 'En BFGO', 'Tw', 'Kr'],
@@ -148,6 +148,44 @@ test('one full task snapshot retains independent launcher fields and battle data
   first.optionValues[taskOptionKey('Battle', 'server')] = { type: 'select', caseName: 'Jp' };
   assert.throws(() => fgaTaskOverride(first, pi), /server/);
 });
+test('FGAA.ClaimMailbox exposes claim_exchange_tickets switch defaulting to false and supports toggling on', () => {
+  const pi = createFgaInterface();
+  const def = pi.task.find((entry) => entry.name === 'FGAA.ClaimMailbox');
+  assert.ok(def, 'missing FGAA.ClaimMailbox task definition');
+  assert.equal(def.entry, 'FGAA_ClaimMailbox');
+  assert.equal(def.label, '$tasks.modes.ClaimMailbox');
+  assert.equal(def.description, '$tasks.claimMailboxDetail');
+  assert.deepEqual(def.group, ['utility']);
+  assert.deepEqual(def.option, [taskOptionKey('ClaimMailbox', 'claim_exchange_tickets')]);
+
+  const opt = pi.option?.[taskOptionKey('ClaimMailbox', 'claim_exchange_tickets')];
+  assert.ok(opt && opt.type === 'switch', 'claim_exchange_tickets must be a switch option');
+  assert.equal(opt.default_case, 'No');
+
+  // Default (OFF): claim_exchange_tickets is false
+  const defaultTask = task('ClaimMailbox');
+  const defaultOut = JSON.parse(fgaTaskOverride(defaultTask, pi, undefined, undefined, undefined, 'Cn'));
+  assert.equal(defaultOut.length, 1);
+  assert.equal(defaultOut[0].FGAA_ClaimMailbox.custom_action, 'FGAA_RUN');
+  assert.equal(defaultOut[0].FGAA_ClaimMailbox.custom_action_param.mode, 'ClaimMailbox');
+  assert.equal(defaultOut[0].FGAA_ClaimMailbox.custom_action_param.server, 'Cn');
+  assert.deepEqual(defaultOut[0].FGAA_ClaimMailbox.custom_action_param.launcher, {
+    claim_exchange_tickets: false,
+  });
+
+  // Toggled ON: claim_exchange_tickets is true
+  const enabledTask = task('ClaimMailbox');
+  enabledTask.optionValues[taskOptionKey('ClaimMailbox', 'claim_exchange_tickets')] = {
+    type: 'switch',
+    value: true,
+  };
+  const enabledOut = JSON.parse(fgaTaskOverride(enabledTask, pi, undefined, undefined, undefined, 'Jp'));
+  assert.equal(enabledOut[0].FGAA_ClaimMailbox.custom_action_param.server, 'Jp');
+  assert.deepEqual(enabledOut[0].FGAA_ClaimMailbox.custom_action_param.launcher, {
+    claim_exchange_tickets: true,
+  });
+});
+
 test('missing configs and malformed launch numbers fail before execution', () => {
   assert.throws(() => fgaTaskOverride(task('Battle'), createFgaInterface()), /configuration/);
   const fp = task('FP');
@@ -155,4 +193,42 @@ test('missing configs and malformed launch numbers fail before execution', () =>
     fp.optionValues[taskOptionKey('FP', 'fp_limit')] = { type: 'input', values: { value } };
     assert.throws(() => fgaTaskOverride(fp, createFgaInterface()));
   }
+});
+
+test('FP linkage, pure-MAA CEBomb, and ServantLevel with Chaldea target Servant & Grail serialize cleanly', () => {
+  const pi = createFgaInterface();
+  const fp = task('FP');
+  fp.optionValues[taskOptionKey('FP', 'fp_auto_ce_bomb')] = { type: 'switch', value: true };
+  fp.optionValues[taskOptionKey('FP', 'fp_ce_bomb_target_rarity')] = { type: 'input', values: { value: '2' } };
+  fp.optionValues[taskOptionKey('FP', 'fp_auto_servant_level')] = { type: 'switch', value: true };
+  fp.optionValues[taskOptionKey('FP', 'fp_target_servant_id')] = { type: 'input', values: { value: '106500' } };
+  fp.optionValues[taskOptionKey('FP', 'fp_target_servant_name')] = { type: 'input', values: { value: '领主洛格雷丝' } };
+  fp.optionValues[taskOptionKey('FP', 'fp_servant_target_level')] = { type: 'input', values: { value: '120' } };
+  fp.optionValues[taskOptionKey('FP', 'fp_servant_grail_mode')] = { type: 'select', caseName: 'perform' };
+  fp.optionValues[taskOptionKey('FP', 'fp_servant_max_grails')] = { type: 'input', values: { value: '5' } };
+
+  const fpOut = JSON.parse(fgaTaskOverride(fp, pi, undefined, undefined, undefined, 'Cn'))[0].FGAA_FP.custom_action_param;
+  assert.equal(fpOut.mode, 'FP');
+  assert.equal(fpOut.launcher.fp_auto_ce_bomb, true);
+  assert.equal(fpOut.launcher.fp_ce_bomb_target_rarity, 2);
+  assert.equal(fpOut.launcher.fp_auto_servant_level, true);
+  assert.equal(fpOut.launcher.fp_target_servant_id, 106500);
+  assert.equal(fpOut.launcher.fp_target_servant_name, '领主洛格雷丝');
+  assert.equal(fpOut.launcher.fp_servant_target_level, 120);
+  assert.equal(fpOut.launcher.fp_servant_grail_mode, 'perform');
+  assert.equal(fpOut.launcher.fp_servant_max_grails, 5);
+
+  const svt = task('ServantLevel');
+  svt.optionValues[taskOptionKey('ServantLevel', 'level_target_servant_id')] = { type: 'input', values: { value: '106500' } };
+  svt.optionValues[taskOptionKey('ServantLevel', 'level_target_servant_name')] = { type: 'input', values: { value: '领主洛格雷丝' } };
+  svt.optionValues[taskOptionKey('ServantLevel', 'level_target_level')] = { type: 'input', values: { value: '120' } };
+  svt.optionValues[taskOptionKey('ServantLevel', 'level_redirect_servant_grail')] = { type: 'switch', value: true };
+  svt.optionValues[taskOptionKey('ServantLevel', 'level_perform_servant_grail')] = { type: 'switch', value: true };
+  svt.optionValues[taskOptionKey('ServantLevel', 'level_max_grails')] = { type: 'input', values: { value: '5' } };
+
+  const svtOut = JSON.parse(fgaTaskOverride(svt, pi, undefined, undefined, undefined, 'Cn'))[0].FGAA_ServantLevel.custom_action_param;
+  assert.equal(svtOut.mode, 'ServantLevel');
+  assert.equal(svtOut.launcher.level_target_servant_id, 106500);
+  assert.equal(svtOut.launcher.level_perform_servant_grail, true);
+  assert.equal(svtOut.launcher.level_max_grails, 5);
 });

@@ -1,4 +1,14 @@
-import { useState, useCallback, useRef, useEffect, Suspense, lazy, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useState,
+  useCallback,
+  useRef,
+  useEffect,
+  Suspense,
+  lazy,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { resolveThemeMode } from '@/themes';
 import {
@@ -46,14 +56,25 @@ const LazyRecentlyClosedPanel = lazy(async () => {
   return { default: module.RecentlyClosedPanel };
 });
 
+/**
+ * Marks whether TabBar is hosted inside FGAA's ProductShell, which already owns
+ * the single top-level Settings tab and unified BackgroundUpdateTopBarButton.
+ */
+export const ProductShellHostContext = createContext(false);
+
 export function TabBar({
   orientation = 'horizontal',
   leading,
+  hostedInProductShell,
 }: {
   orientation?: 'horizontal' | 'vertical';
   leading?: ReactNode;
+  hostedInProductShell?: boolean;
 }) {
   const { t } = useTranslation();
+  const isAndroid = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
+  const contextHostedInProductShell = useContext(ProductShellHostContext);
+  const inProductShell = hostedInProductShell ?? contextHostedInProductShell;
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [closeConfirm, setCloseConfirm] = useState<CloseConfirmData>(null);
@@ -278,6 +299,17 @@ export function TabBar({
             setEditName(instanceName);
           },
         },
+        ...(!isAndroid
+          ? [
+              {
+                id: 'dashboard-view',
+                label: t('dashboard.toggle'),
+                icon: LayoutGrid,
+                onClick: () =>
+                  setCurrentPage(currentPage === 'dashboard' ? 'main' : 'dashboard'),
+              },
+            ]
+          : []),
         { id: 'divider-1', label: '', divider: true },
         {
           id: 'move-left',
@@ -355,6 +387,9 @@ export function TabBar({
       projectInterface,
       confirmBeforeDelete,
       startTabCloseAnimation,
+      currentPage,
+      setCurrentPage,
+      isAndroid,
     ],
   );
 
@@ -611,50 +646,53 @@ export function TabBar({
 
       {/* 工具按钮 */}
       <div data-skin-slot="tabs-tools" className="flex items-center gap-1 px-2">
-        {/* 更新通知图标 - 有更新、正在下载或有错误时显示 */}
-        {(updateInfo?.hasUpdate || updateInfo?.errorCode || downloadStatus === 'downloading') && (
-          <button
-            ref={bellButtonRef}
-            onClick={() => setShowUpdatePanel(!showUpdatePanel)}
-            className={clsx(
-              'relative p-2 rounded-md transition-colors',
-              showUpdatePanel ? 'bg-accent/10' : 'hover:bg-bg-hover',
-            )}
-            title={
-              updateInfo?.hasUpdate
-                ? t('mirrorChyan.newVersion')
-                : updateInfo?.errorCode
-                  ? t('mirrorChyan.checkFailed')
-                  : t('mirrorChyan.newVersion')
-            }
-          >
-            <Bell
+        {/* 更新通知图标 - 仅独立 MXU 模式显示；ProductShell 宿主下统一由顶栏 BackgroundUpdateTopBarButton 承接 */}
+        {!inProductShell &&
+          (updateInfo?.hasUpdate || updateInfo?.errorCode || downloadStatus === 'downloading') && (
+            <button
+              type="button"
+              ref={bellButtonRef}
+              onClick={() => setShowUpdatePanel(!showUpdatePanel)}
               className={clsx(
-                'w-4 h-4',
-                // 有错误码时用 warning 色，否则用 accent 色
-                updateInfo?.errorCode ? 'text-warning' : 'text-accent',
-                !showUpdatePanel && 'animate-bell-shake',
+                'relative p-2 rounded-md transition-colors',
+                showUpdatePanel ? 'bg-accent/10' : 'hover:bg-bg-hover',
               )}
-            />
-            {rail && (
-              <span>
-                {t(updateInfo?.errorCode ? 'mirrorChyan.checkFailed' : 'mirrorChyan.newVersion')}
-              </span>
-            )}
-            {!showUpdatePanel && (
-              <span
+              title={
+                updateInfo?.hasUpdate
+                  ? t('mirrorChyan.newVersion')
+                  : updateInfo?.errorCode
+                    ? t('mirrorChyan.checkFailed')
+                    : t('mirrorChyan.newVersion')
+              }
+            >
+              <Bell
                 className={clsx(
-                  'absolute top-1 right-1 w-2 h-2 rounded-full animate-pulse',
-                  // 有更新用 error 色（紧急），仅有错误用 warning 色（提示）
-                  updateInfo?.hasUpdate ? 'bg-error' : 'bg-warning',
+                  'w-4 h-4',
+                  // 有错误码时用 warning 色，否则用 accent 色
+                  updateInfo?.errorCode ? 'text-warning' : 'text-accent',
+                  !showUpdatePanel && 'animate-bell-shake',
                 )}
               />
-            )}
-          </button>
-        )}
+              {rail && (
+                <span>
+                  {t(updateInfo?.errorCode ? 'mirrorChyan.checkFailed' : 'mirrorChyan.newVersion')}
+                </span>
+              )}
+              {!showUpdatePanel && (
+                <span
+                  className={clsx(
+                    'absolute top-1 right-1 w-2 h-2 rounded-full animate-pulse',
+                    // 有更新用 error 色（紧急），仅有错误用 warning 色（提示）
+                    updateInfo?.hasUpdate ? 'bg-error' : 'bg-warning',
+                  )}
+                />
+              )}
+            </button>
+          )}
         {/* 最近关闭按钮 - 仅在有记录时显示 */}
         {recentlyClosed.length > 0 && (
           <button
+            type="button"
             ref={recentlyClosedButtonRef}
             onClick={() => setShowRecentlyClosedPanel(!showRecentlyClosedPanel)}
             className={clsx(
@@ -669,14 +707,21 @@ export function TabBar({
             {rail && <span>{t('recentlyClosed.title')}</span>}
           </button>
         )}
-        {!('__FGAA_ANDROID__' in window) && (
-          <button {...pageButtonProps('dashboard')} title={t('dashboard.toggle')}>
-            <LayoutGrid className="w-4 h-4" />
-            {rail && <span>{t('dashboard.title')}</span>}
-          </button>
-        )}
-        {!('__FGAA_ANDROID__' in window) && (
+        {/* 中控台按钮 - 单实例时隐藏顶栏入口（仍可通过标签右键菜单进入），多实例或已在中控台时显示 */}
+        {!isAndroid &&
+          (instances.length > 1 || currentPage === 'dashboard') && (
+            <button
+              {...pageButtonProps('dashboard')}
+              data-testid="tabbar-dashboard-btn"
+              title={t('dashboard.toggle')}
+            >
+              <LayoutGrid className="w-4 h-4" />
+              {rail && <span>{t('dashboard.title')}</span>}
+            </button>
+          )}
+        {!isAndroid && (
           <button
+            type="button"
             onClick={toggleTheme}
             className="p-2 rounded-md hover:bg-bg-hover transition-colors"
             title={
@@ -701,8 +746,13 @@ export function TabBar({
             )}
           </button>
         )}
-        {!('__FGAA_ANDROID__' in window) && (
-          <button {...pageButtonProps('settings')} title={t('titleBar.settings')}>
+        {/* 设置按钮 - 仅独立 MXU 模式显示；ProductShell 宿主下统一由顶栏「全局设置」承接 */}
+        {!inProductShell && !isAndroid && (
+          <button
+            {...pageButtonProps('settings')}
+            data-testid="tabbar-settings-btn"
+            title={t('titleBar.settings')}
+          >
             <Settings className="w-4 h-4" />
             {rail && <span>{t('titleBar.settings')}</span>}
           </button>
@@ -715,7 +765,7 @@ export function TabBar({
       )}
 
       {/* 更新面板 */}
-      {showUpdatePanel && (
+      {!inProductShell && showUpdatePanel && (
         <Suspense fallback={null}>
           <LazyUpdatePanel onClose={() => setShowUpdatePanel(false)} anchorRef={bellButtonRef} />
         </Suspense>

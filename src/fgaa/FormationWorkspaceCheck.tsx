@@ -1,13 +1,5 @@
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  runLinearPlanOnKernel,
-  runMedusaConditionalBranchesOnKernel,
-  type LinearDriverResult,
-  type MedusaBranchKernelReport,
-} from './laplace/battleIrDriver';
-import { chaldeaBuildBattleBundle } from './laplace/laplaceWorkerClient';
-import { useBattleSessionStore } from './laplace/useBattleSessionStore';
+import type { TFunction } from 'i18next';
 import type { Formation } from './formation';
 import type { ChaldeaRegion } from './chaldeaConfig';
 import type { ConditionalBattlePlan } from './conditionalBattle';
@@ -20,6 +12,108 @@ import type {
   WorkspaceCheckReport,
 } from './partyWorkspace';
 import { StressTestPanel } from './StressTestPanel';
+
+const KNOWN_SKILL_PLAN_ERROR_KEYS = new Set([
+  'commandTooLong',
+  'incompleteCommand',
+  'invalidSlot',
+  'incompleteTarget',
+  'invalidTarget',
+  'invalidAttack',
+]);
+
+export function formatSkillPlanError(error: string, t: TFunction<'fgaa'>): string {
+  if (error.startsWith('unknownCommand:')) {
+    const token = error.slice('unknownCommand:'.length);
+    return t('formation.workspace.turns.skillPlanErrors.unknownCommand', { token });
+  }
+  if (KNOWN_SKILL_PLAN_ERROR_KEYS.has(error)) {
+    return t(`formation.workspace.turns.skillPlanErrors.${error}`);
+  }
+  return error;
+}
+
+export function formatWorkspaceIssueTitle(
+  issue: Pick<WorkspaceCheckIssue, 'code'>,
+  t: TFunction<'fgaa'>,
+): string {
+  if (issue.code.startsWith('cost_unknown:')) {
+    const reason = issue.code.slice('cost_unknown:'.length);
+    const reasonLabel = t(`formation.cost.reasons.${reason}`, { defaultValue: '' });
+    const base = t('formation.workspace.check.issueCodes.cost_unknown');
+    return reasonLabel ? `${base}（${reasonLabel}）` : base;
+  }
+  return t(`formation.workspace.check.issueCodes.${issue.code}`, {
+    defaultValue: issue.code,
+  });
+}
+
+function formatGuardReason(raw: string, t: TFunction<'fgaa'>): string {
+  const colonIdx = raw.indexOf(':');
+  if (colonIdx > 0) {
+    const prefix = raw.slice(0, colonIdx);
+    const suffix = raw.slice(colonIdx + 1);
+    const prefixText = t(`formation.workspace.check.guardReasons.${prefix}`, {
+      defaultValue: prefix,
+    });
+    const suffixIssue = t(`formation.workspace.check.issueCodes.${suffix}`, {
+      defaultValue: '',
+    });
+    return suffixIssue ? `${prefixText}：${suffixIssue}` : `${prefixText}（${suffix}）`;
+  }
+  return t(`formation.workspace.check.guardReasons.${raw}`, { defaultValue: raw });
+}
+
+export function formatWorkspaceIssueDetail(
+  issue: Pick<WorkspaceCheckIssue, 'code' | 'detail'>,
+  t: TFunction<'fgaa'>,
+): string | null {
+  const detail = issue.detail?.trim();
+  if (!detail) return null;
+
+  if (issue.code === 'party_cost_over_limit') {
+    return t('formation.cost.overLimit', { overflow: detail });
+  }
+
+  if (issue.code === 'invalid_skill_command') {
+    return formatSkillPlanError(detail, t);
+  }
+
+  if (issue.code === 'runtime_unsupported_guard') {
+    return detail
+      .split(',')
+      .map((part) => formatGuardReason(part.trim(), t))
+      .filter(Boolean)
+      .join('；');
+  }
+
+  const waveTurnStep = /^W(\d+)\s+T(\d+)\s+#(\d+)$/.exec(detail);
+  if (waveTurnStep) {
+    return t('formation.workspace.turns.stepHeader', {
+      wave: Number(waveTurnStep[1]),
+      turn: Number(waveTurnStep[2]),
+      step: Number(waveTurnStep[3]),
+    });
+  }
+
+  const slotOnly = /^slot\s+(\d+)$/i.exec(detail);
+  if (slotOnly) {
+    return t('formation.position', { number: Number(slotOnly[1]) });
+  }
+
+  const costUnknownDetail = /^slot\s+(\d+)\s*·\s*(servant|craftEssence|mysticCode|commandCode)\s+#(\d+)$/i.exec(
+    detail,
+  );
+  if (costUnknownDetail) {
+    const slotNum = Number(costUnknownDetail[1]);
+    const kindKey = costUnknownDetail[2];
+    return `${t('formation.position', { number: slotNum })} · ${t(`catalog.kinds.${kindKey}`, {
+      defaultValue: kindKey,
+    })}`;
+  }
+
+  return detail;
+}
 
 export function FormationWorkspaceCheck({
   report,
@@ -47,49 +141,6 @@ export function FormationWorkspaceCheck({
   onApplyConditionalBattle?: (nextPlan: ConditionalBattlePlan) => void;
 }) {
   const { t } = useTranslation('fgaa');
-  const sessionStore = useBattleSessionStore();
-  const [simBusy, setSimBusy] = useState(false);
-  const [simError, setSimError] = useState<string | null>(null);
-  const [linearResult, setLinearResult] = useState<LinearDriverResult | null>(null);
-  const [medusaReports, setMedusaReports] = useState<MedusaBranchKernelReport[] | null>(null);
-
-  const runHeadlessCheck = async () => {
-    if (!formation) return;
-    setSimBusy(true);
-    setSimError(null);
-    try {
-      const effectiveQuest = questRef ?? sessionStore.questRef ?? { questId: 93000001, phase: 3 };
-      const bundle =
-        sessionStore.bundle ??
-        (await chaldeaBuildBattleBundle({
-          region,
-          formation,
-          questRef: effectiveQuest,
-        }));
-      if (skillCommand && skillCommand.trim()) {
-        const res = await runLinearPlanOnKernel({
-          bundle,
-          formation,
-          command: skillCommand,
-        });
-        setLinearResult(res);
-        sessionStore.hydrateExternalSnapshot({
-          sessionId: res.sessionId,
-          snapshot: res.finalSnapshot,
-          formation,
-          questRef: effectiveQuest,
-          region,
-        });
-      } else {
-        const reps = await runMedusaConditionalBranchesOnKernel({ bundle });
-        setMedusaReports(reps);
-      }
-    } catch (reason) {
-      setSimError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setSimBusy(false);
-    }
-  };
 
   const renderSection = (title: string, items: WorkspaceCheckIssue[], isAlert: boolean) => (
     <section className="formation-panel">
@@ -98,19 +149,23 @@ export function FormationWorkspaceCheck({
         <p className="formation-muted">{t('formation.workspace.check.allClear')}</p>
       ) : (
         <ul className="formation-check-list" role={isAlert ? 'alert' : undefined}>
-          {items.map((issue, index) => (
-            <li key={`${issue.code}:${index}`} className="formation-ce-item">
-              <span>
-                <strong>{issue.code}</strong>
-                {issue.detail && <span className="formation-muted"> · {issue.detail}</span>}
-              </span>
-              {issue.jump && (
-                <button type="button" onClick={() => onJump(issue.jump!)}>
-                  {t('formation.workspace.check.jumpToIssue')}
-                </button>
-              )}
-            </li>
-          ))}
+          {items.map((issue, index) => {
+            const titleText = formatWorkspaceIssueTitle(issue, t);
+            const detailText = formatWorkspaceIssueDetail(issue, t);
+            return (
+              <li key={`${issue.code}:${index}`} className="formation-ce-item">
+                <span>
+                  <strong>{titleText}</strong>
+                  {detailText && <span className="formation-muted"> · {detailText}</span>}
+                </span>
+                {issue.jump && (
+                  <button type="button" onClick={() => onJump(issue.jump!)}>
+                    {t('formation.workspace.check.jumpToIssue')}
+                  </button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>
@@ -178,38 +233,6 @@ export function FormationWorkspaceCheck({
           onReplayCounterexample={onReplayCounterexample}
           onApplyConditionalBattle={onApplyConditionalBattle}
         />
-      )}
-
-      {formation && (
-        <section className="formation-panel" data-testid="workspace-check-kernel-section">
-          <h3>{t('laplace.cond.kernelSimTitle')}</h3>
-          <button type="button" disabled={simBusy} onClick={() => void runHeadlessCheck()}>
-            {simBusy ? t('laplace.cond.running') : t('laplace.cond.runBranchSim')}
-          </button>
-          {simError && (
-            <p role="alert" className="formation-warning">
-              {simError}
-            </p>
-          )}
-          {linearResult && (
-            <div className="formation-muted" role="status">
-              {linearResult.won ? 'Battle Win' : linearResult.failed ? 'Failed' : 'Completed'} ·{' '}
-              {linearResult.stepsExecuted} steps ·{' '}
-              {linearResult.waveSummaries
-                .map((w) => `W${w.wave}T${w.turn}: ${w.lowDamage.toLocaleString()} DMG / +${w.npGain.toFixed(1)}% NP`)
-                .join(' | ')}
-            </div>
-          )}
-          {medusaReports && (
-            <ul className="formation-diff-list">
-              {medusaReports.map((r) => (
-                <li key={r.scenarioId}>
-                  <strong>{r.label}</strong>: DMG {r.result.lowDamage.toLocaleString()} · NP +{r.result.npGain.toFixed(2)}%
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
       )}
     </div>
   );

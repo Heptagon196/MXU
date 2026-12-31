@@ -5,7 +5,6 @@ pub mod collections;
 pub mod discussions;
 pub mod github;
 pub mod localization;
-pub mod navigation;
 pub mod skills;
 
 #[cfg(test)]

@@ -465,6 +465,13 @@ test('P4-3 full UI flow: flame bar, liquidity guard & relaxation, Pareto compari
     },
   });
 
+  // H-P0-4: Run breakdown flame bar lives inside the collapsible run report panel (collapsed by default)
+  const reportToggle = page.getByTestId('runtime-report-toggle-btn');
+  await expect(reportToggle).toBeVisible();
+  await expect(reportToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('fgaa-run-breakdown-flame-bar')).toHaveCount(0);
+  await reportToggle.click();
+
   const flameBar = page.getByTestId('fgaa-run-breakdown-flame-bar');
   await expect(flameBar).toBeVisible();
   await expect(page.getByTestId('fgaa-flame-contaminated-badge')).toBeVisible();
@@ -481,7 +488,10 @@ test('P4-3 full UI flow: flame bar, liquidity guard & relaxation, Pareto compari
   // (b) FormationSupportFilter -> SupportLiquidityBar (>=15 draws + relaxation)
   // =========================================================================
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
+  // B-P0-2: Pareto comparison entry lives inside the list "More" menu
+  await page.getByTestId('battle-library-list-more-btn').click();
   await expect(page.getByTestId('battle-library-pareto-btn')).toBeVisible();
+  await page.keyboard.press('Escape');
 
   await page.getByRole('button', { name: '全屏编辑编队', exact: true }).click();
   const formationDialog = page.locator('.fgaa-formation');
@@ -493,6 +503,12 @@ test('P4-3 full UI flow: flame bar, liquidity guard & relaxation, Pareto compari
   await expect(liqBar).toBeVisible();
   await expect(liqBar).toHaveAttribute('data-status', 'ready');
   await expect(page.getByTestId('support-liquidity-hit-rate')).toContainText('%');
+  // H-P1-4: Secondary liquidity breakdown metrics (including cached reuse) start collapsed
+  const liqDetailsToggle = page.getByTestId('support-liquidity-details-toggle');
+  await expect(liqDetailsToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('support-liquidity-reuse-note')).toHaveCount(0);
+  await liqDetailsToggle.click();
+  await expect(liqDetailsToggle).toHaveAttribute('aria-expanded', 'true');
   await expect(page.getByTestId('support-liquidity-reuse-note')).toContainText('缓存复用');
 
   // Expand relaxation suggestions & manually apply minNpLevel relaxation
@@ -514,6 +530,7 @@ test('P4-3 full UI flow: flame bar, liquidity guard & relaxation, Pareto compari
   // =========================================================================
   // (c) BattleLibraryPage -> ParetoComparisonModal (6-bonus vs 5-bonus vs dominated + estimated)
   // =========================================================================
+  await page.getByTestId('battle-library-list-more-btn').click();
   await page.getByTestId('battle-library-pareto-btn').click();
   const paretoModal = page.getByTestId('fgaa-pareto-modal');
   await expect(paretoModal).toBeVisible();
@@ -540,10 +557,15 @@ test('P4-3 full UI flow: flame bar, liquidity guard & relaxation, Pareto compari
   await expect(paretoModal).toHaveCount(0);
 
   // =========================================================================
-  // (d) Settings -> Data & Privacy one-click clear + ConfirmDialog
+  // (d) Settings -> Maintenance -> Data & Privacy one-click clear + ConfirmDialog
   // =========================================================================
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
-  await page.getByRole('button', { name: /数据与隐私/ }).first().click();
+  await page
+    .locator('#fgaa-page-settings')
+    .getByRole('navigation', { name: '设置', exact: true })
+    .getByRole('button', { name: '下载与维护', exact: true })
+    .click();
+  await page.locator('#settings-sub-fgaa-privacy').click();
   const privacyPane = page.getByTestId('fgaa-data-privacy-settings');
   await expect(privacyPane).toBeVisible();
   await expect(page.getByTestId('privacy-stat-runs')).not.toHaveText('0');

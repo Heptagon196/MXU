@@ -135,6 +135,8 @@ export default {
     accentHoverColor: '悬停色',
     accentLightColor: '浅色背景',
     accentLightDarkColor: '深色背景',
+    accentDerivedColors: '自定义衍生色',
+    accentDerivedAutoHint: '悬停色与浅/深底色将按主色自动生成，需要时可展开微调',
     accentColorConfig: '颜色配置',
     accentPreview: '预览效果',
     accentPreviewMainButton: '主要按钮',
@@ -178,6 +180,10 @@ export default {
     resetWindowLayoutHint: '将窗口大小恢复为默认值，并居中显示',
     autoClearLogsOnLaunch: '自动清理运行日志',
     autoClearLogsOnLaunchHint: '每次启动项目时，自动清理运行日志与调试文件',
+    generalStartupGroup: '启动与窗口托盘',
+    generalBehaviorGroup: '日常行为与安全',
+    generalAdvancedTitle: '界面预览、帧率与窗口',
+    generalAdvancedSubtitle: '任务选项预览、实时截图帧率、多开检测与窗口布局重置',
   },
 
   // 特殊任务
@@ -549,6 +555,7 @@ export default {
       fps1: '每秒 1 帧',
       every5s: '5 秒一帧',
       every30s: '30 秒一帧',
+      compactHint: '仅影响画面预览流畅度，不影响刷本速度',
     },
   },
 
@@ -726,7 +733,7 @@ export default {
   // 新用户引导
   onboarding: {
     title: '连接设备',
-    message: '在右侧「连接设置」面板中选择设备并加载资源，完成后即可开始运行任务。',
+    message: '在右侧「连接设置」面板中选择设备并确认游戏区服，完成后即可开始运行任务。',
     addTaskTitle: '添加任务',
     addTaskMessage: '点击这里浏览可用任务，将需要执行的任务添加到列表中。',
     tabBarTitle: '管理多个配置',
@@ -763,6 +770,9 @@ export default {
     alignRight: '靠右排列',
     zoomIn: '放大',
     zoomOut: '缩小',
+    viewOptions: '视图选项',
+    zoomLabel: '卡片缩放',
+    zoomReset: '重置',
   },
 
   // 最近关闭

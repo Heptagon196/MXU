@@ -1373,12 +1373,6 @@ fn spawn_agent_exit_watcher(
                         "exit_status": status,
                     });
                     crate::avatar_vision_ota::unpin_run(&format!("agent:{instance_id}"));
-                    if let Ok(nav_root) = crate::navigation_packs::nav_root_dir() {
-                        let _ = crate::navigation_packs::leases::release_lease(
-                            &nav_root,
-                            &format!("agent-{instance_id}"),
-                        );
-                    }
                     emit_callback_event(
                         &app,
                         &instance_id,
@@ -1574,17 +1568,22 @@ async fn start_single_agent(
             cmd.env("FGAA_AVATAR_VISION_BUNDLED_DIR", bundled_dir);
         }
 
-        // Phase 4 P4-6c Unified Navigation Storage Root handoff (alongside FGAA_AVATAR_VISION_DIR).
-        if let Ok(app_data_dir) = super::utils::get_app_data_dir() {
-            let nav_ota_dir = crate::navigation_packs::resolve_ota_dir_with_migration(&app_data_dir);
-            let nav_root = crate::navigation_packs::nav_root_from_app_data(&app_data_dir);
+        // Inject local Chaldea data root & Atlas per-region map data root for OCR hierarchical quest navigation.
+        if let Ok(chaldea_dir) = crate::chaldea_data::chaldea_root_dir_readonly() {
             info!(
-                "[agent#{}] Injecting FGAA_NAVIGATION_ROOT={}",
+                "[agent#{}] Injecting FGAA_CHALDEA_DATA_DIR={}",
                 agent_index,
-                nav_root.display()
+                chaldea_dir.display()
             );
-            cmd.env("FGAA_NAVIGATION_ROOT", &nav_root);
-            cmd.env("FGAA_NAVIGATION_OTA_DIR", &nav_ota_dir);
+            cmd.env("FGAA_CHALDEA_DATA_DIR", &chaldea_dir);
+        }
+        if let Ok(atlas_map_dir) = crate::atlas_map_data::atlas_map_root_dir_readonly() {
+            info!(
+                "[agent#{}] Injecting FGAA_ATLAS_MAP_DATA_DIR={}",
+                agent_index,
+                atlas_map_dir.display()
+            );
+            cmd.env("FGAA_ATLAS_MAP_DATA_DIR", &atlas_map_dir);
         }
 
         // PI v2.5.0: 仅允许注入 PI_* 环境变量，避免覆盖宿主进程关键环境。
@@ -1900,21 +1899,12 @@ pub async fn start_tasks_impl(
             );
             let pi_envs = Arc::new(pi_envs);
 
-            // Pin the active Avatar Vision OTA version and acquire a disk lease for the active
-            // Navigation catalog/packs for the lifetime of this desktop agent run.
+            // Pin the active Avatar Vision OTA version for the lifetime of this desktop agent run.
             let avatar_pin_key = format!("agent:{instance_id}");
-            let nav_lease_run_id = format!("agent-{instance_id}");
             if let Ok(app_data_dir) = super::utils::get_app_data_dir() {
                 let _ = crate::avatar_vision_ota::pin_run(
                     &crate::avatar_vision_ota::avatar_vision_root(&app_data_dir),
                     &avatar_pin_key,
-                );
-                let _ = crate::navigation_packs::resolve_ota_dir_with_migration(&app_data_dir);
-                let nav_root = crate::navigation_packs::nav_root_from_app_data(&app_data_dir);
-                let _ = crate::navigation_packs::leases::acquire_lease(
-                    &nav_root,
-                    &nav_lease_run_id,
-                    None,
                 );
             }
 
@@ -1964,12 +1954,6 @@ pub async fn start_tasks_impl(
                             let _ = child.wait();
                         }
                         crate::avatar_vision_ota::unpin_run(&avatar_pin_key);
-                        if let Ok(nav_root) = crate::navigation_packs::nav_root_dir() {
-                            let _ = crate::navigation_packs::leases::release_lease(
-                                &nav_root,
-                                &nav_lease_run_id,
-                            );
-                        }
                         return Err(format!("Agent start failed: {}", e));
                     }
                 }
@@ -1994,12 +1978,6 @@ pub async fn start_tasks_impl(
             if !attached {
                 stop_agent_resources(new_clients, new_children);
                 crate::avatar_vision_ota::unpin_run(&avatar_pin_key);
-                if let Ok(nav_root) = crate::navigation_packs::nav_root_dir() {
-                    let _ = crate::navigation_packs::leases::release_lease(
-                        &nav_root,
-                        &nav_lease_run_id,
-                    );
-                }
                 return Err("INSTANCE_REPLACED".to_string());
             }
 
@@ -2238,12 +2216,6 @@ pub fn stop_agent_impl(maa_state: &Arc<MaaState>, instance_id: &str) -> Result<(
 
     stop_agent_resources(clients, children);
     crate::avatar_vision_ota::unpin_run(&format!("agent:{instance_id}"));
-    if let Ok(nav_root) = crate::navigation_packs::nav_root_dir() {
-        let _ = crate::navigation_packs::leases::release_lease(
-            &nav_root,
-            &format!("agent-{instance_id}"),
-        );
-    }
     Ok(())
 }
 

@@ -191,9 +191,6 @@ export function SandboxWorkspacePanel({
             <GitCompare className="h-3.5 w-3.5 text-accent" />
             <span>{t('ai.sandbox.workspaceHeader')}</span>
           </div>
-          <span className="rounded-full bg-bg-tertiary px-2 py-0.5 font-mono text-[11px] text-text-secondary">
-            {activeWorkspace.baselineVersion}
-          </span>
         </div>
 
         {workspaces.length > 1 && (
@@ -203,17 +200,31 @@ export function SandboxWorkspacePanel({
             onValueChange={setSelectedWorkspaceId}
             className="w-full"
           >
-            {workspaces.map((ws) => (
+            {workspaces.map((ws, idx) => (
               <option key={ws.workspaceId} value={ws.workspaceId}>
-                {`${ws.targetId} (${ws.candidates.length})`}
+                {t('ai.sandbox.workspaceOptionLabel', {
+                  index: idx + 1,
+                  count: ws.candidates.length,
+                })}
               </option>
             ))}
           </SelectInput>
         )}
 
-        <div className="text-[11px] text-text-secondary">
-          {t('ai.sandbox.targetLabel', { target: activeWorkspace.targetId })}
-        </div>
+        <details
+          data-testid="sandbox-workspace-tech-details"
+          className="rounded-lg border border-border/70 bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] text-text-secondary"
+        >
+          <summary className="cursor-pointer select-none font-medium text-text-secondary hover:text-text-primary">
+            {t('ai.sandbox.techDetails')}
+          </summary>
+          <div className="mt-1.5 space-y-0.5 font-mono text-[10px] text-text-muted break-all">
+            <div>{t('ai.sandbox.targetLabel', { target: activeWorkspace.targetId })}</div>
+            <div>
+              {t('ai.sandbox.baselineVersionLabel', { version: activeWorkspace.baselineVersion })}
+            </div>
+          </div>
+        </details>
       </div>
 
       {feedback && (
@@ -277,7 +288,7 @@ export function SandboxWorkspacePanel({
                   </div>
                 </div>
 
-                {/* Per-operation diff list */}
+                {/* Readable per-operation checklist (technical paths & JSON diffs folded below) */}
                 <div className="space-y-1.5">
                   {cand.operations.map((op) => {
                     const checked = selectedIds.includes(op.opId);
@@ -292,6 +303,29 @@ export function SandboxWorkspacePanel({
                           onChange={(e) => toggleOperation(cand, op, e.target.checked)}
                         />
                         <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="font-medium text-text-primary break-words">
+                            {op.label}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                {cand.operations.length > 0 && (
+                  <details
+                    data-testid={`sandbox-tech-details-${cand.candidateId}`}
+                    className="rounded-lg border border-border/70 bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] text-text-secondary"
+                  >
+                    <summary className="cursor-pointer select-none font-medium text-text-secondary hover:text-text-primary">
+                      {t('ai.sandbox.techDetails')}
+                    </summary>
+                    <div className="mt-2 space-y-2">
+                      {cand.operations.map((op) => (
+                        <div
+                          key={`tech-${op.opId}`}
+                          className="rounded-md border border-border/60 bg-bg-primary p-2 space-y-1"
+                        >
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-medium text-text-primary">{op.label}</span>
                             <span className="rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary">
@@ -316,10 +350,10 @@ export function SandboxWorkspacePanel({
                             </div>
                           )}
                         </div>
-                      </label>
-                    );
-                  })}
-                </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
 
                 {unmetDeps.length > 0 && (
                   <div
@@ -328,7 +362,9 @@ export function SandboxWorkspacePanel({
                   >
                     {t('ai.sandbox.missingDepWarning', {
                       count: unmetDeps.length,
-                      dep: unmetDeps[0].missingDepId,
+                      dep:
+                        cand.operations.find((o) => o.opId === unmetDeps[0].missingDepId)?.label ??
+                        unmetDeps[0].missingDepId,
                     })}
                   </div>
                 )}

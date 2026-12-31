@@ -33,6 +33,7 @@ export interface ServantTraitAdvancedSnapshot {
   scrollTop: number;
   expr: TraitExprNode | null;
   omitted: OmittedAdvancedFilter[];
+  initialEditorExpanded: boolean;
 }
 
 export interface ServantTraitFilterModalProps {
@@ -179,6 +180,7 @@ export function ServantTraitFilterModal({
       scrollTop,
       expr,
       omitted,
+      initialEditorExpanded: true,
     });
   };
 

@@ -94,36 +94,34 @@ class OverlayAppearanceTest {
                 "presetsTab": "预设任务",
                 "currentPageTab": "当前页面",
                 "start": "开始",
-                "cancel": "取消",
                 "close": "关闭",
-                "retry": "重试",
                 "openApp": "打开 FGAA",
-                "detecting": "识别中…",
-                "detectPage": "识别当前游戏页面",
-                "cancelDetection": "取消页面识别",
-                "manualChoose": "手动选择功能",
-                "chooseConfig": "选择要运行的配置",
-                "otherFunctions": "其他功能",
+                "detecting": "正在识别当前页面…",
                 "resetLimits": "重置限制",
-                "serverLabel": "游戏服务器",
-                "autoDetectedServer": "已自动识别",
                 "noPresets": "请先配置任务",
                 "noMatchingConfig": "没有匹配的配置",
-                "detectionConfirm": "请核对页面",
                 "startFailedTitle": "启动失败",
                 "configChanged": "配置已更新",
                 "launchFailedDetail": "启动异常",
-                "detectionFailed": "识别失败",
                 "invalidNumber": "请输入 %1${'$'}d 到 %2${'$'}d 之间的整数。",
                 "decreaseField": "减少 %1${'$'}s",
                 "increaseField": "增加 %1${'$'}s",
                 "clearSearch": "清空搜索",
-                "detectedFallback": "默认建议：战斗",
-                "unsupportedMode": "当前页面暂不支持",
+                "unsupportedMode": "暂不支持该页",
                 "serverMismatchTitle": "区服不一致",
                 "serverMismatchWarning": "预设为 %1${'$'}s，前台为 %2${'$'}s",
+                "serverMismatchConfirm": "确认跨区服启动",
                 "sqConfirmTitle": "确认使用圣晶石",
                 "sqConfirmWarning": "将消耗圣晶石恢复体力",
+                "sqConfirmAction": "确认消耗圣晶石",
+                "noSavedPresets": "暂无预设任务",
+                "preparing": "准备中…",
+                "serverChangedError": "前台区服已切换，请重开悬浮窗",
+                "foregroundLostError": "游戏已切离前台，请返回游戏后重试",
+                "capsuleResume": "继续",
+                "capsuleStopAfterRun": "局后停",
+                "capsuleStop": "停止",
+                "capsuleOpenApp": "主界面",
                 "startWithRuns": "开始 · %1${'$'}d 局",
                 "stopAfterRunPending": "正在应用本局后停…",
                 "noBattleConfigsHint": "当前区服暂无战斗配置",
@@ -134,21 +132,21 @@ class OverlayAppearanceTest {
                 "pause": "暂停",
                 "resume": "继续",
                 "pausePending": "等待确认…",
-                "stop": "停止任务",
-                "stopAfterRun": "本局后停止",
-                "cancelStopAfterRun": "取消本局后停止",
-                "stopAfterRunArmed": "本局后停止",
+                "stop": "停止",
+                "stopAfterRun": "本局结束后停止",
+                "cancelStopAfterRun": "取消局后停止",
+                "stopAfterRunArmed": "本局后停",
                 "runsLabel": "局数",
                 "refillsLabel": "吃果",
-                "ceDropsLabel": "礼装",
-                "remoteConnected": "PC 已连接",
+                "ceDropsLabel": "掉礼装",
+                "remoteConnected": "PC 远程连接中",
                 "remoteRoleObserver": "只读",
-                "remoteRoleTuner": "可调优",
+                "remoteRoleTuner": "可调参",
                 "remoteRoleOperator": "可控制",
                 "remoteDisconnectDesc": "点击断开",
+                "dragControls": "拖动运行控制",
                 "searchPlaceholder": "搜索配置…",
-                "noSearchResults": "无匹配结果",
-                "quickLaunch": "快速启动",
+                "noSearchResults": "没有匹配的配置",
                 "battleConfigs": "战斗配置",
                 "utilityModes": "其他工具",
                 "recentTag": "最近",
@@ -157,25 +155,43 @@ class OverlayAppearanceTest {
                 "detectedPrefix": "已识别",
                 "rescanPage": "重测",
                 "noExtraOptionsHint": "当前模式无需额外参数，点击开始即可运行。",
+                "moreConditions": "更多条件",
+                "otherToolsEntry": "其他工具（抽池/领礼物等）",
+                "refillShortLabels": {
+                  "none": "不吃",
+                  "Copper": "赤铜",
+                  "Bronze": "青铜",
+                  "Silver": "银果",
+                  "Gold": "金果",
+                  "SQ": "圣晶石"
+                },
+                "activePhases": {
+                  "battle": "战斗中",
+                  "support": "选助战",
+                  "navigation": "定位关卡",
+                  "ap_regen": "等待回体",
+                  "attention": "待处理",
+                  "next_run_ready": "准备下一局"
+                },
                 "servers": {
                   "Cn": "国服",
                   "Tw": "台服",
                   "Jp": "日服",
                   "Jp BFGO": "日服 BFGO",
-                  "En": "美服",
-                  "En BFGO": "美服 BFGO",
+                  "En": "国际服",
+                  "En BFGO": "国际服 BFGO",
                   "Kr": "韩服"
                 },
                 "modes": {
-                  "Battle": "自动刷本",
+                  "Battle": "刷本",
                   "FP": "友情点召唤",
-                  "Lottery": "无限池抽箱",
-                  "PresentBox": "礼物盒领取",
+                  "Lottery": "无限池",
+                  "PresentBox": "领取礼物",
                   "CEBomb": "礼装搓丸子",
-                  "ServantLevel": "从者强化",
-                  "SupportImageMaker": "助战截图采集",
-                  "Navigate": "副本导航",
-                  "StartGame": "启动游戏"
+                  "ServantLevel": "从者升级",
+                  "SupportImageMaker": "制作助战匹配图",
+                  "Navigate": "定位关卡",
+                  "StartGame": "开始游戏"
                 }
               }
             }
@@ -190,12 +206,154 @@ class OverlayAppearanceTest {
         assertEquals("减少 周回次数", parsed.strings.formatDecreaseField("周回次数"))
         assertEquals("增加 周回次数", parsed.strings.formatIncreaseField("周回次数"))
         assertEquals("清空搜索", parsed.strings.clearSearch)
-        assertEquals("默认建议：战斗", parsed.strings.detectedFallback)
         assertEquals("开始 · 10 局", parsed.strings.formatStartWithRuns(10))
+        // O-P2-3: Remote pill formatting, colloquial labels, search empty state, and dragControls sync
+        assertEquals("PC 远程连接中 · 可调参", parsed.strings.formatRemoteConnected("tuner"))
+        assertEquals("PC 远程连接中 · 只读", parsed.strings.formatRemoteConnected("observer"))
+        assertEquals("PC 远程连接中 · 可控制", parsed.strings.formatRemoteConnected("operator"))
+        assertEquals("PC 远程连接中", parsed.strings.formatRemoteConnected(""))
+        assertEquals("拖动运行控制", parsed.strings.dragControls)
+        assertEquals("没有匹配的配置", parsed.strings.noSearchResults)
+        assertEquals("吃果", parsed.strings.refillsLabel)
+        assertEquals("掉礼装", parsed.strings.ceDropsLabel)
+        assertEquals("礼装搓丸子", parsed.strings.modeDisplayName("CEBomb"))
+        assertEquals("无限池", parsed.strings.modeDisplayName("Lottery"))
         assertEquals("预设为 国服，前台为 日服", parsed.strings.formatServerMismatchWarning("国服", "日服"))
         assertEquals("背包已满", parsed.strings.localizeStopReason("inventory_full"))
         assertEquals("体力已耗尽", parsed.strings.localizeStopReason("AP_EXHAUSTED"))
         assertEquals("Custom fallback detail", parsed.strings.localizeStopReason("unknown_code", "Custom fallback detail"))
+        assertEquals("更多条件", parsed.strings.moreConditions)
+        assertEquals("其他工具（抽池/领礼物等）", parsed.strings.otherToolsEntry)
+        assertEquals("不吃", parsed.strings.refillShortLabel("none"))
+        assertEquals("赤铜", parsed.strings.refillShortLabel("Copper"))
+        assertEquals("青铜", parsed.strings.refillShortLabel("Bronze"))
+        assertEquals("银果", parsed.strings.refillShortLabel("Silver"))
+        assertEquals("金果", parsed.strings.refillShortLabel("Gold"))
+        assertEquals("圣晶石", parsed.strings.refillShortLabel("SQ"))
+        assertEquals("CustomFallback", parsed.strings.refillShortLabel("UnknownApple", "CustomFallback"))
+        // O-P1-2 / O-P1-3 / O-P1-4 / O-P1-5 fields
+        assertEquals("确认跨区服启动", parsed.strings.serverMismatchConfirm)
+        assertEquals("确认消耗圣晶石", parsed.strings.sqConfirmAction)
+        assertEquals("暂无预设任务", parsed.strings.noSavedPresets)
+        assertEquals("准备中…", parsed.strings.preparing)
+        assertEquals("前台区服已切换，请重开悬浮窗", parsed.strings.serverChangedError)
+        assertEquals("游戏已切离前台，请返回游戏后重试", parsed.strings.foregroundLostError)
+        assertEquals("暂不支持该页", parsed.strings.unsupportedMode)
+        assertEquals("继续", parsed.strings.capsuleResume)
+        assertEquals("局后停", parsed.strings.capsuleStopAfterRun)
+        assertEquals("停止", parsed.strings.capsuleStop)
+        assertEquals("主界面", parsed.strings.capsuleOpenApp)
+        assertEquals("战斗中", parsed.strings.phaseDisplayName("battle"))
+        assertEquals("选助战", parsed.strings.phaseDisplayName("support"))
+        assertEquals("定位关卡", parsed.strings.phaseDisplayName("navigation"))
+        assertEquals("等待回体", parsed.strings.phaseDisplayName("ap_regen"))
+        assertEquals("等待回体", parsed.strings.phaseDisplayName("AP_REGEN"))
+        assertEquals("待处理", parsed.strings.phaseDisplayName("attention"))
+        assertEquals("准备下一局", parsed.strings.phaseDisplayName("NEXT_RUN_READY"))
+        assertEquals("准备下一局", parsed.strings.phaseDisplayName("NEXT_RUN_COMMITTED"))
+        assertEquals("友情点召唤", parsed.strings.phaseDisplayName("FP"))
+    }
+
+    @Test
+    fun pausedCapsuleStatusFormatterLocalizesFirstRunActivePhasesAndNeverLeaksSnakeCaseCodes() {
+        val zhStrings = OverlayStrings(
+            runsLabel = "局数",
+            refillsLabel = "补体",
+            ceDropsLabel = "礼装",
+            stopAfterRunArmed = "本局后停",
+            stopAfterRunPending = "正在应用本局后停…",
+            activePhases = mapOf(
+                "battle" to "战斗中",
+                "support" to "选助战",
+                "navigation" to "定位关卡",
+                "ap_regen" to "等待回体",
+                "attention" to "待处理",
+                "next_run_ready" to "准备下一局",
+            ),
+            modes = mapOf(
+                "Battle" to "刷本",
+                "FP" to "友情点召唤",
+                "Lottery" to "无限池",
+            ),
+        )
+
+        // O-P1-4: First run (completedRuns == 0) must localize lowercase/snake_case activePhase values
+        assertEquals(
+            "等待回体",
+            RunControlsStatusFormatter.formatPausedStatusSummary(
+                zhStrings,
+                OverlayLiveStatus(completedRuns = 0, activePhase = "ap_regen", isBattleMode = true),
+            ),
+        )
+        assertEquals(
+            "战斗中",
+            RunControlsStatusFormatter.formatPausedStatusSummary(
+                zhStrings,
+                OverlayLiveStatus(completedRuns = 0, activePhase = "battle", isBattleMode = true),
+            ),
+        )
+        assertEquals(
+            "选助战",
+            RunControlsStatusFormatter.formatPausedStatusSummary(
+                zhStrings,
+                OverlayLiveStatus(completedRuns = 0, activePhase = "support", isBattleMode = true),
+            ),
+        )
+        assertEquals(
+            "定位关卡",
+            RunControlsStatusFormatter.formatPausedStatusSummary(
+                zhStrings,
+                OverlayLiveStatus(completedRuns = 0, activePhase = "navigation", isBattleMode = true),
+            ),
+        )
+        assertEquals(
+            "待处理",
+            RunControlsStatusFormatter.formatPausedStatusSummary(
+                zhStrings,
+                OverlayLiveStatus(completedRuns = 0, activePhase = "attention", isBattleMode = true),
+            ),
+        )
+        assertEquals(
+            "准备下一局",
+            RunControlsStatusFormatter.formatPausedStatusSummary(
+                zhStrings,
+                OverlayLiveStatus(completedRuns = 0, activePhase = "NEXT_RUN_COMMITTED", isBattleMode = true),
+            ),
+        )
+        assertEquals(
+            "友情点召唤",
+            RunControlsStatusFormatter.formatPausedStatusSummary(
+                zhStrings,
+                OverlayLiveStatus(completedRuns = 0, activePhase = "FP", isBattleMode = false),
+            ),
+        )
+
+        // Idle/paused/running hidden states return null
+        for (hidden in listOf("idle", "paused", "running", "PAUSED", "")) {
+            assertNull(
+                "Phase '$hidden' should return null",
+                RunControlsStatusFormatter.formatPausedStatusSummary(
+                    zhStrings,
+                    OverlayLiveStatus(completedRuns = 0, activePhase = hidden),
+                ),
+            )
+        }
+
+        // Once runs/refills/stopAfterRun exist, counters take priority
+        assertEquals(
+            "局数 3 · 补体 1 · 本局后停",
+            RunControlsStatusFormatter.formatPausedStatusSummary(
+                zhStrings,
+                OverlayLiveStatus(
+                    completedRuns = 3,
+                    refills = 1,
+                    stopAfterRun = true,
+                    stopAfterRunState = StopAfterRunState.APPLIED,
+                    activePhase = "battle",
+                    isBattleMode = true,
+                ),
+            ),
+        )
     }
 
     @Test
@@ -219,6 +377,34 @@ class OverlayAppearanceTest {
         assertEquals(0xFF1B2532.toInt(), fromPartial.colors.onAccent)
         assertEquals("Run", fromPartial.strings.start)
         assertEquals("Fallback Title", fromPartial.strings.modeTitle)
+
+        // O-P2-3: Legacy cached payloads still containing cleaned deprecated fields parse cleanly without error
+        val withDeprecated = """
+            {
+              "dark": true,
+              "language": "zh-CN",
+              "strings": {
+                "start": "开始",
+                "dragControls": "拖动运行控制",
+                "cancel": "取消",
+                "retry": "重试",
+                "detectPage": "识别当前页面",
+                "cancelDetection": "取消识别",
+                "manualChoose": "手动选择功能",
+                "chooseConfig": "选择要运行的配置",
+                "otherFunctions": "其他功能",
+                "serverLabel": "游戏区服",
+                "autoDetectedServer": "自动识别",
+                "detectionConfirm": "旧确认文案",
+                "detectionFailed": "旧识别失败文案",
+                "detectedFallback": "默认建议：战斗",
+                "quickLaunch": "快速启动"
+              }
+            }
+        """.trimIndent()
+        val parsedDeprecated = OverlayAppearance.parseFromJson(withDeprecated, systemDark = false)
+        assertEquals("开始", parsedDeprecated.strings.start)
+        assertEquals("拖动运行控制", parsedDeprecated.strings.dragControls)
     }
 
     @Test

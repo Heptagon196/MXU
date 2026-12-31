@@ -98,8 +98,9 @@ test('P0 #1 & P2 #29: ConfirmDialog respects focused Cancel / Secondary Confirm 
     '独占周回配置',
   );
 
-  // 1) Standard 2-button delete ConfirmDialog: Enter while Cancel is focused MUST NOT delete!
-  await page.getByRole('button', { name: '删除配置', exact: true }).click();
+  // 1) Standard 2-button delete ConfirmDialog (via converged detail More menu): Enter while Cancel is focused MUST NOT delete!
+  await page.getByTestId('battle-library-detail-more-btn').click();
+  await page.getByRole('menuitem', { name: '删除配置', exact: true }).click();
   const deleteEntryDialog = page.getByRole('dialog', { name: '删除配置', exact: true });
   await expect(deleteEntryDialog).toBeVisible();
   const entryCancelBtn = deleteEntryDialog.getByRole('button', { name: '取消', exact: true });
@@ -111,7 +112,8 @@ test('P0 #1 & P2 #29: ConfirmDialog respects focused Cancel / Secondary Confirm 
   );
 
   // 2) Create a collection containing the exclusive config to test 3-button ConfirmDialog
-  await page.getByRole('button', { name: '批量选择', exact: true }).click();
+  await page.getByTestId('battle-library-list-more-btn').click();
+  await page.getByRole('menuitem', { name: '批量选择', exact: true }).click();
   await page.getByRole('button', { name: '全选配置', exact: true }).click();
   await page.getByRole('button', { name: '用所选新建合集（1）', exact: true }).click();
   const createColDialog = page.getByRole('dialog', { name: '新建合集', exact: true });
@@ -120,9 +122,10 @@ test('P0 #1 & P2 #29: ConfirmDialog respects focused Cancel / Secondary Confirm 
   await createColDialog.getByRole('button', { name: '确认', exact: true }).click();
   await expect(createColDialog).toHaveCount(0);
 
-  // Open 3-button Delete Collection ConfirmDialog on narrow mobile viewport to also check footer wrap
+  // Open 3-button Delete Collection ConfirmDialog (via converged collection More menu) on narrow mobile viewport to also check footer wrap
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('button', { name: '删除合集', exact: true }).click();
+  await page.getByTestId('battle-library-collection-more-btn').click();
+  await page.getByRole('menuitem', { name: '删除合集', exact: true }).click();
   const deleteColDialog = page.getByRole('dialog', { name: '删除合集', exact: true });
   await expect(deleteColDialog).toBeVisible();
 
@@ -139,10 +142,11 @@ test('P0 #1 & P2 #29: ConfirmDialog respects focused Cancel / Secondary Confirm 
   await expect(colCancelBtn).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(deleteColDialog).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '删除合集', exact: true })).toBeVisible();
+  await expect(page.getByTestId('battle-library-collection-banner')).toBeVisible();
 
   // Re-open -> Tab to Secondary Confirm ("仅解散合集") -> Enter MUST dissolve ONLY (preserve exclusive entry!)
-  await page.getByRole('button', { name: '删除合集', exact: true }).click();
+  await page.getByTestId('battle-library-collection-more-btn').click();
+  await page.getByRole('menuitem', { name: '删除合集', exact: true }).click();
   await expect(deleteColDialog).toBeVisible();
   await expect(colCancelBtn).toBeFocused();
   await page.keyboard.press('Tab');
@@ -155,7 +159,7 @@ test('P0 #1 & P2 #29: ConfirmDialog respects focused Cancel / Secondary Confirm 
 
   // Dialog closed, collection dissolved, AND exclusive battle config preserved!
   await expect(deleteColDialog).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '删除合集', exact: true })).toHaveCount(0);
+  await expect(page.getByTestId('battle-library-collection-banner')).toHaveCount(0);
   await expect(page.getByRole('region', { name: '配置名称', exact: true })).toContainText(
     '独占周回配置',
   );
@@ -166,11 +170,52 @@ test('P1 #16: Escape inside OptionSelectDropdown closes dropdown ONLY and preser
 }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await setupBaseAppRoutes(page);
+  // Seed a second enabled UGC source so the community source OptionSelectDropdown is displayed
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'fgaa.ugc.settings.v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        useToken: true,
+        proxyOverride: null,
+        effectiveProxy: null,
+        sources: [
+          {
+            id: 'official',
+            displayName: 'FGAA 官方社区源',
+            url: 'https://github.com/Heptagon196/FGAA',
+            owner: 'Heptagon196',
+            repo: 'FGAA',
+            partyCategory: '配队',
+            skillCategory: 'AI 技能',
+            localizationCategory: '图鉴汉化',
+            navigationCategory: '导航适配',
+            enabled: true,
+            readonly: true,
+          },
+          {
+            id: 'custom-mirror',
+            displayName: '自定义社区源',
+            url: 'https://github.com/example/fgaa-community',
+            owner: 'example',
+            repo: 'fgaa-community',
+            partyCategory: '配队',
+            skillCategory: 'AI 技能',
+            localizationCategory: '图鉴汉化',
+            navigationCategory: '导航适配',
+            enabled: true,
+            readonly: false,
+          },
+        ],
+      }),
+    );
+  });
   await page.goto('/');
   await dismissChaldeaStartupIfPresent(page);
 
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
-  await page.getByRole('button', { name: '社区广场', exact: true }).click();
+  await page.getByTestId('battle-library-acquire-btn').click();
+  await page.getByRole('menuitem', { name: '社区广场', exact: true }).click();
 
   const plazaDialog = page.getByRole('dialog', { name: /社区广场/ });
   await expect(plazaDialog).toBeVisible();
@@ -330,7 +375,8 @@ test('P2 #27: Wallpaper .has-background-image syncs onto document.documentElemen
 
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
   await page.getByRole('button', { name: '新建配置', exact: true }).click();
-  await page.getByRole('button', { name: '删除配置', exact: true }).click();
+  await page.getByTestId('battle-library-detail-more-btn').click();
+  await page.getByRole('menuitem', { name: '删除配置', exact: true }).click();
 
   const dialog = page.getByRole('dialog', { name: '删除配置', exact: true });
   await expect(dialog).toBeVisible();

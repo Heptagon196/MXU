@@ -43,6 +43,7 @@ import {
 } from '../chaldea/wikiTraitExpr';
 import type { AccountSnapshotStore } from './accountSnapshot';
 import { tai } from './aiLocaleText';
+import { formatEntityMarkdownLink } from './fgaaDeepLinks';
 import type { HostToolRegistry, StructuredToolOutput } from './toolRegistry';
 
 export type WikiIndexLoadStatus = 'ok' | 'not_downloaded' | 'service_unavailable';
@@ -1362,11 +1363,14 @@ export function registerWikiFilterTools(
                 .filter((fid) => referencedFieldIds.includes(fid))
                 .map((fid) => traitNameMap.get(fid) ?? `#${fid}`)
             : [];
+          const localizedName = pickLocalizedEntityName(s);
+          const link = formatEntityMarkdownLink('servant', s.id, localizedName);
           return {
             id: s.id,
             collectionNo: s.collectionNo,
-            name: pickLocalizedEntityName(s),
-            ...(s.nameJp && s.nameJp !== pickLocalizedEntityName(s) ? { originalName: s.nameJp } : {}),
+            name: localizedName,
+            ...(link ? { link } : {}),
+            ...(s.nameJp && s.nameJp !== localizedName ? { originalName: s.nameJp } : {}),
             classId: s.classId,
             className: classNameDisplay(s.className),
             rarity: s.rarity,
@@ -1582,20 +1586,25 @@ export function registerWikiFilterTools(
           ? `fgaa://page/chaldea/craftEssences?q=${encodeURIComponent(search)}`
           : 'fgaa://page/chaldea/craftEssences';
 
-        const items = page.map((c) => ({
-          id: c.id,
-          collectionNo: c.collectionNo,
-          name: pickLocalizedEntityName(c),
-          rarity: c.rarity,
-          cost: c.cost,
-          category: c.category,
-          categoryLabel: ceCategoryLabel(c.category),
-          atkMax: c.atkMax,
-          hpMax: c.hpMax,
-          ...(c.bondSvtId ? { bondServantId: c.bondSvtId } : {}),
-          skillBrief: c.skillBrief,
-          ...(ownedOnly ? { owned: ownedCeMap.get(c.id) ?? null } : {}),
-        }));
+        const items = page.map((c) => {
+          const localizedName = pickLocalizedEntityName(c);
+          const link = formatEntityMarkdownLink('craftEssence', c.id, localizedName);
+          return {
+            id: c.id,
+            collectionNo: c.collectionNo,
+            name: localizedName,
+            ...(link ? { link } : {}),
+            rarity: c.rarity,
+            cost: c.cost,
+            category: c.category,
+            categoryLabel: ceCategoryLabel(c.category),
+            atkMax: c.atkMax,
+            hpMax: c.hpMax,
+            ...(c.bondSvtId ? { bondServantId: c.bondSvtId } : {}),
+            skillBrief: c.skillBrief,
+            ...(ownedOnly ? { owned: ownedCeMap.get(c.id) ?? null } : {}),
+          };
+        });
 
         return {
           status: missingFields.length > 0 ? 'incomplete' : 'ok',
@@ -1664,14 +1673,19 @@ export function registerWikiFilterTools(
           ? `fgaa://page/chaldea/items?q=${encodeURIComponent(search)}`
           : 'fgaa://page/chaldea/items';
 
-        const items = page.map((it) => ({
-          id: it.id,
-          name: pickLocalizedEntityName(it),
-          rarity: it.rarity,
-          category: it.category,
-          categoryLabel: itemCategoryLabel(it.category),
-          ...(it.detail ? { detail: it.detail.slice(0, 120) } : {}),
-        }));
+        const items = page.map((it) => {
+          const localizedName = pickLocalizedEntityName(it);
+          const link = formatEntityMarkdownLink('item', it.id, localizedName);
+          return {
+            id: it.id,
+            name: localizedName,
+            ...(link ? { link } : {}),
+            rarity: it.rarity,
+            category: it.category,
+            categoryLabel: itemCategoryLabel(it.category),
+            ...(it.detail ? { detail: it.detail.slice(0, 120) } : {}),
+          };
+        });
 
         return {
           status: 'ok',
@@ -1726,11 +1740,16 @@ export function registerWikiFilterTools(
           ? `fgaa://page/chaldea/mysticCodes?q=${encodeURIComponent(search)}`
           : 'fgaa://page/chaldea/mysticCodes';
 
-        const items = page.map((mc) => ({
-          id: mc.id,
-          name: pickLocalizedEntityName(mc),
-          skillNames: mc.skillNames,
-        }));
+        const items = page.map((mc) => {
+          const localizedName = pickLocalizedEntityName(mc);
+          const link = formatEntityMarkdownLink('mysticCode', mc.id, localizedName);
+          return {
+            id: mc.id,
+            name: localizedName,
+            ...(link ? { link } : {}),
+            skillNames: mc.skillNames,
+          };
+        });
 
         return {
           status: 'ok',
@@ -1786,13 +1805,18 @@ export function registerWikiFilterTools(
         ? `fgaa://page/chaldea/commandCodes?q=${encodeURIComponent(search)}`
         : 'fgaa://page/chaldea/commandCodes';
 
-      const items = page.map((cc) => ({
-        id: cc.id,
-        collectionNo: cc.collectionNo,
-        name: pickLocalizedEntityName(cc),
-        rarity: cc.rarity,
-        skillBrief: cc.skillBrief,
-      }));
+      const items = page.map((cc) => {
+        const localizedName = pickLocalizedEntityName(cc);
+        const link = formatEntityMarkdownLink('commandCode', cc.id, localizedName);
+        return {
+          id: cc.id,
+          collectionNo: cc.collectionNo,
+          name: localizedName,
+          ...(link ? { link } : {}),
+          rarity: cc.rarity,
+          skillBrief: cc.skillBrief,
+        };
+      });
 
       return {
         status: 'ok',

@@ -340,20 +340,6 @@ fn build_allowed_tools(
             }
         }),
         json!({
-            "name": "fgaa.navigation.get_catalog",
-            "description": locale.pick(
-                "读取统一导航目录快照（精确到 questKey 的已安装路由、可出发起点、诚实验证等级与过期状态）。",
-                "讀取統一導航目錄快照（精確到 questKey 的已安裝路由、可出發起點、誠實驗證等級與過期狀態）。",
-                "Read unified navigation catalog snapshot (exact questKey routes, verified starts, honest verification tier, expiry).",
-                "統一ナビゲーションカタログスナップショットを取得（questKey 単位の経路・検証済み開始点・検証等級・期限）。",
-                "통합 내비게이션 카탈로그 스냅샷 조회 (정확한 questKey 경로, 검증된 시작점, 검증 등급, 만료 여부).",
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {}
-            }
-        }),
-        json!({
             "name": "fgaa.diagnostics.runtime",
             "description": locale.pick(
                 "按需采集宿主运行期自诊断（进程时长、内存 PSS/RSS、CPU 热点线程、取图计数器与脱敏日志尾，限频 1 次/5 秒）。",
@@ -384,24 +370,6 @@ fn build_allowed_tools(
                     "instanceId": { "type": "string" },
                     "server": { "type": "string" }
                 }
-            }
-        }),
-        json!({
-            "name": "fgaa.navigation.inspect_project_frame",
-            "description": locale.pick(
-                "只读检视本地已脱敏制作工程帧的结构化 OCR 框与证据（未脱敏含 PII 帧自动拒绝，严禁实机抓屏）。",
-                "唯讀檢視本機已脫敏製作工程影格的結構化 OCR 框與證據（未脫敏含 PII 影格自動拒絕，嚴禁實機抓圖）。",
-                "Read-only inspection of structured OCR boxes & evidence from a sanitized local authoring project frame (blocks unsanitized PII; never captures live game frames).",
-                "匿名化済みローカル制作プロジェクトフレームの構造化 OCR 枠と証拠を読み取り専用で参照（未匿名化 PII は拒否、実機撮影不可）。",
-                "비식별화된 로컬 제작 프로젝트 프레임의 구조화 OCR 박스 및 증거 읽기 전용 조회 (미비식별 PII 차단, 실시간 게임 캡처 불가).",
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "projectId": { "type": "string" },
-                    "frameId": { "type": "string" }
-                },
-                "required": ["projectId", "frameId"]
             }
         }),
     ];
@@ -1657,51 +1625,6 @@ async fn dispatch_mcp_tool(
             execute_update_preset_launcher_options(runtime, session, preset_id, patch)
                 .map_err(|(s, body)| (s.as_u16(), body.to_string()))
         }
-        "fgaa.navigation.get_catalog" => {
-            runtime
-                .audit
-                .record_read_hit(&session.session_id, "mcp:fgaa.navigation.get_catalog");
-            let nav_root = crate::navigation_packs::nav_root_from_app_data(&runtime.paths.storage_root);
-            let snap = crate::navigation_packs::catalog::read_active_catalog_from_disk(&nav_root)
-                .unwrap_or_else(|| crate::navigation_packs::NavigationCatalogSnapshot::empty(None));
-            let proj = crate::navigation_packs::project_catalog_for_agent_console(&snap);
-            Ok(serde_json::to_value(proj).unwrap_or_default())
-        }
-        "fgaa.navigation.inspect_project_frame" => {
-            runtime.audit.record_read_hit(
-                &session.session_id,
-                "mcp:fgaa.navigation.inspect_project_frame",
-            );
-            let project_id = args
-                .get("projectId")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| (422, "Missing projectId string".to_string()))?;
-            let frame_id = args
-                .get("frameId")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| (422, "Missing frameId string".to_string()))?;
-            let nav_root = crate::navigation_packs::nav_root_from_app_data(&runtime.paths.storage_root);
-            let view = crate::navigation_packs::authoring::inspect_sanitized_project_frame(
-                &nav_root,
-                project_id,
-                frame_id,
-            )
-            .map_err(|err| {
-                let status = if err.contains("PRIVACY_UNSANITIZED_FRAME") {
-                    403
-                } else if err.contains("NOT_FOUND") {
-                    404
-                } else {
-                    422
-                };
-                (status, err)
-            })?;
-            Ok(serde_json::to_value(view).unwrap_or_default())
-        }
-        "nav.captureSessionFrame" | "fgaa.navigation.capture_session_frame" => Err((
-            403,
-            "PRIVILEGED_GAME_READ_FORBIDDEN_ON_MCP: Live session frame capture is permanently blocked for external MCP clients".to_string(),
-        )),
         _ => Err((404, format!("Unknown MCP tool '{tool_name}'"))),
     }
 }

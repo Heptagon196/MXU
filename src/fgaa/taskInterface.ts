@@ -31,18 +31,46 @@ export const launcherDefaults: Record<string, Record<string, string | number | b
     should_limit_ces: false,
     limit_ces: 1,
   },
-  FP: { should_fp_limit: false, fp_limit: 1 },
+  ClaimMailbox: { claim_exchange_tickets: false },
+  FP: {
+    should_fp_limit: false,
+    fp_limit: 1,
+    fp_auto_ce_bomb: false,
+    fp_ce_bomb_target_rarity: 1,
+    fp_ce_bomb_include_exp: true,
+    fp_ce_bomb_auto_lock: true,
+    fp_auto_servant_level: false,
+    fp_target_servant_id: 0,
+    fp_target_servant_name: '',
+    fp_servant_target_level: 120,
+    fp_servant_ascension_mode: 'none',
+    fp_servant_grail_mode: 'none',
+    fp_servant_max_grails: 5,
+    fp_override_auto_burn: false,
+    fp_auto_burn_ce_rarities: '',
+    fp_auto_burn_servant_rarities: '1,2,3',
+    fp_auto_burn_exp_rarities: '1,2,3',
+  },
   Lottery: {
     receive_embers_when_gift_box_full: false,
     max_gold_ember_set_size: 1,
     max_gold_ember_total_count: 100,
   },
   PresentBox: { max_gold_ember_set_size: 1, max_gold_ember_total_count: 100 },
-  CEBomb: { ce_bomb_target_rarity: 1 },
+  CEBomb: {
+    ce_bomb_target_rarity: 1,
+    ce_bomb_include_exp: true,
+    ce_bomb_auto_lock: true,
+  },
   ServantLevel: {
     level_redirect_servant_ascension: false,
     level_perform_servant_ascension: false,
     level_redirect_servant_grail: false,
+    level_perform_servant_grail: false,
+    level_target_servant_id: 0,
+    level_target_servant_name: '',
+    level_target_level: 120,
+    level_max_grails: 5,
   },
   SupportImageMaker: {},
   Navigate: { quest_config: '' },
@@ -70,6 +98,26 @@ export const startGamePackagesByServer: Record<string, readonly string[]> = {
 export function startGameDefaultPackage(server: string): string {
   return startGamePackagesByServer[server]?.[0] ?? 'com.bilibili.fatego';
 }
+export const START_GAME_PACKAGE_LABEL_KEYS: Readonly<Record<string, string>> = {
+  'com.bilibili.fatego': 'cnOfficial',
+  'com.bilibili.fatego.sharejoy': 'cnSharejoy',
+  'com.bilibili.fgo.mi': 'cnXiaomi',
+  'com.bilibili.fgo.uc': 'cnUc',
+  'com.bilibili.fgo.vivo': 'cnVivo',
+  'com.bilibili.fgo.m4399': 'cn4399',
+  'com.tencent.tmgp.fgo': 'cnTencent',
+  'com.bilibili.uo.fatego': 'cnUnion',
+  'com.aniplex.fategrandorder': 'jpOfficial',
+  'io.rayshift.betterfgo': 'jpBfgo',
+  'com.aniplex.fategrandorder.en': 'enOfficial',
+  'io.rayshift.betterfgo.en': 'enBfgo',
+  'com.komoe.fgomycard': 'twMycard',
+  'com.xiaomeng.fategrandorder': 'twGooglePlay',
+  'com.netmarble.fgok': 'krOfficial',
+};
+export function startGamePackageLabelKey(pkg: string): string | null {
+  return START_GAME_PACKAGE_LABEL_KEYS[pkg] ?? null;
+}
 export function startGameLoginNext(server: string): string[] | undefined {
   switch (server) {
     case 'Jp':
@@ -91,6 +139,162 @@ const ANDROID_PACKAGE_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
 export const refillResources = ['none', 'Copper', 'Bronze', 'Silver', 'Gold', 'SQ'];
 export const taskOptionKey = (mode: string, field: string) => `FGAA.${mode}.${field}`;
 
+export interface RefillSelectionResult {
+  refill_resource: string;
+  refill_count: string;
+}
+
+/**
+ * Normalizes a `(refill_resource, refill_count)` pair so an active apple/SQ choice
+ * never displays or executes in the contradictory `count === 0` state (O-P0-3).
+ */
+export function normalizeEffectiveRefillResource(resource: string, countRaw: string): string {
+  if (!resource || resource === 'none') return 'none';
+  const trimmed = countRaw.trim();
+  if (/^\d+$/.test(trimmed) && Number(trimmed) <= 0) return 'none';
+  return resource;
+}
+
+/**
+ * Computes the coupled `(refill_resource, refill_count)` update when the user selects
+ * or deselects an AP refill resource in BattleLauncher (O-P0-3):
+ * - Deselecting to `'none'` resets `refill_count` to `'0'`.
+ * - Selecting an apple/SQ restores its positive remembered count (if any) or bumps `<= 0` to `'1'`.
+ */
+export function resolveRefillResourceSelection(
+  currentResource: string,
+  targetResource: string,
+  currentCountRaw: string,
+  refillMemory?: Readonly<Record<string, string>>,
+): RefillSelectionResult {
+  const nextResource =
+    targetResource && refillResources.includes(targetResource) ? targetResource : 'none';
+  if (nextResource === 'none') {
+    return { refill_resource: 'none', refill_count: '0' };
+  }
+  const remembered =
+    refillMemory && typeof refillMemory[nextResource] === 'string'
+      ? refillMemory[nextResource]
+      : undefined;
+  const candidateRaw =
+    remembered !== undefined
+      ? remembered
+      : refillMemory === undefined && currentResource === 'none'
+        ? currentCountRaw
+        : '0';
+  const trimmed = candidateRaw.trim();
+  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : 0;
+  const [, maxCount] = parameterBounds('refill_count');
+  const nextCount = parsed > 0 ? Math.min(maxCount, parsed) : 1;
+  return {
+    refill_resource: nextResource,
+    refill_count: String(nextCount),
+  };
+}
+
+/**
+ * Computes the coupled `(refill_resource, refill_count)` update when the user edits
+ * or steps `refill_count` (O-P0-3):
+ * - Decrementing or typing `0` while a resource is selected automatically switches back to `'none'`.
+ * - Empty or partial non-numeric edits keep the selected resource intact while typing.
+ */
+export function resolveRefillCountChange(
+  currentResource: string,
+  nextCountRaw: string,
+): RefillSelectionResult & { resourceChanged: boolean } {
+  const trimmed = nextCountRaw.trim();
+  if (/^\d+$/.test(trimmed) && Number(trimmed) === 0) {
+    return {
+      refill_resource: 'none',
+      refill_count: '0',
+      resourceChanged: currentResource !== 'none',
+    };
+  }
+  return {
+    refill_resource: currentResource,
+    refill_count: nextCountRaw,
+    resourceChanged: false,
+  };
+}
+
+export type ServantAscensionMode = 'none' | 'redirect' | 'perform';
+
+export const servantAscensionModes: readonly ServantAscensionMode[] = [
+  'none',
+  'redirect',
+  'perform',
+];
+
+/**
+ * Maps the two underlying ServantLevel ascension booleans to the 3-way UI mode (O-P1-1).
+ * Matches `AutoServantLevel.kt:186-200`, which ignores `shouldPerformAscension` unless
+ * `shouldRedirectAscension` is true; legacy `(false, true)` normalizes to `'none'`.
+ */
+export function resolveServantAscensionMode(
+  redirect: boolean,
+  perform: boolean,
+): ServantAscensionMode {
+  if (!redirect) return 'none';
+  return perform ? 'perform' : 'redirect';
+}
+
+/** Expands the 3-way ServantLevel ascension mode back to the two protocol boolean fields. */
+export function servantAscensionBooleans(mode: ServantAscensionMode): {
+  level_redirect_servant_ascension: boolean;
+  level_perform_servant_ascension: boolean;
+} {
+  switch (mode) {
+    case 'perform':
+      return {
+        level_redirect_servant_ascension: true,
+        level_perform_servant_ascension: true,
+      };
+    case 'redirect':
+      return {
+        level_redirect_servant_ascension: true,
+        level_perform_servant_ascension: false,
+      };
+    case 'none':
+    default:
+      return {
+        level_redirect_servant_ascension: false,
+        level_perform_servant_ascension: false,
+      };
+  }
+}
+
+export function resolveServantGrailMode(
+  redirect: boolean,
+  perform: boolean,
+): ServantAscensionMode {
+  if (perform) return 'perform';
+  return redirect ? 'redirect' : 'none';
+}
+
+export function servantGrailBooleans(mode: ServantAscensionMode): {
+  level_redirect_servant_grail: boolean;
+  level_perform_servant_grail: boolean;
+} {
+  switch (mode) {
+    case 'perform':
+      return {
+        level_redirect_servant_grail: true,
+        level_perform_servant_grail: true,
+      };
+    case 'redirect':
+      return {
+        level_redirect_servant_grail: true,
+        level_perform_servant_grail: false,
+      };
+    case 'none':
+    default:
+      return {
+        level_redirect_servant_grail: false,
+        level_perform_servant_grail: false,
+      };
+  }
+}
+
 export function normalizeFgaServerName(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
@@ -99,17 +303,39 @@ export function normalizeFgaServerName(raw: string | null | undefined): string |
 }
 
 export function parameterBounds(field: string): [number, number] {
+  if (field === 'ce_bomb_target_rarity' || field === 'fp_ce_bomb_target_rarity') return [1, 2];
+  if (field === 'level_target_servant_id' || field === 'fp_target_servant_id') return [0, 99_999_999];
+  if (field === 'level_target_level' || field === 'fp_servant_target_level') return [1, 120];
+  if (field === 'level_max_grails' || field === 'fp_servant_max_grails') return [0, 15];
   return [
     field === 'refill_count' || field === 'max_gold_ember_set_size' ? 0 : 1,
-    field === 'ce_bomb_target_rarity'
-      ? 2
-      : field === 'max_gold_ember_set_size'
-        ? 100
-        : field === 'max_gold_ember_total_count'
-          ? 600
-          : 999,
+    field === 'max_gold_ember_set_size'
+      ? 100
+      : field === 'max_gold_ember_total_count'
+        ? 600
+        : 999,
   ];
 }
+
+const STRING_INPUT_FIELDS = new Set([
+  'quest_config',
+  'level_target_servant_name',
+  'fp_target_servant_name',
+  'fp_auto_burn_ce_rarities',
+  'fp_auto_burn_servant_rarities',
+  'fp_auto_burn_exp_rarities',
+]);
+
+const SERVANT_STEP_SELECT_FIELDS = new Set([
+  'fp_servant_ascension_mode',
+  'fp_servant_grail_mode',
+]);
+
+const FARMING_TASK_MODES = new Set(['Battle', 'Navigate']);
+const TASK_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  ClaimMailbox: '$tasks.claimMailboxDetail',
+  PresentBox: '$tasks.presentBoxDetail',
+};
 
 /** Standard MXU task/option definitions; server selection lives in the outer layer (Resource on PC, top bar on Android). */
 export function createFgaInterface(): ProjectInterface {
@@ -118,19 +344,19 @@ export function createFgaInterface(): ProjectInterface {
     const keys = Object.keys(defaults).map((field) => taskOptionKey(mode, field));
     for (const [field, value] of Object.entries(defaults)) {
       const key = taskOptionKey(mode, field);
-      if (field === 'quest_config')
+      if (STRING_INPUT_FIELDS.has(field))
         option[key] = {
           type: 'input',
-          label: '$tasks.quest_config',
+          label: `$tasks.${field}`,
           inputs: [
-            { name: 'value', label: '$tasks.quest_config', default: '', pipeline_type: 'string' },
+            { name: 'value', label: `$tasks.${field}`, default: '', pipeline_type: 'string' },
           ],
         };
       else if (typeof value === 'boolean')
         option[key] = {
           type: 'switch',
           label: `$tasks.${field}`,
-          default_case: 'No',
+          default_case: value ? 'Yes' : 'No',
           cases: [
             { name: 'No', label: '$tasks.off' },
             { name: 'Yes', label: '$tasks.on' },
@@ -138,6 +364,10 @@ export function createFgaInterface(): ProjectInterface {
         };
       else if (typeof value === 'number') {
         const [min, max] = parameterBounds(field);
+        const verify =
+          max - min <= 1000
+            ? `^(?:${Array.from({ length: max - min + 1 }, (_, i) => i + min).join('|')})$`
+            : '^\\d{1,8}$';
         option[key] = {
           type: 'input',
           label: `$tasks.${field}`,
@@ -147,7 +377,7 @@ export function createFgaInterface(): ProjectInterface {
               label: `$tasks.${field}`,
               default: String(value),
               pipeline_type: 'int',
-              verify: `^(?:${Array.from({ length: max - min + 1 }, (_, i) => i + min).join('|')})$`,
+              verify,
               pattern_msg: '$tasks.invalidNumber',
             },
           ],
@@ -160,7 +390,15 @@ export function createFgaInterface(): ProjectInterface {
           cases:
             field === 'refill_resource'
               ? refillResources.map((name) => ({ name, label: `$tasks.refill.${name}` }))
-              : [{ name: '', label: '$tasks.chooseBattle' }],
+              : SERVANT_STEP_SELECT_FIELDS.has(field)
+                ? servantAscensionModes.map((name) => ({
+                    name,
+                    label:
+                      field === 'fp_servant_grail_mode'
+                        ? `$servantGrail.modes.${name}`
+                        : `$servantAscension.modes.${name}`,
+                  }))
+                : [{ name: '', label: '$tasks.chooseBattle' }],
         };
     }
     const dependent = new Set<string>();
@@ -169,6 +407,24 @@ export function createFgaInterface(): ProjectInterface {
       should_limit_mats: ['limit_mats'],
       should_limit_ces: ['limit_ces'],
       should_fp_limit: ['fp_limit'],
+      fp_auto_ce_bomb: [
+        'fp_ce_bomb_target_rarity',
+        'fp_ce_bomb_include_exp',
+        'fp_ce_bomb_auto_lock',
+      ],
+      fp_auto_servant_level: [
+        'fp_target_servant_id',
+        'fp_target_servant_name',
+        'fp_servant_target_level',
+        'fp_servant_ascension_mode',
+        'fp_servant_grail_mode',
+        'fp_servant_max_grails',
+      ],
+      fp_override_auto_burn: [
+        'fp_auto_burn_ce_rarities',
+        'fp_auto_burn_servant_rarities',
+        'fp_auto_burn_exp_rarities',
+      ],
       receive_embers_when_gift_box_full: ['max_gold_ember_set_size', 'max_gold_ember_total_count'],
     };
     for (const [flag, fields] of Object.entries(gated)) {
@@ -178,10 +434,12 @@ export function createFgaInterface(): ProjectInterface {
       fields.forEach((field) => dependent.add(taskOptionKey(mode, field)));
     }
     const visibleOptions = keys.filter((key) => !dependent.has(key));
+    const description = TASK_DESCRIPTIONS[mode];
     return {
       name: `FGAA.${mode}`,
       label: `$tasks.modes.${mode}`,
-      description: '$tasks.pendingEngine',
+      ...(description ? { description } : {}),
+      group: [FARMING_TASK_MODES.has(mode) ? 'farming' : 'utility'],
       entry: `FGAA_${mode}`,
       default_check: false,
       ...(visibleOptions.length > 0 ? { option: visibleOptions } : {}),
@@ -212,12 +470,38 @@ export function createFgaInterface(): ProjectInterface {
       label: `$settings.options.${server}`,
       path: ['./resource'],
     })),
+    group: [
+      {
+        name: 'farming',
+        label: '$taskGroups.farming',
+        default_expand: true,
+      },
+      {
+        name: 'utility',
+        label: '$taskGroups.utility',
+        default_expand: true,
+      },
+    ],
+    preset: [
+      {
+        name: 'FGAA.Preset.Battle',
+        label: '$tasks.modes.Battle',
+        description: '$taskPresets.battleDesc',
+        task: [
+          {
+            name: 'FGAA.Battle',
+            enabled: true,
+          },
+        ],
+      },
+    ],
     task: [
       ...task,
       {
         name: 'FGAA.StartGame',
         label: '$tasks.startGame',
         description: '$tasks.startGameDetail',
+        group: ['farming'],
         entry: 'FGAA_StartGame',
         default_check: false,
         option: [startGamePackageKey],
@@ -258,7 +542,7 @@ function resolveValue(
   field: string,
 ): string | number | boolean {
   if (value === undefined) return fallback;
-  if (field === 'quest_config' && value.type === 'input') return value.values.value ?? '';
+  if (STRING_INPUT_FIELDS.has(field) && value.type === 'input') return value.values.value ?? '';
   if (typeof fallback === 'boolean' && value.type === 'switch') return value.value;
   if (typeof fallback === 'string' && value.type === 'select') return value.caseName;
   if (typeof fallback === 'number' && value.type === 'input') {
@@ -288,55 +572,19 @@ export function resolveFgaTaskServer(
 }
 
 export interface FgaNavigationLauncherOverrides {
-  navigation_root?: string;
-  navigation_ota_dir?: string;
-  navigation_catalog_rev?: number;
-  navigation_preferred_pack_id?: string;
+  chaldea_data_dir?: string;
 }
-
-const NAV_PACK_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
 function sanitizeNavigationLauncherOverrides(
   overrides?: FgaNavigationLauncherOverrides | null,
-): Record<string, string | number> {
+): Record<string, string> {
   if (!overrides) return {};
-  const out: Record<string, string | number> = {};
-  if (typeof overrides.navigation_root === 'string' && overrides.navigation_root.length > 0) {
-    if (overrides.navigation_root.length > 1024 || overrides.navigation_root.includes('\u0000')) {
-      throw new Error('Invalid FGA task parameter: navigation_root');
+  const out: Record<string, string> = {};
+  if (typeof overrides.chaldea_data_dir === 'string' && overrides.chaldea_data_dir.length > 0) {
+    if (overrides.chaldea_data_dir.length > 1024 || overrides.chaldea_data_dir.includes('\u0000')) {
+      throw new Error('Invalid FGA task parameter: chaldea_data_dir');
     }
-    out.navigation_root = overrides.navigation_root;
-  }
-  if (typeof overrides.navigation_ota_dir === 'string' && overrides.navigation_ota_dir.length > 0) {
-    if (
-      overrides.navigation_ota_dir.length > 1024 ||
-      overrides.navigation_ota_dir.includes('\u0000')
-    ) {
-      throw new Error('Invalid FGA task parameter: navigation_ota_dir');
-    }
-    out.navigation_ota_dir = overrides.navigation_ota_dir;
-  }
-  if (
-    typeof overrides.navigation_catalog_rev === 'number' &&
-    overrides.navigation_catalog_rev > 0
-  ) {
-    if (
-      !Number.isSafeInteger(overrides.navigation_catalog_rev) ||
-      overrides.navigation_catalog_rev > 2_147_483_647
-    ) {
-      throw new Error('Invalid FGA task parameter: navigation_catalog_rev');
-    }
-    out.navigation_catalog_rev = overrides.navigation_catalog_rev;
-  }
-  if (
-    typeof overrides.navigation_preferred_pack_id === 'string' &&
-    overrides.navigation_preferred_pack_id.trim().length > 0
-  ) {
-    const trimmed = overrides.navigation_preferred_pack_id.trim();
-    if (!NAV_PACK_ID_PATTERN.test(trimmed)) {
-      throw new Error('Invalid FGA task parameter: navigation_preferred_pack_id');
-    }
-    out.navigation_preferred_pack_id = trimmed;
+    out.chaldea_data_dir = overrides.chaldea_data_dir;
   }
   return out;
 }
@@ -420,25 +668,16 @@ export function fgaTaskOverride(
     if (configServer && String(configServer).replace(' BFGO', '') !== server.replace(' BFGO', ''))
       throw new Error('Battle configuration server does not match task');
   }
-  let preferredPackFromConfig: string | undefined;
   if (mode === 'Navigate' || (mode === 'Battle' && launcher.navigate_quest)) {
     const target = readChaldeaConfig(battleConfig);
     if (target.kind !== 'ready' || !target.value.quest?.phase)
       throw new Error('Select a navigation quest and phase');
     if (target.value.region !== chaldeaRegionForFga(server))
       throw new Error('Navigation quest region does not match task server');
-    if (target.value.recommendedNavPack?.packId) {
-      preferredPackFromConfig = target.value.recommendedNavPack.packId;
-    }
   }
   const navFields =
     mode === 'Navigate' || (mode === 'Battle' && launcher.navigate_quest)
-      ? sanitizeNavigationLauncherOverrides({
-          ...(preferredPackFromConfig
-            ? { navigation_preferred_pack_id: preferredPackFromConfig }
-            : {}),
-          ...navigationOverrides,
-        })
+      ? sanitizeNavigationLauncherOverrides(navigationOverrides)
       : {};
   const finalLauncher =
     mode === 'Navigate' ? { ...navFields } : { ...launcher, ...navFields };

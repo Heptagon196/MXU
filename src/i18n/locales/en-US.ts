@@ -142,6 +142,8 @@ export default {
     accentHoverColor: 'Hover Color',
     accentLightColor: 'Light Background',
     accentLightDarkColor: 'Dark Background',
+    accentDerivedColors: 'Customize Derived Colors',
+    accentDerivedAutoHint: 'Hover and light/dark surfaces are auto-generated from the primary color; expand to fine-tune.',
     accentColorConfig: 'Color Configuration',
     accentPreview: 'Preview',
     accentPreviewMainButton: 'Primary Button',
@@ -192,6 +194,11 @@ export default {
     autoClearLogsOnLaunch: 'Auto-clear Runtime Logs',
     autoClearLogsOnLaunchHint:
       'Automatically clear runtime logs and debug files every time the project is launched',
+    generalStartupGroup: 'Startup & Tray',
+    generalBehaviorGroup: 'Behavior & Safety',
+    generalAdvancedTitle: 'Preview, Frame Rate & Window',
+    generalAdvancedSubtitle:
+      'Task option previews, live screenshot frame rate, single-instance guard & window layout reset',
   },
 
   // Special tasks
@@ -583,6 +590,7 @@ export default {
       fps1: '1 FPS',
       every5s: 'Every 5s',
       every30s: 'Every 30s',
+      compactHint: 'Only affects preview smoothness, not farming speed',
     },
   },
 
@@ -775,7 +783,7 @@ export default {
   onboarding: {
     title: 'Connect a Device',
     message:
-      'Select a device and load resources in the "Connection Settings" panel on the right — once done, you\'re ready to run tasks.',
+      'Select a device and confirm the game server in the "Connection Settings" panel on the right — once done, you\'re ready to run tasks.',
     addTaskTitle: 'Add Tasks',
     addTaskMessage: 'Click here to browse available tasks and add the ones you need to the list.',
     tabBarTitle: 'Manage Configurations',
@@ -812,6 +820,9 @@ export default {
     alignRight: 'Align cards to right',
     zoomIn: 'Zoom in',
     zoomOut: 'Zoom out',
+    viewOptions: 'View Options',
+    zoomLabel: 'Card Zoom',
+    zoomReset: 'Reset',
   },
 
   // Recently Closed

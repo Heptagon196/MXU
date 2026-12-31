@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import {
   AlertCircle,
   ArrowRight,
@@ -23,16 +24,71 @@ import {
   useAutomationComponentStore,
 } from './automationComponent';
 
+export const KNOWN_BOOT_PHASES = [
+  'checking',
+  'missing',
+  'downloading',
+  'compiling',
+  'ready',
+  'error',
+  'skipped',
+  'preparing',
+] as const;
+
+export type KnownBootPhase = (typeof KNOWN_BOOT_PHASES)[number];
+
+/**
+ * Maps internal Chaldea / automation boot phase enums to player-friendly localized labels
+ * so raw English enum tokens (e.g. `checking`, `downloading`) never leak into the UI.
+ */
+export function formatBootPhaseLabel(
+  phase: string | null | undefined,
+  t: TFunction<'fgaa'>,
+): string {
+  const normalized = (phase ?? '').trim().toLowerCase();
+  if ((KNOWN_BOOT_PHASES as readonly string[]).includes(normalized)) {
+    return t(`boot.phases.${normalized}`);
+  }
+  return t('boot.phases.preparing');
+}
+
+/**
+ * Normalizes raw download route strings (such as `gh-proxy.com` or `GitHub Direct`)
+ * into player-friendly localized route labels without exposing raw proxy domains.
+ */
+export function formatFriendlyRouteLabel(
+  route: string | null | undefined,
+  isThirdParty: boolean,
+  t: TFunction<'fgaa'>,
+): string {
+  const normalized = (route ?? '').trim();
+  if (!normalized) return t('automationComponent.modeLabels.auto');
+  if (/gh-proxy/i.test(normalized) || (isThirdParty && /proxy/i.test(normalized))) {
+    return t('automationComponent.modeLabels.ghProxy');
+  }
+  if (isThirdParty) {
+    return t('automationComponent.modeLabels.custom');
+  }
+  if (/direct|github/i.test(normalized)) {
+    return t('automationComponent.modeLabels.direct');
+  }
+  return normalized;
+}
+
 /**
  * Unified App Startup Screen that seamlessly continues `#fgaa-boot-screen` from `index.html`.
  * Handles initial preparation & parallel download of BOTH:
  * 1. Chaldea Wiki data
- * 2. Automation Component (MaaFramework + OCR)
+ * 2. Core Recognition & Runtime components
  *
- * Each item supports independent retry, source/accelerator switching, and individual skip
+ * Each item supports independent retry, source/route switching on error, and individual skip
  * (1 click skips 1 item). Offline or download failures always allow skipping into the app.
  */
-export function AppBootScreen() {
+export function AppBootScreen({
+  initialSlowCheckElapsed = false,
+}: {
+  initialSlowCheckElapsed?: boolean;
+} = {}) {
   const { t } = useTranslation('fgaa');
   const chaldeaStatus = useChaldeaDataStore((s) => s.status);
   const chaldeaGateActive = useChaldeaDataStore((s) => s.bootGateActive);
@@ -83,7 +139,7 @@ export function AppBootScreen() {
     chaldeaNeedsAttention || autoNeedsAttention || chaldeaSkipped || autoSkipped;
 
   const pathsReady = useHostReadinessStore((s) => s.pathsReady);
-  const [slowCheckElapsed, setSlowCheckElapsed] = useState(false);
+  const [slowCheckElapsed, setSlowCheckElapsed] = useState(initialSlowCheckElapsed);
   // Brief guard after switching from compact splash to dual cards to prevent accidental skip taps
   // caused by vertical layout expansion on touch screens.
   const [skipButtonsArmed, setSkipButtonsArmed] = useState(false);
@@ -133,15 +189,17 @@ export function AppBootScreen() {
   );
 
   const autoPhaseLabel = (() => {
-    if (autoProgress?.currentFileLabel) return autoProgress.currentFileLabel;
-    if (autoProgress?.message) return autoProgress.message;
-    if (autoProgress?.phase === 'extracting' || autoStatus?.state === 'verifying') {
+    if (
+      autoProgress?.phase === 'extracting' ||
+      autoProgress?.phase === 'verifying' ||
+      autoStatus?.state === 'verifying'
+    ) {
       return t('boot.autoPhaseVerifying');
     }
     if (autoProgress?.phase === 'self_check' || autoStatus?.state === 'loading') {
       return t('boot.autoPhaseLoading');
     }
-    if (autoBootPhase === 'downloading') {
+    if (autoBootPhase === 'downloading' || autoStatus?.state === 'downloading') {
       return t('boot.autoPhaseDownloading');
     }
     return t('boot.autoPhaseChecking');
@@ -176,10 +234,17 @@ export function AppBootScreen() {
             <p className="text-[11px] text-text-secondary">{t('boot.checkingLocal')}</p>
             {slowCheckElapsed && (
               <div className="space-y-2 pt-2">
-                <p className="text-[10px] text-text-muted">
+                <p
+                  data-testid="fgaa-boot-slow-check-status"
+                  className="text-[10px] text-text-muted"
+                >
                   {t('boot.slowCheckStatus', {
-                    chaldea: chaldeaGateActive ? chaldeaStatus.phase : t('boot.ready'),
-                    component: autoGateActive ? autoBootPhase : t('boot.ready'),
+                    chaldea: chaldeaGateActive
+                      ? formatBootPhaseLabel(chaldeaStatus.phase, t)
+                      : t('boot.ready'),
+                    component: autoGateActive
+                      ? formatBootPhaseLabel(autoBootPhase, t)
+                      : t('boot.ready'),
                     bridge: pathsReady ? t('boot.bridgeReady') : t('boot.bridgeConnecting'),
                   })}
                 </p>
@@ -416,10 +481,12 @@ export function AppBootScreen() {
                       {autoProgress?.currentRoute && (
                         <p className="truncate text-[10px] text-text-muted">
                           {t('boot.currentRoute', {
-                            route: autoProgress.currentRoute,
-                            suffix: autoProgress.currentRouteThirdParty
-                              ? t('automationComponent.thirdPartyTag')
-                              : '',
+                            route: formatFriendlyRouteLabel(
+                              autoProgress.currentRoute,
+                              autoProgress.currentRouteThirdParty,
+                              t,
+                            ),
+                            suffix: '',
                           })}
                         </p>
                       )}
@@ -440,25 +507,31 @@ export function AppBootScreen() {
 
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     {autoIsError && (
-                      <button
-                        type="button"
-                        id="fgaa-boot-retry-automation"
-                        onClick={() => void retryAutoBoot()}
-                        className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg accent-action px-2.5 py-1.5 text-[11px] font-semibold"
-                      >
-                        <RefreshCw size={12} />
-                        <span>{t('retry')}</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          id="fgaa-boot-retry-automation"
+                          onClick={() => void retryAutoBoot()}
+                          className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg accent-action px-2.5 py-1.5 text-[11px] font-semibold"
+                        >
+                          <RefreshCw size={12} />
+                          <span>{t('retry')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          id="fgaa-boot-toggle-automation-accel"
+                          onClick={handleCycleAutoAccelerator}
+                          className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-[11px] font-medium text-text-primary hover:bg-bg-hover"
+                        >
+                          <Globe size={12} className="text-accent" />
+                          <span>
+                            {t('boot.switchRoute', {
+                              current: formatAcceleratorModeLabel(autoStatus?.accelerator),
+                            })}
+                          </span>
+                        </button>
+                      </>
                     )}
-                    <button
-                      type="button"
-                      id="fgaa-boot-toggle-automation-accel"
-                      onClick={handleCycleAutoAccelerator}
-                      className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-[11px] font-medium text-text-primary hover:bg-bg-hover"
-                    >
-                      <Globe size={12} className="text-accent" />
-                      <span>{formatAcceleratorModeLabel(autoStatus?.accelerator)}</span>
-                    </button>
                     <button
                       type="button"
                       id="fgaa-boot-skip-automation"

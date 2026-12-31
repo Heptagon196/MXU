@@ -1,11 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Info } from 'lucide-react';
+import { RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import {
-  settingsInputClass,
-  settingsSecondaryButtonClass,
-} from '@/components/settings/SettingsPrimitives';
-import { ConfigSubpage } from './ConfigSubpage';
+import { settingsInputClass } from '@/components/settings/SettingsPrimitives';
 import { bounds, globalDefaults, type GlobalKey } from './globalSettings';
 import { fineTuneSpecs } from './fineTune';
 
@@ -22,43 +18,53 @@ export function FineTuneField({
 }) {
   const { t } = useTranslation('fgaa');
   const [value, setValue] = useState(String(initialValue));
-  const [info, setInfo] = useState(false);
   const lastReset = useRef(resetVersion);
   const [min, max, step, unit] = fineTuneSpecs[name]!;
   const defaultValue = Number(globalDefaults[name]);
   const label = t(`globals.fields.${name}`);
+  const hint = t(`globals.tuneHints.${name}`);
+
   const change = (next: string) => {
     setValue(next);
     const parsed = Number(next);
     onEdited(next !== '' && !Number.isNaN(parsed) ? parsed : undefined);
   };
+
   useEffect(() => {
     if (lastReset.current !== resetVersion) {
       lastReset.current = resetVersion;
       setValue(String(initialValue));
     }
   }, [resetVersion, initialValue]);
+
   const numeric = Number(value);
+  const isDefault = value !== '' && !Number.isNaN(numeric) && numeric === defaultValue;
   const custom = value !== '' && (numeric < min || numeric > max || numeric % step !== 0);
 
   return (
-    <div className="min-w-0 space-y-2.5">
+    <div className="min-w-0 space-y-2.5" data-testid={`fine-tune-field-${name}`}>
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <label htmlFor={`tune-${name}`} className="block text-sm font-medium text-text-primary">
-            {label}
-          </label>
-          <p className="mt-0.5 text-xs text-text-secondary">
-            {t('globals.defaultValue', { value: `${defaultValue}${unit}` })}
-          </p>
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <label htmlFor={`tune-${name}`} className="text-sm font-medium text-text-primary">
+              {label}
+            </label>
+            <span className="rounded-full bg-bg-tertiary px-2 py-0.5 font-mono text-[11px] text-text-secondary">
+              {t('globals.defaultValue', { value: `${defaultValue}${unit}` })}
+            </span>
+          </div>
+          <p className="text-xs leading-relaxed text-text-secondary">{hint}</p>
         </div>
         <button
           type="button"
-          aria-label={t('globals.fieldInfo', { name: label })}
-          onClick={() => setInfo(true)}
-          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border bg-bg-primary text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          disabled={isDefault}
+          title={t('globals.resetField')}
+          aria-label={t('globals.resetFieldNamed', { name: label })}
+          data-testid={`fine-tune-reset-${name}`}
+          onClick={() => change(String(defaultValue))}
+          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border bg-bg-primary text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
         >
-          <Info className="h-4 w-4" />
+          <RotateCcw className="h-4 w-4" />
         </button>
       </div>
 
@@ -95,30 +101,6 @@ export function FineTuneField({
         <p className="text-xs text-amber-600 dark:text-amber-400">
           {t('globals.customTuneValue')}
         </p>
-      )}
-
-      {info && (
-        <ConfigSubpage compact title={label} onClose={() => setInfo(false)}>
-          <div className="space-y-3 p-1 text-sm text-text-primary">
-            <p className="text-xs text-text-secondary">
-              {t('globals.defaultValue', { value: `${defaultValue}${unit}` })}
-            </p>
-            <p className="leading-relaxed">{t(`globals.tuneHints.${name}`)}</p>
-            <p className="text-xs text-text-secondary">
-              {t('globals.sliderRange', { min, max, step, unit })}
-            </p>
-            <button
-              type="button"
-              className={settingsSecondaryButtonClass}
-              onClick={() => {
-                change(String(defaultValue));
-                setInfo(false);
-              }}
-            >
-              {t('globals.resetField')}
-            </button>
-          </div>
-        </ConfigSubpage>
       )}
     </div>
   );

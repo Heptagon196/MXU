@@ -936,7 +936,9 @@ test('P4-6a Verifiable UGC: tampered Mismatch detection, local Box-first sort (0
   await expect(battleTab).toBeVisible({ timeout: 15_000 });
   await battleTab.click();
 
-  const plazaBtn = page.getByRole('button', { name: '社区广场' }).first();
+  // B-P0-2: Community Plaza entry converged into the Import / Acquire menu
+  await page.getByTestId('battle-library-acquire-btn').click();
+  const plazaBtn = page.getByTestId('battle-library-plaza-btn');
   await expect(plazaBtn).toBeVisible({ timeout: 10_000 });
   await plazaBtn.click();
 
@@ -994,7 +996,6 @@ test('P4-6a Verifiable UGC: tampered Mismatch detection, local Box-first sort (0
     'aria-pressed',
     'true',
   );
-  await expect(page.getByTestId('ugc-plaza-local-privacy-badge')).toBeVisible();
 
   // Order must place 0-missing >=98% ready build FIRST, and demote detected Mismatch to LAST!
   const orderedCardIds = await page
@@ -1026,10 +1027,24 @@ test('P4-6a Verifiable UGC: tampered Mismatch detection, local Box-first sort (0
     path: testInfo.outputPath('p46a-browse-light-desktop.png'),
   });
 
-  // Toggle "隐藏复算不符" filter -> tampered card disappears cleanly
-  await page.getByTestId('ugc-plaza-filter-nomismatch').check();
+  // C-P1-3: Secondary filters + local-only privacy badge live inside the Filter modal
+  const openFiltersBtn = page.getByTestId('ugc-plaza-open-filters-btn');
+  await openFiltersBtn.click();
+  const filterModal = page.getByTestId('ugc-plaza-filter-modal');
+  await expect(filterModal).toBeVisible();
+  await expect(filterModal.getByTestId('ugc-plaza-local-privacy-badge')).toBeVisible();
+  await filterModal.getByTestId('ugc-plaza-filter-nomismatch').check();
+  await filterModal.getByRole('button', { name: '完成', exact: true }).click();
+  await expect(filterModal).toBeHidden();
+  await expect(page.getByTestId('ugc-plaza-filter-badge')).toHaveText('1');
   await expect(page.getByTestId('ugc-plaza-card-disc-tampered')).toHaveCount(0);
-  await page.getByTestId('ugc-plaza-filter-nomismatch').uncheck();
+
+  await openFiltersBtn.click();
+  await expect(filterModal).toBeVisible();
+  await filterModal.getByTestId('ugc-plaza-filter-nomismatch').uncheck();
+  await filterModal.getByRole('button', { name: '完成', exact: true }).click();
+  await expect(filterModal).toBeHidden();
+  await expect(page.getByTestId('ugc-plaza-card-disc-tampered')).toBeVisible();
 
   // =========================================================================
   // 3. Option A Mario-Maker Publish Gate (Blocked -> Waiver -> Precheck Verified)
@@ -1117,7 +1132,8 @@ test('P4-6a Verifiable UGC: tampered Mismatch detection, local Box-first sort (0
     .toBe(true);
 
   await page.getByRole('tab', { name: /战斗配置|配队库/ }).first().click();
-  await page.getByRole('button', { name: '社区广场' }).first().click();
+  await page.getByTestId('battle-library-acquire-btn').click();
+  await page.getByTestId('battle-library-plaza-btn').click();
   await expect(page.getByTestId('ugc-plaza-smart-sort-bar')).toBeVisible({ timeout: 10_000 });
   await page.getByTestId('ugc-plaza-sort-box_smart').click();
   await expect(page.getByTestId('ugc-plaza-sort-box_smart')).toHaveAttribute(

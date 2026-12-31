@@ -65,6 +65,7 @@ export interface AccountSnapshotData {
     name: string;
     level: number;
     npLevel: number;
+    bondLevel?: number | null;
     skills: [number | null, number | null, number | null];
     appendSkills?: [number | null, number | null, number | null, number | null, number | null];
     skillUpgrades?: Record<number, number>;

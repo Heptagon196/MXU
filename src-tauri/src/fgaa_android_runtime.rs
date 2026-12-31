@@ -1004,6 +1004,21 @@ pub(crate) async fn open_recording(app: &tauri::AppHandle, name: &str) -> Result
     invoke_input(app, "openRecording", serde_json::json!({ "name": name })).await.map(|_| ())
 }
 
+#[cfg(target_os = "android")]
+pub(crate) async fn open_in_app_web_viewer(
+    app: &tauri::AppHandle,
+    url: &str,
+    title: Option<&str>,
+) -> Result<(), String> {
+    invoke_input(
+        app,
+        "openInAppWebViewer",
+        serde_json::json!({ "url": url, "title": title }),
+    )
+    .await
+    .map(|_| ())
+}
+
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2090,39 +2105,6 @@ pub(crate) async fn validate_battle_patch_direct(
     {
         let _ = payload;
         Err("Android direct battle patch validation requires Android".into())
-    }
-}
-
-/// Direct JNI dispatch for Phase 4 P4-6c Navigation Pack & Authoring RPCs via `host-android-core.jar`.
-#[allow(dead_code)]
-pub(crate) async fn nav_rpc_direct(
-    operation: &str,
-    request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    let payload = request.to_string();
-    let op = operation.to_string();
-    #[cfg(target_os = "android")]
-    {
-        let raw = tokio::task::spawn_blocking(move || match op.as_str() {
-            "validateNavPacks" => crate::fgaa_android_host::validate_nav_packs_direct(&payload),
-            "buildNavCatalog" => crate::fgaa_android_host::build_nav_catalog_direct(&payload),
-            "navAuthoringSeed" => crate::fgaa_android_host::nav_authoring_seed_direct(&payload),
-            "navAuthoringCalibrate" => {
-                crate::fgaa_android_host::nav_authoring_calibrate_direct(&payload)
-            }
-            "navAuthoringReplay" => crate::fgaa_android_host::nav_authoring_replay_direct(&payload),
-            "navAuthoringExport" => crate::fgaa_android_host::nav_authoring_export_direct(&payload),
-            other => Err(format!("Unsupported Android nav RPC operation: {other}")),
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        serde_json::from_str::<serde_json::Value>(&raw)
-            .map_err(|e| format!("Invalid Android nav RPC JSON: {e}"))
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = (payload, op);
-        Err("Android direct navigation RPC requires Android".into())
     }
 }
 

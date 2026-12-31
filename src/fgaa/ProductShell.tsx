@@ -13,7 +13,6 @@ import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { Toaster } from 'sonner';
 import {
-  Blocks,
   BookOpen,
   CalendarClock,
   ChevronDown,
@@ -22,14 +21,12 @@ import {
   Download,
   FlaskConical,
   Globe,
-  History,
   Languages,
   ListChecks,
   ListTodo,
   ListTree,
   Loader2,
   Menu,
-  MessageSquare,
   Monitor,
   MoreVertical,
   Package,
@@ -50,10 +47,6 @@ import { normalizeSupportedLanguage } from '../i18n';
 import { resolveActiveProfileScope } from './ai/profileScopeResolver';
 import { FGAA_REMINDER_POPUP_EVENT, type ReminderPopupPayload } from './ai/reminderNotifier';
 import { useBattleStore } from './battleStore';
-import {
-  startNavigationCatalogEventListener,
-  useNavigationCatalogStore,
-} from './navigation/navigationCatalogStore';
 import { useAppStore } from '@/stores/appStore';
 import { useAndroidServerStore } from '@/stores/androidServerStore';
 import { useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
@@ -62,6 +55,7 @@ import { RuntimeStatus } from './RuntimeStatus';
 import { AppBootScreen } from './AppBootScreen';
 import { useChaldeaDataStore } from './chaldea/chaldeaDataStore';
 import { TitleBar } from '@/components/TitleBar';
+import { ProductShellHostContext } from '@/components/TabBar';
 import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import { resolveThemeMode } from '@/themes';
 import { showWindow } from '@/utils/windowUtils';
@@ -191,6 +185,11 @@ function scheduleDeferredIdleWork(delayMs: number, task: () => void): () => void
   };
 }
 
+export function formatUserFacingHostError(raw: string | null | undefined): string {
+  if (!raw) return '';
+  return raw.replace(/^AUTOMATION_COMPONENT_REQUIRED\s*:\s*/i, '').trim();
+}
+
 function HostCapabilityBanner({
   slowConnecting,
   hostError,
@@ -211,13 +210,15 @@ function HostCapabilityBanner({
   onInstallComponent?: () => void;
 }) {
   const { t } = useTranslation('fgaa');
-  if (hostError) {
+  const displayHostError = formatUserFacingHostError(hostError);
+  const displayMaaError = formatUserFacingHostError(maaError);
+  if (displayHostError) {
     return (
       <div
         role="alert"
         className="flex flex-wrap items-center justify-between gap-2 border-b border-error/30 bg-error/10 px-3 py-1.5 text-xs text-error"
       >
-        <span>{t('shell.hostUnavailable', { error: hostError })}</span>
+        <span>{t('shell.hostUnavailable', { error: displayHostError })}</span>
         <button
           type="button"
           onClick={onRetryHost}
@@ -248,7 +249,7 @@ function HostCapabilityBanner({
         <span>
           {maaState === 'missing'
             ? t('shell.maaMissingBanner')
-            : t('shell.maaErrorBanner', { error: maaError || t('shell.unknownError') })}
+            : t('shell.maaErrorBanner', { error: displayMaaError || t('shell.unknownError') })}
         </span>
         <div className="flex items-center gap-1.5">
           {onInstallComponent && (
@@ -383,29 +384,6 @@ export function ProductShell({
     if (useBattleStore.getState().blocked) {
       void useBattleStore.getState().retry();
     }
-  }, [pathsReady]);
-
-  // Subscribe to `navigation-catalog-updated` events and hydrate the unified runtime catalog once host paths are ready.
-  useEffect(() => {
-    if (!pathsReady) return;
-    let cancelled = false;
-    let unlisten: (() => void) | null = null;
-    void startNavigationCatalogEventListener()
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
-    const cancelDeferred = scheduleDeferredIdleWork(650, () => {
-      if (!cancelled) {
-        void useNavigationCatalogStore.getState().hydrate().catch(() => {});
-      }
-    });
-    return () => {
-      cancelled = true;
-      cancelDeferred();
-      unlisten?.();
-    };
   }, [pathsReady]);
 
   useEffect(() => {
@@ -1455,60 +1433,12 @@ export function ProductShell({
                 <div className={expandedSections.workspace ? 'mt-1 space-y-0.5' : 'hidden'}>
                   <button
                     type="button"
-                    id="fgaa-drawer-automation"
-                    aria-current={page === 'automation' ? 'page' : undefined}
-                    onClick={() => handleNavigate('automation')}
-                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
-                      page === 'automation'
-                        ? 'bg-accent/15 font-medium text-accent'
-                        : 'text-text-primary hover:bg-bg-hover'
-                    }`}
-                  >
-                    <ListChecks size={16} className="shrink-0" />
-                    <span>{t('mobileTabs.automation')}</span>
-                  </button>
-                  <button
-                    type="button"
                     id="fgaa-drawer-ai-new-chat"
                     onClick={startNewChat}
                     className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-accent hover:bg-accent/10 transition-colors"
                   >
                     <Plus size={16} className="shrink-0" />
                     <span>{t('ai.chat.newChat')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    id="fgaa-drawer-ai-chat"
-                    aria-current={page === 'assistant' && assistantSubTab === 'chat' ? 'page' : undefined}
-                    onClick={() => {
-                      setAssistantSubTab('chat');
-                      handleNavigate('assistant');
-                    }}
-                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
-                      page === 'assistant' && assistantSubTab === 'chat'
-                        ? 'bg-accent/15 font-medium text-accent'
-                        : 'text-text-primary hover:bg-bg-hover'
-                    }`}
-                  >
-                    <MessageSquare size={16} className="shrink-0" />
-                    <span>{t('ai.tabs.chat')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    id="fgaa-drawer-ai-history"
-                    aria-current={page === 'assistant' && assistantSubTab === 'history' ? 'page' : undefined}
-                    onClick={() => {
-                      setAssistantSubTab('history');
-                      handleNavigate('assistant');
-                    }}
-                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
-                      page === 'assistant' && assistantSubTab === 'history'
-                        ? 'bg-accent/15 font-medium text-accent'
-                        : 'text-text-primary hover:bg-bg-hover'
-                    }`}
-                  >
-                    <History size={16} className="shrink-0" />
-                    <span>{t('ai.tabs.history')}</span>
                   </button>
                   <button
                     type="button"
@@ -1539,24 +1469,7 @@ export function ProductShell({
                     }`}
                   >
                     <ListTodo size={16} className="shrink-0" />
-                    <span>{t('ai.tabs.tasks')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    id="fgaa-drawer-ai-skills"
-                    aria-current={page === 'assistant' && assistantSubTab === 'skills' ? 'page' : undefined}
-                    onClick={() => {
-                      setAssistantSubTab('skills');
-                      handleNavigate('assistant');
-                    }}
-                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
-                      page === 'assistant' && assistantSubTab === 'skills'
-                        ? 'bg-accent/15 font-medium text-accent'
-                        : 'text-text-primary hover:bg-bg-hover'
-                    }`}
-                  >
-                    <Blocks size={16} className="shrink-0" />
-                    <span>{t('ugc.skills.tabLabel')}</span>
+                    <span>{t('mobileShell.backgroundProgress')}</span>
                   </button>
                 </div>
               </div>
@@ -1848,14 +1761,16 @@ export function ProductShell({
           <div className="flex-1 min-h-0 flex flex-col">
             <RuntimeStatus />
             <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-              {children(page === 'automation', android ? 'automation' : undefined)}
+              <ProductShellHostContext.Provider value={true}>
+                {children(page === 'automation', android ? 'automation' : undefined)}
+              </ProductShellHostContext.Provider>
             </div>
           </div>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-text-secondary">
             <span>
               {hostError
-                ? t('shell.automationHostFailed', { error: hostError })
+                ? t('shell.automationHostFailed', { error: formatUserFacingHostError(hostError) })
                 : slowConnecting
                   ? t('shell.automationHostConnecting')
                   : t('shell.automationPreparing')}

@@ -26,26 +26,15 @@ const EXPECTED_STRING_KEYS = [
   'presetsTab',
   'currentPageTab',
   'start',
-  'cancel',
   'close',
-  'retry',
   'openApp',
   'detecting',
-  'detectPage',
-  'cancelDetection',
-  'manualChoose',
-  'chooseConfig',
-  'otherFunctions',
   'resetLimits',
-  'serverLabel',
-  'autoDetectedServer',
   'noPresets',
   'noMatchingConfig',
-  'detectionConfirm',
   'startFailedTitle',
   'configChanged',
   'launchFailedDetail',
-  'detectionFailed',
   'invalidNumber',
   'pause',
   'resume',
@@ -62,9 +51,9 @@ const EXPECTED_STRING_KEYS = [
   'remoteRoleTuner',
   'remoteRoleOperator',
   'remoteDisconnectDesc',
+  'dragControls',
   'searchPlaceholder',
   'noSearchResults',
-  'quickLaunch',
   'battleConfigs',
   'utilityModes',
   'recentTag',
@@ -76,15 +65,41 @@ const EXPECTED_STRING_KEYS = [
   'decreaseField',
   'increaseField',
   'clearSearch',
-  'detectedFallback',
   'unsupportedMode',
   'serverMismatchTitle',
   'serverMismatchWarning',
+  'serverMismatchConfirm',
   'sqConfirmTitle',
   'sqConfirmWarning',
+  'sqConfirmAction',
+  'noSavedPresets',
+  'preparing',
+  'serverChangedError',
+  'foregroundLostError',
+  'capsuleResume',
+  'capsuleStopAfterRun',
+  'capsuleStop',
+  'capsuleOpenApp',
   'startWithRuns',
   'stopAfterRunPending',
   'noBattleConfigsHint',
+  'moreConditions',
+  'otherToolsEntry',
+] as const;
+const REMOVED_DEPRECATED_STRING_KEYS = [
+  'cancel',
+  'retry',
+  'detectPage',
+  'cancelDetection',
+  'manualChoose',
+  'chooseConfig',
+  'otherFunctions',
+  'serverLabel',
+  'autoDetectedServer',
+  'detectionConfirm',
+  'detectionFailed',
+  'detectedFallback',
+  'quickLaunch',
 ] as const;
 const EXPECTED_SERVERS = ['Cn', 'Tw', 'Jp', 'Jp BFGO', 'En', 'En BFGO', 'Kr'] as const;
 const EXPECTED_MODES = [
@@ -263,6 +278,16 @@ test('all 5 locales produce complete wire-contract appearance JSON under 32768 b
       assert.ok(!value.startsWith('overlay.'), `${locale} strings.${key} leaked raw key`);
     }
 
+    // O-P2-3: Ensure cleaned deprecated sync keys are never emitted
+    const stringRecord = appearance.strings as unknown as Record<string, unknown>;
+    for (const removedKey of REMOVED_DEPRECATED_STRING_KEYS) {
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(stringRecord, removedKey),
+        false,
+        `${locale} should not emit deprecated key ${removedKey}`,
+      );
+    }
+
     assert.ok(
       appearance.strings.invalidNumber.includes('%1$d') &&
         appearance.strings.invalidNumber.includes('%2$d'),
@@ -304,6 +329,82 @@ test('all 5 locales produce complete wire-contract appearance JSON under 32768 b
     for (const modeKey of EXPECTED_MODES) {
       const value = appearance.strings.modes[modeKey];
       assert.ok(value && !value.startsWith('tasks.'), `${locale} mode ${modeKey}`);
+    }
+
+    for (const resourceKey of overlayAppearance.OVERLAY_REFILL_RESOURCE_KEYS) {
+      const value = appearance.strings.refillShortLabels[resourceKey];
+      assert.equal(
+        typeof value,
+        'string',
+        `${locale} refillShortLabels.${resourceKey} must be string`,
+      );
+      assert.ok(
+        value.trim().length > 0 && !value.startsWith('overlay.'),
+        `${locale} refillShortLabels.${resourceKey} invalid: ${value}`,
+      );
+    }
+
+    for (const phaseKey of overlayAppearance.OVERLAY_ACTIVE_PHASE_KEYS) {
+      const value = appearance.strings.activePhases[phaseKey];
+      assert.equal(
+        typeof value,
+        'string',
+        `${locale} activePhases.${phaseKey} must be string`,
+      );
+      assert.ok(
+        value.trim().length > 0 && !value.startsWith('overlay.'),
+        `${locale} activePhases.${phaseKey} invalid: ${value}`,
+      );
+    }
+
+    if (locale === 'zh-CN') {
+      assert.deepEqual(appearance.strings.refillShortLabels, {
+        none: '不吃',
+        Copper: '赤铜',
+        Bronze: '青铜',
+        Silver: '银果',
+        Gold: '金果',
+        SQ: '圣晶石',
+      });
+      assert.deepEqual(appearance.strings.activePhases, {
+        battle: '战斗中',
+        support: '选助战',
+        navigation: '定位关卡',
+        ap_regen: '等待回体',
+        attention: '待处理',
+        next_run_ready: '准备下一局',
+      });
+      assert.equal(appearance.strings.moreConditions, '更多条件');
+      assert.equal(appearance.strings.otherToolsEntry, '其他工具（抽池/领礼物等）');
+      assert.equal(appearance.strings.serverMismatchConfirm, '确认跨区服启动');
+      assert.equal(appearance.strings.sqConfirmAction, '确认消耗圣晶石');
+      assert.equal(appearance.strings.noSavedPresets, '暂无预设任务');
+      assert.equal(appearance.strings.preparing, '准备中…');
+      assert.equal(appearance.strings.serverChangedError, '前台区服已切换，请重开悬浮窗');
+      assert.equal(appearance.strings.unsupportedMode, '暂不支持该页');
+      assert.equal(appearance.strings.capsuleResume, '继续');
+      assert.equal(appearance.strings.capsuleStopAfterRun, '局后停');
+      assert.equal(appearance.strings.capsuleStop, '停止');
+      assert.equal(appearance.strings.capsuleOpenApp, '主界面');
+      // O-P2-3: unified player colloquialisms, PC remote pill wording, and dragControls sync
+      assert.equal(appearance.strings.modes.CEBomb, '礼装搓丸子');
+      assert.equal(appearance.strings.modes.Lottery, '无限池');
+      assert.equal(appearance.strings.refillsLabel, '吃果');
+      assert.equal(appearance.strings.ceDropsLabel, '掉礼装');
+      assert.equal(appearance.strings.remoteConnected, 'PC 远程连接中');
+      assert.equal(appearance.strings.remoteRoleTuner, '可调参');
+      assert.equal(appearance.strings.dragControls, '拖动运行控制');
+      assert.equal(appearance.strings.noSearchResults, '没有匹配的配置');
+    }
+
+    if (locale === 'zh-TW') {
+      assert.equal(appearance.strings.modes.CEBomb, '禮裝搓丸子');
+      assert.equal(appearance.strings.modes.Lottery, '無限池');
+      assert.equal(appearance.strings.refillsLabel, '吃果');
+      assert.equal(appearance.strings.ceDropsLabel, '掉禮裝');
+      assert.equal(appearance.strings.remoteConnected, 'PC 遠端連線中');
+      assert.equal(appearance.strings.remoteRoleTuner, '可調參');
+      assert.equal(appearance.strings.dragControls, '拖曳執行控制');
     }
 
     seenModeTitles.add(appearance.strings.modeTitle);

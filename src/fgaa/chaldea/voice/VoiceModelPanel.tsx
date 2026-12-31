@@ -10,6 +10,7 @@ import {
   FolderOpen,
   Globe,
   HardDrive,
+  Info,
   Loader2,
   Pause,
   Play,
@@ -22,6 +23,8 @@ import {
 import { CheckboxInput } from '@/components/FormControls';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import {
+  SettingsCollapsibleCard,
+  SettingsSwitchRow,
   settingsInputClass,
   settingsPrimaryButtonClass,
   settingsSecondaryButtonClass,
@@ -47,13 +50,25 @@ import {
   validateCustomVoiceSourceUrl,
 } from './voiceBridge';
 
+export type VoiceRuntimePlatform = 'android' | 'desktop';
+
+export function detectVoiceModelPlatform(): VoiceRuntimePlatform {
+  return typeof window !== 'undefined' && '__FGAA_ANDROID__' in window ? 'android' : 'desktop';
+}
+
 export interface VoiceModelPanelProps {
   /** Render inline inside ChaldeaSettingsPage instead of modal header styling. */
   embedded?: boolean;
+  /** Explicit platform override for testing; auto-detects Android vs Desktop when omitted. */
+  platform?: VoiceRuntimePlatform;
+  /** Keep advanced settings collapsed by default; exposed for testing expanded content. */
+  defaultAdvancedOpen?: boolean;
   /** Optional pre-loaded status from parent to avoid flash. */
   initialStatus?: VoiceAsrStatus | null;
   /** Optional list of voice lines from the current servant for 「本机试转」. */
   selfTestCandidates?: VoiceSelfTestCandidate[];
+  /** Optional handler to jump to Servant Wiki from the embedded self-test guide. */
+  onOpenServantsWiki?: () => void;
   /** Called whenever status changes (selection, download, delete, source update). */
   onStatusChange?: (status: VoiceAsrStatus) => void;
   /** Called when closing the modal variant. */
@@ -68,12 +83,17 @@ function formatDurationMs(ms: number): string {
 
 export function VoiceModelPanel({
   embedded = false,
+  platform,
+  defaultAdvancedOpen = false,
   initialStatus = null,
   selfTestCandidates = [],
+  onOpenServantsWiki,
   onStatusChange,
   onClose,
 }: VoiceModelPanelProps) {
   const { t } = useTranslation('fgaa');
+  const resolvedPlatform: VoiceRuntimePlatform = platform ?? detectVoiceModelPlatform();
+  const isAndroid = resolvedPlatform === 'android';
   const [status, setStatus] = useState<VoiceAsrStatus>(
     () => initialStatus ?? createDefaultVoiceAsrStatus(),
   );
@@ -92,11 +112,12 @@ export function VoiceModelPanel({
   );
   const [savingSource, setSavingSource] = useState(false);
 
-  // Offline import state
-  const [importModelId, setImportModelId] = useState<VoiceModelId | null>(null);
+  // Offline import state (tucked inside Advanced Settings & Benchmark)
+  const [importModelId, setImportModelId] = useState<VoiceModelId>('small');
   const [importPath, setImportPath] = useState('');
   const [importActivate, setImportActivate] = useState(true);
   const [importing, setImporting] = useState(false);
+  const [savingPromptSetting, setSavingPromptSetting] = useState(false);
 
   // Delete confirmation modal state
   const [pendingDeleteModel, setPendingDeleteModel] = useState<VoiceModelStatus | null>(null);
@@ -355,8 +376,20 @@ export function VoiceModelPanel({
     }
   };
 
+  const handleToggleDefaultPrompt = async (enabled: boolean) => {
+    setSavingPromptSetting(true);
+    try {
+      const next = await getVoiceBridge().updateSettings({ defaultUseInitialPrompt: enabled });
+      publishStatus(next);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingPromptSetting(false);
+    }
+  };
+
   const handleImportOffline = async () => {
-    if (!importModelId || !importPath.trim()) return;
+    if (!importPath.trim()) return;
     setImporting(true);
     try {
       await getVoiceBridge().importModel({
@@ -364,7 +397,6 @@ export function VoiceModelPanel({
         sourcePath: importPath.trim(),
         activateAfterImport: importActivate,
       });
-      setImportModelId(null);
       setImportPath('');
       await refreshStatus();
       toast.success(t('voiceAsr.toast.importSuccess', '离线模型校验与导入成功'));
@@ -635,7 +667,7 @@ export function VoiceModelPanel({
                   {renderStatusBadge(model)}
                 </div>
 
-                {/* Spec Table */}
+                {/* Platform-filtered Spec Table (shows only current platform hardware advice) */}
                 <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[11px]">
                   <dt className="text-text-muted">{t('voiceAsr.fields.whoFor')}</dt>
                   <dd className="text-text-primary">
@@ -647,17 +679,19 @@ export function VoiceModelPanel({
                     {t(`voiceAsr.models.${id}.downloadSize`, { defaultValue: spec.downloadSizeLabel })}
                   </dd>
 
-                  <dt className="text-text-muted">{t('voiceAsr.fields.currentUsage')}</dt>
-                  <dd className="font-mono text-text-secondary">
-                    {model.localBytes > 0
-                      ? formatBytes(model.localBytes)
-                      : model.partialBytes > 0
-                        ? t('voiceAsr.storage.incompleteBytes', {
-                            defaultValue: '未完成 {{size}}',
-                            size: formatBytes(model.partialBytes),
-                          })
-                        : '0 B'}
-                  </dd>
+                  {(model.localBytes > 0 || model.partialBytes > 0) && (
+                    <>
+                      <dt className="text-text-muted">{t('voiceAsr.fields.currentUsage')}</dt>
+                      <dd className="font-mono text-text-secondary">
+                        {model.localBytes > 0
+                          ? formatBytes(model.localBytes)
+                          : t('voiceAsr.storage.incompleteBytes', {
+                              defaultValue: '未完成 {{size}}',
+                              size: formatBytes(model.partialBytes),
+                            })}
+                      </dd>
+                    </>
+                  )}
 
                   <dt className="text-text-muted">{t('voiceAsr.fields.recommendedFreeStorage')}</dt>
                   <dd className="text-text-secondary">
@@ -666,15 +700,21 @@ export function VoiceModelPanel({
                     })}
                   </dd>
 
-                  <dt className="text-text-muted">{t('voiceAsr.fields.windowsSpec')}</dt>
-                  <dd className="text-text-secondary">
-                    {t(`voiceAsr.models.${id}.windowsSpec`, { defaultValue: spec.windowsSpec })}
-                  </dd>
-
-                  <dt className="text-text-muted">{t('voiceAsr.fields.androidSpec')}</dt>
-                  <dd className="text-text-secondary">
-                    {t(`voiceAsr.models.${id}.androidSpec`, { defaultValue: spec.androidSpec })}
-                  </dd>
+                  {isAndroid ? (
+                    <>
+                      <dt className="text-text-muted">{t('voiceAsr.fields.androidSpec')}</dt>
+                      <dd className="text-text-secondary">
+                        {t(`voiceAsr.models.${id}.androidSpec`, { defaultValue: spec.androidSpec })}
+                      </dd>
+                    </>
+                  ) : (
+                    <>
+                      <dt className="text-text-muted">{t('voiceAsr.fields.windowsSpec')}</dt>
+                      <dd className="text-text-secondary">
+                        {t(`voiceAsr.models.${id}.windowsSpec`, { defaultValue: spec.windowsSpec })}
+                      </dd>
+                    </>
+                  )}
 
                   <dt className="text-text-muted">{t('voiceAsr.fields.recommendedAvailRam')}</dt>
                   <dd className="text-text-secondary">
@@ -686,11 +726,6 @@ export function VoiceModelPanel({
                   <dt className="text-text-muted">{t('voiceAsr.fields.usageTip')}</dt>
                   <dd className="text-text-primary">
                     {t(`voiceAsr.models.${id}.usageTip`, { defaultValue: spec.usageTip })}
-                  </dd>
-
-                  <dt className="text-text-muted">{t('voiceAsr.fields.source')}</dt>
-                  <dd className="truncate font-mono text-text-muted" title={spec.repo}>
-                    {model.sourceLabel || spec.repo}
                   </dd>
                 </dl>
 
@@ -761,39 +796,19 @@ export function VoiceModelPanel({
                 )}
               </div>
 
-              {/* Action Buttons (Download & Use are explicitly separated) */}
+              {/* Action Buttons (single primary Download & Enable button; offline import lives in Advanced) */}
               <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/70 pt-3">
                 {!model.installed && !isDownloading && !isPaused && !isVerifying && (
                   <>
                     <button
                       type="button"
+                      data-testid={`voice-model-download-${id}`}
                       disabled={isBusy}
                       onClick={() => void handleDownload(id, true)}
                       className={settingsPrimaryButtonClass}
                     >
                       <Download size={13} />
                       <span>{t('voiceAsr.actions.downloadAndUse')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleDownload(id, false)}
-                      className={settingsSecondaryButtonClass}
-                    >
-                      <span>{t('voiceAsr.actions.downloadOnly')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => {
-                        setImportModelId(id);
-                        setImportPath('');
-                        setImportActivate(true);
-                      }}
-                      className={settingsSecondaryButtonClass}
-                    >
-                      <FolderOpen size={13} />
-                      <span>{t('voiceAsr.actions.importOffline')}</span>
                     </button>
                     {model.partialBytes > 0 && (
                       <button
@@ -889,233 +904,290 @@ export function VoiceModelPanel({
         })}
       </div>
 
-      {/* Offline Model Import Inline Drawer */}
-      {importModelId && (
-        <div className="rounded-2xl border border-accent/40 bg-bg-secondary p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h4 className="text-xs font-bold text-text-primary">
-              {t('voiceAsr.import.title', {
-                defaultValue: '离线导入：{{name}}（{{filename}}）',
-                name: t(`voiceAsr.models.${importModelId}.title`, {
-                  defaultValue: VOICE_MODEL_SPECS[importModelId].titleZh,
-                }),
-                filename: VOICE_MODEL_SPECS[importModelId].filename,
-              })}
-            </h4>
-            <button
-              type="button"
-              aria-label={t('wiki.voiceModal.closeImportPanelAria')}
-              onClick={() => setImportModelId(null)}
-              className="text-text-muted hover:text-text-primary"
-            >
-              <X size={14} />
-            </button>
-          </div>
-          <p className="text-[11px] text-text-secondary">
-            {t(
-              'voiceAsr.import.hint',
-              '导入后会执行精确字节数与 SHA-256 核验并试加载，校验失败会拒绝发布并保留原有状态。',
+      {/* Advanced Settings & Benchmark (default-collapsed to keep primary view clean) */}
+      <div data-testid="voice-model-advanced-card">
+        <SettingsCollapsibleCard
+          title={t('voiceAsr.advanced.title')}
+          subtitle={t('voiceAsr.advanced.subtitle')}
+          defaultOpen={defaultAdvancedOpen}
+        >
+          {/* 1. Independent Download Source Configuration */}
+          <div className="p-4 space-y-3" data-testid="voice-advanced-source-section">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-text-primary">
+              <Globe size={14} className="text-accent" aria-hidden="true" />
+              <span>{t('voiceAsr.source.title')}</span>
+            </div>
+            <p className="text-[11px] text-text-secondary">{t('voiceAsr.source.hint')}</p>
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { id: 'huggingface', label: t('voiceAsr.source.official') },
+                  { id: 'hf_mirror', label: t('voiceAsr.source.hfMirror') },
+                  { id: 'custom', label: t('voiceAsr.source.custom') },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSourceProvider(opt.id)}
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                    sourceProvider === opt.id
+                      ? 'border-accent bg-accent/12 text-accent'
+                      : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            {sourceProvider === 'custom' && (
+              <input
+                type="url"
+                value={customBaseUrl}
+                onChange={(e) => setCustomBaseUrl(e.target.value)}
+                placeholder={t('voiceAsr.source.customPlaceholder')}
+                className={settingsInputClass}
+              />
             )}
-          </p>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <input
-              type="text"
-              value={importPath}
-              onChange={(e) => setImportPath(e.target.value)}
-              placeholder={t('voiceAsr.import.pathPlaceholder', '本地 .bin 模型文件路径…')}
-              className={settingsInputClass}
-            />
-            <button
-              type="button"
-              onClick={() => void handlePickOfflineFile()}
-              className={settingsSecondaryButtonClass}
-            >
-              <FolderOpen size={13} />
-              <span>{t('voiceAsr.import.browseFile', '浏览文件')}</span>
-            </button>
-          </div>
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
-            <CheckboxInput
-              checked={importActivate}
-              onChange={(e) => setImportActivate(e.target.checked)}
-            />
-            <span>{t('voiceAsr.import.activateAfterImport', '导入并通过试加载后立即启用此模型')}</span>
-          </label>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={importing || !importPath.trim()}
-              onClick={() => void handleImportOffline()}
-              className={settingsPrimaryButtonClass}
-            >
-              {importing && <Loader2 size={13} className="animate-spin" />}
-              <span>{t('voiceAsr.import.verifyAndImport', '校验并导入')}</span>
-            </button>
-            <button
-              type="button"
-              disabled={importing}
-              onClick={() => setImportModelId(null)}
-              className={settingsSecondaryButtonClass}
-            >
-              <span>{t('voiceAsr.actions.cancel')}</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Independent Download Source Configuration */}
-      <div className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-3">
-        <div className="flex items-center gap-1.5 text-xs font-bold text-text-primary">
-          <Globe size={14} className="text-accent" />
-          <span>{t('voiceAsr.source.title')}</span>
-        </div>
-        <p className="text-[11px] text-text-secondary">{t('voiceAsr.source.hint')}</p>
-        <div className="flex flex-wrap gap-2">
-          {(
-            [
-              { id: 'huggingface', label: t('voiceAsr.source.official') },
-              { id: 'hf_mirror', label: t('voiceAsr.source.hfMirror') },
-              { id: 'custom', label: t('voiceAsr.source.custom') },
-            ] as const
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => setSourceProvider(opt.id)}
-              className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
-                sourceProvider === opt.id
-                  ? 'border-accent bg-accent/12 text-accent'
-                  : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-        {sourceProvider === 'custom' && (
-          <input
-            type="url"
-            value={customBaseUrl}
-            onChange={(e) => setCustomBaseUrl(e.target.value)}
-            placeholder={t('voiceAsr.source.customPlaceholder')}
-            className={settingsInputClass}
-          />
-        )}
-        <div className="flex items-center justify-end">
-          <button
-            type="button"
-            disabled={savingSource}
-            onClick={() => void handleSaveSource()}
-            className={settingsSecondaryButtonClass}
-          >
-            {savingSource && <Loader2 size={13} className="animate-spin" />}
-            <span>{t('voiceAsr.source.saveSource')}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Local Self-Test (「本机试转」) */}
-      <div className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="text-xs font-bold text-text-primary">{t('voiceAsr.selfTest.title')}</h4>
-          <span className="text-[11px] text-text-muted">{t('voiceAsr.deviceSpecNotice')}</span>
-        </div>
-
-        {selfTestCandidates.length === 0 ? (
-          <p className="text-xs text-text-muted">{t('voiceAsr.selfTest.emptyAudio')}</p>
-        ) : (
-          <div className="space-y-3">
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <select
-                aria-label={t('voiceAsr.selfTest.selectLine')}
-                value={selectedCandidateIdx}
-                onChange={(e) => setSelectedCandidateIdx(Number(e.target.value))}
-                className={`${settingsSelectClass} w-full`}
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                disabled={savingSource}
+                onClick={() => void handleSaveSource()}
+                className={settingsSecondaryButtonClass}
               >
-                {selfTestCandidates.map((cand, idx) => (
-                  <option key={`${cand.svtId}:${cand.voiceKey}`} value={idx}>
-                    {cand.label}
-                  </option>
-                ))}
-              </select>
+                {savingSource && <Loader2 size={13} className="animate-spin" />}
+                <span>{t('voiceAsr.source.saveSource')}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 2. Offline Local Model Import */}
+          <div className="p-4 space-y-3" data-testid="voice-advanced-import-section">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-text-primary">
+              <FolderOpen size={14} className="text-accent" aria-hidden="true" />
+              <span>{t('voiceAsr.advanced.importSectionTitle')}</span>
+            </div>
+            <p className="text-[11px] text-text-secondary">
+              {t(
+                'voiceAsr.import.hint',
+                '导入后会执行精确字节数与 SHA-256 核验并试加载，校验失败会拒绝发布并保留原有状态。',
+              )}
+            </p>
+            <div className="space-y-2">
               <select
-                aria-label={t('voiceAsr.selfTest.selectModel', '选择试转模型')}
-                value={selfTestModelId}
-                onChange={(e) => setSelfTestModelId(e.target.value as VoiceModelId)}
+                aria-label={t('voiceAsr.advanced.selectModelToImport')}
+                value={importModelId}
+                onChange={(e) => setImportModelId(e.target.value as VoiceModelId)}
                 className={`${settingsSelectClass} w-full`}
               >
                 {VOICE_MODEL_ORDER.map((id) => (
-                  <option key={id} value={id} disabled={!modelsById[id].installed}>
+                  <option key={id} value={id}>
                     {t(`voiceAsr.models.${id}.title`, { defaultValue: VOICE_MODEL_SPECS[id].titleZh })}
-                    {modelsById[id].installed ? '' : ` (${t('voiceAsr.status.notInstalled')})`}
+                    {` (${VOICE_MODEL_SPECS[id].filename})`}
                   </option>
                 ))}
               </select>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={selfTesting || installedModels.length === 0}
-                onClick={() => void handleRunSelfTest()}
-                className={settingsPrimaryButtonClass}
-              >
-                {selfTesting ? (
-                  <Loader2 size={13} className="animate-spin" />
-                ) : (
-                  <Play size={13} />
-                )}
-                <span>
-                  {selfTesting ? t('voiceAsr.actions.selfTesting') : t('voiceAsr.actions.selfTest')}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={handleToggleSelfTestAudio}
-                className={settingsSecondaryButtonClass}
-              >
-                {playingTestAudio ? <Pause size={13} /> : <Volume2 size={13} />}
-                <span>
-                  {playingTestAudio
-                    ? t('voiceAsr.selfTest.stopAudio')
-                    : t('voiceAsr.selfTest.playAudio')}
-                </span>
-              </button>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="text"
+                  value={importPath}
+                  onChange={(e) => setImportPath(e.target.value)}
+                  placeholder={t('voiceAsr.import.pathPlaceholder', '本地 .bin 模型文件路径…')}
+                  className={settingsInputClass}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handlePickOfflineFile()}
+                  className={settingsSecondaryButtonClass}
+                >
+                  <FolderOpen size={13} />
+                  <span>{t('voiceAsr.import.browseFile', '浏览文件')}</span>
+                </button>
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+                <CheckboxInput
+                  checked={importActivate}
+                  onChange={(e) => setImportActivate(e.target.checked)}
+                />
+                <span>{t('voiceAsr.import.activateAfterImport', '导入并通过试加载后立即启用此模型')}</span>
+              </label>
+              <div className="flex items-center justify-end">
+                <button
+                  type="button"
+                  disabled={importing || !importPath.trim()}
+                  onClick={() => void handleImportOffline()}
+                  className={settingsPrimaryButtonClass}
+                >
+                  {importing && <Loader2 size={13} className="animate-spin" />}
+                  <span>{t('voiceAsr.import.verifyAndImport', '校验并导入')}</span>
+                </button>
+              </div>
             </div>
           </div>
-        )}
 
-        {selfTestResult && (
-          <div className="space-y-2 rounded-xl border border-border bg-bg-primary/80 p-3 text-xs">
-            <div className="flex flex-wrap gap-3 text-[11px] text-text-secondary">
-              <span>
-                {t('voiceAsr.selfTest.loadTime')}：
-                <strong className="font-mono text-text-primary">
-                  {formatDurationMs(selfTestResult.loadTimeMs)}
-                </strong>
-              </span>
-              <span>
-                {t('voiceAsr.selfTest.transcribeTime')}：
-                <strong className="font-mono text-text-primary">
-                  {formatDurationMs(selfTestResult.transcribeTimeMs)}
-                </strong>
-              </span>
-              <span>
-                {t('voiceAsr.selfTest.audioDuration')}：
-                <strong className="font-mono text-text-primary">
-                  {formatDurationMs(selfTestResult.audioDurationMs)}
-                </strong>
-              </span>
+          {/* 3. Local Self-Test (concise guide when embedded in Settings with no candidates) */}
+          <div className="p-4 space-y-3" data-testid="voice-advanced-selftest-section">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-bold text-text-primary">{t('voiceAsr.selfTest.title')}</h4>
+              <span className="text-[11px] text-text-muted">{t('voiceAsr.deviceSpecNotice')}</span>
             </div>
-            {selfTestResult.unreliable && (
-              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
-                {t('voiceAsr.selfTest.unreliableNotice')}
+
+            {embedded && selfTestCandidates.length === 0 ? (
+              <div
+                data-testid="voice-selftest-embedded-guide"
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border bg-bg-primary/70 px-3 py-2.5 text-xs text-text-secondary"
+              >
+                <span className="flex min-w-0 flex-1 items-center gap-2">
+                  <Info size={14} className="shrink-0 text-accent" aria-hidden="true" />
+                  <span className="break-words">{t('voiceAsr.selfTest.embeddedGuide')}</span>
+                </span>
+                {onOpenServantsWiki && (
+                  <button
+                    type="button"
+                    data-testid="voice-selftest-goto-wiki-btn"
+                    onClick={onOpenServantsWiki}
+                    className={settingsSecondaryButtonClass}
+                  >
+                    <span>{t('voiceAsr.selfTest.goToServantsWiki')}</span>
+                  </button>
+                )}
+              </div>
+            ) : selfTestCandidates.length === 0 ? (
+              <p className="text-xs text-text-muted">{t('voiceAsr.selfTest.emptyAudio')}</p>
+            ) : (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <select
+                    aria-label={t('voiceAsr.selfTest.selectLine')}
+                    value={selectedCandidateIdx}
+                    onChange={(e) => setSelectedCandidateIdx(Number(e.target.value))}
+                    className={`${settingsSelectClass} w-full`}
+                  >
+                    {selfTestCandidates.map((cand, idx) => (
+                      <option key={`${cand.svtId}:${cand.voiceKey}`} value={idx}>
+                        {cand.label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label={t('voiceAsr.selfTest.selectModel', '选择试转模型')}
+                    value={selfTestModelId}
+                    onChange={(e) => setSelfTestModelId(e.target.value as VoiceModelId)}
+                    className={`${settingsSelectClass} w-full`}
+                  >
+                    {VOICE_MODEL_ORDER.map((id) => (
+                      <option key={id} value={id} disabled={!modelsById[id].installed}>
+                        {t(`voiceAsr.models.${id}.title`, { defaultValue: VOICE_MODEL_SPECS[id].titleZh })}
+                        {modelsById[id].installed ? '' : ` (${t('voiceAsr.status.notInstalled')})`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={selfTesting || installedModels.length === 0}
+                    onClick={() => void handleRunSelfTest()}
+                    className={settingsPrimaryButtonClass}
+                  >
+                    {selfTesting ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Play size={13} />
+                    )}
+                    <span>
+                      {selfTesting ? t('voiceAsr.actions.selfTesting') : t('voiceAsr.actions.selfTest')}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleSelfTestAudio}
+                    className={settingsSecondaryButtonClass}
+                  >
+                    {playingTestAudio ? <Pause size={13} /> : <Volume2 size={13} />}
+                    <span>
+                      {playingTestAudio
+                        ? t('voiceAsr.selfTest.stopAudio')
+                        : t('voiceAsr.selfTest.playAudio')}
+                    </span>
+                  </button>
+                </div>
               </div>
             )}
-            <div className="rounded-lg border border-border/70 bg-bg-secondary px-3 py-2 text-text-primary whitespace-pre-line">
-              {selfTestResult.text || t('voiceAsr.line.emptyText', '（空文本）')}
+
+            {selfTestResult && (
+              <div className="space-y-2 rounded-xl border border-border bg-bg-primary/80 p-3 text-xs">
+                <div className="flex flex-wrap gap-3 text-[11px] text-text-secondary">
+                  <span>
+                    {t('voiceAsr.selfTest.loadTime')}：
+                    <strong className="font-mono text-text-primary">
+                      {formatDurationMs(selfTestResult.loadTimeMs)}
+                    </strong>
+                  </span>
+                  <span>
+                    {t('voiceAsr.selfTest.transcribeTime')}：
+                    <strong className="font-mono text-text-primary">
+                      {formatDurationMs(selfTestResult.transcribeTimeMs)}
+                    </strong>
+                  </span>
+                  <span>
+                    {t('voiceAsr.selfTest.audioDuration')}：
+                    <strong className="font-mono text-text-primary">
+                      {formatDurationMs(selfTestResult.audioDurationMs)}
+                    </strong>
+                  </span>
+                </div>
+                {selfTestResult.unreliable && (
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+                    {t('voiceAsr.selfTest.unreliableNotice')}
+                  </div>
+                )}
+                <div className="rounded-lg border border-border/70 bg-bg-secondary px-3 py-2 text-text-primary whitespace-pre-line">
+                  {selfTestResult.text || t('voiceAsr.line.emptyText', '（空文本）')}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 4. Proper-noun Initial Prompt Setting (default enabled) */}
+          <SettingsSwitchRow
+            title={t('voiceAsr.line.promptShort')}
+            subtitle={t('voiceAsr.advanced.promptOptionSubtitle')}
+            checked={status.defaultUseInitialPrompt}
+            disabled={savingPromptSetting}
+            onChange={(checked) => void handleToggleDefaultPrompt(checked)}
+          />
+
+          {/* 5. Underlying Model Repository & Filename Details */}
+          <div className="p-4 space-y-2" data-testid="voice-advanced-meta-section">
+            <h4 className="text-xs font-bold text-text-primary">
+              {t('voiceAsr.advanced.modelMetaTitle')}
+            </h4>
+            <div className="space-y-2">
+              {VOICE_MODEL_ORDER.map((id) => {
+                const spec = VOICE_MODEL_SPECS[id];
+                const model = modelsById[id];
+                return (
+                  <div
+                    key={id}
+                    className="rounded-xl border border-border/70 bg-bg-primary/60 px-3 py-2 text-[11px] space-y-1"
+                  >
+                    <div className="font-semibold text-text-primary">
+                      {t(`voiceAsr.models.${id}.title`, { defaultValue: spec.titleZh })}
+                    </div>
+                    <div className="truncate font-mono text-text-muted">
+                      {t('voiceAsr.advanced.repoLabel')}: {model.sourceLabel || spec.repo}
+                    </div>
+                    <div className="truncate font-mono text-text-muted">
+                      {t('voiceAsr.advanced.filenameLabel')}: {spec.filename}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
-        )}
+        </SettingsCollapsibleCard>
       </div>
 
       {/* Delete Confirmation Dialog */}

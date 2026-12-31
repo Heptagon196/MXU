@@ -47,6 +47,22 @@ test('shared contract fixture covers all 5 locales and matches live buildOverlay
 
   await Promise.all(locales.map((loc) => fgaaI18n.ensureFgaaLocaleLoaded(loc)));
 
+  const removedDeprecatedKeys = [
+    'cancel',
+    'retry',
+    'detectPage',
+    'cancelDetection',
+    'manualChoose',
+    'chooseConfig',
+    'otherFunctions',
+    'serverLabel',
+    'autoDetectedServer',
+    'detectionConfirm',
+    'detectionFailed',
+    'detectedFallback',
+    'quickLaunch',
+  ];
+
   for (const locale of locales) {
     const expected = fixture.appearances[locale];
     const generated = overlayAppearance.buildOverlayAppearance({
@@ -55,6 +71,17 @@ test('shared contract fixture covers all 5 locales and matches live buildOverlay
       language: locale,
     });
     assert.deepEqual(generated, expected, `fixture appearance drifted for ${locale}`);
+    for (const removed of removedDeprecatedKeys) {
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(expected.strings, removed),
+        false,
+        `fixture ${locale} must not contain removed deprecated key ${removed}`,
+      );
+    }
+    assert.ok(
+      typeof expected.strings.dragControls === 'string' && expected.strings.dragControls.length > 0,
+      `fixture ${locale} missing dragControls`,
+    );
     const bytes = new TextEncoder().encode(JSON.stringify(generated)).length;
     assert.ok(bytes < fixture.limits.maxAppearanceBytes, `${locale} exceeded byte cap`);
   }
@@ -116,6 +143,14 @@ test('shared contract fixture launchers cover 7 servers, all launchable modes, b
 
   const seenKinds = new Set<string>();
   for (const launcher of launchers) {
+    if (launcher.mode === 'Battle') {
+      assert.notEqual(launcher.subtitle, 'Battle', `${launcher.id} has redundant Battle subtitle`);
+      assert.equal(
+        launcher.badges?.includes('Battle') ?? false,
+        false,
+        `${launcher.id} has redundant Battle badge`,
+      );
+    }
     const pipeline = JSON.parse(launcher.pipelineOverride);
     const param = pipeline[0][`FGAA_${launcher.mode}`].custom_action_param;
     const hideSq = Boolean(param.globals.hide_sq_in_ap_resources);

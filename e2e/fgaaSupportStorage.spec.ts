@@ -6,6 +6,7 @@ test('support storage imports grouped images, refreshes browsing and preserves d
   await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
   await page.goto('/');
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^存储/ })).toBeVisible();
   await page.evaluate(() => {
     Object.defineProperty(window, 'isTauri', { value: true });
     const images: Record<string, string> = {};
@@ -40,7 +41,16 @@ test('support storage imports grouped images, refreshes browsing and preserves d
   });
   await page.getByRole('button', { name: /^存储/ }).click();
   const storage = page.getByRole('region', { name: '存储', exact: true });
-  await expect(storage.getByRole('combobox', { name: '已保存图片', exact: true })).toBeDisabled();
+  const legacyToggle = storage
+    .getByTestId('legacy-support-images-card')
+    .getByRole('button', { name: /高级：旧版助战图片管理（FGA 兼容）/ });
+  await expect(legacyToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(storage.getByLabel('选择 PNG 图片')).toHaveCount(0);
+  await legacyToggle.click();
+  await expect(legacyToggle).toHaveAttribute('aria-expanded', 'true');
+
+  await expect(storage.getByText('此类别暂无图片', { exact: true })).toBeVisible();
+  await expect(storage.getByTestId('support-image-browser-grid')).toHaveCount(0);
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=',
     'base64',
@@ -48,22 +58,39 @@ test('support storage imports grouped images, refreshes browsing and preserves d
   await storage
     .getByLabel('选择 PNG 图片')
     .setInputFiles({ name: 'portrait.png', mimeType: 'image/png', buffer: png });
-  await storage.getByLabel('保存名称').fill('Custom/portrait.png');
+  await storage.getByTestId('support-import-group-input').fill('Custom');
+  await expect(storage.getByTestId('support-import-name-input')).toHaveValue('portrait');
+  await expect(storage.getByTestId('support-import-path-preview')).toContainText(
+    'Custom/portrait.png',
+  );
   await storage.getByRole('button', { name: '导入图片', exact: true }).click();
   await expect(storage.getByText('图片已导入，可在助战配置中选择。')).toBeVisible();
-  await storage
-    .getByRole('combobox', { name: '已保存图片', exact: true })
-    .selectOption('Custom/portrait.png');
+  const grid = storage.getByTestId('support-image-browser-grid');
+  await expect(grid).toBeVisible();
   await expect(storage.getByRole('img', { name: 'Custom/portrait.png', exact: true })).toHaveCount(
     2,
   );
+  await grid.locator('button[title="Custom/portrait.png"]').click();
+  await expect(storage.getByTestId('support-image-browser-preview')).toBeVisible();
+  await expect(storage.getByRole('img', { name: 'Custom/portrait.png', exact: true })).toHaveCount(
+    3,
+  );
   await storage.getByRole('button', { name: '导入图片', exact: true }).click();
   await expect(storage.getByRole('alert')).toContainText('导入失败');
-  await expect(storage.getByRole('img', { name: 'Custom/portrait.png', exact: true })).toHaveCount(
-    1,
-  );
-  await storage.getByRole('combobox', { name: '浏览类别', exact: true }).selectOption('friend');
-  await expect(storage.getByRole('combobox', { name: '已保存图片', exact: true })).toBeDisabled();
+  await expect(grid.getByRole('img', { name: 'Custom/portrait.png', exact: true })).toHaveCount(1);
+  await expect(
+    storage.getByTestId('support-image-browser-preview').getByRole('img', {
+      name: 'Custom/portrait.png',
+      exact: true,
+    }),
+  ).toHaveCount(1);
+  const friendTab = storage
+    .getByRole('group', { name: '浏览类别', exact: true })
+    .getByRole('button', { name: '好友', exact: true });
+  await friendTab.click();
+  await expect(friendTab).toHaveAttribute('aria-pressed', 'true');
+  await expect(storage.getByText('此类别暂无图片', { exact: true })).toBeVisible();
+  await expect(storage.getByTestId('support-image-browser-grid')).toHaveCount(0);
   await expect(storage.getByRole('img')).toHaveCount(0);
   await page.screenshot({ path: 'test-results/fgaa-support-storage.png', fullPage: true });
 });

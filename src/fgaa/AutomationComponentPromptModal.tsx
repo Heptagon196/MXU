@@ -1,6 +1,7 @@
 import { Download, Loader2, Settings2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
+import { formatFriendlyRouteLabel } from './AppBootScreen';
 import {
   formatBytesMiB,
   formatSpeed,
@@ -29,6 +30,21 @@ export function AutomationComponentPromptModal({
     progress && progress.totalBytes > 0
       ? Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100))
       : 0;
+
+  const progressStageLabel = (() => {
+    if (!progress) return t('automationComponent.downloadingProgress');
+    if (
+      progress.phase === 'extracting' ||
+      progress.phase === 'verifying' ||
+      progress.state === 'verifying'
+    ) {
+      return t('boot.autoPhaseVerifying');
+    }
+    if (progress.phase === 'self_check' || progress.state === 'loading') {
+      return t('boot.autoPhaseLoading');
+    }
+    return t('automationComponent.downloadingProgress');
+  })();
 
   return (
     <ModalDialog
@@ -67,9 +83,7 @@ export function AutomationComponentPromptModal({
           <div className="space-y-1.5 rounded-xl border border-border bg-bg-primary p-3">
             <div className="flex items-center justify-between text-xs">
               <span className="truncate font-medium text-text-primary">
-                {progress.currentFileLabel ??
-                  progress.message ??
-                  t('automationComponent.downloadingProgress')}
+                {progressStageLabel}
               </span>
               <span className="font-mono text-text-secondary">
                 {pct}% {formatSpeed(progress.speedBytesPerSec)}
@@ -83,7 +97,14 @@ export function AutomationComponentPromptModal({
             </div>
             {progress.currentRoute && (
               <div className="text-[11px] text-text-muted">
-                {t('boot.currentRoute', { route: progress.currentRoute, suffix: '' })}
+                {t('boot.currentRoute', {
+                  route: formatFriendlyRouteLabel(
+                    progress.currentRoute,
+                    progress.currentRouteThirdParty,
+                    t,
+                  ),
+                  suffix: '',
+                })}
               </div>
             )}
           </div>

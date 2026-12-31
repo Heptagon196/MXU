@@ -6,4 +6,14 @@
         <item name="android:navigationBarColor">@color/fgaa_splash_bg</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
+
+    <style name="Theme.Fgaa.InAppSheet" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>

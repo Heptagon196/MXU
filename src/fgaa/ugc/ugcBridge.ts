@@ -81,8 +81,7 @@ export interface UgcBridgeAdapter {
       | 'ai_skill'
       | 'ai_skill_single'
       | 'ai_skill_directory'
-      | 'wiki_localization_repo'
-      | 'navigation_pack_collection';
+      | 'wiki_localization_repo';
   }): Promise<GitHubRepoInspectResult>;
   fetchGitHubCollection(params: { repoRef: GitHubRepoRef }): Promise<FetchedGitHubCollection>;
   checkGitHubCollectionUpdate(params: {
@@ -140,7 +139,6 @@ export const DEFAULT_OFFICIAL_UGC_SOURCE = {
   partyCategory: '配队',
   skillCategory: 'AI 技能',
   localizationCategory: '图鉴汉化',
-  navigationCategory: '导航适配',
   enabled: true,
   readonly: true,
 } as const;
@@ -199,7 +197,6 @@ function createTauriUgcAdapter(): UgcBridgeAdapter {
               sources: (parsed.sources ?? []).map((src) => ({
                 ...src,
                 localizationCategory: src.localizationCategory || '图鉴汉化',
-                navigationCategory: src.navigationCategory || '导航适配',
               })),
             };
           } catch {
@@ -219,7 +216,6 @@ function createTauriUgcAdapter(): UgcBridgeAdapter {
         ).map((src) => ({
           ...src,
           localizationCategory: src.localizationCategory || '图鉴汉化',
-          navigationCategory: src.navigationCategory || '导航适配',
         }));
         const normalized: UgcSettings = {
           ...settings,

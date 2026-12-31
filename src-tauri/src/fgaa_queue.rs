@@ -92,9 +92,11 @@ pub(crate) fn is_fgaa_entry(entry: &str) -> bool {
             | "FGAA_FP"
             | "FGAA_Lottery"
             | "FGAA_PresentBox"
+            | "FGAA_ClaimMailbox"
             | "FGAA_SupportImageMaker"
             | "FGAA_ServantLevel"
             | "FGAA_CEBomb"
+            | "FGAA_AccountScan"
     )
 }
 

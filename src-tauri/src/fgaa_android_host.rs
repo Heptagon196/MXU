@@ -346,30 +346,6 @@ pub(crate) fn validate_battle_patch_direct(payload: &str) -> Result<String, Stri
     call_bridge_json_command("validateBattlePatchDirectJson", payload)
 }
 
-pub(crate) fn validate_nav_packs_direct(payload: &str) -> Result<String, String> {
-    call_bridge_json_command("validateNavPacksDirectJson", payload)
-}
-
-pub(crate) fn build_nav_catalog_direct(payload: &str) -> Result<String, String> {
-    call_bridge_json_command("buildNavCatalogDirectJson", payload)
-}
-
-pub(crate) fn nav_authoring_seed_direct(payload: &str) -> Result<String, String> {
-    call_bridge_json_command("navAuthoringSeedDirectJson", payload)
-}
-
-pub(crate) fn nav_authoring_calibrate_direct(payload: &str) -> Result<String, String> {
-    call_bridge_json_command("navAuthoringCalibrateDirectJson", payload)
-}
-
-pub(crate) fn nav_authoring_replay_direct(payload: &str) -> Result<String, String> {
-    call_bridge_json_command("navAuthoringReplayDirectJson", payload)
-}
-
-pub(crate) fn nav_authoring_export_direct(payload: &str) -> Result<String, String> {
-    call_bridge_json_command("navAuthoringExportDirectJson", payload)
-}
-
 pub(crate) fn lan_discovery_start_window_direct(payload: &str) -> Result<String, String> {
     call_bridge_json_command("startLanDiscoveryWindowDirectJson", payload)
 }
@@ -1340,10 +1316,6 @@ fn run(instance: &str, context: &maa_framework::context::Context,
        args: &maa_framework::custom::ActionArgs) -> Result<bool, String> {
     let _avatar_pin = crate::avatar_vision_ota::AvatarVisionPinGuard::acquire_default(format!(
         "android-run:{instance}:{}",
-        args.task_id
-    ));
-    let _nav_lease = crate::navigation_packs::leases::NavigationLeaseGuard::acquire_default(format!(
-        "android-run-{instance}-{}",
         args.task_id
     ));
     let bridge = BRIDGE.get().ok_or("FGA Android bridge is not initialized")?;

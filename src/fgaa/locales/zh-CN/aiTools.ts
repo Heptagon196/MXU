@@ -320,6 +320,17 @@ export const aiToolsZhCN = {
         filterMcsSummary: '图鉴御主礼装筛选命中 {{total}} 件（当前返回第 {{from}}–{{to}} 件）',
         filterCcsSummary: '图鉴指令纹章筛选命中 {{total}} 枚（当前返回第 {{from}}–{{to}} 枚）',
       },
+      extra: {
+        skillsFindLabel: '查找内置与扩展技能',
+        skillsOpenLabel: '读取技能步骤说明',
+        userAskLabel: '向玩家发起补充确认',
+        permissionRequestLabel: '申请高风险操作授权',
+        rankCardOrdersLabel: '对比并排序出卡方案',
+        stressTestLabel: '批量压力测试稳定率',
+        synthesizeGuardLabel: '自动生成防翻车补救分支',
+        recoveryRecordLabel: '记录战斗异常与恢复日志',
+        navAuthoringLabel: '制作与测试关卡自动导航',
+      },
     },
   },
 } as const;

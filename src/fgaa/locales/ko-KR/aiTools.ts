@@ -320,6 +320,17 @@ export const aiToolsKoKR = {
         filterMcsSummary: '도감 마술예장 필터 {{total}}종 일치 ({{from}}–{{to}}번째 반환)',
         filterCcsSummary: '도감 커맨드 코드 필터 {{total}}개 일치 ({{from}}–{{to}}번째 반환)',
       },
+      extra: {
+        skillsFindLabel: '내장 및 외부 스킬 검색',
+        skillsOpenLabel: '스킬 절차 안내 읽기',
+        userAskLabel: '플레이어에게 추가 확인 요청',
+        permissionRequestLabel: '고위험 작업 승인 요청',
+        rankCardOrdersLabel: '카드 선택 순서 비교 및 정렬',
+        stressTestLabel: '안정률 일괄 스트레스 테스트',
+        synthesizeGuardLabel: '전복 방지 보완 분기 자동 생성',
+        recoveryRecordLabel: '전투 이상 및 복구 로그 기록',
+        navAuthoringLabel: '퀘스트 자동 이동 제작 및 검증',
+      },
     },
   },
 } as const;

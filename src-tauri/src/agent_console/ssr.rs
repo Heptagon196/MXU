@@ -27,6 +27,7 @@ pub struct SsrConsoleContext<'a> {
     pub explicit_lang_query: Option<&'a str>,
     pub session: &'a AuthenticatedSession,
     pub session_base: &'a str,
+    pub origin_base_url: &'a str,
     pub csrf_token: &'a str,
     pub snapshot: &'a RunSnapshot,
     pub available_presets: &'a [BattlePresetWithLauncherOptions],
@@ -146,6 +147,8 @@ h2{margin:0 0 .75rem;font-size:1.05rem;font-weight:600}\
 .nav-links{display:flex;flex-wrap:wrap;gap:.4rem .85rem;font-size:.88rem;padding-top:.55rem;border-top:1px solid var(--border)}\
 a{color:var(--accent);text-decoration:none}\
 a:hover{text-decoration:underline}\
+a.btn-link{display:inline-flex;align-items:center;padding:.48rem .95rem;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-text);font-size:.9rem;font-weight:600;text-decoration:none}\
+a.btn-link:hover{background:var(--accent-hover);text-decoration:none}\
 section{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:1.05rem 1.25rem;margin-bottom:1rem}\
 dl{display:grid;grid-template-columns:minmax(140px,max-content) 1fr;gap:.45rem 1.1rem;margin:0}\
 dt{font-weight:600;color:var(--muted);font-size:.9rem}\
@@ -217,6 +220,7 @@ footer{margin-top:1.25rem;text-align:center;font-size:.82rem;color:var(--muted)}
     ));
     html.push_str(&format!(
         "<nav class=\"nav-links\" aria-label=\"{}\">\
+<a id=\"link-cli-download\" href=\"{base}/cli/fgaa-cli.py\" download=\"fgaa-cli.py\">{}</a>\
 <a id=\"link-manual\" href=\"{base}/manual{lang_suffix}\">{}</a>\
 <a id=\"link-openapi\" href=\"{base}/openapi.json{lang_suffix}\">{}</a>\
 <a id=\"link-status-json\" href=\"{base}/api/v1/status\">{}</a>\
@@ -224,6 +228,13 @@ footer{margin-top:1.25rem;text-align:center;font-size:.82rem;color:var(--muted)}
 <a id=\"link-ledger-json\" href=\"{base}/api/v1/ledger\">{}</a>\
 </nav>",
         loc.pick("接口与数据导航", "介面與資料導覽", "API & Data Links", "API・データリンク", "API 및 데이터 링크"),
+        loc.pick(
+            "下载命令行工具（fgaa-cli.py，推荐）",
+            "下載命令列工具（fgaa-cli.py，推薦）",
+            "Download CLI (fgaa-cli.py, Recommended)",
+            "CLI ツールをダウンロード（fgaa-cli.py・推奨）",
+            "CLI 도구 다운로드 (fgaa-cli.py, 권장)",
+        ),
         loc.pick("接口说明（Markdown）", "介面說明（Markdown）", "Markdown Manual", "API マニュアル (Markdown)", "API 안내서 (Markdown)"),
         loc.pick("OpenAPI 接口定义", "OpenAPI 介面定義", "OpenAPI 3.1 Schema", "OpenAPI 3.1 定義", "OpenAPI 3.1 명세"),
         loc.pick("状态数据（JSON）", "狀態資料（JSON）", "JSON Status", "状態データ (JSON)", "상태 데이터 (JSON)"),
@@ -239,6 +250,54 @@ footer{margin-top:1.25rem;text-align:center;font-size:.82rem;color:var(--muted)}
             escape_html(&localized)
         ));
     }
+
+    let cli_heading = loc.pick(
+        "Python 3 命令行工具（推荐调用方式）",
+        "Python 3 命令列工具（推薦呼叫方式）",
+        "Python 3 CLI Tool (Recommended Calling Method)",
+        "Python 3 CLI ツール（推奨の呼び出し方法）",
+        "Python 3 CLI 도구 (권장 호출 방법)",
+    );
+    let full_cli_url = format!("{}{}/cli/fgaa-cli.py", ctx.origin_base_url.trim_end_matches('/'), ctx.session_base);
+    let mut cli_snippet = format!(
+        "curl -fsSL -o fgaa-cli.py \"{}\"\npython fgaa-cli.py status\npython fgaa-cli.py presets --json",
+        full_cli_url
+    );
+    if can_screenshot {
+        cli_snippet.push_str("\npython fgaa-cli.py screenshot -o screen.png --fresh");
+    }
+    if can_start_batch {
+        cli_snippet.push_str("\npython fgaa-cli.py start <presetId> --runs 10 --refill Gold");
+    } else if can_tuner {
+        cli_snippet.push_str("\npython fgaa-cli.py pause --wait");
+    }
+    html.push_str(&format!(
+        "<section id=\"section-cli\" aria-label=\"{cli_heading}\"><h2>{cli_heading}</h2>"
+    ));
+    html.push_str(&format!(
+        "<p class=\"untrusted-hint\">{}</p>",
+        loc.pick(
+            "相比手动拼接 HTTP JSON 请求，更推荐下载零第三方依赖的单文件 Python 3 工具 fgaa-cli.py：已自动预填当前服务地址（不内嵌明文令牌），自动拉取同步序号（controlEpoch/sceneEpoch），支持同网免令牌短链接或 --token / FGAA_TOKEN、截图保存、配置校验与 --json 机器输出。",
+            "相比手動拼接 HTTP JSON 請求，更推薦下載零第三方依賴的單檔 Python 3 工具 fgaa-cli.py：已自動預填目前服務位址（不內嵌明文權杖），自動拉取同步序號（controlEpoch/sceneEpoch），支援同網免權杖短網址或 --token / FGAA_TOKEN、截圖儲存、設定校驗與 --json 機器輸出。",
+            "Compared to hand-crafting raw HTTP/JSON requests, downloading the zero-dependency single-file Python 3 CLI (fgaa-cli.py) is the recommended way to call this API: it pre-fills this server URL (never embedding plaintext tokens), auto-fetches optimistic-lock epochs (controlEpoch/sceneEpoch), works with same-LAN bound sessions or --token / FGAA_TOKEN, and supports screenshot saving, config staging, and --json output.",
+            "生の HTTP/JSON リクエストを手書きするよりも、外部依存ゼロの単一ファイル Python 3 CLI（fgaa-cli.py）の利用を推奨します。サーバー URL は自動設定済み（平文トークンは埋め込みません）で、同期シーケンス（controlEpoch/sceneEpoch）の自動取得、同一 LAN バインドまたは --token / FGAA_TOKEN、スクリーンショット保存、--json 出力に対応します。",
+            "직접 HTTP/JSON 요청을 조합하는 것보다 외부 의존성 없는 단일 파일 Python 3 CLI(fgaa-cli.py) 사용을 권장합니다. 서버 주소가 자동 입력되며(평문 토큰은 포함하지 않음), 동기화 시퀀스(controlEpoch/sceneEpoch) 자동 조회, 동일 LAN 바인딩 또는 --token / FGAA_TOKEN, 스크린샷 저장 및 --json 출력을 지원합니다.",
+        )
+    ));
+    html.push_str(&format!(
+        "<div class=\"form-row\"><a id=\"btn-download-cli\" class=\"btn-link\" href=\"{base}/cli/fgaa-cli.py\" download=\"fgaa-cli.py\" data-fgaa-action=\"download_cli\">{}</a></div>",
+        loc.pick(
+            "下载 fgaa-cli.py（Python 3 单文件）",
+            "下載 fgaa-cli.py（Python 3 單檔）",
+            "Download fgaa-cli.py (Single-File Python 3)",
+            "fgaa-cli.py をダウンロード（Python 3 単一ファイル）",
+            "fgaa-cli.py 다운로드 (Python 3 단일 파일)",
+        )
+    ));
+    html.push_str(&format!(
+        "<pre id=\"cli-quick-usage\"><code>{}</code></pre></section>",
+        escape_html(&cli_snippet)
+    ));
 
     let status_heading = loc.pick(
         "运行状态快照",

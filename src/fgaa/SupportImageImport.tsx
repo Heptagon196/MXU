@@ -9,6 +9,19 @@ import {
   settingsSelectClass,
 } from '@/components/settings/SettingsPrimitives';
 
+/**
+ * Composes a backend-compatible FGA relative support image path (`name.png` or `group/name.png`).
+ * Preserves backward compatibility if the user enters a relative path directly into `rawName`.
+ */
+export function composeSupportImagePath(group: string, rawName: string): string {
+  const cleanName = rawName.trim().replace(/^\/+|\/+$/g, '');
+  if (!cleanName) return '';
+  const withExt = cleanName.toLowerCase().endsWith('.png') ? cleanName : `${cleanName}.png`;
+  const cleanGroup = group.trim().replace(/^\/+|\/+$/g, '');
+  if (!cleanGroup) return withExt;
+  return `${cleanGroup}/${withExt}`;
+}
+
 export function SupportImageImport({
   server = null,
   onImported,
@@ -19,18 +32,22 @@ export function SupportImageImport({
   const { t } = useTranslation('fgaa');
   const kindId = useId();
   const fileId = useId();
+  const groupId = useId();
   const nameId = useId();
   const [kind, setKind] = useState('servant');
+  const [group, setGroup] = useState('');
   const [name, setName] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<'success' | 'failed' | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
 
+  const resolvedPath = composeSupportImagePath(group, name);
+
   return (
     <SettingsSectionBlock
       title={t('globals.importImage')}
-      description={t('globals.imageImportHint')}
+      description={`${t('supportLegacy.positioningNotice')} · ${t('globals.imageImportHint')}`}
     >
       <div className="space-y-3 p-4">
         <div className="space-y-1.5">
@@ -69,39 +86,69 @@ export function SupportImageImport({
             onChange={(e) => {
               const selected = e.target.files?.[0] ?? null;
               setFile(selected);
-              setName(selected?.name ?? '');
+              setName(selected ? selected.name.replace(/\.png$/i, '') : '');
               setStatus(null);
               setPreview(null);
             }}
           />
         </div>
 
-        <div className="space-y-1.5">
-          <label htmlFor={nameId} className="block text-sm text-text-primary">
-            {t('globals.imageName')}
-          </label>
-          <input
-            id={nameId}
-            className={settingsInputClass}
-            value={name}
-            disabled={busy}
-            maxLength={240}
-            onChange={(e) => {
-              setName(e.target.value);
-              setStatus(null);
-              setPreview(null);
-            }}
-          />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <label htmlFor={groupId} className="block text-sm text-text-primary">
+              {t('supportLegacy.groupLabel')}
+            </label>
+            <input
+              id={groupId}
+              data-testid="support-import-group-input"
+              className={settingsInputClass}
+              value={group}
+              disabled={busy}
+              maxLength={120}
+              placeholder={t('supportLegacy.groupPlaceholder')}
+              onChange={(e) => {
+                setGroup(e.target.value);
+                setStatus(null);
+                setPreview(null);
+              }}
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor={nameId} className="block text-sm text-text-primary">
+              {t('supportLegacy.itemNameLabel')}
+            </label>
+            <input
+              id={nameId}
+              data-testid="support-import-name-input"
+              className={settingsInputClass}
+              value={name}
+              disabled={busy}
+              maxLength={236}
+              placeholder={t('supportLegacy.itemNamePlaceholder')}
+              onChange={(e) => {
+                setName(e.target.value);
+                setStatus(null);
+                setPreview(null);
+              }}
+            />
+          </div>
         </div>
+
+        {resolvedPath && (
+          <p className="font-mono text-xs text-text-secondary" data-testid="support-import-path-preview">
+            {t('supportLegacy.resolvedPathPreview', { path: resolvedPath })}
+          </p>
+        )}
 
         <div>
           <button
             className={settingsPrimaryButtonClass}
-            disabled={busy || !file || !name}
+            disabled={busy || !file || !resolvedPath}
             type="button"
             onClick={async (event) => {
               event.preventDefault();
-              if (!file || busy) return;
+              if (!file || busy || !resolvedPath) return;
               setBusy(true);
               setStatus(null);
               setPreview(null);
@@ -115,7 +162,7 @@ export function SupportImageImport({
                 });
                 await invoke(
                   'fgaa_import_support_image',
-                  server ? { kind, name, data, server } : { kind, name, data },
+                  server ? { kind, name: resolvedPath, data, server } : { kind, name: resolvedPath, data },
                 );
                 setStatus('success');
                 onImported();
@@ -124,7 +171,7 @@ export function SupportImageImport({
                   setPreview(
                     await invoke<string>(
                       'fgaa_preview_support_image',
-                      server ? { kind, name, server } : { kind, name },
+                      server ? { kind, name: resolvedPath, server } : { kind, name: resolvedPath },
                     ),
                   );
                 } catch {
@@ -158,7 +205,7 @@ export function SupportImageImport({
         {preview && (
           <img
             src={preview}
-            alt={name}
+            alt={resolvedPath}
             className="max-h-48 max-w-full self-start rounded-xl border border-border object-contain"
           />
         )}

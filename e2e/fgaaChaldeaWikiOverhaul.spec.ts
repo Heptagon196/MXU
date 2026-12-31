@@ -1548,6 +1548,42 @@ test('Row 2 & 3 (Android 390x844 Portrait & 844x390 Landscape): mobile reachabil
   expect(npQuickBox).not.toBeNull();
   expect(npQuickBox!.x + npQuickBox!.width).toBeLessThanOrEqual(391);
 
+  // Verify portrait class grid displays all 16 items (All + 15 classes) in exactly 2 rows with zero horizontal scroll
+  const classGridMetrics = await page.getByTestId('wiki-mobile-class-grid').evaluate((grid) => {
+    const buttons = Array.from(grid.querySelectorAll<HTMLElement>('[data-class-filter-id]'));
+    const rowTops = new Set(buttons.map((b) => Math.round(b.getBoundingClientRect().top / 4) * 4));
+    const gridRect = grid.getBoundingClientRect();
+    const allWithinViewport = buttons.every((b) => {
+      const r = b.getBoundingClientRect();
+      return r.left >= gridRect.left - 1 && r.right <= gridRect.right + 1 && r.right <= 391;
+    });
+    return {
+      count: buttons.length,
+      rowCount: rowTops.size,
+      noHorizontalScroll: grid.scrollWidth <= grid.clientWidth + 1,
+      allWithinViewport,
+    };
+  });
+  expect(classGridMetrics.count).toBe(16);
+  expect(classGridMetrics.rowCount).toBe(2);
+  expect(classGridMetrics.noHorizontalScroll).toBe(true);
+  expect(classGridMetrics.allWithinViewport).toBe(true);
+
+  // Verify quick filter card scrolls away cleanly when browsing down the portrait list
+  const portraitList = await getListScrollElement(page);
+  const filterCardBefore = await page.getByTestId('wiki-mobile-quick-filter-card').boundingBox();
+  await portraitList.evaluate((el) => {
+    el.scrollTop = 260;
+  });
+  await expect.poll(() => portraitList.evaluate((el) => el.scrollTop)).toBeGreaterThanOrEqual(200);
+  const filterCardAfter = await page.getByTestId('wiki-mobile-quick-filter-card').boundingBox();
+  expect(filterCardBefore).not.toBeNull();
+  expect(filterCardAfter).not.toBeNull();
+  expect(filterCardAfter!.y).toBeLessThan(filterCardBefore!.y - 100);
+  await portraitList.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+
   // Trigger a quick filter so Reset button appears & is reachable inside viewport with >= 40px height
   await rarity5Btn.click();
   const resetBtn = page.getByTestId('wiki-servant-reset-filters-btn');

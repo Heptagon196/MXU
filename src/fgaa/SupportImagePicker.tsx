@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { CheckboxInput, formInputClass } from '@/components/FormControls';
 import { ConfigSubpage } from './ConfigSubpage';
@@ -75,19 +76,40 @@ export function SupportImagePicker({
       onClose={onClose}
       footer={
         <div className="fga-support-picker-actions">
-          <button type="button" onClick={() => setDraft('')}>
+          <button
+            type="button"
+            className="rounded-lg border border-border bg-bg-primary !px-3 !py-1.5 text-xs font-medium !text-text-secondary hover:bg-bg-hover hover:!text-text-primary"
+            onClick={() => setDraft('')}
+          >
             {t('settings.clear')}
           </button>
-          <button type="button" onClick={onClose}>
+          <button
+            type="button"
+            className="rounded-lg border border-border bg-bg-primary !px-3 !py-1.5 text-xs font-medium !text-text-secondary hover:bg-bg-hover hover:!text-text-primary"
+            onClick={onClose}
+          >
             {t('skill.cancel')}
           </button>
-          <button type="button" onClick={() => onApply(values)}>
+          <button
+            type="button"
+            data-testid="support-picker-confirm-btn"
+            className="accent-action rounded-lg !px-3.5 !py-1.5 text-xs font-semibold"
+            onClick={() => onApply(values)}
+          >
             {t('settings.applyReferences')}
           </button>
         </div>
       }
     >
       <div className="fga-support-picker space-y-2.5">
+        <div
+          role="note"
+          data-testid="support-picker-legacy-notice"
+          className="flex items-start gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs text-text-secondary"
+        >
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+          <span className="min-w-0 break-words">{t('supportLegacy.positioningNotice')}</span>
+        </div>
         {!native && <p className="text-xs text-text-secondary">{t('settings.supportNativeOnly')}</p>}
         {error && (
           <p role="alert" className="text-xs text-error">

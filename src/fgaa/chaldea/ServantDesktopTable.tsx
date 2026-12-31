@@ -28,13 +28,13 @@ export function resolveServantTableTier(width: number): ServantTableTier {
 
 const GRID_TEMPLATES: Record<Exclude<ServantTableTier, 'narrow'>, string> = {
   // 编号·从者 | 星级 | 职阶 | 宝具 | 配卡 | 属性 | ATK | HP | COST | 性别 | 获取方式
-  ultra: 'minmax(0, 1fr) 64px 98px 96px 116px 60px 80px 80px 54px 76px 108px',
+  ultra: 'minmax(0, 1fr) 58px 114px 98px 118px 52px 78px 78px 54px 72px 104px',
   // 编号·从者 | 星级 | 职阶 | 宝具 | 配卡 | 属性 | ATK | HP | COST | 性别
-  wide: 'minmax(0, 1fr) 64px 98px 96px 116px 60px 80px 80px 54px 76px',
+  wide: 'minmax(0, 1fr) 58px 114px 98px 118px 52px 78px 78px 54px 72px',
   // 编号·从者 | 星级 | 职阶 | 宝具 | 配卡 | 属性 | ATK | HP
-  standard: 'minmax(0, 1fr) 64px 98px 96px 116px 60px 80px 80px',
+  standard: 'minmax(0, 1fr) 58px 114px 98px 118px 52px 78px 78px',
   // 编号·星级·从者(+职阶角标) | 宝具 | 配卡 | 属性 | ATK | HP
-  compact: 'minmax(0, 1fr) 90px 104px 52px 72px 72px',
+  compact: 'minmax(0, 1fr) 92px 108px 48px 72px 72px',
 };
 
 export interface ServantDesktopTableProps {
@@ -58,7 +58,7 @@ function SortableColumnHeader({
 }: {
   columnKey: ServantSortKey;
   label: string;
-  align?: 'left' | 'right';
+  align?: 'left' | 'center' | 'right';
   sortKey: ServantSortKey;
   sortDesc: boolean;
   onSortColumn: (key: ServantSortKey) => void;
@@ -71,12 +71,17 @@ function SortableColumnHeader({
       : 'ascending'
     : 'none';
 
+  const alignWrap =
+    align === 'right' ? 'text-right' : align === 'center' ? 'text-center' : 'text-left';
+  const alignBtn =
+    align === 'right'
+      ? 'justify-end'
+      : align === 'center'
+        ? 'justify-center'
+        : 'justify-start';
+
   return (
-    <div
-      role="columnheader"
-      aria-sort={ariaSort}
-      className={`min-w-0 ${align === 'right' ? 'text-right' : 'text-left'}`}
-    >
+    <div role="columnheader" aria-sort={ariaSort} className={`min-w-0 ${alignWrap}`}>
       <button
         type="button"
         data-testid={`servant-table-sort-${columnKey}`}
@@ -85,9 +90,9 @@ function SortableColumnHeader({
           column: label,
         })}
         onClick={() => onSortColumn(columnKey)}
-        className={`inline-flex max-w-full items-center gap-0.5 rounded-md px-1 py-0.5 transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-          align === 'right' ? 'justify-end' : 'justify-start'
-        } ${isActive ? 'font-bold text-accent' : 'text-text-secondary'}`}
+        className={`inline-flex max-w-full items-center gap-0.5 rounded-md px-1 py-0.5 transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${alignBtn} ${
+          isActive ? 'font-bold text-accent' : 'text-text-secondary'
+        }`}
       >
         <span className="truncate">{label}</span>
         {isActive && (
@@ -124,7 +129,7 @@ function NpBadge({
   const npCm = cardMeta(npCard);
   return (
     <span
-      className={`inline-flex max-w-full items-center truncate rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-tight ${npCm.bg} ${npCm.border} ${npCm.text}`}
+      className={`inline-flex max-w-full items-center truncate rounded-lg border px-2 py-0.5 text-[10px] font-semibold leading-tight ${npCm.bg} ${npCm.border} ${npCm.text}`}
     >
       <span className="truncate">
         {cardShort} · {typeText}
@@ -143,15 +148,15 @@ function CommandCardsCell({
   if (!cards || cards.length === 0) {
     return <span className="text-[10px] text-text-muted">—</span>;
   }
-  const sizeClass = compact ? 'h-[18px] w-[18px]' : 'h-5 w-5';
+  const sizeClass = compact ? 'h-[19px] w-[19px]' : 'h-[21px] w-[21px]';
   return (
-    <div className="flex items-center gap-0.5">
+    <div className="flex items-center gap-[3px]">
       {cards.map((c, idx) => {
         const cm = cardMeta(c);
         return (
           <span
             key={idx}
-            className={`inline-flex ${sizeClass} shrink-0 items-center justify-center rounded text-[9px] font-bold leading-none ${cm.bg} ${cm.text}`}
+            className={`inline-flex ${sizeClass} shrink-0 items-center justify-center rounded-[5px] text-[9px] font-bold leading-none ${cm.bg} ${cm.text}`}
           >
             {cm.code}
           </span>
@@ -208,7 +213,7 @@ export function ServantDesktopTable({
         ref={containerRef}
         data-testid="servant-desktop-table"
         data-table-tier="narrow"
-        className="min-w-0 space-y-1.5"
+        className="min-w-0 overflow-hidden rounded-2xl border border-border/75 bg-bg-secondary/95 divide-y divide-border/50"
       >
         {servants.map((s) => {
           const { displayName, showCommunityBadge } = resolveServantDisplayMeta(
@@ -225,7 +230,7 @@ export function ServantDesktopTable({
               data-testid={`wiki-servant-row-${s.id}`}
               onPointerEnter={onPrewarmDetail}
               onClick={() => onOpenServant(s.id)}
-              className="flex w-full min-w-0 items-center gap-2.5 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover active:scale-[0.995] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-bg-hover/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             >
               <div className="relative h-11 w-11 shrink-0">
                 <FgoAssetImage
@@ -242,7 +247,7 @@ export function ServantDesktopTable({
                   <FgoAssetImage
                     src={s.classIcon}
                     alt={classNameDisplay(s.className)}
-                    className="absolute -bottom-1 -right-1 h-4 w-4 rounded-full bg-bg-primary/90 p-0.5 shadow-xs"
+                    className="absolute -bottom-1 -right-1 h-4 w-4 rounded-full bg-bg-primary/95 p-0.5 shadow-xs"
                   />
                 )}
               </div>
@@ -297,6 +302,7 @@ export function ServantDesktopTable({
   const isCompact = tier === 'compact';
   const showWideCols = tier === 'wide' || tier === 'ultra';
   const showUltraCols = tier === 'ultra';
+  const colGapClass = isCompact ? 'gap-1.5' : 'gap-2';
 
   return (
     <div
@@ -305,18 +311,18 @@ export function ServantDesktopTable({
       aria-label={t('wiki.nav.servants', '从者图鉴')}
       data-testid="servant-desktop-table"
       data-table-tier={tier}
-      className="min-w-0"
+      className="min-w-0 overflow-clip rounded-2xl border border-border/80 bg-bg-secondary/95 shadow-xs"
     >
-      {/* Sticky Header aligned with row gridTemplateColumns */}
+      {/* Unified Sticky Header aligned column-for-column with body rows */}
       <div
         role="rowgroup"
-        className="sticky top-0 z-10 bg-bg-primary/95 pb-1.5 backdrop-blur-xs"
+        className="sticky top-0 z-10 border-b border-border/80 bg-bg-tertiary/95 backdrop-blur-md"
       >
         <div
           role="row"
           data-testid="servant-desktop-table-header"
           style={{ gridTemplateColumns }}
-          className="grid items-center gap-1.5 rounded-xl border border-border/80 bg-bg-tertiary/75 px-3 py-1.5 text-[10px] font-semibold text-text-secondary"
+          className={`grid items-center ${colGapClass} px-3.5 py-2 text-[10px] font-semibold text-text-secondary`}
         >
           <SortableColumnHeader
             columnKey="no"
@@ -329,7 +335,7 @@ export function ServantDesktopTable({
             <SortableColumnHeader
               columnKey="rarity"
               label={t('wiki.table.colRarity', '星级')}
-              align="right"
+              align="center"
               sortKey={sortKey}
               sortDesc={sortDesc}
               onSortColumn={onSortColumn}
@@ -346,7 +352,7 @@ export function ServantDesktopTable({
           <div role="columnheader" className="min-w-0 truncate">
             {t('wiki.table.colCards', '配卡')}
           </div>
-          <div role="columnheader" className="min-w-0 truncate">
+          <div role="columnheader" className="min-w-0 truncate text-center">
             {t('wiki.table.colAttribute', '属性')}
           </div>
           <SortableColumnHeader
@@ -383,8 +389,8 @@ export function ServantDesktopTable({
         </div>
       </div>
 
-      {/* Rounded Row Cards */}
-      <div role="rowgroup" className="space-y-1.5">
+      {/* Unified Precision Table Rows */}
+      <div role="rowgroup" className="divide-y divide-border/45">
         {servants.map((s) => {
           const { displayName, showCommunityBadge } = resolveServantDisplayMeta(
             s,
@@ -393,6 +399,7 @@ export function ServantDesktopTable({
           );
           const classDisplay = classNameDisplay(s.className) || '—';
           const attrText = attributeLabel(s.attribute);
+          const hasAttr = attrText !== '—';
           const genderText = genderLabel(s.gender);
           const obtainText = obtainLabel(s.obtain);
 
@@ -406,17 +413,17 @@ export function ServantDesktopTable({
                   onPointerEnter={onPrewarmDetail}
                   onClick={() => onOpenServant(s.id)}
                   style={{ gridTemplateColumns }}
-                  className="grid w-full min-w-0 items-center gap-1.5 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover active:scale-[0.998] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  className={`group grid w-full min-w-0 items-center ${colGapClass} px-3.5 py-2 text-left transition-colors hover:bg-bg-hover/80 hover:shadow-[inset_3px_0_0_var(--color-accent)] focus-visible:bg-bg-hover/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent`}
                 >
                   {/* Col 1: Avatar + No. + Name (+ merged rarity & class badge in compact) */}
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <div className="relative h-10 w-10 shrink-0">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="relative h-11 w-11 shrink-0">
                       <FgoAssetImage
                         src={s.icon}
                         alt={displayName}
-                        className={`h-10 w-10 rounded-xl border-2 object-cover ${rarityFrameClass(s.rarity)}`}
+                        className={`h-11 w-11 rounded-xl border-2 object-cover transition-transform duration-150 group-hover:scale-[1.03] ${rarityFrameClass(s.rarity)}`}
                         fallback={
-                          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-bg-primary text-[10px] font-bold">
+                          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-bg-primary text-[10px] font-bold">
                             {s.collectionNo}
                           </div>
                         }
@@ -425,7 +432,7 @@ export function ServantDesktopTable({
                         <FgoAssetImage
                           src={s.classIcon}
                           alt={classDisplay}
-                          className="absolute -bottom-1 -right-1 h-4 w-4 rounded-full bg-bg-primary/90 p-0.5 shadow-xs"
+                          className="absolute -bottom-1 -right-1 h-4 w-4 rounded-full bg-bg-primary/95 p-0.5 shadow-xs"
                         />
                       )}
                     </div>
@@ -454,7 +461,7 @@ export function ServantDesktopTable({
                       </div>
                       <div
                         title={displayName}
-                        className="truncate text-xs font-bold leading-snug text-text-primary"
+                        className="truncate text-xs font-bold leading-snug text-text-primary transition-colors group-hover:text-accent"
                       >
                         {displayName}
                       </div>
@@ -464,7 +471,7 @@ export function ServantDesktopTable({
                   {/* Col 2: Rarity (hidden in compact) */}
                   {!isCompact && (
                     <div
-                      className={`min-w-0 truncate text-right font-mono text-[11px] font-bold tabular-nums ${rarityTextClass(s.rarity)}`}
+                      className={`min-w-0 truncate text-center font-mono text-[11px] font-bold tabular-nums ${rarityTextClass(s.rarity)}`}
                     >
                       {formatRarityStars(s.rarity)}
                     </div>
@@ -500,11 +507,14 @@ export function ServantDesktopTable({
                   </div>
 
                   {/* Col 6: Attribute */}
-                  <div
-                    title={attrText}
-                    className="min-w-0 truncate text-[11px] font-medium text-text-secondary"
-                  >
-                    {attrText}
+                  <div title={attrText} className="min-w-0 text-center">
+                    {hasAttr ? (
+                      <span className="inline-flex items-center justify-center rounded-md bg-bg-tertiary/75 px-1.5 py-0.5 text-[10px] font-semibold text-text-secondary">
+                        {attrText}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-text-muted">—</span>
+                    )}
                   </div>
 
                   {/* Col 7: ATK */}

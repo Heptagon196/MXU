@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  ChevronDown,
+  ChevronUp,
   FolderCog,
+  Globe,
   Loader2,
   RotateCcw,
   SlidersHorizontal,
@@ -11,6 +14,7 @@ import {
 import { useSettingsNestedSubpage } from '@/components/SettingsPage';
 import { useFgaaSettingsStore } from '@/stores/fgaaSettingsStore';
 import {
+  SettingsCollapsibleCard,
   SettingsControlRow,
   SettingsNavRow,
   SettingsPaneLayout,
@@ -31,15 +35,26 @@ import { BattleTraceLogControl } from './BattleTraceLogControl';
 import { StorageSettings } from './StorageSettings';
 import { useEditorPreferences } from './editorPreferences';
 import { setWebViewReclaimBlockToken } from '@/utils/memoryTrim';
-import { fineTuneSpecs } from './fineTune';
+import {
+  FINE_TUNE_PRESETS,
+  FINE_TUNE_PRESET_IDS,
+  VISIBLE_FINE_TUNE_COUNT,
+  detectFineTunePreset,
+  fineTuneSpecs,
+  type FineTunePresetId,
+} from './fineTune';
 import {
   bounds,
+  coreBattleGlobalKeys,
+  getVisibleInventoryGlobalKeys,
+  getVisibleMoreBattleGlobalKeys,
   globalDefaults,
   globalGroups,
   fineTuneGroups,
   globalSettingServers,
   hiddenGlobalKeys,
   inventoryFullActions,
+  moreBattleGlobalKeys,
   resolveGlobalsForServer,
   validateGlobals,
   type GlobalKey,
@@ -61,21 +76,47 @@ const SCOPE_REGION_KEYS: Record<GlobalSettingServer, string> = {
   Kr: 'catalog.regions.kr',
 };
 
+const BATTLE_FIELD_HINT_KEYS: Partial<Record<GlobalKey, string>> = {
+  story_skip: 'globals.fieldHints.story_skip',
+  withdraw_enabled: 'globals.fieldHints.withdraw_enabled',
+  stop_on_ce_get: 'globals.fieldHints.stop_on_ce_get',
+  stop_on_first_clear_rewards: 'globals.fieldHints.stop_on_first_clear_rewards',
+  hide_sq_in_ap_resources: 'globals.fieldHints.hide_sq_in_ap_resources',
+  screenshot_drops: 'globals.fieldHints.screenshot_drops',
+  screenshot_drops_unmodified: 'globals.fieldHints.screenshot_drops_unmodified',
+  screenshot_bond: 'globals.fieldHints.screenshot_bond',
+  selected_boost_item: 'globals.fieldHints.selected_boost_item',
+  skip_servant_face_card_check: 'globals.fieldHints.skip_servant_face_card_check',
+  treat_support_like_own_servant: 'globals.fieldHints.treat_support_like_own_servant',
+};
+
 export function GlobalSettingsPage({
   embedded: _embedded = false,
   requestedSubView,
   onSubViewHandled,
+  initialSubViewForTest,
+  defaultServerScopeOpenForTest = false,
+  defaultMoreBattleOpenForTest = false,
+  defaultFineTuneCustomOpenForTest = false,
+  valuesOverrideForTest,
+  serverOverridesForTest,
 }: {
   embedded?: boolean;
   requestedSubView?: FgaSubView | null;
   onSubViewHandled?: () => void;
+  initialSubViewForTest?: FgaSubView;
+  defaultServerScopeOpenForTest?: boolean;
+  defaultMoreBattleOpenForTest?: boolean;
+  defaultFineTuneCustomOpenForTest?: boolean;
+  valuesOverrideForTest?: Partial<GlobalSettings>;
+  serverOverridesForTest?: GlobalServerOverrides;
 }) {
   void _embedded;
   const { t } = useTranslation('fgaa');
   const { values, serverOverrides, blocked, saving, loading, save, retry } = useFgaaSettingsStore();
   const [editorPrefs, updateEditorPrefs] = useEditorPreferences();
-  const android = '__FGAA_ANDROID__' in window;
-  const [subView, setSubView] = useState<FgaSubView>('root');
+  const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
+  const [subView, setSubView] = useState<FgaSubView>(initialSubViewForTest ?? 'root');
   useSettingsNestedSubpage(subView !== 'root');
   useEffect(() => {
     if (!requestedSubView) return;
@@ -84,6 +125,7 @@ export function GlobalSettingsPage({
   }, [requestedSubView, onSubViewHandled]);
   const [tuningGroup, setTuningGroup] = useState<string>(fineTuneGroups[0] ?? 'support');
   const [scope, setScope] = useState<SettingsScope>('shared');
+  const [serverScopeExpanded, setServerScopeExpanded] = useState(defaultServerScopeOpenForTest);
   const [resetVersion, setResetVersion] = useState(0);
   const [draftBase, setDraftBase] = useState<GlobalSettings | null>(null);
   const [draftOverrides, setDraftOverrides] = useState<GlobalServerOverrides | null>(null);
@@ -95,8 +137,9 @@ export function GlobalSettingsPage({
   const [status, setStatus] = useState('');
   const [debugEnableNonce, setDebugEnableNonce] = useState(0);
 
-  const effectiveBase = draftBase ?? values;
-  const effectiveOverrides = draftOverrides ?? serverOverrides;
+  const effectiveBase: GlobalSettings = draftBase ?? (valuesOverrideForTest ? { ...values, ...valuesOverrideForTest } : values);
+  const effectiveOverrides: GlobalServerOverrides =
+    draftOverrides ?? serverOverridesForTest ?? serverOverrides;
   const activeServerOverride: GlobalSettingsOverride =
     scope === 'shared' ? {} : (effectiveOverrides[scope] ?? {});
   const displayed: GlobalSettings =
@@ -104,17 +147,29 @@ export function GlobalSettingsPage({
       ? effectiveBase
       : resolveGlobalsForServer(effectiveBase, scope, effectiveOverrides);
 
-  const updateField = (key: GlobalKey, nextValue: boolean | number | string) => {
+  const configuredOverrideServers = globalSettingServers.filter(
+    (srv) => Object.keys(effectiveOverrides[srv] ?? {}).length > 0,
+  );
+  const showServerScopeTabs =
+    serverScopeExpanded || scope !== 'shared' || configuredOverrideServers.length > 0;
+
+  const updateFields = (patch: Partial<Record<GlobalKey, boolean | number | string>>) => {
     if (scope === 'shared') {
-      setDraftBase((prev) => ({ ...(prev ?? values), [key]: nextValue }));
+      setDraftBase((prev) => ({
+        ...(prev ?? effectiveBase),
+        ...(patch as Partial<GlobalSettings>),
+      }));
     } else {
       setDraftOverrides((prev) => {
-        const current = structuredClone(prev ?? serverOverrides);
+        const current = structuredClone(prev ?? effectiveOverrides);
         const nextServer = { ...(current[scope] ?? {}) } as Record<string, boolean | number | string>;
-        if (nextValue === effectiveBase[key]) {
-          delete nextServer[key];
-        } else {
-          nextServer[key] = nextValue;
+        for (const [k, nextValue] of Object.entries(patch)) {
+          const typedKey = k as GlobalKey;
+          if (nextValue === effectiveBase[typedKey]) {
+            delete nextServer[typedKey];
+          } else if (nextValue !== undefined) {
+            nextServer[typedKey] = nextValue;
+          }
         }
         if (Object.keys(nextServer).length === 0) {
           delete current[scope];
@@ -128,10 +183,19 @@ export function GlobalSettingsPage({
     setStatus('');
   };
 
+  const updateField = (key: GlobalKey, nextValue: boolean | number | string) => {
+    updateFields({ [key]: nextValue });
+  };
+
+  const handleApplyFineTunePreset = (presetId: FineTunePresetId) => {
+    updateFields(FINE_TUNE_PRESETS[presetId]);
+    setResetVersion((v) => v + 1);
+  };
+
   const handleResetServerScope = () => {
     if (scope === 'shared') return;
     setDraftOverrides((prev) => {
-      const next = structuredClone(prev ?? serverOverrides);
+      const next = structuredClone(prev ?? effectiveOverrides);
       delete next[scope];
       return next;
     });
@@ -180,29 +244,44 @@ export function GlobalSettingsPage({
     }
   };
 
-  const serverScopeBar = (
+  const serverScopeBar = showServerScopeTabs ? (
     <div
       className="rounded-2xl border border-border bg-bg-secondary p-3 space-y-2"
       data-testid="global-settings-server-scope"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs font-medium text-text-primary">
-          {t('globals.serverScopeTitle')}
+        <div className="flex items-center gap-1.5 text-xs font-medium text-text-primary">
+          <Globe className="h-3.5 w-3.5 shrink-0 text-accent" />
+          <span>{t('globals.serverScopeTitle')}</span>
         </div>
-        {scope !== 'shared' && Object.keys(activeServerOverride).length > 0 && (
-          <button
-            type="button"
-            disabled={saving}
-            onClick={handleResetServerScope}
-            className="inline-flex min-h-[40px] items-center rounded-lg px-2 text-xs font-medium text-accent hover:bg-bg-hover hover:underline disabled:opacity-50"
-          >
-            {t('globals.resetServerOverride')}
-          </button>
-        )}
+        <div className="flex items-center gap-1">
+          {scope !== 'shared' && Object.keys(activeServerOverride).length > 0 && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleResetServerScope}
+              className="inline-flex min-h-[40px] items-center rounded-lg px-2 text-xs font-medium text-accent hover:bg-bg-hover hover:underline disabled:opacity-50"
+            >
+              {t('globals.resetServerOverride')}
+            </button>
+          )}
+          {scope === 'shared' && configuredOverrideServers.length === 0 && (
+            <button
+              type="button"
+              aria-expanded={true}
+              onClick={() => setServerScopeExpanded(false)}
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-lg px-2 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+            >
+              <span>{t('globals.serverScopeCollapseBtn')}</span>
+              <ChevronUp className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </div>
       <div
         role="tablist"
         aria-label={t('globals.serverScopeTitle')}
+        data-testid="global-settings-server-tabs"
         className="flex flex-wrap gap-1.5"
       >
         <button
@@ -262,6 +341,31 @@ export function GlobalSettingsPage({
               count: Object.keys(activeServerOverride).length,
             })}
       </p>
+    </div>
+  ) : (
+    <div
+      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-bg-secondary px-4 py-2.5"
+      data-testid="global-settings-server-scope"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        <Globe className="h-4 w-4 shrink-0 text-accent" />
+        <div className="min-w-0">
+          <div className="text-xs font-medium text-text-primary">
+            {t('globals.serverScopeCompactTitle')}
+          </div>
+          <p className="text-[11px] text-text-muted">{t('globals.serverScopeCompactHint')}</p>
+        </div>
+      </div>
+      <button
+        type="button"
+        aria-expanded={false}
+        data-testid="global-settings-expand-server-scope"
+        onClick={() => setServerScopeExpanded(true)}
+        className={settingsSecondaryButtonClass}
+      >
+        <span>{t('globals.serverScopeExpandBtn')}</span>
+        <ChevronDown className="h-3.5 w-3.5" />
+      </button>
     </div>
   );
 
@@ -394,12 +498,15 @@ export function GlobalSettingsPage({
     }
 
     if (typeof values[key] === 'boolean') {
+      const battleHintKey = BATTLE_FIELD_HINT_KEYS[key];
       const subtitle =
         key === 'inventory_full_archive_bond_ce'
           ? t('globals.inventoryHints.archiveBondCe')
           : key === 'debug_mode'
             ? t('globals.battleTrace.debugModeHint')
-            : undefined;
+            : battleHintKey
+              ? t(battleHintKey)
+              : undefined;
       return (
         <SettingsSwitchRow
           key={`${scope}:${key}`}
@@ -424,17 +531,21 @@ export function GlobalSettingsPage({
         <SettingsControlRow
           key={`${scope}:${key}`}
           title={titleLabel}
+          subtitle={t('globals.fieldHints.selected_boost_item')}
           control={
             <select
               className={settingsSelectClass}
               name={key}
+              aria-label={titleLabel}
               disabled={saving}
               value={displayed[key] as number}
               onChange={(e) => updateField(key, Number(e.target.value))}
             >
               {[-1, 0, 1, 2, 3].map((value) => (
                 <option key={value} value={value}>
-                  {value < 1 ? t(`globals.boost.${value === -1 ? 'disabled' : 'skip'}`) : value}
+                  {value < 1
+                    ? t(`globals.boost.${value === -1 ? 'disabled' : 'skip'}`)
+                    : t('globals.boost.slot', { index: value })}
                 </option>
               ))}
             </select>
@@ -469,7 +580,7 @@ export function GlobalSettingsPage({
     );
   };
 
-  if (loading) {
+  if (loading && !valuesOverrideForTest) {
     return (
       <div role="status" className="flex items-center gap-2 p-4 text-sm text-text-secondary">
         <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" />
@@ -478,7 +589,7 @@ export function GlobalSettingsPage({
     );
   }
 
-  if (blocked) {
+  if (blocked && !valuesOverrideForTest) {
     return (
       <div role="alert" className="rounded-2xl border border-error/30 bg-error/10 p-4 text-sm text-error space-y-2">
         <p>{t('globals.blocked')}</p>
@@ -548,12 +659,12 @@ export function GlobalSettingsPage({
         defaultsPatch[k] = globalDefaults[k];
       }
       setDraftBase((prev) => ({
-        ...(prev ?? values),
+        ...(prev ?? effectiveBase),
         ...(defaultsPatch as Partial<GlobalSettings>),
       }));
     } else {
       setDraftOverrides((prev) => {
-        const next = structuredClone(prev ?? serverOverrides);
+        const next = structuredClone(prev ?? effectiveOverrides);
         const srvObj = { ...(next[scope] ?? {}) } as Record<string, boolean | number | string>;
         for (const k of fineTuneResetKeys) {
           delete srvObj[k];
@@ -588,9 +699,10 @@ export function GlobalSettingsPage({
     </div>
   ) : null;
 
-  // Level 4: Fine-tune parameters (29 items grouped by clean pills)
+  // Level 4: Fine-tune parameters (3 pacing presets + collapsible 11 custom parameters)
   if (subView === 'fineTune') {
     const activeKeys = (globalGroups[tuningGroup] ?? []) as GlobalKey[];
+    const activePreset = detectFineTunePreset(displayed);
     return (
       <SettingsPaneLayout footer={saveBar}>
         <SettingsSubpageHeader
@@ -620,27 +732,78 @@ export function GlobalSettingsPage({
         {recoveryBanner}
         {serverScopeBar}
 
-        <div className="fgaa-no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
-          {fineTuneGroups.map((group) => (
-            <button
-              key={group}
-              type="button"
-              aria-pressed={tuningGroup === group}
-              onClick={() => setTuningGroup(group)}
-              className={`inline-flex min-h-[40px] shrink-0 items-center rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                tuningGroup === group
-                  ? 'accent-action'
-                  : 'border border-border bg-bg-secondary text-text-secondary hover:bg-bg-hover'
-              }`}
-            >
-              {t(`globals.groups.${group}`)}
-            </button>
-          ))}
-        </div>
-
-        <SettingsSectionBlock title={t(`globals.groups.${tuningGroup}`)}>
-          {activeKeys.map(renderFieldRow)}
+        <SettingsSectionBlock
+          title={t('globals.fineTunePresets.title')}
+          description={t('globals.fineTunePresets.description')}
+        >
+          <div className="space-y-3 p-4" data-testid="fine-tune-presets">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {FINE_TUNE_PRESET_IDS.map((presetId) => {
+                const selected = activePreset === presetId;
+                return (
+                  <button
+                    key={presetId}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={saving}
+                    data-testid={`fine-tune-preset-${presetId}`}
+                    onClick={() => handleApplyFineTunePreset(presetId)}
+                    className={`flex min-h-[64px] flex-col items-start justify-center gap-1 rounded-xl border px-3.5 py-2.5 text-left transition-colors disabled:opacity-50 ${
+                      selected
+                        ? 'border-accent accent-action'
+                        : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+                    }`}
+                  >
+                    <span className="text-xs font-semibold">
+                      {t(`globals.fineTunePresets.${presetId}.label`)}
+                    </span>
+                    <span
+                      className={`text-[11px] leading-snug ${
+                        selected ? 'text-on-accent/85' : 'text-text-secondary'
+                      }`}
+                    >
+                      {t(`globals.fineTunePresets.${presetId}.desc`)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {activePreset === 'custom' && (
+              <p role="status" className="text-xs text-text-secondary">
+                {t('globals.fineTunePresets.customStatus')}
+              </p>
+            )}
+          </div>
         </SettingsSectionBlock>
+
+        <div data-testid="fine-tune-custom-params-card">
+          <SettingsCollapsibleCard
+            title={t('globals.fineTuneCustomTitle')}
+            subtitle={t('globals.fineTuneCustomSubtitle', { count: VISIBLE_FINE_TUNE_COUNT })}
+            defaultOpen={defaultFineTuneCustomOpenForTest}
+          >
+            <div className="p-4">
+              <div className="fgaa-no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
+                {fineTuneGroups.map((group) => (
+                  <button
+                    key={group}
+                    type="button"
+                    aria-pressed={tuningGroup === group}
+                    onClick={() => setTuningGroup(group)}
+                    className={`inline-flex min-h-[40px] shrink-0 items-center rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                      tuningGroup === group
+                        ? 'accent-action'
+                        : 'border border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+                    }`}
+                  >
+                    {t(`globals.groups.${group}`)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {activeKeys.map(renderFieldRow)}
+          </SettingsCollapsibleCard>
+        </div>
       </SettingsPaneLayout>
     );
   }
@@ -672,10 +835,16 @@ export function GlobalSettingsPage({
           backLabel={t('globals.fga')}
           onBack={() => setSubView('root')}
         />
-        <AndroidPrivilegeSettings />
-        <AndroidInputSettings />
-        <AndroidCaptureSettings />
-        <AndroidRuntimeStatusPanel mode="runtime" />
+        <AndroidRuntimeStatusPanel
+          mode="runtime"
+          diagnosticsExtra={
+            <div className="space-y-4 p-4">
+              <AndroidPrivilegeSettings />
+              <AndroidInputSettings />
+              <AndroidCaptureSettings />
+            </div>
+          }
+        />
       </SettingsPaneLayout>
     );
   }
@@ -699,7 +868,7 @@ export function GlobalSettingsPage({
             icon={SlidersHorizontal}
             iconTone="amber"
             title={t('globals.fineTune')}
-            subtitle={t('globals.fineTuneSubtitle')}
+            subtitle={t('globals.fineTuneCountSubtitle', { count: VISIBLE_FINE_TUNE_COUNT })}
             onClick={() => setSubView('fineTune')}
           />
         </SettingsSectionBlock>
@@ -710,7 +879,11 @@ export function GlobalSettingsPage({
             key === 'debug_mode' ? (
               <div key={`${scope}:${key}:debug-group`} className="divide-y divide-border/70">
                 {renderFieldRow(key)}
-                <BattleTraceLogControl android={android} debugEnableNonce={debugEnableNonce} />
+                <BattleTraceLogControl
+                  android={android}
+                  debugMode={Boolean(displayed.debug_mode)}
+                  debugEnableNonce={debugEnableNonce}
+                />
               </div>
             ) : (
               renderFieldRow(key)
@@ -721,9 +894,12 @@ export function GlobalSettingsPage({
     );
   }
 
-  // Level 2: FGA Automation Root (Core Battle settings + clean nested sub-categories)
-  const battleKeys = (globalGroups.battle ?? []) as GlobalKey[];
-  const inventoryKeys = (globalGroups.inventory ?? []) as GlobalKey[];
+  // Level 2: FGA Automation Root (Core Battle settings + conditional inventory + folded preferences)
+  const visibleMoreBattleKeys = getVisibleMoreBattleGlobalKeys(displayed);
+  const visibleInventoryKeys = getVisibleInventoryGlobalKeys(displayed);
+  const modifiedMoreBattleCount = moreBattleGlobalKeys.filter(
+    (key) => displayed[key] !== globalDefaults[key],
+  ).length;
 
   return (
     <SettingsPaneLayout footer={saveBar}>
@@ -736,15 +912,30 @@ export function GlobalSettingsPage({
         title={t('globals.groups.battle')}
         description={t('globals.detail')}
       >
-        {battleKeys.map(renderFieldRow)}
+        {coreBattleGlobalKeys.map(renderFieldRow)}
       </SettingsSectionBlock>
 
-      {/* Inventory Full Auto-Handling (Servant Embers / Craft Essences / 4★ Bond CEs) */}
+      {/* Secondary Battle Preferences folded by default */}
+      <div data-testid="more-battle-preferences-card">
+        <SettingsCollapsibleCard
+          title={t('globals.moreBattlePrefsTitle')}
+          subtitle={
+            modifiedMoreBattleCount > 0
+              ? t('globals.moreBattlePrefsSubtitleCustomized', { count: modifiedMoreBattleCount })
+              : t('globals.moreBattlePrefsSubtitle')
+          }
+          defaultOpen={defaultMoreBattleOpenForTest}
+        >
+          {visibleMoreBattleKeys.map(renderFieldRow)}
+        </SettingsCollapsibleCard>
+      </div>
+
+      {/* Inventory Full Auto-Handling (Conditional sub-fields when auto-handling selected) */}
       <SettingsSectionBlock
         title={t('globals.groups.inventory')}
         description={t('globals.inventoryDetail')}
       >
-        {inventoryKeys.map(renderFieldRow)}
+        {visibleInventoryKeys.map(renderFieldRow)}
       </SettingsSectionBlock>
 
       {/* Battle Editor Interface Preferences (stored independently of FGA engine parameters) */}
@@ -793,7 +984,7 @@ export function GlobalSettingsPage({
           icon={Wrench}
           iconTone="amber"
           title={t('globals.groups.advanced')}
-          subtitle={t('globals.advancedSubtitle')}
+          subtitle={t('globals.advancedCountSubtitle', { count: VISIBLE_FINE_TUNE_COUNT })}
           onClick={() => setSubView('advanced')}
         />
       </SettingsSectionBlock>

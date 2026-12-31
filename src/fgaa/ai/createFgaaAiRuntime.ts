@@ -18,7 +18,6 @@ import {
   DailyAutomationManager,
   registerDailyAutomationTools,
 } from './dailyAutomationManager';
-import { registerNavigationAuthoringTools } from './navigationAuthoringTools';
 import { ExternalMcpGateway } from './externalMcpBridge';
 import { IncidentRecorder } from './incidentRecorder';
 import {
@@ -169,7 +168,6 @@ export function createFgaaAiRuntime(options?: {
     liquidityProfileProvider: options?.liquidityProfileProvider,
   });
   registerDailyAutomationTools(orchestrator.registry, dailyManager);
-  registerNavigationAuthoringTools(orchestrator.registry);
   registerRecoveryAndTraceTools(orchestrator.registry, recoveryController);
   registerWebTools(orchestrator.registry, {
     bridge: options?.webToolsBridge,

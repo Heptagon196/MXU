@@ -115,7 +115,7 @@ test('PC/Wi-Fi unmetered mode auto-downloads safe updates with live progress and
         },
       },
       {
-        id: 'navigation_ota',
+        id: 'wiki_localization',
         group: 'extension',
         cooldownMs: 60_000,
         async check() {
@@ -140,7 +140,7 @@ test('PC/Wi-Fi unmetered mode auto-downloads safe updates with live progress and
     assert.equal(midState.items.models_dev.status, 'downloading');
     assert.equal(midState.items.models_dev.progress, 42);
     assert.equal(midState.items.models_dev.progressDetail, 'downloading catalog');
-    assert.equal(midState.items.navigation_ota.status, 'up_to_date');
+    assert.equal(midState.items.wiki_localization.status, 'up_to_date');
 
     const midSummary = summarizeBackgroundUpdates(midState.items);
     assert.equal(midSummary.visible, true);
@@ -192,7 +192,7 @@ test('Cellular/metered network gates updates into awaiting_confirm until user ex
         },
       },
       {
-        id: 'navigation_ota',
+        id: 'wiki_localization',
         group: 'extension',
         cooldownMs: 60_000,
         async check() {
@@ -213,10 +213,10 @@ test('Cellular/metered network gates updates into awaiting_confirm until user ex
 
     const stateAfterCheck = useBackgroundUpdateStore.getState();
     assert.equal(modelsApplyCount, 0, 'must NOT auto-download models_dev on metered network');
-    assert.equal(navApplyCount, 0, 'must NOT auto-download navigation_ota on metered network');
+    assert.equal(navApplyCount, 0, 'must NOT auto-download wiki_localization on metered network');
     assert.equal(stateAfterCheck.network.metered, true);
     assert.equal(stateAfterCheck.items.models_dev.status, 'awaiting_confirm');
-    assert.equal(stateAfterCheck.items.navigation_ota.status, 'awaiting_confirm');
+    assert.equal(stateAfterCheck.items.wiki_localization.status, 'awaiting_confirm');
 
     const summary = summarizeBackgroundUpdates(stateAfterCheck.items);
     assert.equal(summary.visible, true);
@@ -228,12 +228,12 @@ test('Cellular/metered network gates updates into awaiting_confirm until user ex
     assert.equal(modelsApplyCount, 1);
     assert.equal(navApplyCount, 0);
     assert.equal(useBackgroundUpdateStore.getState().items.models_dev.status, 'completed');
-    assert.equal(useBackgroundUpdateStore.getState().items.navigation_ota.status, 'awaiting_confirm');
+    assert.equal(useBackgroundUpdateStore.getState().items.wiki_localization.status, 'awaiting_confirm');
 
     // Explicit downloadAllPending downloads remaining awaiting_confirm item
     await useBackgroundUpdateStore.getState().downloadAllPending();
     assert.equal(navApplyCount, 1);
-    assert.equal(useBackgroundUpdateStore.getState().items.navigation_ota.status, 'completed');
+    assert.equal(useBackgroundUpdateStore.getState().items.wiki_localization.status, 'completed');
   } finally {
     useBackgroundUpdateStore.getState().resetForTests();
   }
@@ -754,13 +754,13 @@ async function withMockTauriHost<T>(
 test('8-provider order, core vs extension grouping, and summary counters behave accurately', () => {
   assert.deepEqual(BACKGROUND_UPDATE_PROVIDER_IDS, [
     'chaldea_data',
+    'atlas_map_data',
     'automation_component',
     'avatar_vision',
     'models_dev',
     'ugc_collections',
     'ugc_skills',
     'wiki_localization',
-    'navigation_ota',
   ]);
 
   const providers = createDefaultBackgroundUpdateProviders();
@@ -769,13 +769,13 @@ test('8-provider order, core vs extension grouping, and summary counters behave 
     providers.map((p) => [p.id, p.group]),
     [
       ['chaldea_data', 'core'],
+      ['atlas_map_data', 'core'],
       ['automation_component', 'core'],
       ['avatar_vision', 'core'],
       ['models_dev', 'extension'],
       ['ugc_collections', 'extension'],
       ['ugc_skills', 'extension'],
       ['wiki_localization', 'extension'],
-      ['navigation_ota', 'extension'],
     ],
   );
 
@@ -866,7 +866,7 @@ test('chaldea_data provider checks manifest, forwards live progress during apply
       assert.equal(meteredItem.currentVersion, 'v20261201');
       assert.equal(meteredItem.availableVersion, 'v20261222');
       assert.equal(meteredItem.estimatedBytes, 2_500_000);
-      assert.equal(meteredItem.summary, '3 files');
+      assert.equal(meteredItem.summary, 'chaldea_pending_files:3');
 
       // 2. User confirms download: forwards live Chaldea store progress into Update Center
       const downloadPromise = useBackgroundUpdateStore.getState().downloadItem('chaldea_data');
@@ -1092,6 +1092,72 @@ test('automation_component provider detects error state with missing install as 
       const item = useBackgroundUpdateStore.getState().items.automation_component;
       assert.equal(item.status, 'awaiting_confirm');
       assert.equal(item.availableVersion, 'v6.1.0-rc.1-ocr-dabcd468');
+    },
+  );
+});
+
+test('atlas_map_data provider checks all 5 regions and downloads incrementally through BackgroundUpdateStore', async () => {
+  let checkRegionArg: unknown = 'unset';
+  let updateRegionArg: unknown = 'unset';
+
+  await withMockTauriHost(
+    (cmd, args) => {
+      if (cmd === 'fgaa_atlas_map_check_update') {
+        checkRegionArg = (args as { region?: string | null })?.region;
+        return {
+          ok: true,
+          region: 'ALL',
+          hasUpdate: true,
+          hasLocalData: false,
+          currentHash: null,
+          availableHash: '5/5 · e037e4',
+          remoteTimestamp: 1798448461,
+          estimatedBytes: 6_750_000,
+          warCount: 0,
+          questCount: 0,
+          syncedRegions: 0,
+          totalRegions: 5,
+          pendingRegions: ['JP', 'CN', 'NA', 'TW', 'KR'],
+          message: 'Atlas map data update available (5 region(s))',
+        };
+      }
+      if (cmd === 'fgaa_atlas_map_update') {
+        updateRegionArg = (args as { region?: string | null })?.region;
+        return {
+          ok: true,
+          updated: true,
+          region: 'ALL',
+          hash: '5/5 · e037e4',
+          warCount: 251,
+          questCount: 16104,
+          bytesWritten: 21_500_000,
+          syncedRegions: 5,
+          totalRegions: 5,
+          updatedRegions: ['JP', 'CN', 'NA', 'TW', 'KR'],
+          message: 'Updated Atlas map data (5/5 regions)',
+        };
+      }
+      return undefined;
+    },
+    async () => {
+      assert.ok(BACKGROUND_UPDATE_PROVIDER_IDS.includes('atlas_map_data'));
+      const atlasProvider = createDefaultBackgroundUpdateProviders().find(
+        (p) => p.id === 'atlas_map_data',
+      )!;
+      assert.equal(atlasProvider.group, 'core');
+
+      await useBackgroundUpdateStore.getState().checkAll({
+        force: true,
+        providers: [atlasProvider],
+        detectNetwork: async () => WIFI_NETWORK,
+      });
+
+      assert.equal(checkRegionArg, null);
+      assert.equal(updateRegionArg, null);
+      const item = useBackgroundUpdateStore.getState().items.atlas_map_data;
+      assert.equal(item.status, 'completed');
+      assert.equal(item.currentVersion, '5/5 · e037e4');
+      assert.equal(item.summary, 'atlas_map_counts:5/5:251:16104');
     },
   );
 });

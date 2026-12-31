@@ -8,7 +8,49 @@ import { loggers } from '@/utils/logger';
 import { isTauri, getDebugDir, getConfigDir, openDirectory } from '@/utils/paths';
 import { useExportLogs } from '@/utils/useExportLogs';
 import { SwitchButton } from '@/components/FormControls';
+import {
+  SettingsControlRow,
+  SettingsSectionBlock,
+  settingsSecondaryButtonClass,
+} from './SettingsPrimitives';
 import { ExportLogsModal } from './ExportLogsModal';
+
+export function QuickExportLogsSection() {
+  const { t } = useTranslation();
+  const { exportModal, handleExportLogs, closeExportModal, openExportedFile } = useExportLogs();
+
+  return (
+    <>
+      <SettingsSectionBlock title={t('fgaa:settingsHub.quickTroubleshootTitle')}>
+        <SettingsControlRow
+          title={t('fgaa:settingsHub.exportProblemLogsTitle')}
+          subtitle={t('fgaa:settingsHub.exportProblemLogsDesc')}
+          control={
+            <button
+              type="button"
+              data-testid="quick-export-logs-btn"
+              onClick={handleExportLogs}
+              disabled={exportModal.show && exportModal.status === 'exporting'}
+              className={settingsSecondaryButtonClass}
+              title={t('debug.exportLogsHint')}
+            >
+              <Archive className="h-4 w-4 shrink-0" />
+              <span>{t('fgaa:settingsHub.exportProblemLogsBtn')}</span>
+            </button>
+          }
+        />
+      </SettingsSectionBlock>
+      <ExportLogsModal
+        show={exportModal.show}
+        status={exportModal.status === 'idle' ? 'exporting' : exportModal.status}
+        zipPath={exportModal.zipPath}
+        error={exportModal.error}
+        onClose={closeExportModal}
+        onOpen={openExportedFile}
+      />
+    </>
+  );
+}
 
 export function DebugSection() {
   const { t } = useTranslation();
@@ -224,6 +266,7 @@ export function DebugSection() {
         {/* 操作按钮 */}
         <div className="flex flex-wrap gap-2">
           <button
+            type="button"
             onClick={handleOpenConfigDir}
             className="flex items-center gap-2 px-3 py-2 text-sm bg-bg-tertiary hover:bg-bg-hover rounded-lg transition-colors"
           >
@@ -231,6 +274,7 @@ export function DebugSection() {
             {t('debug.openConfigDir')}
           </button>
           <button
+            type="button"
             onClick={handleOpenLogDir}
             className="flex items-center gap-2 px-3 py-2 text-sm bg-bg-tertiary hover:bg-bg-hover rounded-lg transition-colors"
           >
@@ -238,6 +282,7 @@ export function DebugSection() {
             {t('debug.openLogDir')}
           </button>
           <button
+            type="button"
             onClick={handleExportLogs}
             disabled={exportModal.show && exportModal.status === 'exporting'}
             className="flex items-center gap-2 px-3 py-2 text-sm bg-bg-tertiary hover:bg-bg-hover rounded-lg transition-colors disabled:opacity-50"

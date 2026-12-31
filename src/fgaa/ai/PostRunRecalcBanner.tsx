@@ -32,6 +32,9 @@ export interface PostRunRecalcSuggestion {
   activePlanCount: number;
   activePlanTitles: string[];
   latestSettledAt: string | null;
+  /** Natural player-facing summary shown in the visible chat bubble (no raw tool IDs). */
+  displayText: string;
+  /** Structured tool-execution instructions delivered via hidden system/context payload. */
   prompt: string;
 }
 
@@ -273,6 +276,11 @@ export function buildPostRunRecalcSuggestion(params: {
   const questHint =
     questKeys.size > 0 ? `，涉及关卡 ${[...questKeys].slice(0, 3).join('、')}` : '';
 
+  const displayText =
+    totalDropCount > 0
+      ? `按最近 ${totalCompletedRuns} 场掉落校准养成计划 ${safePlanList}`
+      : `按最近 ${totalCompletedRuns} 场周回校准养成计划 ${safePlanList}`;
+
   const prompt = [
     `检测到我近期新增了 ${totalCompletedRuns} 场周回结算（${params.scope.region}${questHint}），请帮我对账掉落并校准活跃养成计划 ${safePlanList}：`,
     `- 最新周回记录数：${candidateRuns.length} 条（最新 runId：${sanitizeIncidentText(latestRun.runId)}）`,
@@ -292,6 +300,7 @@ export function buildPostRunRecalcSuggestion(params: {
     activePlanCount: scopedActivePlans.length,
     activePlanTitles,
     latestSettledAt: latestRun.settledAt ?? null,
+    displayText,
     prompt,
   };
 }
@@ -301,7 +310,7 @@ export interface PostRunRecalcBannerProps {
   activePlans?: readonly LongTermPlanRecord[];
   activeInstanceId?: string | null;
   busy?: boolean;
-  onTriggerPrompt: (prompt: string) => void;
+  onTriggerPrompt: (prompt: string, options?: { displayText?: string }) => void;
 }
 
 export function PostRunRecalcBanner({
@@ -409,7 +418,19 @@ export function PostRunRecalcBanner({
     if (busy) return;
     writeDismissedRunId(scope, suggestion.latestRunId);
     setDismissedRunId(suggestion.latestRunId);
-    onTriggerPrompt(suggestion.prompt);
+    const bubbleText =
+      suggestion.totalDropCount > 0
+        ? t('ai.chat.recalcBubbleWithDrops', {
+            runs: suggestion.totalCompletedRuns,
+            plan: suggestion.primaryPlanTitle,
+            extra: extraPlansText,
+          })
+        : t('ai.chat.recalcBubbleNoDrops', {
+            runs: suggestion.totalCompletedRuns,
+            plan: suggestion.primaryPlanTitle,
+            extra: extraPlansText,
+          });
+    onTriggerPrompt(suggestion.prompt, { displayText: bubbleText });
   };
 
   return (

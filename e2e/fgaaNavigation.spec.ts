@@ -37,6 +37,9 @@ test('navigation task uses catalog picker and explicit phase with server isolati
   await page.addInitScript(() => localStorage.setItem('mxu-language','zh-CN'));
   await page.goto('/');
   await page.getByRole('button',{ name:'跳过（DEV）',exact:true }).click();
+  // H-P0-1: Fresh launch pre-populates a Battle task, so open Add Task Panel first
+  await expect(page.getByRole('group', { name: '刷本运行参数', exact: true })).toHaveCount(1);
+  await page.getByRole('button', { name: '添加任务', exact: true }).click();
   await page.getByRole('button',{ name:'定位关卡',exact:true }).click();
   const panel = page.getByRole('group',{ name:'定位关卡',exact:true });
   await panel.getByRole('button',{ name:'选择关卡',exact:true }).click();
@@ -50,7 +53,7 @@ test('navigation task uses catalog picker and explicit phase with server isolati
   await picker.getByRole('button',{ name:'清空',exact:true }).click();
   await page.keyboard.press('Escape');
   await expect(panel.getByLabel('关卡阶段',{ exact:true })).toHaveValue('3');
-  await page.getByRole('button',{ name:'国服',exact:true }).click();
+  await page.getByTestId('connection-server-select').click();
   await page.getByRole('button',{ name:'日服',exact:true }).click();
   await expect(panel.getByRole('alert')).toContainText('区服');
   await expect(panel.getByLabel('关卡阶段',{ exact:true })).toBeDisabled();

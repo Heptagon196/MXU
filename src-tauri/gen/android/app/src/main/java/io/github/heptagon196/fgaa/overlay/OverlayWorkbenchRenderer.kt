@@ -45,6 +45,77 @@ import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Pure JVM-testable filter removing redundant Battle mode labels from battle badges & subtitles (O-P2-2). */
+internal object OverlayBattleBadgePolicy {
+    private val REDUNDANT_BATTLE_LABELS: Set<String> = setOf(
+        "battle",
+        "刷本",
+        "自动刷本",
+        "周回",
+        "自动刷关",
+        "自動刷關",
+        "周回バトル",
+        "自動周回",
+        "주회",
+        "자동 전투",
+    )
+
+    fun isRedundantBattleLabel(value: String, battleModeDisplayName: String): Boolean {
+        val clean = value.trim()
+        if (clean.isEmpty()) return true
+        val lower = clean.lowercase(Locale.ROOT)
+        val displayLower = battleModeDisplayName.trim().lowercase(Locale.ROOT)
+        return (displayLower.isNotEmpty() && lower == displayLower) || lower in REDUNDANT_BATTLE_LABELS
+    }
+
+    fun filterBattleBadges(rawBadges: List<String>, battleModeDisplayName: String): List<String> =
+        rawBadges.map { it.trim() }
+            .filter { it.isNotEmpty() && !isRedundantBattleLabel(it, battleModeDisplayName) }
+
+    fun sanitizeBattleSubtitle(rawSubtitle: String?, battleModeDisplayName: String): String? {
+        val clean = rawSubtitle?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        if (isRedundantBattleLabel(clean, battleModeDisplayName)) return null
+        val parts = clean.split("·").map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size >= 2 && isRedundantBattleLabel(parts.first(), battleModeDisplayName)) {
+            val rest = parts.drop(1).joinToString(" · ").trim()
+            return rest.takeIf { it.isNotEmpty() }
+        }
+        return clean
+    }
+}
+
+/** Pure JVM-testable battle config search filter & empty-state visibility policy (O-P2-3). */
+internal object OverlayBattleSearchPolicy {
+    fun matchesBattleQuery(
+        label: String,
+        sanitizedSubtitle: String?,
+        filteredBadges: List<String>,
+        query: String,
+    ): Boolean {
+        val needle = query.trim().lowercase(Locale.ROOT)
+        if (needle.isEmpty()) return true
+        if (label.lowercase(Locale.ROOT).contains(needle)) return true
+        if (!sanitizedSubtitle.isNullOrBlank() && sanitizedSubtitle.lowercase(Locale.ROOT).contains(needle)) {
+            return true
+        }
+        return filteredBadges.any { it.lowercase(Locale.ROOT).contains(needle) }
+    }
+
+    fun shouldShowEmptySearchState(
+        activeTab: Int,
+        utilityPanelExpanded: Boolean,
+        totalBattleConfigCount: Int,
+        query: String,
+        filteredResultCount: Int,
+    ): Boolean =
+        activeTab == 0 &&
+            !utilityPanelExpanded &&
+            totalBattleConfigCount > 0 &&
+            query.trim().isNotEmpty() &&
+            filteredResultCount == 0
+}
+
 internal data class OverlaySidebarItem(
     val stableId: Long,
     val id: String,
@@ -250,6 +321,8 @@ internal class OverlayWorkbenchRenderer(
     }
 
     private val context: Context = host.context
+    private val sortedUtilityTemplates: List<JSONObject> =
+        OverlayUtilityListPolicy.orderUtilities(model.utilityTemplates) { it.optString("mode", "") }
     val dialog: OverlayDialog = OverlayDialog(context, host.windowType)
 
     private var dimensions: OverlayWorkbenchDimensions = run {
@@ -265,15 +338,20 @@ internal class OverlayWorkbenchRenderer(
     private var openAppButton: ImageButton? = null
     private var closeButton: ImageButton? = null
     private var rescanButton: ImageButton? = null
+    private var utilityBackButton: View? = null
+    private var utilityEntryButton: View? = null
     private var presetMismatchToggle: OverlayToggleHandle? = null
     private var cardRootView: View? = null
     private var leftPaneView: LinearLayout? = null
     private var portraitSelectorBox: MaxHeightLinearLayout? = null
     private var rightScrollView: ScrollView? = null
+    private var sidebarListContainer: FrameLayout? = null
     private var sidebarRecycler: RecyclerView? = null
+    private var sidebarEmptySearchView: TextView? = null
     private var sidebarAdapter: OverlaySidebarAdapter? = null
     private var tabsSlot: LinearLayout? = null
     private var statusSlot: LinearLayout? = null
+    private var leftTopDivider: View? = null
     private var leftHeaderSlot: LinearLayout? = null
     private var leftFooterSlot: LinearLayout? = null
     private var rightHeaderContent: LinearLayout? = null
@@ -282,6 +360,12 @@ internal class OverlayWorkbenchRenderer(
     private var rightActionRightSlot: LinearLayout? = null
 
     init {
+        val initialSelectedMode = state.selectedTemplateId?.let { model.templateById[it]?.optString("mode") }
+        state.syncInitialUtilityPanelState(
+            selectedTemplateMode = initialSelectedMode,
+            hasBattleConfigs = model.battleConfigs.isNotEmpty(),
+            hasUtilityTemplates = sortedUtilityTemplates.isNotEmpty(),
+        )
         dialog.setOnCancelListener {
             if (!frozen) {
                 android.util.Log.i("FGAA", "OverlayDialog cancelled by userBackKey")
@@ -314,6 +398,8 @@ internal class OverlayWorkbenchRenderer(
         openAppButton?.let { OverlayButtons.setButtonEnabled(it, !isFrozen) }
         closeButton?.let { OverlayButtons.setButtonEnabled(it, !isFrozen) }
         rescanButton?.let { OverlayButtons.setButtonEnabled(it, !isFrozen) }
+        utilityBackButton?.let { OverlayButtons.setButtonEnabled(it, !isFrozen) }
+        utilityEntryButton?.let { OverlayButtons.setButtonEnabled(it, !isFrozen) }
         searchHandle?.setFrozen(isFrozen)
         activeOptionsController?.setFrozen(isFrozen)
         presetMismatchToggle?.setFrozen(isFrozen)
@@ -406,6 +492,21 @@ internal class OverlayWorkbenchRenderer(
         val s = appearance.strings
         val compact = dimensions.compactDensity
 
+        val rescanBtn = if (model.canDetect) {
+            // Compact >= 40dp Re-scan icon button placed in right top bar (O-P0-2).
+            OverlayButtons.iconButton(
+                context = context,
+                appearance = appearance,
+                iconRes = R.drawable.fgaa_refresh,
+                description = s.rescanPage,
+                sizeDp = 40,
+                iconPaddingDp = 11,
+            ) {
+                if (!frozen) callbacks.onRescanRequested()
+            }
+        } else {
+            null
+        }
         val openBtn = OverlayButtons.iconButton(context, appearance, R.drawable.fgaa_open_app, s.openApp) {
             if (!frozen) callbacks.onOpenAppRequested()
         }
@@ -415,6 +516,7 @@ internal class OverlayWorkbenchRenderer(
                 callbacks.onCloseRequested("userCloseButton")
             }
         }
+        rescanButton = rescanBtn
         openAppButton = openBtn
         closeButton = closeBtn
 
@@ -438,6 +540,32 @@ internal class OverlayWorkbenchRenderer(
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             setPadding(dp(context, 8), dp(context, 4), dp(context, 8), dp(context, 6))
             clipToPadding = false
+        }
+        val emptySearchView = TextView(context).apply {
+            text = s.noSearchResults
+            setTextColor(c.textMuted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(context, 56)
+            setPadding(dp(context, 12), dp(context, 16), dp(context, 12), dp(context, 16))
+            visibility = View.GONE
+        }
+        val listContainer = FrameLayout(context).apply {
+            addView(
+                recycler,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            addView(
+                emptySearchView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER,
+                ),
+            )
         }
 
         val rhContent = LinearLayout(context).apply {
@@ -480,10 +608,13 @@ internal class OverlayWorkbenchRenderer(
 
         tabsSlot = tSlot
         statusSlot = stSlot
+        leftTopDivider = null
         leftHeaderSlot = lhSlot
         leftFooterSlot = lfSlot
         sidebarAdapter = adapter
+        sidebarListContainer = listContainer
         sidebarRecycler = recycler
+        sidebarEmptySearchView = emptySearchView
         rightHeaderContent = rhContent
         rightBodyContainer = rbContainer
         rightScrollView = rScroll
@@ -515,11 +646,13 @@ internal class OverlayWorkbenchRenderer(
             lhSlot.setPadding(padH, dp(context, 4), padH, 0)
             lfSlot.setPadding(padH, dp(context, 4), padH, dp(context, 6))
 
+            val topDivider = OverlayButtons.dividerView(context, c.border)
+            leftTopDivider = topDivider
             leftPane.addView(tSlot, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             leftPane.addView(stSlot, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            leftPane.addView(OverlayButtons.dividerView(context, c.border))
+            leftPane.addView(topDivider)
             leftPane.addView(lhSlot, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            leftPane.addView(recycler, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            leftPane.addView(listContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
             leftPane.addView(lfSlot, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             leftPaneView = leftPane
 
@@ -533,6 +666,7 @@ internal class OverlayWorkbenchRenderer(
                 minimumHeight = dp(context, if (compact) 42 else 46)
                 setPadding(dp(context, if (compact) 11 else 14), dp(context, 3), dp(context, 6), dp(context, 3))
                 addView(rhContent)
+                if (rescanBtn != null) addView(rescanBtn)
                 addView(openBtn)
                 addView(closeBtn)
             }
@@ -589,7 +723,7 @@ internal class OverlayWorkbenchRenderer(
             val selectorBox = MaxHeightLinearLayout(context, selectorMaxH).apply {
                 setBackgroundColor(c.bgPrimary)
                 addView(lhSlot, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-                addView(recycler, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+                addView(listContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
                 addView(lfSlot, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             }
             portraitSelectorBox = selectorBox
@@ -599,8 +733,11 @@ internal class OverlayWorkbenchRenderer(
             val detailHeader = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(context, 14), dp(context, 7), dp(context, 14), dp(context, 2))
+                minimumHeight = dp(context, 44)
+                val padEnd = dp(context, if (rescanBtn != null) 6 else 14)
+                setPadding(dp(context, 14), dp(context, 3), padEnd, dp(context, 3))
                 addView(rhContent)
+                if (rescanBtn != null) addView(rescanBtn)
             }
             portraitCard.addView(detailHeader, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             portraitCard.addView(rScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -660,10 +797,47 @@ internal class OverlayWorkbenchRenderer(
         }
     }
 
+    private fun updateLeftTopChrome() {
+        val showTabs = OverlayTabBarPolicy.shouldShowTabs(model.presetsArray.length())
+        val statusVisible = statusSlot?.visibility == View.VISIBLE
+        if (dimensions.isLandscape) {
+            val padH = dp(context, 8)
+            val padTop = dp(context, if (dimensions.compactDensity) 6 else 8)
+            val padBot = dp(context, if (dimensions.compactDensity) 4 else 6)
+            statusSlot?.setPadding(padH, if (showTabs) 0 else padTop, padH, padBot)
+            leftTopDivider?.visibility = if (showTabs || statusVisible) View.VISIBLE else View.GONE
+        }
+    }
+
     private fun renderTabs() {
         val slot = tabsSlot ?: return
         val s = appearance.strings
         slot.removeAllViews()
+        val showTabs = OverlayTabBarPolicy.shouldShowTabs(model.presetsArray.length())
+        if (!showTabs) {
+            // O-P1-3: Hide dual-tab bar when 0 saved presets exist to reclaim ~52dp in landscape.
+            if (state.activeTab != 0) {
+                state.activeTab = 0
+            }
+            if (dimensions.isLandscape) {
+                slot.visibility = View.GONE
+            } else {
+                slot.visibility = View.VISIBLE
+                slot.addView(
+                    TextView(context).apply {
+                        text = s.modeTitle
+                        setTextColor(appearance.colors.textPrimary)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                        setTypeface(typeface, Typeface.BOLD)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                )
+            }
+            updateLeftTopChrome()
+            return
+        }
+        slot.visibility = View.VISIBLE
         slot.addView(
             OverlayButtons.segmentedTabs(
                 context = context,
@@ -685,6 +859,7 @@ internal class OverlayWorkbenchRenderer(
                 }
             },
         )
+        updateLeftTopChrome()
     }
 
     private fun renderStatusStrip() {
@@ -692,94 +867,69 @@ internal class OverlayWorkbenchRenderer(
         val c = appearance.colors
         val s = appearance.strings
         slot.removeAllViews()
-        rescanButton = null
 
         val outcome = model.lastOutcome
         val showAbnormalNotice = state.shouldShowAbnormalOutcome(outcome)
         val origin = state.detectionOrigin
-        val showDetectedStrip = model.canDetect || origin != OverlayDetectionOrigin.NONE
+        // Show detection status strip ONLY for EXPLICIT_MODE or UNSUPPORTED_MODE (O-P0-2).
+        val showDetectedStrip = OverlayDetectionStripPolicy.shouldShow(
+            detectionOrigin = origin,
+            detectedMode = state.detectedMode,
+            unsupportedMode = state.unsupportedMode,
+        )
 
         if (!showAbnormalNotice && !showDetectedStrip) {
             slot.visibility = View.GONE
+            updateLeftTopChrome()
             return
         }
         slot.visibility = View.VISIBLE
+        updateLeftTopChrome()
 
         if (showDetectedStrip) {
             val isExplicit = origin == OverlayDetectionOrigin.EXPLICIT_MODE && !state.detectedMode.isNullOrBlank()
-            val isFallback = origin == OverlayDetectionOrigin.FALLBACK_BATTLE
-            val isUnsupported = origin == OverlayDetectionOrigin.UNSUPPORTED_MODE
-
-            val fill = when {
-                isExplicit -> c.successSoft
-                isUnsupported -> c.warningSoft
-                else -> c.bgSecondary
+            val fill = if (isExplicit) c.successSoft else c.warningSoft
+            val stroke = if (isExplicit) {
+                OverlayColorMath.withAlpha(c.success, 95)
+            } else {
+                OverlayColorMath.withAlpha(c.warning, 120)
             }
-            val stroke = when {
-                isExplicit -> OverlayColorMath.withAlpha(c.success, 95)
-                isUnsupported -> OverlayColorMath.withAlpha(c.warning, 120)
-                else -> c.border
-            }
-            val dotColor = when {
-                isExplicit -> c.success
-                isFallback -> c.accentText
-                isUnsupported -> c.warning
-                else -> null
-            }
-            val statusText = when {
-                isExplicit -> "${s.detectedPrefix}: ${s.modeDisplayName(state.detectedMode!!)}"
-                isFallback -> s.detectedFallback
-                isUnsupported -> "${s.unsupportedMode}: ${s.modeDisplayName(state.unsupportedMode ?: state.detectedMode.orEmpty())}"
-                else -> s.currentPageTab
+            val dotColor = if (isExplicit) c.success else c.warning
+            val statusText = if (isExplicit) {
+                "${s.detectedPrefix}: ${s.modeDisplayName(state.detectedMode!!)}"
+            } else {
+                "${s.unsupportedMode}: ${s.modeDisplayName(state.unsupportedMode ?: state.detectedMode.orEmpty())}"
             }
 
             val strip = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(context, 40)
-                setPadding(dp(context, 8), dp(context, 2), dp(context, 2), dp(context, 2))
+                minimumHeight = dp(context, 34)
+                setPadding(dp(context, 8), dp(context, 5), dp(context, 8), dp(context, 5))
                 background = OverlayButtons.roundedBg(context, fill, 8f, stroke, 1f)
             }
-            if (dotColor != null) {
-                strip.addView(
-                    View(context).apply {
-                        layoutParams = LinearLayout.LayoutParams(dp(context, 6), dp(context, 6)).apply {
-                            marginEnd = dp(context, 6)
-                        }
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.OVAL
-                            setColor(dotColor)
-                        }
-                    },
-                )
-            }
+            strip.addView(
+                View(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(context, 6), dp(context, 6)).apply {
+                        marginEnd = dp(context, 6)
+                    }
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(dotColor)
+                    }
+                },
+            )
             strip.addView(
                 TextView(context).apply {
                     text = statusText
-                    setTextColor(if (isExplicit || isUnsupported) c.textPrimary else c.textSecondary)
+                    setTextColor(c.textPrimary)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                    setTypeface(typeface, if (isExplicit || isUnsupported) Typeface.BOLD else Typeface.NORMAL)
+                    setTypeface(typeface, Typeface.BOLD)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 },
             )
-            if (model.canDetect) {
-                // >= 40dp touch target for Re-scan button (Astra P2 #19).
-                val btn = OverlayButtons.iconButton(
-                    context = context,
-                    appearance = appearance,
-                    iconRes = R.drawable.fgaa_refresh,
-                    description = s.rescanPage,
-                    sizeDp = 40,
-                    iconPaddingDp = 11,
-                ) {
-                    if (!frozen) callbacks.onRescanRequested()
-                }
-                OverlayButtons.setButtonEnabled(btn, !frozen)
-                rescanButton = btn
-                strip.addView(btn)
-            }
             slot.addView(strip)
         }
 
@@ -803,16 +953,20 @@ internal class OverlayWorkbenchRenderer(
 
     private fun renderLeftPane() {
         val headerSlot = leftHeaderSlot ?: return
+        val listContainer = sidebarListContainer ?: return
         val recycler = sidebarRecycler ?: return
+        val emptySearchView = sidebarEmptySearchView
         val c = appearance.colors
         val s = appearance.strings
 
         searchHandle?.detach()
         searchHandle = null
+        utilityBackButton = null
         headerSlot.removeAllViews()
+        emptySearchView?.visibility = View.GONE
 
         if (state.activeTab == 0) {
-            if (!model.canDetect && model.battleConfigs.isEmpty() && model.utilityTemplates.isEmpty()) {
+            if (!model.canDetect && model.battleConfigs.isEmpty() && sortedUtilityTemplates.isEmpty()) {
                 headerSlot.addView(
                     TextView(context).apply {
                         text = s.noPresets
@@ -821,7 +975,76 @@ internal class OverlayWorkbenchRenderer(
                         setPadding(dp(context, 4), dp(context, 8), dp(context, 4), dp(context, 8))
                     },
                 )
-                recycler.visibility = View.GONE
+                listContainer.visibility = View.GONE
+            } else if (state.utilityPanelExpanded && sortedUtilityTemplates.isNotEmpty()) {
+                // Expanded utility list mode: compact >= 40dp back toggle + scrollable sorted tools (O-P0-2).
+                if (model.battleConfigs.isNotEmpty()) {
+                    val backRow = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        minimumHeight = dp(context, 40)
+                        setPadding(dp(context, 8), dp(context, 4), dp(context, 8), dp(context, 4))
+                        background = OverlayButtons.statefulRoundedBg(context, c.bgSecondary, c.bgHover, 10f, c.border, 1f)
+                        isClickable = true
+                        isFocusable = true
+                        contentDescription = "${s.backToLauncher}: ${s.battleConfigs}"
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply { bottomMargin = dp(context, 5) }
+                        addView(
+                            ImageView(context).apply {
+                                setImageResource(R.drawable.fgaa_chevron)
+                                imageTintList = ColorStateList.valueOf(c.accentText)
+                                rotation = 90f
+                                layoutParams = LinearLayout.LayoutParams(dp(context, 14), dp(context, 14)).apply {
+                                    marginEnd = dp(context, 5)
+                                }
+                            },
+                        )
+                        addView(
+                            TextView(context).apply {
+                                text = "${s.battleConfigs} (${model.battleConfigs.size})"
+                                setTextColor(c.accentText)
+                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                                setTypeface(typeface, Typeface.BOLD)
+                                maxLines = 1
+                                ellipsize = TextUtils.TruncateAt.END
+                                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                            },
+                        )
+                        setOnClickListener {
+                            if (!frozen) {
+                                state.utilityPanelExpanded = false
+                                renderLeftPane()
+                            }
+                        }
+                    }
+                    OverlayButtons.setButtonEnabled(backRow, !frozen)
+                    utilityBackButton = backRow
+                    headerSlot.addView(backRow)
+                } else {
+                    // Explicit empty battle hint (never silently select FP! — Astra P1 #11).
+                    headerSlot.addView(
+                        TextView(context).apply {
+                            text = s.noBattleConfigsHint
+                            setTextColor(c.textMuted)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                            setPadding(dp(context, 4), dp(context, 2), dp(context, 4), dp(context, 4))
+                        },
+                    )
+                }
+                headerSlot.addView(
+                    TextView(context).apply {
+                        text = s.utilityModes
+                        setTextColor(c.textMuted)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                        setTypeface(typeface, Typeface.BOLD)
+                        setPadding(dp(context, 2), 0, dp(context, 2), dp(context, 3))
+                    },
+                )
+                listContainer.visibility = View.VISIBLE
+                recycler.visibility = View.VISIBLE
             } else {
                 if (model.battleConfigs.isNotEmpty()) {
                     headerSlot.addView(
@@ -851,6 +1074,7 @@ internal class OverlayWorkbenchRenderer(
                             },
                         )
                     }
+                    listContainer.visibility = View.VISIBLE
                     recycler.visibility = View.VISIBLE
                 } else {
                     // Explicit empty battle hint (never silently select FP! — Astra P1 #11).
@@ -862,67 +1086,128 @@ internal class OverlayWorkbenchRenderer(
                             setPadding(dp(context, 4), dp(context, 6), dp(context, 4), dp(context, 6))
                         },
                     )
-                    recycler.visibility = View.GONE
+                    listContainer.visibility = View.GONE
                 }
             }
         } else {
             if (model.presetsArray.length() == 0) {
                 headerSlot.addView(
                     TextView(context).apply {
-                        text = s.noPresets
+                        text = OverlayTabBarPolicy.emptyPresetsMessage(model.canDetect, s)
                         setTextColor(c.textMuted)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                         setPadding(dp(context, 4), dp(context, 8), dp(context, 4), dp(context, 8))
                     },
                 )
-                recycler.visibility = View.GONE
+                listContainer.visibility = View.GONE
             } else {
+                listContainer.visibility = View.VISIBLE
                 recycler.visibility = View.VISIBLE
             }
         }
 
         submitSidebarItems()
         renderUtilityFooterStrip()
+        if (state.activeTab == 0 && state.utilityPanelExpanded && !state.selectedTemplateId.isNullOrBlank()) {
+            val selectedUtilIdx = sortedUtilityTemplates.indexOfFirst {
+                it.optString("id", "") == state.selectedTemplateId
+            }
+            if (selectedUtilIdx >= 0) {
+                recycler.scrollToPosition(selectedUtilIdx)
+            }
+        }
     }
 
     private fun submitSidebarItems() {
         val adapter = sidebarAdapter ?: return
+        val recycler = sidebarRecycler
+        val emptySearchView = sidebarEmptySearchView
         val s = appearance.strings
+        var showEmptySearch = false
         val items: List<OverlaySidebarItem> = if (state.activeTab == 0) {
-            val needle = state.battleSearchQuery.trim().lowercase(Locale.ROOT)
-            val filtered = if (needle.isEmpty()) {
-                model.battleConfigs
+            if (state.utilityPanelExpanded && sortedUtilityTemplates.isNotEmpty()) {
+                sortedUtilityTemplates.map { tpl ->
+                    val id = tpl.optString("id", "")
+                    val modeKey = tpl.optString("mode", "")
+                    val isDetectedUtil = state.detectionOrigin == OverlayDetectionOrigin.EXPLICIT_MODE &&
+                        modeKey == state.detectedMode
+                    OverlaySidebarItem(
+                        stableId = ("util:$id").hashCode().toLong() and 0xFFFFFFFFL,
+                        id = id,
+                        title = tpl.optString("label", "").ifBlank { s.modeDisplayName(modeKey) },
+                        subtitle = tpl.optNonBlankString("subtitle"),
+                        badgeText = if (isDetectedUtil) s.detectedPrefix else null,
+                        secondaryBadge = null,
+                        warningBadge = false,
+                        selected = id == state.selectedTemplateId,
+                    )
+                }
             } else {
-                model.battleConfigs.filter { item ->
-                    val label = item.optString("label", "").lowercase(Locale.ROOT)
-                    val sub = item.optNonBlankString("subtitle")?.lowercase(Locale.ROOT).orEmpty()
-                    val badgesMatch = item.optStringList("badges")
-                        .any { it.lowercase(Locale.ROOT).contains(needle) }
-                    label.contains(needle) || sub.contains(needle) || badgesMatch
+                val battleModeName = s.modeDisplayName("Battle")
+                val prepared = model.battleConfigs.map { item ->
+                    val id = item.optString("id", "")
+                    val title = item.optString("label", "").ifBlank { id }
+                    val subtitle = OverlayBattleBadgePolicy.sanitizeBattleSubtitle(
+                        item.optNonBlankString("subtitle"),
+                        battleModeName,
+                    )
+                    val badges = OverlayBattleBadgePolicy.filterBattleBadges(
+                        item.optStringList("badges"),
+                        battleModeName,
+                    )
+                    Triple(item, title to subtitle, badges)
+                }
+                val filtered = prepared.filter { (_, titleAndSub, badges) ->
+                    OverlayBattleSearchPolicy.matchesBattleQuery(
+                        label = titleAndSub.first,
+                        sanitizedSubtitle = titleAndSub.second,
+                        filteredBadges = badges,
+                        query = state.battleSearchQuery,
+                    )
+                }
+                showEmptySearch = OverlayBattleSearchPolicy.shouldShowEmptySearchState(
+                    activeTab = state.activeTab,
+                    utilityPanelExpanded = state.utilityPanelExpanded,
+                    totalBattleConfigCount = model.battleConfigs.size,
+                    query = state.battleSearchQuery,
+                    filteredResultCount = filtered.size,
+                )
+                filtered.map { (item, titleAndSub, _) ->
+                    val id = item.optString("id", "")
+                    val isRecent = !model.lastBattleConfigId.isNullOrBlank() && id == model.lastBattleConfigId
+                    OverlaySidebarItem(
+                        stableId = ("tpl:$id").hashCode().toLong() and 0xFFFFFFFFL,
+                        id = id,
+                        title = titleAndSub.first,
+                        subtitle = titleAndSub.second,
+                        badgeText = if (isRecent) s.recentTag else null,
+                        secondaryBadge = null,
+                        warningBadge = false,
+                        selected = id == state.selectedTemplateId,
+                    )
                 }
             }
-            filtered.map { item ->
-                val id = item.optString("id", "")
-                val isRecent = !model.lastBattleConfigId.isNullOrBlank() && id == model.lastBattleConfigId
-                OverlaySidebarItem(
-                    stableId = ("tpl:$id").hashCode().toLong() and 0xFFFFFFFFL,
-                    id = id,
-                    title = item.optString("label", "").ifBlank { id },
-                    subtitle = item.optNonBlankString("subtitle"),
-                    badgeText = if (isRecent) s.recentTag else null,
-                    secondaryBadge = null,
-                    warningBadge = false,
-                    selected = id == state.selectedTemplateId,
-                )
-            }
         } else {
+            val distinctPresetServerCount = (0 until model.presetsArray.length())
+                .mapNotNull { model.presetsArray.getJSONObject(it).optNonBlankString("server") }
+                .distinct()
+                .size
             List(model.presetsArray.length()) { idx ->
                 val item = model.presetsArray.getJSONObject(idx)
                 val id = item.optString("id", "")
                 val isRecent = !model.lastPresetId.isNullOrBlank() && id == model.lastPresetId
                 val presetServer = item.optNonBlankString("server")
-                val serverDisplay = presetServer?.let { s.serverDisplayName(it) }
                 val mismatched = state.isPresetServerMismatched(presetServer)
+                val showSidebarServer = OverlayPresetBadgePolicy.shouldShowSidebarServerBadge(
+                    presetServer = presetServer,
+                    mismatched = mismatched,
+                    distinctPresetServerCount = distinctPresetServerCount,
+                )
+                val serverDisplay = if (showSidebarServer && presetServer != null) {
+                    s.serverDisplayName(presetServer)
+                } else {
+                    null
+                }
                 OverlaySidebarItem(
                     stableId = ("preset:$id:$idx").hashCode().toLong() and 0xFFFFFFFFL,
                     id = id,
@@ -937,6 +1222,16 @@ internal class OverlayWorkbenchRenderer(
             }
         }
         adapter.submitList(items)
+        if (sidebarListContainer?.visibility == View.VISIBLE) {
+            if (showEmptySearch) {
+                recycler?.visibility = View.GONE
+                emptySearchView?.text = s.noSearchResults
+                emptySearchView?.visibility = View.VISIBLE
+            } else {
+                emptySearchView?.visibility = View.GONE
+                recycler?.visibility = View.VISIBLE
+            }
+        }
     }
 
     private fun renderUtilityFooterStrip() {
@@ -944,53 +1239,72 @@ internal class OverlayWorkbenchRenderer(
         val c = appearance.colors
         val s = appearance.strings
         footer.removeAllViews()
-        if (state.activeTab != 0 || model.utilityTemplates.isEmpty()) {
+        utilityEntryButton = null
+        if (state.activeTab != 0 || sortedUtilityTemplates.isEmpty() || state.utilityPanelExpanded) {
             footer.visibility = View.GONE
             return
         }
         footer.visibility = View.VISIBLE
         footer.addView(OverlayButtons.dividerView(context, c.border))
-        footer.addView(
-            TextView(context).apply {
-                text = s.utilityModes
-                setTextColor(c.textMuted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-                setTypeface(typeface, Typeface.BOLD)
-                setPadding(dp(context, 2), dp(context, 5), dp(context, 2), dp(context, 4))
-            },
-        )
-        val utilFlow = OverlayFlowLayout(context, dp(context, 5), dp(context, 5))
-        for (tpl in model.utilityTemplates) {
-            val id = tpl.optString("id", "")
-            val modeKey = tpl.optString("mode", "")
-            val chipLabel = tpl.optString("label", "").ifBlank { s.modeDisplayName(modeKey) }
-            val isSelected = id == state.selectedTemplateId
-            val isDetectedUtil = state.detectionOrigin == OverlayDetectionOrigin.EXPLICIT_MODE &&
-                modeKey == state.detectedMode
-            val chip = OverlayButtons.pillChip(
-                context = context,
-                appearance = appearance,
-                label = chipLabel,
-                selected = isSelected,
-                leadingDotColor = if (isDetectedUtil) {
-                    if (isSelected) c.onAccent else c.success
-                } else {
-                    null
+
+        val selectedUtil = sortedUtilityTemplates.firstOrNull { it.optString("id", "") == state.selectedTemplateId }
+        val selectedUtilLabel = selectedUtil?.let { tpl ->
+            tpl.optString("label", "").ifBlank { s.modeDisplayName(tpl.optString("mode", "")) }
+        }
+        val isUtilActive = selectedUtil != null
+        val fill = if (isUtilActive) c.accentLight else c.bgSecondary
+        val stroke = if (isUtilActive) c.accent else c.border
+        val strokeWidth = if (isUtilActive) 1.5f else 1f
+        val entryLabel = if (isUtilActive && !selectedUtilLabel.isNullOrBlank()) {
+            "${s.utilityModes} · $selectedUtilLabel"
+        } else {
+            s.otherToolsEntry
+        }
+
+        val entryRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(context, 40)
+            setPadding(dp(context, 10), dp(context, 6), dp(context, 8), dp(context, 6))
+            background = OverlayButtons.statefulRoundedBg(context, fill, c.bgHover, 10f, stroke, strokeWidth)
+            isClickable = true
+            isFocusable = true
+            contentDescription = s.otherToolsEntry
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(context, 5) }
+            addView(
+                TextView(context).apply {
+                    text = entryLabel
+                    setTextColor(if (isUtilActive) c.accentText else c.textSecondary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setTypeface(typeface, Typeface.BOLD)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(context, 6)
+                    }
                 },
-                compact = true,
-            ) {
-                if (!frozen && state.selectedTemplateId != id) {
-                    state.selectedTemplateId = id
-                    state.inlineErrorBanner = null
-                    submitSidebarItems()
-                    renderUtilityFooterStrip()
-                    renderRightPane(preserveScroll = false)
+            )
+            addView(
+                ImageView(context).apply {
+                    setImageResource(R.drawable.fgaa_chevron)
+                    imageTintList = ColorStateList.valueOf(if (isUtilActive) c.accentText else c.textSecondary)
+                    rotation = -90f
+                    layoutParams = LinearLayout.LayoutParams(dp(context, 14), dp(context, 14))
+                },
+            )
+            setOnClickListener {
+                if (!frozen) {
+                    state.utilityPanelExpanded = true
+                    renderLeftPane()
                 }
             }
-            OverlayButtons.setButtonEnabled(chip, !frozen)
-            utilFlow.addView(chip)
         }
-        footer.addView(utilFlow)
+        OverlayButtons.setButtonEnabled(entryRow, !frozen)
+        utilityEntryButton = entryRow
+        footer.addView(entryRow)
     }
 
     private fun renderRightPane(preserveScroll: Boolean) {
@@ -1114,10 +1428,16 @@ internal class OverlayWorkbenchRenderer(
                 )
                 // Under large font scale, suppress secondary badges to keep title & server readable (Astra P2 #18).
                 if (!largeFont) {
+                    val rawBadges = template.optStringList("badges")
+                    val meaningfulBadges = if (mode == "Battle") {
+                        OverlayBattleBadgePolicy.filterBattleBadges(rawBadges, s.modeDisplayName("Battle"))
+                    } else {
+                        rawBadges
+                    }
                     val secondaryBadges = buildList {
                         if (isExplicitDetected) add(s.detectedPrefix)
                         if (isRecent) add(s.recentTag)
-                        addAll(template.optStringList("badges").take(1))
+                        addAll(meaningfulBadges.take(1))
                     }
                     for (badge in secondaryBadges.take(2)) {
                         headerSlot.addView(
@@ -1199,7 +1519,7 @@ internal class OverlayWorkbenchRenderer(
                         context = context,
                         appearance = appearance,
                         iconRes = R.drawable.fgaa_list,
-                        message = s.noPresets,
+                        message = OverlayTabBarPolicy.emptyPresetsMessage(model.canDetect, s),
                         actionLabel = s.openApp,
                     ) {
                         if (!frozen) callbacks.onOpenAppRequested()
@@ -1255,25 +1575,27 @@ internal class OverlayWorkbenchRenderer(
                         },
                     )
                 }
-                val badges = buildList {
-                    if (isRecent) add(s.recentTag)
-                    if (!presetServerDisplay.isNullOrBlank()) add(presetServerDisplay)
-                    preset.optNonBlankString("mode")?.let { add(s.modeDisplayName(it)) }
-                    rawBadges.forEach { b -> if (b !in this) add(b) }
-                }
+                // O-P1-3: Server badge is already shown in the right header; do not repeat it in detail badges.
+                val modeDisplay = preset.optNonBlankString("mode")?.let { s.modeDisplayName(it) }
+                val badges = OverlayPresetBadgePolicy.buildDetailBadges(
+                    isRecent = isRecent,
+                    recentTag = s.recentTag,
+                    modeDisplayName = modeDisplay,
+                    rawBadges = rawBadges,
+                    presetServerDisplay = presetServerDisplay,
+                    subtitle = subtitle,
+                )
                 if (badges.isNotEmpty()) {
                     val badgeFlow = OverlayFlowLayout(context, dp(context, 6), dp(context, 6)).apply {
                         if (!subtitle.isNullOrBlank()) setPadding(0, dp(context, 8), 0, 0)
                     }
                     badges.forEachIndexed { i, b ->
-                        val isServerPill = b == presetServerDisplay
                         badgeFlow.addView(
                             OverlayButtons.badgePill(
                                 context = context,
                                 appearance = appearance,
                                 text = b,
                                 accented = i == 0 && !mismatched,
-                                warning = isServerPill && mismatched,
                             ),
                         )
                     }
@@ -1289,7 +1611,7 @@ internal class OverlayWorkbenchRenderer(
                 }
                 body.addView(detailCard)
 
-                // Explicit foreground server mismatch guard (Astra P1 #12).
+                // Explicit foreground server mismatch guard with clear action toggle copy (Astra P1 #12, O-P1-2).
                 if (mismatched && presetServerDisplay != null && state.foregroundServer != null) {
                     val fgDisplay = s.serverDisplayName(state.foregroundServer!!)
                     val (warningBanner, toggleHandle) = OverlayErrorBanner.confirmationWarningBanner(
@@ -1297,6 +1619,7 @@ internal class OverlayWorkbenchRenderer(
                         appearance = appearance,
                         title = s.serverMismatchTitle,
                         warningText = s.formatServerMismatchWarning(presetServerDisplay, fgDisplay),
+                        confirmLabel = s.serverMismatchConfirm,
                         initialConfirmed = state.serverMismatchConfirmedPresetId == presetId,
                         enabled = !frozen,
                     ) { confirmed ->
@@ -1309,24 +1632,10 @@ internal class OverlayWorkbenchRenderer(
                     body.addView(warningBanner)
                 }
 
-                // Target server summary near Start CTA (Astra P1 #12).
-                if (!presetServerDisplay.isNullOrBlank()) {
-                    actionLeft.addView(
-                        TextView(context).apply {
-                            text = "${s.serverLabel}: $presetServerDisplay"
-                            setTextColor(if (mismatched) c.warning else c.textSecondary)
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                            setTypeface(typeface, if (mismatched) Typeface.BOLD else Typeface.NORMAL)
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.END
-                        },
-                    )
-                }
-
                 val startHandle = OverlayButtons.primaryButton(
                     context = context,
                     appearance = appearance,
-                    label = s.start,
+                    label = state.formatPresetStartButtonLabel(s),
                     iconRes = R.drawable.fgaa_play,
                     compact = true,
                 ) {
@@ -1346,6 +1655,7 @@ internal class OverlayWorkbenchRenderer(
     }
 
     private fun updateActionButtonsState() {
+        val s = appearance.strings
         val resetAllowed = !frozen && (activeOptionsController?.hasResettableLimits() == true)
         resetButtonView?.let { OverlayButtons.setButtonEnabled(it, resetAllowed) }
 
@@ -1355,6 +1665,11 @@ internal class OverlayWorkbenchRenderer(
             val tpl = state.selectedTemplateId?.let { model.templateById[it] }
             val mode = tpl?.optString("mode", "").orEmpty()
             val presetId = tpl?.let { CurrentPageLauncher.extractBattlePresetId(it) }
+            if (tpl != null) {
+                startButtonHandle?.setLabel(
+                    state.formatStartButtonLabel(s, model.resolvedServer, mode, presetId),
+                )
+            }
             model.canDetect && state.canStartCurrentPage(
                 model.resolvedServer,
                 mode,
@@ -1364,6 +1679,7 @@ internal class OverlayWorkbenchRenderer(
         } else {
             val idx = state.selectedPresetIndex
             if (idx in 0 until model.presetsArray.length()) {
+                startButtonHandle?.setLabel(state.formatPresetStartButtonLabel(s))
                 val preset = model.presetsArray.getJSONObject(idx)
                 state.canStartPreset(preset.optString("id", ""), preset.optNonBlankString("server"))
             } else {

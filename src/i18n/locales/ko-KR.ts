@@ -137,6 +137,8 @@ export default {
     accentHoverColor: '호버 색상',
     accentLightColor: '라이트 배경',
     accentLightDarkColor: '다크 배경',
+    accentDerivedColors: '파생 색상 사용자 지정',
+    accentDerivedAutoHint: '호버 및 밝은/어두운 배경색은 기본 색상에서 자동 생성되며 필요 시 펼쳐서 미세 조정할 수 있습니다',
     accentColorConfig: '색상 구성',
     accentPreview: '미리보기',
     accentPreviewMainButton: '주요 버튼',
@@ -183,6 +185,11 @@ export default {
     resetWindowLayoutHint: '창 크기를 기본값으로 복원하고 화면 중앙에 배치합니다',
     autoClearLogsOnLaunch: '로그 자동 지우기',
     autoClearLogsOnLaunchHint: '프로젝트를 시작할 때 런타임 로그와 디버그 파일을 자동으로 지웁니다',
+    generalStartupGroup: '시작 및 트레이',
+    generalBehaviorGroup: '기본 동작 및 안전 확인',
+    generalAdvancedTitle: '미리보기, 프레임률 및 창 설정',
+    generalAdvancedSubtitle:
+      '작업 옵션 미리보기, 실시간 스크린샷 FPS, 중복 실행 방지 및 창 레이아웃 초기화',
   },
 
   // 특수 작업
@@ -572,6 +579,7 @@ export default {
       fps1: '1 FPS',
       every5s: '5초마다',
       every30s: '30초마다',
+      compactHint: '화면 미리보기 부드러움에만 영향을 주며, 파밍 속도에는 영향을 주지 않습니다',
     },
   },
 
@@ -762,7 +770,7 @@ export default {
   onboarding: {
     title: '기기 연결',
     message:
-      '오른쪽 "연결 설정" 패널에서 기기를 선택하고 리소스를 로드하면 작업을 실행할 준비가 완료됩니다.',
+      '오른쪽 "연결 설정" 패널에서 기기를 선택하고 게임 서버를 확인하면 작업을 실행할 준비가 완료됩니다.',
     addTaskTitle: '작업 추가',
     addTaskMessage: '여기를 클릭하여 사용 가능한 작업을 확인하고 필요한 작업을 목록에 추가하세요.',
     tabBarTitle: '여러 구성 관리',
@@ -799,6 +807,9 @@ export default {
     alignRight: '오른쪽 정렬',
     zoomIn: '확대',
     zoomOut: '축소',
+    viewOptions: '보기 옵션',
+    zoomLabel: '카드 배율',
+    zoomReset: '초기화',
   },
 
   // 최근 닫은 탭

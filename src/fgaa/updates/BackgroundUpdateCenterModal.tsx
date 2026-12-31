@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import {
   AlertCircle,
   AlertTriangle,
@@ -8,10 +9,11 @@ import {
   CheckCircle2,
   ChevronDown,
   CloudDownload,
-  Compass,
   Cpu,
   ExternalLink,
+  Globe,
   Languages,
+  Layers,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -33,26 +35,37 @@ import {
   useBackgroundUpdateStore,
 } from './backgroundUpdateStore';
 import {
+  SUMMARY_PREFIX_ATLAS_MAP_COUNTS,
+  SUMMARY_PREFIX_ATLAS_MAP_PENDING,
+  SUMMARY_PREFIX_MODELS_CATALOG_COUNTS,
+  SUMMARY_PREFIX_PENDING_FILES,
+  SUMMARY_PREFIX_UGC_COLLECTIONS_APPLIED,
+  SUMMARY_PREFIX_UGC_COLLECTIONS_PENDING,
+  SUMMARY_PREFIX_UGC_SKILLS_APPLIED,
+  SUMMARY_PREFIX_UGC_SKILLS_PENDING,
+  SUMMARY_PREFIX_WIKI_LOC_APPLIED,
+  SUMMARY_PREFIX_WIKI_LOC_PENDING,
+  SUMMARY_PREFIX_WIKI_LOC_PENDING_REPOS,
+} from './providers';
+import {
   BACKGROUND_UPDATE_PROVIDER_GROUPS,
   BACKGROUND_UPDATE_PROVIDER_IDS,
   type BackgroundUpdateItemState,
   type BackgroundUpdateProviderId,
 } from './types';
 
-type UpdateFilterTab = 'all' | 'actionable' | 'core' | 'extension';
-
 const PROVIDER_ICONS: Record<
   BackgroundUpdateProviderId,
   ComponentType<{ className?: string }>
 > = {
   chaldea_data: BookOpen,
+  atlas_map_data: Globe,
   automation_component: Cpu,
   avatar_vision: ScanEye,
   models_dev: Sparkles,
   ugc_collections: Swords,
   ugc_skills: Blocks,
   wiki_localization: Languages,
-  navigation_ota: Compass,
 };
 
 const CORE_PROVIDER_IDS = BACKGROUND_UPDATE_PROVIDER_IDS.filter(
@@ -84,6 +97,122 @@ function isActionableStatus(status: BackgroundUpdateItemState['status']): boolea
   );
 }
 
+function isHighlightedInSummary(item: BackgroundUpdateItemState): boolean {
+  return isActionableStatus(item.status) || Boolean(item.requiresRestart);
+}
+
+export function formatBackgroundUpdateSummary(
+  summary: string | null | undefined,
+  t: TFunction<'fgaa'>,
+  opts?: { currentVersion?: string | null; availableVersion?: string | null },
+): string | null {
+  if (!summary) return null;
+  const trimmed = summary.trim();
+  if (!trimmed) return null;
+  if (trimmed === opts?.currentVersion || trimmed === opts?.availableVersion) {
+    return null;
+  }
+  if (KNOWN_SUMMARY_CODES.has(trimmed)) {
+    return t(`updates.summary.${trimmed}`);
+  }
+  if (trimmed.startsWith(SUMMARY_PREFIX_PENDING_FILES)) {
+    const count = Number(trimmed.slice(SUMMARY_PREFIX_PENDING_FILES.length));
+    if (Number.isFinite(count) && count > 0) {
+      return t('updates.summary.pendingFiles', { count });
+    }
+  }
+  if (trimmed.startsWith(SUMMARY_PREFIX_ATLAS_MAP_PENDING)) {
+    const [pendingRaw, totalRaw] = trimmed
+      .slice(SUMMARY_PREFIX_ATLAS_MAP_PENDING.length)
+      .split(':');
+    const pending = Number(pendingRaw);
+    const total = Number(totalRaw);
+    if (Number.isFinite(pending) && Number.isFinite(total)) {
+      return t('updates.summary.atlasMapPendingRegions', { pending, total });
+    }
+  }
+  if (trimmed.startsWith(SUMMARY_PREFIX_ATLAS_MAP_COUNTS)) {
+    const [region, warsRaw, questsRaw] = trimmed
+      .slice(SUMMARY_PREFIX_ATLAS_MAP_COUNTS.length)
+      .split(':');
+    const wars = Number(warsRaw);
+    const quests = Number(questsRaw);
+    if (region && Number.isFinite(wars) && Number.isFinite(quests)) {
+      return t('updates.summary.atlasMapCounts', { region, wars, quests });
+    }
+  }
+  if (trimmed.startsWith(SUMMARY_PREFIX_MODELS_CATALOG_COUNTS)) {
+    const [providers, models] = trimmed
+      .slice(SUMMARY_PREFIX_MODELS_CATALOG_COUNTS.length)
+      .split(':')
+      .map(Number);
+    if (Number.isFinite(providers) && Number.isFinite(models)) {
+      return t('updates.summary.modelsCatalogCounts', { providers, models });
+    }
+  }
+  if (trimmed.startsWith(SUMMARY_PREFIX_UGC_COLLECTIONS_PENDING)) {
+    const [collections, changes] = trimmed
+      .slice(SUMMARY_PREFIX_UGC_COLLECTIONS_PENDING.length)
+      .split(':')
+      .map(Number);
+    if (Number.isFinite(collections) && Number.isFinite(changes)) {
+      return t('updates.summary.collectionsPending', { collections, changes });
+    }
+  }
+  if (trimmed.startsWith(SUMMARY_PREFIX_UGC_COLLECTIONS_APPLIED)) {
+    const count = Number(trimmed.slice(SUMMARY_PREFIX_UGC_COLLECTIONS_APPLIED.length));
+    if (Number.isFinite(count)) {
+      return t('updates.summary.collectionsApplied', { count });
+    }
+  }
+  if (trimmed.startsWith(SUMMARY_PREFIX_UGC_SKILLS_PENDING)) {
+    const count = Number(trimmed.slice(SUMMARY_PREFIX_UGC_SKILLS_PENDING.length));
+    if (Number.isFinite(count)) {
+      return t('updates.summary.skillsPending', { count });
+    }
+  }
+  if (trimmed.startsWith(SUMMARY_PREFIX_UGC_SKILLS_APPLIED)) {
+    const count = Number(trimmed.slice(SUMMARY_PREFIX_UGC_SKILLS_APPLIED.length));
+    if (Number.isFinite(count)) {
+      return t('updates.summary.skillsApplied', { count });
+    }
+  }
+  if (trimmed.startsWith(SUMMARY_PREFIX_WIKI_LOC_PENDING)) {
+    const [repos, servants] = trimmed
+      .slice(SUMMARY_PREFIX_WIKI_LOC_PENDING.length)
+      .split(':')
+      .map(Number);
+    if (Number.isFinite(repos) && Number.isFinite(servants)) {
+      return t('updates.summary.wikiLocPending', { repos, servants });
+    }
+  }
+  if (trimmed.startsWith(SUMMARY_PREFIX_WIKI_LOC_PENDING_REPOS)) {
+    const repos = Number(trimmed.slice(SUMMARY_PREFIX_WIKI_LOC_PENDING_REPOS.length));
+    if (Number.isFinite(repos)) {
+      return t('updates.summary.wikiLocPendingRepos', { repos });
+    }
+  }
+  if (trimmed.startsWith(SUMMARY_PREFIX_WIKI_LOC_APPLIED)) {
+    const count = Number(trimmed.slice(SUMMARY_PREFIX_WIKI_LOC_APPLIED.length));
+    if (Number.isFinite(count)) {
+      return t('updates.summary.wikiLocApplied', { count });
+    }
+  }
+  // Defensive localization for any legacy/cached raw summaries
+  const legacyFiles = /^(\d+)\s+files?$/i.exec(trimmed);
+  if (legacyFiles) {
+    return t('updates.summary.pendingFiles', { count: Number(legacyFiles[1]) });
+  }
+  const legacySlash = /^(\d+)\s*\/\s*(\d+)$/.exec(trimmed);
+  if (legacySlash) {
+    return t('updates.summary.modelsCatalogCounts', {
+      providers: Number(legacySlash[1]),
+      models: Number(legacySlash[2]),
+    });
+  }
+  return trimmed;
+}
+
 function formatByteSize(bytes: number | null | undefined): string | null {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) {
     return null;
@@ -104,7 +233,11 @@ function formatCheckedTime(iso: string | null): string | null {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export function BackgroundUpdateCenterModal() {
+export function BackgroundUpdateCenterModal({
+  defaultModulesExpanded = false,
+}: {
+  defaultModulesExpanded?: boolean;
+} = {}) {
   const { t } = useTranslation('fgaa');
   const modalOpen = useBackgroundUpdateStore((state) => state.modalOpen);
   const closeModal = useBackgroundUpdateStore((state) => state.closeModal);
@@ -119,23 +252,23 @@ export function BackgroundUpdateCenterModal() {
   const downloadItem = useBackgroundUpdateStore((state) => state.downloadItem);
   const downloadAllPending = useBackgroundUpdateStore((state) => state.downloadAllPending);
 
-  const [activeFilter, setActiveFilter] = useState<UpdateFilterTab>('all');
+  const [modulesExpanded, setModulesExpanded] = useState(defaultModulesExpanded);
   const [policyExpanded, setPolicyExpanded] = useState(false);
 
   useEffect(() => {
     if (modalOpen) {
-      setActiveFilter('all');
+      setModulesExpanded(defaultModulesExpanded);
       setPolicyExpanded(false);
     }
-  }, [modalOpen]);
+  }, [modalOpen, defaultModulesExpanded]);
 
   const summary = useMemo(() => summarizeBackgroundUpdates(items), [items]);
 
-  const actionableIds = useMemo(
+  const highlightedIds = useMemo(
     () =>
       BACKGROUND_UPDATE_PROVIDER_IDS.filter((id) => {
         const item = items[id];
-        return Boolean(item && isActionableStatus(item.status));
+        return Boolean(item && isHighlightedInSummary(item));
       }),
     [items],
   );
@@ -165,6 +298,7 @@ export function BackgroundUpdateCenterModal() {
     const nav = useShellNavigationStore.getState();
     switch (id) {
       case 'chaldea_data':
+      case 'atlas_map_data':
         nav.setPage('chaldea');
         break;
       case 'automation_component':
@@ -185,10 +319,6 @@ export function BackgroundUpdateCenterModal() {
         break;
       case 'wiki_localization':
         useAppStore.getState().setSettingsTargetSection('fgaa-ugc');
-        nav.setPage('settings');
-        break;
-      case 'navigation_ota':
-        useAppStore.getState().setSettingsTargetSection('maintenance');
         nav.setPage('settings');
         break;
     }
@@ -281,6 +411,10 @@ export function BackgroundUpdateCenterModal() {
           : item.currentVersion
             ? t('updates.meta.versionCurrent', { version: item.currentVersion })
             : null;
+    const summaryText = formatBackgroundUpdateSummary(item.summary, t, {
+      currentVersion: item.currentVersion,
+      availableVersion: item.availableVersion,
+    });
 
     const canCheckIndividually =
       item.status === 'idle' || item.status === 'up_to_date' || item.status === 'completed';
@@ -334,16 +468,16 @@ export function BackgroundUpdateCenterModal() {
               </p>
 
               {(versionText ||
-                (typeof item.itemCount === 'number' && item.itemCount > 0) ||
+                (typeof item.itemCount === 'number' && item.itemCount > 0 && !summaryText) ||
                 sizeLabel ||
-                item.summary) && (
+                summaryText) && (
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-text-muted">
                   {versionText && (
                     <span className="font-mono tabular-nums text-text-secondary">
                       {versionText}
                     </span>
                   )}
-                  {typeof item.itemCount === 'number' && item.itemCount > 0 && (
+                  {typeof item.itemCount === 'number' && item.itemCount > 0 && !summaryText && (
                     <span>{t('updates.meta.itemCount', { count: item.itemCount })}</span>
                   )}
                   {sizeLabel && (
@@ -351,13 +485,7 @@ export function BackgroundUpdateCenterModal() {
                       {t('updates.meta.size', { size: sizeLabel })}
                     </span>
                   )}
-                  {item.summary && (
-                    <span className="break-words">
-                      {KNOWN_SUMMARY_CODES.has(item.summary)
-                        ? t(`updates.summary.${item.summary}`)
-                        : item.summary}
-                    </span>
-                  )}
+                  {summaryText && <span className="break-words">{summaryText}</span>}
                 </div>
               )}
             </div>
@@ -489,30 +617,6 @@ export function BackgroundUpdateCenterModal() {
     );
   };
 
-  const filterTabs: { id: UpdateFilterTab; label: string; count: number; highlight?: boolean }[] = [
-    {
-      id: 'all',
-      label: t('updates.modal.filters.all'),
-      count: BACKGROUND_UPDATE_PROVIDER_IDS.length,
-    },
-    {
-      id: 'actionable',
-      label: t('updates.modal.filters.actionable'),
-      count: actionableIds.length,
-      highlight: actionableIds.length > 0,
-    },
-    {
-      id: 'core',
-      label: t('updates.modal.filters.core'),
-      count: CORE_PROVIDER_IDS.length,
-    },
-    {
-      id: 'extension',
-      label: t('updates.modal.filters.extension'),
-      count: EXTENSION_PROVIDER_IDS.length,
-    },
-  ];
-
   return (
     <ModalDialog
       open={modalOpen}
@@ -584,48 +688,8 @@ export function BackgroundUpdateCenterModal() {
         closeLabel={t('updates.modal.close')}
       />
 
-      {/* Filter Pill Bar */}
-      <div className="shrink-0 border-b border-border bg-bg-secondary/60 px-4 py-2">
-        <div
-          role="tablist"
-          aria-label={t('updates.modal.filters.ariaLabel')}
-          className="fgaa-no-scrollbar flex items-center gap-1.5 overflow-x-auto"
-        >
-          {filterTabs.map((tab) => {
-            const selected = activeFilter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                data-testid={`bg-update-filter-${tab.id}`}
-                onClick={() => setActiveFilter(tab.id)}
-                className={clsx(
-                  'inline-flex min-h-[40px] sm:min-h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-                  selected
-                    ? 'accent-action'
-                    : 'border border-border bg-bg-primary/80 text-text-secondary hover:bg-bg-hover hover:text-text-primary',
-                )}
-              >
-                <span>{tab.label}</span>
-                {tab.highlight && !selected ? (
-                  <span className="inline-flex min-w-[18px] items-center justify-center rounded-full accent-action px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none tabular-nums">
-                    {tab.count}
-                  </span>
-                ) : (
-                  <span className="font-mono text-[11px] tabular-nums opacity-85">
-                    ({tab.count})
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
       {/* Scrollable Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5 space-y-3">
         {/* Metered / Cellular confirmation warning banner */}
         {network.metered && summary.pendingCount > 0 && (
           <div
@@ -678,105 +742,185 @@ export function BackgroundUpdateCenterModal() {
           </div>
         )}
 
-        {/* Grouped / Filtered Provider Sections */}
-        {activeFilter === 'all' ? (
-          <div className="space-y-4">
-            <section
-              aria-labelledby="bg-update-group-core-heading"
-              data-testid="bg-update-group-core"
-              className="space-y-2"
-            >
-              <div className="flex items-center justify-between gap-2 px-0.5">
-                <h4
-                  id="bg-update-group-core-heading"
-                  className="text-xs font-semibold uppercase tracking-wider text-text-secondary"
-                >
-                  {t('updates.modal.groups.core')}
-                </h4>
-                <span className="rounded-full bg-bg-tertiary px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-text-muted">
-                  {CORE_PROVIDER_IDS.length}
-                </span>
-              </div>
-              <div
-                role="list"
-                aria-label={t('updates.modal.groups.core')}
-                className="space-y-2.5"
-              >
-                {CORE_PROVIDER_IDS.map((id) => renderProviderCard(id))}
-              </div>
-            </section>
-
-            <section
-              aria-labelledby="bg-update-group-extension-heading"
-              data-testid="bg-update-group-extension"
-              className="space-y-2"
-            >
-              <div className="flex items-center justify-between gap-2 px-0.5">
-                <h4
-                  id="bg-update-group-extension-heading"
-                  className="text-xs font-semibold uppercase tracking-wider text-text-secondary"
-                >
-                  {t('updates.modal.groups.extension')}
-                </h4>
-                <span className="rounded-full bg-bg-tertiary px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-text-muted">
-                  {EXTENSION_PROVIDER_IDS.length}
-                </span>
-              </div>
-              <div
-                role="list"
-                aria-label={t('updates.modal.groups.extension')}
-                className="space-y-2"
-              >
-                {EXTENSION_PROVIDER_IDS.map((id) => renderProviderCard(id))}
-              </div>
-            </section>
-          </div>
-        ) : activeFilter === 'actionable' && actionableIds.length === 0 ? (
-          <div
-            data-testid="bg-update-empty-actionable"
-            className="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-border bg-bg-primary/60 px-4 py-6 text-center"
+        {/* Primary View: Actionable cards when pending, or compact "All up to date" summary card */}
+        {highlightedIds.length > 0 ? (
+          <section
+            aria-labelledby="bg-update-actionable-heading"
+            data-testid="bg-update-actionable-section"
+            className="space-y-2.5"
           >
-            <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-              <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
-            </span>
-            <div className="space-y-1">
-              <div className="text-sm font-semibold text-text-primary">
-                {t('updates.modal.emptyActionableTitle')}
-              </div>
-              <p className="text-xs text-text-secondary">
-                {t('updates.modal.emptyActionableDesc')}
-              </p>
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <h4
+                id="bg-update-actionable-heading"
+                className="text-xs font-semibold uppercase tracking-wider text-text-secondary"
+              >
+                {t('updates.modal.actionableSectionTitle')}
+              </h4>
+              <span className="rounded-full bg-accent/12 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-accent">
+                {highlightedIds.length}
+              </span>
             </div>
+            <div
+              role="list"
+              aria-label={t('updates.modal.actionableSectionTitle')}
+              className="space-y-2.5"
+            >
+              {highlightedIds.map((id) => renderProviderCard(id))}
+            </div>
+          </section>
+        ) : (
+          <div
+            data-testid="bg-update-all-clear-card"
+            className="flex flex-col gap-3 rounded-2xl border border-border bg-bg-primary/75 p-4 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="flex min-w-0 items-start gap-3">
+              <span
+                className={clsx(
+                  'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl',
+                  isCheckingAny
+                    ? 'bg-accent/12 text-accent'
+                    : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400',
+                )}
+              >
+                {isCheckingAny ? (
+                  <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+                )}
+              </span>
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-sm font-semibold text-text-primary">
+                  {isCheckingAny
+                    ? t('updates.modal.checkingAllTitle')
+                    : t('updates.modal.emptyActionableTitle')}
+                </div>
+                <p className="text-xs leading-relaxed text-text-secondary">
+                  {isCheckingAny
+                    ? t('updates.modal.checkingAllDesc')
+                    : t('updates.modal.allClearSummary', {
+                        count: BACKGROUND_UPDATE_PROVIDER_IDS.length,
+                      })}
+                </p>
+                {!isCheckingAny && summary.completedCount > 0 && (
+                  <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                    {t('updates.modal.allClearUpdatedNote', { count: summary.completedCount })}
+                  </p>
+                )}
+              </div>
+            </div>
+
             <button
               type="button"
               disabled={isCheckingAny}
+              data-testid="bg-update-summary-check-all-btn"
               onClick={() => void checkAll({ force: true })}
-              className="inline-flex min-h-[40px] sm:min-h-[34px] items-center gap-1.5 rounded-xl border border-border bg-bg-secondary px-3.5 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex min-h-[40px] sm:min-h-[36px] shrink-0 items-center justify-center gap-1.5 rounded-xl accent-action px-3.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
             >
               {isCheckingAny ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               ) : (
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               )}
               <span>
-                {isCheckingAny ? t('updates.modal.checking') : t('updates.modal.recheck')}
+                {isCheckingAny ? t('updates.modal.checking') : t('updates.modal.checkAllCta')}
               </span>
             </button>
           </div>
-        ) : (
-          <div
-            role="list"
-            aria-label={t('updates.modal.listAria')}
-            className="space-y-2"
-          >
-            {(activeFilter === 'actionable'
-              ? actionableIds
-              : activeFilter === 'core'
-                ? CORE_PROVIDER_IDS
-                : EXTENSION_PROVIDER_IDS
-            ).map((id) => renderProviderCard(id))}
-          </div>
         )}
+
+        {/* Collapsible All 8 Data Modules Disclosure (preserves per-module check & update) */}
+        <div className="overflow-hidden rounded-xl border border-border bg-bg-tertiary/35">
+          <button
+            type="button"
+            aria-expanded={modulesExpanded}
+            aria-controls="bg-update-all-modules-panel"
+            data-testid="bg-update-all-modules-toggle"
+            onClick={() => setModulesExpanded((prev) => !prev)}
+            className="flex min-h-[44px] sm:min-h-[40px] w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          >
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <Layers
+                className="h-3.5 w-3.5 shrink-0 text-text-secondary"
+                aria-hidden="true"
+              />
+              <span className="truncate text-xs font-semibold text-text-primary">
+                {modulesExpanded
+                  ? t('updates.modal.hideAllModules')
+                  : t('updates.modal.viewAllModules')}
+              </span>
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-2">
+              <span className="rounded-full border border-border/70 bg-bg-secondary px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-text-secondary">
+                {t('updates.modal.modulesCount', { count: BACKGROUND_UPDATE_PROVIDER_IDS.length })}
+              </span>
+              <ChevronDown
+                className={clsx(
+                  'h-4 w-4 shrink-0 text-text-secondary transition-transform duration-150',
+                  modulesExpanded && 'rotate-180',
+                )}
+                aria-hidden="true"
+              />
+            </span>
+          </button>
+
+          {modulesExpanded && (
+            <div
+              id="bg-update-all-modules-panel"
+              data-testid="bg-update-all-modules-panel"
+              className="space-y-4 border-t border-border/70 p-3"
+            >
+              <section
+                aria-labelledby="bg-update-group-core-heading"
+                data-testid="bg-update-group-core"
+                className="space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <h4
+                    id="bg-update-group-core-heading"
+                    className="text-xs font-semibold uppercase tracking-wider text-text-secondary"
+                  >
+                    {t('updates.modal.groups.core')}
+                  </h4>
+                  <span className="rounded-full bg-bg-tertiary px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-text-muted">
+                    {CORE_PROVIDER_IDS.length}
+                  </span>
+                </div>
+                <div
+                  role="list"
+                  aria-label={t('updates.modal.groups.core')}
+                  className="space-y-2.5"
+                >
+                  {CORE_PROVIDER_IDS.map((id) => renderProviderCard(id))}
+                </div>
+              </section>
+
+              <section
+                aria-labelledby="bg-update-group-extension-heading"
+                data-testid="bg-update-group-extension"
+                className="space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <h4
+                    id="bg-update-group-extension-heading"
+                    className="text-xs font-semibold uppercase tracking-wider text-text-secondary"
+                  >
+                    {t('updates.modal.groups.extension')}
+                  </h4>
+                  <span className="rounded-full bg-bg-tertiary px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-text-muted">
+                    {EXTENSION_PROVIDER_IDS.length}
+                  </span>
+                </div>
+                <div
+                  role="list"
+                  aria-label={t('updates.modal.groups.extension')}
+                  className="space-y-2"
+                >
+                  {EXTENSION_PROVIDER_IDS.map((id) => renderProviderCard(id))}
+                </div>
+              </section>
+            </div>
+          )}
+        </div>
 
         {/* Collapsible Download Policy Card (collapsed by default inside scrollable body) */}
         <div className="overflow-hidden rounded-xl border border-border bg-bg-tertiary/40">

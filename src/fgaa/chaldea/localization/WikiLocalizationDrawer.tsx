@@ -543,7 +543,6 @@ export function WikiLocalizationDrawer({
                       <span className="text-[11px] text-emerald-700 dark:text-emerald-300">
                         {t('wikiLoc.drawer.subscribeModal.inspectedSummary', {
                           count: inspected.localizationRepoSummary?.servantCount ?? 0,
-                          mode: inspected.localizationRepoSummary?.discoveryMode ?? 'auto_scan',
                         })}
                       </span>
                     </div>
@@ -552,6 +551,26 @@ export function WikiLocalizationDrawer({
                         {inspected.localizationRepoSummary.description}
                       </p>
                     )}
+                    <details
+                      data-testid="wiki-loc-inspect-tech-details"
+                      className="rounded-lg border border-border/70 bg-bg-primary/70 px-2.5 py-1.5 text-[11px] text-text-secondary"
+                    >
+                      <summary className="cursor-pointer select-none font-medium text-text-secondary hover:text-text-primary">
+                        {t('wikiLoc.drawer.techDetails')}
+                      </summary>
+                      <div className="mt-1.5 space-y-0.5 font-mono text-[10px] text-text-muted break-all">
+                        <div>
+                          {t('wikiLoc.drawer.techModeLabel', {
+                            mode: inspected.localizationRepoSummary?.discoveryMode ?? 'auto_scan',
+                          })}
+                        </div>
+                        <div>
+                          {t('wikiLoc.drawer.techRepoRefLabel', {
+                            url: `${inspected.repoRef.owner}/${inspected.repoRef.repo}@${inspected.resolvedRef} (${inspected.commitSha.slice(0, 8)})`,
+                          })}
+                        </div>
+                      </div>
+                    </details>
 
                     {/* Module checkboxes */}
                     <div className="space-y-1">
@@ -682,18 +701,6 @@ export function WikiLocalizationDrawer({
                               {t(`wikiLoc.drawer.scope.${sub.syncScope}`)}
                             </span>
                           </div>
-                          <div className="text-[11px] text-text-secondary break-all">
-                            <a
-                              href={sub.repoRef.canonicalUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 hover:text-accent hover:underline"
-                            >
-                              <GitBranch size={11} />
-                              <span>{sub.repoRef.canonicalUrl}</span>
-                              <ExternalLink size={10} />
-                            </a>
-                          </div>
                           {sub.description && (
                             <p className="text-text-secondary">{sub.description}</p>
                           )}
@@ -729,6 +736,23 @@ export function WikiLocalizationDrawer({
                               </>
                             )}
                           </div>
+                          <details className="pt-0.5 text-[11px] text-text-muted">
+                            <summary className="cursor-pointer select-none hover:text-text-primary">
+                              {t('wikiLoc.drawer.techDetails')}
+                            </summary>
+                            <div className="mt-1 space-y-0.5 font-mono text-[10px] break-all">
+                              <a
+                                href={sub.repoRef.canonicalUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 hover:text-accent hover:underline"
+                              >
+                                <GitBranch size={11} />
+                                <span>{sub.repoRef.canonicalUrl}</span>
+                                <ExternalLink size={10} />
+                              </a>
+                            </div>
+                          </details>
                           {sub.tracking.lastError && (
                             <div className="inline-flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400">
                               <AlertTriangle size={12} />
@@ -918,18 +942,27 @@ export function WikiLocalizationDrawer({
               )}
             </div>
 
-            {/* Batch Export GitHub Localization Repo Wizard */}
-            <div
-              className="rounded-xl border border-border bg-bg-secondary p-4 space-y-3"
-              data-testid="wiki-loc-export-wizard"
+            {/* Contributor Tools (Collapsed by default): Batch Export GitHub Localization Repo Wizard */}
+            <details
+              data-testid="wiki-loc-contributor-tools"
+              className="rounded-xl border border-border bg-bg-secondary"
             >
-              <div className="space-y-1">
-                <h3 className="font-semibold text-sm text-text-primary inline-flex items-center gap-1.5">
-                  <FolderOutput size={15} className="text-accent" />
-                  <span>{t('wikiLoc.drawer.export.title')}</span>
-                </h3>
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 select-none hover:bg-bg-hover/50">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-text-primary">
+                    <FolderOutput size={15} className="text-accent shrink-0" />
+                    <span>{t('wikiLoc.drawer.contributorToolsTitle')}</span>
+                  </div>
+                  <p className="text-[11px] text-text-secondary">
+                    {t('wikiLoc.drawer.contributorToolsDesc')}
+                  </p>
+                </div>
+              </summary>
+              <div
+                className="border-t border-border p-4 space-y-3"
+                data-testid="wiki-loc-export-wizard"
+              >
                 <p className="text-text-secondary">{t('wikiLoc.drawer.export.subtitle')}</p>
-              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <label className="space-y-1">
@@ -1129,7 +1162,8 @@ export function WikiLocalizationDrawer({
                   )}
                 </div>
               )}
-            </div>
+              </div>
+            </details>
           </div>
         )}
       </div>

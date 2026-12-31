@@ -646,8 +646,12 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   const translations = interfaceTranslations[langKey];
 
   // 使用新的 Hook 解析任务描述（支持文件/URL/直接文本）
+  const rawTaskDescription =
+    projectInterface?.name === 'FGAA' && taskDef?.description === '$tasks.pendingEngine'
+      ? undefined
+      : taskDef?.description;
   const resolvedDescription = useResolvedContent(
-    taskDef?.description ? resolveI18nText(taskDef.description, langKey) : undefined,
+    rawTaskDescription ? resolveI18nText(rawTaskDescription, langKey) : undefined,
     basePath,
     translations,
   );
@@ -1355,6 +1359,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                   <QuestLauncher instanceId={instanceId} task={task} disabled={!canEditOptions || isIncompatible} />
                 ) : projectInterface?.name === 'FGAA' &&
                   [
+                    'FGAA.ClaimMailbox',
                     'FGAA.FP',
                     'FGAA.Lottery',
                     'FGAA.PresentBox',

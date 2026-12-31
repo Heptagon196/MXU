@@ -1758,12 +1758,6 @@ pub(super) fn schedule_run_completion(
                     }
                     super::maa_agent::stop_agent_resources(clients, children);
                     crate::avatar_vision_ota::unpin_run(&format!("agent:{instance_id}"));
-                    if let Ok(nav_root) = crate::navigation_packs::nav_root_dir() {
-                        let _ = crate::navigation_packs::leases::release_lease(
-                            &nav_root,
-                            &format!("agent-{instance_id}"),
-                        );
-                    }
                     // Primary P0-A Tasker::clear_cache() point: all agents are disconnected,
                     // StartPermit is still blocked (`state.pending == true`), terminal statuses
                     // are snapshotted before clearing, and `state.instances` lock is dropped

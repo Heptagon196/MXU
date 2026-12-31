@@ -2,13 +2,6 @@ import type { Instance, ProjectInterface, SelectedTask } from '@/types/interface
 import type { BattleLibrary, FgaConfig } from './battleLibrary';
 import { readChaldeaConfig } from './chaldeaConfig';
 import { inspectConfigConditionalBattle } from './conditionalBattleSummary';
-import {
-  formatQuestKey,
-  isEntryNavigable,
-  resolveEntryPrimaryBadge,
-  type NavCatalogEntry,
-  type NavigationCatalogSnapshot,
-} from './navigation/types';
 import { normalizeFgaServerName, startGamePackagesByServer } from './taskInterface';
 
 export interface OverlayPreset {
@@ -39,7 +32,6 @@ export interface CollectOverlayPresetsOptions {
   library?: BattleLibrary;
   activeServer?: string | null;
   resolveQuestName?: (region: string, questId: number) => string | null;
-  navigationCatalog?: NavigationCatalogSnapshot | null;
   maxPresets?: number;
   maxSinglePipelineBytes?: number;
   maxTotalPipelineBytes?: number;
@@ -168,70 +160,11 @@ function parseSnapshot(pipelineOverride: string, entry: string): ParsedOverride 
   }
 }
 
-function resolveCatalogEntryForConfig(
-  battleConfig: FgaConfig | null,
-  catalog?: NavigationCatalogSnapshot | null,
-): NavCatalogEntry | null {
-  if (!battleConfig || !catalog) return null;
-  const chaldea = readChaldeaConfig(battleConfig);
-  if (chaldea.kind !== 'ready' || !chaldea.value.region || !chaldea.value.quest?.phase) {
-    return null;
-  }
-  const qk = formatQuestKey(chaldea.value.region, chaldea.value.quest.id, chaldea.value.quest.phase);
-  return catalog.entries.find((e) => e.questKey.toUpperCase() === qk.toUpperCase()) ?? null;
-}
-
-function appendNavigationCatalogBadges(
-  entry: NavCatalogEntry | null,
-  catalogProvided: boolean,
-  badgeList: string[],
-  translate: OverlayPresetTranslate,
-): void {
-  if (!catalogProvided) return;
-  if (!entry) {
-    badgeList.push(formatText(translate, 'nav.badge.missing', 'Adapter missing'));
-    return;
-  }
-  const badgeKind = resolveEntryPrimaryBadge(entry);
-  switch (badgeKind) {
-    case 'local_device_verified':
-      badgeList.push(formatText(translate, 'nav.badge.localDeviceVerified', 'Device verified'));
-      break;
-    case 'author_reported_device':
-      badgeList.push(formatText(translate, 'nav.badge.authorReportedDevice', 'Author tested'));
-      break;
-    case 'rules_replayed':
-      badgeList.push(formatText(translate, 'nav.badge.rulesReplayed', 'Rules replayed'));
-      break;
-    case 'partial_start_only':
-      badgeList.push(formatText(translate, 'nav.badge.partialStartOnly', 'Specific page only'));
-      break;
-    case 'expired':
-      badgeList.push(formatText(translate, 'nav.badge.expired', 'Expired'));
-      break;
-    case 'incompatible':
-      badgeList.push(formatText(translate, 'nav.badge.incompatible', 'Incompatible'));
-      break;
-    case 'candidate_only':
-      badgeList.push(formatText(translate, 'nav.badge.candidateOnly', 'Candidate only'));
-      break;
-    default:
-      if (!isEntryNavigable(entry)) {
-        badgeList.push(formatText(translate, 'nav.badge.missing', 'Adapter missing'));
-      }
-      break;
-  }
-}
-
 function resolveQuestSummary(
   battleConfig: FgaConfig | null,
   translate: OverlayPresetTranslate,
   resolveQuestName?: (region: string, questId: number) => string | null,
-  catalogEntry?: NavCatalogEntry | null,
 ): string {
-  if (catalogEntry?.name?.trim()) {
-    return catalogEntry.name.trim();
-  }
   if (!battleConfig) return '';
   const chaldea = readChaldeaConfig(battleConfig);
   if (chaldea.kind !== 'ready' || !chaldea.value.quest) return '';
@@ -258,6 +191,7 @@ function buildPresetPresentation(
   taskLabel: string,
   parsed: ParsedOverride,
   translate: OverlayPresetTranslate,
+  includeInstancePrefix: boolean,
   options?: CollectOverlayPresetsOptions,
 ): {
   label: string;
@@ -274,6 +208,19 @@ function buildPresetPresentation(
   const badgeList: string[] = [];
   const subtitleParts: string[] = [];
 
+  const finalize = (label: string) => {
+    const subtitle = subtitleParts.length > 0 ? truncateText(subtitleParts.join(' · '), 160) : undefined;
+    const subtitlePartSet = new Set(subtitleParts.map((part) => part.trim()).filter(Boolean));
+    if (subtitle) subtitlePartSet.add(subtitle.trim());
+    const badges = dedupeBadges(badgeList.filter((badge) => !subtitlePartSet.has(badge.trim())));
+    return {
+      label,
+      subtitle,
+      server,
+      badges,
+    };
+  };
+
   if (mode === 'Battle') {
     const configId =
       typeof launcher.battle_config === 'string' ? launcher.battle_config.trim() : '';
@@ -289,7 +236,7 @@ function buildPresetPresentation(
         : configId;
 
     const primaryTitle = task.customName?.trim() || battleConfigName || taskLabel;
-    const label = `${source.name} · ${primaryTitle}`;
+    const label = includeInstancePrefix ? `${source.name} · ${primaryTitle}` : primaryTitle;
 
     if (task.customName?.trim() && battleConfigName && battleConfigName !== task.customName.trim()) {
       subtitleParts.push(battleConfigName);
@@ -307,21 +254,13 @@ function buildPresetPresentation(
       badgeList.push(formatText(translate, 'overlay.badgeCardPick', 'Card pick'));
     }
 
-    const navCatalogEntry = resolveCatalogEntryForConfig(battleConfig, options?.navigationCatalog);
     const questSummary = resolveQuestSummary(
       battleConfig,
       translate,
       options?.resolveQuestName,
-      navCatalogEntry,
     );
     if (launcher.navigate_quest === true) {
       badgeList.push(formatText(translate, 'overlay.badgeNavigateQuest', 'Locate quest'));
-      appendNavigationCatalogBadges(
-        navCatalogEntry,
-        Boolean(options?.navigationCatalog),
-        badgeList,
-        translate,
-      );
       if (questSummary) subtitleParts.push(questSummary);
     }
 
@@ -332,11 +271,9 @@ function buildPresetPresentation(
       const refillCount = Number(launcher.refill_count ?? 0);
       const refillText = refillCount > 0 ? `${refillLabel} ×${refillCount}` : refillLabel;
       subtitleParts.push(refillText);
-      badgeList.push(refillText);
     } else if (launcher.wait_for_ap_regeneration === true) {
       const waitText = formatText(translate, 'overlay.badgeWaitAp', 'Wait AP');
       subtitleParts.push(waitText);
-      badgeList.push(waitText);
     }
 
     if (launcher.should_limit_runs === true) {
@@ -344,21 +281,18 @@ function buildPresetPresentation(
         count: Number(launcher.limit_runs ?? 1),
       });
       subtitleParts.push(runsText);
-      badgeList.push(runsText);
     }
     if (launcher.should_limit_mats === true) {
       const matsText = formatText(translate, 'overlay.badgeLimitMats', '{{count}} mats', {
         count: Number(launcher.limit_mats ?? 1),
       });
       subtitleParts.push(matsText);
-      badgeList.push(matsText);
     }
     if (launcher.should_limit_ces === true) {
       const cesText = formatText(translate, 'overlay.badgeLimitCes', '{{count}} CEs', {
         count: Number(launcher.limit_ces ?? 1),
       });
       subtitleParts.push(cesText);
-      badgeList.push(cesText);
     }
 
     if (subtitleParts.length === 0) {
@@ -372,25 +306,58 @@ function buildPresetPresentation(
       }
     }
 
-    return {
-      label,
-      subtitle: subtitleParts.length > 0 ? truncateText(subtitleParts.join(' · '), 160) : undefined,
-      server,
-      badges: dedupeBadges(badgeList),
-    };
+    return finalize(label);
   }
 
-  const label = `${source.name} · ${taskLabel}`;
+  const label = includeInstancePrefix ? `${source.name} · ${taskLabel}` : taskLabel;
 
-  if (mode === 'FP') {
+  if (mode === 'ClaimMailbox') {
+    if (launcher.claim_exchange_tickets === true) {
+      subtitleParts.push(
+        formatText(
+          translate,
+          'overlay.summaryClaimMailboxWithTickets',
+          'Includes exchange tickets (lowest stock)',
+        ),
+      );
+    } else {
+      subtitleParts.push(
+        formatText(
+          translate,
+          'overlay.modeDesc.ClaimMailbox',
+          'Claim regular Present Box gifts from Home',
+        ),
+      );
+    }
+  } else if (mode === 'FP') {
     if (launcher.should_fp_limit === true) {
       const limitText = formatText(translate, 'overlay.badgeLimitFp', '{{count}} rolls', {
         count: Number(launcher.fp_limit ?? 1),
       });
       subtitleParts.push(limitText);
-      badgeList.push(limitText);
     } else {
       subtitleParts.push(formatText(translate, 'overlay.summaryUnlimited', 'Unlimited'));
+    }
+    if (launcher.fp_auto_ce_bomb === true) {
+      subtitleParts.push(
+        formatText(translate, 'overlay.badgeFpCeBomb', 'CE Bomb {{rarity}}★', {
+          rarity: Number(launcher.fp_ce_bomb_target_rarity ?? 1),
+        }),
+      );
+    }
+    if (launcher.fp_auto_servant_level === true) {
+      const svtName =
+        typeof launcher.fp_target_servant_name === 'string' && launcher.fp_target_servant_name.trim()
+          ? launcher.fp_target_servant_name.trim()
+          : '';
+      const targetLv = Number(launcher.fp_servant_target_level ?? 120);
+      subtitleParts.push(
+        svtName
+          ? `${svtName}→Lv${targetLv}`
+          : formatText(translate, 'overlay.badgeFpServantLevel', 'Servant→Lv{{level}}', {
+              level: targetLv,
+            }),
+      );
     }
   } else if (mode === 'Lottery') {
     if (launcher.receive_embers_when_gift_box_full === true) {
@@ -428,19 +395,30 @@ function buildPresetPresentation(
       rarity: Number(launcher.ce_bomb_target_rarity ?? 1),
     });
     subtitleParts.push(rarityText);
-    badgeList.push(rarityText);
   } else if (mode === 'ServantLevel') {
+    const servantOptions: string[] = [];
     if (launcher.level_perform_servant_ascension === true) {
-      badgeList.push(formatText(translate, 'overlay.badgeAscension', 'Auto ascend'));
+      servantOptions.push(formatText(translate, 'overlay.badgeAscension', 'Auto ascend'));
     } else if (launcher.level_redirect_servant_ascension === true) {
-      badgeList.push(formatText(translate, 'overlay.badgeRedirectAscension', 'Go to ascend'));
+      servantOptions.push(formatText(translate, 'overlay.badgeRedirectAscension', 'Go to ascend'));
     }
-    if (launcher.level_redirect_servant_grail === true) {
-      badgeList.push(formatText(translate, 'overlay.badgeRedirectGrail', 'Go to grail'));
+    if (launcher.level_perform_servant_grail === true) {
+      servantOptions.push(
+        formatText(translate, 'overlay.badgeGrail', 'Auto grail ≤{{count}}', {
+          count: Number(launcher.level_max_grails ?? 5),
+        }),
+      );
+    } else if (launcher.level_redirect_servant_grail === true) {
+      servantOptions.push(formatText(translate, 'overlay.badgeRedirectGrail', 'Go to grail'));
+    }
+    if (typeof launcher.level_target_servant_name === 'string' && launcher.level_target_servant_name.trim()) {
+      servantOptions.unshift(
+        `${launcher.level_target_servant_name.trim()}→Lv${Number(launcher.level_target_level ?? 120)}`,
+      );
     }
     subtitleParts.push(
-      badgeList.length > 0
-        ? badgeList.join(' · ')
+      servantOptions.length > 0
+        ? servantOptions.join(' · ')
         : formatText(translate, 'overlay.modeDesc.ServantLevel', 'Level up Servants automatically'),
     );
   } else if (mode === 'SupportImageMaker') {
@@ -452,34 +430,18 @@ function buildPresetPresentation(
       ),
     );
   } else if (mode === 'Navigate') {
-    const navCatalogEntry = resolveCatalogEntryForConfig(
-      parsed.battleConfig ?? null,
-      options?.navigationCatalog,
-    );
     const questSummary = resolveQuestSummary(
       parsed.battleConfig ?? null,
       translate,
       options?.resolveQuestName,
-      navCatalogEntry,
     );
     if (questSummary) subtitleParts.push(questSummary);
     badgeList.push(formatText(translate, 'overlay.badgeNavigateQuest', 'Locate quest'));
-    appendNavigationCatalogBadges(
-      navCatalogEntry,
-      Boolean(options?.navigationCatalog),
-      badgeList,
-      translate,
-    );
   } else if (mode === 'StartGame') {
     if (parsed.startGamePackage) subtitleParts.push(parsed.startGamePackage);
   }
 
-  return {
-    label,
-    subtitle: subtitleParts.length > 0 ? truncateText(subtitleParts.join(' · '), 160) : undefined,
-    server,
-    badges: dedupeBadges(badgeList),
-  };
+  return finalize(label);
 }
 
 /** Saved task identity and execution connection are intentionally independent on Android. */
@@ -543,6 +505,7 @@ export function collectOverlayPresetsWithReport(
   let skippedCountLimitCount = 0;
   let skippedInvalidCount = 0;
   let totalPipelineBytes = 0;
+  const includeInstancePrefix = instances.length > 1;
 
   for (const source of instances) {
     for (const task of source.selectedTasks) {
@@ -605,6 +568,7 @@ export function collectOverlayPresetsWithReport(
         taskLabel,
         parsed,
         translate,
+        includeInstancePrefix,
         options,
       );
 

@@ -10,10 +10,25 @@ import {
   Play,
   StopCircle,
   Loader2,
+  Layers,
+  Monitor,
+  ShieldAlert,
+  Swords,
+  Tv,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { maaService, controllerErrorMessage } from '@/services/maaService';
-import { androidControllerConfig, isAndroidNativeHost } from '@/fgaa/androidConnection';
+import {
+  androidControllerConfig,
+  isAndroidNativeHost,
+  useAndroidConnectionStore,
+} from '@/fgaa/androidConnection';
+import { resolveAndroidSmartStartState } from '@/fgaa/androidSmartStart';
+import {
+  AndroidQuickRunSheet,
+  type AndroidQuickRunSelection,
+} from '@/fgaa/AndroidQuickRunSheet';
+import { resolveRefillResourceSelection, taskOptionKey } from '@/fgaa/taskInterface';
 import { useBattleStore } from '@/fgaa/battleStore';
 import { preservesTaskRun } from '@/utils/taskErrors';
 import { ControllerConnectionSupersededError } from '@/utils/controllerErrors';
@@ -171,6 +186,13 @@ type AutoConnectPhase = 'idle' | 'searching' | 'connecting' | 'loading_resource'
 
 export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarProps) {
   const { t } = useTranslation();
+  const { t: tFgaa } = useTranslation('fgaa');
+  const androidHost = isAndroidNativeHost();
+  const androidConn = useAndroidConnectionStore();
+  const automationScreenshotHandler = useShellNavigationStore(
+    (state) => state.automationScreenshotHandler,
+  );
+  const [quickRunSheetOpen, setQuickRunSheetOpen] = useState(false);
   const {
     getActiveInstance,
     currentPage,
@@ -1667,6 +1689,147 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
   // canRun 只检查是否有启用的任务；运行中时按钮用于停止，不应禁用
   const isDisabled = (tasks.length === 0 || !canRun) && !isStartStopRunning;
+  const enabledTaskCount = compatibleTasks.filter((task) => task.enabled).length;
+  const androidSmartState = androidHost
+    ? resolveAndroidSmartStartState({
+        isRunning: isStartStopRunning,
+        isStarting,
+        isStopping,
+        canRunTasks: canRun,
+        enabledTaskCount,
+        source: androidConn.source,
+        activeBackend: androidConn.activeBackend,
+        connected: androidConn.connected,
+        connectionBusy: androidConn.busy,
+        activeStep: androidConn.activeStep,
+        permissionsReady: androidConn.permissionsReady,
+        hasConnectionError: androidConn.hasError,
+      })
+    : null;
+
+  const handleAndroidSmartClick = async () => {
+    if (!androidSmartState || androidSmartState.disabled) return;
+    switch (androidSmartState.kind) {
+      case 'running':
+      case 'run_tasks':
+        await handleStartStop();
+        return;
+      case 'connect_and_run': {
+        if (!androidConn.triggerConnect) {
+          androidConn.openConnectionModal?.(true);
+          return;
+        }
+        const ok = await androidConn.triggerConnect();
+        if (ok) {
+          await handleStartStop();
+        } else {
+          androidConn.openConnectionModal?.(true);
+        }
+        return;
+      }
+      case 'start_overlay':
+      case 'start_virtual': {
+        if (!androidConn.triggerConnect) {
+          androidConn.openConnectionModal?.(true);
+          return;
+        }
+        const ok = await androidConn.triggerConnect();
+        if (!ok) {
+          androidConn.openConnectionModal?.(true);
+        }
+        return;
+      }
+      case 'guide_and_run':
+      case 'guide_overlay':
+      case 'guide_virtual':
+        androidConn.openConnectionModal?.(androidConn.hasError);
+        return;
+      case 'quick_run_sheet':
+        setQuickRunSheetOpen(true);
+        return;
+      default:
+        return;
+    }
+  };
+
+  const handleAndroidQuickRun = (selection: AndroidQuickRunSelection) => {
+    setQuickRunSheetOpen(false);
+    const store = useAppStore.getState();
+    const activeInst = store.getActiveInstance();
+    const battleTaskDef = store.projectInterface?.task?.find((def) => def.name === 'FGAA.Battle');
+    if (!activeInst || !battleTaskDef) return;
+
+    const existingBattle = activeInst.selectedTasks.find((task) => task.taskName === 'FGAA.Battle');
+    const targetTask =
+      existingBattle ?? store.addTaskToInstance(activeInst.id, battleTaskDef);
+    if (!targetTask) return;
+
+    const refill = resolveRefillResourceSelection(
+      'none',
+      selection.refillResource,
+      String(selection.runLimit ?? 5),
+    );
+    store.setTaskOptionValue(
+      activeInst.id,
+      targetTask.id,
+      taskOptionKey('Battle', 'battle_config'),
+      { type: 'select', caseName: selection.battleConfigId },
+    );
+    store.setTaskOptionValue(
+      activeInst.id,
+      targetTask.id,
+      taskOptionKey('Battle', 'refill_resource'),
+      { type: 'select', caseName: refill.refill_resource },
+    );
+    store.setTaskOptionValue(
+      activeInst.id,
+      targetTask.id,
+      taskOptionKey('Battle', 'refill_count'),
+      { type: 'input', values: { value: refill.refill_count } },
+    );
+    store.setTaskOptionValue(
+      activeInst.id,
+      targetTask.id,
+      taskOptionKey('Battle', 'should_limit_runs'),
+      { type: 'switch', value: selection.runLimit !== null },
+    );
+    if (selection.runLimit !== null) {
+      store.setTaskOptionValue(
+        activeInst.id,
+        targetTask.id,
+        taskOptionKey('Battle', 'limit_runs'),
+        { type: 'input', values: { value: String(selection.runLimit) } },
+      );
+    }
+    if (!targetTask.enabled) {
+      store.toggleTaskEnabled(activeInst.id, targetTask.id);
+    }
+
+    const updatedInst = useAppStore.getState().getActiveInstance();
+    if (updatedInst) {
+      void startTasksForInstance(updatedInst);
+    }
+  };
+
+  const renderAndroidSmartIcon = (icon: NonNullable<typeof androidSmartState>['icon']) => {
+    switch (icon) {
+      case 'loader':
+        return <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />;
+      case 'stop':
+        return <StopCircle className="w-4 h-4" aria-hidden="true" />;
+      case 'overlay':
+        return <Layers className="w-4 h-4" aria-hidden="true" />;
+      case 'virtual':
+        return <Tv className="w-4 h-4" aria-hidden="true" />;
+      case 'swords':
+        return <Swords className="w-4 h-4" aria-hidden="true" />;
+      case 'shield':
+        return <ShieldAlert className="w-4 h-4" aria-hidden="true" />;
+      case 'play':
+      default:
+        return <Play className="w-4 h-4" aria-hidden="true" />;
+    }
+  };
 
   // 获取启动按钮的文本
   const getStartButtonText = () => {
@@ -1768,19 +1931,32 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       {/* 右侧执行按钮组 */}
       <div className="flex items-center gap-2 relative">
         <BuiltinSkinCompanion />
-        {/* 定时执行按钮和状态气泡 */}
-        <ScheduleButton
-          enabledCount={instance?.schedulePolicies?.filter((p) => p.enabled).length || 0}
-          scheduleExecution={instance ? scheduleExecutions[instance.id] : null}
-          showPanel={showSchedulePanel}
-          onToggle={() => {
-            if (isAndroidNativeHost()) {
-              useShellNavigationStore.getState().openScheduleTab();
-              return;
-            }
-            setShowSchedulePanel(!showSchedulePanel);
-          }}
-        />
+        {/* 运行中时（Android）将定时按钮切换为实时画面快捷入口，保持单按钮区简洁 */}
+        {androidHost && androidSmartState?.showLiveViewShortcut && automationScreenshotHandler ? (
+          <button
+            type="button"
+            data-testid="android-toolbar-live-view-btn"
+            onClick={() => automationScreenshotHandler()}
+            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-bg-primary px-3 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            title={tFgaa('androidSmartStart.liveView')}
+          >
+            <Monitor className="w-4 h-4 text-accent" aria-hidden="true" />
+            <span>{tFgaa('androidSmartStart.liveView')}</span>
+          </button>
+        ) : (
+          <ScheduleButton
+            enabledCount={instance?.schedulePolicies?.filter((p) => p.enabled).length || 0}
+            scheduleExecution={instance ? scheduleExecutions[instance.id] : null}
+            showPanel={showSchedulePanel}
+            onToggle={() => {
+              if (androidHost) {
+                useShellNavigationStore.getState().openScheduleTab();
+                return;
+              }
+              setShowSchedulePanel(!showSchedulePanel);
+            }}
+          />
+        )}
 
         {/* 定时执行面板 */}
         {showSchedulePanel && instance && (
@@ -1795,48 +1971,94 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           onRestart={handleRestartAsAdmin}
         />
 
-        {/* 开始/停止按钮 */}
-        <button
-          data-role="start-stop-button"
-          data-skin-slot="start-button"
-          onClick={handleStartStop}
-          disabled={isDisabled || isStopping || (isStarting && !isStartStopRunning)}
-          className={clsx(
-            'flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors',
-            isStopping
-              ? 'bg-warning text-white'
-              : isStartStopRunning
-                ? 'bg-error hover:bg-error/90 text-white'
-                : isStarting
-                  ? 'bg-success text-on-accent'
-                  : isDisabled
-                    ? 'bg-bg-active text-text-tertiary cursor-not-allowed'
-                    : 'accent-action',
-          )}
-          title={getButtonTitle()}
-        >
-          {isStopping ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>{t('taskList.stoppingTasks')}</span>
-            </>
-          ) : isStartStopRunning ? (
-            <>
-              <StopCircle className="w-4 h-4" />
-              <span>{t('taskList.stopTasks')}</span>
-            </>
-          ) : isStarting ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>{getStartButtonText()}</span>
-            </>
-          ) : (
-            <>
-              <Play className="w-4 h-4" />
-              <span>{t('taskList.startTasks')}</span>
-            </>
-          )}
-        </button>
+        {/* Android 快速开刷与连接控制底部抽屉 */}
+        {androidHost && instance && (
+          <AndroidQuickRunSheet
+            open={quickRunSheetOpen}
+            instanceId={instance.id}
+            source={androidConn.source}
+            onClose={() => setQuickRunSheetOpen(false)}
+            onQuickRun={handleAndroidQuickRun}
+            onDisconnect={
+              androidConn.triggerDisconnect
+                ? () => {
+                    void androidConn.triggerDisconnect?.();
+                  }
+                : undefined
+            }
+            onOpenLiveView={automationScreenshotHandler ?? undefined}
+            onOpenAddTask={onToggleAddPanel}
+          />
+        )}
+
+        {/* 开始/停止按钮（Android 为纯智能单按钮，PC 保持原任务队列逻辑） */}
+        {androidHost && androidSmartState ? (
+          <button
+            type="button"
+            data-role="start-stop-button"
+            data-skin-slot="start-button"
+            data-smart-action={androidSmartState.kind}
+            onClick={() => void handleAndroidSmartClick()}
+            disabled={androidSmartState.disabled}
+            className={clsx(
+              'flex min-h-[40px] items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+              androidSmartState.tone === 'warning'
+                ? 'bg-warning text-on-accent'
+                : androidSmartState.tone === 'error'
+                  ? 'bg-error hover:bg-error/90 text-on-accent'
+                  : androidSmartState.tone === 'success'
+                    ? 'bg-success text-on-accent'
+                    : 'accent-action shadow-xs',
+              androidSmartState.disabled && 'cursor-not-allowed opacity-80',
+            )}
+            title={getButtonTitle()}
+          >
+            {renderAndroidSmartIcon(androidSmartState.icon)}
+            <span>{tFgaa(androidSmartState.labelKey)}</span>
+          </button>
+        ) : (
+          <button
+            data-role="start-stop-button"
+            data-skin-slot="start-button"
+            onClick={handleStartStop}
+            disabled={isDisabled || isStopping || (isStarting && !isStartStopRunning)}
+            className={clsx(
+              'flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors',
+              isStopping
+                ? 'bg-warning text-white'
+                : isStartStopRunning
+                  ? 'bg-error hover:bg-error/90 text-white'
+                  : isStarting
+                    ? 'bg-success text-on-accent'
+                    : isDisabled
+                      ? 'bg-bg-active text-text-tertiary cursor-not-allowed'
+                      : 'accent-action',
+            )}
+            title={getButtonTitle()}
+          >
+            {isStopping ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>{t('taskList.stoppingTasks')}</span>
+              </>
+            ) : isStartStopRunning ? (
+              <>
+                <StopCircle className="w-4 h-4" />
+                <span>{t('taskList.stopTasks')}</span>
+              </>
+            ) : isStarting ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>{getStartButtonText()}</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-4 h-4" />
+                <span>{t('taskList.startTasks')}</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
     </div>
   );

@@ -16,6 +16,17 @@ import io.github.heptagon196.fgaa.overlay.OverlayWorkbenchState
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Pure JVM-testable error message resolver mapping overlay launch failure codes to concise player copy (O-P1-5). */
+internal object OverlayLaunchErrorResolver {
+    fun resolveMessage(errorCode: String?, strings: OverlayStrings): String = when (errorCode?.trim()) {
+        "configuration_changed" -> strings.configChanged
+        "connection_required" -> strings.noPresets
+        "server_changed" -> strings.serverChangedError
+        "foreground_lost" -> strings.foregroundLostError
+        else -> strings.launchFailedDetail
+    }
+}
+
 /**
  * Modular coordinator for FGAA's Landscape-first 2-Column Split-Pane Overlay Workbench.
  *
@@ -395,14 +406,10 @@ internal class OverlayLauncher(
                             if (failTx.shouldDismissWorkbench) {
                                 dismissActiveRenderer("launchFailedForegroundLost")
                             } else {
-                                // Keep workbench open with user's draft intact & display inline error banner (P2 #21).
+                                // Keep workbench open with user's draft intact & display inline error banner (P2 #21, O-P1-5).
                                 renderer.setSubmittingFrozen(false)
                                 val s = OverlayAppearance.current(context).strings
-                                val detail = when (outcome.errorCode) {
-                                    "configuration_changed" -> s.configChanged
-                                    "connection_required" -> s.noPresets
-                                    else -> s.launchFailedDetail
-                                }
+                                val detail = OverlayLaunchErrorResolver.resolveMessage(outcome.errorCode, s)
                                 renderer.showInlineError(detail)
                             }
                         }
@@ -439,11 +446,7 @@ internal class OverlayLauncher(
                             } else {
                                 renderer.setSubmittingFrozen(false)
                                 val s = OverlayAppearance.current(context).strings
-                                val detail = when (outcome.errorCode) {
-                                    "configuration_changed" -> s.configChanged
-                                    "connection_required" -> s.noPresets
-                                    else -> s.launchFailedDetail
-                                }
+                                val detail = OverlayLaunchErrorResolver.resolveMessage(outcome.errorCode, s)
                                 renderer.showInlineError(detail)
                             }
                         }

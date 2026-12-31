@@ -1,14 +1,21 @@
 package io.github.heptagon196.fgaa
 
+import io.github.heptagon196.fgaa.overlay.OverlayBattleBadgePolicy
+import io.github.heptagon196.fgaa.overlay.OverlayBattleSearchPolicy
 import io.github.heptagon196.fgaa.overlay.OverlayDetectionBridge
 import io.github.heptagon196.fgaa.overlay.OverlayDetectionResult
 import io.github.heptagon196.fgaa.overlay.OverlayDetectionSession
+import io.github.heptagon196.fgaa.overlay.OverlayDetectionStripPolicy
 import io.github.heptagon196.fgaa.overlay.OverlayMainScheduler
 import io.github.heptagon196.fgaa.overlay.OverlayPollReply
+import io.github.heptagon196.fgaa.overlay.OverlayPresetBadgePolicy
 import io.github.heptagon196.fgaa.overlay.OverlaySessionEvent
 import io.github.heptagon196.fgaa.overlay.OverlaySessionPhase
 import io.github.heptagon196.fgaa.overlay.OverlaySessionStateMachine
+import io.github.heptagon196.fgaa.overlay.OverlayTabBarPolicy
+import io.github.heptagon196.fgaa.overlay.OverlayUtilityListPolicy
 import io.github.heptagon196.fgaa.overlay.OverlayWorkbenchState
+import io.github.heptagon196.fgaa.overlay.widgets.OverlayErrorBanner
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -397,5 +404,321 @@ class OverlaySessionAndDetectionTest {
             session.destroy()
             scheduler.shutdown()
         }
+    }
+
+    @Test
+    fun leftPaneHidesFallbackOrFailedStatusStripOrdersSupportImageMakerLastAndAutoSwitchesExplicitUtilityModes() {
+        // 1. O-P0-2: Status strip shown ONLY for EXPLICIT_MODE or UNSUPPORTED_MODE; hidden for FALLBACK_BATTLE & NONE
+        assertTrue(OverlayDetectionStripPolicy.shouldShow(OverlayDetectionOrigin.EXPLICIT_MODE, "Lottery"))
+        assertTrue(OverlayDetectionStripPolicy.shouldShow(OverlayDetectionOrigin.EXPLICIT_MODE, "FP"))
+        assertTrue(OverlayDetectionStripPolicy.shouldShow(OverlayDetectionOrigin.UNSUPPORTED_MODE, "Skill", "Skill"))
+        assertFalse(OverlayDetectionStripPolicy.shouldShow(OverlayDetectionOrigin.EXPLICIT_MODE, null))
+        assertFalse(OverlayDetectionStripPolicy.shouldShow(OverlayDetectionOrigin.FALLBACK_BATTLE, "Battle"))
+        assertFalse(OverlayDetectionStripPolicy.shouldShow(OverlayDetectionOrigin.TIMED_OUT, null))
+        assertFalse(OverlayDetectionStripPolicy.shouldShow(OverlayDetectionOrigin.FAILED, null))
+        assertFalse(OverlayDetectionStripPolicy.shouldShow(OverlayDetectionOrigin.CANCELLED, null))
+        assertFalse(OverlayDetectionStripPolicy.shouldShow(OverlayDetectionOrigin.NONE, null))
+
+        // 2. O-P0-2: Utility list ALWAYS places SupportImageMaker strictly last regardless of input order
+        val shuffledModes = listOf("SupportImageMaker", "ServantLevel", "PresentBox", "FP", "CustomFutureMode", "CEBomb", "Lottery")
+        val ordered = OverlayUtilityListPolicy.orderUtilities(shuffledModes) { it }
+        assertEquals(
+            listOf("FP", "Lottery", "PresentBox", "CEBomb", "ServantLevel", "CustomFutureMode", "SupportImageMaker"),
+            ordered,
+        )
+        assertEquals("SupportImageMaker", ordered.last())
+
+        // 3. O-P0-2: Default Battle open keeps utility list collapsed behind single-row entry
+        val templates = listOf(
+            "Cn/Battle/team-1" to "Battle",
+            "Cn/FP/default" to "FP",
+            "Cn/Lottery/default" to "Lottery",
+            "Cn/PresentBox/default" to "PresentBox",
+            "Cn/SupportImageMaker/default" to "SupportImageMaker",
+        )
+        val battleSelection = OverlayLauncherPolicy.resolveAutoDetectWorkbenchSelection(
+            detectedMode = "Battle",
+            lastTab = null,
+            canDetect = true,
+            orderedTemplates = templates,
+            presetIds = emptyList(),
+            lastPresetId = null,
+            detectionOriginHint = OverlayDetectionOrigin.FALLBACK_BATTLE,
+        )
+        val state = OverlayWorkbenchState()
+        state.syncServer("Cn", "Cn")
+        state.detectionOrigin = battleSelection.detectionOrigin
+        state.detectedMode = battleSelection.detectedMode
+        state.selectedTemplateId = battleSelection.selectedTemplateId
+        state.syncInitialUtilityPanelState(
+            selectedTemplateMode = "Battle",
+            hasBattleConfigs = true,
+            hasUtilityTemplates = true,
+        )
+        assertEquals("Cn/Battle/team-1", state.selectedTemplateId)
+        assertFalse("Battle fallback must keep utility drawer collapsed behind single-row entry", state.utilityPanelExpanded)
+
+        // 4. O-P0-2 Anti-regression redline: EXPLICIT_MODE hitting FP / Lottery / PresentBox MUST auto-switch
+        // directly to that utility template AND open the utility panel with zero extra clicks!
+        for ((mode, expectedId) in listOf(
+            "FP" to "Cn/FP/default",
+            "Lottery" to "Cn/Lottery/default",
+            "PresentBox" to "Cn/PresentBox/default",
+        )) {
+            val selection = OverlayLauncherPolicy.resolveAutoDetectWorkbenchSelection(
+                detectedMode = mode,
+                lastTab = null,
+                canDetect = true,
+                orderedTemplates = templates,
+                presetIds = listOf("preset-1"),
+                lastPresetId = "preset-1",
+            )
+            assertEquals(0, selection.tabIndex)
+            assertEquals(OverlayDetectionOrigin.EXPLICIT_MODE, selection.detectionOrigin)
+            assertEquals(expectedId, selection.selectedTemplateId)
+            assertEquals(mode, selection.detectedMode)
+
+            state.detectionOrigin = selection.detectionOrigin
+            state.detectedMode = selection.detectedMode
+            state.selectedTemplateId = selection.selectedTemplateId
+            state.syncInitialUtilityPanelState(
+                selectedTemplateMode = mode,
+                hasBattleConfigs = true,
+                hasUtilityTemplates = true,
+            )
+            assertTrue("EXPLICIT_MODE=$mode must auto-open utility view directly", state.utilityPanelExpanded)
+            assertTrue("EXPLICIT_MODE=$mode must be immediately launchable", state.canStartCurrentPage("Cn", mode, hasSelectedTemplate = true))
+        }
+
+        // 5. When 0 battle configs exist, utility list opens for discoverability while preserving P1 #11 (no silent FP selection)
+        val emptyBattleSelection = OverlayLauncherPolicy.resolveAutoDetectWorkbenchSelection(
+            detectedMode = "Battle",
+            lastTab = null,
+            canDetect = true,
+            orderedTemplates = templates.filter { it.second != "Battle" },
+            presetIds = emptyList(),
+            lastPresetId = null,
+        )
+        assertNull("Must still never silently select FP when battle configs are empty", emptyBattleSelection.selectedTemplateId)
+        state.detectionOrigin = emptyBattleSelection.detectionOrigin
+        state.selectedTemplateId = emptyBattleSelection.selectedTemplateId
+        state.syncInitialUtilityPanelState(
+            selectedTemplateMode = null,
+            hasBattleConfigs = false,
+            hasUtilityTemplates = true,
+        )
+        assertTrue(state.utilityPanelExpanded)
+        assertFalse(state.canStartCurrentPage("Cn", "", hasSelectedTemplate = false))
+    }
+
+    @Test
+    fun wave3OverlayPoliciesCoverConfirmLabelZeroPresetTabsCleanupPreparingAndServerChangedErrors() {
+        val zhStrings = OverlayStrings(
+            start = "开始",
+            startWithRuns = "开始 · %1\$d 局",
+            preparing = "准备中…",
+            noPresets = "请先在 FGAA 首页连接设备，并配置任务。",
+            noSavedPresets = "暂无预设任务",
+            configChanged = "任务或连接已更新，请重新选择以使用最新配置。",
+            launchFailedDetail = "任务未能启动，请在 FGAA 首页检查连接和任务状态后重试。",
+            serverChangedError = "前台区服已切换，请重开悬浮窗",
+            foregroundLostError = "游戏已切离前台，请返回游戏后重试",
+            serverMismatchTitle = "区服不一致",
+            serverMismatchConfirm = "确认跨区服启动",
+            sqConfirmTitle = "确认使用圣晶石回复体力",
+            sqConfirmAction = "确认消耗圣晶石",
+        )
+
+        // 1. O-P1-2: confirmationWarningBanner resolves distinct confirmLabel instead of reusing title
+        assertEquals(
+            "确认跨区服启动",
+            OverlayErrorBanner.resolveConfirmLabel(zhStrings.serverMismatchConfirm, zhStrings.serverMismatchTitle),
+        )
+        assertEquals(
+            "确认消耗圣晶石",
+            OverlayErrorBanner.resolveConfirmLabel(zhStrings.sqConfirmAction, zhStrings.sqConfirmTitle),
+        )
+        assertEquals(
+            "区服不一致",
+            OverlayErrorBanner.resolveConfirmLabel("   ", zhStrings.serverMismatchTitle),
+        )
+
+        // 2. O-P1-3: Hide top dual-tab bar when presets == 0; show when presets > 0
+        assertFalse(OverlayTabBarPolicy.shouldShowTabs(0))
+        assertFalse(OverlayTabBarPolicy.shouldShowTabs(-1))
+        assertTrue(OverlayTabBarPolicy.shouldShowTabs(1))
+        assertTrue(OverlayTabBarPolicy.shouldShowTabs(5))
+
+        // Connected empty presets shows "暂无预设任务", disconnected shows "请先在 FGAA 首页连接设备…"
+        assertEquals("暂无预设任务", OverlayTabBarPolicy.emptyPresetsMessage(canDetect = true, strings = zhStrings))
+        assertEquals(
+            "请先在 FGAA 首页连接设备，并配置任务。",
+            OverlayTabBarPolicy.emptyPresetsMessage(canDetect = false, strings = zhStrings),
+        )
+
+        // Preset server badge deduplication: single-server matched hides sidebar badge; mismatch/multi-server shows it
+        assertFalse(OverlayPresetBadgePolicy.shouldShowSidebarServerBadge("Cn", mismatched = false, distinctPresetServerCount = 1))
+        assertTrue(OverlayPresetBadgePolicy.shouldShowSidebarServerBadge("Jp", mismatched = true, distinctPresetServerCount = 1))
+        assertTrue(OverlayPresetBadgePolicy.shouldShowSidebarServerBadge("Cn", mismatched = false, distinctPresetServerCount = 2))
+        assertFalse(OverlayPresetBadgePolicy.shouldShowSidebarServerBadge(null, mismatched = true, distinctPresetServerCount = 2))
+
+        // Detail badges never repeat server display name or subtitle items
+        val detailBadges = OverlayPresetBadgePolicy.buildDetailBadges(
+            isRecent = true,
+            recentTag = "最近",
+            modeDisplayName = "刷本",
+            rawBadges = listOf("国服", "黄金苹果 ×5", "条件 3T", "定位关卡"),
+            presetServerDisplay = "国服",
+            subtitle = "奥尔良 90++ · 黄金苹果 ×5 · 限 10 局",
+        )
+        assertEquals(listOf("最近", "刷本", "条件 3T", "定位关卡"), detailBadges)
+
+        // 3. O-P1-5: detectionCleanupInFlight switches Start CTA label to `准备中…` and disables launch until settled
+        val state = OverlayWorkbenchState()
+        state.syncServer("Cn", "Cn")
+        state.draftFor("Cn", "Battle", mapOf("should_limit_runs" to true, "limit_runs" to 5L))
+        assertEquals("开始 · 5 局", state.formatStartButtonLabel(zhStrings, "Cn", "Battle"))
+        assertEquals("开始", state.formatPresetStartButtonLabel(zhStrings))
+        assertTrue(state.canStartCurrentPage("Cn", "Battle", hasSelectedTemplate = true))
+        assertTrue(state.canStartPreset("preset-1", "Cn"))
+
+        state.detectionCleanupInFlight = true
+        assertEquals("准备中…", state.formatStartButtonLabel(zhStrings, "Cn", "Battle"))
+        assertEquals("准备中…", state.formatPresetStartButtonLabel(zhStrings))
+        assertFalse(state.canStartCurrentPage("Cn", "Battle", hasSelectedTemplate = true))
+        assertFalse(state.canStartPreset("preset-1", "Cn"))
+
+        state.detectionCleanupInFlight = false
+        assertEquals("开始 · 5 局", state.formatStartButtonLabel(zhStrings, "Cn", "Battle"))
+        assertEquals("开始", state.formatPresetStartButtonLabel(zhStrings))
+        assertTrue(state.canStartCurrentPage("Cn", "Battle", hasSelectedTemplate = true))
+
+        // 4. O-P1-5: OverlayLaunchErrorResolver maps `server_changed` & `foreground_lost` to specific concise messages
+        assertEquals(
+            "前台区服已切换，请重开悬浮窗",
+            OverlayLaunchErrorResolver.resolveMessage("server_changed", zhStrings),
+        )
+        assertEquals(
+            "游戏已切离前台，请返回游戏后重试",
+            OverlayLaunchErrorResolver.resolveMessage("foreground_lost", zhStrings),
+        )
+        assertEquals(
+            zhStrings.configChanged,
+            OverlayLaunchErrorResolver.resolveMessage("configuration_changed", zhStrings),
+        )
+        assertEquals(
+            zhStrings.noPresets,
+            OverlayLaunchErrorResolver.resolveMessage("connection_required", zhStrings),
+        )
+        assertEquals(
+            zhStrings.launchFailedDetail,
+            OverlayLaunchErrorResolver.resolveMessage("unknown_error", zhStrings),
+        )
+    }
+
+    @Test
+    fun wave4BattleBadgeFilterAndSearchEmptyStatePoliciesWorkCleanly() {
+        // 1. O-P2-2: Filter out redundant "刷本"/"Battle" from battle badges so right header `.take(1)` exposes real feature badges
+        assertEquals(
+            listOf("条件 3T", "指定选卡", "队伍 5", "击退战"),
+            OverlayBattleBadgePolicy.filterBattleBadges(
+                listOf("刷本", "条件 3T", "指定选卡", "队伍 5", "击退战"),
+                battleModeDisplayName = "刷本",
+            ),
+        )
+        assertEquals(
+            listOf("Party 1"),
+            OverlayBattleBadgePolicy.filterBattleBadges(
+                listOf("Battle", "Party 1"),
+                battleModeDisplayName = "Battle",
+            ),
+        )
+        assertEquals(
+            emptyList<String>(),
+            OverlayBattleBadgePolicy.filterBattleBadges(
+                listOf("周回", "周回バトル", "주회"),
+                battleModeDisplayName = "刷本",
+            ),
+        )
+        // Sanitize legacy redundant battle subtitles while preserving real notes & party numbers
+        assertNull(OverlayBattleBadgePolicy.sanitizeBattleSubtitle("刷本", "刷本"))
+        assertNull(OverlayBattleBadgePolicy.sanitizeBattleSubtitle("Battle", "Battle"))
+        assertEquals("队伍 1", OverlayBattleBadgePolicy.sanitizeBattleSubtitle("刷本 · 队伍 1", "刷本"))
+        assertEquals("Party 2", OverlayBattleBadgePolicy.sanitizeBattleSubtitle("Battle · Party 2", "Battle"))
+        assertEquals("90++ 3T 稳健冲浪", OverlayBattleBadgePolicy.sanitizeBattleSubtitle("90++ 3T 稳健冲浪", "刷本"))
+
+        // 2. O-P2-3: Search empty-state policy triggers when a non-blank battle query matches 0 configs
+        assertTrue(
+            OverlayBattleSearchPolicy.shouldShowEmptySearchState(
+                activeTab = 0,
+                utilityPanelExpanded = false,
+                totalBattleConfigCount = 8,
+                query = "不存在的队伍",
+                filteredResultCount = 0,
+            ),
+        )
+        assertFalse(
+            OverlayBattleSearchPolicy.shouldShowEmptySearchState(
+                activeTab = 0,
+                utilityPanelExpanded = false,
+                totalBattleConfigCount = 8,
+                query = "   ",
+                filteredResultCount = 0,
+            ),
+        )
+        assertFalse(
+            OverlayBattleSearchPolicy.shouldShowEmptySearchState(
+                activeTab = 0,
+                utilityPanelExpanded = false,
+                totalBattleConfigCount = 8,
+                query = "90++",
+                filteredResultCount = 2,
+            ),
+        )
+        assertFalse(
+            OverlayBattleSearchPolicy.shouldShowEmptySearchState(
+                activeTab = 0,
+                utilityPanelExpanded = true,
+                totalBattleConfigCount = 8,
+                query = "不存在",
+                filteredResultCount = 0,
+            ),
+        )
+        assertFalse(
+            OverlayBattleSearchPolicy.shouldShowEmptySearchState(
+                activeTab = 1,
+                utilityPanelExpanded = false,
+                totalBattleConfigCount = 8,
+                query = "不存在",
+                filteredResultCount = 0,
+            ),
+        )
+        assertFalse(
+            OverlayBattleSearchPolicy.shouldShowEmptySearchState(
+                activeTab = 0,
+                utilityPanelExpanded = false,
+                totalBattleConfigCount = 0,
+                query = "不存在",
+                filteredResultCount = 0,
+            ),
+        )
+
+        // Query matching uses label, sanitized subtitle, and filtered badges (never matching stripped redundant "刷本")
+        assertTrue(
+            OverlayBattleSearchPolicy.matchesBattleQuery(
+                label = "奥尔良 90++",
+                sanitizedSubtitle = "队伍 2",
+                filteredBadges = listOf("条件 3T", "队伍 2"),
+                query = "条件",
+            ),
+        )
+        assertFalse(
+            OverlayBattleSearchPolicy.matchesBattleQuery(
+                label = "奥尔良 90++",
+                sanitizedSubtitle = "队伍 2",
+                filteredBadges = listOf("条件 3T", "队伍 2"),
+                query = "刷本",
+            ),
+        )
     }
 }

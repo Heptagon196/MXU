@@ -54,7 +54,8 @@ test('hiding SQ preserves an existing task selection but excludes it from new se
   await expect(panels.nth(1).getByRole('button', { name: '圣晶石', exact: true })).toHaveCount(0);
   await first.getByRole('button', { name: '黄金苹果', exact: true }).click();
   await expect(first.getByRole('button', { name: '圣晶石', exact: true })).toHaveCount(0);
-  await expect(first.getByRole('spinbutton', { name: '补充次数', exact: true })).toHaveValue('0');
+  // O-P0-3: Selecting an apple with no remembered positive count auto-bumps 0 -> 1
+  await expect(first.getByRole('spinbutton', { name: '补充次数', exact: true })).toHaveValue('1');
 });
 
 test('FGA project loads through MXU and exposes per-task launch options', async ({ page }) => {
@@ -98,22 +99,35 @@ test('FGA project loads through MXU and exposes per-task launch options', async 
   });
   await page.goto('/');
   await page.getByRole('button', { name: '跳过（DEV）', exact: true }).click();
-  await page.getByRole('button', { name: '刷本', exact: true }).click();
+  // H-P0-1: Fresh launch starts with preset Battle task ready to configure
   const panels = page.getByRole('group', { name: '刷本运行参数', exact: true });
+  await expect(panels).toHaveCount(1);
   const first = panels.first();
   await first.getByRole('button', { name: '素材队', exact: true }).click();
   await first.getByRole('checkbox', { name: '限制刷本次数', exact: true }).check();
   await first.getByRole('spinbutton', { name: '刷本次数上限', exact: true }).fill('12');
+  // H-P1-1: Refill count input stays hidden while "不补充" is active
+  await expect(first.getByTestId('battle-refill-resource-none')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(first.getByRole('spinbutton', { name: '补充次数', exact: true })).toHaveCount(0);
   await first.getByRole('button', { name: '黄金苹果', exact: true }).click();
+  // O-P0-3: Selecting an apple auto-bumps refill_count from 0 -> 1
+  await expect(first.getByRole('spinbutton', { name: '补充次数', exact: true })).toHaveValue('1');
   await first.getByRole('spinbutton', { name: '补充次数', exact: true }).fill('3');
   await first.getByRole('button', { name: '增加补充次数', exact: true }).click();
   await expect(first.getByRole('spinbutton', { name: '补充次数', exact: true })).toHaveValue('4');
   await first.getByRole('button', { name: '黄金苹果', exact: true }).click();
-  await expect(first.getByRole('spinbutton', { name: '补充次数', exact: true })).toBeDisabled();
+  await expect(first.getByTestId('battle-refill-resource-none')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(first.getByRole('spinbutton', { name: '补充次数', exact: true })).toHaveCount(0);
   await first.getByRole('button', { name: '黄金苹果', exact: true }).click();
   await expect(first.getByRole('spinbutton', { name: '补充次数', exact: true })).toHaveValue('4');
   await first.getByRole('button', { name: '白银苹果', exact: true }).click();
-  await expect(first.getByRole('spinbutton', { name: '补充次数', exact: true })).toHaveValue('0');
+  await expect(first.getByRole('spinbutton', { name: '补充次数', exact: true })).toHaveValue('1');
   await first.getByRole('spinbutton', { name: '补充次数', exact: true }).fill('7');
   await first.getByRole('button', { name: '黄金苹果', exact: true }).click();
   await expect(first.getByRole('spinbutton', { name: '补充次数', exact: true })).toHaveValue('4');
@@ -138,7 +152,9 @@ test('FGA project loads through MXU and exposes per-task launch options', async 
   const taskBounds = (await first.boundingBox())!;
   expect(toolbarBounds.y).toBeGreaterThanOrEqual(taskBounds.y + taskBounds.height);
   await page.screenshot({ path: 'test-results/fgaa-tasks.png', fullPage: true });
-  await page.getByRole('button', { name: '设置', exact: true }).click();
+  // H-P0-2: Duplicate TabBar "设置" button removed; navigate via top-level "全局设置" tab
+  await expect(page.getByRole('button', { name: '设置', exact: true })).toHaveCount(0);
+  await page.getByRole('tab', { name: '全局设置', exact: true }).click();
   await expect(page.getByRole('tab', { name: '全局设置', exact: true })).toHaveAttribute(
     'aria-selected',
     'true',
@@ -150,13 +166,21 @@ test('FGA project loads through MXU and exposes per-task launch options', async 
   await expect(first.getByRole('spinbutton', { name: '刷本次数上限', exact: true })).toHaveValue(
     '12',
   );
+  // H-P1-1: Secondary stop/navigation options + reset limits are folded by default
+  const moreToggle = first.getByTestId('battle-more-options-toggle');
+  await expect(moreToggle).toHaveAttribute('aria-expanded', 'false');
+  await moreToggle.click();
   await first.getByRole('button', { name: '重置限制', exact: true }).click();
   await expect(
     first.getByRole('checkbox', { name: '限制刷本次数', exact: true }),
   ).not.toBeChecked();
+  await expect(first.getByRole('spinbutton', { name: '刷本次数上限', exact: true })).toHaveCount(0);
+  await first.getByRole('checkbox', { name: '限制刷本次数', exact: true }).check();
   await expect(first.getByRole('spinbutton', { name: '刷本次数上限', exact: true })).toHaveValue(
     '1',
   );
+  await first.getByRole('checkbox', { name: '限制刷本次数', exact: true }).uncheck();
+  await moreToggle.click();
   await expect(first.getByRole('spinbutton', { name: '补充次数', exact: true })).toHaveValue('4');
   await expect(first.getByRole('button', { name: '素材队', exact: true })).toHaveAttribute(
     'aria-pressed',
@@ -182,7 +206,7 @@ test('FGA project loads through MXU and exposes per-task launch options', async 
   await panels.nth(1).getByRole('button', { name: '白银苹果', exact: true }).click();
   await expect(
     panels.nth(1).getByRole('spinbutton', { name: '补充次数', exact: true }),
-  ).toHaveValue('0');
+  ).toHaveValue('1');
 });
 
 test('FGA utility launchers follow their mode layout and retain gated values', async ({ page }) => {
@@ -217,6 +241,9 @@ test('FGA utility launchers follow their mode layout and retain gated values', a
   await page.goto('/');
   await page.getByRole('button', { name: '跳过（DEV）', exact: true }).click();
 
+  // H-P0-1: Fresh launch pre-populates a Battle task, so open Add Task Panel before picking utility modes
+  await expect(page.getByRole('group', { name: '刷本运行参数', exact: true })).toHaveCount(1);
+  await page.getByRole('button', { name: '添加任务', exact: true }).click();
   await page.getByRole('button', { name: '友情点召唤', exact: true }).click();
   const fp = page.getByRole('group', { name: '友情点召唤', exact: true });
   const fpCount = fp.getByRole('spinbutton', { name: '友情点召唤次数上限', exact: true });
@@ -270,11 +297,23 @@ test('FGA utility launchers follow their mode layout and retain gated values', a
   await page.getByRole('button', { name: '添加任务', exact: true }).click();
   await page.getByRole('button', { name: '从者升级', exact: true }).click();
   const level = page.getByRole('group', { name: '从者升级', exact: true });
+  // Servant ascension now uses an explicit 3-way segmented radiogroup (不处理 / 仅跳转 / 自动再临)
+  const ascensionGroup = level.getByRole('radiogroup', { name: '满级灵基再临', exact: true });
+  await expect(ascensionGroup.getByRole('radio', { name: '不处理', exact: true })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(level.getByText('不支持对重复从者的灵基再临。', { exact: true })).toHaveCount(0);
+  await ascensionGroup.getByRole('radio', { name: '自动再临', exact: true }).click();
+  await expect(ascensionGroup.getByRole('radio', { name: '自动再临', exact: true })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(ascensionGroup.getByRole('radio', { name: '仅跳转', exact: true })).toHaveAttribute(
+    'aria-checked',
+    'false',
+  );
   await expect(level.getByText('不支持对重复从者的灵基再临。', { exact: true })).toBeVisible();
-  await level.getByRole('checkbox', { name: '自动执行灵基再临', exact: true }).check();
-  await expect(
-    level.getByRole('checkbox', { name: '升级后前往灵基再临', exact: true }),
-  ).not.toBeChecked();
   await level.screenshot({ path: 'test-results/fgaa-level-launcher.png' });
   await expect(fpCount).toHaveValue('17');
 });

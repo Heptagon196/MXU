@@ -1,24 +1,24 @@
 export type BackgroundUpdateProviderId =
   | 'chaldea_data'
+  | 'atlas_map_data'
   | 'automation_component'
   | 'avatar_vision'
   | 'models_dev'
   | 'ugc_collections'
   | 'ugc_skills'
-  | 'wiki_localization'
-  | 'navigation_ota';
+  | 'wiki_localization';
 
 export type BackgroundUpdateGroup = 'core' | 'extension';
 
 export const BACKGROUND_UPDATE_PROVIDER_IDS: readonly BackgroundUpdateProviderId[] = [
   'chaldea_data',
+  'atlas_map_data',
   'automation_component',
   'avatar_vision',
   'models_dev',
   'ugc_collections',
   'ugc_skills',
   'wiki_localization',
-  'navigation_ota',
 ] as const;
 
 export const BACKGROUND_UPDATE_PROVIDER_GROUPS: Record<
@@ -26,13 +26,13 @@ export const BACKGROUND_UPDATE_PROVIDER_GROUPS: Record<
   BackgroundUpdateGroup
 > = {
   chaldea_data: 'core',
+  atlas_map_data: 'core',
   automation_component: 'core',
   avatar_vision: 'core',
   models_dev: 'extension',
   ugc_collections: 'extension',
   ugc_skills: 'extension',
   wiki_localization: 'extension',
-  navigation_ota: 'extension',
 };
 
 export type BackgroundUpdateItemStatus =

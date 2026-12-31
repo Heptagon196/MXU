@@ -16,7 +16,6 @@ import {
   Redo2,
   RotateCcw,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   Undo2,
   X,
@@ -1079,19 +1078,6 @@ export function FgoBattleStageEditor({
                     <span>{t('laplace.view.laplace')}</span>
                   </button>
                 )}
-                {onUpdateConfig && (
-                  <button
-                    type="button"
-                    data-testid="stage-global-force-grand-toggle"
-                    className="fgo-attack-grand-toggle"
-                    aria-pressed={forceGrandScore}
-                    title={t('conditionalBattle.attackAdvanced.forceGrandScoreHint')}
-                    onClick={handleToggleForceGrandScore}
-                  >
-                    <Crown size={13} className="shrink-0" />
-                    <span>{t('conditionalBattle.attackAdvanced.forceGrandScore')}</span>
-                  </button>
-                )}
                 <div
                   className="fgo-telemetry-pill"
                   title={
@@ -1359,39 +1345,6 @@ export function FgoBattleStageEditor({
                       </div>
                     )}
 
-                  <div className="fgo-attack-optimize-bar">
-                    <div className="fgo-attack-optimize-actions">
-                      <button
-                        type="button"
-                        data-testid="stage-auto-max-damage-btn"
-                        aria-pressed={
-                          attackAdvancedOpen && attackPickProgram.defaultPick.kind === 'auto_max_damage'
-                        }
-                        className="fgo-tool-btn accent-action fgo-attack-optimize-btn"
-                        onClick={handleAutoMaxDamageCards}
-                      >
-                        <Zap size={13} className="shrink-0" />
-                        <span>{t('conditionalBattle.attackAdvanced.autoMaxDamage')}</span>
-                      </button>
-                      {onUpdateConfig && (
-                        <button
-                          type="button"
-                          data-testid="stage-force-grand-score-toggle"
-                          className="fgo-attack-grand-toggle"
-                          aria-pressed={forceGrandScore}
-                          title={t('conditionalBattle.attackAdvanced.forceGrandScoreHint')}
-                          onClick={handleToggleForceGrandScore}
-                        >
-                          <Crown size={13} className="shrink-0" />
-                          <span>{t('conditionalBattle.attackAdvanced.forceGrandScore')}</span>
-                        </button>
-                      )}
-                    </div>
-                    <span className="fgo-attack-optimize-hint">
-                      {t('conditionalBattle.attackAdvanced.autoMaxDamageRuntimeHint')}
-                    </span>
-                  </div>
-
                   <div className="fgo-attack-advanced-box">
                     <button
                       type="button"
@@ -1410,7 +1363,7 @@ export function FgoBattleStageEditor({
                         <span className="truncate text-xs font-semibold text-text-primary">
                           {t('conditionalBattle.attackAdvanced.toggleTitle')}
                         </span>
-                        {attackAdvancedOpen && (
+                        {attackAdvancedOpen ? (
                           <span className="fgo-attack-advanced-badge">
                             {(attackPickProgram.rules?.length ?? 0) > 0
                               ? t('conditionalBattle.cardPick.ruleCount', {
@@ -1418,7 +1371,12 @@ export function FgoBattleStageEditor({
                                 })
                               : t('conditionalBattle.attackAdvanced.enabledBadge')}
                           </span>
-                        )}
+                        ) : forceGrandScore ? (
+                          <span className="fgo-attack-advanced-badge inline-flex items-center gap-1">
+                            <Crown size={11} className="shrink-0" />
+                            <span>{t('conditionalBattle.attackAdvanced.forceGrandScore')}</span>
+                          </span>
+                        ) : null}
                       </span>
                       <ChevronDown
                         size={14}
@@ -1427,6 +1385,39 @@ export function FgoBattleStageEditor({
                     </button>
                     {attackAdvancedOpen && (
                       <div className="fgo-attack-advanced-body">
+                        <div className="fgo-attack-optimize-bar">
+                          <div className="fgo-attack-optimize-actions">
+                            <button
+                              type="button"
+                              data-testid="stage-auto-max-damage-btn"
+                              aria-pressed={attackPickProgram.defaultPick.kind === 'auto_max_damage'}
+                              data-active-turn={
+                                attackPickProgram.defaultPick.kind === 'auto_max_damage'
+                              }
+                              className="fgo-tool-btn fgo-tool-btn-cond fgo-attack-optimize-btn"
+                              onClick={handleAutoMaxDamageCards}
+                            >
+                              <Zap size={13} className="shrink-0" />
+                              <span>{t('conditionalBattle.attackAdvanced.autoMaxDamage')}</span>
+                            </button>
+                            {onUpdateConfig && (
+                              <button
+                                type="button"
+                                data-testid="stage-force-grand-score-toggle"
+                                className="fgo-attack-grand-toggle"
+                                aria-pressed={forceGrandScore}
+                                title={t('conditionalBattle.attackAdvanced.forceGrandScoreHint')}
+                                onClick={handleToggleForceGrandScore}
+                              >
+                                <Crown size={13} className="shrink-0" />
+                                <span>{t('conditionalBattle.attackAdvanced.forceGrandScore')}</span>
+                              </button>
+                            )}
+                          </div>
+                          <span className="fgo-attack-optimize-hint">
+                            {t('conditionalBattle.attackAdvanced.autoMaxDamageRuntimeHint')}
+                          </span>
+                        </div>
                         {isSimplePickProgram && attackPickProgram.defaultPick.kind === 'pick' ? (
                           <div className="space-y-2.5">
                             <CardPickEditorPanel
@@ -2382,16 +2373,6 @@ export function FgoBattleStageEditor({
                       <RotateCcw size={14} />
                       <span>{t('skill.reset')}</span>
                     </button>
-                    {configuration && onSwitchView && (
-                      <button
-                        type="button"
-                        className="fgo-tool-btn"
-                        onClick={() => onSwitchView('laplace')}
-                      >
-                        <Sparkles size={14} />
-                        <span>{t('simulation.title')}</span>
-                      </button>
-                    )}
                     {liveSim && (
                       <button
                         type="button"
@@ -2437,26 +2418,26 @@ export function FgoBattleStageEditor({
                         />
                       )}
                     </button>
-                    <button
-                      type="button"
-                      data-testid="stage-converge-btn"
-                      className="fgo-tool-btn fgo-tool-btn-cond"
-                      data-has-rules={turnMerges.length > 0}
-                      data-active-turn={effectiveTreeSegments[0]?.kind === 'merge'}
-                      disabled={!currentTurnCond || turnBranchEndpoints.length < 2}
-                      aria-label={t('conditionalBattle.buttons.convergeBranch')}
-                      title={t('conditionalBattle.buttons.convergeBranch')}
-                      onClick={() => {
-                        if (!currentTurnCond || turnBranchEndpoints.length < 2) return;
-                        setConvergeModal({ editingMergeId: null });
-                      }}
-                    >
-                      <GitMerge size={14} className="shrink-0" />
-                      <span>{t('conditionalBattle.buttons.convergeBranch')}</span>
-                      {turnMerges.length > 0 && (
-                        <span className="fgo-cond-count">{turnMerges.length}</span>
-                      )}
-                    </button>
+                    {currentTurnCond && turnBranchEndpoints.length >= 2 && (
+                      <button
+                        type="button"
+                        data-testid="stage-converge-btn"
+                        className="fgo-tool-btn fgo-tool-btn-cond"
+                        data-has-rules={turnMerges.length > 0}
+                        data-active-turn={effectiveTreeSegments[0]?.kind === 'merge'}
+                        aria-label={t('conditionalBattle.buttons.convergeBranch')}
+                        title={t('conditionalBattle.buttons.convergeBranch')}
+                        onClick={() => {
+                          setConvergeModal({ editingMergeId: null });
+                        }}
+                      >
+                        <GitMerge size={14} className="shrink-0" />
+                        <span>{t('conditionalBattle.buttons.convergeBranch')}</span>
+                        {turnMerges.length > 0 && (
+                          <span className="fgo-cond-count">{turnMerges.length}</span>
+                        )}
+                      </button>
+                    )}
                   </div>
                 </div>
 

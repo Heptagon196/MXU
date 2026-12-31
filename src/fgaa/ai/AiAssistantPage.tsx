@@ -17,6 +17,7 @@ import {
 import {
   Archive,
   ArrowDown,
+  ArrowLeft,
   Bell,
   Blocks,
   CalendarClock,
@@ -27,9 +28,11 @@ import {
   Download,
   Edit3,
   History,
+  KeyRound,
   ListTodo,
   Loader2,
   MessageSquare,
+  MoreHorizontal,
   Paperclip,
   Pause,
   Pencil,
@@ -41,6 +44,7 @@ import {
   Search,
   Send,
   Settings,
+  Smartphone,
   Sparkles,
   Square,
   Trash2,
@@ -49,15 +53,19 @@ import {
 import { toast } from 'sonner';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { CheckboxInput, formInputClass } from '@/components/FormControls';
-import { settingsSelectClass } from '@/components/settings/SettingsPrimitives';
-import { ModalDialog } from '@/components/ui/Modal';
+import {
+  settingsInputClass,
+  useMobileTopBarHeader,
+} from '@/components/settings/SettingsPrimitives';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import { SelectInput } from '@/components/ui/SelectInput';
 import { useAppStore } from '@/stores/appStore';
 import { useAndroidServerStore } from '@/stores/androidServerStore';
 import { maaService } from '@/services/maaService';
 import { isTauri } from '@/utils/paths';
 import { SchedulePolicyEditor } from '@/components/SchedulePanel';
-import { useShellNavigationStore, type AssistantSubTab } from '../shellNavigationStore';
+import { useShellNavigationStore } from '../shellNavigationStore';
+import { useChaldeaDataStore } from '../chaldea/chaldeaDataStore';
 import {
   getCachedAiHostConfig,
   getSharedAiRuntime,
@@ -65,6 +73,7 @@ import {
   loadAiHostConfig,
   loadLiveAiPlannerDataset,
   saveAiHostConfig,
+  setAiProviderSecret,
   sharedAccountScanReviewStore,
   sharedArtifactStore,
   sharedChatSessionStore,
@@ -75,8 +84,16 @@ import {
   subscribeAiHostConfig,
   triggerLiveAccountScan,
 } from './aiHostBridge';
-import { AccountScanReviewCard } from './AccountScanReviewCard';
+import {
+  AccountScanReviewCard,
+  getAccountScanScopeLabelKey,
+} from './AccountScanReviewCard';
+import { AiProviderPresetModal } from './AiProviderPresetModal';
 import { deriveAccountScanScopesFromInteraction } from './accountScanBridge';
+import {
+  createProviderFromPreset,
+  type AiProviderPreset,
+} from './modelCatalog';
 import { PostRunRecalcBanner } from './PostRunRecalcBanner';
 import { SandboxWorkspacePanel } from './SandboxWorkspacePanel';
 import type { ChatAttachmentItem, ChatBranchNode, ChatSessionRecord } from './chatSessionStore';
@@ -116,6 +133,25 @@ const ALWAYS_EXPOSED_CHAT_TOOLS = [
   'user.ask',
   'permission.request',
 ] as const;
+
+export const PRIMARY_ASSISTANT_TABS = ['chat', 'plans', 'tasks'] as const;
+export const HIDDEN_CONTEXT_ATTACHMENT_MIME = 'application/x-fgaa-hidden-context';
+
+/**
+ * Computes the live badge count shown on the Background Tasks tab whenever
+ * there are running/attention-needed background jobs or pending account scan drafts.
+ */
+export function computeBackgroundTaskBadgeCount(params: {
+  needsAttentionCount: number;
+  inProgressCount: number;
+  pendingScanDraftCount: number;
+}): number {
+  return (
+    Math.max(0, params.needsAttentionCount) +
+    Math.max(0, params.inProgressCount) +
+    Math.max(0, params.pendingScanDraftCount)
+  );
+}
 
 function groupSessionsByRecency(
   sessions: ChatSessionRecord[],
@@ -189,6 +225,7 @@ export function AiAssistantPage() {
 
   const subTab = useShellNavigationStore((s) => s.assistantSubTab);
   const setSubTab = useShellNavigationStore((s) => s.setAssistantSubTab);
+  const shellPage = useShellNavigationStore((s) => s.page);
   const activeSessionId = useShellNavigationStore((s) => s.activeChatSessionId);
   const setActiveSessionId = useShellNavigationStore((s) => s.setActiveChatSessionId);
   const startNewChat = useShellNavigationStore((s) => s.startNewChat);
@@ -197,7 +234,30 @@ export function AiAssistantPage() {
   const pendingAiPrompt = useShellNavigationStore((s) => s.pendingAiPrompt);
   const clearPendingAiPrompt = useShellNavigationStore((s) => s.clearPendingAiPrompt);
   const chaldeaData = useShellNavigationStore((s) => s.chaldeaData);
+  const chaldeaWikiIndex = useChaldeaDataStore((s) => s.wikiIndex);
+  const ensureChaldeaSection = useChaldeaDataStore((s) => s.ensureSection);
   const setSettingsTargetSection = useAppStore((s) => s.setSettingsTargetSection);
+
+  useEffect(() => {
+    if (subTab !== 'tasks') return;
+    const loaded = useChaldeaDataStore.getState().loadedSections;
+    if (!loaded.core) void ensureChaldeaSection('core').catch(() => {});
+    if (!loaded.items) void ensureChaldeaSection('items').catch(() => {});
+    if (!loaded.craftEssences) void ensureChaldeaSection('craftEssences').catch(() => {});
+  }, [subTab, ensureChaldeaSection]);
+
+  // Android single top bar compliance when viewing secondary AI pages (Extensions / All History)
+  const isSecondaryView = subTab === 'skills' || subTab === 'history';
+  const secondaryViewTitle =
+    subTab === 'skills' ? t('ai.chat.extensionsMenuItem') : t('ai.history.title');
+  useMobileTopBarHeader(
+    'fgaa-ai-secondary-view',
+    android && shellPage === 'assistant' && isSecondaryView,
+    secondaryViewTitle,
+    () => setSubTab('chat'),
+    undefined,
+    1,
+  );
 
   const instances = useAppStore((s) => s.instances);
   const activeInstanceId = useAppStore((s) => s.activeInstanceId);
@@ -231,9 +291,12 @@ export function AiAssistantPage() {
     sharedInteractionManager.listPending(),
   );
   const [sessionVersion, setSessionVersion] = useState(0);
+  const [scanReviewVersion, setScanReviewVersion] = useState(0);
 
   // Composer & UI states
   const [input, setInput] = useState('');
+  const [queuedPrompt, setQueuedPrompt] = useState<string | null>(null);
+  const [queuedHiddenContext, setQueuedHiddenContext] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<ChatAttachmentItem[]>([]);
   const [isComposing, setIsComposing] = useState(false);
   const [recOffset, setRecOffset] = useState(0);
@@ -249,6 +312,23 @@ export function AiAssistantPage() {
     () => sharedSandboxManager.listWorkspaces(activeScope).length,
   );
   const [externalSkillCount, setExternalSkillCount] = useState(0);
+
+  // Top-right extensions / more menu, mobile recent-sessions sheet & 1-step AI onboarding modals
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
+  const [mobileHistoryQuery, setMobileHistoryQuery] = useState('');
+  const [presetModalOpen, setPresetModalOpen] = useState(false);
+  const [quickConnectDraft, setQuickConnectDraft] = useState<{
+    preset: AiProviderPreset | null;
+    name: string;
+    baseUrl: string;
+    model: string;
+    apiKey: string;
+    requiresApiKey: boolean;
+  } | null>(null);
+  const [quickConnectBusy, setQuickConnectBusy] = useState(false);
+  const [quickConnectError, setQuickConnectError] = useState<string | null>(null);
 
   // Scroll stickiness state
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -293,6 +373,9 @@ export function AiAssistantPage() {
     const unsubTasks = sharedLongTaskCenter.subscribe((all) => setTasks(all));
     const unsubSessions = sharedChatSessionStore.subscribe(() => setSessionVersion((v) => v + 1));
     const unsubInt = sharedInteractionManager.subscribe(setPendingInteractions);
+    const unsubScanReview = sharedAccountScanReviewStore.subscribe(() =>
+      setScanReviewVersion((v) => v + 1),
+    );
     let cancelled = false;
     let unsubCatalog: (() => void) | null = null;
     const attachCatalog = () => {
@@ -336,10 +419,34 @@ export function AiAssistantPage() {
       unsubTasks();
       unsubSessions();
       unsubInt();
+      unsubScanReview();
       unsubCatalog?.();
       unsubSandbox();
     };
   }, [activeScope]);
+
+  // Close top-right More / Extensions menu on outside click or Escape
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(event.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setMoreMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreMenuOpen]);
 
   useEffect(() => {
     setPlans(sharedPlanStore.list(activeScope));
@@ -389,15 +496,32 @@ export function AiAssistantPage() {
 
   const recentSessions = useMemo(() => {
     void sessionVersion;
-    return sharedChatSessionStore.listSessions(activeScope).slice(0, 6);
+    return sharedChatSessionStore.listSessions(activeScope).slice(0, 10);
   }, [activeScope, sessionVersion]);
+
+  const mobileDrawerSessions = useMemo(() => {
+    void sessionVersion;
+    return sharedChatSessionStore.listSessions(activeScope, {
+      query: mobileHistoryQuery,
+    });
+  }, [activeScope, mobileHistoryQuery, sessionVersion]);
 
   const groupedTasks = useMemo(
     () => sharedLongTaskCenter.groupForCenter(activeScope),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [tasks, activeScope],
   );
-  const needsAttentionCount = groupedTasks.needsAttention.length;
+  const pendingScanDraftCount = useMemo(() => {
+    void scanReviewVersion;
+    return sharedAccountScanReviewStore
+      .listDrafts(activeScope)
+      .filter((d) => d.status === 'pending_review').length;
+  }, [activeScope, scanReviewVersion]);
+  const activeBackgroundTaskCount = computeBackgroundTaskBadgeCount({
+    needsAttentionCount: groupedTasks.needsAttention.length,
+    inProgressCount: groupedTasks.inProgress.length,
+    pendingScanDraftCount,
+  });
 
   const totalSchedulePolicies = useMemo(
     () => instances.reduce((sum, inst) => sum + (inst.schedulePolicies?.length ?? 0), 0),
@@ -450,10 +574,16 @@ export function AiAssistantPage() {
   const isAiReady = Boolean(config?.enabled) && activeProvider !== null;
   const modelSupportsVision = Boolean(activeProvider?.supportsVision);
 
-  // Auto-follow scroll when user is already at bottom
+  // Auto-follow scroll when user is already at bottom (keep empty welcome view anchored at top)
   useEffect(() => {
-    if (!isAtBottom || !scrollContainerRef.current) return;
-    scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (activeThread.length === 0 && !liveProgressCard) {
+      el.scrollTop = 0;
+      return;
+    }
+    if (!isAtBottom) return;
+    el.scrollTop = el.scrollHeight;
   }, [activeThread, liveProgressCard, isAtBottom]);
 
   const handleScroll = () => {
@@ -473,6 +603,107 @@ export function AiAssistantPage() {
   const openAiSettings = () => {
     setSettingsTargetSection('fgaa-ai');
     setShellPage('settings');
+  };
+
+  const openRemoteConsoleSettings = () => {
+    setSettingsTargetSection('fgaa-agent-console');
+    setShellPage('settings');
+  };
+
+  const handleSelectOnboardingPreset = (preset: AiProviderPreset | null) => {
+    setPresetModalOpen(false);
+    setQuickConnectError(null);
+    const created = createProviderFromPreset(
+      preset,
+      config.providers.length,
+      t('ai.settings.defaultProviderName', { index: config.providers.length + 1 }),
+    );
+    setQuickConnectDraft({
+      preset,
+      name: created.name,
+      baseUrl: created.baseUrl,
+      model: created.model,
+      apiKey: '',
+      requiresApiKey: preset ? preset.requiresApiKey : true,
+    });
+  };
+
+  const handleSaveQuickConnect = async (openFullSettingsAfter: boolean) => {
+    if (!quickConnectDraft || quickConnectBusy) return;
+    const baseUrl = quickConnectDraft.baseUrl.trim();
+    const model = quickConnectDraft.model.trim();
+    const apiKey = quickConnectDraft.apiKey.trim();
+
+    if (!baseUrl) {
+      setQuickConnectError(t('ai.chat.quickConnectNeedBaseUrl'));
+      return;
+    }
+    if (!model) {
+      setQuickConnectError(t('ai.chat.quickConnectNeedModel'));
+      return;
+    }
+    if (!openFullSettingsAfter && quickConnectDraft.requiresApiKey && !apiKey) {
+      setQuickConnectError(t('ai.chat.quickConnectKeyRequired'));
+      return;
+    }
+
+    setQuickConnectBusy(true);
+    setQuickConnectError(null);
+    try {
+      const created = createProviderFromPreset(
+        quickConnectDraft.preset,
+        config.providers.length,
+        quickConnectDraft.name.trim() ||
+          t('ai.settings.defaultProviderName', { index: config.providers.length + 1 }),
+      );
+      const nextProvider = {
+        ...created,
+        name: quickConnectDraft.name.trim() || created.name,
+        baseUrl,
+        model,
+        models: created.models?.includes(model)
+          ? created.models
+          : [model, ...(created.models ?? [])],
+      };
+      const nextConfig: AiHostConfig = {
+        ...config,
+        enabled: true,
+        providers: [...config.providers, nextProvider],
+        plannerModel: config.plannerModel ?? { providerId: nextProvider.id, model: nextProvider.model },
+      };
+      let saved = await saveAiHostConfig(nextConfig);
+      if (apiKey) {
+        try {
+          const updated = await setAiProviderSecret(nextProvider.id, apiKey);
+          saved = { ...saved, providers: updated.providers };
+        } catch (secretErr) {
+          // Keep saved provider config even if host vault is unavailable in browser preview
+          toast.error(secretErr instanceof Error ? secretErr.message : String(secretErr));
+        }
+      }
+      if (saved && Array.isArray(saved.providers)) {
+        setConfig(saved);
+      }
+      const connectedName = nextProvider.name;
+      setQuickConnectDraft(null);
+      toast.success(t('ai.chat.quickConnectSuccess', { name: connectedName }));
+      if (openFullSettingsAfter) {
+        openAiSettings();
+      } else if (queuedPrompt) {
+        const promptToSend = queuedPrompt;
+        const hiddenCtxToSend = queuedHiddenContext ?? undefined;
+        setQueuedPrompt(null);
+        setQueuedHiddenContext(null);
+        void handleSendTextRef.current?.(promptToSend, {
+          bypassReadyCheck: true,
+          hiddenContext: hiddenCtxToSend,
+        });
+      }
+    } catch (err) {
+      setQuickConnectError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQuickConnectBusy(false);
+    }
   };
 
   const handleQuickEnableAi = async () => {
@@ -666,12 +897,26 @@ export function AiAssistantPage() {
         const grantedTools = rt.orchestrator.registry.deriveDefaultGrantedTools('chat');
         const sessionObj = sharedChatSessionStore.getSession(params.sessionId);
 
-        // Append text attachments sent to model into prompt payload without mutating display bubble
+        // Append text attachments & hidden system/tool context sent to model without mutating visible chat bubble
         const sentTextAtts = (params.userNode.attachments ?? [])
-          .filter((a) => a.willSendToModel && a.textContent)
+          .filter(
+            (a) =>
+              a.willSendToModel &&
+              a.textContent &&
+              a.mimeType !== HIDDEN_CONTEXT_ATTACHMENT_MIME,
+          )
           .map((a) => `\n[附件：${a.name}]\n${a.textContent}`)
           .join('');
-        const fullPrompt = `${params.userNode.content}${sentTextAtts}`;
+        const hiddenContextSuffix = (params.userNode.attachments ?? [])
+          .filter(
+            (a) =>
+              a.willSendToModel &&
+              a.textContent &&
+              a.mimeType === HIDDEN_CONTEXT_ATTACHMENT_MIME,
+          )
+          .map((a) => `\n\n${a.textContent}`)
+          .join('');
+        const fullPrompt = `${params.userNode.content}${sentTextAtts}${hiddenContextSuffix}`;
 
         const dataAvail = [
           `Chaldea=${livePlannerCheckedAt || chaldeaData.readyOnce || chaldeaData.phase === 'ready' ? '已就绪' : '未同步'}`,
@@ -806,9 +1051,30 @@ export function AiAssistantPage() {
   );
 
   const handleSendText = useCallback(
-    async (rawText: string) => {
+    async (
+      rawText: string,
+      options?: { bypassReadyCheck?: boolean; hiddenContext?: string },
+    ) => {
       const prompt = rawText.trim();
+      const hiddenCtx = options?.hiddenContext?.trim() || undefined;
       if (!prompt || runningRunId) return;
+
+      // Graceful composer guidance when no AI model is configured or AI is disabled:
+      // never create a failed error bubble in chat.
+      if (!options?.bypassReadyCheck && !isAiReady) {
+        if (!activeProvider) {
+          setQueuedPrompt(prompt);
+          setQueuedHiddenContext(hiddenCtx ?? null);
+          toast.info(t('ai.chat.composerNeedModelToast'));
+          setPresetModalOpen(true);
+        } else {
+          toast.info(t('ai.chat.disabledWithProviderHint'));
+        }
+        return;
+      }
+
+      setQueuedPrompt(null);
+      setQueuedHiddenContext(null);
 
       // First message creates & persists the session (blank chats never pollute history)
       let sid = activeSessionId;
@@ -825,7 +1091,18 @@ export function AiAssistantPage() {
       const lastNodeId = prevThread.length > 0 ? prevThread[prevThread.length - 1].node.id : null;
       const priorMessages = buildPriorAgentMessages(prevThread);
       const turnTs = formatLocalDateTimeWithSeconds(new Date()).dateTimeStr;
-      const sentAttachments = [...attachments];
+      const sentAttachments: ChatAttachmentItem[] = [...attachments];
+      if (hiddenCtx) {
+        sentAttachments.push({
+          id: `ctx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          name: 'system-context',
+          mimeType: HIDDEN_CONTEXT_ATTACHMENT_MIME,
+          sizeBytes: hiddenCtx.length,
+          textContent: hiddenCtx,
+          willSendToModel: true,
+          uploadStatus: 'ready',
+        });
+      }
 
       setInput('');
       setAttachments([]);
@@ -859,7 +1136,17 @@ export function AiAssistantPage() {
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeScope, activeSessionId, attachments, executeAssistantTurn, runningRunId, setActiveSessionId],
+    [
+      activeProvider,
+      activeScope,
+      activeSessionId,
+      attachments,
+      executeAssistantTurn,
+      isAiReady,
+      runningRunId,
+      setActiveSessionId,
+      t,
+    ],
   );
 
   const handleEditAndBranch = async (originalUserNodeId: string) => {
@@ -912,7 +1199,13 @@ export function AiAssistantPage() {
     });
   };
 
-  const handleSendTextRef = useRef<((text: string) => Promise<void>) | null>(null);
+  const handleSendTextRef = useRef<
+    | ((
+        text: string,
+        options?: { bypassReadyCheck?: boolean; hiddenContext?: string },
+      ) => Promise<void>)
+    | null
+  >(null);
   handleSendTextRef.current = handleSendText;
 
   useEffect(() => {
@@ -921,12 +1214,17 @@ export function AiAssistantPage() {
     clearPendingAiPrompt();
     if (!text.trim()) return;
     if (autoSend && !runningRunId) {
-      void handleSendTextRef.current?.(text);
+      if (isAiReady) {
+        void handleSendTextRef.current?.(text);
+      } else {
+        setQueuedPrompt(text.trim());
+        handleInputChange(text);
+      }
     } else {
       handleInputChange(text);
       composerRef.current?.focus();
     }
-  }, [pendingAiPrompt, clearPendingAiPrompt, runningRunId, handleInputChange]);
+  }, [pendingAiPrompt, clearPendingAiPrompt, runningRunId, isAiReady, handleInputChange]);
 
   const handleResolveInteraction = async (
     node: ChatBranchNode,
@@ -959,7 +1257,9 @@ export function AiAssistantPage() {
           autoNavigate: true,
           instanceId: activeInstanceId ?? undefined,
         });
-        const scopesLabel = scopes.join(', ');
+        const scopesLabel = scopes
+          .map((s) => t(getAccountScanScopeLabelKey(s), { defaultValue: s }))
+          .join('、');
         if (scanRes.ok) {
           const targetInstanceId = scanRes.instanceId ?? activeInstanceId ?? undefined;
           const scanTask = sharedLongTaskCenter.createTask({
@@ -1177,13 +1477,12 @@ export function AiAssistantPage() {
   });
 
   const navItems: Array<{
-    id: AssistantSubTab;
+    id: (typeof PRIMARY_ASSISTANT_TABS)[number];
     label: string;
     icon: typeof MessageSquare;
     badge?: number;
   }> = [
     { id: 'chat', label: t('ai.tabs.chat'), icon: MessageSquare },
-    { id: 'history', label: t('ai.tabs.history'), icon: History },
     {
       id: 'plans',
       label: t('ai.tabs.plans'),
@@ -1194,9 +1493,137 @@ export function AiAssistantPage() {
       id: 'tasks',
       label: t('ai.tabs.tasks'),
       icon: ListTodo,
-      badge: needsAttentionCount > 0 ? needsAttentionCount : undefined,
+      badge: activeBackgroundTaskCount > 0 ? activeBackgroundTaskCount : undefined,
     },
   ];
+
+  const renderMoreMenu = () => (
+    <div ref={moreMenuRef} className="relative">
+      <button
+        type="button"
+        data-testid="fgaa-ai-more-menu-btn"
+        aria-haspopup="menu"
+        aria-expanded={moreMenuOpen}
+        aria-label={t('ai.chat.moreMenuAria')}
+        title={t('ai.chat.moreMenuAria')}
+        onClick={() => setMoreMenuOpen((prev) => !prev)}
+        className={`relative inline-flex min-h-[40px] min-w-[38px] sm:min-h-[32px] sm:min-w-0 items-center justify-center gap-1.5 rounded-xl border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          moreMenuOpen
+            ? 'border-accent/50 bg-accent/12 text-accent'
+            : android
+              ? 'border-transparent bg-transparent text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+              : 'border-transparent bg-bg-tertiary/70 text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+        }`}
+      >
+        <MoreHorizontal className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span className="hidden sm:inline">{t('ai.chat.moreMenuLabel')}</span>
+        {externalSkillCount > 0 && (
+          <span className="rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+            +{externalSkillCount}
+          </span>
+        )}
+      </button>
+
+      {moreMenuOpen && (
+        <div
+          role="menu"
+          data-testid="fgaa-ai-more-menu"
+          className="mxu-overlay-surface absolute right-0 top-full z-30 mt-1.5 w-64 rounded-2xl border border-border bg-bg-secondary p-1.5 shadow-lg space-y-0.5"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="fgaa-ai-menu-skills"
+            onClick={() => {
+              setMoreMenuOpen(false);
+              setSubTab('skills');
+            }}
+            className="flex min-h-[44px] w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-bg-hover"
+          >
+            <Blocks className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2 font-medium text-text-primary">
+                <span className="truncate">{t('ai.chat.extensionsMenuItem')}</span>
+                {externalSkillCount > 0 && (
+                  <span className="shrink-0 rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                    +{externalSkillCount}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-text-secondary truncate">
+                {t('ai.chat.extensionsMenuDesc')}
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="fgaa-ai-menu-pair-device"
+            onClick={() => {
+              setMoreMenuOpen(false);
+              openRemoteConsoleSettings();
+            }}
+            className="flex min-h-[44px] w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-bg-hover"
+          >
+            <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-text-secondary" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <div className="font-medium text-text-primary truncate">
+                {t('ai.chat.pairDeviceMenuItem')}
+              </div>
+              <p className="text-[11px] text-text-secondary truncate">
+                {t('ai.chat.pairDeviceMenuDesc')}
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="fgaa-ai-menu-history"
+            onClick={() => {
+              setMoreMenuOpen(false);
+              setSubTab('history');
+            }}
+            className="flex min-h-[44px] w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-bg-hover"
+          >
+            <History className="mt-0.5 h-4 w-4 shrink-0 text-text-secondary" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <div className="font-medium text-text-primary truncate">
+                {t('ai.chat.manageHistoryMenuItem')}
+              </div>
+              <p className="text-[11px] text-text-secondary truncate">
+                {t('ai.chat.manageHistoryMenuDesc')}
+              </p>
+            </div>
+          </button>
+
+          <div className="my-1 border-t border-border/70" />
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="fgaa-ai-menu-ai-settings"
+            onClick={() => {
+              setMoreMenuOpen(false);
+              openAiSettings();
+            }}
+            className="flex min-h-[44px] w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-bg-hover"
+          >
+            <Settings className="mt-0.5 h-4 w-4 shrink-0 text-text-secondary" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <div className="font-medium text-text-primary truncate">
+                {t('ai.chat.aiSettingsMenuItem')}
+              </div>
+              <p className="text-[11px] text-text-secondary truncate">
+                {t('ai.chat.aiSettingsMenuDesc')}
+              </p>
+            </div>
+          </button>
+        </div>
+      )}
+    </div>
+  );
 
   const renderTaskItem = (task: LongTaskRecord) => (
     <div
@@ -1288,10 +1715,10 @@ export function AiAssistantPage() {
   return (
     <AssistantRuntimeProvider runtime={assistantUiRuntime}>
       <div className="flex h-full min-h-0 flex-1 bg-bg-primary text-text-primary">
-        {/* PC Persistent Left Sidebar (ChatGPT/Claude/Codex style, MXU theme) */}
+        {/* PC Persistent Left Sidebar (Refined MXU workspace rail) */}
         {!android && (
-          <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-bg-secondary/60">
-            <div className="p-3">
+          <aside className="flex w-60 shrink-0 flex-col border-r border-border/80 bg-bg-secondary/50">
+            <div className="p-2.5">
               <button
                 type="button"
                 id="fgaa-ai-new-chat"
@@ -1300,7 +1727,7 @@ export function AiAssistantPage() {
                   setSandboxCard(null);
                   setSandboxOpen(false);
                 }}
-                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2 text-xs font-medium text-accent hover:bg-accent/15 transition-colors"
+                className="accent-action flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>{t('ai.chat.newChat')}</span>
@@ -1311,7 +1738,7 @@ export function AiAssistantPage() {
               role="tablist"
               aria-orientation="vertical"
               aria-label={t('ai.chat.navAriaLabel')}
-              className="space-y-0.5 px-2"
+              className="space-y-0.5 px-2.5"
             >
               {navItems.map((item) => {
                 const Icon = item.icon;
@@ -1324,10 +1751,10 @@ export function AiAssistantPage() {
                     aria-selected={active}
                     id={`fgaa-ai-tab-${item.id}`}
                     onClick={() => setSubTab(item.id)}
-                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs transition-colors ${
+                    className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                       active
-                        ? 'bg-accent/15 font-medium text-accent'
-                        : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                        ? 'bg-accent/12 font-semibold text-accent ring-1 ring-accent/25'
+                        : 'text-text-secondary hover:bg-bg-hover/90 hover:text-text-primary'
                     }`}
                   >
                     <span className="inline-flex items-center gap-2">
@@ -1336,7 +1763,8 @@ export function AiAssistantPage() {
                     </span>
                     {item.badge !== undefined && (
                       <span
-                        className={`rounded-full px-1.5 py-0.5 text-[11px] font-medium ${
+                        data-testid={item.id === 'tasks' ? 'fgaa-ai-tasks-badge' : undefined}
+                        className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
                           item.id === 'tasks'
                             ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
                             : 'bg-bg-tertiary text-text-secondary'
@@ -1348,44 +1776,22 @@ export function AiAssistantPage() {
                   </button>
                 );
               })}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subTab === 'skills'}
-                id="fgaa-ai-tab-skills"
-                onClick={() => setSubTab('skills')}
-                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs transition-colors ${
-                  subTab === 'skills'
-                    ? 'bg-accent/15 font-medium text-accent'
-                    : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2">
-                  <Blocks className="h-3.5 w-3.5" />
-                  <span>{t('ugc.skills.tabLabel')}</span>
-                </span>
-                {externalSkillCount > 0 && (
-                  <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300">
-                    +{externalSkillCount}
-                  </span>
-                )}
-              </button>
             </nav>
 
             {/* Recent sessions quick list */}
-            <div className="mt-3 flex-1 overflow-y-auto border-t border-border/70 px-2 py-2.5">
-              <div className="mb-1.5 flex items-center justify-between px-2 text-[11px] font-medium text-text-secondary">
+            <div className="mt-3 flex-1 overflow-y-auto border-t border-border/65 px-2.5 py-2.5">
+              <div className="mb-1.5 flex items-center justify-between px-2 text-[11px] font-semibold text-text-muted">
                 <span>{t('ai.chat.recentSessions')}</span>
                 <button
                   type="button"
                   onClick={() => setSubTab('history')}
-                  className="text-accent hover:underline"
+                  className="font-medium text-accent hover:underline"
                 >
                   {t('ai.chat.viewAll')}
                 </button>
               </div>
               {recentSessions.length === 0 ? (
-                <p className="px-2 text-[11px] text-text-muted">{t('ai.chat.recentEmpty')}</p>
+                <p className="px-2 py-1 text-[11px] text-text-muted">{t('ai.chat.recentEmpty')}</p>
               ) : (
                 <div className="space-y-0.5">
                   {recentSessions.map((sess) => {
@@ -1395,10 +1801,10 @@ export function AiAssistantPage() {
                         key={sess.sessionId}
                         type="button"
                         onClick={() => openChatSession(sess.sessionId)}
-                        className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                        className={`flex w-full items-center gap-1.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                           isCurrent
-                            ? 'bg-bg-primary font-medium text-text-primary shadow-xs'
-                            : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                            ? 'bg-bg-primary font-medium text-text-primary ring-1 ring-border/80 shadow-xs'
+                            : 'text-text-secondary hover:bg-bg-hover/85 hover:text-text-primary'
                         }`}
                       >
                         {sess.pinned && <Pin className="h-3 w-3 shrink-0 text-accent" />}
@@ -1410,47 +1816,110 @@ export function AiAssistantPage() {
               )}
             </div>
 
-            {/* Region & Settings footer */}
-            <div className="border-t border-border p-2.5 space-y-2">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="shrink-0 text-text-secondary">{t('ai.chat.activeRegion')}</span>
-                <SelectInput
-                  aria-label={t('ai.chat.activeRegion')}
-                  value={activeScope.region}
-                  onValueChange={(val) => {
-                    const next = val as GameRegion;
-                    setRegionOverride(next === detectedRegion ? null : next);
-                  }}
-                  className="w-28"
+            {/* Compact Region & Settings Utility Dock */}
+            <div className="border-t border-border/65 p-2.5">
+              <div className="space-y-2 rounded-xl bg-bg-tertiary/55 p-2">
+                <div className="flex items-center justify-between gap-2 px-0.5 text-[11px]">
+                  <span className="shrink-0 font-medium text-text-secondary">
+                    {t('ai.chat.activeRegion')}
+                  </span>
+                  <SelectInput
+                    aria-label={t('ai.chat.activeRegion')}
+                    value={activeScope.region}
+                    onValueChange={(val) => {
+                      const next = val as GameRegion;
+                      setRegionOverride(next === detectedRegion ? null : next);
+                    }}
+                    className="w-28"
+                  >
+                    {ALL_GAME_REGIONS.map((r) => (
+                      <option key={r} value={r}>
+                        {`${r}${r === detectedRegion ? t('ai.chat.regionDefaultSuffix') : ''}`}
+                      </option>
+                    ))}
+                  </SelectInput>
+                </div>
+                <button
+                  type="button"
+                  onClick={openAiSettings}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-border/75 bg-bg-primary/85 px-2.5 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
-                  {ALL_GAME_REGIONS.map((r) => (
-                    <option key={r} value={r}>
-                      {`${r}${r === detectedRegion ? t('ai.chat.regionDefaultSuffix') : ''}`}
-                    </option>
-                  ))}
-                </SelectInput>
+                  <Settings className="h-3.5 w-3.5" />
+                  <span>{t('ai.chat.openSettings')}</span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={openAiSettings}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary"
-              >
-                <Settings className="h-3.5 w-3.5" />
-                <span>{t('ai.chat.openSettings')}</span>
-              </button>
             </div>
           </aside>
         )}
 
         {/* Main workspace column */}
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* Android compact top bar (PC uses left sidebar) */}
-          {android && (
-            <div className="flex items-center justify-between gap-1.5 border-b border-border bg-bg-secondary px-2 py-1.5">
+          {/* Desktop compact workspace top strip (secondary back nav + active model pill + Extensions/More menu) */}
+          {!android && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/75 bg-bg-secondary/40 px-4 py-2">
+              <div className="flex min-w-0 items-center gap-2">
+                {isSecondaryView ? (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="fgaa-ai-secondary-back-btn"
+                      onClick={() => setSubTab('chat')}
+                      className="inline-flex items-center gap-1 rounded-xl bg-bg-tertiary/70 px-2.5 py-1 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t('ai.chat.backToChat')}</span>
+                    </button>
+                    <span className="truncate text-xs font-semibold text-text-primary">
+                      {secondaryViewTitle}
+                    </span>
+                  </>
+                ) : (
+                  <span className="truncate text-xs font-semibold text-text-primary">
+                    {subTab === 'chat'
+                      ? (activeSessionId
+                          ? sharedChatSessionStore.getSession(activeSessionId)?.title
+                          : null) || t('ai.tabs.chat')
+                      : subTab === 'plans'
+                        ? t('ai.tabs.plans')
+                        : t('ai.tabs.tasks')}
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {activeProvider ? (
+                  <button
+                    type="button"
+                    onClick={openAiSettings}
+                    className="inline-flex max-w-[230px] items-center gap-1.5 rounded-xl bg-bg-tertiary/70 px-2.5 py-1.5 text-[11px] font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
+                  >
+                    <Sparkles className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                    <span className="truncate">
+                      {t('ai.chat.currentModelPill', { model: activeProvider.model })}
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="fgaa-ai-header-setup-btn"
+                    onClick={() => setPresetModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-accent/35 bg-accent/10 px-2.5 py-1.5 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/16"
+                  >
+                    <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{t('ai.chat.setupModelPill')}</span>
+                  </button>
+                )}
+                {renderMoreMenu()}
+              </div>
+            </div>
+          )}
+
+          {/* Android sleek underline 3-tab strip (matches Wiki standard, eliminates crowded bordered pills) */}
+          {android && !isSecondaryView && (
+            <div className="flex h-11 shrink-0 items-center justify-between gap-1 border-b border-border/70 bg-bg-secondary/50 px-2">
               <div
                 role="tablist"
                 aria-label={t('ai.chat.navAriaLabel')}
-                className="fgaa-no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto"
+                className="fgaa-no-scrollbar flex h-full min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto"
               >
                 {navItems.map((item) => {
                   const active = subTab === item.id;
@@ -1462,32 +1931,37 @@ export function AiAssistantPage() {
                       aria-selected={active}
                       id={`fgaa-ai-tab-${item.id}`}
                       onClick={() => setSubTab(item.id)}
-                      className={`min-h-[40px] shrink-0 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
-                        active ? 'accent-action' : 'text-text-secondary hover:bg-bg-hover'
+                      className={`relative inline-flex h-full min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap px-2.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+                        active
+                          ? 'font-bold text-accent'
+                          : 'font-medium text-text-secondary hover:text-text-primary'
                       }`}
                     >
-                      {item.label}
-                      {item.badge !== undefined ? ` (${item.badge})` : ''}
+                      <span>{item.label}</span>
+                      {item.badge !== undefined && (
+                        <span
+                          data-testid={item.id === 'tasks' ? 'fgaa-ai-tasks-badge' : undefined}
+                          className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold ${
+                            item.id === 'tasks'
+                              ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
+                              : 'bg-bg-tertiary text-text-secondary'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                      {active && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-x-2 bottom-0 h-[2.5px] rounded-full bg-accent"
+                        />
+                      )}
                     </button>
                   );
                 })}
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={subTab === 'skills'}
-                  id="fgaa-ai-tab-skills"
-                  onClick={() => setSubTab('skills')}
-                  className={`min-h-[40px] shrink-0 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
-                    subTab === 'skills'
-                      ? 'accent-action'
-                      : 'text-text-secondary hover:bg-bg-hover'
-                  }`}
-                >
-                  {t('ugc.skills.tabLabel')}
-                  {externalSkillCount > 0 ? ` (+${externalSkillCount})` : ''}
-                </button>
               </div>
-              <div className="flex shrink-0 items-center gap-1">
+              <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border/80" />
+              <div className="flex shrink-0 items-center gap-0.5">
                 <select
                   aria-label={t('ai.chat.activeRegion')}
                   data-testid="fgaa-android-ai-region-select"
@@ -1496,7 +1970,7 @@ export function AiAssistantPage() {
                     const next = e.target.value as GameRegion;
                     setAndroidRegion(next);
                   }}
-                  className={`${settingsSelectClass} px-1.5 py-1 text-xs font-medium`}
+                  className="h-10 shrink-0 rounded-lg bg-transparent px-1.5 text-xs font-bold uppercase text-accent transition hover:bg-bg-hover focus:bg-bg-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   {ALL_GAME_REGIONS.map((r) => (
                     <option key={r} value={r}>
@@ -1506,19 +1980,32 @@ export function AiAssistantPage() {
                 </select>
                 <button
                   type="button"
+                  data-testid="fgaa-ai-mobile-history-btn"
+                  onClick={() => setMobileHistoryOpen(true)}
+                  title={t('ai.chat.mobileHistoryAria')}
+                  aria-label={t('ai.chat.mobileHistoryAria')}
+                  className="inline-flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center rounded-xl text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <History className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
                   onClick={startNewChat}
                   title={t('ai.chat.newChat')}
                   aria-label={t('ai.chat.newChat')}
-                  className="inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg border border-border bg-bg-primary text-accent hover:bg-bg-hover"
+                  className="inline-flex min-h-[40px] min-w-[38px] shrink-0 items-center justify-center rounded-xl text-accent transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <Plus className="h-4 w-4" />
                 </button>
+                {renderMoreMenu()}
               </div>
             </div>
           )}
 
-          {/* 0. EXTERNAL SKILL LIBRARY VIEW */}
-          {subTab === 'skills' && <ExternalSkillsPanel />}
+          {/* 0. EXTERNAL SKILL LIBRARY VIEW (reachable via top-right Extensions menu) */}
+          {subTab === 'skills' && (
+            <ExternalSkillsPanel onClose={android ? undefined : () => setSubTab('chat')} />
+          )}
 
           {/* 1. CHAT VIEW */}
           {subTab === 'chat' && (
@@ -1526,13 +2013,10 @@ export function AiAssistantPage() {
               <div className="relative flex min-w-0 flex-1 flex-col">
                 <RemoteTargetSwitcher
                   localScope={activeScope}
-                  onOpenConsoleSettings={() => {
-                    setSettingsTargetSection('fgaa-agent-console');
-                    setShellPage('settings');
-                  }}
+                  onOpenConsoleSettings={openRemoteConsoleSettings}
                 />
-                {/* Status / quick-enable banner */}
-                {!isAiReady && (
+                {/* Status / quick-enable banner (omitted on empty no-provider screen where the dedicated onboarding card leads) */}
+                {!isAiReady && (activeProvider !== null || activeThread.length > 0) && (
                   <div
                     role="alert"
                     className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-text-primary flex flex-wrap items-center justify-between gap-2"
@@ -1543,7 +2027,7 @@ export function AiAssistantPage() {
                         : t('ai.chat.noProviderHint')}
                     </span>
                     <div className="flex items-center gap-2">
-                      {activeProvider && !config.enabled && (
+                      {activeProvider && !config.enabled ? (
                         <button
                           type="button"
                           disabled={enablingAi}
@@ -1552,6 +2036,15 @@ export function AiAssistantPage() {
                         >
                           {enablingAi && <Loader2 className="h-3 w-3 animate-spin" />}
                           <span>{t('ai.chat.enableNow')}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setPresetModalOpen(true)}
+                          className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg accent-action px-2.5 py-1 text-xs font-medium"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          <span>{t('ai.chat.composerSetupBtn')}</span>
                         </button>
                       )}
                       <button
@@ -1596,8 +2089,10 @@ export function AiAssistantPage() {
                   activePlans={plans}
                   activeInstanceId={activeInstanceId}
                   busy={Boolean(runningRunId)}
-                  onTriggerPrompt={(prompt) => {
-                    void handleSendText(prompt);
+                  onTriggerPrompt={(prompt, opts) => {
+                    const visibleText = opts?.displayText?.trim() || prompt;
+                    const hiddenCtx = opts?.displayText?.trim() ? prompt : undefined;
+                    void handleSendText(visibleText, { hiddenContext: hiddenCtx });
                   }}
                 />
 
@@ -1612,48 +2107,135 @@ export function AiAssistantPage() {
                     className="mx-auto w-full max-w-4xl space-y-3 sm:space-y-4 pb-5"
                   >
                     {activeThread.length === 0 ? (
-                      <div className="py-10 text-center space-y-4">
-                        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-bg-secondary">
-                          <Sparkles className="h-6 w-6 text-accent" />
+                      <div className="mx-auto max-w-3xl py-4 sm:py-6 text-center space-y-5">
+                        <div className="space-y-2">
+                          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-accent/12 text-accent ring-1 ring-accent/25 shadow-xs">
+                            <Sparkles className="h-5 w-5" />
+                          </div>
+                          <div className="space-y-1">
+                            <h2 className="text-lg font-bold tracking-tight text-text-primary">
+                              {t('ai.chat.heroTitle', { region: activeScope.region })}
+                            </h2>
+                            <p className="mx-auto max-w-lg text-xs leading-relaxed text-text-secondary">
+                              {t('ai.chat.heroSubtitle')}
+                            </p>
+                          </div>
                         </div>
-                        <div className="space-y-1">
-                          <h2 className="text-base font-semibold text-text-primary">
-                            {t('ai.chat.heroTitle', { region: activeScope.region })}
-                          </h2>
-                          <p className="text-xs text-text-secondary">
-                            {t('ai.chat.heroSubtitle')}
-                          </p>
-                        </div>
-                        {!hideRecs && recommendations.length > 0 && (
-                          <div className="pt-2 space-y-2">
-                            <div className="flex items-center justify-center gap-3 text-xs text-text-secondary">
-                              <span>{t('ai.chat.guessYouAsk')}</span>
+
+                        {/* One-Step AI Onboarding Card when no model provider is configured */}
+                        {!activeProvider && (
+                          <div
+                            data-testid="fgaa-ai-onboarding-card"
+                            className="mx-auto max-w-2xl rounded-2xl border border-accent/30 bg-bg-secondary/95 p-4 text-left shadow-xs space-y-3.5"
+                          >
+                            <div className="flex items-start gap-3">
+                              <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent/12 text-accent">
+                                <KeyRound className="h-5 w-5" aria-hidden="true" />
+                              </span>
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <h3 className="text-sm font-semibold text-text-primary">
+                                  {t('ai.chat.onboardingTitle')}
+                                </h3>
+                                <p className="text-xs leading-relaxed text-text-secondary">
+                                  {t('ai.chat.onboardingDesc')}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => setRecOffset((v) => v + 1)}
-                                className="inline-flex items-center gap-1 text-accent hover:underline"
+                                data-testid="fgaa-ai-onboarding-setup-btn"
+                                onClick={() => setPresetModalOpen(true)}
+                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl accent-action px-4 py-2 text-xs font-semibold shadow-xs"
                               >
-                                <RefreshCw className="h-3 w-3" />
-                                {t('ai.chat.refreshRecs')}
+                                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>{t('ai.chat.onboardingPrimaryBtn')}</span>
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setHideRecs(true)}
-                                className="hover:text-text-primary"
+                                data-testid="fgaa-ai-onboarding-settings-btn"
+                                onClick={openAiSettings}
+                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-border/80 bg-bg-primary/80 px-3.5 py-2 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover"
                               >
-                                {t('ai.chat.dismissRecs')}
+                                <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>{t('ai.chat.onboardingAdvancedBtn')}</span>
                               </button>
                             </div>
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-left">
+
+                            <div
+                              data-testid="fgaa-ai-local-available-note"
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-bg-tertiary/55 px-3 py-2.5 text-xs"
+                            >
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="font-medium text-text-primary">
+                                  {t('ai.chat.onboardingLocalReadyTitle')}
+                                </div>
+                                <p className="text-[11px] text-text-secondary">
+                                  {t('ai.chat.onboardingLocalReadyDesc')}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                data-testid="fgaa-ai-onboarding-plans-btn"
+                                onClick={() => setSubTab('plans')}
+                                className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl border border-border/75 bg-bg-primary/90 px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover"
+                              >
+                                <CalendarClock className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                                <span>{t('ai.chat.onboardingGoPlansBtn')}</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {!hideRecs && recommendations.length > 0 && (
+                          <div className="space-y-2.5 pt-1 text-left">
+                            <div className="flex items-center justify-between px-1 text-xs text-text-secondary">
+                              <span className="font-medium text-text-secondary">
+                                {t('ai.chat.guessYouAsk')}
+                              </span>
+                              <div className="flex items-center gap-3">
+                                <button
+                                  type="button"
+                                  onClick={() => setRecOffset((v) => v + 1)}
+                                  className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                  {t('ai.chat.refreshRecs')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setHideRecs(true)}
+                                  className="text-text-muted hover:text-text-primary"
+                                >
+                                  {t('ai.chat.dismissRecs')}
+                                </button>
+                              </div>
+                            </div>
+                            <div
+                              className={`grid grid-cols-1 gap-2.5 ${
+                                recommendations.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+                              }`}
+                            >
                               {recommendations.map((rec) => (
                                 <button
                                   key={rec.id}
                                   type="button"
                                   onClick={() => handleInputChange(rec.question)}
-                                  className="rounded-xl border border-border bg-bg-secondary p-3 text-xs hover:border-accent/50 hover:bg-bg-hover transition-colors"
+                                  className="group flex items-start justify-between gap-2 rounded-2xl border border-border/70 bg-bg-secondary/90 p-3.5 text-left text-xs shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-accent/45 hover:bg-bg-hover/80"
                                 >
-                                  <div className="font-medium text-text-primary">{rec.question}</div>
-                                  <div className="mt-1 text-[11px] text-text-secondary">{rec.reason}</div>
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block font-semibold text-text-primary transition-colors group-hover:text-accent">
+                                      {rec.question}
+                                    </span>
+                                    <span className="mt-1 block text-[11px] leading-relaxed text-text-secondary">
+                                      {rec.reason}
+                                    </span>
+                                  </span>
+                                  <ChevronRight
+                                    className="mt-0.5 h-4 w-4 shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-accent"
+                                    aria-hidden="true"
+                                  />
                                 </button>
                               ))}
                             </div>
@@ -1678,8 +2260,8 @@ export function AiAssistantPage() {
                             <div
                               className={`min-w-0 text-sm ${
                                 node.role === 'user'
-                                  ? 'max-w-[88%] sm:max-w-[78%] rounded-2xl bg-accent px-3 py-2 sm:px-4 sm:py-2.5 text-on-accent'
-                                  : 'w-full rounded-xl sm:rounded-2xl border border-border bg-bg-secondary px-2.5 py-2.5 sm:px-4 sm:py-3 text-text-primary'
+                                  ? 'accent-action max-w-[88%] sm:max-w-[78%] rounded-2xl rounded-br-md px-3.5 py-2 sm:px-4 sm:py-2.5 shadow-xs'
+                                  : 'w-full rounded-2xl border border-border/65 bg-bg-secondary px-3 py-2.5 sm:px-4 sm:py-3.5 text-text-primary shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
                               }`}
                             >
                               {isEditing ? (
@@ -1790,20 +2372,26 @@ export function AiAssistantPage() {
                                     </div>
                                   )}
 
-                                  {/* Attachments preview on user message */}
-                                  {node.attachments && node.attachments.length > 0 && (
-                                    <div className="mt-2 flex flex-wrap gap-1.5">
-                                      {node.attachments.map((att) => (
-                                        <span
-                                          key={att.id}
-                                          className="inline-flex items-center gap-1 rounded border border-border/50 bg-bg-secondary/90 px-2 py-0.5 text-[11px] text-text-primary"
-                                        >
-                                          <Paperclip className="h-3 w-3" />
-                                          {att.name}
-                                        </span>
-                                      ))}
-                                    </div>
-                                  )}
+                                  {/* Attachments preview on user message (hidden tool-context payloads omitted) */}
+                                  {(() => {
+                                    const visibleAtts = (node.attachments ?? []).filter(
+                                      (att) => att.mimeType !== HIDDEN_CONTEXT_ATTACHMENT_MIME,
+                                    );
+                                    if (visibleAtts.length === 0) return null;
+                                    return (
+                                      <div className="mt-2 flex flex-wrap gap-1.5">
+                                        {visibleAtts.map((att) => (
+                                          <span
+                                            key={att.id}
+                                            className="inline-flex items-center gap-1 rounded border border-border/50 bg-bg-secondary/90 px-2 py-0.5 text-[11px] text-text-primary"
+                                          >
+                                            <Paperclip className="h-3 w-3" />
+                                            {att.name}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    );
+                                  })()}
                                 </>
                               )}
                             </div>
@@ -1917,9 +2505,50 @@ export function AiAssistantPage() {
                   </button>
                 )}
 
-                {/* Floating multi-line composer with IME protection & attachments */}
-                <div className="border-t border-border bg-bg-primary/95 px-2 py-2 sm:px-4 sm:py-3 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+                {/* Floating multi-line composer with IME protection, graceful unconfigured guidance & attachments */}
+                <div className="border-t border-border/60 bg-bg-primary/95 px-2.5 py-2 sm:px-4 sm:py-3 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
                   <div className="mx-auto w-full max-w-4xl space-y-2">
+                    {queuedPrompt && !isAiReady && (
+                      <div
+                        role="status"
+                        data-testid="fgaa-ai-queued-prompt-banner"
+                        className="rounded-xl border border-accent/35 bg-accent/10 px-3 py-2 text-xs space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-text-primary">
+                            {t('ai.chat.queuedPromptHeader')}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                activeProvider
+                                  ? void handleQuickEnableAi()
+                                  : setPresetModalOpen(true)
+                              }
+                              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg accent-action px-2.5 py-1 text-[11px] font-semibold"
+                            >
+                              <Sparkles className="h-3 w-3" aria-hidden="true" />
+                              <span>{t('ai.chat.queuedPromptSendAfterSetup')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQueuedPrompt(null);
+                                setQueuedHiddenContext(null);
+                              }}
+                              className="inline-flex min-h-[32px] items-center rounded-lg border border-border bg-bg-primary px-2 py-1 text-[11px] text-text-secondary hover:bg-bg-hover"
+                            >
+                              {t('ai.chat.queuedPromptClear')}
+                            </button>
+                          </div>
+                        </div>
+                        <p className="line-clamp-3 whitespace-pre-wrap break-words text-[11px] text-text-secondary">
+                          {queuedPrompt}
+                        </p>
+                      </div>
+                    )}
+
                     {attachments.length > 0 && (
                       <div className="flex flex-wrap gap-2">
                         {attachments.map((att) => (
@@ -1964,7 +2593,7 @@ export function AiAssistantPage() {
                       </div>
                     )}
 
-                    <div className="flex items-end gap-1.5 sm:gap-2 rounded-2xl border border-border bg-bg-secondary p-1.5 sm:p-2 focus-within:border-accent">
+                    <div className="flex items-end gap-1.5 sm:gap-2 rounded-2xl border border-border/80 bg-bg-secondary/95 p-1.5 sm:p-2 shadow-sm transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/15">
                       <input
                         ref={fileInputRef}
                         type="file"
@@ -1998,11 +2627,13 @@ export function AiAssistantPage() {
                         onKeyDown={handleComposerKeyDown}
                         onPaste={handlePaste}
                         placeholder={
-                          android
-                            ? t('ai.chat.placeholderMobile')
-                            : t('ai.chat.placeholderDesktop')
+                          !activeProvider
+                            ? t('ai.chat.composerNeedModelPlaceholder')
+                            : android
+                              ? t('ai.chat.placeholderMobile')
+                              : t('ai.chat.placeholderDesktop')
                         }
-                        className="max-h-44 min-h-[36px] flex-1 resize-none rounded-lg bg-transparent px-1 py-1.5 text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        className="max-h-44 min-h-[40px] sm:min-h-[36px] flex-1 resize-none rounded-lg bg-transparent px-1 py-2 sm:py-1.5 text-[13px] sm:text-sm leading-5 text-text-primary placeholder:truncate placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                       />
 
                       {runningRunId ? (
@@ -2013,6 +2644,29 @@ export function AiAssistantPage() {
                         >
                           <Square className="h-3.5 w-3.5" />
                           <span>{t('ai.chat.stop')}</span>
+                        </button>
+                      ) : !activeProvider ? (
+                        <button
+                          type="button"
+                          data-testid="fgaa-ai-composer-setup-btn"
+                          onClick={() => {
+                            if (input.trim()) setQueuedPrompt(input.trim());
+                            setPresetModalOpen(true);
+                          }}
+                          className="inline-flex min-h-[40px] sm:min-h-0 shrink-0 items-center gap-1 rounded-xl accent-action px-3 py-2 text-xs font-medium"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{t('ai.chat.composerSetupBtn')}</span>
+                        </button>
+                      ) : !config.enabled ? (
+                        <button
+                          type="button"
+                          disabled={enablingAi}
+                          onClick={() => void handleQuickEnableAi()}
+                          className="inline-flex min-h-[40px] sm:min-h-0 shrink-0 items-center gap-1 rounded-xl accent-action px-3 py-2 text-xs font-medium disabled:opacity-50"
+                        >
+                          {enablingAi && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          <span>{t('ai.chat.enableNow')}</span>
                         </button>
                       ) : (
                         <button
@@ -2473,11 +3127,13 @@ export function AiAssistantPage() {
                   snapshotStore={getSharedAiRuntime().snapshotStore}
                   artifacts={sharedArtifactStore}
                   scope={activeScope}
-                  onTriggerScan={(scanScope) =>
+                  wikiIndex={chaldeaWikiIndex}
+                  onTriggerScans={(scanScopes, options) =>
                     triggerLiveAccountScan({
-                      scope: scanScope,
+                      scopes: scanScopes,
                       region: activeScope.region,
                       autoNavigate: true,
+                      maxScreens: options?.maxScreens,
                       instanceId: activeInstanceId ?? undefined,
                     })
                   }
@@ -2591,6 +3247,225 @@ export function AiAssistantPage() {
           onConfirm={handleConfirmDeleteSimpleSessions}
           onCancel={() => setConfirmDeleteSessionIds(null)}
         />
+
+        {/* Mobile Recent Sessions Bottom Sheet (replaces dedicated top-level History Tab) */}
+        <ModalDialog
+          open={mobileHistoryOpen}
+          onClose={() => setMobileHistoryOpen(false)}
+          ariaLabel={t('ai.chat.mobileHistoryTitle')}
+          mobileVariant="sheet"
+          panelClassName="max-w-lg"
+          data-testid="fgaa-ai-mobile-history-sheet"
+        >
+          <ModalHeader
+            title={t('ai.chat.mobileHistoryTitle')}
+            onClose={() => setMobileHistoryOpen(false)}
+            closeLabel={t('ai.chat.cancel')}
+          />
+          <ModalBody className="space-y-3">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
+              <input
+                type="text"
+                value={mobileHistoryQuery}
+                onChange={(e) => setMobileHistoryQuery(e.target.value)}
+                placeholder={t('ai.history.searchPlaceholder')}
+                className="w-full min-h-[40px] rounded-xl border border-border bg-bg-primary py-2 pl-9 pr-8 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+              {mobileHistoryQuery && (
+                <button
+                  type="button"
+                  aria-label={t('ai.history.clearSearch')}
+                  onClick={() => setMobileHistoryQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-text-muted hover:bg-bg-hover"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {mobileDrawerSessions.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-text-secondary">
+                {t('ai.chat.historyDrawerEmpty')}
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {mobileDrawerSessions.map((sess) => {
+                  const isCurrent = activeSessionId === sess.sessionId;
+                  return (
+                    <button
+                      key={sess.sessionId}
+                      type="button"
+                      onClick={() => {
+                        setMobileHistoryOpen(false);
+                        openChatSession(sess.sessionId);
+                      }}
+                      className={`flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
+                        isCurrent
+                          ? 'border-accent/40 bg-accent/10 font-medium text-text-primary'
+                          : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {sess.pinned && <Pin className="h-3 w-3 shrink-0 text-accent" />}
+                        <span className="truncate">{sess.title}</span>
+                      </span>
+                      <span className="shrink-0 text-[11px] text-text-muted">
+                        {Object.keys(sess.nodes).length}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </ModalBody>
+          <ModalFooter>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileHistoryOpen(false);
+                startNewChat();
+              }}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3.5 py-2 text-xs font-medium text-text-primary hover:bg-bg-hover"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t('ai.chat.newChat')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileHistoryOpen(false);
+                setSubTab('history');
+              }}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl accent-action px-4 py-2 text-xs font-semibold"
+            >
+              <span>{t('ai.chat.mobileHistoryManageAll')}</span>
+            </button>
+          </ModalFooter>
+        </ModalDialog>
+
+        {/* One-Step AI Provider Preset Picker */}
+        <AiProviderPresetModal
+          open={presetModalOpen}
+          mode="add"
+          onClose={() => setPresetModalOpen(false)}
+          onSelectPreset={handleSelectOnboardingPreset}
+        />
+
+        {/* Quick Connect Step (confirm model + API key and start chatting immediately) */}
+        <ModalDialog
+          open={Boolean(quickConnectDraft)}
+          onClose={() => {
+            if (!quickConnectBusy) setQuickConnectDraft(null);
+          }}
+          ariaLabel={t('ai.chat.quickConnectTitle', { name: quickConnectDraft?.name ?? '' })}
+          mobileVariant="sheet"
+          panelClassName="max-w-md"
+          data-testid="fgaa-ai-quick-connect-modal"
+        >
+          {quickConnectDraft && (
+            <>
+              <ModalHeader
+                title={t('ai.chat.quickConnectTitle', { name: quickConnectDraft.name })}
+                subtitle={t('ai.chat.quickConnectSubtitle')}
+                onClose={() => {
+                  if (!quickConnectBusy) setQuickConnectDraft(null);
+                }}
+                closeLabel={t('ai.chat.cancel')}
+              />
+              <ModalBody className="space-y-3 text-xs">
+                {quickConnectError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-error/30 bg-error/10 px-3 py-2 text-xs text-error"
+                  >
+                    {quickConnectError}
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <label className="block font-medium text-text-secondary">
+                    {t('ai.chat.quickConnectModel')}
+                  </label>
+                  <input
+                    type="text"
+                    value={quickConnectDraft.model}
+                    onChange={(e) =>
+                      setQuickConnectDraft((prev) =>
+                        prev ? { ...prev, model: e.target.value } : prev,
+                      )
+                    }
+                    className={settingsInputClass}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block font-medium text-text-secondary">
+                    {t('ai.chat.quickConnectApiKey')}
+                  </label>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={quickConnectDraft.apiKey}
+                    onChange={(e) =>
+                      setQuickConnectDraft((prev) =>
+                        prev ? { ...prev, apiKey: e.target.value } : prev,
+                      )
+                    }
+                    placeholder={
+                      quickConnectDraft.requiresApiKey
+                        ? t('ai.chat.quickConnectApiKeyPlaceholder')
+                        : t('ai.settings.apiKeyOptionalPlaceholder')
+                    }
+                    className={settingsInputClass}
+                  />
+                  {!quickConnectDraft.requiresApiKey && (
+                    <p className="text-[11px] text-text-secondary">
+                      {t('ai.chat.quickConnectLocalNoKeyHint')}
+                    </p>
+                  )}
+                </div>
+
+                {!quickConnectDraft.preset && (
+                  <div className="space-y-1">
+                    <label className="block font-medium text-text-secondary">
+                      {t('ai.chat.quickConnectBaseUrl')}
+                    </label>
+                    <input
+                      type="text"
+                      value={quickConnectDraft.baseUrl}
+                      onChange={(e) =>
+                        setQuickConnectDraft((prev) =>
+                          prev ? { ...prev, baseUrl: e.target.value } : prev,
+                        )
+                      }
+                      className={settingsInputClass}
+                    />
+                  </div>
+                )}
+              </ModalBody>
+              <ModalFooter>
+                <button
+                  type="button"
+                  disabled={quickConnectBusy}
+                  onClick={() => void handleSaveQuickConnect(true)}
+                  className="inline-flex min-h-[40px] items-center rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:opacity-50"
+                >
+                  {t('ai.chat.quickConnectSaveAndSettingsBtn')}
+                </button>
+                <button
+                  type="button"
+                  disabled={quickConnectBusy}
+                  onClick={() => void handleSaveQuickConnect(false)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl accent-action px-4 py-2 text-xs font-semibold disabled:opacity-50"
+                >
+                  {quickConnectBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{t('ai.chat.quickConnectSaveBtn')}</span>
+                </button>
+              </ModalFooter>
+            </>
+          )}
+        </ModalDialog>
 
         {/* Clear finished long task confirmation */}
         <ConfirmDialog

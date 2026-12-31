@@ -113,7 +113,9 @@ internal data class OverlayConsumptionDelta(
  *
  * Mirrors upstream FGA auto-decrement rules (`Refill.autoDecrement`, `AutoBattle.kt:226-235`,
  * `MaterialsTracker.autoDecrement`, `CEDropsTracker.autoDecrement`):
- * - `refill_count`: decremented live by consumed refills, clamped at `>= 0` (keeps `refill_resource`).
+ * - `refill_count`: decremented live by consumed refills, clamped at `>= 0`; when remaining reaches `<= 0`,
+ *   resets `refill_resource` to `"none"` (matching `should_limit_*` auto-disable) so subsequent launches
+ *   never leave an apple highlighted at 0 (O-P0-3).
  * - `limit_runs` / `limit_mats` / `limit_ces` / `fp_limit`: when the corresponding `should_*` toggle
  *   is enabled, decremented by observed delta; when remaining reaches `<= 0`, resets count to `1`
  *   and disables the `should_*` toggle so subsequent runs never silently execute extra unwanted runs.
@@ -224,6 +226,30 @@ internal class OverlayOptionsStore(
                     result[spec.key] = value
                 }
             }
+        }
+        val normalizedMode = mode.trim()
+        if (normalizedMode == "Battle" && result.containsKey("refill_resource") && result.containsKey("refill_count")) {
+            val res = result["refill_resource"] as? String ?: "none"
+            val cnt = (result["refill_count"] as? Number)?.toLong() ?: 0L
+            val resSpec = fields.filterIsInstance<OverlayOptionFieldSpec.ChoiceField>()
+                .firstOrNull { it.key == "refill_resource" }
+            val cntSpec = fields.filterIsInstance<OverlayOptionFieldSpec.NumberField>()
+                .firstOrNull { it.key == "refill_count" }
+            if (res != "none" && cnt <= 0L && resSpec != null && "none" in resSpec.allowedChoices) {
+                result["refill_resource"] = "none"
+                if (cntSpec != null && 0L in cntSpec.min..cntSpec.max) {
+                    result["refill_count"] = 0L
+                }
+            } else if (res == "none" && cnt != 0L && cntSpec != null && 0L in cntSpec.min..cntSpec.max) {
+                result["refill_count"] = 0L
+            }
+        } else if (
+            normalizedMode == "ServantLevel" &&
+            result["level_redirect_servant_ascension"] == false &&
+            result["level_perform_servant_ascension"] == true
+        ) {
+            // Engine ignores shouldPerformAscension when shouldRedirectAscension is false (AutoServantLevel.kt:186-200).
+            result["level_perform_servant_ascension"] = false
         }
         return result
     }
@@ -384,6 +410,10 @@ internal class OverlayOptionsStore(
                                 mutable["refill_count"] = JsonPrimitive(nextCount)
                                 changed = true
                             }
+                            if (nextCount <= 0L) {
+                                mutable["refill_resource"] = JsonPrimitive("none")
+                                changed = true
+                            }
                         }
                     }
                     decrementLimit("should_limit_runs", "limit_runs", delta.runs)
@@ -410,8 +440,34 @@ internal class OverlayOptionsStore(
                 if (bridgeReply.isNotEmpty()) {
                     val normalizedReply = parseAndNormalizeJson(bridgeReply, allowNavigateQuest = true)
                     if (normalizedReply != null && normalizedReply.isNotEmpty()) {
-                        storage.putStringSync(key, normalizedReply.toString())
-                        if (normalizedReply != current) {
+                        val replyResource = (normalizedReply["refill_resource"] as? JsonPrimitive)
+                            ?.takeIf { it.isString }?.contentOrNull
+                        val replyCount = (normalizedReply["refill_count"] as? JsonPrimitive)
+                            ?.takeIf { !it.isString }?.longOrNull
+                        val needsRefillReset = delta.refills > 0 &&
+                            replyResource != null &&
+                            replyResource != "none" &&
+                            replyCount != null &&
+                            replyCount <= 0L
+                        val effectiveReply = if (needsRefillReset) {
+                            buildJsonObject {
+                                normalizedReply.forEach { (k, v) ->
+                                    when (k) {
+                                        "refill_resource" -> put(k, "none")
+                                        "refill_count" -> put(k, 0L)
+                                        else -> put(k, v)
+                                    }
+                                }
+                            }
+                        } else {
+                            normalizedReply
+                        }
+                        storage.putStringSync(key, effectiveReply.toString())
+                        if (needsRefillReset) {
+                            val sharedJson = buildSharedBattleOptionsJson(effectiveReply)
+                            runCatching { bridge.save(normalizedPreset, sharedJson) }
+                        }
+                        if (effectiveReply != current) {
                             changed = true
                         }
                     }

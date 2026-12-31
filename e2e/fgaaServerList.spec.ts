@@ -29,7 +29,8 @@ test('server filters group configurations and preserve explicit cross-server sel
   ]);
   await filters.getByRole('button', { name: '日服', exact: true }).click();
   await expect(list.getByRole('button', { name: '国服配置 a1', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: '批量选择', exact: true }).click();
+  await page.getByTestId('battle-library-list-more-btn').click();
+  await page.getByRole('menuitem', { name: '批量选择', exact: true }).click();
   await page.getByRole('button', { name: '选择当前区服配置', exact: true }).click();
   await expect(list.getByRole('checkbox')).toHaveCount(2);
   await filters.getByRole('button', { name: '国服', exact: true }).click();

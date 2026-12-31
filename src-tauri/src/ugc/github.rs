@@ -50,10 +50,6 @@ pub fn default_localization_category() -> String {
     "图鉴汉化".into()
 }
 
-pub fn default_navigation_category() -> String {
-    "导航适配".into()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UgcSourceConfig {
@@ -66,8 +62,6 @@ pub struct UgcSourceConfig {
     pub skill_category: String,
     #[serde(default = "default_localization_category")]
     pub localization_category: String,
-    #[serde(default = "default_navigation_category")]
-    pub navigation_category: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -197,7 +191,6 @@ pub fn default_official_source() -> UgcSourceConfig {
         party_category: "配队".into(),
         skill_category: "AI 技能".into(),
         localization_category: default_localization_category(),
-        navigation_category: default_navigation_category(),
         enabled: true,
         readonly: true,
     }
@@ -812,11 +805,6 @@ fn normalize_source(src: &UgcSourceConfig) -> Result<UgcSourceConfig, String> {
     } else {
         src.localization_category.trim().to_string()
     };
-    let navigation_category = if src.navigation_category.trim().is_empty() {
-        default_navigation_category()
-    } else {
-        src.navigation_category.trim().to_string()
-    };
     Ok(UgcSourceConfig {
         id,
         display_name,
@@ -826,7 +814,6 @@ fn normalize_source(src: &UgcSourceConfig) -> Result<UgcSourceConfig, String> {
         party_category,
         skill_category,
         localization_category,
-        navigation_category,
         enabled: src.enabled,
         readonly: false,
     })
@@ -1780,7 +1767,6 @@ pub async fn test_source_connection(
         "party" => source.party_category.as_str(),
         "skill" => source.skill_category.as_str(),
         "localization" => source.localization_category.as_str(),
-        "navigation" => source.navigation_category.as_str(),
         other => return Err(format!("UGC_INVALID_KIND: Unknown category kind '{other}'")),
     };
     let client = GitHubClient::from_root(root, inherited_proxy, endpoints)?;

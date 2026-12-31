@@ -150,32 +150,60 @@ test('Item 2b: Virtual display resolution defaults to 1280x720 (no 1600x720) and
   assert.deepEqual(parseVirtualDisplayResolution(''), { width: 1280, height: 720 });
 });
 
-test('Item 2b: AndroidConnectionModal renders virtual resolution selector OUTSIDE collapsed Advanced Options with 1280x720 default and no 1600x720', () => {
-  // Default (1280x720) with Advanced Options collapsed (aria-expanded="false")
-  const html = renderToStaticMarkup(createElement(modalMod.AndroidConnectionModal, baseModalProps()));
+test('Item 2b + H-P1-2: AndroidConnectionModal nests virtual resolution inside collapsed Advanced Options (default 1280x720, no 1600x720, no duplicate resource pack)', () => {
+  // Default collapsed state: Advanced Options collapsed, resolution hidden from main checklist
+  const collapsedHtml = renderToStaticMarkup(
+    createElement(modalMod.AndroidConnectionModal, baseModalProps({
+      resources: [{ name: 'FGA', label: 'FGA' }],
+      currentResourceName: 'FGA',
+    })),
+  );
 
-  assert.match(html, /data-testid="modal-advanced-toggle"[^>]*aria-expanded="false"/);
-  assert.match(html, /data-testid="virtual-resolution-row"/);
-  assert.match(html, /data-testid="virtual-resolution-select"/);
-  assert.match(html, /<option value="1280x720" selected=""/);
-  assert.match(html, /<option value="1920x1080"/);
-  assert.match(html, /<option value="auto"/);
-  assert.equal(html.includes('1600x720'), false, 'must NOT include 1600x720 bloat preset');
+  assert.match(collapsedHtml, /data-testid="modal-advanced-toggle"[^>]*aria-expanded="false"/);
+  assert.doesNotMatch(collapsedHtml, /data-testid="virtual-resolution-row"/);
+  assert.doesNotMatch(collapsedHtml, /data-testid="virtual-resolution-select"/);
   assert.equal(
-    html.includes('compatibleFocusLabel'),
+    collapsedHtml.includes('compatibleFocusLabel'),
     false,
     'compatible focus switch stays inside collapsed Advanced Options',
   );
 
+  // Expanded Advanced Options: resolution selector with 1280x720 default, 1920x1080, auto, no 1600x720, no duplicate resource pack select
+  const expandedHtml = renderToStaticMarkup(
+    createElement(modalMod.AndroidConnectionModal, baseModalProps({
+      defaultAdvancedOpen: true,
+      resources: [{ name: 'FGA', label: 'FGA' }],
+      currentResourceName: 'FGA',
+    })),
+  );
+  assert.match(expandedHtml, /data-testid="modal-advanced-toggle"[^>]*aria-expanded="true"/);
+  assert.match(expandedHtml, /data-testid="virtual-resolution-row"/);
+  assert.match(expandedHtml, /data-testid="virtual-resolution-select"/);
+  assert.match(expandedHtml, /<option value="1280x720" selected=""/);
+  assert.match(expandedHtml, /<option value="1920x1080"/);
+  assert.match(expandedHtml, /<option value="auto"/);
+  assert.equal(expandedHtml.includes('1600x720'), false, 'must NOT include 1600x720 bloat preset');
+  assert.equal(
+    expandedHtml.includes('resourcePackLabel'),
+    false,
+    'must NOT render duplicate Resource Pack dropdown inside Advanced Options',
+  );
+
   // Saved higher preset (1920x1080) is preserved
   const html1080 = renderToStaticMarkup(
-    createElement(modalMod.AndroidConnectionModal, baseModalProps({ resolution: '1920x1080' })),
+    createElement(
+      modalMod.AndroidConnectionModal,
+      baseModalProps({ resolution: '1920x1080', defaultAdvancedOpen: true }),
+    ),
   );
   assert.match(html1080, /<option value="1920x1080" selected=""/);
 
   // Saved custom resolution (2400x1080) is preserved without resetting
   const htmlCustom = renderToStaticMarkup(
-    createElement(modalMod.AndroidConnectionModal, baseModalProps({ resolution: '2400x1080' })),
+    createElement(
+      modalMod.AndroidConnectionModal,
+      baseModalProps({ resolution: '2400x1080', defaultAdvancedOpen: true }),
+    ),
   );
   assert.match(htmlCustom, /<option value="2400x1080" selected=""/);
 });
@@ -191,7 +219,6 @@ test('Item 6: AndroidRuntimeStatusPanel renders WebView reclaim switch enabled b
 test('UI compliance guardrail: modified Android UI files use only MXU semantic tokens (no hardcoded neutral colors or bg-accent text-white)', () => {
   const files = [
     'src/components/connection/AndroidConnectionModal.tsx',
-    'src/components/connection/AndroidVirtualSetup.tsx',
     'src/fgaa/AndroidRuntimeStatusPanel.tsx',
   ];
   const forbiddenPatterns = [

@@ -14,11 +14,41 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.Locale
 import kotlin.math.roundToInt
+
+/**
+ * Pure JVM-testable paused-capsule status formatter (O-P1-4).
+ * Resolves live counters/stop-after-run flags first, and during the first run (`completedRuns == 0`)
+ * localizes `activePhase` (`battle`, `ap_regen`, `navigation`, `support`, `attention`, etc.) via
+ * [OverlayStrings.phaseDisplayName] so raw snake_case code tokens never leak to the UI.
+ */
+internal object RunControlsStatusFormatter {
+    private val HIDDEN_PHASES = setOf("idle", "paused", "running")
+
+    fun formatPausedStatusSummary(s: OverlayStrings, live: OverlayLiveStatus): String? {
+        val parts = mutableListOf<String>()
+        if (live.completedRuns > 0) parts += "${s.runsLabel} ${live.completedRuns}"
+        if (live.refills > 0) parts += "${s.refillsLabel} ${live.refills}"
+        if (live.ceDrops > 0) parts += "${s.ceDropsLabel} ${live.ceDrops}"
+        if (live.stopAfterRun) {
+            parts += if (live.stopAfterRunState == StopAfterRunState.REQUESTED) {
+                s.stopAfterRunPending
+            } else {
+                s.stopAfterRunArmed
+            }
+        }
+        if (parts.isNotEmpty()) return parts.joinToString(" · ")
+        val phase = live.activePhase.trim()
+        if (phase.isNotEmpty() && phase.lowercase(Locale.ROOT) !in HIDDEN_PHASES) {
+            return s.phaseDisplayName(phase)
+        }
+        return null
+    }
+}
 
 /**
  * Pure JVM-testable event-driven polling policy for external (non-FGA) Maa pipeline tasks in [RunControls] (C6).
@@ -111,11 +141,17 @@ internal class RunControls(
     @Volatile private var panelBounds: OverlayBounds? = null
     private var pillContentView: View? = null
 
+    private data class PausedActionTile(
+        val root: LinearLayout,
+        val icon: ImageView,
+        val label: TextView,
+    )
+
     private var pauseControlView: View? = null
     private var pauseIconView: ImageView? = null
     private var runningCounterView: TextView? = null
     private var runningArmedDotView: View? = null
-    private var pausedStopAfterButton: ImageButton? = null
+    private var pausedStopAfterTile: PausedActionTile? = null
     private var pausedStatusView: TextView? = null
     private var detectingPulseAnimator: ObjectAnimator? = null
 
@@ -855,14 +891,14 @@ internal class RunControls(
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        // Dedicated leading drag grip (non-clickable drag-only area, >= 42dp height).
+        // Dedicated leading drag grip (non-clickable drag-only area, >= 46dp height to align with labeled tiles).
         val dragGrip = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(24), dp(42)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(24), dp(46)).apply {
                 marginEnd = dp(4)
             }
-            contentDescription = context.getString(R.string.controls_drag)
+            contentDescription = s.dragControls
             background = OverlayDialogKit.roundedBg(context, c.bgTertiary, 10f, c.border, 1f)
             repeat(3) { idx ->
                 addView(
@@ -880,73 +916,113 @@ internal class RunControls(
         }
         actionRow.addView(dragGrip)
 
-        fun capsuleIconButton(
+        // O-P1-4: Compact vertical icon + 2-char micro-label action tiles (>= 46dp touch target)
+        // so players never confuse "Stop after run" with "Stop now".
+        fun capsuleActionTile(
             iconRes: Int,
+            microLabel: String,
             description: String,
             fillColor: Int,
-            iconTint: Int,
+            foregroundTint: Int,
             strokeColor: Int? = null,
             onClick: () -> Unit,
-        ): ImageButton = ImageButton(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
-            contentDescription = description
-            setImageResource(iconRes)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(11), dp(11), dp(11), dp(11))
-            imageTintList = ColorStateList.valueOf(iconTint)
-            background = OverlayDialogKit.roundedBg(context, fillColor, 12f, strokeColor, 1f)
-            setOnClickListener { if (isEnabled) onClick() }
+        ): PausedActionTile {
+            val iconView = ImageView(context).apply {
+                setImageResource(iconRes)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                imageTintList = ColorStateList.valueOf(foregroundTint)
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+            }
+            val labelView = TextView(context).apply {
+                text = microLabel
+                setTextColor(foregroundTint)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                setTypeface(typeface, Typeface.BOLD)
+                includeFontPadding = false
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = dp(2)
+                }
+            }
+            val tile = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                minimumWidth = dp(46)
+                minimumHeight = dp(46)
+                setPadding(dp(6), dp(6), dp(6), dp(5))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                isClickable = true
+                isFocusable = true
+                contentDescription = description
+                background = OverlayDialogKit.roundedBg(context, fillColor, 12f, strokeColor, 1f)
+                addView(iconView)
+                addView(labelView)
+                setOnClickListener { if (isEnabled) onClick() }
+            }
+            return PausedActionTile(root = tile, icon = iconView, label = labelView)
         }
 
         // 1. Primary Resume button (click-only — NEVER drags!)
-        val resumeBtn = capsuleIconButton(
+        val resumeTile = capsuleActionTile(
             iconRes = R.drawable.fgaa_play,
+            microLabel = s.capsuleResume,
             description = s.resume,
             fillColor = c.accent,
-            iconTint = c.onAccent,
+            foregroundTint = c.onAccent,
         ) { NativeFgaBridge.togglePause() }
-        actionRow.addView(resumeBtn)
-        pauseControlView = resumeBtn
-        pauseIconView = resumeBtn
+        actionRow.addView(resumeTile.root)
+        pauseControlView = resumeTile.root
+        pauseIconView = resumeTile.icon
 
         // 2. Stop-after-run toggle (Battle mode only)
         if (live.isBattleMode) {
-            val stopAfterBtn = capsuleIconButton(
+            val stopAfterTile = capsuleActionTile(
                 iconRes = R.drawable.fgaa_stop_after,
+                microLabel = s.capsuleStopAfterRun,
                 description = if (live.stopAfterRun) s.cancelStopAfterRun else s.stopAfterRun,
                 fillColor = if (live.stopAfterRun) c.warningSoft else c.bgTertiary,
-                iconTint = if (live.stopAfterRun) c.warning else c.textSecondary,
+                foregroundTint = if (live.stopAfterRun) c.warning else c.textSecondary,
                 strokeColor = if (live.stopAfterRun) c.warning else c.border,
             ) { NativeFgaBridge.toggleStopAfterRun() }.apply {
-                (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
+                (root.layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
             }
-            pausedStopAfterButton = stopAfterBtn
-            actionRow.addView(stopAfterBtn)
+            pausedStopAfterTile = stopAfterTile
+            actionRow.addView(stopAfterTile.root)
         }
 
         // 3. Stop now button (error tinted)
-        val stopNowBtn = capsuleIconButton(
+        val stopNowTile = capsuleActionTile(
             iconRes = R.drawable.fgaa_stop,
+            microLabel = s.capsuleStop,
             description = s.stop,
             fillColor = c.errorSoft,
-            iconTint = c.error,
+            foregroundTint = c.error,
             strokeColor = OverlayColorMath.withAlpha(c.error, 115),
         ) { NativeFgaBridge.stopActiveTask() }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
+            (root.layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
         }
-        actionRow.addView(stopNowBtn)
+        actionRow.addView(stopNowTile.root)
 
         // 4. Open FGAA shortcut
-        val openAppBtn = capsuleIconButton(
+        val openAppTile = capsuleActionTile(
             iconRes = R.drawable.fgaa_open_app,
+            microLabel = s.capsuleOpenApp,
             description = s.openApp,
             fillColor = c.bgTertiary,
-            iconTint = c.textSecondary,
+            foregroundTint = c.textSecondary,
             strokeColor = c.border,
         ) { OverlayDialogKit.openMainApp(context) }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
+            (root.layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
         }
-        actionRow.addView(openAppBtn)
+        actionRow.addView(openAppTile.root)
 
         capsule.addView(actionRow)
 
@@ -1115,15 +1191,17 @@ internal class RunControls(
             }
         } else {
             val stopAfterPending = live.stopAfterRun && live.stopAfterRunState == StopAfterRunState.REQUESTED
-            pausedStopAfterButton?.apply {
-                contentDescription = when {
+            pausedStopAfterTile?.apply {
+                root.contentDescription = when {
                     stopAfterPending -> s.stopAfterRunPending
                     live.stopAfterRun -> s.cancelStopAfterRun
                     else -> s.stopAfterRun
                 }
-                alpha = if (stopAfterPending) 0.78f else 1f
-                imageTintList = ColorStateList.valueOf(if (live.stopAfterRun) c.warning else c.textSecondary)
-                background = OverlayDialogKit.roundedBg(
+                root.alpha = if (stopAfterPending) 0.78f else 1f
+                val fg = if (live.stopAfterRun) c.warning else c.textSecondary
+                icon.imageTintList = ColorStateList.valueOf(fg)
+                label.setTextColor(fg)
+                root.background = OverlayDialogKit.roundedBg(
                     context = context,
                     fillColor = if (live.stopAfterRun) c.warningSoft else c.bgTertiary,
                     radiusDp = 12f,
@@ -1167,25 +1245,8 @@ internal class RunControls(
         updateBoundsSnapshot(v)
     }
 
-    private fun formatPausedStatusSummary(s: OverlayStrings, live: OverlayLiveStatus): String? {
-        val parts = mutableListOf<String>()
-        if (live.completedRuns > 0) parts += "${s.runsLabel} ${live.completedRuns}"
-        if (live.refills > 0) parts += "${s.refillsLabel} ${live.refills}"
-        if (live.ceDrops > 0) parts += "${s.ceDropsLabel} ${live.ceDrops}"
-        if (live.stopAfterRun) {
-            parts += if (live.stopAfterRunState == StopAfterRunState.REQUESTED) {
-                s.stopAfterRunPending
-            } else {
-                s.stopAfterRunArmed
-            }
-        }
-        if (parts.isNotEmpty()) return parts.joinToString(" · ")
-        val phase = live.activePhase.trim()
-        if (phase.isNotEmpty() && phase !in setOf("idle", "paused", "running")) {
-            return s.modeDisplayName(phase)
-        }
-        return null
-    }
+    private fun formatPausedStatusSummary(s: OverlayStrings, live: OverlayLiveStatus): String? =
+        RunControlsStatusFormatter.formatPausedStatusSummary(s, live)
 
     private fun ensureRestingPositionLoaded(screenWidth: Int, screenHeight: Int) {
         val suffix = OverlayPositionPolicy.orientationSuffix(screenWidth, screenHeight)
@@ -1226,7 +1287,7 @@ internal class RunControls(
         pauseIconView = null
         runningCounterView = null
         runningArmedDotView = null
-        pausedStopAfterButton = null
+        pausedStopAfterTile = null
         pausedStatusView = null
     }
 

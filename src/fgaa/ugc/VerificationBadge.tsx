@@ -219,32 +219,7 @@ export function VerificationBadge({
             <StatusIcon status={status} size={14} />
             <span>{t(visual.labelKey)}</span>
           </span>
-          {proof && (
-            <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-mono tabular-nums text-text-secondary">
-              {t('ugc.verification.profileLabel', { profile: proof.profile })}
-              {' · '}
-              {t('ugc.verification.sampleCount', { count: proof.sampleCount })}
-            </span>
-          )}
         </div>
-        {verification && (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono tabular-nums text-text-muted">
-            {verification.chaldeaDataVersion && (
-              <span>
-                {t('ugc.verification.dataVersionLabel', {
-                  version: verification.chaldeaDataVersion,
-                })}
-              </span>
-            )}
-            {verification.capabilityVersion && (
-              <span>
-                · {t('ugc.verification.capabilityVersionLabel', {
-                  version: verification.capabilityVersion,
-                })}
-              </span>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Mismatch fraud alert */}
@@ -444,6 +419,41 @@ export function VerificationBadge({
         >
           {t('ugc.verification.verifyError', { message: verifyError })}
         </div>
+      )}
+
+      {/* Technical verification details folded by default */}
+      {(proof || verification?.chaldeaDataVersion || verification?.capabilityVersion) && (
+        <details
+          data-testid="ugc-verification-tech-details"
+          className="rounded-lg border border-border/70 bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] text-text-secondary"
+        >
+          <summary className="cursor-pointer select-none font-medium text-text-secondary hover:text-text-primary">
+            {t('ugc.verification.detailsToggle')}
+          </summary>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono tabular-nums text-[11px] text-text-muted">
+            {proof && (
+              <span>
+                {t('ugc.verification.profileLabel', { profile: proof.profile })}
+                {' · '}
+                {t('ugc.verification.sampleCount', { count: proof.sampleCount })}
+              </span>
+            )}
+            {verification?.chaldeaDataVersion && (
+              <span>
+                {t('ugc.verification.dataVersionLabel', {
+                  version: verification.chaldeaDataVersion,
+                })}
+              </span>
+            )}
+            {verification?.capabilityVersion && (
+              <span>
+                {t('ugc.verification.capabilityVersionLabel', {
+                  version: verification.capabilityVersion,
+                })}
+              </span>
+            )}
+          </div>
+        </details>
       )}
 
       {/* Action buttons */}

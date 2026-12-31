@@ -1,5 +1,5 @@
 import type { ProjectInterface, SelectedTask } from '@/types/interface';
-import type { BattleEntry, BattleLibrary } from './battleLibrary';
+import type { BattleEntry, BattleLibrary, FgaConfig } from './battleLibrary';
 import { readChaldeaConfig } from './chaldeaConfig';
 import { inspectConfigConditionalBattle } from './conditionalBattleSummary';
 import {
@@ -24,6 +24,19 @@ const RUST_MAX_OVERLAY_LAUNCHERS = 2000;
 const RUST_MAX_OVERLAY_PIPELINE_BYTES = 16 * 1024 * 1024;
 const MAX_REPORTED_WARNINGS = 20;
 
+export interface OverlayServantAscensionUi {
+  label: string;
+  noneLabel: string;
+  redirectLabel: string;
+  performLabel: string;
+  duplicateHint?: string;
+}
+
+export interface OverlayCeBombRarityUi {
+  star1Label: string;
+  star2Label: string;
+}
+
 export interface OverlayLauncherField {
   key: string;
   label: string;
@@ -32,6 +45,8 @@ export interface OverlayLauncherField {
   min?: number;
   max?: number;
   choices?: { value: string; label: string }[];
+  ascensionUi?: OverlayServantAscensionUi;
+  ceBombRarityUi?: OverlayCeBombRarityUi;
 }
 
 export interface OverlayLauncherTemplate {
@@ -124,22 +139,274 @@ function nonEmptyLabel(translated: string | undefined, fallback: string): string
   return clean.length > 0 ? truncateText(clean, 240, 240) : truncateText(fallback, 240, 240);
 }
 
+/**
+ * Compact 5-locale short labels for overlay AP refill chips (O-P0-1) mapped from the
+ * full `tasks.refill.*` locale strings so 5 standard choices fit on one landscape row.
+ */
+const OVERLAY_REFILL_SHORT_LABEL_BY_VERBOSE: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  none: {
+    不补充: '不吃',
+    不補充: '不吃',
+    None: 'None',
+    回復しない: 'なし',
+    '회복 안 함': '안 함',
+  },
+  Copper: {
+    赤铜苹果: '赤铜',
+    赤銅果實: '赤銅',
+    'Copper apple': 'Copper',
+    赤銅の果実: '赤銅',
+    '적동색 과일': '적동',
+  },
+  Bronze: {
+    青铜苹果: '青铜',
+    青銅果實: '青銅',
+    'Bronze apple': 'Bronze',
+    青銅の果実: '青銅',
+    '청동색 과일': '청동',
+  },
+  Silver: {
+    白银苹果: '银果',
+    白銀果實: '銀果',
+    'Silver apple': 'Silver',
+    白銀の果実: '銀果',
+    '백은색 과일': '백은',
+  },
+  Gold: {
+    黄金苹果: '金果',
+    黃金果實: '金果',
+    'Gold apple': 'Gold',
+    黄金の果実: '金果',
+    '황금색 과일': '황금',
+  },
+  SQ: {
+    圣晶石: '圣晶石',
+    聖晶石: '聖晶石',
+    'Saint Quartz': 'SQ',
+    성정석: '성정석',
+  },
+};
+
+export function resolveOverlayRefillShortLabel(resource: string, translatedLabel: string): string {
+  const clean = translatedLabel.trim();
+  const mapped = OVERLAY_REFILL_SHORT_LABEL_BY_VERBOSE[resource]?.[clean];
+  return mapped ?? nonEmptyLabel(clean, resource);
+}
+
+/**
+ * Plain-language 5-locale labels for overlay Lottery / PresentBox gold ember limits (H-P1-5)
+ * and CE bomb target rarity (O-P2-1/O-P2-3), mapped from legacy `tasks.*` strings in `fgaa-*.ts`.
+ */
+const OVERLAY_FIELD_LABEL_BY_VERBOSE: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  max_gold_ember_set_size: {
+    每组金种火数量上限: '单格最多领几张金种火',
+    每組金種火數量上限: '單格最多領幾張金種火',
+    'Maximum gold ember stack': 'Max gold embers per slot',
+    '金種火 1 枠あたりの最大数': '1枠の金種火の最大受取数',
+    '금종화 묶음당 최대 수량': '한 칸당 최대 금종화 수',
+  },
+  max_gold_ember_total_count: {
+    金种火总数上限: '总共最多领几张金种火',
+    金種火總數上限: '總共最多領幾張金種火',
+    'Maximum total gold embers': 'Max total gold embers',
+    '金種火の合計上限数': '金種火の合計最大受取数',
+    '금종화 총 수량 상한': '총 최대 금종화 수량',
+  },
+  ce_bomb_target_rarity: {
+    礼装炸弹目标星级: '目标礼装星级',
+    禮裝炸彈目標星級: '目標禮裝星級',
+  },
+};
+
+export function resolveOverlayFieldLabel(key: string, translatedLabel: string): string {
+  const clean = translatedLabel.trim();
+  const mapped = OVERLAY_FIELD_LABEL_BY_VERBOSE[key]?.[clean];
+  return mapped ?? nonEmptyLabel(clean, key);
+}
+
+/**
+ * Colloquial 5-locale mode labels unified with Android cold-start `strings.xml` and
+ * `overlayAppearance.ts` (O-P2-3), avoiding cold-start-to-sync terminology jumps.
+ */
+const OVERLAY_MODE_LABEL_BY_VERBOSE: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  CEBomb: {
+    制作礼装炸弹: '礼装搓丸子',
+    製作禮裝炸彈: '禮裝搓丸子',
+  },
+};
+
+export function resolveOverlayModeLabel(mode: string, translatedLabel: string): string {
+  const clean = translatedLabel.trim();
+  const mapped = OVERLAY_MODE_LABEL_BY_VERBOSE[mode]?.[clean];
+  return mapped ?? nonEmptyLabel(clean, mode);
+}
+
+/**
+ * 5-locale dual-pill labels (`1★ CE` / `2★ CE`) for `ce_bomb_target_rarity` (O-P2-1),
+ * inferred from `tasks.ce_bomb_target_rarity` while preserving integer `1` / `2` wire schema.
+ */
+const OVERLAY_CE_BOMB_RARITY_UI_BY_LABEL: Readonly<Record<string, OverlayCeBombRarityUi>> = {
+  礼装炸弹目标星级: { star1Label: '1★ 礼装', star2Label: '2★ 礼装' },
+  目标礼装星级: { star1Label: '1★ 礼装', star2Label: '2★ 礼装' },
+  禮裝炸彈目標星級: { star1Label: '1★ 禮裝', star2Label: '2★ 禮裝' },
+  目標禮裝星級: { star1Label: '1★ 禮裝', star2Label: '2★ 禮裝' },
+  'CE bomb target rarity': { star1Label: '1★ CE', star2Label: '2★ CE' },
+  礼装経験値カード作成の目標レアリティ: { star1Label: '★1 礼装', star2Label: '★2 礼装' },
+  '예장 폭탄 목표 레어도': { star1Label: '1★ 예장', star2Label: '2★ 예장' },
+};
+
+export function resolveOverlayCeBombRarityUi(
+  rawLabel: string,
+  translate: OverlayLauncherTranslate,
+): OverlayCeBombRarityUi {
+  const inferred = OVERLAY_CE_BOMB_RARITY_UI_BY_LABEL[rawLabel.trim()] ?? {
+    star1Label: '1★ CE',
+    star2Label: '2★ CE',
+  };
+  return {
+    star1Label: truncateText(
+      formatText(translate, 'overlay.ceBombRarity1', inferred.star1Label),
+      80,
+      160,
+    ),
+    star2Label: truncateText(
+      formatText(translate, 'overlay.ceBombRarity2', inferred.star2Label),
+      80,
+      160,
+    ),
+  };
+}
+
+/**
+ * Mirrors engine `BattlePreferences.materials` precedence:
+ * - Explicit `fgaa_chaldea.itemIds` (even empty `[]`) overrides legacy `battle_config_mat`.
+ * - Otherwise checks non-empty legacy `battle_config_mat` entries.
+ */
+export function hasTrackedMaterials(data: FgaConfig): boolean {
+  const chaldea = readChaldeaConfig(data);
+  if (chaldea.kind === 'ready' && Array.isArray(chaldea.value.itemIds)) {
+    return chaldea.value.itemIds.length > 0;
+  }
+  return (
+    Array.isArray(data.battle_config_mat) &&
+    data.battle_config_mat.some((item) => typeof item === 'string' && item.trim().length > 0)
+  );
+}
+
+const OVERLAY_HIDDEN_FIELDS = new Set([
+  'battle_config',
+  'navigate_quest',
+  'level_target_servant_id',
+  'level_target_servant_name',
+  'level_target_level',
+  'level_perform_servant_grail',
+  'level_max_grails',
+  'fp_target_servant_id',
+  'fp_target_servant_name',
+  'fp_servant_target_level',
+  'fp_servant_ascension_mode',
+  'fp_servant_grail_mode',
+  'fp_servant_max_grails',
+  'fp_ce_bomb_include_exp',
+  'fp_ce_bomb_auto_lock',
+  'fp_override_auto_burn',
+  'fp_auto_burn_ce_rarities',
+  'fp_auto_burn_servant_rarities',
+  'fp_auto_burn_exp_rarities',
+]);
+
 function buildFieldsForMode(
+  mode: string,
   defaults: Record<string, string | number | boolean>,
   globals: GlobalSettings,
   translate: OverlayLauncherTranslate,
+  options?: { includeMaterialLimit?: boolean },
 ): OverlayLauncherField[] {
+  const includeMaterialLimit = options?.includeMaterialLimit ?? true;
   return Object.entries(defaults).flatMap<OverlayLauncherField>(([key, value]) => {
-    if (key === 'battle_config' || key === 'navigate_quest') return [];
+    if (OVERLAY_HIDDEN_FIELDS.has(key)) return [];
+    if (
+      mode === 'Battle' &&
+      !includeMaterialLimit &&
+      (key === 'should_limit_mats' || key === 'limit_mats')
+    ) {
+      return [];
+    }
+    const rawLabel = nonEmptyLabel(translate(`tasks.${key}`, key), key);
     const base = {
       key,
-      label: nonEmptyLabel(translate(`tasks.${key}`, key), key),
+      label: resolveOverlayFieldLabel(key, rawLabel),
       value,
     };
-    if (typeof value === 'boolean') return [{ ...base, kind: 'boolean' as const }];
+    if (typeof value === 'boolean') {
+      if (mode === 'ServantLevel' && key === 'level_redirect_servant_ascension') {
+        return [
+          {
+            ...base,
+            kind: 'boolean' as const,
+            ascensionUi: {
+              label: truncateText(
+                formatText(translate, 'servantAscension.label', 'Max-level Ascension'),
+                240,
+                240,
+              ),
+              noneLabel: truncateText(
+                formatText(translate, 'servantAscension.modes.none', 'Do nothing'),
+                80,
+                160,
+              ),
+              redirectLabel: truncateText(
+                formatText(translate, 'servantAscension.modes.redirect', 'Go to screen'),
+                80,
+                160,
+              ),
+              performLabel: truncateText(
+                formatText(translate, 'servantAscension.modes.perform', 'Auto ascend'),
+                80,
+                160,
+              ),
+              duplicateHint: truncateText(
+                formatText(
+                  translate,
+                  'tasks.duplicateAscension',
+                  'Ascension of duplicate Servants is not supported.',
+                ),
+                240,
+                240,
+              ),
+            },
+          },
+        ];
+      }
+      return [{ ...base, kind: 'boolean' as const }];
+    }
     if (typeof value === 'number') {
       const [min, max] = parameterBounds(key);
+      if ((mode === 'CEBomb' && key === 'ce_bomb_target_rarity') || (mode === 'FP' && key === 'fp_ce_bomb_target_rarity')) {
+        return [
+          {
+            ...base,
+            kind: 'number' as const,
+            min,
+            max,
+            ceBombRarityUi: resolveOverlayCeBombRarityUi(rawLabel, translate),
+          },
+        ];
+      }
       return [{ ...base, kind: 'number' as const, min, max }];
+    }
+    if (key === 'fp_servant_ascension_mode' || key === 'fp_servant_grail_mode') {
+      const prefix = key === 'fp_servant_grail_mode' ? 'servantGrail.modes' : 'servantAscension.modes';
+      return [
+        {
+          ...base,
+          kind: 'choice' as const,
+          choices: (['none', 'redirect', 'perform'] as const).map((choice) => ({
+            value: choice,
+            label: nonEmptyLabel(translate(`${prefix}.${choice}`, choice), choice),
+          })),
+        },
+      ];
     }
     return [
       {
@@ -149,7 +416,10 @@ function buildFieldsForMode(
           .filter((resource) => resource !== 'SQ' || !globals.hide_sq_in_ap_resources)
           .map((resource) => ({
             value: resource,
-            label: nonEmptyLabel(translate(`tasks.refill.${resource}`, resource), resource),
+            label: resolveOverlayRefillShortLabel(
+              resource,
+              nonEmptyLabel(translate(`tasks.refill.${resource}`, resource), resource),
+            ),
           })),
       },
     ];
@@ -157,6 +427,7 @@ function buildFieldsForMode(
 }
 
 const NON_BATTLE_MODE_DESC_FALLBACKS: Record<string, string> = {
+  ClaimMailbox: 'Claim regular Present Box gifts from Home',
   FP: 'Auto-summon Friend Points',
   Lottery: 'Auto-roll event lottery boxes',
   PresentBox: 'Collect embers from Present Box',
@@ -168,6 +439,7 @@ const NON_BATTLE_MODE_DESC_FALLBACKS: Record<string, string> = {
 interface PreparedBattleMeta {
   entry: BattleEntry;
   explicitServer: string | null;
+  hasTrackedMaterials: boolean;
   label: string;
   subtitle?: string;
   badges?: string[];
@@ -188,14 +460,11 @@ function serverMatchesConfig(explicitServer: string | null, server: string): boo
 
 function prepareBattleMeta(
   entry: BattleEntry,
-  battleModeLabel: string,
   translate: OverlayLauncherTranslate,
 ): PreparedBattleMeta {
   const data = entry.data;
   const label = String(data.autoskill_name || entry.id);
   const badges: string[] = [];
-
-  if (battleModeLabel) badges.push(battleModeLabel);
 
   const cond = inspectConfigConditionalBattle(data);
   if (cond.status === 'ready' && cond.turnCount > 0) {
@@ -241,15 +510,14 @@ function prepareBattleMeta(
   let subtitle: string | undefined;
   if (noteLine) {
     subtitle = truncateText(noteLine, 80);
-  } else if (partyText && battleModeLabel) {
-    subtitle = truncateText(`${battleModeLabel} · ${partyText}`, 80);
-  } else if (battleModeLabel) {
-    subtitle = truncateText(battleModeLabel, 80);
+  } else if (partyText) {
+    subtitle = truncateText(partyText, 80);
   }
 
   return {
     entry,
     explicitServer: explicitConfigServer(entry),
+    hasTrackedMaterials: hasTrackedMaterials(data),
     label,
     subtitle,
     badges: dedupeBadges(badges),
@@ -324,12 +592,21 @@ export function collectOverlayLaunchersWithReport(
   };
 
   const fieldsCache = new Map<string, OverlayLauncherField[]>();
-  const getFieldsFor = (server: string, mode: string): OverlayLauncherField[] => {
-    const cacheKey = `${server}::${mode}`;
+  const getFieldsFor = (
+    server: string,
+    mode: string,
+    includeMaterialLimit = true,
+  ): OverlayLauncherField[] => {
+    const matKey = mode === 'Battle' ? (includeMaterialLimit ? 'mats' : 'nomats') : 'default';
+    const cacheKey = `${server}::${mode}::${matKey}`;
     let cached = fieldsCache.get(cacheKey);
     if (!cached) {
       const defaults = launcherDefaults[mode];
-      cached = defaults ? buildFieldsForMode(defaults, getResolvedGlobals(server), translate) : [];
+      cached = defaults
+        ? buildFieldsForMode(mode, defaults, getResolvedGlobals(server), translate, {
+            includeMaterialLimit,
+          })
+        : [];
       fieldsCache.set(cacheKey, cached);
     }
     return cached;
@@ -381,7 +658,7 @@ export function collectOverlayLaunchersWithReport(
         id,
         mode,
         server,
-        label: nonEmptyLabel(translate(`tasks.modes.${mode}`, mode), mode),
+        label: resolveOverlayModeLabel(mode, nonEmptyLabel(translate(`tasks.modes.${mode}`, mode), mode)),
         pipelineOverride,
         fields: getFieldsFor(server, mode),
       };
@@ -407,9 +684,8 @@ export function collectOverlayLaunchersWithReport(
     };
   }
 
-  const battleModeLabel = nonEmptyLabel(translate('tasks.modes.Battle', 'Battle'), 'Battle');
   const preparedEntries = library.entries.map((entry) =>
-    prepareBattleMeta(entry, battleModeLabel, translate),
+    prepareBattleMeta(entry, translate),
   );
 
   // Build prioritized server tiers to prevent 7-servers × N-configs cartesian blowup:
@@ -485,7 +761,7 @@ export function collectOverlayLaunchersWithReport(
       server,
       label: nonEmptyLabel(meta.label, meta.entry.id),
       pipelineOverride,
-      fields: getFieldsFor(server, 'Battle'),
+      fields: getFieldsFor(server, 'Battle', meta.hasTrackedMaterials),
     };
     if (meta.subtitle) template.subtitle = truncateText(meta.subtitle, 1000, 1000);
     if (meta.badges) template.badges = meta.badges;

@@ -90,6 +90,7 @@ impl LauncherTemplate {
                     | "FP"
                     | "Lottery"
                     | "PresentBox"
+                    | "ClaimMailbox"
                     | "CEBomb"
                     | "ServantLevel"
                     | "SupportImageMaker"

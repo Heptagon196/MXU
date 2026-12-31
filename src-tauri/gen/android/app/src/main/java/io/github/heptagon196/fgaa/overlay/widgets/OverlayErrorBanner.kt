@@ -103,6 +103,10 @@ internal object OverlayErrorBanner {
         return banner
     }
 
+    /** Resolves the explicit confirmation toggle action label (falling back to title only if blank — O-P1-2). */
+    internal fun resolveConfirmLabel(confirmLabel: String, fallbackTitle: String): String =
+        confirmLabel.trim().ifEmpty { fallbackTitle }
+
     /**
      * Explicit opt-in confirmation warning banner used for:
      * - Saint Quartz AP refill confirmation (Astra P1 #10)
@@ -113,6 +117,7 @@ internal object OverlayErrorBanner {
         appearance: OverlayAppearanceSnapshot,
         title: String,
         warningText: String,
+        confirmLabel: String,
         initialConfirmed: Boolean,
         enabled: Boolean = true,
         onConfirmedChanged: (Boolean) -> Unit,
@@ -154,7 +159,7 @@ internal object OverlayErrorBanner {
         val toggle = OverlayToggle.compactToggleRow(
             context = context,
             appearance = appearance,
-            label = title,
+            label = resolveConfirmLabel(confirmLabel, title),
             initialChecked = initialConfirmed,
             compactDensity = true,
             onChanged = onConfirmedChanged,

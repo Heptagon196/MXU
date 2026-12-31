@@ -305,6 +305,7 @@ async function switchDesktopTheme(page: Page, target: 'light' | 'dark') {
 }
 
 async function assertUpgradedCardPickPanelVisible(container: ReturnType<Page['locator']>) {
+  await expect(container.getByTestId('card-pick-color-chain-group').first()).toBeVisible();
   for (const label of ['红卡', '蓝卡', '绿卡']) {
     await expect(container.getByRole('button', { name: label, exact: true }).first()).toBeVisible();
   }
@@ -312,6 +313,13 @@ async function assertUpgradedCardPickPanelVisible(container: ReturnType<Page['lo
   for (const legacyLabel of ['非红卡', '非蓝卡', '非绿卡']) {
     await expect(container.getByRole('button', { name: legacyLabel, exact: true })).toHaveCount(0);
   }
+  // B-P1-5: Advanced card-pick conditions start collapsed by default; expand before verifying controls
+  const advToggle = container.getByTestId('card-pick-advanced-toggle').first();
+  await expect(advToggle).toBeVisible();
+  if ((await advToggle.getAttribute('aria-expanded')) !== 'true') {
+    await advToggle.click();
+  }
+  await expect(advToggle).toHaveAttribute('aria-expanded', 'true');
   // Per-slot minCritRate slider, requireEffective & avoidResist toggles
   const critSlider = container.getByLabel('第 1 张 最低暴击率').first();
   await expect(critSlider).toBeVisible();
@@ -446,9 +454,8 @@ test.describe('Ultra-Compact Inline Chip-Tree, Cross-Fork Converge & Exit-Wave B
     const stageConvergeBtn = stageDialog.getByTestId('stage-converge-btn');
     await expect(stageAddBranchBtn).toBeVisible();
     await expect(stageAddBranchBtn).toContainText('添加分支');
-    await expect(stageConvergeBtn).toBeVisible();
-    await expect(stageConvergeBtn).toContainText('收束分支');
-    await expect(stageConvergeBtn).toBeDisabled();
+    // B-P1-1: Converge button is hidden until >= 2 branches exist in the active turn
+    await expect(stageConvergeBtn).toHaveCount(0);
     await expect(stageDialog.getByTestId('stage-card-selection-btn')).toHaveCount(0);
 
     // Change stage-total-waves-select from default 3 -> 5 (dynamically drives maxWaves!)
@@ -491,8 +498,11 @@ test.describe('Ultra-Compact Inline Chip-Tree, Cross-Fork Converge & Exit-Wave B
     // (b) 敌方阵容 -> 剩余敌人数 (0..12 slider) & 场上敌人数
     // (c) 当前手牌 -> 0..5 slider with ZERO redundant numeric quick buttons
     const rule1Formula = routerModal.getByRole('group', { name: '条件逻辑表达式' }).first();
-    await rule1Formula.getByRole('button', { name: /前排 #1/ }).first().click();
     const atomEditor = routerModal.getByTestId('conditional-atom-editor');
+    // B-P1-5: Desktop split BranchRouterModal auto-expands the first rule's atom editor by default
+    if (!(await atomEditor.isVisible())) {
+      await rule1Formula.getByRole('button', { name: /前排 #1/ }).first().click();
+    }
     await expect(atomEditor).toBeVisible();
 
     // Check 战斗进度 (当前战斗面 slider max === 5, 战斗总面数 visible)
@@ -547,6 +557,8 @@ test.describe('Ultra-Compact Inline Chip-Tree, Cross-Fork Converge & Exit-Wave B
     await expect(stageDialog.getByTestId('stage-fork-bar')).toHaveCount(0);
     await expect(stageDialog.getByTestId('tree-drill-up-btn')).toHaveCount(0);
     await expect(stageDialog.getByTestId('tree-converge-btn')).toHaveCount(0);
+    await expect(stageConvergeBtn).toBeVisible();
+    await expect(stageConvergeBtn).toContainText('收束分支');
     await expect(stageConvergeBtn).toBeEnabled();
 
     const outerForkChip = treeTimeline.getByTestId('tree-fork-chip').first();
@@ -643,9 +655,13 @@ test.describe('Ultra-Compact Inline Chip-Tree, Cross-Fork Converge & Exit-Wave B
     await expect(colorChainSelect.locator('option[value="quick"]')).toHaveText('绿卡');
     await expect(pickAtomEditor.getByRole('button', { name: '是', exact: true })).toBeVisible();
 
-    // Switch back to critCards (80% minCritRate) & set rule chainGoal = brave_chain for screenshot
+    // Switch back to critCards (80% minCritRate) & expand rule advanced conditions to set chainGoal = brave_chain
     await pickAttrSelect.selectOption('critCards');
     await pickAtomEditor.getByLabel('最低暴击率').fill('80');
+    const modalAdvToggle = cardPickModal.getByTestId('card-pick-advanced-toggle').first();
+    if ((await modalAdvToggle.getAttribute('aria-expanded')) !== 'true') {
+      await modalAdvToggle.click();
+    }
     await cardPickModal.getByLabel('连携目标').first().selectOption('brave_chain');
 
     await assertSplitPaneSideBySide(cardPickModal, 'Desktop Dark CardPickProgramModal');
@@ -965,7 +981,8 @@ test.describe('Ultra-Compact Inline Chip-Tree, Cross-Fork Converge & Exit-Wave B
     await expect(stageDialog).toBeVisible();
     await expect(stageDialog.getByTestId('stage-card-selection-btn')).toHaveCount(0);
     await expect(stageDialog.getByTestId('stage-flow-control-btn')).toBeVisible();
-    await expect(stageDialog.getByTestId('stage-converge-btn')).toBeVisible();
+    // B-P1-1: Converge button is hidden until >= 2 branches exist
+    await expect(stageDialog.getByTestId('stage-converge-btn')).toHaveCount(0);
 
     // Insert 2-branch fork -> add skill a & Attack (nextWave -> 出 W2) in 分支 1 -> skill d in 分支 2 -> converge
     await stageDialog.getByTestId('stage-flow-control-btn').click();
@@ -975,6 +992,7 @@ test.describe('Ultra-Compact Inline Chip-Tree, Cross-Fork Converge & Exit-Wave B
     await assertNoHorizontalOverflow(page, 'Android Landscape BranchRouterModal', 'branch-router-modal');
     await routerModal.getByRole('button', { name: '插入分支到当前位置', exact: true }).click();
     await expect(routerModal).toHaveCount(0);
+    await expect(stageDialog.getByTestId('stage-converge-btn')).toBeVisible();
 
     const treeTimeline = stageDialog.getByTestId('stage-tree-timeline');
     await expect(treeTimeline).toBeVisible();

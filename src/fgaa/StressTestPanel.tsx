@@ -5,12 +5,16 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Info,
   Loader2,
   Pause,
   Play,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Wand2,
@@ -58,6 +62,8 @@ export interface StressTestPanelProps {
   chaldeaDataVersion?: string | number;
   onReplayCounterexample?: (highlight: CounterexampleHighlight) => void;
   onApplyConditionalBattle?: (nextPlan: ConditionalBattlePlan) => void;
+  initialReport?: StressReport | null;
+  defaultSynthConstraintsOpen?: boolean;
 }
 
 const PROFILES: readonly StressTestProfile[] = ['fast', 'standard', 'exhaustive'];
@@ -94,6 +100,8 @@ export function StressTestPanel({
   chaldeaDataVersion = 0,
   onReplayCounterexample,
   onApplyConditionalBattle,
+  initialReport = null,
+  defaultSynthConstraintsOpen = false,
 }: StressTestPanelProps) {
   const { t } = useTranslation('fgaa');
   const isAndroid = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
@@ -105,7 +113,7 @@ export function StressTestPanel({
 
   const [runState, setRunState] = useState<'idle' | 'running' | 'paused'>('idle');
   const [progress, setProgress] = useState<StressProgressUpdate | null>(null);
-  const [report, setReport] = useState<StressReport | null>(null);
+  const [report, setReport] = useState<StressReport | null>(initialReport);
   const [loadedFromCache, setLoadedFromCache] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
 
@@ -120,6 +128,7 @@ export function StressTestPanel({
   const [allowMasterShuffle, setAllowMasterShuffle] = useState(false);
   const [allowFollowupTurn, setAllowFollowupTurn] = useState(false);
   const [p0Only, setP0Only] = useState(true);
+  const [synthConstraintsOpen, setSynthConstraintsOpen] = useState(defaultSynthConstraintsOpen);
   const [synthBusy, setSynthBusy] = useState(false);
   const [synthError, setSynthError] = useState<string | null>(null);
   const [synthResult, setSynthResult] = useState<GuardSynthesisResult | null>(null);
@@ -663,12 +672,21 @@ export function StressTestPanel({
             </div>
           </div>
 
-          <div className="font-mono tabular-nums text-[11px] text-text-muted break-words">
-            {t('stressTest.kpi.scenariosMeta', {
+          <div
+            data-testid="stress-scenarios-meta"
+            title={t('stressTest.kpi.scenariosMetaTooltip', {
               total: report.totalScenarios.toLocaleString(),
               unique: report.uniqueKernelExecutions.toLocaleString(),
               elapsed: Math.round(report.elapsedMs).toLocaleString(),
             })}
+            className="inline-flex items-center gap-1.5 font-mono tabular-nums text-[11px] text-text-muted"
+          >
+            <span>
+              {t('stressTest.kpi.scenariosSummary', {
+                total: report.totalScenarios.toLocaleString(),
+              })}
+            </span>
+            <Info size={12} className="shrink-0 opacity-75" aria-hidden="true" />
           </div>
 
           {/* Failure Pareto Bar List */}
@@ -773,99 +791,135 @@ export function StressTestPanel({
             )}
           </div>
 
-          {/* Bottom Auto-Synthesize Guard Tree Footer (P4-1b) */}
-          <div
-            data-testid="stress-synth-section"
-            className="rounded-xl border border-border bg-bg-primary/60 p-3.5 space-y-3"
-          >
-            <div className="flex items-start gap-2">
-              <Wand2 size={16} className="mt-0.5 shrink-0 text-accent" aria-hidden="true" />
-              <div className="min-w-0">
-                <h4 className="text-xs font-semibold text-text-primary">
-                  {t('stressTest.synth.title')}
-                </h4>
-                <p className="mt-0.5 text-xs text-text-secondary break-words">
-                  {t('stressTest.synth.subtitle')}
-                </p>
+          {/* Bottom Auto-Synthesize Guard Tree Footer (only shown when failures exist; constraints collapsed by default) */}
+          {report.failureClusters.length > 0 && (
+            <div
+              data-testid="stress-synth-section"
+              className="rounded-xl border border-border bg-bg-primary/60 p-3.5 space-y-3"
+            >
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="flex min-w-0 items-start gap-2">
+                  <Wand2 size={16} className="mt-0.5 shrink-0 text-accent" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <h4 className="text-xs font-semibold text-text-primary">
+                      {t('stressTest.synth.title')}
+                    </h4>
+                    <p className="mt-0.5 text-xs text-text-secondary break-words">
+                      {t('stressTest.synth.subtitle')}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="stress-synth-run-btn"
+                  disabled={synthBusy || runState === 'running'}
+                  onClick={() => void handleSynthesize()}
+                  className={`inline-flex min-h-[40px]! sm:min-h-[34px]! shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 ${STRESS_ACCENT_BTN}`}
+                >
+                  {synthBusy ? (
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles size={14} aria-hidden="true" />
+                  )}
+                  <span>
+                    {synthBusy
+                      ? t('stressTest.actions.synthesizing')
+                      : t('stressTest.actions.synthesize')}
+                  </span>
+                </button>
               </div>
-            </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <label className="inline-flex min-h-[40px] sm:min-h-[28px] cursor-pointer items-center gap-2 text-xs text-text-primary">
-                <CheckboxInput
-                  data-testid="synth-constraint-unused-skills"
-                  checked={allowUnusedSkills}
-                  onChange={(e) => setAllowUnusedSkills(e.target.checked)}
-                />
-                <span className="min-w-0 break-words">
-                  {t('stressTest.synth.constraints.allowUnusedSkills')}
-                </span>
-              </label>
+              <div className="overflow-hidden rounded-xl border border-border bg-bg-secondary/60">
+                <button
+                  type="button"
+                  data-testid="stress-synth-constraints-toggle"
+                  aria-expanded={synthConstraintsOpen}
+                  onClick={() => setSynthConstraintsOpen((prev) => !prev)}
+                  className="flex min-h-[40px] sm:min-h-[34px] w-full items-center justify-between gap-2 px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                >
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <SlidersHorizontal size={13} className="shrink-0" aria-hidden="true" />
+                    <span className="truncate">{t('stressTest.synth.customScopeToggle')}</span>
+                    <span className="rounded-full bg-bg-tertiary px-2 py-0.5 font-mono text-[11px] tabular-nums text-text-muted">
+                      {t('stressTest.synth.customScopeCount', {
+                        count:
+                          Number(allowUnusedSkills) +
+                          Number(allowMasterShuffle) +
+                          Number(allowFollowupTurn) +
+                          Number(p0Only),
+                      })}
+                    </span>
+                  </span>
+                  {synthConstraintsOpen ? (
+                    <ChevronDown size={14} className="shrink-0" aria-hidden="true" />
+                  ) : (
+                    <ChevronRight size={14} className="shrink-0" aria-hidden="true" />
+                  )}
+                </button>
 
-              <label className="inline-flex min-h-[40px] sm:min-h-[28px] cursor-pointer items-center gap-2 text-xs text-text-primary">
-                <CheckboxInput
-                  data-testid="synth-constraint-master-shuffle"
-                  checked={allowMasterShuffle}
-                  onChange={(e) => setAllowMasterShuffle(e.target.checked)}
-                />
-                <span className="min-w-0 break-words">
-                  {t('stressTest.synth.constraints.allowMasterShuffle')}
-                </span>
-              </label>
+                {synthConstraintsOpen && (
+                  <div
+                    data-testid="stress-synth-constraints-panel"
+                    className="grid grid-cols-1 gap-2 border-t border-border px-3 py-2.5 sm:grid-cols-2"
+                  >
+                    <label className="inline-flex min-h-[40px] sm:min-h-[28px] cursor-pointer items-center gap-2 text-xs text-text-primary">
+                      <CheckboxInput
+                        data-testid="synth-constraint-unused-skills"
+                        checked={allowUnusedSkills}
+                        onChange={(e) => setAllowUnusedSkills(e.target.checked)}
+                      />
+                      <span className="min-w-0 break-words">
+                        {t('stressTest.synth.constraints.allowUnusedSkills')}
+                      </span>
+                    </label>
 
-              <label className="inline-flex min-h-[40px] sm:min-h-[28px] cursor-pointer items-center gap-2 text-xs text-text-primary">
-                <CheckboxInput
-                  data-testid="synth-constraint-followup"
-                  checked={allowFollowupTurn}
-                  onChange={(e) => setAllowFollowupTurn(e.target.checked)}
-                />
-                <span className="min-w-0 break-words">
-                  {t('stressTest.synth.constraints.allowFollowupTurn')}
-                </span>
-              </label>
+                    <label className="inline-flex min-h-[40px] sm:min-h-[28px] cursor-pointer items-center gap-2 text-xs text-text-primary">
+                      <CheckboxInput
+                        data-testid="synth-constraint-master-shuffle"
+                        checked={allowMasterShuffle}
+                        onChange={(e) => setAllowMasterShuffle(e.target.checked)}
+                      />
+                      <span className="min-w-0 break-words">
+                        {t('stressTest.synth.constraints.allowMasterShuffle')}
+                      </span>
+                    </label>
 
-              <label className="inline-flex min-h-[40px] sm:min-h-[28px] cursor-pointer items-center gap-2 text-xs text-text-primary">
-                <CheckboxInput
-                  data-testid="synth-constraint-p0-only"
-                  checked={p0Only}
-                  onChange={(e) => setP0Only(e.target.checked)}
-                />
-                <span className="min-w-0 break-words">
-                  {t('stressTest.synth.constraints.p0Only')}
-                </span>
-              </label>
-            </div>
+                    <label className="inline-flex min-h-[40px] sm:min-h-[28px] cursor-pointer items-center gap-2 text-xs text-text-primary">
+                      <CheckboxInput
+                        data-testid="synth-constraint-followup"
+                        checked={allowFollowupTurn}
+                        onChange={(e) => setAllowFollowupTurn(e.target.checked)}
+                      />
+                      <span className="min-w-0 break-words">
+                        {t('stressTest.synth.constraints.allowFollowupTurn')}
+                      </span>
+                    </label>
 
-            {synthError && (
-              <div
-                role="alert"
-                className="rounded-lg border border-error/30 bg-error/10 px-3 py-1.5 text-xs text-error"
-              >
-                {synthError}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                data-testid="stress-synth-run-btn"
-                disabled={synthBusy || runState === 'running'}
-                onClick={() => void handleSynthesize()}
-                className={`inline-flex min-h-[40px]! sm:min-h-[34px]! items-center justify-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 ${STRESS_ACCENT_BTN}`}
-              >
-                {synthBusy ? (
-                  <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                ) : (
-                  <Sparkles size={14} aria-hidden="true" />
+                    <label className="inline-flex min-h-[40px] sm:min-h-[28px] cursor-pointer items-center gap-2 text-xs text-text-primary">
+                      <CheckboxInput
+                        data-testid="synth-constraint-p0-only"
+                        checked={p0Only}
+                        onChange={(e) => setP0Only(e.target.checked)}
+                      />
+                      <span className="min-w-0 break-words">
+                        {t('stressTest.synth.constraints.p0Only')}
+                      </span>
+                    </label>
+                  </div>
                 )}
-                <span>
-                  {synthBusy
-                    ? t('stressTest.actions.synthesizing')
-                    : t('stressTest.actions.synthesize')}
-                </span>
-              </button>
+              </div>
+
+              {synthError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-error/30 bg-error/10 px-3 py-1.5 text-xs text-error"
+                >
+                  {synthError}
+                </div>
+              )}
             </div>
-          </div>
+          )}
         </div>
       )}
 

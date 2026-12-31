@@ -75,9 +75,11 @@ function TaskButton({
   // 获取翻译表
   const translations = interfaceTranslations[langKey];
 
-  // 解析 description（支持文件/URL/Markdown）
+  // 解析 description（支持文件/URL/Markdown），跳过重复的 FGAA 快照提示
+  const rawDescription =
+    task.description === '$tasks.pendingEngine' ? undefined : task.description;
   const resolvedDescription = useResolvedContent(
-    task.description ? resolveI18nText(task.description, langKey) : undefined,
+    rawDescription ? resolveI18nText(rawDescription, langKey) : undefined,
     basePath,
     translations,
   );
@@ -118,6 +120,7 @@ function TaskButton({
   return (
     <Tooltip content={tooltipContent} side="top" align="center" maxWidth="max-w-xs">
       <button
+        type="button"
         onClick={() => !disabled && onClick()}
         className={clsx(
           'relative flex min-w-0 items-center gap-2 px-3 py-2 rounded-md text-sm transition-colors text-left',
@@ -176,7 +179,7 @@ function createDefaultAction(defaultProgram?: string): ActionConfig {
 }
 
 export function AddTaskPanel() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [searchQuery, setSearchQuery] = useState('');
   const {
     projectInterface,
@@ -198,7 +201,7 @@ export function AddTaskPanel() {
     setAddTaskPanelHeight,
   } = useAppStore();
 
-  const isAndroid = '__FGAA_ANDROID__' in window;
+  const isAndroid = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
 
   // Webhook 保留在注册表中以兼容已有任务，但不再提供新增入口。
   // Android 端隐藏仅适用于桌面端的进程/电源类特殊任务。
@@ -443,8 +446,24 @@ export function AddTaskPanel() {
     return initial;
   });
   const [ungroupedExpanded, setUngroupedExpanded] = useState(true);
-  const [specialExpanded, setSpecialExpanded] = useState(true);
+  const [specialExpanded, setSpecialExpanded] = useState(false);
   const [pretaskExpanded, setPretaskExpanded] = useState(true);
+
+  const resolvePiTextWithFgaa = useCallback(
+    (text: string | undefined) => {
+      if (!text) return '';
+      if (text.startsWith('$')) {
+        const key = text.slice(1);
+        const fromInterface = translations?.[key];
+        if (fromInterface) return fromInterface;
+        if (i18n.exists(key, { ns: 'fgaa' })) {
+          return t(key, { ns: 'fgaa' });
+        }
+      }
+      return resolveI18nText(text, langKey);
+    },
+    [i18n, langKey, resolveI18nText, t, translations],
+  );
 
   // 当分组定义变化时，移除已失效 key，并为新分组注入 default_expand 默认值
   useEffect(() => {
@@ -601,7 +620,7 @@ export function AddTaskPanel() {
   /** 渲染分组区块（带可折叠标题） */
   const renderGroupSection = (group: GroupItem, tasks: TaskItem[]) => {
     if (tasks.length === 0) return null;
-    const groupLabel = resolveI18nText(group.label, langKey) || group.name;
+    const groupLabel = resolvePiTextWithFgaa(group.label) || group.name;
     const expanded = groupExpanded.get(group.name) !== false;
     const contentId = `add-task-panel-section-group-${encodeURIComponent(group.name)}`;
 
@@ -772,6 +791,7 @@ export function AddTaskPanel() {
             )}
           </div>
           <button
+            type="button"
             onClick={() => setShowAddTaskPanel(false)}
             className="shrink-0 p-2 rounded-md text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors"
             title={t('addTaskPanel.collapse')}
@@ -850,7 +870,7 @@ export function AddTaskPanel() {
                   t('addTaskPanel.specialTasks'),
                   specialExpanded,
                   () => setSpecialExpanded((prev) => !prev),
-                  undefined,
+                  specialTasks.length + (!isAndroid ? 1 : 0),
                   specialContentId,
                 )}
                 {specialExpanded && (
@@ -858,6 +878,7 @@ export function AddTaskPanel() {
                     {/* 前置任务按钮：可添加多个（仅桌面端） */}
                     {!isAndroid && (
                       <button
+                        type="button"
                         onClick={() => {
                           addPreAction(
                             instance.id,
@@ -879,6 +900,7 @@ export function AddTaskPanel() {
                     {specialTasks.map((specialTask) => {
                       return (
                         <button
+                          type="button"
                           key={specialTask.taskName}
                           onClick={() => handleAddSpecialTask(specialTask)}
                           className={clsx(

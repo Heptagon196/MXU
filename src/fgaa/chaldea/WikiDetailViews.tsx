@@ -197,6 +197,7 @@ export type WikiDetailTarget =
       title?: string;
       omittedFilters?: Array<{ key: string; label: string; value: string }>;
       returnToFilterModal?: boolean;
+      initialEditorExpanded?: boolean;
     };
 
 export type WikiTraitJumpHandler = (link: WikiTraitLink) => void;
@@ -7039,6 +7040,7 @@ export function ServantDetailView({
                                 name: shownTrait,
                                 negated: false,
                               },
+                              initialEditorExpanded: false,
                             })
                           }
                           className="max-w-full cursor-pointer whitespace-normal break-words rounded-full border border-accent/40 bg-accent/8 px-2.5 py-0.5 text-xs font-medium leading-snug text-accent underline decoration-dotted decoration-accent/75 underline-offset-2 transition hover:border-accent hover:bg-accent/16 active:scale-[0.97]"
@@ -7402,7 +7404,10 @@ export function ServantDetailView({
               <LazyVoiceModelPanel
                 initialStatus={voiceAsrStatus}
                 selfTestCandidates={voiceSelfTestCandidates}
-                onStatusChange={(next) => setVoiceAsrStatus(next)}
+                onStatusChange={(next) => {
+                  setVoiceAsrStatus(next);
+                  setUseInitialPrompt(next.defaultUseInitialPrompt);
+                }}
                 onClose={() => setVoiceModelPanelOpen(false)}
               />
             </Suspense>
@@ -7417,6 +7422,8 @@ export function ServantDetailView({
           existingTranscripts={voiceTranscripts}
           communityVoiceKeys={communityVoiceKeys}
           status={voiceAsrStatus}
+          useInitialPrompt={useInitialPrompt}
+          onToggleInitialPrompt={handleToggleInitialPrompt}
           resumableTask={voiceBatchTask}
           onStartBatch={(keys) => handleStartVoiceBatch(keys)}
           onResumeBatch={handleResumeVoiceBatch}

@@ -210,8 +210,8 @@ test('mobile-heavy FGAA modals, Escape consumption, and FormationEditor sub-moda
   const formationSubModalCount = (formationEditor.match(/zIndexClass="z-\[1350\]"/g) ?? []).length;
   assert.equal(
     formationSubModalCount,
-    2,
-    'FormationEditor must render its 2 sub-modals as independent ModalDialogs at z-[1350]',
+    3,
+    'FormationEditor must render its 3 sub-modals (form switch, mystic code clear, clear party ConfirmDialog) at z-[1350]',
   );
 
   // FgoBattleStageEditor registers explicit zIndex: 1300

@@ -65,6 +65,8 @@ export function SupportLiquidityBar({
   resolvedClassTab,
   onApplyPatch,
   store = sharedTelemetryStore,
+  defaultDetailsOpen = false,
+  initialLoading = true,
 }: {
   criteria: ExtendedSupportCriteria;
   server: TelemetryServer;
@@ -72,11 +74,14 @@ export function SupportLiquidityBar({
   resolvedClassTab?: TelemetrySupportClassTab;
   onApplyPatch: (patch: Partial<ExtendedSupportCriteria>, label: string) => void;
   store?: TelemetryStore;
+  defaultDetailsOpen?: boolean;
+  initialLoading?: boolean;
 }) {
   const { t } = useTranslation('fgaa');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialLoading);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
+  const [detailsOpen, setDetailsOpen] = useState(defaultDetailsOpen);
   const [relaxOpen, setRelaxOpen] = useState(false);
 
   const loadLiquidity = useCallback(
@@ -160,35 +165,35 @@ export function SupportLiquidityBar({
     );
   }
 
-  // Strict < 15 independent draws guard: never fabricate 0%
+  // Strict < 15 independent draws guard: calm neutral single-line hint (never a loud warning box)
   if (estimate.status === 'insufficient_samples' || estimate.hitRate === null) {
     return (
       <section
         aria-label={t('telemetry.liquidity.ariaLabel')}
         data-testid="support-liquidity-bar"
         data-status="insufficient_samples"
-        className="mt-3 rounded-xl border border-warning/30 bg-warning/10 p-3 space-y-1.5"
+        className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-border bg-bg-secondary/70 px-3 py-2 text-xs text-text-secondary"
       >
-        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-warning">
-          <Info className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span data-testid="support-liquidity-insufficient-title">
-            {t('telemetry.liquidity.insufficientTitle', {
-              count: estimate.independentDraws,
-            })}
-          </span>
-          {estimate.cachedReuseDetected && (
-            <span className="rounded-full border border-warning/30 bg-bg-secondary px-2 py-0.5 text-[11px] font-mono tabular-nums font-medium text-text-secondary">
-              {t('telemetry.liquidity.cachedReuseNote', {
-                streak: estimate.reuseStreakAvg.toFixed(1),
-              })}
-            </span>
-          )}
-        </div>
-        <p className="text-xs text-text-secondary leading-relaxed">
-          {t('telemetry.liquidity.insufficientDesc', {
+        <Info className="h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+        <span
+          data-testid="support-liquidity-insufficient-title"
+          title={t('telemetry.liquidity.insufficientDesc', {
             min: estimate.minRequiredDraws,
           })}
-        </p>
+          className="min-w-0 flex-1 break-words"
+        >
+          {t('telemetry.liquidity.insufficientCompact', {
+            count: estimate.independentDraws,
+            min: estimate.minRequiredDraws,
+          })}
+        </span>
+        {estimate.cachedReuseDetected && (
+          <span className="rounded-full border border-border bg-bg-tertiary px-2 py-0.5 text-[11px] font-mono tabular-nums font-medium text-text-secondary">
+            {t('telemetry.liquidity.cachedReuseNote', {
+              streak: estimate.reuseStreakAvg.toFixed(1),
+            })}
+          </span>
+        )}
       </section>
     );
   }
@@ -229,64 +234,109 @@ export function SupportLiquidityBar({
       data-status="ready"
       className={`mt-3 rounded-xl border p-3 space-y-2.5 ${toneClass}`}
     >
-      {/* Non-invasive live summary strip */}
+      {/* Primary single-line headline: Hit Rate + Amortized Support Search Time */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold ${headlineTextClass}`}>
-            {estimate.hitRate < 0.15 ? (
-              <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-            ) : (
-              <Activity className="h-4 w-4 shrink-0" aria-hidden="true" />
-            )}
-            <span data-testid="support-liquidity-hit-rate" className="font-mono tabular-nums">
-              {t('telemetry.liquidity.hitRate', { rate: hitPct })}
-            </span>
-            <span className="rounded-full bg-bg-secondary/90 px-2 py-0.5 text-[11px] font-mono tabular-nums font-medium text-text-secondary border border-border">
-              {t('telemetry.liquidity.sampleMeta', { count: estimate.independentDraws })}
-            </span>
-            <span className="rounded-full bg-bg-secondary/90 px-2 py-0.5 text-[11px] font-medium text-text-secondary border border-border">
-              {estimate.windowUsed === 'recent_7d_ewma'
-                ? t('telemetry.liquidity.windowRecent')
-                : t('telemetry.liquidity.windowLong')}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary font-mono tabular-nums">
-            <span>{t('telemetry.liquidity.coldStart', { count: coldStart })}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-semibold text-text-primary">
-              {t('telemetry.liquidity.amortizedCost', { sec: amortizedSec })}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span data-testid="support-liquidity-reuse-note">
-              {estimate.cachedReuseDetected
-                ? t('telemetry.liquidity.cachedReuseNote', {
-                    streak: estimate.reuseStreakAvg.toFixed(1),
-                  })
-                : t('telemetry.liquidity.perRunRefreshNote', {
-                    count: amortizedRefreshes,
-                  })}
-            </span>
-          </div>
+        <div
+          className={`flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold ${headlineTextClass}`}
+        >
+          {estimate.hitRate < 0.15 ? (
+            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          ) : (
+            <Activity className="h-4 w-4 shrink-0" aria-hidden="true" />
+          )}
+          <span data-testid="support-liquidity-hit-rate" className="font-mono tabular-nums">
+            {t('telemetry.liquidity.hitRate', { rate: hitPct })}
+          </span>
+          <span aria-hidden="true" className="text-text-muted">
+            ·
+          </span>
+          <span
+            data-testid="support-liquidity-amortized-cost"
+            className="font-mono tabular-nums text-text-primary"
+          >
+            {t('telemetry.liquidity.amortizedSearchCost', { sec: amortizedSec })}
+          </span>
         </div>
 
-        {/* Toggle relaxation sensitivity panel (with ! overrides for .fgaa-formation CSS) */}
-        <button
-          type="button"
-          aria-expanded={relaxOpen}
-          data-testid="support-liquidity-relax-toggle"
-          onClick={() => setRelaxOpen((prev) => !prev)}
-          className="inline-flex min-h-[40px]! sm:min-h-[32px]! shrink-0 items-center gap-1.5 rounded-lg! border! border-accent/40! bg-accent/12! px-3! py-1.5! text-xs! font-semibold! text-[var(--color-accent-text)]! hover:bg-accent/20!"
-        >
-          <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            {relaxOpen
-              ? t('telemetry.liquidity.hideRelaxations')
-              : t('telemetry.liquidity.viewRelaxations')}
-          </span>
-          {relaxOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-        </button>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {/* Secondary metrics disclosure toggle */}
+          <button
+            type="button"
+            aria-expanded={detailsOpen}
+            data-testid="support-liquidity-details-toggle"
+            onClick={() => setDetailsOpen((prev) => !prev)}
+            className="inline-flex min-h-[40px]! sm:min-h-[32px]! shrink-0 items-center gap-1 rounded-lg! border! border-border! bg-bg-secondary/90! px-2.5! py-1! text-xs! font-medium! text-text-secondary! hover:bg-bg-hover! hover:text-text-primary!"
+          >
+            <span>
+              {detailsOpen
+                ? t('telemetry.liquidity.hideDetails')
+                : t('telemetry.liquidity.viewDetails')}
+            </span>
+            {detailsOpen ? (
+              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+
+          {/* Toggle relaxation sensitivity panel (with ! overrides for .fgaa-formation CSS) */}
+          <button
+            type="button"
+            aria-expanded={relaxOpen}
+            data-testid="support-liquidity-relax-toggle"
+            onClick={() => setRelaxOpen((prev) => !prev)}
+            className="inline-flex min-h-[40px]! sm:min-h-[32px]! shrink-0 items-center gap-1.5 rounded-lg! border! border-accent/40! bg-accent/12! px-3! py-1.5! text-xs! font-semibold! text-[var(--color-accent-text)]! hover:bg-accent/20!"
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {relaxOpen
+                ? t('telemetry.liquidity.hideRelaxations')
+                : t('telemetry.liquidity.viewRelaxations')}
+            </span>
+            {relaxOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </button>
+        </div>
       </div>
+
+      {/* Collapsible secondary statistical metrics (5 items folded by default) */}
+      {detailsOpen && (
+        <div
+          data-testid="support-liquidity-details-panel"
+          className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-xl border border-border bg-bg-secondary/90 px-3 py-2 text-xs text-text-secondary"
+        >
+          <span className="rounded-full border border-border bg-bg-primary px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums">
+            {t('telemetry.liquidity.sampleMeta', { count: estimate.independentDraws })}
+          </span>
+          <span className="rounded-full border border-border bg-bg-primary px-2 py-0.5 text-[11px] font-medium">
+            {estimate.windowUsed === 'recent_7d_ewma'
+              ? t('telemetry.liquidity.windowRecent')
+              : t('telemetry.liquidity.windowLong')}
+          </span>
+          <span className="font-mono tabular-nums">
+            {t('telemetry.liquidity.coldStart', { count: coldStart })}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span data-testid="support-liquidity-reuse-note" className="font-mono tabular-nums">
+            {estimate.cachedReuseDetected
+              ? t('telemetry.liquidity.cachedReuseNote', {
+                  streak: estimate.reuseStreakAvg.toFixed(1),
+                })
+              : t('telemetry.liquidity.perRunRefreshNote', {
+                  count: amortizedRefreshes,
+                })}
+          </span>
+          {estimate.cachedReuseDetected && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {t('telemetry.liquidity.perRunRefreshNote', {
+                  count: amortizedRefreshes,
+                })}
+              </span>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Inline collapsible single-dimension relaxation panel (zero z-index conflict) */}
       {relaxOpen && (
@@ -365,7 +415,7 @@ export function SupportLiquidityBar({
                       type="button"
                       data-testid={`support-relax-apply-${suggestion.dimension}`}
                       onClick={() => handleApplySuggestion(suggestion)}
-                      className="inline-flex min-h-[40px]! sm:min-h-[30px]! shrink-0 items-center gap-1 rounded-lg! border-transparent! bg-accent! px-3! py-1! text-xs! font-semibold! text-on-accent! hover:opacity-90!"
+                      className="accent-action inline-flex min-h-[40px]! sm:min-h-[30px]! shrink-0 items-center gap-1 rounded-lg! border-transparent! px-3! py-1! text-xs! font-semibold! hover:opacity-90!"
                     >
                       <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span>{t('telemetry.liquidity.relaxationApply')}</span>

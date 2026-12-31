@@ -7,21 +7,28 @@ import {
   settingsSecondaryButtonClass,
 } from '@/components/settings/SettingsPrimitives';
 
-type Recording = { name: string; bytes: number; modifiedMs: number };
+export type RecordingItem = { name: string; bytes: number; modifiedMs: number };
 
-export function RecordingBrowser({ revision }: { revision: number }) {
+export function RecordingBrowser({
+  revision,
+  initialItemsForTest,
+}: {
+  revision: number;
+  initialItemsForTest?: RecordingItem[];
+}) {
   const { t, i18n } = useTranslation('fgaa');
-  const [items, setItems] = useState<Recording[]>([]);
+  const [items, setItems] = useState<RecordingItem[]>(initialItemsForTest ?? []);
   const [refresh, setRefresh] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialItemsForTest === undefined);
   const [opening, setOpening] = useState<string | null>(null);
   const [error, setError] = useState(false);
 
   useEffect(() => {
+    if (initialItemsForTest !== undefined) return;
     let current = true;
     setLoading(true);
     setError(false);
-    invoke<Recording[]>('fgaa_list_recordings')
+    invoke<RecordingItem[]>('fgaa_list_recordings')
       .then((value) => {
         if (current) setItems(value);
       })
@@ -34,16 +41,20 @@ export function RecordingBrowser({ revision }: { revision: number }) {
     return () => {
       current = false;
     };
-  }, [revision, refresh]);
+  }, [revision, refresh, initialItemsForTest]);
 
   return (
-    <section aria-label={t('recordings.title')}>
+    <section aria-label={t('recordings.title')} data-testid="recording-browser">
       <SettingsSectionBlock title={t('recordings.title')} description={t('recordings.description')}>
         <div className="space-y-3 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-medium text-text-primary">
+            <div className="flex items-center gap-2 text-xs text-text-secondary">
               <Film className="h-4 w-4 shrink-0 text-accent" />
-              <span>{t('recordings.title')}</span>
+              <span>
+                {loading
+                  ? t('recordings.loading')
+                  : t('recordings.countSummary', { count: items.length })}
+              </span>
             </div>
             <button
               type="button"

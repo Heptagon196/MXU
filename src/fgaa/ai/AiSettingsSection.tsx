@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import {
   AlertCircle,
   Brain,
@@ -23,6 +24,7 @@ import clsx from 'clsx';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useSettingsNestedSubpage } from '@/components/SettingsPage';
 import {
+  SettingsCollapsibleCard,
   SettingsControlRow,
   SettingsNavRow,
   SettingsPaneLayout,
@@ -59,6 +61,7 @@ import {
   lookupModelMetadata,
   resolveChatCompletionsUrl,
   useModelsDevCatalog,
+  type AiPresetModel,
   type AiProviderPreset,
 } from './modelCatalog';
 import {
@@ -92,17 +95,92 @@ function decodeModelSelection(raw: string): AiModelSelection | null {
   return { providerId, model };
 }
 
-export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: boolean }) {
+const KNOWN_CREDENTIAL_BACKENDS = new Set([
+  'windows_credential_manager',
+  'android_private_host_vault',
+  'host_private_vault',
+  'none',
+]);
+
+export function formatCredentialBackendLabel(backend: string, t: TFunction<'fgaa'>): string {
+  const key = backend.trim().toLowerCase();
+  if (KNOWN_CREDENTIAL_BACKENDS.has(key)) {
+    return t(`aiSettingsExtra.credentialBackends.${key}`);
+  }
+  return t('aiSettingsExtra.credentialBackends.unknown');
+}
+
+export function formatAiRuntimePlatformLabel(platform: string, t: TFunction<'fgaa'>): string {
+  const normalized = platform.trim().toLowerCase();
+  if (normalized.includes('win')) return t('aiSettingsExtra.platforms.windows');
+  if (normalized.includes('android')) return t('aiSettingsExtra.platforms.android');
+  if (normalized.includes('mac') || normalized.includes('darwin')) {
+    return t('aiSettingsExtra.platforms.macos');
+  }
+  if (normalized.includes('linux')) return t('aiSettingsExtra.platforms.linux');
+  if (normalized.includes('browser') || normalized.includes('web')) {
+    return t('aiSettingsExtra.platforms.browser');
+  }
+  return platform;
+}
+
+export function shouldExpandProviderAdvancedApi(
+  provider: Pick<AiProviderConfig, 'presetId' | 'baseUrl' | 'contextWindowTokens'>,
+  preset: AiProviderPreset | null,
+  defaultMeta: AiPresetModel | null,
+): {
+  isBuiltinPreset: boolean;
+  hasBaseUrlOverride: boolean;
+  hasContextWindowOverride: boolean;
+  shouldExpand: boolean;
+} {
+  const isBuiltinPreset = Boolean(preset && provider.presetId !== CUSTOM_PROVIDER_PRESET_ID);
+  const hasBaseUrlOverride = Boolean(
+    isBuiltinPreset && preset && provider.baseUrl.trim() !== preset.baseUrl.trim(),
+  );
+  const defaultPresetContext = defaultMeta?.contextWindow ?? null;
+  const hasContextWindowOverride = Boolean(
+    provider.contextWindowTokens != null && provider.contextWindowTokens !== defaultPresetContext,
+  );
+  return {
+    isBuiltinPreset,
+    hasBaseUrlOverride,
+    hasContextWindowOverride,
+    shouldExpand: !isBuiltinPreset || hasBaseUrlOverride || hasContextWindowOverride,
+  };
+}
+
+export interface AiSettingsSectionProps {
+  embedded?: boolean;
+  initialConfigForTest?: AiHostConfig;
+  initialCapsForTest?: AiRuntimeCapabilities | null;
+  initialSubViewForTest?: AiSubView;
+  initialSelectedProviderIdForTest?: string | null;
+  defaultAdvancedApiOpenForTest?: boolean;
+  defaultDiagnosticsOpenForTest?: boolean;
+}
+
+export function AiSettingsSection({
+  embedded: _embedded = false,
+  initialConfigForTest,
+  initialCapsForTest,
+  initialSubViewForTest,
+  initialSelectedProviderIdForTest,
+  defaultAdvancedApiOpenForTest,
+  defaultDiagnosticsOpenForTest,
+}: AiSettingsSectionProps) {
   void _embedded;
   const { t } = useTranslation('fgaa');
   useModelsDevCatalog();
   const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
-  const [subView, setSubView] = useState<AiSubView>('root');
-  const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
+  const [subView, setSubView] = useState<AiSubView>(initialSubViewForTest ?? 'root');
+  const [selectedProviderId, setSelectedProviderId] = useState<string | null>(
+    initialSelectedProviderIdForTest ?? null,
+  );
   useSettingsNestedSubpage(subView !== 'root');
 
-  const [config, setConfig] = useState<AiHostConfig>(DEFAULT_AI_HOST_CONFIG);
-  const [caps, setCaps] = useState<AiRuntimeCapabilities | null>(null);
+  const [config, setConfig] = useState<AiHostConfig>(initialConfigForTest ?? DEFAULT_AI_HOST_CONFIG);
+  const [caps, setCaps] = useState<AiRuntimeCapabilities | null>(initialCapsForTest ?? null);
   const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
   const [revealSecret, setRevealSecret] = useState<Record<string, boolean>>({});
   const [testResults, setTestResults] = useState<Record<string, AiConnectionTestResult>>({});
@@ -114,7 +192,7 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
   const [presetModalMode, setPresetModalMode] = useState<'add' | 'switch' | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialConfigForTest === undefined);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [statusError, setStatusError] = useState(false);
@@ -123,6 +201,7 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
   const [pendingConfirm, setPendingConfirm] = useState<PendingAiConfirm | null>(null);
 
   useEffect(() => {
+    if (initialConfigForTest !== undefined) return;
     let alive = true;
     setLoading(true);
     setLoadError(null);
@@ -146,7 +225,7 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
     return () => {
       alive = false;
     };
-  }, [t]);
+  }, [t, initialConfigForTest]);
 
   useEffect(() => {
     setWebViewReclaimBlockToken('ai-settings', dirty, 'ai_settings_dirty');
@@ -487,6 +566,9 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
     const keyVisible = Boolean(revealSecret[provider.id]);
     const defaultMeta = lookupModelMetadata(provider.model, preset?.id ?? provider.presetId);
     const effectiveCtx = provider.contextWindowTokens ?? defaultMeta?.contextWindow ?? null;
+    const advancedApiState = shouldExpandProviderAdvancedApi(provider, preset, defaultMeta);
+    const hasCustomApiOverride =
+      advancedApiState.hasBaseUrlOverride || advancedApiState.hasContextWindowOverride;
 
     return (
       <SettingsPaneLayout footer={saveBar}>
@@ -501,7 +583,7 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
           }}
         />
 
-        {/* Identity & Endpoint */}
+        {/* Identity */}
         <SettingsSectionBlock title={t('ai.settings.providerBasicSection')}>
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
             <div className="flex min-w-0 items-center gap-3">
@@ -550,8 +632,8 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2">
-            <label className="space-y-1 text-xs">
+          <div className="p-4">
+            <label className="block space-y-1 text-xs">
               <span className="text-text-secondary">{t('ai.settings.providerName')}</span>
               <input
                 className={settingsInputClass}
@@ -559,22 +641,64 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
                 onChange={(e) => updateProvider(provider.id, { name: e.target.value })}
               />
             </label>
-            <label className="space-y-1 text-xs">
-              <span className="text-text-secondary">{t('ai.settings.baseUrl')}</span>
-              <input
-                className={`${settingsInputClass} font-mono text-xs`}
-                value={provider.baseUrl}
-                placeholder="https://api.openai.com/v1"
-                onChange={(e) => updateProvider(provider.id, { baseUrl: e.target.value })}
-              />
-              {resolvedEndpoint && (
-                <span className="block truncate font-mono text-[11px] text-text-muted">
-                  POST {resolvedEndpoint}
-                </span>
-              )}
-            </label>
           </div>
         </SettingsSectionBlock>
+
+        {/* Advanced Endpoint & Context Window Overrides (collapsed for built-in presets unless overridden) */}
+        <div data-testid="ai-provider-advanced-api-card">
+          <SettingsCollapsibleCard
+            key={`adv-api:${provider.id}`}
+            title={t('aiSettingsExtra.advancedApiTitle')}
+            subtitle={
+              hasCustomApiOverride
+                ? t('aiSettingsExtra.advancedApiSubtitleCustomized')
+                : t('aiSettingsExtra.advancedApiSubtitle')
+            }
+            defaultOpen={advancedApiState.shouldExpand || Boolean(defaultAdvancedApiOpenForTest)}
+          >
+            <div className="p-4">
+              <label className="block space-y-1 text-xs">
+                <span className="text-text-secondary">{t('ai.settings.baseUrl')}</span>
+                <input
+                  data-testid="ai-provider-base-url-input"
+                  className={`${settingsInputClass} font-mono text-xs`}
+                  value={provider.baseUrl}
+                  placeholder="https://api.openai.com/v1"
+                  onChange={(e) => updateProvider(provider.id, { baseUrl: e.target.value })}
+                />
+                {resolvedEndpoint && (
+                  <span
+                    data-testid="ai-provider-resolved-endpoint"
+                    className="block truncate font-mono text-[11px] text-text-muted"
+                  >
+                    POST {resolvedEndpoint}
+                  </span>
+                )}
+              </label>
+            </div>
+            <SettingsControlRow
+              title={t('aiSettingsExtra.contextWindowOverrideTitle')}
+              subtitle={t('aiSettingsExtra.contextWindowOverrideHint')}
+              control={
+                <input
+                  type="number"
+                  data-testid="ai-provider-context-window-input"
+                  min={0}
+                  max={2000000}
+                  step={1024}
+                  placeholder={String(defaultMeta?.contextWindow ?? config.defaultContextWindowTokens ?? 65536)}
+                  className={`${settingsInputClass} !w-32 text-right font-mono`}
+                  value={provider.contextWindowTokens ?? ''}
+                  onChange={(e) => {
+                    const raw = e.target.value.trim();
+                    const parsed = raw ? Math.max(1024, Number(raw) || 0) : null;
+                    updateProvider(provider.id, { contextWindowTokens: parsed });
+                  }}
+                />
+              }
+            />
+          </SettingsCollapsibleCard>
+        </div>
 
         {/* API Key & Connection Test */}
         <SettingsSectionBlock title={t('ai.settings.credentialSection')}>
@@ -824,27 +948,6 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
               );
             })}
           </div>
-
-          <SettingsControlRow
-            title={t('ai.settings.providerContextWindowTitle')}
-            subtitle={t('ai.settings.providerContextWindowHint')}
-            control={
-              <input
-                type="number"
-                min={0}
-                max={2000000}
-                step={1024}
-                placeholder={String(defaultMeta?.contextWindow ?? config.defaultContextWindowTokens ?? 65536)}
-                className={`${settingsInputClass} !w-32 text-right font-mono`}
-                value={provider.contextWindowTokens ?? ''}
-                onChange={(e) => {
-                  const raw = e.target.value.trim();
-                  const parsed = raw ? Math.max(1024, Number(raw) || 0) : null;
-                  updateProvider(provider.id, { contextWindowTokens: parsed });
-                }}
-              />
-            }
-          />
         </SettingsSectionBlock>
 
         {/* Privacy */}
@@ -999,8 +1102,8 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
             }
           />
           <SettingsControlRow
-            title={t('ai.settings.contextWindowTitle')}
-            subtitle={t('ai.settings.contextWindowHint')}
+            title={t('aiSettingsExtra.defaultContextWindowTitle')}
+            subtitle={t('aiSettingsExtra.defaultContextWindowHint')}
             control={
               <input
                 type="number"
@@ -1021,42 +1124,71 @@ export function AiSettingsSection({ embedded: _embedded = false }: { embedded?: 
         </SettingsSectionBlock>
 
         {caps && (
-          <SettingsSectionBlock title={t('ai.settings.capabilities')}>
-            <div className="space-y-2 p-4 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="shrink-0 text-text-secondary">{t('ai.settings.platformLabel')}</span>
-                <span className="min-w-0 truncate text-right font-mono text-text-primary">
-                  {caps.platform}
-                </span>
+          <>
+            <SettingsSectionBlock title={t('aiSettingsExtra.runtimeStatusTitle')}>
+              <div className="space-y-2.5 p-4 text-xs" data-testid="ai-runtime-status-summary">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="shrink-0 text-text-secondary">
+                    {t('ai.settings.credentialStoreLabel')}
+                  </span>
+                  <span
+                    data-testid="ai-credential-backend-label"
+                    className="min-w-0 truncate text-right font-medium text-text-primary"
+                  >
+                    {formatCredentialBackendLabel(caps.credentialBackend, t)}
+                  </span>
+                </div>
+                <p
+                  data-testid="ai-background-status-text"
+                  className={clsx(
+                    'leading-relaxed',
+                    caps.backgroundHeadlessPiReady
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-300',
+                  )}
+                >
+                  {caps.backgroundHeadlessPiReady
+                    ? t('aiSettingsExtra.bgStatusReady')
+                    : t('aiSettingsExtra.bgStatusForegroundOnly')}
+                </p>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="shrink-0 text-text-secondary">{t('ai.settings.engineLabel')}</span>
-                <span className="min-w-0 truncate text-right font-mono text-text-primary">
-                  {t('ai.settings.engineVersion', { version: caps.piCoreVersion })}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="shrink-0 text-text-secondary">
-                  {t('ai.settings.credentialStoreLabel')}
-                </span>
-                <span className="min-w-0 truncate text-right font-mono text-text-primary">
-                  {caps.credentialBackend}
-                </span>
-              </div>
-              <p
-                className={clsx(
-                  'pt-1',
-                  caps.backgroundHeadlessPiReady
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-amber-600 dark:text-amber-400',
-                )}
+            </SettingsSectionBlock>
+
+            <div data-testid="ai-runtime-diagnostics-card">
+              <SettingsCollapsibleCard
+                title={t('aiSettingsExtra.diagnosticsTitle')}
+                subtitle={t('aiSettingsExtra.diagnosticsSubtitle')}
+                defaultOpen={Boolean(defaultDiagnosticsOpenForTest)}
               >
-                {caps.backgroundHeadlessPiReady
-                  ? t('ai.settings.bgReady')
-                  : t('ai.settings.bgUnavailable')}
-              </p>
+                <div className="space-y-2 p-4 text-xs" data-testid="ai-runtime-diagnostics-panel">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="shrink-0 text-text-secondary">
+                      {t('ai.settings.platformLabel')}
+                    </span>
+                    <span className="min-w-0 truncate text-right text-text-primary">
+                      {formatAiRuntimePlatformLabel(caps.platform, t)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="shrink-0 text-text-secondary">
+                      {t('ai.settings.engineLabel')}
+                    </span>
+                    <span className="min-w-0 truncate text-right font-mono text-text-primary">
+                      {t('ai.settings.engineVersion', { version: caps.piCoreVersion })}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="shrink-0 text-text-secondary">
+                      {t('aiSettingsExtra.credentialBackendCodeLabel')}
+                    </span>
+                    <span className="min-w-0 truncate text-right font-mono text-text-muted">
+                      {caps.credentialBackend}
+                    </span>
+                  </div>
+                </div>
+              </SettingsCollapsibleCard>
             </div>
-          </SettingsSectionBlock>
+          </>
         )}
       </SettingsPaneLayout>
     );

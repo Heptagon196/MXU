@@ -238,28 +238,33 @@ export function AppearanceSection({
             </pre>
           </details>
         )}
-        <div className="border-t border-border pt-3 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <span className="text-sm font-medium text-text-primary">
-              {t('settings.skinReducedMotion')}
-            </span>
-            <p id="settings-skin-motion-hint" className="mt-0.5 text-xs text-text-muted">
-              {t('settings.skinReducedMotionHint')}
-            </p>
-          </div>
-          <SwitchButton
-            value={skinReducedMotion}
-            onChange={(checked) => setSkinReducedMotion(checked)}
-            aria-label={t('settings.skinReducedMotion')}
-          />
-        </div>
         {skinId !== 'default' && (
-          <div className="rounded-lg bg-bg-tertiary p-3">
-            <p className="mb-2 text-xs font-medium text-text-secondary">
-              {t('settings.skinPreview')}
-            </p>
-            <BuiltinSkinCompanion preview />
-          </div>
+          <>
+            <div
+              data-testid="skin-reduced-motion-row"
+              className="border-t border-border pt-3 flex items-center justify-between gap-3"
+            >
+              <div className="min-w-0">
+                <span className="text-sm font-medium text-text-primary">
+                  {t('settings.skinReducedMotion')}
+                </span>
+                <p id="settings-skin-motion-hint" className="mt-0.5 text-xs text-text-muted">
+                  {t('settings.skinReducedMotionHint')}
+                </p>
+              </div>
+              <SwitchButton
+                value={skinReducedMotion}
+                onChange={(checked) => setSkinReducedMotion(checked)}
+                aria-label={t('settings.skinReducedMotion')}
+              />
+            </div>
+            <div className="rounded-lg bg-bg-tertiary p-3">
+              <p className="mb-2 text-xs font-medium text-text-secondary">
+                {t('settings.skinPreview')}
+              </p>
+              <BuiltinSkinCompanion preview />
+            </div>
+          </>
         )}
       </div>
 

@@ -3,7 +3,41 @@ import { invoke } from '@tauri-apps/api/core';
 import i18next from 'i18next';
 import type { ConnectionStatus, ControllerConfig } from '@/types/maa';
 
-export const useAndroidConnectionStore = create<{ ownerId: string | null }>(() => ({ ownerId: null }));
+export interface AndroidConnectionStoreState {
+  ownerId: string | null;
+  source: AndroidScreenMode;
+  localBackend: LocalAndroidBackend;
+  activeBackend: ActiveAndroidBackend;
+  connected: boolean;
+  busy: boolean;
+  activeStep: AndroidOrchestrationStep | null;
+  overlayShowing: boolean;
+  permissionsReady: boolean;
+  hasError: boolean;
+  triggerConnect: (() => Promise<boolean>) | null;
+  triggerDisconnect: (() => Promise<boolean>) | null;
+  openConnectionModal: ((highlightError?: boolean) => void) | null;
+}
+
+export const INITIAL_ANDROID_CONNECTION_STORE_STATE: AndroidConnectionStoreState = {
+  ownerId: null,
+  source: 'local',
+  localBackend: 'shizuku',
+  activeBackend: 'NONE',
+  connected: false,
+  busy: false,
+  activeStep: null,
+  overlayShowing: false,
+  permissionsReady: false,
+  hasError: false,
+  triggerConnect: null,
+  triggerDisconnect: null,
+  openConnectionModal: null,
+};
+
+export const useAndroidConnectionStore = create<AndroidConnectionStoreState>(() => ({
+  ...INITIAL_ANDROID_CONNECTION_STORE_STATE,
+}));
 
 export const VIRTUAL_DISPLAY_RESOLUTION_STORAGE_KEY = 'fgaa-android-display-mode';
 export const DEFAULT_VIRTUAL_DISPLAY_RESOLUTION = '1280x720';

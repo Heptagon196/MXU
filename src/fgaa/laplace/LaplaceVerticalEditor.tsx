@@ -1,6 +1,7 @@
 import './laplace.css';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import clsx from 'clsx';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
@@ -10,29 +11,45 @@ import {
   ChevronUp,
   Copy,
   ExternalLink,
+  FolderOpen,
   History,
+  Loader2,
+  MapPin,
   MoreVertical,
   Play,
   RotateCcw,
   Save,
+  Search,
   Shield,
   Sliders,
   Sparkles,
   Swords,
   Undo2,
   UploadCloud,
+  Users,
   X,
 } from 'lucide-react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { CheckboxInput, SwitchInput } from '@/components/FormControls';
-import { ModalDialog, ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
+import { settingsSelectClass } from '@/components/settings/SettingsPrimitives';
+import {
+  ModalBody,
+  ModalDialog,
+  ModalFooter,
+  ModalHeader,
+  ModalPortal,
+  useModalFocusTrap,
+} from '@/components/ui/Modal';
 import {
   buildLaplaceShortfallPrompt,
   detectLaplaceShortfalls,
 } from '../ai/aiContextPrompts';
 import type { FgaConfig } from '../battleLibrary';
-import { chaldeaConfigKey, readChaldeaConfig } from '../chaldeaConfig';
+import { useBattleStore } from '../battleStore';
+import { queryChaldeaCatalog } from '../chaldeaCatalog';
+import { chaldeaConfigKey, readChaldeaConfig, type ChaldeaRegion } from '../chaldeaConfig';
 import { CARD_META, FgoAssetImage } from '../FgoAssetImage';
+import type { Formation } from '../formation';
 import { partyEditorConfigKey } from '../partyEditorConfig';
 import { useShellNavigationStore } from '../shellNavigationStore';
 import {
@@ -42,6 +59,7 @@ import {
   evaluateUploadGate,
   openInChaldeaApp,
   replayLinearFgaCommandIntoSession,
+  type BattleDraftConversionResult,
 } from './battleDraftBridge';
 import { ChaldeaAccountSyncModal } from './ChaldeaAccountSyncModal';
 import {
@@ -49,20 +67,36 @@ import {
   chaldeaDeleteOwnTeam,
   chaldeaUploadTeam,
 } from './laplaceWorkerClient';
-import { useBattleSessionStore } from './useBattleSessionStore';
+import {
+  DEFAULT_BATTLE_ENVIRONMENT,
+  useBattleSessionStore,
+} from './useBattleSessionStore';
 import type {
   BattleAllyUnit,
   BattleCardOption,
   BattleEditorViewMode,
   BattleEnemyUnit,
+  BattleEnvironmentConfig,
+  BattleQuestRef,
   BattleSkillSlot,
   ChaldeaAccountStatus,
 } from './types';
+
+const LazyCatalogPicker = lazy(() =>
+  import('../CatalogPicker').then((m) => ({ default: m.CatalogPicker })),
+);
+const LazyFormationEditor = lazy(() =>
+  import('../FormationEditor').then((m) => ({ default: m.FormationEditor })),
+);
+const LazyChaldeaTeamsSearchPage = lazy(() =>
+  import('./ChaldeaTeamsSearchPage').then((m) => ({ default: m.ChaldeaTeamsSearchPage })),
+);
 
 export interface LaplaceVerticalEditorProps {
   /** If true, renders inside a full-screen ModalPortal (e.g. opened from SkillEditor). */
   asModal?: boolean;
   name?: string;
+  region?: ChaldeaRegion;
   configuration?: FgaConfig;
   onUpdateConfig?: (changes: FgaConfig) => void;
   onClose?: () => void;
@@ -70,6 +104,105 @@ export interface LaplaceVerticalEditorProps {
   onWriteBackCommand?: (command: string) => void;
   onSaveExtendedDraft?: (draft: FgaConfig) => void;
   onOpenAccountSync?: () => void;
+  /** Optional callback (e.g. from ChaldeaWikiPage) to switch directly to the Online Teams tab. */
+  onOpenTeamSearch?: () => void;
+}
+
+export interface SessionStartReadiness {
+  ready: boolean;
+  servantCount: number;
+  formation: Formation | null;
+  questRef: BattleQuestRef | null;
+  questIdWithoutPhase: number | null;
+  region: ChaldeaRegion;
+  missingFormation: boolean;
+  missingQuest: boolean;
+  missingPhase: boolean;
+}
+
+export function countFormationServants(formation: Formation | null | undefined): number {
+  if (!formation || !Array.isArray(formation.slots)) return 0;
+  return formation.slots.filter((slot) => typeof slot?.svtId === 'number' && slot.svtId > 0).length;
+}
+
+export function evaluateSessionStartReadiness(params: {
+  configuration?: FgaConfig | null;
+  formation?: Formation | null;
+  questRef?: BattleQuestRef | null;
+  questDraft?: { id: number; phase: number | null; name?: string; enemyHash?: string | null } | null;
+  region?: ChaldeaRegion;
+}): SessionStartReadiness {
+  const parsed = params.configuration ? readChaldeaConfig(params.configuration) : null;
+  const chaldeaCfg = parsed?.kind === 'ready' ? parsed.value : null;
+
+  const resolvedRegion: ChaldeaRegion =
+    params.region ?? chaldeaCfg?.region ?? 'cn';
+  const resolvedFormation: Formation | null =
+    params.formation ?? chaldeaCfg?.formation ?? null;
+  const servantCount = countFormationServants(resolvedFormation);
+
+  let resolvedQuestRef: BattleQuestRef | null = null;
+  let questIdWithoutPhase: number | null = null;
+
+  if (params.questDraft && params.questDraft.id > 0) {
+    if (params.questDraft.phase && params.questDraft.phase > 0) {
+      resolvedQuestRef = {
+        questId: params.questDraft.id,
+        phase: params.questDraft.phase,
+        enemyHash: params.questDraft.enemyHash ?? null,
+        ...(params.questDraft.name ? { questName: params.questDraft.name } : {}),
+      };
+    } else {
+      questIdWithoutPhase = params.questDraft.id;
+    }
+  } else if (params.questRef && params.questRef.questId > 0 && params.questRef.phase > 0) {
+    resolvedQuestRef = params.questRef;
+  } else if (chaldeaCfg?.quest && chaldeaCfg.quest.id > 0) {
+    if (chaldeaCfg.quest.phase && chaldeaCfg.quest.phase > 0) {
+      resolvedQuestRef = {
+        questId: chaldeaCfg.quest.id,
+        phase: chaldeaCfg.quest.phase,
+        enemyHash: chaldeaCfg.quest.enemyHash ?? null,
+      };
+    } else {
+      questIdWithoutPhase = chaldeaCfg.quest.id;
+    }
+  }
+
+  const missingFormation = servantCount === 0;
+  const missingQuest = !resolvedQuestRef && questIdWithoutPhase === null;
+  const missingPhase = !resolvedQuestRef && questIdWithoutPhase !== null;
+
+  return {
+    ready: !missingFormation && !missingQuest && !missingPhase,
+    servantCount,
+    formation: resolvedFormation,
+    questRef: resolvedQuestRef,
+    questIdWithoutPhase,
+    region: resolvedRegion,
+    missingFormation,
+    missingQuest,
+    missingPhase,
+  };
+}
+
+export function buildBasicCompatibleDraft(
+  conversion: Pick<BattleDraftConversionResult, 'autoskillCmd' | 'extendedDraft'>,
+): FgaConfig {
+  const basicDraft = structuredClone(conversion.extendedDraft);
+  basicDraft.autoskill_cmd = conversion.autoskillCmd ?? '';
+  delete basicDraft.fgaa_laplace_meta;
+  if (
+    partyEditorConfigKey in basicDraft &&
+    basicDraft[partyEditorConfigKey] &&
+    typeof basicDraft[partyEditorConfigKey] === 'object'
+  ) {
+    const party = structuredClone(basicDraft[partyEditorConfigKey] as FgaConfig);
+    party.conditionalBattle = null;
+    party.runtimeUnsupported = false;
+    basicDraft[partyEditorConfigKey] = party;
+  }
+  return basicDraft;
 }
 
 interface PendingSkillCast {
@@ -91,9 +224,58 @@ function formatNp2(npRaw: number): string {
   return `${(npRaw / 100).toFixed(2)}%`;
 }
 
+/** Converts internal Laplace integer damage roll (900..1100) to player-facing 0.90..1.10 scale. */
+export function randomRawToScale(raw: number): number {
+  const clamped = Math.max(900, Math.min(1100, Number.isFinite(raw) ? raw : 900));
+  return Math.round(clamped) / 1000;
+}
+
+/** Converts player-facing 0.90..1.10 damage roll scale back to Laplace integer 900..1100. */
+export function randomScaleToRaw(scale: number): number {
+  if (!Number.isFinite(scale)) return DEFAULT_BATTLE_ENVIRONMENT.random;
+  const clamped = Math.max(0.9, Math.min(1.1, scale));
+  return Math.round(clamped * 1000);
+}
+
+/** Converts internal Laplace probability threshold (0..1000) to 0..100 percentage scale. */
+export function thresholdRawToPercent(raw: number): number {
+  const clamped = Math.max(0, Math.min(1000, Number.isFinite(raw) ? raw : 1000));
+  return Math.round(clamped / 10);
+}
+
+/** Converts player-facing 0..100 percentage threshold back to Laplace integer 0..1000. */
+export function thresholdPercentToRaw(pct: number): number {
+  if (!Number.isFinite(pct)) return DEFAULT_BATTLE_ENVIRONMENT.threshold;
+  const clamped = Math.max(0, Math.min(100, pct));
+  return Math.round(clamped * 10);
+}
+
+/**
+ * Returns a compact badge string for the footer Environment pill when any simulation
+ * environment setting differs from default (e.g. `"1.00"` for average RNG, or `"•"`).
+ */
+export function getLaplaceEnvBadge(
+  env: BattleEnvironmentConfig,
+  currentCommandSpells?: number,
+): string | null {
+  if (env.random !== DEFAULT_BATTLE_ENVIRONMENT.random) {
+    return randomRawToScale(env.random).toFixed(2);
+  }
+  const hasNonDefaultToggle =
+    env.autoTarget !== DEFAULT_BATTLE_ENVIRONMENT.autoTarget ||
+    env.simulateEnemy !== DEFAULT_BATTLE_ENVIRONMENT.simulateEnemy ||
+    env.simulateAi !== DEFAULT_BATTLE_ENVIRONMENT.simulateAi ||
+    env.disableEvent !== DEFAULT_BATTLE_ENVIRONMENT.disableEvent ||
+    env.threshold !== DEFAULT_BATTLE_ENVIRONMENT.threshold ||
+    (typeof currentCommandSpells === 'number' &&
+      currentCommandSpells < DEFAULT_BATTLE_ENVIRONMENT.commandSpells);
+  return hasNonDefaultToggle ? '•' : null;
+}
+
 export function LaplaceVerticalEditor({
   asModal = false,
   name,
+  region: propRegion,
   configuration,
   onUpdateConfig,
   onClose,
@@ -101,12 +283,14 @@ export function LaplaceVerticalEditor({
   onWriteBackCommand,
   onSaveExtendedDraft,
   onOpenAccountSync,
+  onOpenTeamSearch,
 }: LaplaceVerticalEditorProps) {
   const { t, i18n } = useTranslation('fgaa');
   const lang = i18n.language;
 
   const store = useBattleSessionStore();
   const { snapshot, environment, trace, active, busy, error, counterexampleHighlight } = store;
+  const battleEntries = useBattleStore((s) => s.library.entries);
 
   const modalContainerRef = useRef<HTMLDivElement>(null);
   const overflowContainerRef = useRef<HTMLDivElement>(null);
@@ -126,7 +310,9 @@ export function LaplaceVerticalEditor({
   const [questDrawerOpen, setQuestDrawerOpen] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [customSkillOpen, setCustomSkillOpen] = useState(false);
+  const [customSkillPickerOpen, setCustomSkillPickerOpen] = useState(false);
   const [customSkillId, setCustomSkillId] = useState('');
+  const [customSkillName, setCustomSkillName] = useState<string | null>(null);
   const [customSkillLv, setCustomSkillLv] = useState('10');
   const [envModalOpen, setEnvModalOpen] = useState(false);
   const [accountSyncOpen, setAccountSyncOpen] = useState(false);
@@ -139,9 +325,58 @@ export function LaplaceVerticalEditor({
   const [uploadNotes, setUploadNotes] = useState('');
   const [uploadError, setUploadError] = useState<string | null>(null);
 
+  // Empty-state onboarding & temporary sandbox draft state
+  const [draftConfig, setDraftConfig] = useState<FgaConfig | null>(null);
+  const [draftName, setDraftName] = useState<string | null>(null);
+  const [tempFormation, setTempFormation] = useState<Formation | null>(null);
+  const [tempQuest, setTempQuest] = useState<{
+    id: number;
+    phase: number | null;
+    name?: string;
+    phases?: number[];
+    enemyHash?: string | null;
+  } | null>(null);
+  const [selectedLibraryId, setSelectedLibraryId] = useState<string>('');
+  const [startGuideError, setStartGuideError] = useState<string | null>(null);
+  const [questPickerOpen, setQuestPickerOpen] = useState(false);
+  const [formationEditorOpen, setFormationEditorOpen] = useState(false);
+  const [teamSearchModalOpen, setTeamSearchModalOpen] = useState(false);
+  const [saveReviewOpen, setSaveReviewOpen] = useState(false);
+
+  const librarySummaries = useMemo(
+    () =>
+      battleEntries.map((entry) => {
+        const readiness = evaluateSessionStartReadiness({
+          configuration: entry.data,
+          region: propRegion ?? store.region,
+        });
+        const label =
+          typeof entry.data.autoskill_name === 'string' && entry.data.autoskill_name.trim()
+            ? entry.data.autoskill_name.trim()
+            : t('laplace.empty.untitledConfig');
+        return { entry, readiness, label };
+      }),
+    [battleEntries, propRegion, store.region, t],
+  );
+
+  const effectiveSelectedLibraryId = useMemo(() => {
+    if (
+      selectedLibraryId &&
+      librarySummaries.some((item) => item.entry.id === selectedLibraryId)
+    ) {
+      return selectedLibraryId;
+    }
+    return (
+      (librarySummaries.find((item) => item.readiness.ready) ?? librarySummaries[0])?.entry.id ?? ''
+    );
+  }, [librarySummaries, selectedLibraryId]);
+
+  const overlayChildOpen = formationEditorOpen || questPickerOpen || customSkillPickerOpen;
+
   useModalFocusTrap({
-    active: asModal,
+    active: asModal && !overlayChildOpen,
     containerRef: modalContainerRef,
+    zIndex: overlayChildOpen ? 1100 : 1300,
     onEscape: () => {
       if (overflowOpen) {
         setOverflowOpen(false);
@@ -184,7 +419,26 @@ export function LaplaceVerticalEditor({
     };
   }, []);
 
-  const baseConfig = configuration ?? store.configuration ?? undefined;
+  const baseConfig = configuration ?? draftConfig ?? store.configuration ?? undefined;
+  const effectiveRegion: ChaldeaRegion = useMemo(() => {
+    const parsed = baseConfig ? readChaldeaConfig(baseConfig) : null;
+    if (parsed?.kind === 'ready' && parsed.value.region) {
+      return parsed.value.region;
+    }
+    return propRegion ?? store.region ?? 'cn';
+  }, [baseConfig, propRegion, store.region]);
+
+  const startReadiness = useMemo(
+    () =>
+      evaluateSessionStartReadiness({
+        configuration: baseConfig,
+        formation: tempFormation ?? store.formation,
+        questRef: store.questRef,
+        questDraft: tempQuest,
+        region: effectiveRegion,
+      }),
+    [baseConfig, tempFormation, store.formation, store.questRef, tempQuest, effectiveRegion],
+  );
 
   const effectiveConfig = useMemo<FgaConfig | undefined>(() => {
     if (onUpdateConfig) {
@@ -341,16 +595,56 @@ export function LaplaceVerticalEditor({
     syncTraceToUnifiedFgaa(trace);
   }, [trace, active, isUnifiedFgaaEditing]);
 
-  const handleStartSession = async () => {
-    if (!configuration && !store.formation) return;
-    const cfg = configuration ?? store.configuration ?? undefined;
+  const handleStartSession = async (override?: {
+    configuration?: FgaConfig;
+    formation?: Formation | null;
+    questRef?: BattleQuestRef | null;
+    questDraft?: {
+      id: number;
+      phase: number | null;
+      name?: string;
+      enemyHash?: string | null;
+    } | null;
+    region?: ChaldeaRegion;
+  }) => {
+    const cfg = override?.configuration ?? baseConfig;
+    const readiness = evaluateSessionStartReadiness({
+      configuration: cfg,
+      formation: override?.formation !== undefined ? override.formation : (tempFormation ?? store.formation),
+      questRef: override?.questRef !== undefined ? override.questRef : store.questRef,
+      questDraft: override?.questDraft !== undefined ? override.questDraft : tempQuest,
+      region: override?.region ?? effectiveRegion,
+    });
+
+    if (!readiness.ready) {
+      let message: string;
+      if (readiness.missingFormation && readiness.missingQuest) {
+        message = t('laplace.empty.missingBoth');
+      } else if (readiness.missingFormation) {
+        message = t('laplace.empty.missingFormation');
+      } else if (readiness.missingPhase) {
+        const questLabel =
+          tempQuest?.name ||
+          t('laplace.header.questFallback', {
+            id: readiness.questIdWithoutPhase ?? tempQuest?.id ?? '—',
+          });
+        message = t('laplace.empty.missingPhase', { quest: questLabel });
+      } else {
+        message = t('laplace.empty.missingQuest');
+      }
+      setStartGuideError(message);
+      toast.info(message);
+      return;
+    }
+
+    setStartGuideError(null);
     isReplayingRef.current = true;
     try {
       const started = await store.startSession({
         configuration: cfg,
-        formation: store.formation ?? undefined,
-        questRef: store.questRef ?? undefined,
-        region: store.region,
+        formation: readiness.formation ?? undefined,
+        questRef: readiness.questRef ?? undefined,
+        region: readiness.region,
       });
       const linearCmd =
         typeof cfg?.autoskill_cmd === 'string' ? cfg.autoskill_cmd.trim() : '';
@@ -365,6 +659,130 @@ export function LaplaceVerticalEditor({
     } finally {
       isReplayingRef.current = false;
     }
+  };
+
+  const handleLoadFromLibrary = async () => {
+    const picked = librarySummaries.find((item) => item.entry.id === effectiveSelectedLibraryId);
+    if (!picked) return;
+
+    const entryData = picked.entry.data;
+    const parsed = readChaldeaConfig(entryData);
+    const chaldeaCfg = parsed.kind === 'ready' ? parsed.value : null;
+    const entryRegion: ChaldeaRegion = chaldeaCfg?.region ?? effectiveRegion;
+    const nextFormation = chaldeaCfg?.formation ?? null;
+    const nextQuestDraft = chaldeaCfg?.quest
+      ? {
+          id: chaldeaCfg.quest.id,
+          phase: chaldeaCfg.quest.phase ?? null,
+          enemyHash: chaldeaCfg.quest.enemyHash ?? null,
+        }
+      : null;
+
+    setDraftConfig(entryData);
+    setDraftName(picked.label);
+    setTempFormation(nextFormation);
+    setTempQuest(nextQuestDraft);
+
+    if (nextQuestDraft) {
+      void queryChaldeaCatalog({
+        kind: 'quest',
+        region: entryRegion,
+        ids: [nextQuestDraft.id],
+        limit: 1,
+      })
+        .then((res) => {
+          const q = res.entries[0];
+          if (!q) return;
+          setTempQuest((prev) =>
+            prev && prev.id === nextQuestDraft.id
+              ? {
+                  ...prev,
+                  name: q.name,
+                  phases: q.phases ?? q.phasesWithEnemies ?? [],
+                }
+              : prev,
+          );
+        })
+        .catch(() => {});
+    }
+
+    const nextReadiness = evaluateSessionStartReadiness({
+      configuration: entryData,
+      formation: nextFormation,
+      questDraft: nextQuestDraft,
+      region: entryRegion,
+    });
+
+    if (nextReadiness.ready) {
+      await handleStartSession({
+        configuration: entryData,
+        formation: nextFormation,
+        questRef: nextReadiness.questRef,
+        questDraft: nextQuestDraft,
+        region: entryRegion,
+      });
+    } else {
+      const msg = t('laplace.empty.step2LoadedPartial', { name: picked.label });
+      setStartGuideError(msg);
+      toast.info(msg);
+    }
+  };
+
+  const handleQuestPicked = (ids: number[]) => {
+    setQuestPickerOpen(false);
+    const questId = ids[0];
+    if (!questId) return;
+    setStartGuideError(null);
+    setTempQuest({ id: questId, phase: 1 });
+    void queryChaldeaCatalog({
+      kind: 'quest',
+      region: effectiveRegion,
+      ids: [questId],
+      limit: 1,
+    })
+      .then((res) => {
+        const entry = res.entries[0];
+        if (!entry) return;
+        const phases =
+          entry.phasesWithEnemies && entry.phasesWithEnemies.length > 0
+            ? entry.phasesWithEnemies
+            : (entry.phases ?? [1]);
+        const defaultPhase = phases[phases.length - 1] ?? 1;
+        setTempQuest({
+          id: questId,
+          phase: defaultPhase,
+          name: entry.name,
+          phases: entry.phases && entry.phases.length > 0 ? entry.phases : phases,
+          enemyHash: null,
+        });
+      })
+      .catch(() => {});
+  };
+
+  const handleCustomSkillPicked = (ids: number[]) => {
+    setCustomSkillPickerOpen(false);
+    setCustomSkillOpen(true);
+    const id = ids[0];
+    if (!id) return;
+    setCustomSkillId(String(id));
+    setCustomSkillName(null);
+    void queryChaldeaCatalog({ kind: 'skill', region: effectiveRegion, ids: [id], limit: 1 })
+      .then((res) => {
+        const entry = res.entries[0];
+        if (entry?.name) {
+          setCustomSkillName(entry.name);
+        }
+      })
+      .catch(() => {});
+  };
+
+  const handleTriggerSaveStandalone = () => {
+    if (!onSaveExtendedDraft || trace.length === 0) return;
+    if (conversion.nonEquivalentItems.length === 0) {
+      onSaveExtendedDraft(conversion.extendedDraft);
+      return;
+    }
+    setSaveReviewOpen(true);
   };
 
   const handleSwitchToStage = () => {
@@ -612,6 +1030,10 @@ export function LaplaceVerticalEditor({
     useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
   };
   const subModalZIndex = asModal ? 'z-[1320]' : 'z-50';
+  const envBadge = getLaplaceEnvBadge(
+    environment,
+    snapshot?.commandSpells ?? environment.commandSpells,
+  );
 
   const content = (
     <div
@@ -621,7 +1043,9 @@ export function LaplaceVerticalEditor({
       aria-label={asModal ? snapshot?.questName || name || t('laplace.view.laplace') : undefined}
       className={
         asModal
-          ? 'laplace-editor-shell mxu-overlay-surface fixed inset-0 z-[1300]'
+          ? `laplace-editor-shell mxu-overlay-surface fixed inset-0 ${
+              overlayChildOpen ? 'z-[1100]' : 'z-[1300]'
+            }`
           : 'laplace-editor-shell'
       }
       data-testid="laplace-vertical-editor"
@@ -648,7 +1072,11 @@ export function LaplaceVerticalEditor({
           <div className="truncate text-sm font-bold text-text-primary">
             {snapshot?.questName ||
               name ||
-              t('laplace.header.questFallback', { id: store.questRef?.questId ?? '—' })}
+              draftName ||
+              tempQuest?.name ||
+              (store.questRef?.questId
+                ? t('laplace.header.questFallback', { id: store.questRef.questId })
+                : t('laplace.wiki.tabSandbox'))}
             {snapshot?.phase ? ` · P${snapshot.phase}` : ''}
           </div>
           {snapshot && (
@@ -691,13 +1119,13 @@ export function LaplaceVerticalEditor({
           </div>
         )}
 
-        {/* Standalone replay only (no bound FGAA battle config): 1-click save directly into unified FGAA battle library */}
+        {/* Standalone replay only (no bound FGAA battle config): save directly or review when advanced actions exist */}
         {!isUnifiedFgaaEditing && onSaveExtendedDraft && (
           <button
             type="button"
             data-testid="laplace-save-to-library-btn"
             disabled={trace.length === 0}
-            onClick={() => onSaveExtendedDraft(conversion.extendedDraft)}
+            onClick={handleTriggerSaveStandalone}
             className="inline-flex items-center gap-1.5 rounded-lg accent-action px-3 py-1.5 text-xs font-semibold disabled:opacity-40"
           >
             <Save size={14} />
@@ -705,7 +1133,7 @@ export function LaplaceVerticalEditor({
           </button>
         )}
 
-        {/* Ask AI to fix gap / optimize current Laplace simulation */}
+        {/* Ask AI to fix gap / optimize current Laplace simulation (single unified entry) */}
         <button
           type="button"
           data-testid="laplace-toolbar-ask-ai-btn"
@@ -713,22 +1141,15 @@ export function LaplaceVerticalEditor({
           aria-label={t('laplace.ai.askOptimize')}
           title={t('laplace.ai.askOptimizeTooltip')}
           onClick={() => handleAskAi(hasShortfallOrError ? 'shortfall' : 'general')}
-          className="inline-flex min-h-[40px] sm:min-h-[32px] min-w-[40px] sm:min-w-0 items-center justify-center gap-1.5 rounded-lg border border-accent/40 bg-accent/12 px-2.5 py-1.5 text-xs font-semibold text-accent hover:bg-accent/20 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className={clsx(
+            'inline-flex min-h-[40px] sm:min-h-[32px] min-w-[40px] sm:min-w-0 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+            hasShortfallOrError
+              ? 'accent-action shadow-xs'
+              : 'border border-accent/40 bg-accent/12 text-accent hover:bg-accent/20',
+          )}
         >
           <Sparkles size={14} className="shrink-0" />
           <span className="hidden sm:inline">{t('laplace.ai.askOptimize')}</span>
-        </button>
-
-        {/* Open in Chaldea App (Deep Link) */}
-        <button
-          type="button"
-          data-testid="laplace-open-chaldea-app-btn"
-          disabled={!active}
-          onClick={() => void handleOpenInChaldea()}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover disabled:opacity-40"
-        >
-          <ExternalLink size={13} />
-          <span className="hidden md:inline">{t('laplace.header.openInChaldea')}</span>
         </button>
 
         {/* Overflow Menu */}
@@ -813,6 +1234,20 @@ export function LaplaceVerticalEditor({
               <div className="px-2 py-1 text-[11px] font-semibold uppercase text-text-muted">
                 {t('laplace.menu.shareAndCommunity')}
               </div>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="laplace-open-chaldea-app-btn"
+                disabled={!active}
+                onClick={() => {
+                  setOverflowOpen(false);
+                  void handleOpenInChaldea();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-bg-hover disabled:opacity-40"
+              >
+                <ExternalLink size={13} />
+                <span>{t('laplace.header.openInChaldea')}</span>
+              </button>
               <button
                 type="button"
                 role="menuitem"
@@ -944,20 +1379,350 @@ export function LaplaceVerticalEditor({
       {/* MAIN SCROLL BODY */}
       <main className="laplace-body">
         {!snapshot ? (
-          <div className="mx-auto my-auto flex max-w-md flex-col items-center gap-3 rounded-2xl border border-border bg-bg-secondary p-6 text-center">
-            <Swords size={28} className="text-accent" />
-            <p className="text-xs text-text-secondary">
-              {t('laplace.recorder.empty')}
-            </p>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleStartSession}
-              className="inline-flex items-center gap-1.5 rounded-xl accent-action px-4 py-2 text-xs font-semibold disabled:opacity-40"
-            >
-              <Play size={14} />
-              <span>{t('laplace.footer.startSession')}</span>
-            </button>
+          <div
+            data-testid="laplace-empty-onboarding"
+            className="mx-auto my-auto w-full max-w-2xl space-y-3.5 py-2"
+          >
+            {/* Hero Title */}
+            <div className="flex items-start gap-3 rounded-2xl border border-border bg-bg-secondary p-4">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent/12 text-accent">
+                <Swords size={20} aria-hidden="true" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <h2 className="text-sm font-semibold text-text-primary">
+                  {t('laplace.empty.title')}
+                </h2>
+                <p className="text-xs leading-relaxed text-text-secondary">
+                  {t('laplace.empty.subtitle')}
+                </p>
+              </div>
+            </div>
+
+            {/* Inline actionable guidance alert when something is missing */}
+            {startGuideError && (
+              <div
+                role="alert"
+                data-testid="laplace-empty-guidance-alert"
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <AlertTriangle size={15} className="shrink-0" aria-hidden="true" />
+                  <span className="break-words">{startGuideError}</span>
+                </div>
+                <div className="flex shrink-0 flex-wrap gap-1.5">
+                  {startReadiness.missingFormation && (
+                    <button
+                      type="button"
+                      data-testid="laplace-quickfix-formation-btn"
+                      onClick={() => setFormationEditorOpen(true)}
+                      className="min-h-[34px] rounded-lg border border-amber-500/40 bg-bg-primary px-2.5 py-1 text-xs font-semibold text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      {t('laplace.empty.quickFixFormation')}
+                    </button>
+                  )}
+                  {(startReadiness.missingQuest || startReadiness.missingPhase) && (
+                    <button
+                      type="button"
+                      data-testid="laplace-quickfix-quest-btn"
+                      onClick={() => setQuestPickerOpen(true)}
+                      className="min-h-[34px] rounded-lg border border-amber-500/40 bg-bg-primary px-2.5 py-1 text-xs font-semibold text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      {t('laplace.empty.quickFixQuest')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Ready-to-start bar when formation & quest are already loaded */}
+            {startReadiness.ready && (
+              <div
+                data-testid="laplace-empty-ready-card"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent/40 bg-accent/10 p-4"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="text-xs font-semibold text-accent">
+                    {t('laplace.empty.readyTitle')}
+                  </div>
+                  <div className="truncate text-xs text-text-primary">
+                    {t('laplace.empty.readySummary', {
+                      servants: startReadiness.servantCount,
+                      quest:
+                        startReadiness.questRef?.questName ||
+                        tempQuest?.name ||
+                        t('laplace.header.questFallback', {
+                          id: startReadiness.questRef?.questId ?? '—',
+                        }),
+                      phase: startReadiness.questRef?.phase ?? 1,
+                    })}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="laplace-start-session-btn"
+                  disabled={busy}
+                  onClick={() => void handleStartSession()}
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl accent-action px-4 py-2 text-xs font-semibold disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  {busy ? (
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Play size={14} aria-hidden="true" />
+                  )}
+                  <span>{t('laplace.footer.startSession')}</span>
+                </button>
+              </div>
+            )}
+
+            {/* 3 Direct Actionable Entry Cards */}
+            <div className="space-y-3">
+              {/* Step 1: Replay from Online Teams */}
+              <section
+                data-testid="laplace-empty-from-teams"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-bg-secondary p-4"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent/12 text-accent">
+                    <Search size={17} aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <h3 className="text-xs font-semibold text-text-primary">
+                      {t('laplace.empty.step1Title')}
+                    </h3>
+                    <p className="text-xs text-text-secondary">{t('laplace.empty.step1Desc')}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="laplace-empty-open-teams-btn"
+                  onClick={() => {
+                    if (onOpenTeamSearch) {
+                      onOpenTeamSearch();
+                    } else {
+                      setTeamSearchModalOpen(true);
+                    }
+                  }}
+                  className={clsx(
+                    'inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                    !startReadiness.ready
+                      ? 'accent-action'
+                      : 'border border-border bg-bg-primary text-text-primary hover:bg-bg-hover',
+                  )}
+                >
+                  <Search size={14} aria-hidden="true" />
+                  <span>{t('laplace.empty.step1Action')}</span>
+                </button>
+              </section>
+
+              {/* Step 2: Load from My Battle Library */}
+              <section
+                data-testid="laplace-empty-from-library"
+                className="space-y-3 rounded-2xl border border-border bg-bg-secondary p-4"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-bg-tertiary text-text-primary">
+                    <FolderOpen size={17} aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <h3 className="text-xs font-semibold text-text-primary">
+                      {t('laplace.empty.step2Title')}
+                    </h3>
+                    <p className="text-xs text-text-secondary">{t('laplace.empty.step2Desc')}</p>
+                  </div>
+                </div>
+                {librarySummaries.length > 0 ? (
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <select
+                      data-testid="laplace-empty-library-select"
+                      aria-label={t('laplace.empty.step2SelectLabel')}
+                      value={effectiveSelectedLibraryId}
+                      onChange={(e) => setSelectedLibraryId(e.target.value)}
+                      className={clsx(
+                        settingsSelectClass,
+                        'min-h-[40px] min-w-0 flex-1 rounded-xl px-3 py-2 text-xs',
+                      )}
+                    >
+                      {librarySummaries.map(({ entry, readiness, label }) => {
+                        const statusTag = readiness.ready
+                          ? t('laplace.empty.step2TagReady')
+                          : readiness.missingFormation && readiness.missingQuest
+                            ? t('laplace.empty.step2TagNeedBoth')
+                            : readiness.missingFormation
+                              ? t('laplace.empty.step2TagNeedFormation')
+                              : readiness.missingPhase
+                                ? t('laplace.empty.step2TagNeedPhase')
+                                : t('laplace.empty.step2TagNeedQuest');
+                        return (
+                          <option key={entry.id} value={entry.id}>
+                            {`${label} (${statusTag})`}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    <button
+                      type="button"
+                      data-testid="laplace-empty-load-library-btn"
+                      disabled={busy || !effectiveSelectedLibraryId}
+                      onClick={() => void handleLoadFromLibrary()}
+                      className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3.5 py-2 text-xs font-semibold text-text-primary hover:bg-bg-hover disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      <Play size={14} aria-hidden="true" />
+                      <span>{t('laplace.empty.step2Action')}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border bg-bg-primary/60 px-3 py-2.5 text-xs text-text-secondary">
+                    <span>{t('laplace.empty.step2Empty')}</span>
+                    <button
+                      type="button"
+                      onClick={() => useShellNavigationStore.getState().setPage('battle')}
+                      className="min-h-[34px] shrink-0 rounded-lg border border-border bg-bg-secondary px-2.5 py-1 text-xs font-medium text-accent hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      {t('laplace.empty.step2GoLibrary')}
+                    </button>
+                  </div>
+                )}
+              </section>
+
+              {/* Step 3: Temporary Party & Quest Quick Run */}
+              <section
+                data-testid="laplace-empty-temp-setup"
+                className="space-y-3 rounded-2xl border border-border bg-bg-secondary p-4"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-bg-tertiary text-text-primary">
+                    <Sliders size={17} aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <h3 className="text-xs font-semibold text-text-primary">
+                      {t('laplace.empty.step3Title')}
+                    </h3>
+                    <p className="text-xs text-text-secondary">{t('laplace.empty.step3Desc')}</p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {/* Temporary Formation */}
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary p-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-text-secondary">
+                        <Users size={13} aria-hidden="true" />
+                        <span>{t('laplace.empty.step3FormationLabel')}</span>
+                      </div>
+                      <div className="truncate text-xs font-medium text-text-primary">
+                        {startReadiness.servantCount > 0
+                          ? t('laplace.empty.step3FormationReady', {
+                              count: startReadiness.servantCount,
+                            })
+                          : t('laplace.empty.step3FormationEmpty')}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="laplace-empty-pick-formation-btn"
+                      onClick={() => setFormationEditorOpen(true)}
+                      className="min-h-[40px] shrink-0 rounded-xl border border-border bg-bg-secondary px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      {startReadiness.servantCount > 0
+                        ? t('laplace.empty.step3EditFormation')
+                        : t('laplace.empty.step3PickFormation')}
+                    </button>
+                  </div>
+
+                  {/* Target Quest & Phase */}
+                  <div className="flex flex-col gap-2 rounded-xl border border-border bg-bg-primary p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-text-secondary">
+                          <MapPin size={13} aria-hidden="true" />
+                          <span>{t('laplace.empty.step3QuestLabel')}</span>
+                        </div>
+                        <div className="truncate text-xs font-medium text-text-primary">
+                          {startReadiness.questRef
+                            ? `${
+                                startReadiness.questRef.questName ||
+                                tempQuest?.name ||
+                                t('laplace.header.questFallback', {
+                                  id: startReadiness.questRef.questId,
+                                })
+                              } · P${startReadiness.questRef.phase}`
+                            : startReadiness.questIdWithoutPhase
+                              ? tempQuest?.name ||
+                                t('laplace.header.questFallback', {
+                                  id: startReadiness.questIdWithoutPhase,
+                                })
+                              : t('laplace.empty.step3QuestEmpty')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="laplace-empty-pick-quest-btn"
+                        onClick={() => setQuestPickerOpen(true)}
+                        className="min-h-[40px] shrink-0 rounded-xl border border-border bg-bg-secondary px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        {startReadiness.questRef || startReadiness.questIdWithoutPhase
+                          ? t('laplace.empty.step3ChangeQuest')
+                          : t('laplace.empty.step3PickQuest')}
+                      </button>
+                    </div>
+                    {tempQuest && (tempQuest.phases?.length ?? 0) > 1 && (
+                      <label className="flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px] text-text-secondary">
+                        <span>{t('laplace.empty.step3PhaseLabel')}</span>
+                        <select
+                          data-testid="laplace-empty-phase-select"
+                          aria-label={t('laplace.empty.step3PhaseLabel')}
+                          value={tempQuest.phase ?? ''}
+                          onChange={(e) => {
+                            const nextPhase = Number(e.target.value);
+                            setTempQuest((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    phase: Number.isFinite(nextPhase) && nextPhase > 0 ? nextPhase : null,
+                                  }
+                                : prev,
+                            );
+                            setStartGuideError(null);
+                          }}
+                          className={clsx(
+                            settingsSelectClass,
+                            'min-h-[34px] rounded-lg px-2 py-1 text-xs',
+                          )}
+                        >
+                          {(tempQuest.phases ?? []).map((ph) => (
+                            <option key={ph} value={ph}>
+                              {t('laplace.empty.step3PhaseOption', { phase: ph })}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    data-testid="laplace-empty-start-temp-btn"
+                    disabled={busy}
+                    onClick={() => void handleStartSession()}
+                    className={clsx(
+                      'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                      startReadiness.ready
+                        ? 'accent-action'
+                        : 'border border-border bg-bg-primary text-text-primary hover:bg-bg-hover',
+                    )}
+                  >
+                    {busy ? (
+                      <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Play size={14} aria-hidden="true" />
+                    )}
+                    <span>{t('laplace.empty.step3StartBtn')}</span>
+                  </button>
+                </div>
+              </section>
+            </div>
           </div>
         ) : (
           <>
@@ -1327,17 +2092,6 @@ export function LaplaceVerticalEditor({
                   <span className="text-[11px] text-text-muted">
                     {t('laplace.recorder.stepCount', { count: store.traceLength })}
                   </span>
-                  {!hasShortfallOrError && (
-                    <button
-                      type="button"
-                      data-testid="laplace-result-ask-ai-btn"
-                      onClick={() => handleAskAi('general')}
-                      className="inline-flex min-h-[40px] sm:min-h-[30px] items-center justify-center gap-1 rounded-lg border border-accent/35 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent transition hover:bg-accent/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                    >
-                      <Sparkles size={13} className="shrink-0" />
-                      <span>{t('laplace.ai.askOptimize')}</span>
-                    </button>
-                  )}
                 </div>
               </div>
 
@@ -1382,15 +2136,6 @@ export function LaplaceVerticalEditor({
                       )}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    data-testid="laplace-result-ask-ai-btn"
-                    onClick={() => handleAskAi('shortfall')}
-                    className="inline-flex min-h-[40px] sm:min-h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-xl accent-action px-3.5 py-1.5 text-xs font-semibold shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                  >
-                    <Sparkles size={14} className="shrink-0" />
-                    <span>{t('laplace.ai.askOptimize')}</span>
-                  </button>
                 </div>
               )}
 
@@ -1505,15 +2250,12 @@ export function LaplaceVerticalEditor({
         )}
       </main>
 
-      {/* 5. STICKY FOOTER (Safe-Area Aware) */}
+      {/* 5. STICKY FOOTER (Safe-Area Aware, Streamlined to Stars + M1-M3 + Env Pill + Undo/Reset + Attack) */}
       <footer className="laplace-sticky-footer">
-        {/* Env & Aux Row */}
+        {/* Compact Aux Row: Stars + M1/M2/M3 + unified Environment Pill */}
         <div className="laplace-footer-aux flex flex-wrap items-center gap-2 text-xs">
           <span className="rounded-lg border border-border bg-bg-primary px-2 py-1 font-mono">
             ✦ {t('laplace.footer.stars')} {snapshot ? Math.round(snapshot.stars) : 0}
-          </span>
-          <span className="rounded-lg border border-border bg-bg-primary px-2 py-1 font-mono">
-            {t('laplace.footer.commandSpells')} {snapshot?.commandSpells ?? environment.commandSpells}/3
           </span>
 
           {/* Master Skills 1/2/3 */}
@@ -1527,7 +2269,7 @@ export function LaplaceVerticalEditor({
                   data-testid={`laplace-master-skill-${idx}`}
                   disabled={!active || busy || (sk ? !sk.available : false)}
                   onClick={() => handleMasterSkillClick(idx)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-primary px-2 py-1 text-[11px] font-medium hover:border-accent disabled:opacity-40"
+                  className="inline-flex min-h-[34px] sm:min-h-0 items-center gap-1 rounded-lg border border-border bg-bg-primary px-2 py-1 text-[11px] font-medium hover:border-accent disabled:opacity-40"
                 >
                   {sk?.isOrderChange && <ArrowLeftRight size={11} />}
                   <span>
@@ -1540,45 +2282,30 @@ export function LaplaceVerticalEditor({
             })}
           </div>
 
-          {/* RNG Preset Quick Toggle (0.90 / 1.00 / 1.10) */}
-          <div className="inline-flex rounded-lg border border-border bg-bg-primary p-0.5 text-[11px]">
-            {(
-              [
-                [900, 'laplace.footer.rngLow'],
-                [1000, 'laplace.footer.rngAvg'],
-                [1100, 'laplace.footer.rngHigh'],
-              ] as const
-            ).map(([val, key]) => (
-              <button
-                key={val}
-                type="button"
-                aria-pressed={environment.random === val}
-                onClick={() => void store.setEnvironment({ random: val })}
-                className={`rounded-md px-2 py-0.5 font-medium ${
-                  environment.random === val
-                    ? 'accent-action'
-                    : 'text-text-secondary hover:text-text-primary'
-                }`}
+          {/* Unified Environment & Command Spells Pill */}
+          <button
+            type="button"
+            data-testid="laplace-env-pill-btn"
+            aria-label={t('laplace.footer.envPillAria')}
+            onClick={() => setEnvModalOpen(true)}
+            className={clsx(
+              'ml-auto inline-flex min-h-[34px] sm:min-h-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+              envBadge
+                ? 'border-accent/50 bg-accent/12 text-accent'
+                : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+            )}
+          >
+            <Sliders size={12} aria-hidden="true" />
+            <span>{t('laplace.footer.envPill')}</span>
+            {envBadge && (
+              <span
+                data-testid="laplace-env-pill-badge"
+                className="rounded-full bg-accent/20 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-accent"
               >
-                {t(key)}
-              </button>
-            ))}
-          </div>
-
-          <label className="inline-flex items-center gap-1.5 text-[11px] text-text-secondary cursor-pointer">
-            <CheckboxInput
-              checked={environment.autoTarget}
-              onChange={(e) => void store.setEnvironment({ autoTarget: e.target.checked })}
-            />
-            <span>{t('laplace.footer.autoTarget')}</span>
-          </label>
-          <label className="inline-flex items-center gap-1.5 text-[11px] text-text-secondary cursor-pointer">
-            <CheckboxInput
-              checked={environment.simulateEnemy}
-              onChange={(e) => void store.setEnvironment({ simulateEnemy: e.target.checked })}
-            />
-            <span>{t('laplace.footer.simulateEnemy')}</span>
-          </label>
+                {envBadge}
+              </span>
+            )}
+          </button>
         </div>
 
         {/* Primary Action Row */}
@@ -2247,51 +2974,92 @@ export function LaplaceVerticalEditor({
         </div>
       </ModalDialog>
 
-      {/* MODAL 9: Custom Skill */}
+      {/* MODAL 9: Custom Skill (CatalogPicker by name + optional direct ID fallback) */}
       <ModalDialog
         open={customSkillOpen}
         onClose={() => setCustomSkillOpen(false)}
         ariaLabel={t('laplace.menu.activateCustomSkill')}
         zIndexClass={subModalZIndex}
-        backdropClassName="laplace-modal-backdrop p-3 bg-black/55"
-        panelClassName="laplace-modal-panel max-w-sm"
+        mobileVariant="sheet"
+        panelClassName="max-w-md text-xs"
+        data-testid="laplace-custom-skill-modal"
       >
-        <div className="laplace-modal-header flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-sm font-bold">{t('laplace.menu.activateCustomSkill')}</h2>
-          <button
-            type="button"
-            onClick={() => setCustomSkillOpen(false)}
-            aria-label={t('laplace.common.close')}
-            className="rounded-lg p-1 text-text-secondary hover:bg-bg-hover"
-          >
-            <X size={16} />
-          </button>
-        </div>
-        <div className="laplace-modal-body min-h-0 flex-1 overflow-y-auto p-4">
-          <div className="laplace-modal-two-col">
-            <input
-              type="number"
-              value={customSkillId}
-              onChange={(e) => setCustomSkillId(e.target.value)}
-              placeholder={t('laplace.customSkill.skillIdPlaceholder')}
-              className="w-full rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            />
-            <input
-              type="number"
-              min={1}
-              max={10}
-              value={customSkillLv}
-              onChange={(e) => setCustomSkillLv(e.target.value)}
-              placeholder={t('laplace.customSkill.levelPlaceholder')}
-              className="w-full rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            />
+        <ModalHeader
+          title={t('laplace.menu.activateCustomSkill')}
+          onClose={() => setCustomSkillOpen(false)}
+          closeLabel={t('laplace.common.close')}
+        />
+        <ModalBody className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary p-3">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="font-medium text-text-primary truncate">
+                {customSkillName
+                  ? t('laplace.customSkill.selectedLabel', { name: customSkillName })
+                  : customSkillId
+                    ? `#${customSkillId}`
+                    : t('laplace.customSkill.pickByName')}
+              </div>
+              {customSkillName && customSkillId && (
+                <div className="font-mono text-[11px] text-text-muted">#{customSkillId}</div>
+              )}
+            </div>
+            <button
+              type="button"
+              data-testid="laplace-custom-skill-picker-btn"
+              onClick={() => {
+                setCustomSkillOpen(false);
+                setCustomSkillPickerOpen(true);
+              }}
+              className="inline-flex min-h-[38px] sm:min-h-[32px] shrink-0 items-center gap-1.5 rounded-xl accent-action px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Search size={13} aria-hidden="true" />
+              <span>
+                {customSkillName
+                  ? t('laplace.customSkill.changeSkill')
+                  : t('laplace.customSkill.pickByName')}
+              </span>
+            </button>
           </div>
-        </div>
-        <div className="laplace-modal-footer flex shrink-0 justify-end gap-2 border-t border-border px-4 py-3">
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <label className="space-y-1">
+              <span className="block text-[11px] text-text-secondary">
+                {t('laplace.customSkill.idFallbackLabel')}
+              </span>
+              <input
+                type="number"
+                data-testid="laplace-custom-skill-id-input"
+                value={customSkillId}
+                onChange={(e) => {
+                  setCustomSkillId(e.target.value);
+                  setCustomSkillName(null);
+                }}
+                placeholder={t('laplace.customSkill.skillIdPlaceholder')}
+                className="w-full min-h-[38px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="block text-[11px] text-text-secondary">
+                {t('laplace.customSkill.levelLabel')}
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                data-testid="laplace-custom-skill-lv-input"
+                value={customSkillLv}
+                onChange={(e) => setCustomSkillLv(e.target.value)}
+                placeholder={t('laplace.customSkill.levelPlaceholder')}
+                className="w-full min-h-[38px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-2.5 py-1.5 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+            </label>
+          </div>
+        </ModalBody>
+        <ModalFooter>
           <button
             type="button"
             onClick={() => setCustomSkillOpen(false)}
-            className="rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs"
+            className="min-h-[38px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs text-text-secondary hover:bg-bg-hover"
           >
             {t('laplace.attack.cancel')}
           </button>
@@ -2304,65 +3072,133 @@ export function LaplaceVerticalEditor({
               setCustomSkillOpen(false);
               void store.step({ kind: 'customSkill', skillId: id, level: lv });
             }}
-            className="rounded-lg accent-action px-4 py-1.5 text-xs font-bold disabled:opacity-40"
+            className="min-h-[38px] sm:min-h-0 rounded-lg accent-action px-4 py-1.5 text-xs font-bold disabled:opacity-40"
           >
             {t('laplace.target.confirm')}
           </button>
-        </div>
+        </ModalFooter>
       </ModalDialog>
 
-      {/* MODAL 10: Environment Settings */}
+      {/* MODAL 10: Unified Environment & Command Spells Sheet (0.90~1.10 & 0%~100% scales) */}
       <ModalDialog
         open={envModalOpen}
         onClose={() => setEnvModalOpen(false)}
         ariaLabel={t('laplace.menu.envSettings')}
         zIndexClass={subModalZIndex}
-        backdropClassName="laplace-modal-backdrop p-3 bg-black/55"
-        panelClassName="laplace-modal-panel max-w-sm text-xs"
+        mobileVariant="sheet"
+        panelClassName="max-w-md text-xs"
+        data-testid="laplace-env-modal"
       >
-        <div className="laplace-modal-header flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-[13px] font-bold">{t('laplace.menu.envSettings')}</h2>
-          <button
-            type="button"
-            onClick={() => setEnvModalOpen(false)}
-            aria-label={t('laplace.common.close')}
-            className="rounded-lg p-1 text-text-secondary hover:bg-bg-hover"
-          >
-            <X size={16} />
-          </button>
-        </div>
-        <div className="laplace-modal-body min-h-0 flex-1 overflow-y-auto p-4">
-          <div className="laplace-modal-two-col">
-            <label className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2">
-              <span>{t('laplace.env.rngLabel')}</span>
+        <ModalHeader
+          title={t('laplace.menu.envSettings')}
+          onClose={() => setEnvModalOpen(false)}
+          closeLabel={t('laplace.common.close')}
+        />
+        <ModalBody className="space-y-3">
+          {/* Damage Roll Presets + Unified 0.90 ~ 1.10 Decimal Scale */}
+          <div className="rounded-xl border border-border bg-bg-primary p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-text-primary">
+                {t('laplace.env.rngPresetLabel')}
+              </span>
+              <div className="inline-flex rounded-lg border border-border bg-bg-secondary p-0.5 text-[11px]">
+                {(
+                  [
+                    [900, 'laplace.footer.rngLow'],
+                    [1000, 'laplace.footer.rngAvg'],
+                    [1100, 'laplace.footer.rngHigh'],
+                  ] as const
+                ).map(([val, key]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    aria-pressed={environment.random === val}
+                    onClick={() => void store.setEnvironment({ random: val })}
+                    className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                      environment.random === val
+                        ? 'accent-action'
+                        : 'text-text-secondary hover:text-text-primary'
+                    }`}
+                  >
+                    {t(key)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="flex items-center justify-between gap-2 pt-1 border-t border-border/60">
+              <span className="text-text-secondary">{t('laplace.env.rngLabel')}</span>
               <input
                 type="number"
-                min={900}
-                max={1100}
-                value={environment.random}
-                onChange={(e) => void store.setEnvironment({ random: Number(e.target.value) || 900 })}
-                className="w-24 rounded-lg border border-border bg-bg-secondary px-2 py-1 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                data-testid="laplace-env-rng-input"
+                min={0.9}
+                max={1.1}
+                step={0.01}
+                value={randomRawToScale(environment.random).toFixed(2)}
+                onChange={(e) => {
+                  const parsed = Number.parseFloat(e.target.value);
+                  if (Number.isFinite(parsed)) {
+                    void store.setEnvironment({ random: randomScaleToRaw(parsed) });
+                  }
+                }}
+                className="w-24 rounded-lg border border-border bg-bg-secondary px-2 py-1 font-mono text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               />
             </label>
-            <label className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2">
-              <span>{t('laplace.env.thresholdLabel')}</span>
-              <input
-                type="number"
-                min={0}
-                max={1000}
-                value={environment.threshold}
-                onChange={(e) => void store.setEnvironment({ threshold: Number(e.target.value) || 1000 })}
-                className="w-24 rounded-lg border border-border bg-bg-secondary px-2 py-1 text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          </div>
+
+          {/* Probability Trigger Threshold (0% ~ 100%) */}
+          <div className="rounded-xl border border-border bg-bg-primary p-3 space-y-1.5">
+            <label className="flex items-center justify-between gap-2">
+              <span className="font-medium text-text-primary">
+                {t('laplace.env.thresholdLabel')}
+              </span>
+              <div className="inline-flex items-center gap-1">
+                <input
+                  type="number"
+                  data-testid="laplace-env-threshold-input"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={thresholdRawToPercent(environment.threshold)}
+                  onChange={(e) => {
+                    const parsed = Number.parseFloat(e.target.value);
+                    if (Number.isFinite(parsed)) {
+                      void store.setEnvironment({ threshold: thresholdPercentToRaw(parsed) });
+                    }
+                  }}
+                  className="w-20 rounded-lg border border-border bg-bg-secondary px-2 py-1 font-mono text-xs text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                />
+                <span className="font-mono text-text-secondary">%</span>
+              </div>
+            </label>
+            <p className="text-[11px] leading-relaxed text-text-secondary">
+              {t('laplace.env.thresholdHint')}
+            </p>
+          </div>
+
+          {/* Battle Simulation Switches */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label className="flex min-h-[42px] items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 cursor-pointer">
+              <span>{t('laplace.footer.autoTarget')}</span>
+              <SwitchInput
+                checked={environment.autoTarget}
+                onChange={(e) => void store.setEnvironment({ autoTarget: e.target.checked })}
               />
             </label>
-            <label className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 cursor-pointer">
+            <label className="flex min-h-[42px] items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 cursor-pointer">
+              <span>{t('laplace.footer.simulateEnemy')}</span>
+              <SwitchInput
+                checked={environment.simulateEnemy}
+                onChange={(e) => void store.setEnvironment({ simulateEnemy: e.target.checked })}
+              />
+            </label>
+            <label className="flex min-h-[42px] items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 cursor-pointer">
               <span>{t('laplace.env.simulateAi')}</span>
               <SwitchInput
                 checked={environment.simulateAi}
                 onChange={(e) => void store.setEnvironment({ simulateAi: e.target.checked })}
               />
             </label>
-            <label className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 cursor-pointer">
+            <label className="flex min-h-[42px] items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 cursor-pointer">
               <span>{t('laplace.env.disableEventBonus')}</span>
               <SwitchInput
                 checked={environment.disableEvent}
@@ -2370,13 +3206,239 @@ export function LaplaceVerticalEditor({
               />
             </label>
           </div>
-        </div>
+
+          {/* Command Spells inside Environment Sheet */}
+          <div className="rounded-xl border border-border bg-bg-primary p-3 space-y-2">
+            <div className="font-medium text-text-primary">
+              {t('laplace.env.commandSpellsSection', {
+                remain: snapshot?.commandSpells ?? environment.commandSpells,
+              })}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={!active || (snapshot?.commandSpells ?? 0) <= 0}
+                onClick={() => {
+                  setEnvModalOpen(false);
+                  void store.step({ kind: 'commandSpell', effect: 'np', ally: store.presetAllySlot });
+                }}
+                className="inline-flex min-h-[38px] sm:min-h-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-bg-secondary px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover disabled:opacity-40"
+              >
+                <Sparkles size={13} className="text-rose-500" aria-hidden="true" />
+                <span>{t('laplace.menu.csReleaseNp')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!active || (snapshot?.commandSpells ?? 0) <= 0}
+                onClick={() => {
+                  setEnvModalOpen(false);
+                  void store.step({ kind: 'commandSpell', effect: 'hp', ally: store.presetAllySlot });
+                }}
+                className="inline-flex min-h-[38px] sm:min-h-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-bg-secondary px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover disabled:opacity-40"
+              >
+                <Shield size={13} className="text-emerald-500" aria-hidden="true" />
+                <span>{t('laplace.menu.csRepairHp')}</span>
+              </button>
+            </div>
+          </div>
+        </ModalBody>
+        <ModalFooter align="between">
+          <button
+            type="button"
+            onClick={() =>
+              void store.setEnvironment({
+                random: DEFAULT_BATTLE_ENVIRONMENT.random,
+                threshold: DEFAULT_BATTLE_ENVIRONMENT.threshold,
+                autoTarget: DEFAULT_BATTLE_ENVIRONMENT.autoTarget,
+                simulateEnemy: DEFAULT_BATTLE_ENVIRONMENT.simulateEnemy,
+                simulateAi: DEFAULT_BATTLE_ENVIRONMENT.simulateAi,
+                disableEvent: DEFAULT_BATTLE_ENVIRONMENT.disableEvent,
+              })
+            }
+            className="min-h-[38px] sm:min-h-0 rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+          >
+            {t('laplace.env.resetDefaults')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setEnvModalOpen(false)}
+            className="min-h-[38px] sm:min-h-0 rounded-lg accent-action px-4 py-1.5 text-xs font-semibold"
+          >
+            {t('laplace.common.close')}
+          </button>
+        </ModalFooter>
       </ModalDialog>
+
+      {/* Standalone Save Review Modal (when advanced actions exceed basic skill commands) */}
+      <ModalDialog
+        open={saveReviewOpen && Boolean(onSaveExtendedDraft)}
+        onClose={() => setSaveReviewOpen(false)}
+        ariaLabel={t('laplace.writeback.title')}
+        zIndexClass={subModalZIndex}
+        mobileVariant="sheet"
+        panelClassName="max-w-lg text-xs"
+        data-testid="laplace-save-review-modal"
+      >
+        <ModalHeader
+          title={t('laplace.writeback.title')}
+          onClose={() => setSaveReviewOpen(false)}
+          closeLabel={t('laplace.common.close')}
+        />
+        <ModalBody className="space-y-3">
+          {conversion.nonEquivalentItems.length > 0 && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-1.5">
+              <div className="font-bold text-amber-700 dark:text-amber-300">
+                {t('laplace.writeback.nonEquivTitle', {
+                  count: conversion.nonEquivalentItems.length,
+                })}
+              </div>
+              <p className="text-[11px] leading-relaxed text-text-secondary">
+                {t('laplace.writeback.nonEquivHint')}
+              </p>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {conversion.nonEquivalentItems.map((it, idx) => (
+                  <li key={`${it.code}-${idx}`}>{it.message}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="space-y-1">
+            <div className="font-semibold text-text-secondary">
+              {t('laplace.writeback.generatedCmd')}
+            </div>
+            <pre className="overflow-x-auto rounded-lg border border-border bg-bg-primary p-2 font-mono">
+              {conversion.autoskillCmd || t('laplace.writeback.cmdBlocked')}
+            </pre>
+          </div>
+
+          {conversion.autoskillCmd && (
+            <details
+              data-testid="laplace-save-advanced-options"
+              className="overflow-hidden rounded-xl border border-border bg-bg-primary"
+            >
+              <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover/70 hover:text-text-primary">
+                {t('laplace.writeback.advancedOptions')}
+              </summary>
+              <div className="space-y-2 border-t border-border/70 p-3">
+                <p className="text-[11px] leading-relaxed text-text-secondary">
+                  {t('laplace.writeback.basicCmdHint')}
+                </p>
+                <button
+                  type="button"
+                  data-testid="laplace-save-basic-cmd-btn"
+                  onClick={() => {
+                    setSaveReviewOpen(false);
+                    onSaveExtendedDraft?.(buildBasicCompatibleDraft(conversion));
+                  }}
+                  className="inline-flex min-h-[36px] items-center rounded-xl border border-border bg-bg-secondary px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  {t('laplace.writeback.applyCmd')}
+                </button>
+              </div>
+            </details>
+          )}
+        </ModalBody>
+        <ModalFooter>
+          <button
+            type="button"
+            onClick={() => setSaveReviewOpen(false)}
+            className="inline-flex min-h-[36px] items-center rounded-xl border border-border bg-bg-primary px-3.5 py-1.5 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            {t('laplace.writeback.close')}
+          </button>
+          <button
+            type="button"
+            data-testid="laplace-save-full-plan-btn"
+            onClick={() => {
+              setSaveReviewOpen(false);
+              onSaveExtendedDraft?.(conversion.extendedDraft);
+            }}
+            className="inline-flex min-h-[36px] items-center rounded-xl accent-action px-4 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            {t('laplace.writeback.saveFullPlan')}
+          </button>
+        </ModalFooter>
+      </ModalDialog>
+
+      {/* Fallback Online Teams Search Modal (when mounted outside ChaldeaWikiPage) */}
+      <ModalDialog
+        open={teamSearchModalOpen}
+        onClose={() => setTeamSearchModalOpen(false)}
+        ariaLabel={t('laplace.teams.title')}
+        zIndexClass={subModalZIndex}
+        mobileVariant="sheet"
+        size="5xl"
+        panelClassName="h-[85dvh] text-text-primary"
+        data-testid="laplace-empty-teams-modal"
+      >
+        <Suspense
+          fallback={
+            <div role="status" className="flex flex-1 items-center justify-center p-8 text-text-secondary">
+              <Loader2 size={18} className="animate-spin text-accent" aria-hidden="true" />
+            </div>
+          }
+        >
+          <LazyChaldeaTeamsSearchPage
+            region={effectiveRegion}
+            zIndexClass={subModalZIndex}
+            onReplayTeamInVerticalEditor={() => setTeamSearchModalOpen(false)}
+            onClose={() => setTeamSearchModalOpen(false)}
+          />
+        </Suspense>
+      </ModalDialog>
+
+      {/* Custom Skill Picker (CatalogPicker kind="skill") */}
+      {customSkillPickerOpen && (
+        <Suspense fallback={null}>
+          <LazyCatalogPicker
+            kind="skill"
+            region={effectiveRegion}
+            selected={Number(customSkillId) > 0 ? [Number(customSkillId)] : []}
+            multiple={false}
+            onClose={() => {
+              setCustomSkillPickerOpen(false);
+              setCustomSkillOpen(true);
+            }}
+            onApply={(ids) => handleCustomSkillPicked(ids)}
+          />
+        </Suspense>
+      )}
+
+      {/* Temporary Quest Picker */}
+      {questPickerOpen && (
+        <Suspense fallback={null}>
+          <LazyCatalogPicker
+            kind="quest"
+            region={effectiveRegion}
+            selected={tempQuest ? [tempQuest.id] : []}
+            multiple={false}
+            onClose={() => setQuestPickerOpen(false)}
+            onApply={(ids) => handleQuestPicked(ids)}
+          />
+        </Suspense>
+      )}
+
+      {/* Temporary Formation Editor */}
+      {formationEditorOpen && (
+        <Suspense fallback={null}>
+          <LazyFormationEditor
+            initial={startReadiness.formation}
+            region={effectiveRegion}
+            onClose={() => setFormationEditorOpen(false)}
+            onSave={(value) => {
+              setTempFormation(value);
+              setStartGuideError(null);
+              setFormationEditorOpen(false);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Account Sync Modal (elevated to z-[1320] when editor runs asModal at z-[1300]) */}
       {accountSyncOpen && (
         <ChaldeaAccountSyncModal
-          region={store.region}
+          region={effectiveRegion}
           zIndexClass={subModalZIndex}
           onStatusChanged={setAccountStatus}
           onClose={() => setAccountSyncOpen(false)}

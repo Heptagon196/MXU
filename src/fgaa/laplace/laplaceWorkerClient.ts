@@ -123,10 +123,12 @@ export function chaldeaAccountStatus(verifyRemote?: boolean): Promise<ChaldeaAcc
 export function chaldeaAccountLogin(args: {
   username: string;
   password: string;
+  server?: 'cn' | 'global';
 }): Promise<ChaldeaAccountStatus> {
   return activeInvoke('chaldea_account_login', {
     username: args.username,
     password: args.password,
+    ...(args.server ? { server: args.server } : {}),
   });
 }
 

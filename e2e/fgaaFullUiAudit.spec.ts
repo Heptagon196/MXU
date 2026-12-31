@@ -3,6 +3,17 @@ import { createFgaInterface } from '../src/fgaa/taskInterface';
 
 const OUT = 'test-results/ui-audit';
 
+async function assertNoHorizontalOverflow(page: import('@playwright/test').Page, label: string) {
+  const metrics = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+  }));
+  expect(
+    metrics.scrollWidth,
+    `${label}: horizontal overflow (${metrics.scrollWidth} > ${metrics.innerWidth})`,
+  ).toBeLessThanOrEqual(metrics.innerWidth + 1);
+}
+
 test('Capture full FGAA UI audit across ALL screens in Light and Dark themes', async ({ page }) => {
   test.setTimeout(120000);
   await page.route('**/api/interface', (route) =>
@@ -31,9 +42,11 @@ test('Capture full FGAA UI audit across ALL screens in Light and Dark themes', a
   await page.waitForTimeout(200);
   await page.screenshot({ path: `${OUT}/01_battle_page_mobile.png` });
 
-  // Enable CN region in ChaldeaBattleSettings so Formation Editor button is enabled
-  await page.getByLabel('数据区服').selectOption({ label: '国服' });
+  // B-P0-1: Data region & game server unified into a single server selector
+  await expect(page.getByLabel('数据区服')).toHaveCount(0);
+  await page.getByTestId('battle-unified-server-select').selectOption('cn');
   await page.waitForTimeout(150);
+  await assertNoHorizontalOverflow(page, 'Light mobile battle config');
   await page.screenshot({ path: `${OUT}/01b_battle_page_chaldea_mobile.png` });
 
   // 2. Formation Editor (Mobile Portrait 390x844)
@@ -63,6 +76,7 @@ test('Capture full FGAA UI audit across ALL screens in Light and Dark themes', a
   await formationDialog.locator('.formation-workspace-tabs button').nth(0).click();
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.waitForTimeout(200);
+  await assertNoHorizontalOverflow(page, 'Light desktop formation editor');
   await page.screenshot({ path: `${OUT}/06_formation_party_desktop.png` });
   await formationDialog.locator('header button.confirm').click();
 
@@ -124,6 +138,7 @@ test('Capture full FGAA UI audit across ALL screens in Light and Dark themes', a
   // 15. AI Assistant -> Chat
   await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
   await page.waitForTimeout(200);
+  await assertNoHorizontalOverflow(page, 'Light mobile AI chat');
   await page.screenshot({ path: `${OUT}/15_ai_chat_mobile.png` });
 
   // 16. AI Assistant -> Schedule ("定时")
@@ -177,27 +192,32 @@ test('Capture full FGAA UI audit across ALL screens in Light and Dark themes', a
   await page.waitForTimeout(150);
 
   // 22. Dark Mode -> Settings Hub
+  await assertNoHorizontalOverflow(page, 'Dark mobile settings hub');
   await page.screenshot({ path: `${OUT}/22_dark_settings_mobile.png` });
 
   // 23. Dark Mode -> Tasks
   await page.getByRole('tab', { name: '任务', exact: true }).click();
   await page.waitForTimeout(150);
+  await assertNoHorizontalOverflow(page, 'Dark mobile tasks');
   await page.screenshot({ path: `${OUT}/23_dark_tasks_mobile.png` });
 
   // 24. Dark Mode -> AI Assistant
   await page.getByRole('tab', { name: 'AI 助手', exact: true }).click();
   await page.waitForTimeout(150);
+  await assertNoHorizontalOverflow(page, 'Dark mobile AI assistant');
   await page.screenshot({ path: `${OUT}/24_dark_ai_mobile.png` });
 
   // 25. Dark Mode -> Battle Config
   await page.getByRole('tab', { name: '战斗', exact: true }).click();
   await page.waitForTimeout(150);
+  await assertNoHorizontalOverflow(page, 'Dark mobile battle config');
   await page.screenshot({ path: `${OUT}/25_dark_battle_mobile.png` });
 
   // 26. Dark Mode -> Formation Editor
   await page.getByRole('button', { name: '全屏编辑编队', exact: true }).click();
   await expect(formationDialog).toBeVisible();
   await page.waitForTimeout(150);
+  await assertNoHorizontalOverflow(page, 'Dark mobile formation editor');
   await page.screenshot({ path: `${OUT}/26_dark_formation_mobile.png` });
   await formationDialog.locator('header button.confirm').click();
 
@@ -206,6 +226,7 @@ test('Capture full FGAA UI audit across ALL screens in Light and Dark themes', a
   await page.getByRole('button', { name: '编辑技能顺序', exact: true }).click();
   await expect(stage).toBeVisible();
   await page.waitForTimeout(150);
+  await assertNoHorizontalOverflow(page, 'Dark mobile landscape battle stage');
   await page.screenshot({ path: `${OUT}/27_dark_stage_landscape.png` });
 });
 

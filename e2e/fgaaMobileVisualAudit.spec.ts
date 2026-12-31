@@ -71,11 +71,16 @@ test('Mobile visual tour across all redesigned FGAA pages (390x844)', async ({ p
   await expect(page.locator('#settings-cat-fgaa-fga')).toBeVisible();
   await page.screenshot({ path: 'test-results/audit-08-settings-hub.png' });
 
-  // 9. Settings Level 2: AI Assistant -> add provider, save, drill into Level 3 "规划与执行模型"
+  // 9. Settings Level 2: AI Assistant -> add provider via preset picker, save, drill into Level 3 "规划与执行模型"
   await page.locator('#settings-cat-fgaa-ai').click();
   await expect(page.getByText('启用 AI 助手')).toBeVisible();
-  await page.getByRole('button', { name: /添加服务/ }).click();
+  await page.getByTestId('ai-add-provider-btn').click();
+  const presetModal = page.getByTestId('ai-provider-preset-modal');
+  await expect(presetModal).toBeVisible();
+  await presetModal.getByRole('option', { name: /DeepSeek/ }).first().click();
+  await expect(presetModal).toBeHidden();
   await page.getByRole('button', { name: /保存 AI 设置/ }).click();
+  await page.locator('#fgaa-mobile-back-button').click();
   await page.getByRole('button', { name: /规划与执行模型/ }).click();
   // Verify SINGLE topbar (title = 规划与执行模型, no stacked headers)
   await expect(page.locator('header.fgaa-mobile-topbar h1')).toHaveText('规划与执行模型');

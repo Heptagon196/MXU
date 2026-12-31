@@ -13,6 +13,7 @@ pub mod arbiter;
 pub mod auth;
 pub mod batch;
 pub mod budget;
+pub mod cli;
 pub mod commands;
 pub mod discovery;
 pub mod l10n;

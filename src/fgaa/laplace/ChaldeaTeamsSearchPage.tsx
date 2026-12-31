@@ -1,31 +1,47 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import i18next from 'i18next';
 import {
   AlertTriangle,
   CheckCircle2,
+  Compass,
   Download,
-  Filter,
   FlaskConical,
   Loader2,
+  MapPinned,
   Play,
+  Plus,
+  RotateCcw,
+  ScanSearch,
   Search,
+  SlidersHorizontal,
   Sparkles,
   ThumbsUp,
+  Trophy,
   UserCheck,
   WifiOff,
   X,
 } from 'lucide-react';
-import { CheckboxInput, formInputClass } from '@/components/FormControls';
+import { formInputClass } from '@/components/FormControls';
 import { settingsSelectClass } from '@/components/settings/SettingsPrimitives';
 import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import type { ProfileAccountSnapshot } from '../ai/accountSnapshot';
 import { buildChaldeaTeamAdaptPrompt } from '../ai/battleGenerationAndTuning';
 import type { FgaConfig } from '../battleLibrary';
+import {
+  queryChaldeaCatalog,
+  type CatalogEntry,
+  type CatalogKind,
+} from '../chaldeaCatalog';
 import type { ChaldeaRegion } from '../chaldeaConfig';
+
+const LazyCatalogPicker = lazy(() =>
+  import('../CatalogPicker').then((mod) => ({ default: mod.CatalogPicker })),
+);
 import { FgoAssetImage } from '../FgoAssetImage';
 import { emptyFormation, type Formation } from '../formation';
+import { partyEditorConfigKey } from '../partyEditorConfig';
 import { useShellNavigationStore } from '../shellNavigationStore';
 import {
   buildDraftPreviewFromDecodedTeam,
@@ -69,6 +85,23 @@ export const DEFAULT_LOCAL_TEAM_FILTERS: LocalTeamFilterState = {
   maxTurns: null,
   boxDoableOnly: false,
 };
+
+/**
+ * Counts active filter criteria hosted inside the secondary filter modal so the
+ * toolbar button can display an accurate badge without double-counting the
+ * main-bar quick toggles ("Box doable" / "No swap").
+ */
+export function countAdvancedLocalFilters(filters: LocalTeamFilterState): number {
+  return (
+    filters.includeServantIds.length +
+    filters.excludeServantIds.length +
+    (filters.includeCeId !== null ? 1 : 0) +
+    (filters.mysticCodeId !== null ? 1 : 0) +
+    (filters.orderChange === 'with_order_change' ? 1 : 0) +
+    (filters.attackStyle !== 'all' ? 1 : 0) +
+    (filters.maxTurns !== null ? 1 : 0)
+  );
+}
 
 /**
  * Pure local Box deficit calculator (used when Rust didn't compute deficits or when
@@ -234,7 +267,7 @@ export interface ChaldeaTeamsSearchPageProps {
 export function ChaldeaTeamsSearchPage({
   region = 'cn',
   initialQuestId,
-  initialPhase = 3,
+  initialPhase,
   accountSnapshot,
   zIndexClass = 'z-50',
   onReplayTeamInVerticalEditor,
@@ -248,12 +281,17 @@ export function ChaldeaTeamsSearchPage({
   const sessionStore = useBattleSessionStore();
 
   const [mode, setMode] = useState<TeamSearchMode>('quest');
-  const [questIdInput, setQuestIdInput] = useState(initialQuestId ? String(initialQuestId) : '93000001');
-  const [phaseInput, setPhaseInput] = useState(String(initialPhase));
+  const [questIdInput, setQuestIdInput] = useState(
+    initialQuestId && initialQuestId > 0 ? String(initialQuestId) : '',
+  );
+  const [phaseInput, setPhaseInput] = useState(
+    initialQuestId && initialQuestId > 0 ? String(initialPhase ?? 3) : '',
+  );
   const [shareInput, setShareInput] = useState('');
   const [authorInput, setAuthorInput] = useState('');
   const [mineSubMode, setMineSubMode] = useState<'mine' | 'voted'>('mine');
 
+  const [hasSearched, setHasSearched] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
@@ -274,6 +312,14 @@ export function ChaldeaTeamsSearchPage({
   const [maxTurnsText, setMaxTurnsText] = useState('');
   const [boxDoableOnly, setBoxDoableOnly] = useState(false);
 
+  // Progressive disclosure modals & catalog pickers
+  const [filtersModalOpen, setFiltersModalOpen] = useState(false);
+  const [boxGuideOpen, setBoxGuideOpen] = useState(false);
+  const [activeCatalogPicker, setActiveCatalogPicker] = useState<
+    null | 'quest' | 'includeServant' | 'excludeServant' | 'includeCe' | 'mysticCode'
+  >(null);
+  const [catalogEntries, setCatalogEntries] = useState<Record<string, CatalogEntry>>({});
+
   // Import diff review modal state
   const [reviewingTeam, setReviewingTeam] = useState<{
     team: DecodedTeamSummary;
@@ -287,6 +333,10 @@ export function ChaldeaTeamsSearchPage({
   );
 
   useEffect(() => {
+    if (hasBoxSnapshot) setBoxGuideOpen(false);
+  }, [hasBoxSnapshot]);
+
+  useEffect(() => {
     let alive = true;
     void chaldeaAccountStatus()
       .then((res) => {
@@ -297,6 +347,11 @@ export function ChaldeaTeamsSearchPage({
       alive = false;
     };
   }, []);
+
+  const parsedQuestId = useMemo(() => {
+    const n = Number(questIdInput.trim());
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  }, [questIdInput]);
 
   const filters = useMemo<LocalTeamFilterState>(
     () => ({
@@ -312,18 +367,95 @@ export function ChaldeaTeamsSearchPage({
     [includeSvtText, excludeSvtText, includeCeText, mcText, orderChange, attackStyle, maxTurnsText, hasBoxSnapshot, boxDoableOnly],
   );
 
+  // Lazily resolve human-readable names & icons for picked Quest / Servants / CE / Mystic Code
+  useEffect(() => {
+    const controller = new AbortController();
+    const lookupGroups: Array<[CatalogKind, number[]]> = [
+      ['quest', parsedQuestId ? [parsedQuestId] : []],
+      ['servant', [...new Set([...filters.includeServantIds, ...filters.excludeServantIds])]],
+      ['craftEssence', filters.includeCeId ? [filters.includeCeId] : []],
+      ['mysticCode', filters.mysticCodeId ? [filters.mysticCodeId] : []],
+    ];
+
+    const resolveMissing = async () => {
+      for (const [kind, ids] of lookupGroups) {
+        const missing = ids.filter((id) => !catalogEntries[`${region}:${kind}:${id}`]);
+        if (missing.length === 0) continue;
+        try {
+          const res = await queryChaldeaCatalog(
+            { kind, region, ids: missing.slice(0, 100), limit: 100 },
+            controller.signal,
+          );
+          if (controller.signal.aborted || res.entries.length === 0) continue;
+          setCatalogEntries((prev) => {
+            const next = { ...prev };
+            for (const entry of res.entries) {
+              next[`${region}:${kind}:${entry.id}`] = entry;
+            }
+            return next;
+          });
+        } catch {
+          // Offline or unavailable catalog falls back cleanly to formatted labels.
+        }
+      }
+    };
+    void resolveMissing();
+    return () => controller.abort();
+  }, [
+    region,
+    parsedQuestId,
+    filters.includeServantIds,
+    filters.excludeServantIds,
+    filters.includeCeId,
+    filters.mysticCodeId,
+    catalogEntries,
+  ]);
+
+  const getCatalogEntry = (kind: CatalogKind, id: number): CatalogEntry | undefined =>
+    catalogEntries[`${region}:${kind}:${id}`];
+
+  const selectedQuestEntry = parsedQuestId ? getCatalogEntry('quest', parsedQuestId) : undefined;
+  const availableQuestPhases = useMemo(() => {
+    const phases = new Set<number>([
+      ...(selectedQuestEntry?.phases ?? []),
+      ...(Number(phaseInput) > 0 ? [Number(phaseInput)] : []),
+    ]);
+    return [...phases].sort((a, b) => a - b);
+  }, [selectedQuestEntry, phaseInput]);
+
+  const advancedFilterCount = useMemo(() => countAdvancedLocalFilters(filters), [filters]);
+  const hasAnyLocalFilter =
+    advancedFilterCount > 0 ||
+    filters.boxDoableOnly ||
+    filters.orderChange !== 'all';
+
   const visibleTeams = useMemo(
     () => filterDecodedTeams(teams, filters, accountSnapshot),
     [teams, filters, accountSnapshot],
   );
 
-  const handleSearch = async (overrideMode?: TeamSearchMode) => {
+  const resetLocalFilters = () => {
+    setIncludeSvtText('');
+    setExcludeSvtText('');
+    setIncludeCeText('');
+    setMcText('');
+    setOrderChange('all');
+    setAttackStyle('all');
+    setMaxTurnsText('');
+    setBoxDoableOnly(false);
+  };
+
+  const handleSearch = async (
+    overrideMode?: TeamSearchMode,
+    overrideQuest?: { questId?: number; phase?: number },
+  ) => {
     const activeMode = overrideMode ?? mode;
     if ((activeMode === 'mine' || activeMode === 'voted') && !accountStatus.loggedIn) {
       setError(t('laplace.teams.loginNeededForMine'));
       return;
     }
 
+    setHasSearched(true);
     setLoading(true);
     setError(null);
     setStatusNotice(null);
@@ -346,11 +478,24 @@ export function ChaldeaTeamsSearchPage({
       const effectiveMode: TeamSearchMode =
         activeMode === 'mine' ? mineSubMode : activeMode;
 
+      const resolvedQuestId =
+        overrideQuest?.questId !== undefined
+          ? overrideQuest.questId
+          : Number(questIdInput) > 0
+            ? Number(questIdInput)
+            : undefined;
+      const resolvedPhase =
+        overrideQuest?.phase !== undefined
+          ? overrideQuest.phase
+          : Number(phaseInput) > 0
+            ? Number(phaseInput)
+            : undefined;
+
       const res = await chaldeaSearchTeams({
         mode: effectiveMode,
         region,
-        questId: Number(questIdInput) > 0 ? Number(questIdInput) : undefined,
-        phase: Number(phaseInput) > 0 ? Number(phaseInput) : undefined,
+        questId: activeMode === 'quest' ? resolvedQuestId : undefined,
+        phase: activeMode === 'quest' ? resolvedPhase : undefined,
         teamIdOrShare: activeMode === 'teamId' ? shareInput.trim() : undefined,
         author: activeMode === 'author' ? authorInput.trim() : undefined,
         accountSnapshot,
@@ -365,6 +510,53 @@ export function ChaldeaTeamsSearchPage({
     } finally {
       setLoading(false);
     }
+  };
+
+  const handlePickQuestFromCatalog = async (ids: number[]) => {
+    setActiveCatalogPicker(null);
+    if (ids.length === 0) {
+      setQuestIdInput('');
+      setPhaseInput('');
+      return;
+    }
+    const chosenId = ids[0];
+    setMode('quest');
+    setQuestIdInput(String(chosenId));
+    let pickedPhase: number | undefined;
+    try {
+      const res = await queryChaldeaCatalog({
+        kind: 'quest',
+        region,
+        ids: [chosenId],
+        limit: 1,
+      });
+      const entry = res.entries[0];
+      if (entry) {
+        setCatalogEntries((prev) => ({
+          ...prev,
+          [`${region}:quest:${entry.id}`]: entry,
+        }));
+        const candidatePhases =
+          entry.phasesWithEnemies && entry.phasesWithEnemies.length > 0
+            ? entry.phasesWithEnemies
+            : entry.phases;
+        if (candidatePhases && candidatePhases.length > 0) {
+          pickedPhase = candidatePhases[candidatePhases.length - 1];
+        }
+      }
+    } catch {
+      // Proceed with search even if phase metadata lookup fails.
+    }
+    setPhaseInput(pickedPhase ? String(pickedPhase) : '');
+    void handleSearch('quest', { questId: chosenId, phase: pickedPhase });
+  };
+
+  const handleOpenBoxScan = () => {
+    setBoxGuideOpen(false);
+    onClose?.();
+    const nav = useShellNavigationStore.getState();
+    nav.setAssistantSubTab('tasks');
+    nav.setPage('assistant');
   };
 
   const handleReplay = async (team: DecodedTeamSummary) => {
@@ -400,6 +592,30 @@ export function ChaldeaTeamsSearchPage({
     setStatusNotice(
       t('laplace.teams.importSuccess', {
         name: String(reviewingTeam.preview.extendedDraft.autoskill_name || ''),
+      }),
+    );
+    setReviewingTeam(null);
+  };
+
+  const handleConfirmImportBasicCmd = () => {
+    if (!reviewingTeam || !reviewingTeam.preview.autoskillCmd) return;
+    const basicDraft = structuredClone(reviewingTeam.preview.extendedDraft);
+    basicDraft.autoskill_cmd = reviewingTeam.preview.autoskillCmd;
+    delete basicDraft.fgaa_laplace_meta;
+    if (
+      partyEditorConfigKey in basicDraft &&
+      basicDraft[partyEditorConfigKey] &&
+      typeof basicDraft[partyEditorConfigKey] === 'object'
+    ) {
+      const party = structuredClone(basicDraft[partyEditorConfigKey] as FgaConfig);
+      party.conditionalBattle = null;
+      party.runtimeUnsupported = false;
+      basicDraft[partyEditorConfigKey] = party;
+    }
+    onImportDraftToLibrary?.(basicDraft, reviewingTeam.team);
+    setStatusNotice(
+      t('laplace.writeback.basicImportSuccess', {
+        name: String(basicDraft.autoskill_name || ''),
       }),
     );
     setReviewingTeam(null);
@@ -514,22 +730,87 @@ export function ChaldeaTeamsSearchPage({
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {mode === 'quest' && (
             <>
+              <div className="flex min-w-0 flex-1 basis-[220px] items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="teams-quest-picker-btn"
+                  onClick={() => setActiveCatalogPicker('quest')}
+                  className="inline-flex min-h-[40px] sm:min-h-[36px] min-w-0 flex-1 items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-left text-xs transition-colors hover:border-accent/50 hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <MapPinned size={14} className="shrink-0 text-accent" aria-hidden="true" />
+                    <span
+                      className={clsx(
+                        'truncate',
+                        parsedQuestId ? 'font-semibold text-text-primary' : 'text-text-secondary',
+                      )}
+                    >
+                      {selectedQuestEntry
+                        ? selectedQuestEntry.name
+                        : parsedQuestId
+                          ? t('laplace.header.questFallback', { id: parsedQuestId })
+                          : t('laplace.teams.pickQuestByName')}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-[11px] font-medium text-accent">
+                    {parsedQuestId ? t('laplace.teams.changeQuest') : ''}
+                  </span>
+                </button>
+                {parsedQuestId !== null && (
+                  <button
+                    type="button"
+                    aria-label={t('laplace.teams.clearQuest')}
+                    onClick={() => {
+                      setQuestIdInput('');
+                      setPhaseInput('');
+                    }}
+                    className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] shrink-0 items-center justify-center rounded-xl border border-border bg-bg-primary text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
               <input
                 type="number"
+                inputMode="numeric"
                 data-testid="teams-quest-id-input"
+                aria-label={t('laplace.teams.questIdPlaceholder')}
                 value={questIdInput}
                 onChange={(e) => setQuestIdInput(e.target.value)}
                 placeholder={t('laplace.teams.questIdPlaceholder')}
-                className={clsx(formInputClass, 'w-40 rounded-lg bg-bg-primary text-xs')}
+                className={clsx(formInputClass, 'w-36 sm:w-40 rounded-xl bg-bg-primary text-xs')}
               />
-              <input
-                type="number"
-                data-testid="teams-phase-input"
-                value={phaseInput}
-                onChange={(e) => setPhaseInput(e.target.value)}
-                placeholder={t('laplace.teams.phasePlaceholder')}
-                className={clsx(formInputClass, 'w-24 rounded-lg bg-bg-primary text-xs')}
-              />
+              {availableQuestPhases.length > 0 ? (
+                <select
+                  data-testid="teams-phase-input"
+                  aria-label={t('laplace.teams.phasePlaceholder')}
+                  value={phaseInput}
+                  onChange={(e) => setPhaseInput(e.target.value)}
+                  className={clsx(
+                    settingsSelectClass,
+                    'min-h-[40px] sm:min-h-[36px] w-28 rounded-xl bg-bg-primary py-1 text-xs',
+                  )}
+                >
+                  <option value="">{t('laplace.teams.phasePlaceholder')}</option>
+                  {availableQuestPhases.map((phase) => (
+                    <option key={phase} value={String(phase)}>
+                      {t('laplace.teams.phaseOption', { phase })}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="number"
+                  min={1}
+                  inputMode="numeric"
+                  data-testid="teams-phase-input"
+                  aria-label={t('laplace.teams.phasePlaceholder')}
+                  value={phaseInput}
+                  onChange={(e) => setPhaseInput(e.target.value)}
+                  placeholder={t('laplace.teams.phasePlaceholder')}
+                  className={clsx(formInputClass, 'w-20 rounded-xl bg-bg-primary text-xs')}
+                />
+              )}
             </>
           )}
           {mode === 'teamId' && (
@@ -539,7 +820,7 @@ export function ChaldeaTeamsSearchPage({
               value={shareInput}
               onChange={(e) => setShareInput(e.target.value)}
               placeholder={t('laplace.teams.shareInputPlaceholder')}
-              className={clsx(formInputClass, 'min-w-[260px] flex-1 rounded-lg bg-bg-primary text-xs')}
+              className={clsx(formInputClass, 'min-w-[220px] flex-1 rounded-xl bg-bg-primary text-xs')}
             />
           )}
           {mode === 'author' && (
@@ -549,18 +830,18 @@ export function ChaldeaTeamsSearchPage({
               value={authorInput}
               onChange={(e) => setAuthorInput(e.target.value)}
               placeholder={t('laplace.teams.authorPlaceholder')}
-              className={clsx(formInputClass, 'w-56 rounded-lg bg-bg-primary text-xs')}
+              className={clsx(formInputClass, 'w-56 rounded-xl bg-bg-primary text-xs')}
             />
           )}
           {mode === 'mine' && (
-            <div className="inline-flex rounded-lg border border-border bg-bg-primary p-0.5">
+            <div className="inline-flex rounded-xl border border-border bg-bg-primary p-0.5">
               {(['mine', 'voted'] as const).map((sub) => (
                 <button
                   key={sub}
                   type="button"
                   aria-pressed={mineSubMode === sub}
                   onClick={() => setMineSubMode(sub)}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                  className={`min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-medium ${
                     mineSubMode === sub ? 'accent-action' : 'text-text-secondary'
                   }`}
                 >
@@ -577,7 +858,7 @@ export function ChaldeaTeamsSearchPage({
             data-testid="teams-search-submit-btn"
             disabled={loading}
             onClick={() => void handleSearch()}
-            className="inline-flex items-center gap-1.5 rounded-xl accent-action px-4 py-1.5 font-semibold disabled:opacity-40"
+            className="inline-flex min-h-[40px] sm:min-h-[36px] items-center gap-1.5 rounded-xl accent-action px-4 py-1.5 font-semibold disabled:opacity-40"
           >
             <Search size={13} />
             <span>{t('laplace.teams.searchBtn')}</span>
@@ -595,90 +876,289 @@ export function ChaldeaTeamsSearchPage({
           )}
         </div>
 
-        {/* Zero-Latency Local Filter Bar */}
+        {/* Streamlined Local Filter Bar: 2 High-Frequency Toggles + Filter Sheet Button */}
         <div
-          className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-bg-primary/70 p-2.5 text-xs"
+          className="space-y-2"
           data-testid="teams-local-filter-bar"
         >
-          <span className="inline-flex items-center gap-1 font-semibold text-text-secondary">
-            <Filter size={12} />
-          </span>
-          <input
-            type="text"
-            data-testid="teams-filter-include-svt"
-            value={includeSvtText}
-            onChange={(e) => setIncludeSvtText(e.target.value)}
-            placeholder={t('laplace.teams.filter.includeSvt')}
-            className={clsx(formInputClass, 'w-32 px-2 py-1 text-[11px]')}
-          />
-          <input
-            type="text"
-            data-testid="teams-filter-exclude-svt"
-            value={excludeSvtText}
-            onChange={(e) => setExcludeSvtText(e.target.value)}
-            placeholder={t('laplace.teams.filter.excludeSvt')}
-            className={clsx(formInputClass, 'w-32 px-2 py-1 text-[11px]')}
-          />
-          <input
-            type="number"
-            data-testid="teams-filter-include-ce"
-            value={includeCeText}
-            onChange={(e) => setIncludeCeText(e.target.value)}
-            placeholder={t('laplace.teams.filter.includeCe')}
-            className={clsx(formInputClass, 'w-28 px-2 py-1 text-[11px]')}
-          />
-          <input
-            type="number"
-            value={mcText}
-            onChange={(e) => setMcText(e.target.value)}
-            placeholder={t('laplace.teams.filter.mcId')}
-            className={clsx(formInputClass, 'w-28 px-2 py-1 text-[11px]')}
-          />
-          <select
-            aria-label={t('laplace.teams.filter.orderChange')}
-            data-testid="teams-filter-oc"
-            value={orderChange}
-            onChange={(e) => setOrderChange(e.target.value as LocalTeamFilterState['orderChange'])}
-            className={clsx(settingsSelectClass, 'min-h-[34px] rounded-md bg-bg-secondary px-2 py-1 text-[11px]')}
-          >
-            <option value="all">{t('laplace.teams.filter.ocAll')}</option>
-            <option value="no_order_change">{t('laplace.teams.filter.ocNo')}</option>
-            <option value="with_order_change">{t('laplace.teams.filter.ocYes')}</option>
-          </select>
-          <select
-            aria-label={t('laplace.teams.filter.attackType')}
-            data-testid="teams-filter-attack"
-            value={attackStyle}
-            onChange={(e) => setAttackStyle(e.target.value as LocalTeamFilterState['attackStyle'])}
-            className={clsx(settingsSelectClass, 'min-h-[34px] rounded-md bg-bg-secondary px-2 py-1 text-[11px]')}
-          >
-            <option value="all">{t('laplace.teams.filter.atkAll')}</option>
-            <option value="np_only">{t('laplace.teams.filter.atkNpOnly')}</option>
-            <option value="with_crit">{t('laplace.teams.filter.atkCrit')}</option>
-          </select>
-          <input
-            type="number"
-            min={1}
-            max={20}
-            value={maxTurnsText}
-            onChange={(e) => setMaxTurnsText(e.target.value)}
-            placeholder={t('laplace.teams.filter.maxTurns')}
-            className={clsx(formInputClass, 'w-20 px-2 py-1 text-[11px]')}
-          />
-          <label
-            className={`inline-flex items-center gap-1.5 text-[11px] ${
-              hasBoxSnapshot ? 'cursor-pointer text-text-primary' : 'cursor-not-allowed text-text-muted'
-            }`}
-            title={hasBoxSnapshot ? undefined : t('laplace.teams.filter.boxMissingReason')}
-          >
-            <CheckboxInput
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
               data-testid="teams-filter-box-doable"
-              disabled={!hasBoxSnapshot}
-              checked={hasBoxSnapshot && boxDoableOnly}
-              onChange={(e) => setBoxDoableOnly(e.target.checked)}
-            />
-            <span>{t('laplace.teams.filter.boxDoable')}</span>
-          </label>
+              aria-pressed={hasBoxSnapshot ? boxDoableOnly : undefined}
+              aria-expanded={!hasBoxSnapshot ? boxGuideOpen : undefined}
+              onClick={() => {
+                if (!hasBoxSnapshot) {
+                  setBoxGuideOpen((prev) => !prev);
+                  return;
+                }
+                setBoxDoableOnly((prev) => !prev);
+              }}
+              className={clsx(
+                'inline-flex min-h-[40px] sm:min-h-[34px] items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                hasBoxSnapshot && boxDoableOnly
+                  ? 'accent-action'
+                  : 'border border-border bg-bg-primary text-text-primary hover:bg-bg-hover',
+              )}
+            >
+              <CheckCircle2
+                size={13}
+                className={
+                  hasBoxSnapshot && boxDoableOnly
+                    ? 'shrink-0'
+                    : hasBoxSnapshot
+                      ? 'shrink-0 text-emerald-500'
+                      : 'shrink-0 text-text-muted'
+                }
+                aria-hidden="true"
+              />
+              <span>{t('laplace.teams.filter.boxDoable')}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="teams-filter-no-swap"
+              aria-pressed={orderChange === 'no_order_change'}
+              onClick={() =>
+                setOrderChange((prev) => (prev === 'no_order_change' ? 'all' : 'no_order_change'))
+              }
+              className={clsx(
+                'inline-flex min-h-[40px] sm:min-h-[34px] items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                orderChange === 'no_order_change'
+                  ? 'accent-action'
+                  : 'border border-border bg-bg-primary text-text-primary hover:bg-bg-hover',
+              )}
+            >
+              <span>{t('laplace.teams.filter.ocNo')}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="teams-open-filters-btn"
+              onClick={() => setFiltersModalOpen(true)}
+              className={clsx(
+                'inline-flex min-h-[40px] sm:min-h-[34px] items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                advancedFilterCount > 0
+                  ? 'border border-accent/45 bg-accent/12 text-accent hover:bg-accent/18'
+                  : 'border border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+              )}
+            >
+              <SlidersHorizontal size={13} aria-hidden="true" />
+              <span>{t('laplace.teams.filter.moreBtn')}</span>
+              {advancedFilterCount > 0 && (
+                <span
+                  data-testid="teams-filters-badge"
+                  className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full accent-action px-1 text-[10px] font-bold"
+                >
+                  {advancedFilterCount}
+                </span>
+              )}
+            </button>
+
+            {hasAnyLocalFilter && (
+              <button
+                type="button"
+                data-testid="teams-reset-filters-btn"
+                onClick={resetLocalFilters}
+                className="inline-flex min-h-[40px] sm:min-h-[34px] items-center gap-1 rounded-full px-2.5 py-1 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+                <span>{t('laplace.teams.filter.resetAll')}</span>
+              </button>
+            )}
+          </div>
+
+          {/* Actionable guidance when Box snapshot is missing (works on both mobile & desktop) */}
+          {!hasBoxSnapshot && boxGuideOpen && (
+            <div
+              role="region"
+              data-testid="teams-box-missing-guide"
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-accent/35 bg-accent/10 px-3 py-2.5 text-xs"
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="font-semibold text-text-primary">
+                  {t('laplace.teams.filter.boxGuideTitle')}
+                </div>
+                <p className="text-[11px] leading-relaxed text-text-secondary">
+                  {t('laplace.teams.filter.boxGuideDesc')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="teams-box-guide-sync-btn"
+                  onClick={() => {
+                    setBoxGuideOpen(false);
+                    setAccountModalOpen(true);
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl accent-action px-3 py-1.5 text-xs font-semibold"
+                >
+                  <UserCheck size={13} aria-hidden="true" />
+                  <span>{t('laplace.teams.filter.boxGuideSyncBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="teams-box-guide-scan-btn"
+                  onClick={handleOpenBoxScan}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover"
+                >
+                  <ScanSearch size={13} aria-hidden="true" />
+                  <span>{t('laplace.teams.filter.boxGuideScanBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('laplace.common.close')}
+                  onClick={() => setBoxGuideOpen(false)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Compact Removable Active Filter Chips (only when secondary filters are set) */}
+          {advancedFilterCount > 0 && (
+            <div
+              data-testid="teams-active-filter-chips"
+              className="fgaa-no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]"
+            >
+              {filters.includeServantIds.map((id) => {
+                const entry = getCatalogEntry('servant', id);
+                const label = entry?.name ?? t('laplace.teams.fallback.svtId', { id });
+                return (
+                  <span
+                    key={`inc-svt-${id}`}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-2 py-0.5 text-text-primary"
+                  >
+                    <span className="text-accent font-semibold">+</span>
+                    <span>{label}</span>
+                    <button
+                      type="button"
+                      aria-label={t('laplace.teams.filter.removeChipAria', { name: label })}
+                      onClick={() =>
+                        setIncludeSvtText(
+                          filters.includeServantIds.filter((x) => x !== id).join(', '),
+                        )
+                      }
+                      className="rounded-full p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                );
+              })}
+              {filters.excludeServantIds.map((id) => {
+                const entry = getCatalogEntry('servant', id);
+                const label = entry?.name ?? t('laplace.teams.fallback.svtId', { id });
+                return (
+                  <span
+                    key={`exc-svt-${id}`}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-error/35 bg-error/10 px-2 py-0.5 text-text-primary"
+                  >
+                    <span className="text-error font-semibold">-</span>
+                    <span>{label}</span>
+                    <button
+                      type="button"
+                      aria-label={t('laplace.teams.filter.removeChipAria', { name: label })}
+                      onClick={() =>
+                        setExcludeSvtText(
+                          filters.excludeServantIds.filter((x) => x !== id).join(', '),
+                        )
+                      }
+                      className="rounded-full p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                );
+              })}
+              {filters.includeCeId !== null && (() => {
+                const entry = getCatalogEntry('craftEssence', filters.includeCeId);
+                const label =
+                  entry?.name ?? t('laplace.teams.fallback.ceId', { id: filters.includeCeId });
+                return (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-bg-primary px-2 py-0.5 text-text-primary">
+                    <span>{label}</span>
+                    <button
+                      type="button"
+                      aria-label={t('laplace.teams.filter.removeChipAria', { name: label })}
+                      onClick={() => setIncludeCeText('')}
+                      className="rounded-full p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                );
+              })()}
+              {filters.mysticCodeId !== null && (() => {
+                const entry = getCatalogEntry('mysticCode', filters.mysticCodeId);
+                const label = entry?.name ?? `#${filters.mysticCodeId}`;
+                return (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-bg-primary px-2 py-0.5 text-text-primary">
+                    <span>{label}</span>
+                    <button
+                      type="button"
+                      aria-label={t('laplace.teams.filter.removeChipAria', { name: label })}
+                      onClick={() => setMcText('')}
+                      className="rounded-full p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                );
+              })()}
+              {filters.orderChange === 'with_order_change' && (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-bg-primary px-2 py-0.5 text-text-primary">
+                  <span>{t('laplace.teams.filter.ocYes')}</span>
+                  <button
+                    type="button"
+                    aria-label={t('laplace.teams.filter.removeChipAria', {
+                      name: t('laplace.teams.filter.ocYes'),
+                    })}
+                    onClick={() => setOrderChange('all')}
+                    className="rounded-full p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              )}
+              {filters.attackStyle !== 'all' && (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-bg-primary px-2 py-0.5 text-text-primary">
+                  <span>
+                    {filters.attackStyle === 'np_only'
+                      ? t('laplace.teams.filter.atkNpOnly')
+                      : t('laplace.teams.filter.atkCrit')}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={t('laplace.teams.filter.removeChipAria', {
+                      name: t('laplace.teams.filter.attackType'),
+                    })}
+                    onClick={() => setAttackStyle('all')}
+                    className="rounded-full p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              )}
+              {filters.maxTurns !== null && (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-bg-primary px-2 py-0.5 text-text-primary">
+                  <span>≤ {filters.maxTurns}T</span>
+                  <button
+                    type="button"
+                    aria-label={t('laplace.teams.filter.removeChipAria', {
+                      name: `${filters.maxTurns}T`,
+                    })}
+                    onClick={() => setMaxTurnsText('')}
+                    className="rounded-full p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -717,9 +1197,74 @@ export function ChaldeaTeamsSearchPage({
             <Loader2 size={16} className="animate-spin text-accent" />
             <span>{t('laplace.teams.searching')}</span>
           </div>
+        ) : !hasSearched && teams.length === 0 ? (
+          <div
+            data-testid="teams-initial-guide"
+            className="mx-auto max-w-xl rounded-2xl border border-border bg-bg-secondary p-6 sm:p-8 text-center space-y-4"
+          >
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-accent/12 text-accent">
+              <Compass size={22} aria-hidden="true" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-sm font-semibold text-text-primary">
+                {t('laplace.teams.initialGuideTitle')}
+              </h2>
+              <p className="text-xs leading-relaxed text-text-secondary">
+                {t('laplace.teams.initialGuideDesc')}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="teams-guide-pick-quest-btn"
+                onClick={() => {
+                  setMode('quest');
+                  setActiveCatalogPicker('quest');
+                }}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl accent-action px-4 py-2 text-xs font-semibold"
+              >
+                <MapPinned size={14} aria-hidden="true" />
+                <span>{t('laplace.teams.initialGuidePickQuest')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="teams-guide-ranking-btn"
+                onClick={() => {
+                  setMode('ranking');
+                  void handleSearch('ranking');
+                }}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-4 py-2 text-xs font-medium text-text-primary hover:bg-bg-hover"
+              >
+                <Trophy size={14} className="text-accent" aria-hidden="true" />
+                <span>{t('laplace.teams.initialGuideRanking')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="teams-guide-share-btn"
+                onClick={() => setMode('teamId')}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3.5 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+              >
+                <span>{t('laplace.teams.initialGuideShare')}</span>
+              </button>
+            </div>
+          </div>
         ) : visibleTeams.length === 0 ? (
-          <div className="rounded-2xl border border-border bg-bg-secondary p-8 text-center text-xs text-text-secondary">
-            {t('laplace.teams.empty')}
+          <div className="rounded-2xl border border-border bg-bg-secondary p-8 text-center space-y-3 text-xs text-text-secondary">
+            <p>
+              {teams.length > 0 && hasAnyLocalFilter
+                ? t('laplace.teams.emptyFiltered')
+                : t('laplace.teams.empty')}
+            </p>
+            {teams.length > 0 && hasAnyLocalFilter && (
+              <button
+                type="button"
+                onClick={resetLocalFilters}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3.5 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover"
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                <span>{t('laplace.teams.filter.resetAll')}</span>
+              </button>
+            )}
           </div>
         ) : (
           <div className="grid gap-3 md:grid-cols-2">
@@ -890,12 +1435,15 @@ export function ChaldeaTeamsSearchPage({
 
             <ModalBody className="space-y-3">
               {reviewingTeam.preview.nonEquivalentItems.length > 0 && (
-                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-1">
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-1.5">
                   <div className="font-bold text-amber-700 dark:text-amber-300">
                     {t('laplace.writeback.nonEquivTitle', {
                       count: reviewingTeam.preview.nonEquivalentItems.length,
                     })}
                   </div>
+                  <p className="text-[11px] leading-relaxed text-text-secondary">
+                    {t('laplace.writeback.nonEquivHint')}
+                  </p>
                   <ul className="list-disc pl-5 space-y-0.5">
                     {reviewingTeam.preview.nonEquivalentItems.map((it, idx) => (
                       <li key={idx}>{it.message}</li>
@@ -912,6 +1460,31 @@ export function ChaldeaTeamsSearchPage({
                   {reviewingTeam.preview.autoskillCmd || t('laplace.writeback.cmdBlocked')}
                 </pre>
               </div>
+
+              {reviewingTeam.preview.nonEquivalentItems.length > 0 &&
+                reviewingTeam.preview.autoskillCmd && (
+                  <details
+                    data-testid="teams-import-advanced-options"
+                    className="overflow-hidden rounded-xl border border-border bg-bg-primary"
+                  >
+                    <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover/70 hover:text-text-primary">
+                      {t('laplace.writeback.advancedOptions')}
+                    </summary>
+                    <div className="space-y-2 border-t border-border/70 p-3">
+                      <p className="text-[11px] leading-relaxed text-text-secondary">
+                        {t('laplace.writeback.basicCmdHint')}
+                      </p>
+                      <button
+                        type="button"
+                        data-testid="teams-import-basic-cmd-btn"
+                        onClick={handleConfirmImportBasicCmd}
+                        className="inline-flex min-h-[36px] items-center rounded-xl border border-border bg-bg-secondary px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        {t('laplace.writeback.applyCmd')}
+                      </button>
+                    </div>
+                  </details>
+                )}
             </ModalBody>
 
             <ModalFooter>
@@ -928,12 +1501,465 @@ export function ChaldeaTeamsSearchPage({
                 onClick={handleConfirmImport}
                 className="inline-flex min-h-[36px] items-center rounded-xl accent-action px-4 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
-                {t('laplace.writeback.savePhase3')}
+                {reviewingTeam.preview.nonEquivalentItems.length > 0
+                  ? t('laplace.writeback.saveFullPlan')
+                  : t('laplace.writeback.savePhase3')}
               </button>
             </ModalFooter>
           </>
         )}
       </ModalDialog>
+
+      {/* Secondary Local Filter Sheet Modal */}
+      <ModalDialog
+        open={filtersModalOpen}
+        onClose={() => setFiltersModalOpen(false)}
+        ariaLabel={t('laplace.teams.filter.modalTitle')}
+        zIndexClass={zIndexClass}
+        mobileVariant="sheet"
+        panelClassName="max-w-xl text-xs"
+        data-testid="teams-filters-modal"
+      >
+        <ModalHeader
+          title={t('laplace.teams.filter.modalTitle')}
+          subtitle={t('laplace.teams.filter.modalSubtitle')}
+          onClose={() => setFiltersModalOpen(false)}
+          closeLabel={t('laplace.common.close')}
+        />
+        <ModalBody className="space-y-4">
+          {/* Include Servants (CatalogPicker visual capsules) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-text-primary">
+                {t('laplace.teams.filter.includeSvtLabel')}
+              </span>
+              <button
+                type="button"
+                data-testid="teams-filter-pick-include-svt"
+                onClick={() => setActiveCatalogPicker('includeServant')}
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/15"
+              >
+                <Plus size={13} aria-hidden="true" />
+                <span>{t('laplace.teams.filter.pickServant')}</span>
+              </button>
+            </div>
+            {filters.includeServantIds.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {filters.includeServantIds.map((id) => {
+                  const entry = getCatalogEntry('servant', id);
+                  const label = entry?.name ?? t('laplace.teams.fallback.svtId', { id });
+                  return (
+                    <span
+                      key={id}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg-primary py-1 pl-1.5 pr-2 text-xs text-text-primary"
+                    >
+                      {entry?.icon && (
+                        <FgoAssetImage
+                          src={entry.icon}
+                          alt={label}
+                          className="h-5 w-5 rounded-full object-cover"
+                        />
+                      )}
+                      <span className="max-w-[160px] truncate">{label}</span>
+                      <button
+                        type="button"
+                        aria-label={t('laplace.teams.filter.removeChipAria', { name: label })}
+                        onClick={() =>
+                          setIncludeSvtText(
+                            filters.includeServantIds.filter((x) => x !== id).join(', '),
+                          )
+                        }
+                        className="rounded-full p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Exclude Servants (CatalogPicker visual capsules) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-text-primary">
+                {t('laplace.teams.filter.excludeSvtLabel')}
+              </span>
+              <button
+                type="button"
+                data-testid="teams-filter-pick-exclude-svt"
+                onClick={() => setActiveCatalogPicker('excludeServant')}
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover"
+              >
+                <Plus size={13} aria-hidden="true" />
+                <span>{t('laplace.teams.filter.pickExcludeServant')}</span>
+              </button>
+            </div>
+            {filters.excludeServantIds.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {filters.excludeServantIds.map((id) => {
+                  const entry = getCatalogEntry('servant', id);
+                  const label = entry?.name ?? t('laplace.teams.fallback.svtId', { id });
+                  return (
+                    <span
+                      key={id}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-error/30 bg-error/10 py-1 pl-1.5 pr-2 text-xs text-text-primary"
+                    >
+                      {entry?.icon && (
+                        <FgoAssetImage
+                          src={entry.icon}
+                          alt={label}
+                          className="h-5 w-5 rounded-full object-cover"
+                        />
+                      )}
+                      <span className="max-w-[160px] truncate">{label}</span>
+                      <button
+                        type="button"
+                        aria-label={t('laplace.teams.filter.removeChipAria', { name: label })}
+                        onClick={() =>
+                          setExcludeSvtText(
+                            filters.excludeServantIds.filter((x) => x !== id).join(', '),
+                          )
+                        }
+                        className="rounded-full p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Craft Essence & Mystic Code visual pickers */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-text-primary">
+                  {t('laplace.teams.filter.includeCeLabel')}
+                </span>
+                <button
+                  type="button"
+                  data-testid="teams-filter-pick-ce"
+                  onClick={() => setActiveCatalogPicker('includeCe')}
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover"
+                >
+                  <Plus size={13} aria-hidden="true" />
+                  <span>{t('laplace.teams.filter.pickCe')}</span>
+                </button>
+              </div>
+              {filters.includeCeId !== null && (() => {
+                const entry = getCatalogEntry('craftEssence', filters.includeCeId);
+                const label =
+                  entry?.name ?? t('laplace.teams.fallback.ceId', { id: filters.includeCeId });
+                return (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg-primary py-1 pl-1.5 pr-2 text-xs text-text-primary">
+                    {entry?.icon && (
+                      <FgoAssetImage
+                        src={entry.icon}
+                        alt={label}
+                        className="h-5 w-5 rounded object-cover"
+                      />
+                    )}
+                    <span className="max-w-[170px] truncate">{label}</span>
+                    <button
+                      type="button"
+                      aria-label={t('laplace.teams.filter.removeChipAria', { name: label })}
+                      onClick={() => setIncludeCeText('')}
+                      className="rounded-full p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                );
+              })()}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-text-primary">
+                  {t('laplace.teams.filter.mcLabel')}
+                </span>
+                <button
+                  type="button"
+                  data-testid="teams-filter-pick-mc"
+                  onClick={() => setActiveCatalogPicker('mysticCode')}
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary hover:bg-bg-hover"
+                >
+                  <Plus size={13} aria-hidden="true" />
+                  <span>{t('laplace.teams.filter.pickMc')}</span>
+                </button>
+              </div>
+              {filters.mysticCodeId !== null && (() => {
+                const entry = getCatalogEntry('mysticCode', filters.mysticCodeId);
+                const label = entry?.name ?? `#${filters.mysticCodeId}`;
+                return (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg-primary py-1 pl-1.5 pr-2 text-xs text-text-primary">
+                    {entry?.icon && (
+                      <FgoAssetImage
+                        src={entry.icon}
+                        alt={label}
+                        className="h-5 w-5 rounded object-cover"
+                      />
+                    )}
+                    <span className="max-w-[170px] truncate">{label}</span>
+                    <button
+                      type="button"
+                      aria-label={t('laplace.teams.filter.removeChipAria', { name: label })}
+                      onClick={() => setMcText('')}
+                      className="rounded-full p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                );
+              })()}
+            </div>
+          </div>
+
+          {/* Order Change & Attack Style Segmented Controls */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <div className="font-semibold text-text-primary">
+                {t('laplace.teams.filter.orderChange')}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ['all', 'laplace.teams.filter.ocAll'],
+                    ['no_order_change', 'laplace.teams.filter.ocNo'],
+                    ['with_order_change', 'laplace.teams.filter.ocYes'],
+                  ] as const
+                ).map(([value, key]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={orderChange === value}
+                    onClick={() => setOrderChange(value)}
+                    className={clsx(
+                      'min-h-[36px] rounded-full px-3 py-1 text-xs font-medium transition-colors',
+                      orderChange === value
+                        ? 'accent-action'
+                        : 'border border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+                    )}
+                  >
+                    {t(key)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="font-semibold text-text-primary">
+                {t('laplace.teams.filter.attackType')}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ['all', 'laplace.teams.filter.atkAll'],
+                    ['np_only', 'laplace.teams.filter.atkNpOnly'],
+                    ['with_crit', 'laplace.teams.filter.atkCrit'],
+                  ] as const
+                ).map(([value, key]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={attackStyle === value}
+                    onClick={() => setAttackStyle(value)}
+                    className={clsx(
+                      'min-h-[36px] rounded-full px-3 py-1 text-xs font-medium transition-colors',
+                      attackStyle === value
+                        ? 'accent-action'
+                        : 'border border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+                    )}
+                  >
+                    {t(key)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Max Turns Presets + Custom Input */}
+          <div className="space-y-1.5">
+            <div className="font-semibold text-text-primary">
+              {t('laplace.teams.filter.maxTurns')}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['', '3', '4', '6'] as const).map((preset) => (
+                <button
+                  key={preset || 'any'}
+                  type="button"
+                  aria-pressed={maxTurnsText === preset}
+                  onClick={() => setMaxTurnsText(preset)}
+                  className={clsx(
+                    'min-h-[36px] rounded-full px-3 py-1 text-xs font-medium transition-colors',
+                    maxTurnsText === preset
+                      ? 'accent-action'
+                      : 'border border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+                  )}
+                >
+                  {preset ? `${preset}T` : t('laplace.teams.filter.maxTurnsAny')}
+                </button>
+              ))}
+              <input
+                type="number"
+                min={1}
+                max={20}
+                inputMode="numeric"
+                aria-label={t('laplace.teams.filter.maxTurnsCustom')}
+                value={maxTurnsText}
+                onChange={(e) => setMaxTurnsText(e.target.value)}
+                placeholder={t('laplace.teams.filter.maxTurnsCustom')}
+                className={clsx(formInputClass, 'w-28 rounded-xl bg-bg-primary px-2.5 py-1 text-xs')}
+              />
+            </div>
+          </div>
+
+          {/* Power-user fallback: synced numeric ID inputs collapsed by default */}
+          <details
+            data-testid="teams-filter-advanced-ids"
+            className="overflow-hidden rounded-xl border border-border bg-bg-primary"
+          >
+            <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover/70 hover:text-text-primary">
+              {t('laplace.teams.filter.advancedIdTitle')}
+            </summary>
+            <div className="space-y-2.5 border-t border-border/70 p-3">
+              <p className="text-[11px] text-text-secondary">
+                {t('laplace.teams.filter.advancedIdHint')}
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  data-testid="teams-filter-include-svt"
+                  value={includeSvtText}
+                  onChange={(e) => setIncludeSvtText(e.target.value)}
+                  placeholder={t('laplace.teams.filter.includeSvt')}
+                  className={clsx(formInputClass, 'rounded-lg bg-bg-secondary px-2.5 py-1.5 text-xs')}
+                />
+                <input
+                  type="text"
+                  data-testid="teams-filter-exclude-svt"
+                  value={excludeSvtText}
+                  onChange={(e) => setExcludeSvtText(e.target.value)}
+                  placeholder={t('laplace.teams.filter.excludeSvt')}
+                  className={clsx(formInputClass, 'rounded-lg bg-bg-secondary px-2.5 py-1.5 text-xs')}
+                />
+                <input
+                  type="number"
+                  data-testid="teams-filter-include-ce"
+                  value={includeCeText}
+                  onChange={(e) => setIncludeCeText(e.target.value)}
+                  placeholder={t('laplace.teams.filter.includeCe')}
+                  className={clsx(formInputClass, 'rounded-lg bg-bg-secondary px-2.5 py-1.5 text-xs')}
+                />
+                <input
+                  type="number"
+                  data-testid="teams-filter-mc-id"
+                  value={mcText}
+                  onChange={(e) => setMcText(e.target.value)}
+                  placeholder={t('laplace.teams.filter.mcId')}
+                  className={clsx(formInputClass, 'rounded-lg bg-bg-secondary px-2.5 py-1.5 text-xs')}
+                />
+              </div>
+            </div>
+          </details>
+        </ModalBody>
+        <ModalFooter>
+          <button
+            type="button"
+            onClick={resetLocalFilters}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3.5 py-1.5 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+            <span>{t('laplace.teams.filter.resetAll')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setFiltersModalOpen(false)}
+            className="inline-flex min-h-[38px] items-center rounded-xl accent-action px-4 py-1.5 text-xs font-semibold"
+          >
+            {hasSearched
+              ? t('laplace.teams.filter.applyBtnWithCount', { count: visibleTeams.length })
+              : t('laplace.teams.filter.applyBtn')}
+          </button>
+        </ModalFooter>
+      </ModalDialog>
+
+      {/* CatalogPicker for Quest / Servants / CE / Mystic Code (lazy-loaded, stacks cleanly at z-1300) */}
+      {activeCatalogPicker && (
+        <Suspense fallback={null}>
+          {activeCatalogPicker === 'quest' && (
+            <LazyCatalogPicker
+              key={`teams-quest:${region}`}
+              kind="quest"
+              region={region}
+              selected={parsedQuestId ? [parsedQuestId] : []}
+              multiple={false}
+              onClose={() => setActiveCatalogPicker(null)}
+              onApply={(ids) => void handlePickQuestFromCatalog(ids)}
+            />
+          )}
+          {activeCatalogPicker === 'includeServant' && (
+            <LazyCatalogPicker
+              key={`teams-inc-svt:${region}`}
+              kind="servant"
+              region={region}
+              selected={filters.includeServantIds}
+              multiple
+              onClose={() => setActiveCatalogPicker(null)}
+              onApply={(ids) => {
+                setIncludeSvtText(ids.join(', '));
+                setActiveCatalogPicker(null);
+              }}
+            />
+          )}
+          {activeCatalogPicker === 'excludeServant' && (
+            <LazyCatalogPicker
+              key={`teams-exc-svt:${region}`}
+              kind="servant"
+              region={region}
+              selected={filters.excludeServantIds}
+              multiple
+              onClose={() => setActiveCatalogPicker(null)}
+              onApply={(ids) => {
+                setExcludeSvtText(ids.join(', '));
+                setActiveCatalogPicker(null);
+              }}
+            />
+          )}
+          {activeCatalogPicker === 'includeCe' && (
+            <LazyCatalogPicker
+              key={`teams-inc-ce:${region}`}
+              kind="craftEssence"
+              region={region}
+              selected={filters.includeCeId ? [filters.includeCeId] : []}
+              multiple={false}
+              onClose={() => setActiveCatalogPicker(null)}
+              onApply={(ids) => {
+                setIncludeCeText(ids[0] ? String(ids[0]) : '');
+                setActiveCatalogPicker(null);
+              }}
+            />
+          )}
+          {activeCatalogPicker === 'mysticCode' && (
+            <LazyCatalogPicker
+              key={`teams-mc:${region}`}
+              kind="mysticCode"
+              region={region}
+              selected={filters.mysticCodeId ? [filters.mysticCodeId] : []}
+              multiple={false}
+              onClose={() => setActiveCatalogPicker(null)}
+              onApply={(ids) => {
+                setMcText(ids[0] ? String(ids[0]) : '');
+                setActiveCatalogPicker(null);
+              }}
+            />
+          )}
+        </Suspense>
+      )}
 
       {accountModalOpen && (
         <ChaldeaAccountSyncModal

@@ -9,6 +9,7 @@ import {
   Layers,
   Pencil,
   Repeat,
+  Sparkles,
   Zap,
 } from 'lucide-react';
 import { CheckboxInput } from '@/components/FormControls';
@@ -59,9 +60,70 @@ const COMPACT_INPUT_CLASS =
   'min-h-[30px] rounded-lg border border-border bg-bg-secondary px-2 py-0.5 text-xs text-text-primary focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 disabled:cursor-not-allowed transition-colors';
 
 
+export interface ConditionQuickTemplate {
+  id: 'main_cards_gte_2' | 'main_np_usable' | 'current_wave_3' | 'enemies_lte_1';
+  labelKey: string;
+  labelParams?: Record<string, string | number>;
+  condition: AtomicCondition;
+}
+
+export function buildConditionQuickTemplates(maxWaves = 3): ConditionQuickTemplate[] {
+  const targetWave = Math.min(3, Math.max(1, maxWaves));
+  return [
+    {
+      id: 'main_cards_gte_2',
+      labelKey: 'conditionalBattle.logicEditor.templates.mainCardsGte2',
+      condition: {
+        kind: 'atomic',
+        subject: 'command_cards',
+        attribute: 'usable',
+        member: { kind: 'frontSlot', slot: 1 },
+        op: 'gte',
+        value: 2,
+      },
+    },
+    {
+      id: 'main_np_usable',
+      labelKey: 'conditionalBattle.logicEditor.templates.mainNpUsable',
+      condition: {
+        kind: 'atomic',
+        subject: 'np',
+        attribute: 'memberNpUsable',
+        member: { kind: 'frontSlot', slot: 1 },
+        op: 'eq',
+        value: true,
+      },
+    },
+    {
+      id: 'current_wave_3',
+      labelKey: 'conditionalBattle.logicEditor.templates.currentWave3',
+      labelParams: { wave: targetWave },
+      condition: {
+        kind: 'atomic',
+        subject: 'battle_progress',
+        attribute: 'wave',
+        op: 'eq',
+        value: targetWave,
+      },
+    },
+    {
+      id: 'enemies_lte_1',
+      labelKey: 'conditionalBattle.logicEditor.templates.enemiesLte1',
+      condition: {
+        kind: 'atomic',
+        subject: 'enemy_roster',
+        attribute: 'remainingCount',
+        op: 'lte',
+        value: 1,
+      },
+    },
+  ];
+}
+
 function MemberRefSelect({
   value,
   options,
+  t,
   allowEmpty = false,
   emptyLabel,
   ariaLabel,
@@ -70,6 +132,7 @@ function MemberRefSelect({
 }: {
   value: MemberRef | null | undefined;
   options: MemberOption[];
+  t: ConditionalFormatT;
   allowEmpty?: boolean;
   emptyLabel?: string;
   ariaLabel: string;
@@ -78,6 +141,8 @@ function MemberRefSelect({
 }) {
   const encoded = encodeMemberRef(value);
   const hasCurrent = encoded !== '' && options.some((o) => o.value === encoded);
+  const trackServantOptions = options.filter((o) => o.group === 'slot' || o.group === 'special');
+  const fixedFrontOptions = options.filter((o) => o.group === 'front');
   return (
     <select
       aria-label={ariaLabel}
@@ -87,11 +152,24 @@ function MemberRefSelect({
     >
       {allowEmpty && <option value="">{emptyLabel ?? '—'}</option>}
       {encoded !== '' && !hasCurrent && <option value={encoded}>{encoded}</option>}
-      {options.map((o) => (
-        <option key={o.value} value={o.value}>
-          {o.label}
-        </option>
-      ))}
+      {trackServantOptions.length > 0 && (
+        <optgroup label={t('conditionalBattle.member.groupTrackServant')}>
+          {trackServantOptions.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      {fixedFrontOptions.length > 0 && (
+        <optgroup label={t('conditionalBattle.member.groupFixedFrontSlot')}>
+          {fixedFrontOptions.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </optgroup>
+      )}
     </select>
   );
 }
@@ -282,6 +360,7 @@ function AtomicSentenceEditor({
                   ariaLabel={t('formation.workspace.turns.memberRef')}
                   value={atomic.member}
                   options={memberOptions}
+                  t={t}
                   allowEmpty
                   emptyLabel={t('conditionalBattle.member.any')}
                   onChange={(member) => {
@@ -524,6 +603,7 @@ function AtomicSentenceEditor({
                 ariaLabel={t('formation.workspace.turns.memberRef')}
                 value={atomic.member}
                 options={memberOptions}
+                t={t}
                 onChange={(member) => {
                   if (!member) return;
                   patchAtomic({ member });
@@ -777,6 +857,7 @@ function AtomicSentenceEditor({
                   ariaLabel={t('formation.workspace.turns.memberRef')}
                   value={atomic.member}
                   options={memberOptions}
+                  t={t}
                   onChange={(member) => {
                     if (!member) return;
                     patchAtomic({ member });
@@ -1089,8 +1170,12 @@ export function BranchLogicConditionEditor({
     hasQuantifier ? [] : conditionExprToLogicTokens(condition, formatAtomLabel),
   );
   const [cursor, setCursor] = useState<number>(() => tokens.length);
-  const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
-  const autoSelectedRef = useRef(false);
+  const [selectedTokenId, setSelectedTokenId] = useState<string | null>(() => {
+    if (!autoSelectFirst || hasQuantifier) return null;
+    const firstOperand = tokens.find((tok) => tok.kind === 'operand');
+    return firstOperand?.id ?? null;
+  });
+  const autoSelectedRef = useRef(Boolean(selectedTokenId));
   const lastCommittedJsonRef = useRef<string>(JSON.stringify(condition));
   const chipPointerDownRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -1101,7 +1186,7 @@ export function BranchLogicConditionEditor({
     }
   }, [inspectorHost, inspectorActive]);
 
-  // In split compact-landscape mode, auto-select the first operand once so the right inspector opens ready to edit
+  // In split desktop / compact-landscape mode, auto-select the first operand once so the right inspector opens ready to edit
   useEffect(() => {
     if (!inspectorHost || !inspectorActive || !autoSelectFirst) {
       autoSelectedRef.current = false;
@@ -1125,6 +1210,7 @@ export function BranchLogicConditionEditor({
     const rebuilt = conditionExprToLogicTokens(condition, formatAtomLabel);
     setTokens(rebuilt);
     setCursor(rebuilt.length);
+    autoSelectedRef.current = false;
     setSelectedTokenId((prev) =>
       prev && rebuilt.some((tok) => tok.kind === 'operand' && tok.id === prev) ? prev : null,
     );
@@ -1165,25 +1251,34 @@ export function BranchLogicConditionEditor({
     [symbols, onChange],
   );
 
+  const insertAtomCondition = useCallback(
+    (atom: AtomicCondition) => {
+      const res = insertOperandsIntoLogicTokens(
+        tokens,
+        [{ label: formatAtomLabel(atom), value: atom }],
+        {
+          cursor,
+          symbols,
+          autoJoinSymbolKey: 'and',
+        },
+      );
+      const inserted = res.tokens[res.cursor - 1];
+      commitTokens(res.tokens, res.cursor);
+      if (inserted?.kind === 'operand') {
+        onActivateInspector?.();
+        setSelectedTokenId(inserted.id);
+      }
+    },
+    [tokens, cursor, symbols, formatAtomLabel, commitTokens, onActivateInspector],
+  );
+
   const handleAddCondition = useCallback(() => {
     const atom = createDefaultP0Condition('command_cards');
     atom.member = { kind: 'frontSlot', slot: 1 };
-    const res = insertOperandsIntoLogicTokens(
-      tokens,
-      [{ label: formatAtomLabel(atom), value: atom }],
-      {
-        cursor,
-        symbols,
-        autoJoinSymbolKey: 'and',
-      },
-    );
-    const inserted = res.tokens[res.cursor - 1];
-    commitTokens(res.tokens, res.cursor);
-    if (inserted?.kind === 'operand') {
-      onActivateInspector?.();
-      setSelectedTokenId(inserted.id);
-    }
-  }, [tokens, cursor, symbols, formatAtomLabel, commitTokens, onActivateInspector]);
+    insertAtomCondition(atom);
+  }, [insertAtomCondition]);
+
+  const quickTemplates = useMemo(() => buildConditionQuickTemplates(maxWaves), [maxWaves]);
 
   const handleUpdateSelectedAtom = useCallback(
     (nextAtom: AtomicCondition) => {
@@ -1291,10 +1386,31 @@ export function BranchLogicConditionEditor({
         autoJoinSymbolKey="and"
         collapsible
         compact={compact}
-        defaultExpanded={false}
+        defaultExpanded={!compact && autoSelectFirst}
         onTokensChange={commitTokens}
         onCursorChange={setCursor}
         onAddOperand={handleAddCondition}
+        leadingActions={
+          <div
+            role="group"
+            data-testid="condition-quick-templates"
+            aria-label={t('conditionalBattle.logicEditor.templatesLabel')}
+            className="inline-flex flex-wrap items-center gap-1"
+          >
+            {quickTemplates.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                data-testid={`condition-template-${tpl.id}`}
+                onClick={() => insertAtomCondition(structuredClone(tpl.condition))}
+                className="inline-flex min-h-8 items-center gap-1 rounded-full border border-border bg-bg-primary px-2.5 text-[11px] font-medium text-text-primary transition-colors hover:border-accent/50 hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <Sparkles className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                <span>{t(tpl.labelKey, tpl.labelParams)}</span>
+              </button>
+            ))}
+          </div>
+        }
         onClear={() => {
           setSelectedTokenId(null);
           commitTokens([], 0);

@@ -320,6 +320,17 @@ export const aiToolsZhTW = {
         filterMcsSummary: '圖鑑御主禮裝篩選命中 {{total}} 件（目前回傳第 {{from}}–{{to}} 件）',
         filterCcsSummary: '圖鑑指令紋章篩選命中 {{total}} 枚（目前回傳第 {{from}}–{{to}} 枚）',
       },
+      extra: {
+        skillsFindLabel: '尋找內建與擴充技能',
+        skillsOpenLabel: '讀取技能步驟說明',
+        userAskLabel: '向玩家發起補充確認',
+        permissionRequestLabel: '申請高風險操作授權',
+        rankCardOrdersLabel: '對比並排序出卡方案',
+        stressTestLabel: '批次壓力測試穩定率',
+        synthesizeGuardLabel: '自動產生防翻車補救分支',
+        recoveryRecordLabel: '記錄戰鬥異常與恢復日誌',
+        navAuthoringLabel: '製作與測試關卡自動導航',
+      },
     },
   },
 } as const;

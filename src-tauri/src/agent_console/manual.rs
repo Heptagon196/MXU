@@ -14,6 +14,7 @@ pub fn render_manual_markdown(
     locale: ConsoleLocale,
     session: &AuthenticatedSession,
     api_base: &str,
+    origin_base_url: Option<&str>,
     snapshot: &RunSnapshot,
     screenshot_globally_enabled: bool,
     fallback_input_globally_enabled: bool,
@@ -83,6 +84,80 @@ pub fn render_manual_markdown(
         "- **미인증 응답 규칙**: 토큰이 없거나 만료·폐기된 경우 항상 구조화된 JSON `401`을 반환합니다 (HTML 리다이렉트 없음).\n\n",
     ));
 
+    let session_base = api_base.strip_suffix("/api/v1").unwrap_or("/agent");
+    let cli_path = format!("{session_base}/cli/fgaa-cli.py");
+    let full_cli_url = match origin_base_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(origin) => format!("{}{}", origin.trim_end_matches('/'), cli_path),
+        None => format!("http://<host>:12702{cli_path}"),
+    };
+
+    out.push_str(locale.pick(
+        "## 推荐调用方式：Python 3 单文件命令行工具（`fgaa-cli.py`）\n\n",
+        "## 推薦呼叫方式：Python 3 單檔命令列工具（`fgaa-cli.py`）\n\n",
+        "## Recommended Calling Method: Single-File Python 3 CLI (`fgaa-cli.py`)\n\n",
+        "## 推奨の呼び出し方法：単一ファイル Python 3 CLI（`fgaa-cli.py`）\n\n",
+        "## 권장 호출 방법: 단일 파일 Python 3 CLI (`fgaa-cli.py`)\n\n",
+    ));
+    out.push_str(locale.pick(
+        "> **强烈推荐优先下载并使用 `fgaa-cli.py` 调用本控制台**，而非手工拼接原始 `curl` / HTTP JSON 请求。\n>\n> 该工具为**零第三方依赖的单文件 Python 3.8+ 脚本**，由本服务直接下发并自动预填当前服务地址（**绝不内嵌明文令牌**），可自动处理同网免令牌短链接或 `--token` / `FGAA_TOKEN` 鉴权、自动拉取并填充乐观锁序号（`controlEpoch` / `sceneEpoch` / `runConfigRevision`）、自动保存 PNG 截图、轮询指令回执（`--wait`）、长轮询事件（`watch`），并统一支持 `--json` 机器可读输出。\n\n",
+        "> **強烈推薦優先下載並使用 `fgaa-cli.py` 呼叫本控制台**，而非手工拼接原始 `curl` / HTTP JSON 請求。\n>\n> 該工具為**零第三方依賴的單檔 Python 3.8+ 指令碼**，由本服務直接下發並自動預填目前服務位址（**絕不內嵌明文權杖**），可自動處理同網免權杖短網址或 `--token` / `FGAA_TOKEN` 驗證、自動拉取並填充樂觀鎖序號（`controlEpoch` / `sceneEpoch` / `runConfigRevision`）、自動儲存 PNG 截圖、輪詢指令回執（`--wait`）、長輪詢事件（`watch`），並統一支援 `--json` 機器可讀輸出。\n\n",
+        "> **Downloading and using `fgaa-cli.py` is the recommended way to call this console**, rather than hand-crafting raw `curl` / HTTP JSON requests.\n>\n> It is a **single-file, zero-dependency Python 3.8+ CLI** served directly by this host with the server URL pre-filled (**never embedding any plaintext token**). It handles same-LAN bound auth or `--token` / `FGAA_TOKEN`, automatically fetches optimistic-lock epochs (`controlEpoch` / `sceneEpoch` / `runConfigRevision`), saves PNG screenshots, waits on command receipts (`--wait`), long-polls events (`watch`), and provides stable `--json` output.\n\n",
+        "> **生の `curl` や HTTP JSON リクエストを手組みするよりも、まず `fgaa-cli.py` をダウンロードして呼び出すことを強く推奨します。**\n>\n> 外部依存ゼロの**単一ファイル Python 3.8+ スクリプト**で、サーバー URL は自動設定済み（**平文トークンは一切埋め込みません**）です。同一 LAN バインド認証または `--token` / `FGAA_TOKEN`、楽観ロック番号（`controlEpoch` / `sceneEpoch` / `runConfigRevision`）の自動取得、PNG スクリーンショット保存、コマンド回執待機（`--wait`）、イベント監視（`watch`）、`--json` 出力に対応しています。\n\n",
+        "> **직접 `curl` / HTTP JSON 요청을 작성하는 것보다 `fgaa-cli.py`를 내려받아 호출하는 방식을 강력히 권장합니다.**\n>\n> 외부 패키지 의존성이 전혀 없는 **단일 파일 Python 3.8+ 스크립트**로, 서버 URL이 자동 입력되며(**평문 토큰은 절대 포함하지 않음**), 동일 LAN 바인딩 인증 또는 `--token` / `FGAA_TOKEN`, 낙관적 잠금 시퀀스(`controlEpoch` / `sceneEpoch` / `runConfigRevision`) 자동 조회, PNG 스크린샷 저장, 명령 영수증 대기(`--wait`), 이벤트 감시(`watch`), `--json` 출력을 지원합니다.\n\n",
+    ));
+    out.push_str(&format!(
+        "- **{}**：`GET {cli_path}`\n\n```bash\n# 1) {}\ncurl -fsSL -o fgaa-cli.py \"{full_cli_url}\"\n\n# 2) {}\npython fgaa-cli.py --help\npython fgaa-cli.py status\npython fgaa-cli.py screen --json\npython fgaa-cli.py presets\npython fgaa-cli.py traces\npython fgaa-cli.py ledger\npython fgaa-cli.py watch --once\n",
+        locale.pick("下载地址", "下載位址", "Download Endpoint", "ダウンロード URL", "다운로드 주소"),
+        locale.pick(
+            "下载单文件 CLI（如未走同网绑定或路径令牌，可附带 -H \"Authorization: Bearer <token>\"）",
+            "下載單檔 CLI（若未走同網綁定或路徑權杖，可附帶 -H \"Authorization: Bearer <token>\"）",
+            "Download the single-file CLI (pass -H \"Authorization: Bearer <token>\" if not using IP binding or a path-token URL)",
+            "単一ファイル CLI をダウンロード（未バインド時は -H \"Authorization: Bearer <token>\" を付与）",
+            "단일 파일 CLI 다운로드 (IP 바인딩/경로 토큰 미사용 시 -H \"Authorization: Bearer <token>\" 추가)",
+        ),
+        locale.pick(
+            "常用只读查询（同网绑定后免填令牌；否则可传 --token <token> 或设置 FGAA_TOKEN）",
+            "常用唯讀查詢（同網綁定後免填權杖；否則可傳 --token <token> 或設定 FGAA_TOKEN）",
+            "Common read-only commands (zero-token after IP binding; otherwise pass --token <token> or set FGAA_TOKEN)",
+            "よく使う読み取りコマンド（IP バインド済みならトークン不要、未バインド時は --token または FGAA_TOKEN を指定）",
+            "자주 쓰는 읽기 명령 (IP 바인딩 후 토큰 생략 가능, 그 외 --token 또는 FGAA_TOKEN 사용)",
+        ),
+    ));
+    if can_screenshot {
+        out.push_str("python fgaa-cli.py screenshot -o screen.png --fresh\n");
+    }
+    if can_tuner {
+        out.push_str("\n# ");
+        out.push_str(locale.pick(
+            "控制、恢复与配置调优（自动获取最新 epoch）",
+            "控制、恢復與設定調優（自動取得最新 epoch）",
+            "Control, recovery & config tuning (auto-fetches latest epochs)",
+            "制御・リカバリ・設定調整（最新 epoch を自動取得）",
+            "제어·복구·설정 조정 (최신 epoch 자동 조회)",
+        ));
+        out.push('\n');
+        if can_launch_game {
+            out.push_str("python fgaa-cli.py launch --mode auto --auto-enter-terminal\n");
+        }
+        out.push_str("python fgaa-cli.py pause --wait\n");
+        out.push_str("python fgaa-cli.py resume --wait\n");
+        out.push_str("python fgaa-cli.py finish --wait\n");
+        out.push_str("python fgaa-cli.py recovery dismiss_modal --button-index 0\n");
+        out.push_str("python fgaa-cli.py patch stage --patch '{\"auto_choose_target\":false}'\n");
+    }
+    if can_batch {
+        out.push_str("python fgaa-cli.py start <presetId> --runs 10 --refill Gold\n");
+        out.push_str("python fgaa-cli.py adjust --runs 20\n");
+    }
+    if can_fallback_input {
+        out.push_str("python fgaa-cli.py tap 0.5 0.5 --reason \"dismiss dialog\"\n");
+    }
+    if can_operator {
+        out.push_str("python fgaa-cli.py skip-story\n");
+        out.push_str("python fgaa-cli.py cancel --wait\n");
+    }
+    out.push_str("```\n\n");
+
     // Recommended workflow
     out.push_str(locale.pick(
         "## 推荐协作流程\n\n",
@@ -90,6 +165,13 @@ pub fn render_manual_markdown(
         "## Recommended Workflow\n\n",
         "## 推奨ワークフロー\n\n",
         "## 권장 작업 흐름\n\n",
+    ));
+    out.push_str(locale.pick(
+        "0. 优先下载上方 `fgaa-cli.py` 并通过 CLI 调用（需要结构化解析时统一加 `--json`），避免手写 HTTP 请求与 `expectedControlEpoch`/`expectedSceneEpoch` 拼装出错；原始 HTTP 接口文档保留在下方供兼容或自定义客户端参考。\n",
+        "0. 優先下載上方 `fgaa-cli.py` 並透過 CLI 呼叫（需要結構化解析時統一加 `--json`），避免手寫 HTTP 請求與 `expectedControlEpoch`/`expectedSceneEpoch` 拼裝出錯；原始 HTTP 介面文件保留在下方供相容或自訂用戶端參考。\n",
+        "0. Prefer downloading and invoking `fgaa-cli.py` above (add `--json` for machine-readable output) instead of hand-crafting HTTP payloads and epoch headers; the raw HTTP endpoint reference below remains available for custom clients.\n",
+        "0. まず上記の `fgaa-cli.py` をダウンロードして利用してください（機械処理時は `--json` を付与）。生の HTTP エンドポイント一覧はカスタムクライアント向けに下記へ残しています。\n",
+        "0. 먼저 위의 `fgaa-cli.py`를 내려받아 호출하는 것을 권장합니다(자동 파싱 시 `--json` 추가). 아래의 원시 HTTP API 명세는 커스텀 클라이언트 호환용으로 제공됩니다.\n",
     ));
     out.push_str(locale.pick(
         "1. 先调用状态与近期战斗记录接口了解当前进度、异常摘要与同步序号；不可观测字段严格为 `null`，切勿自行猜测。\n",
@@ -280,6 +362,16 @@ pub fn render_manual_markdown(
             "Query engine acknowledgement receipt for a control command.",
             "送信済み制御コマンドのエンジン受理状況を確認。",
             "제출된 제어 명령의 엔진 처리 영수증 조회.",
+        )
+    ));
+    out.push_str(&format!(
+        "- `GET {cli_path}` — {}\n",
+        locale.pick(
+            "下载零第三方依赖的单文件 Python 3 命令行工具 `fgaa-cli.py`（推荐调用方式，自动预填当前服务地址，不内嵌明文令牌）。",
+            "下載零第三方依賴的單檔 Python 3 命令列工具 `fgaa-cli.py`（推薦呼叫方式，自動預填目前服務位址，不內嵌明文權杖）。",
+            "Download the zero-dependency single-file Python 3 CLI `fgaa-cli.py` (recommended calling method; pre-fills server URL without embedding plaintext tokens).",
+            "外部依存ゼロの単一ファイル Python 3 CLI `fgaa-cli.py` をダウンロード（推奨の呼び出し方法。サーバー URL 自動設定・平文トークン非埋め込み）。",
+            "외부 의존성 없는 단일 파일 Python 3 CLI `fgaa-cli.py` 다운로드 (권장 호출 방법, 서버 URL 자동 입력, 평문 토큰 미포함).",
         )
     ));
     out.push_str(&format!(

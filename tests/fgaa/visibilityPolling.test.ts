@@ -665,10 +665,19 @@ test('AndroidRuntimeStatusPanel pauses 3000ms polling when hidden and immediatel
 
   const appState = { activeInstanceId: 'default' };
   const runtimeState = { instances: {} };
+  const connectionState = { ownerId: null };
   const { exportsObj, unmount } = loadComponentWithMocks(
     'src/fgaa/AndroidRuntimeStatusPanel.tsx',
     dom,
     {
+      '@tauri-apps/api/core': {
+        invoke: async () => null,
+      },
+      'lucide-react': {
+        FolderOpen: () => null,
+        Smartphone: () => null,
+        ShieldAlert: () => null,
+      },
       '@/components/ConfirmDialog': { ConfirmDialog: () => null },
       '@/components/settings/SettingsPrimitives': {
         SettingsCollapsibleCard: () => null,
@@ -684,6 +693,18 @@ test('AndroidRuntimeStatusPanel pauses 3000ms polling when hidden and immediatel
       '@/stores/fgaaRuntimeStore': {
         useFgaaRuntimeStore: (selector: (s: typeof runtimeState) => unknown) =>
           selector(runtimeState),
+      },
+      '@/fgaa/androidConnection': {
+        useAndroidConnectionStore: (selector: (s: typeof connectionState) => unknown) =>
+          selector(connectionState),
+      },
+      '@/fgaa/shellNavigationStore': {
+        useShellNavigationStore: {
+          getState: () => ({ setPage: () => {} }),
+        },
+      },
+      '@/utils/paths': {
+        isTauri: () => false,
       },
       './androidRuntimeBridge': {
         checkAutomationResourceUpdate: async () => ({ status: 'up_to_date', showBanner: false }),
@@ -702,6 +723,15 @@ test('AndroidRuntimeStatusPanel pauses 3000ms polling when hidden and immediatel
         stopScreensaver: async () => null,
       },
       './androidRuntimeDiagnostics': {
+        captureHealthStates: [
+          'HEALTHY_ACTIVE',
+          'STATIC_SCREEN_VALID',
+          'WAITING_FIRST_FRAME',
+          'STALE_NO_FRAMES',
+          'PERMISSION_DISCONNECTED',
+          'GAME_EXITED',
+          'DISCONNECTED',
+        ],
         evaluateResourceRepairUiState: () => ({
           canRepair: true,
           canRollback: true,

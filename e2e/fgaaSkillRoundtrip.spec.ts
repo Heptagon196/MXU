@@ -97,8 +97,9 @@ test('UI skill actions survive export and parse as the same original FGA actions
   await page.getByRole('button', { name: '编辑技能顺序', exact: true }).click();
   await expect(editor.getByLabel('技能指令预览')).toHaveText(command);
   await click('完成编辑');
+  await page.getByTestId('battle-library-detail-more-btn').click();
   const downloading = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出 .fga', exact: true }).click();
+  await page.getByRole('menuitem', { name: '导出 .fga', exact: true }).click();
   const download = await downloading;
   const exported = JSON.parse(await readFile((await download.path())!, 'utf8'));
   expect(exported.autoskill_cmd).toBe(command);

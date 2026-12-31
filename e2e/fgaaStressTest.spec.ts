@@ -476,7 +476,13 @@ test.describe('Phase 4 P4-1 Stress Test Panel, Counterexample Replay & Guard Syn
     await laplaceEditor.locator('header button').first().click();
     await expect(laplaceEditor).toHaveCount(0);
 
-    // Enable Master Shuffle + allow P1/sim_only so GuardShuffleOnMiss candidate is generated
+    // H-P1-4: Synthesis constraints start collapsed; expand before enabling Master Shuffle + P1/sim_only
+    const constraintsToggle = stressPanel.getByTestId('stress-synth-constraints-toggle');
+    await expect(constraintsToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(stressPanel.getByTestId('stress-synth-constraints-panel')).toHaveCount(0);
+    await constraintsToggle.click();
+    await expect(constraintsToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(stressPanel.getByTestId('stress-synth-constraints-panel')).toBeVisible();
     await stressPanel.getByTestId('synth-constraint-master-shuffle').click();
     await stressPanel.getByTestId('synth-constraint-p0-only').click();
     await stressPanel.getByTestId('stress-synth-run-btn').click();

@@ -3,34 +3,17 @@ import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   CheckCircle2,
-  Compass,
-  Download,
   GitBranch,
   Loader2,
   Lock,
   RefreshCw,
-  RotateCcw,
 } from 'lucide-react';
-import { toast } from 'sonner';
 import { CheckboxInput, formButtonClass, formInputClass, primaryButtonClass } from '@/components/FormControls';
 import { useAppStore } from '@/stores/appStore';
 import { ConfigSubpage } from '../ConfigSubpage';
 import type { ProfileAccountSnapshot } from '../ai/accountSnapshot';
 import { getSharedAiRuntime } from '../ai/aiHostBridge';
 import { resolveActiveProfileScope } from '../ai/profileScopeResolver';
-import { NavigationVerificationBadge } from '../navigation/NavigationVerificationBadge';
-import { useNavigationCatalogStore } from '../navigation/navigationCatalogStore';
-import {
-  ugcNavCollectionInspect,
-  ugcNavCollectionInstallPack,
-  ugcNavCollectionSubscribe,
-} from '../navigation/navigationPackBridge';
-import {
-  HOST_NAV_PACK_CAPABILITY_VERSION,
-  isEventWindowExpired,
-  type NavCollectionInspectResult,
-  type NavPackInstallResult,
-} from '../navigation/types';
 import { sharedTelemetryStore } from '../telemetry/telemetryStore';
 import type { SupportLiquidityProfile, TelemetryServer } from '../telemetry/types';
 import { useBattleCollectionsStore } from './battleCollectionsStore';
@@ -61,28 +44,22 @@ function collectionBoxFitPillClass(tier: PartyBoxFitTier): string {
 
 export interface CollectionRepoSubscribeModalProps {
   mode: 'subscribe' | 'update';
-  kind?: 'party_collection' | 'navigation_pack_collection';
   initialUrl?: string;
-  initialQuestKeyFilter?: string | null;
   discussionUrl?: string | null;
   collectionId?: string;
   updatePreview?: CollectionUpdateCheckResult | null;
   onClose(): void;
   onCompleted?(collectionId: string): void;
-  onInstalledNavPack?(result: NavPackInstallResult): void;
 }
 
 export function CollectionRepoSubscribeModal({
   mode,
-  kind = 'party_collection',
   initialUrl = '',
-  initialQuestKeyFilter = null,
   discussionUrl = null,
   collectionId,
   updatePreview,
   onClose,
   onCompleted,
-  onInstalledNavPack,
 }: CollectionRepoSubscribeModalProps) {
   const { t } = useTranslation('fgaa');
   const subscribeGitHubCollection = useBattleCollectionsStore((s) => s.subscribeGitHubCollection);
@@ -127,13 +104,6 @@ export function CollectionRepoSubscribeModal({
   const [inspecting, setInspecting] = useState(false);
   const [subscribing, setSubscribing] = useState(false);
   const [inspectResult, setInspectResult] = useState<GitHubRepoInspectResult | null>(null);
-  const [navInspectResult, setNavInspectResult] = useState<NavCollectionInspectResult | null>(null);
-  const [navQuestFilter, setNavQuestFilter] = useState(initialQuestKeyFilter ?? '');
-  const [navHideExpired, setNavHideExpired] = useState(false);
-  const [navInstallingPackId, setNavInstallingPackId] = useState<string | null>(null);
-  const navCanRollback = useNavigationCatalogStore((s) => Boolean(s.snapshot?.canRollback));
-  const navRollback = useNavigationCatalogStore((s) => s.rollback);
-  const navApplySnapshot = useNavigationCatalogStore((s) => s.applySnapshot);
   const [error, setError] = useState<string | null>(null);
   const [isNotGitHubRepo, setIsNotGitHubRepo] = useState(false);
 
@@ -190,18 +160,12 @@ export function CollectionRepoSubscribeModal({
     setError(null);
     setIsNotGitHubRepo(false);
     setInspectResult(null);
-    setNavInspectResult(null);
     try {
-      if (kind === 'navigation_pack_collection') {
-        const res = await ugcNavCollectionInspect(trimmed);
-        setNavInspectResult(res);
-      } else {
-        const res = await ugcInspectGitHubRepo({
-          url: trimmed,
-          expectedKind: 'party_collection',
-        });
-        setInspectResult(res);
-      }
+      const res = await ugcInspectGitHubRepo({
+        url: trimmed,
+        expectedKind: 'party_collection',
+      });
+      setInspectResult(res);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('NOT_A_GITHUB_REPO')) {
@@ -220,49 +184,7 @@ export function CollectionRepoSubscribeModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, initialUrl]);
 
-  const handleInstallSingleNavPack = async (packId: string) => {
-    if (!navInspectResult || navInstallingPackId) return;
-    setNavInstallingPackId(packId);
-    setError(null);
-    try {
-      const targetUrl = navInspectResult.repoRef.canonicalUrl || repoUrl.trim();
-      const res = await ugcNavCollectionInstallPack(targetUrl, packId);
-      if (res.catalog) {
-        navApplySnapshot(res.catalog);
-      }
-      if (res.status === 'rejected') {
-        setError(res.message);
-      } else {
-        toast.success(t('nav.settings.installSuccessToast', { pack: res.packId ?? packId }));
-        onInstalledNavPack?.(res);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setNavInstallingPackId(null);
-    }
-  };
-
   const handleConfirmSubscribe = async () => {
-    if (kind === 'navigation_pack_collection') {
-      if (!navInspectResult || subscribing) return;
-      setSubscribing(true);
-      setError(null);
-      try {
-        const sub = await ugcNavCollectionSubscribe(
-          navInspectResult.repoRef.canonicalUrl || repoUrl.trim(),
-          navInspectResult.index.name,
-        );
-        toast.success(t('nav.ugc.collectionSubscribedToast', { name: sub.name }));
-        onCompleted?.(sub.id);
-        onClose();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setSubscribing(false);
-      }
-      return;
-    }
     if (!inspectResult || subscribing) return;
     setSubscribing(true);
     setError(null);
@@ -338,8 +260,8 @@ export function CollectionRepoSubscribeModal({
             </div>
           )}
 
-          <div className="rounded-xl border border-border bg-bg-secondary p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="space-y-0.5">
+          <div className="rounded-xl border border-border bg-bg-secondary p-3 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-medium text-text-primary">
                 {t('ugc.collections.updateSummary', {
                   added: updatePreview.added.length,
@@ -348,16 +270,35 @@ export function CollectionRepoSubscribeModal({
                   removed: updatePreview.removedRemote.length,
                 })}
               </div>
-              <div className="text-text-muted font-mono">
-                {t('ugc.collections.commitLabel', { sha: updatePreview.commitSha.slice(0, 10) })}
-              </div>
+              {!updatePreview.hasUpdates && (
+                <span className="inline-flex items-center gap-1 text-success">
+                  <CheckCircle2 size={14} />
+                  <span>{t('ugc.collections.noUpdatesFound')}</span>
+                </span>
+              )}
             </div>
-            {!updatePreview.hasUpdates && (
-              <span className="inline-flex items-center gap-1 text-success">
-                <CheckCircle2 size={14} />
-                <span>{t('ugc.collections.noUpdatesFound')}</span>
-              </span>
-            )}
+            <details
+              data-testid="collection-update-tech-details"
+              className="rounded-lg border border-border/70 bg-bg-primary/60 px-2.5 py-1.5 text-[11px] text-text-secondary"
+            >
+              <summary className="cursor-pointer select-none font-medium text-text-secondary hover:text-text-primary">
+                {t('ugc.collections.techDetails')}
+              </summary>
+              <div className="mt-1.5 space-y-1 font-mono text-[10px] text-text-muted break-all">
+                <div>
+                  {t('ugc.collections.commitLabel', { sha: updatePreview.commitSha.slice(0, 10) })}
+                </div>
+                {[
+                  ...updatePreview.added,
+                  ...updatePreview.updatedClean,
+                  ...updatePreview.updatedConflict,
+                ].map((it) => (
+                  <div key={`path-${it.remotePath}`}>
+                    {it.title}: {it.remotePath}
+                  </div>
+                ))}
+              </div>
+            </details>
           </div>
 
           {updatePreview.warnings.length > 0 && (
@@ -393,7 +334,6 @@ export function CollectionRepoSubscribeModal({
                   />
                   <div className="min-w-0 flex-1">
                     <div className="font-medium text-text-primary">{item.title}</div>
-                    <div className="text-text-muted font-mono">{item.remotePath}</div>
                   </div>
                 </label>
               ))}
@@ -425,7 +365,6 @@ export function CollectionRepoSubscribeModal({
                   />
                   <div className="min-w-0 flex-1">
                     <div className="font-medium text-text-primary">{item.title}</div>
-                    <div className="text-text-muted font-mono">{item.remotePath}</div>
                   </div>
                 </label>
               ))}
@@ -450,7 +389,6 @@ export function CollectionRepoSubscribeModal({
                 >
                   <div>
                     <div className="font-medium text-text-primary">{item.title}</div>
-                    <div className="text-text-muted font-mono">{item.remotePath}</div>
                   </div>
                   <div className="space-y-1">
                     {(
@@ -536,49 +474,18 @@ export function CollectionRepoSubscribeModal({
     );
   }
 
-  const filteredNavIndexPacks = useMemo(() => {
-    const packs = navInspectResult?.index.packs ?? [];
-    const q = navQuestFilter.trim().toUpperCase();
-    return packs.filter((p) => {
-      if (navHideExpired && isEventWindowExpired(p.eventWindow)) return false;
-      if (!q) return true;
-      return (
-        p.questKeys.some((k) => k.toUpperCase().includes(q)) ||
-        p.displayName.toUpperCase().includes(q) ||
-        p.packId.toUpperCase().includes(q)
-      );
-    });
-  }, [navInspectResult, navQuestFilter, navHideExpired]);
-
   return (
     <ConfigSubpage
-      title={
-        kind === 'navigation_pack_collection'
-          ? t('nav.ugc.subscribeCollectionTitle')
-          : t('ugc.collections.subscribeRepo')
-      }
+      title={t('ugc.collections.subscribeRepo')}
       onClose={onClose}
       footer={
         <>
           <button type="button" className={formButtonClass} onClick={onClose}>
             {t('skill.cancel')}
           </button>
-          {kind === 'navigation_pack_collection' && navCanRollback && (
-            <button
-              type="button"
-              className={formButtonClass}
-              onClick={() => void navRollback().then(() => toast.success(t('nav.settings.rollbackSuccess')))}
-            >
-              <RotateCcw size={14} />
-              <span>{t('nav.settings.rollbackCatalog')}</span>
-            </button>
-          )}
           <button
             type="button"
-            disabled={
-              subscribing ||
-              (kind === 'navigation_pack_collection' ? !navInspectResult : !inspectResult)
-            }
+            disabled={subscribing || !inspectResult}
             onClick={() => void handleConfirmSubscribe()}
             className={primaryButtonClass}
           >
@@ -645,94 +552,6 @@ export function CollectionRepoSubscribeModal({
           </div>
         )}
 
-        {kind === 'navigation_pack_collection' && navInspectResult && (
-          <div
-            data-testid="ugc-nav-collection-inspect-card"
-            className="rounded-xl border border-border bg-bg-secondary p-3.5 space-y-3"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex items-center gap-2 font-semibold text-text-primary">
-                <Compass size={15} className="text-accent" />
-                <span>{navInspectResult.index.name}</span>
-              </div>
-              <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] text-text-secondary">
-                {t('nav.ugc.collectionPackCount', { count: navInspectResult.index.packs.length })}
-              </span>
-            </div>
-            {navInspectResult.index.description && (
-              <p className="text-xs text-text-secondary">{navInspectResult.index.description}</p>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                aria-label={t('nav.ugc.filterQuestKeyLabel')}
-                value={navQuestFilter}
-                onChange={(e) => setNavQuestFilter(e.target.value)}
-                placeholder={t('nav.ugc.filterQuestKeyPlaceholder')}
-                className={`${formInputClass} min-w-[180px] flex-1 rounded-lg bg-bg-primary py-1.5 text-xs`}
-              />
-              <label className="inline-flex items-center gap-1.5 text-xs text-text-secondary">
-                <CheckboxInput
-                  checked={navHideExpired}
-                  onChange={(e) => setNavHideExpired(e.target.checked)}
-                />
-                <span>{t('nav.ugc.hideExpired')}</span>
-              </label>
-            </div>
-            <div className="max-h-72 overflow-y-auto divide-y divide-border rounded-lg border border-border bg-bg-primary">
-              {filteredNavIndexPacks.map((pack) => {
-                const expired = isEventWindowExpired(pack.eventWindow);
-                const compatible = pack.minHostCapabilityVersion <= HOST_NAV_PACK_CAPABILITY_VERSION;
-                return (
-                  <div
-                    key={pack.packId}
-                    data-testid={`nav-collection-pack-${pack.packId}`}
-                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-medium text-text-primary truncate">
-                          {pack.displayName}
-                        </span>
-                        <NavigationVerificationBadge
-                          badgeKind={
-                            !compatible
-                              ? 'incompatible'
-                              : expired
-                                ? 'expired'
-                                : pack.verificationTier === 'author_reported_device'
-                                  ? 'author_reported_device'
-                                  : 'rules_replayed'
-                          }
-                          compact
-                        />
-                      </div>
-                      <div className="font-mono text-[11px] text-text-muted break-all">
-                        {pack.questKeys.join(', ')} · v{pack.packVersion} ·{' '}
-                        {(pack.byteLength / 1024).toFixed(1)} KiB
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      data-testid={`nav-collection-install-${pack.packId}`}
-                      disabled={!compatible || Boolean(navInstallingPackId)}
-                      onClick={() => void handleInstallSingleNavPack(pack.packId)}
-                      className={primaryButtonClass}
-                    >
-                      {navInstallingPackId === pack.packId ? (
-                        <Loader2 size={13} className="animate-spin" />
-                      ) : (
-                        <Download size={13} />
-                      )}
-                      <span>{t('nav.ugc.installSinglePack')}</span>
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
         {inspectResult?.collectionSummary && (
           <div className="rounded-xl border border-border bg-bg-secondary p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -741,10 +560,6 @@ export function CollectionRepoSubscribeModal({
                 <span>{inspectResult.collectionSummary.name}</span>
               </div>
               <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] text-text-secondary">
-                {inspectResult.collectionSummary.discoveryMode === 'explicit_manifest'
-                  ? t('ugc.collections.discoveryExplicit')
-                  : t('ugc.collections.discoveryAutoScan')}
-                {' · '}
                 {t('ugc.collections.partyCount', {
                   count: inspectResult.collectionSummary.itemCount,
                 })}
@@ -755,11 +570,27 @@ export function CollectionRepoSubscribeModal({
                 {inspectResult.collectionSummary.description}
               </p>
             )}
-            <div className="text-[11px] text-text-muted font-mono break-all">
-              {inspectResult.repoRef.owner}/{inspectResult.repoRef.repo}@{inspectResult.resolvedRef}
-              {inspectResult.repoRef.subpath ? `/${inspectResult.repoRef.subpath}` : ''} (
-              {inspectResult.commitSha.slice(0, 8)})
-            </div>
+            <details
+              data-testid="collection-repo-tech-details"
+              className="rounded-lg border border-border/70 bg-bg-primary/60 px-2.5 py-1.5 text-[11px] text-text-secondary"
+            >
+              <summary className="cursor-pointer select-none font-medium text-text-secondary hover:text-text-primary">
+                {t('ugc.collections.techDetails')}
+              </summary>
+              <div className="mt-1.5 space-y-0.5 font-mono text-[10px] text-text-muted break-all">
+                <div>
+                  {inspectResult.collectionSummary.discoveryMode === 'explicit_manifest'
+                    ? `${t('ugc.collections.discoveryExplicit')} (fgaa-collection.json)`
+                    : `${t('ugc.collections.discoveryAutoScan')} (auto_scan)`}
+                </div>
+                <div>
+                  {inspectResult.repoRef.owner}/{inspectResult.repoRef.repo}@
+                  {inspectResult.resolvedRef}
+                  {inspectResult.repoRef.subpath ? `/${inspectResult.repoRef.subpath}` : ''} (
+                  {inspectResult.commitSha.slice(0, 8)})
+                </div>
+              </div>
+            </details>
 
             {rankedPreviewItems.length > 0 && (
               <div className="space-y-1.5">

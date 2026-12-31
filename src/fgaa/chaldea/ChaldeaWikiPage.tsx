@@ -10,6 +10,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import { toast } from 'sonner';
 import {
   AlertTriangle,
   ArrowDownUp,
@@ -24,6 +25,7 @@ import {
   Layers,
   List,
   Loader2,
+  MapPin,
   MoreHorizontal,
   Package,
   RefreshCw,
@@ -35,7 +37,12 @@ import {
   UserRound,
   X,
 } from 'lucide-react';
+import type { FgaConfig } from '../battleLibrary';
+import { queryChaldeaCatalog } from '../chaldeaCatalog';
+import { chaldeaConfigKey, type ChaldeaRegion } from '../chaldeaConfig';
 import { FgoAssetImage } from '../FgoAssetImage';
+import { useBattleSessionStore } from '../laplace/useBattleSessionStore';
+import type { BattleQuestRef } from '../laplace/types';
 import {
   ALL_WIKI_DATA_REGIONS,
   useChaldeaDataStore,
@@ -106,6 +113,8 @@ const loadLaplaceVerticalEditor = () =>
   import('../laplace/LaplaceVerticalEditor').then((m) => ({ default: m.LaplaceVerticalEditor }));
 const loadChaldeaTeamsSearchPage = () =>
   import('../laplace/ChaldeaTeamsSearchPage').then((m) => ({ default: m.ChaldeaTeamsSearchPage }));
+const loadCatalogPicker = () =>
+  import('../CatalogPicker').then((m) => ({ default: m.CatalogPicker }));
 const loadWikiLocalizationDrawer = () =>
   import('./localization/WikiLocalizationDrawer').then((m) => ({
     default: m.WikiLocalizationDrawer,
@@ -141,7 +150,29 @@ const LazyCommandCodeDetailView = lazy(() =>
 const LazyWikiTraitFilterView = lazy(loadWikiTraitFilterView);
 const LazyLaplaceVerticalEditor = lazy(loadLaplaceVerticalEditor);
 const LazyChaldeaTeamsSearchPage = lazy(loadChaldeaTeamsSearchPage);
+const LazyCatalogPicker = lazy(loadCatalogPicker);
 const LazyWikiLocalizationDrawer = lazy(loadWikiLocalizationDrawer);
+
+export function hasPreparedLaplaceParty(session: {
+  active?: boolean;
+  snapshot?: unknown;
+  formation?: { slots?: ReadonlyArray<{ svtId?: number | null } | null> } | null;
+}): boolean {
+  if (session.active || session.snapshot) return true;
+  return Boolean(
+    session.formation?.slots?.some((slot) => typeof slot?.svtId === 'number' && slot.svtId > 0),
+  );
+}
+
+export function resolveInitialLaplaceSubTab(
+  pendingTarget: { route?: ChaldeaSubRoute } | null | undefined,
+  session: Parameters<typeof hasPreparedLaplaceParty>[0],
+): 'search' | 'sandbox' {
+  if (pendingTarget?.route === 'laplace' && hasPreparedLaplaceParty(session)) {
+    return 'sandbox';
+  }
+  return 'search';
+}
 
 function WikiLazyFallback() {
   return (
@@ -321,8 +352,8 @@ function ServantSortMenu({
         onClick={() => setOpen((v) => !v)}
         className={`inline-flex ${android ? 'h-10 min-w-[40px] gap-0.5 px-2' : 'h-9 gap-1 px-2.5'} items-center rounded-xl border text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
           open
-            ? 'border-accent bg-accent/12 text-accent'
-            : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+            ? 'border-accent/50 bg-accent/12 text-accent'
+            : 'border-transparent bg-bg-tertiary/70 text-text-primary hover:bg-bg-hover'
         }`}
       >
         <ArrowDownUp size={14} aria-hidden="true" className="shrink-0 text-accent" />
@@ -485,8 +516,8 @@ function LandscapeMoreMenu({
         onClick={() => setOpen((v) => !v)}
         className={`relative inline-flex h-10 w-10 items-center justify-center rounded-xl border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
           open || locPendingUpdateCount > 0
-            ? 'border-accent bg-accent/12 text-accent'
-            : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+            ? 'border-accent/50 bg-accent/12 text-accent'
+            : 'border-transparent bg-bg-tertiary/70 text-text-primary hover:bg-bg-hover'
         }`}
       >
         <MoreHorizontal size={16} aria-hidden="true" />
@@ -651,7 +682,19 @@ export function ChaldeaWikiPage({
   }, [status.ready, status.dataVersion, loadLocConfig, loadLocMergedIndex]);
 
   const [tab, setTab] = useState<WikiTab>(chaldeaRoute);
-  const [laplaceSubTab, setLaplaceSubTab] = useState<'search' | 'sandbox'>('search');
+  const [laplaceSubTab, setLaplaceSubTab] = useState<'search' | 'sandbox'>(() =>
+    resolveInitialLaplaceSubTab(
+      useShellNavigationStore.getState().pendingWikiTarget,
+      useBattleSessionStore.getState(),
+    ),
+  );
+  const [laplaceQuestPickerOpen, setLaplaceQuestPickerOpen] = useState(false);
+  const [laplaceQuestHandoffDismissed, setLaplaceQuestHandoffDismissed] = useState(false);
+  const battleSessionActive = useBattleSessionStore((s) => s.active);
+  const battleSessionFormation = useBattleSessionStore((s) => s.formation);
+  const battleSessionQuestRef = useBattleSessionStore((s) => s.questRef);
+  const battleSessionConfig = useBattleSessionStore((s) => s.configuration);
+  const battleSessionRegion = useBattleSessionStore((s) => s.region);
   const addBattleEntry = useBattleStore((s) => s.add);
 
   // Keep per-tab search terms so switching categories never unexpectedly clears queries.
@@ -992,6 +1035,14 @@ export function ChaldeaWikiPage({
       setSearchByTab((prev) => ({ ...prev, [targetTab]: pendingWikiTarget.search ?? '' }));
       triggerListReset();
     }
+    if (pendingWikiTarget.route === 'laplace') {
+      const sessionState = useBattleSessionStore.getState();
+      if (hasPreparedLaplaceParty(sessionState)) {
+        setLaplaceSubTab('sandbox');
+        setLaplaceQuestHandoffDismissed(false);
+        setLaplaceQuestPickerOpen(!sessionState.questRef && !sessionState.active);
+      }
+    }
     if (pendingWikiTarget.traitFilter) {
       prewarmWikiDetailViews();
       clearDetailHeaderState();
@@ -1158,6 +1209,7 @@ export function ChaldeaWikiPage({
         kind: 'traitFilter',
         expr: link.expr,
         title: link.title,
+        initialEditorExpanded: false,
       });
     },
     [openDetail],
@@ -1514,6 +1566,7 @@ export function ChaldeaWikiPage({
         expr: snapshot.expr,
         omittedFilters: snapshot.omitted,
         returnToFilterModal: true,
+        initialEditorExpanded: snapshot.initialEditorExpanded,
       });
     },
     [openDetail],
@@ -1807,6 +1860,7 @@ export function ChaldeaWikiPage({
           <LazyWikiTraitFilterView
             initialExpr={entry.expr}
             initialTitle={entry.title}
+            initialEditorExpanded={entry.initialEditorExpanded}
             backLabel={backLabel}
             omittedFilters={entry.omittedFilters}
             onOpenServant={(id) => openDetail({ kind: 'servant', id })}
@@ -1873,8 +1927,8 @@ export function ChaldeaWikiPage({
         }}
         className={`relative inline-flex ${android ? 'h-10 min-w-[40px]' : 'h-9'} ${compactIconOnly ? 'px-2' : 'px-2.5'} shrink-0 items-center justify-center gap-1 rounded-xl border text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
           isActive
-            ? 'border-accent bg-accent/12 text-accent'
-            : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+            ? 'border-accent/50 bg-accent/12 text-accent'
+            : 'border-transparent bg-bg-tertiary/70 text-text-primary hover:bg-bg-hover'
         }`}
       >
         <Filter size={14} aria-hidden="true" />
@@ -1922,7 +1976,7 @@ export function ChaldeaWikiPage({
               : t('wiki.sort.ascTooltip', '当前升序（点击切换降序）')
           }
           onClick={handleToggleSimpleSortDesc}
-          className={`inline-flex ${android ? 'h-10 min-w-[40px] gap-0.5 px-2' : 'h-9 gap-1 px-2.5'} shrink-0 items-center rounded-xl border border-border bg-bg-primary text-xs font-medium text-text-primary transition hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
+          className={`inline-flex ${android ? 'h-10 min-w-[40px] gap-0.5 px-2' : 'h-9 gap-1 px-2.5'} shrink-0 items-center rounded-xl border border-transparent bg-bg-tertiary/70 text-xs font-medium text-text-primary transition hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
         >
           <ArrowDownUp size={14} aria-hidden="true" className="shrink-0 text-accent" />
           <span className="whitespace-nowrap font-mono tabular-nums">{simpleSortLabel}</span>
@@ -1939,7 +1993,7 @@ export function ChaldeaWikiPage({
         type="button"
         data-testid="wiki-servant-reset-filters-btn"
         onClick={resetServantFilters}
-        className={`inline-flex ${android ? 'h-10' : 'h-9'} shrink-0 items-center gap-1 rounded-xl border border-error/30 bg-error/10 ${compact ? 'px-2' : 'px-2.5'} text-xs font-medium text-error transition hover:bg-error/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
+        className={`inline-flex ${android ? 'h-10' : 'h-9'} shrink-0 items-center gap-1 rounded-xl border border-error/25 bg-error/10 ${compact ? 'px-2.5' : 'px-2.5'} text-xs font-medium text-error transition hover:bg-error/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
       >
         <RotateCcw size={13} aria-hidden="true" className="shrink-0" />
         <span className="whitespace-nowrap">{t('wiki.actions.resetFilters', '重置筛选')}</span>
@@ -1947,155 +2001,198 @@ export function ChaldeaWikiPage({
     );
   };
 
-  const renderClassIconButtons = (mobileMode: boolean) => (
-    <>
-      <button
-        type="button"
-        data-testid="wiki-class-filter-all"
-        data-class-filter-id="all"
-        aria-pressed={svtClassId === null}
-        onClick={handleClearSvtClass}
-        className={`shrink-0 rounded-xl border font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-          mobileMode
-            ? 'inline-flex h-10 min-w-[44px] items-center justify-center px-2.5 text-xs'
-            : 'inline-flex h-8 items-center justify-center px-2.5 text-[11px]'
-        } ${
-          svtClassId === null
-            ? 'border-accent accent-action shadow-xs'
-            : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary'
-        }`}
-      >
-        {t('wiki.common.all', '全部')}
-      </button>
-      {classIconBarItems.map((cls) => {
-        const selected = svtClassId === cls.id;
-        return (
-          <button
-            key={cls.id}
-            type="button"
-            data-testid={`wiki-class-filter-${cls.id}`}
-            data-class-filter-id={String(cls.id)}
-            aria-pressed={selected}
-            title={`${classFilterShortLabel(cls)} · ${cls.name}`}
-            aria-label={cls.name}
-            onClick={() => handleSelectSvtClass(cls.id)}
-            className={`flex shrink-0 items-center justify-center rounded-xl border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-              mobileMode ? 'h-10 w-10 p-1.5' : 'h-8 w-8 p-1'
-            } ${
-              selected
-                ? 'border-accent bg-accent/18 ring-1 ring-accent/50 shadow-xs'
-                : 'border-border/80 bg-bg-primary/90 hover:border-accent/40 hover:bg-bg-hover'
-            }`}
-          >
-            <FgoAssetImage
-              src={cls.icon!}
-              alt={cls.name}
-              className={mobileMode ? 'h-6 w-6 object-contain' : 'h-5 w-5 object-contain'}
-            />
-          </button>
-        );
-      })}
-    </>
-  );
+  const renderClassIconButtons = (mode: 'desktop' | 'mobileGrid' | 'mobileStrip') => {
+    const isGrid = mode === 'mobileGrid';
+    const isStrip = mode === 'mobileStrip';
+    return (
+      <>
+        <button
+          type="button"
+          data-testid="wiki-class-filter-all"
+          data-class-filter-id="all"
+          aria-pressed={svtClassId === null}
+          onClick={handleClearSvtClass}
+          className={`inline-flex items-center justify-center font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+            isGrid
+              ? 'h-10 w-full rounded-xl text-[11px]'
+              : isStrip
+                ? 'h-10 min-w-[44px] shrink-0 rounded-xl px-2.5 text-xs'
+                : 'h-8 shrink-0 rounded-lg px-2.5 text-[11px]'
+          } ${
+            svtClassId === null
+              ? 'accent-action shadow-xs'
+              : 'bg-bg-primary/70 text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+          }`}
+        >
+          {t('wiki.common.all', '全部')}
+        </button>
+        {classIconBarItems.map((cls) => {
+          const selected = svtClassId === cls.id;
+          return (
+            <button
+              key={cls.id}
+              type="button"
+              data-testid={`wiki-class-filter-${cls.id}`}
+              data-class-filter-id={String(cls.id)}
+              aria-pressed={selected}
+              title={`${classFilterShortLabel(cls)} · ${cls.name}`}
+              aria-label={cls.name}
+              onClick={() => handleSelectSvtClass(cls.id)}
+              className={`flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                isGrid
+                  ? 'h-10 w-full rounded-xl p-1'
+                  : isStrip
+                    ? 'h-10 w-10 shrink-0 rounded-xl p-1.5'
+                    : 'h-8 w-8 shrink-0 rounded-lg p-1'
+              } ${
+                selected
+                  ? 'bg-bg-primary ring-2 ring-accent/80 shadow-xs'
+                  : 'bg-transparent hover:bg-bg-hover/90'
+              }`}
+            >
+              <FgoAssetImage
+                src={cls.icon!}
+                alt={cls.name}
+                className={
+                  isGrid
+                    ? 'h-[26px] w-[26px] object-contain'
+                    : isStrip
+                      ? 'h-6 w-6 object-contain'
+                      : 'h-[22px] w-[22px] object-contain'
+                }
+              />
+            </button>
+          );
+        })}
+      </>
+    );
+  };
 
-  const renderRarityAndCardButtons = (mobileMode: boolean) => (
-    <>
-      {[5, 4, 3, 2, 1].map((r) => {
-        const selected = svtRarity === r;
-        return (
-          <button
-            key={r}
-            type="button"
-            data-testid={`wiki-rarity-filter-${r}`}
-            aria-pressed={selected}
-            onClick={() => handleToggleSvtRarity(r)}
-            className={`inline-flex shrink-0 items-center justify-center rounded-full border font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-              mobileMode ? 'h-10 min-w-[34px] px-1.5 text-[11px]' : 'h-7 px-2 text-[11px]'
-            } ${
-              selected
-                ? 'border-amber-500 bg-amber-500/20 text-amber-600 dark:text-amber-300'
-                : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary'
-            }`}
-          >
-            {r}★
-          </button>
-        );
-      })}
-      <span aria-hidden="true" className="shrink-0 text-[10px] text-border">
-        |
-      </span>
-      {npCardOptions.map((c) => {
-        const selected = svtNpCard === c.id;
-        return (
-          <button
-            key={c.id}
-            type="button"
-            data-testid={`wiki-np-card-filter-${c.id}`}
-            aria-pressed={selected}
-            onClick={() => handleToggleSvtNpCard(c.id)}
-            className={`inline-flex shrink-0 items-center justify-center rounded-full border font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-              mobileMode ? 'h-10 min-w-[40px] px-2 text-[11px]' : 'h-7 px-2.5 text-[11px]'
-            } ${
-              selected
-                ? c.activeCls
-                : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary'
-            }`}
-          >
-            {c.label}
-          </button>
-        );
-      })}
-    </>
-  );
+  const renderRarityAndCardSegmented = (mode: 'desktop' | 'mobilePortrait' | 'mobileLandscape') => {
+    const isDesktop = mode === 'desktop';
+    const isPortrait = mode === 'mobilePortrait';
+    return (
+      <>
+        <div
+          role="group"
+          aria-label={t('wiki.sort.rarity', '星级')}
+          className={`items-center gap-0.5 rounded-xl bg-bg-tertiary/65 p-0.5 ${
+            isPortrait ? 'grid min-w-0 flex-1 grid-cols-5' : 'inline-flex shrink-0'
+          }`}
+        >
+          {[5, 4, 3, 2, 1].map((r) => {
+            const selected = svtRarity === r;
+            return (
+              <button
+                key={r}
+                type="button"
+                data-testid={`wiki-rarity-filter-${r}`}
+                aria-pressed={selected}
+                onClick={() => handleToggleSvtRarity(r)}
+                className={`inline-flex items-center justify-center rounded-[10px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  isDesktop
+                    ? 'h-8 px-2 text-[11px]'
+                    : isPortrait
+                      ? 'h-10 w-full px-0.5 text-[11px]'
+                      : 'h-10 min-w-[36px] px-1.5 text-[11px]'
+                } ${
+                  selected
+                    ? 'bg-amber-500/20 text-amber-600 shadow-xs ring-1 ring-amber-500/50 dark:text-amber-300'
+                    : 'text-text-secondary hover:bg-bg-hover/80 hover:text-text-primary'
+                }`}
+              >
+                {r}★
+              </button>
+            );
+          })}
+        </div>
+
+        <div
+          role="group"
+          aria-label={t('wiki.table.colNp', '宝具')}
+          className={`items-center gap-0.5 rounded-xl bg-bg-tertiary/65 p-0.5 ${
+            isPortrait ? 'grid shrink-0 grid-cols-3' : 'inline-flex shrink-0'
+          }`}
+        >
+          {npCardOptions.map((c) => {
+            const selected = svtNpCard === c.id;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                data-testid={`wiki-np-card-filter-${c.id}`}
+                aria-pressed={selected}
+                onClick={() => handleToggleSvtNpCard(c.id)}
+                className={`inline-flex items-center justify-center whitespace-nowrap rounded-[10px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  isDesktop
+                    ? 'h-8 px-2.5 text-[11px]'
+                    : isPortrait
+                      ? 'h-10 px-2 text-[11px]'
+                      : 'h-10 px-2 text-[11px]'
+                } ${
+                  selected
+                    ? `border shadow-xs ${c.activeCls}`
+                    : 'border border-transparent text-text-secondary hover:bg-bg-hover/80 hover:text-text-primary'
+                }`}
+              >
+                {c.label}
+              </button>
+            );
+          })}
+        </div>
+      </>
+    );
+  };
 
   const renderSecondaryFilterRow = () => (
     <>
       {filterOpen && tab === 'craftEssences' && (
-        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-bg-primary p-2 text-[11px]">
-          {[5, 4, 3, 2, 1].map((r) => (
-            <button
-              key={r}
-              type="button"
-              aria-pressed={ceRarity === r}
-              onClick={() => {
-                setCeRarity((prev) => (prev === r ? null : r));
-                triggerListReset();
-              }}
-              className={`rounded-lg border px-2 ${android ? 'min-h-[40px] min-w-[40px]' : 'py-0.5'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                ceRarity === r
-                  ? 'border-accent accent-action'
-                  : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
-              }`}
-            >
-              {r}★
-            </button>
-          ))}
-          <span aria-hidden="true" className="mx-1 text-border">
-            |
-          </span>
-          {['normal', 'bond', 'valentine', 'exp'].map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              aria-pressed={ceCategory === cat}
-              onClick={() => {
-                setCeCategory((prev) => (prev === cat ? null : cat));
-                triggerListReset();
-              }}
-              className={`rounded-lg border px-2.5 ${android ? 'min-h-[40px]' : 'py-0.5'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                ceCategory === cat
-                  ? 'border-accent accent-action'
-                  : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover'
-              }`}
-            >
-              {ceCategoryLabel(cat)}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-bg-tertiary/55 p-1.5 text-[11px]">
+          <div className="inline-flex items-center gap-0.5 rounded-lg bg-bg-primary/65 p-0.5">
+            {[5, 4, 3, 2, 1].map((r) => (
+              <button
+                key={r}
+                type="button"
+                aria-pressed={ceRarity === r}
+                onClick={() => {
+                  setCeRarity((prev) => (prev === r ? null : r));
+                  triggerListReset();
+                }}
+                className={`rounded-md px-2 font-semibold transition ${android ? 'min-h-[40px] min-w-[36px]' : 'h-7'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  ceRarity === r
+                    ? 'accent-action shadow-xs'
+                    : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                }`}
+              >
+                {r}★
+              </button>
+            ))}
+          </div>
+          <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-bg-primary/65 p-0.5">
+            {['normal', 'bond', 'valentine', 'exp'].map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                aria-pressed={ceCategory === cat}
+                onClick={() => {
+                  setCeCategory((prev) => (prev === cat ? null : cat));
+                  triggerListReset();
+                }}
+                className={`rounded-md px-2.5 font-medium transition ${android ? 'min-h-[40px]' : 'h-7'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  ceCategory === cat
+                    ? 'accent-action shadow-xs'
+                    : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                }`}
+              >
+                {ceCategoryLabel(cat)}
+              </button>
+            ))}
+          </div>
           {ceFilterCount > 0 && (
             <button
               type="button"
               onClick={resetCeFilters}
-              className={`ml-auto rounded-lg px-2 text-error hover:bg-error/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${android ? 'min-h-[40px]' : 'py-0.5'}`}
+              className={`ml-auto rounded-lg px-2.5 font-medium text-error hover:bg-error/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${android ? 'min-h-[40px]' : 'h-7'}`}
             >
               {t('wiki.actions.resetFilters', '重置筛选')}
             </button>
@@ -2104,15 +2201,15 @@ export function ChaldeaWikiPage({
       )}
 
       {tab === 'items' && (
-        <div className="fgaa-no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
+        <div className="fgaa-no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5 text-[11px]">
           <button
             type="button"
             aria-pressed={itemCategory === null}
             onClick={resetItemFilters}
-            className={`shrink-0 rounded-full border px-2.5 ${android ? 'min-h-[40px]' : 'py-0.5'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+            className={`shrink-0 rounded-xl px-2.5 font-medium transition ${android ? 'min-h-[40px]' : 'h-7'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
               itemCategory === null
-                ? 'border-accent accent-action'
-                : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+                ? 'accent-action shadow-xs'
+                : 'bg-bg-tertiary/65 text-text-secondary hover:bg-bg-hover hover:text-text-primary'
             }`}
           >
             {t('wiki.common.allWithCount', {
@@ -2129,10 +2226,10 @@ export function ChaldeaWikiPage({
                 setItemCategory(cat);
                 triggerListReset();
               }}
-              className={`shrink-0 rounded-full border px-2.5 ${android ? 'min-h-[40px]' : 'py-0.5'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              className={`shrink-0 rounded-xl px-2.5 font-medium transition ${android ? 'min-h-[40px]' : 'h-7'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 itemCategory === cat
-                  ? 'border-accent accent-action'
-                  : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+                  ? 'accent-action shadow-xs'
+                  : 'bg-bg-tertiary/65 text-text-secondary hover:bg-bg-hover hover:text-text-primary'
               }`}
             >
               {itemCategoryLabel(cat)}
@@ -2142,6 +2239,24 @@ export function ChaldeaWikiPage({
       )}
     </>
   );
+
+  const navCountForTab = (id: WikiTab): number | null => {
+    if (!wikiIndex) return null;
+    switch (id) {
+      case 'servants':
+        return status.servantCount || wikiIndex.servants.length || null;
+      case 'craftEssences':
+        return status.ceCount || wikiIndex.craftEssences.length || null;
+      case 'items':
+        return wikiIndex.items.length || null;
+      case 'mysticCodes':
+        return wikiIndex.mysticCodes.length || null;
+      case 'commandCodes':
+        return wikiIndex.commandCodes.length || null;
+      default:
+        return null;
+    }
+  };
 
   const activeSectionError = activeTabSection ? sectionErrors[activeTabSection] : null;
   const activeSectionLoading = Boolean(
@@ -2156,94 +2271,157 @@ export function ChaldeaWikiPage({
       data-wiki-platform={android ? 'mobile' : 'desktop'}
       className="flex h-full w-full select-text overflow-hidden bg-bg-primary text-text-primary"
     >
-      {/* Desktop Left Category Rail (Chaldea-style fast switching) */}
+      {/* Desktop Left Category Rail (Primary navigation first, compact server & index dock below) */}
       {!android && (
-        <aside className="flex w-52 shrink-0 flex-col border-r border-border bg-bg-secondary/60 p-3">
-          <div className="px-2 pb-2 pt-1 text-[11px] font-bold uppercase tracking-wider text-text-muted">
-            {t('wiki.brandTitle', 'FGO 图鉴 Wiki')}
+        <aside className="flex w-52 shrink-0 flex-col border-r border-border/80 bg-bg-secondary/55 p-3">
+          <div className="mb-2 flex items-center justify-between px-2 pt-0.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
+              {t('wiki.brandTitle', 'FGO 图鉴 Wiki')}
+            </span>
           </div>
-          {/* Game Server / Data Region switcher (display language follows global Settings) */}
-          <div className="mb-3 rounded-xl border border-border/80 bg-bg-primary/70 p-2">
-            <div className="mb-1 flex items-center justify-between text-[10px] font-semibold text-text-muted">
-              <span>{t('wiki.serverDataRegion', '数据区服')}</span>
-              <span className="font-mono uppercase text-accent">{wikiRegion}</span>
+
+          <nav className="flex flex-col gap-0.5">
+            <div className="px-2 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted/90">
+              {t('wiki.nav.groupEncyclopedia', '图鉴百科')}
             </div>
-            <div
-              className="grid grid-cols-5 gap-1"
-              role="group"
-              aria-label={t('wiki.serverDataRegion', '数据区服')}
-            >
-              {ALL_WIKI_DATA_REGIONS.map((reg) => {
-                const selected = wikiRegion === reg;
+            {navItems
+              .filter((item) => item.id !== 'laplace')
+              .map(({ id, label, icon: Icon }) => {
+                const selected = tab === id;
+                const count = navCountForTab(id);
                 return (
                   <button
-                    key={reg}
+                    key={id}
                     type="button"
-                    aria-pressed={selected}
-                    data-testid={`fgaa-wiki-region-btn-${reg}`}
-                    onClick={() => setWikiRegion(reg)}
-                    className={`rounded-md py-1 text-[10px] font-bold uppercase transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    aria-current={selected ? 'page' : undefined}
+                    onClick={() => handleSwitchTab(id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                       selected
                         ? 'accent-action shadow-xs'
-                        : 'bg-bg-secondary text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                        : 'text-text-primary hover:bg-bg-hover/90'
                     }`}
                   >
-                    {reg}
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <Icon
+                        size={15}
+                        aria-hidden="true"
+                        className={`shrink-0 ${selected ? '' : 'text-text-secondary'}`}
+                      />
+                      <span className="truncate">{label}</span>
+                    </span>
+                    {count !== null && (
+                      <span
+                        className={`shrink-0 font-mono text-[10px] tabular-nums ${
+                          selected ? 'opacity-85' : 'text-text-muted'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    )}
                   </button>
                 );
               })}
+
+            <div className="my-2 border-t border-border/60" />
+
+            <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted/90">
+              {t('wiki.nav.groupTools', '配队工具')}
             </div>
-          </div>
-          <nav className="space-y-1">
-            {navItems.map(({ id, label, icon: Icon }) => {
-              const selected = tab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  aria-current={selected ? 'page' : undefined}
-                  onClick={() => handleSwitchTab(id)}
-                  className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                    selected ? 'accent-action shadow-xs' : 'text-text-primary hover:bg-bg-hover'
-                  }`}
-                >
-                  <Icon size={15} aria-hidden="true" className="shrink-0" />
-                  <span className="truncate">{label}</span>
-                </button>
-              );
-            })}
+            {navItems
+              .filter((item) => item.id === 'laplace')
+              .map(({ id, label, icon: Icon }) => {
+                const selected = tab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-current={selected ? 'page' : undefined}
+                    onClick={() => handleSwitchTab(id)}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      selected
+                        ? 'accent-action shadow-xs'
+                        : 'text-text-primary hover:bg-bg-hover/90'
+                    }`}
+                  >
+                    <Icon
+                      size={15}
+                      aria-hidden="true"
+                      className={`shrink-0 ${selected ? '' : 'text-text-secondary'}`}
+                    />
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
           </nav>
-          {wikiIndex && (
-            <div className="mt-auto space-y-1 rounded-xl border border-border/80 bg-bg-primary/70 p-2.5 text-[10px] text-text-muted">
-              <div className="flex items-center justify-between">
-                <span>{t('wiki.localFastIndex', '本地索引')}</span>
-                <button
-                  type="button"
-                  aria-label={t('wiki.checkDataUpdate', '检查图鉴数据更新')}
-                  title={t('wiki.checkDataUpdate', '检查图鉴数据更新')}
-                  onClick={() => void syncData({ force: false, background: true })}
-                  className="rounded text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                >
-                  <RefreshCw size={11} aria-hidden="true" />
-                </button>
+
+          {/* Bottom Utility Dock: Data Region Switcher + Local Index Summary */}
+          <div className="mt-auto space-y-2 pt-3">
+            <div className="rounded-xl bg-bg-tertiary/60 p-1.5">
+              <div className="mb-1 flex items-center justify-between px-1 text-[10px] font-semibold text-text-muted">
+                <span>{t('wiki.serverDataRegion', '数据区服')}</span>
+                <span className="font-mono uppercase text-accent">{wikiRegion}</span>
               </div>
-              <div className="font-mono">
-                {t('wiki.indexStats', {
-                  defaultValue: '从者 {{servants}} · 礼装 {{ces}}',
-                  servants: status.servantCount || wikiIndex.servants.length,
-                  ces: status.ceCount || wikiIndex.craftEssences.length,
+              <div
+                className="grid grid-cols-5 gap-0.5"
+                role="group"
+                aria-label={t('wiki.serverDataRegion', '数据区服')}
+              >
+                {ALL_WIKI_DATA_REGIONS.map((reg) => {
+                  const selected = wikiRegion === reg;
+                  return (
+                    <button
+                      key={reg}
+                      type="button"
+                      aria-pressed={selected}
+                      data-testid={`fgaa-wiki-region-btn-${reg}`}
+                      onClick={() => setWikiRegion(reg)}
+                      className={`rounded-lg py-1 text-[10px] font-bold uppercase transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                        selected
+                          ? 'accent-action shadow-xs'
+                          : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                      }`}
+                    >
+                      {reg}
+                    </button>
+                  );
                 })}
               </div>
-              {status.cacheSizeBytes > 0 && (
-                <div className="font-mono">
-                  {t('wiki.cacheSize', {
-                    defaultValue: '缓存 {{size}}',
-                    size: formatBytes(status.cacheSizeBytes),
+            </div>
+
+            {wikiIndex && (
+              <div className="space-y-0.5 rounded-xl border border-border/65 bg-bg-primary/65 px-2.5 py-2 text-[10px] text-text-muted">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-text-secondary">
+                    {t('wiki.localFastIndex', '本地索引')}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={t('wiki.checkDataUpdate', '检查图鉴数据更新')}
+                    title={t('wiki.checkDataUpdate', '检查图鉴数据更新')}
+                    onClick={() => void syncData({ force: false, background: true })}
+                    className="rounded-md p-0.5 text-accent transition hover:bg-accent/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <RefreshCw size={12} aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="font-mono tabular-nums">
+                  {t('wiki.indexStats', {
+                    defaultValue: '从者 {{servants}} · 礼装 {{ces}}',
+                    servants: status.servantCount || wikiIndex.servants.length,
+                    ces: status.ceCount || wikiIndex.craftEssences.length,
                   })}
                 </div>
-              )}
-            </div>
-          )}
+                {status.cacheSizeBytes > 0 && (
+                  <div className="font-mono tabular-nums opacity-85">
+                    {t('wiki.cacheSize', {
+                      defaultValue: '缓存 {{size}}',
+                      size: formatBytes(status.cacheSizeBytes),
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </aside>
       )}
 
@@ -2318,25 +2496,168 @@ export function ChaldeaWikiPage({
                   <span>{t('wiki.laplace.openBattlePage', '前往战斗配置与模拟')}</span>
                 </button>
               </div>
-              <div className="min-h-0 flex-1 overflow-hidden">
-                <Suspense fallback={<WikiLazyFallback />}>
-                  {laplaceSubTab === 'search' ? (
-                    <LazyChaldeaTeamsSearchPage
-                      region={wikiRegion}
-                      onReplayTeamInVerticalEditor={() => setLaplaceSubTab('sandbox')}
-                      onImportDraftToLibrary={(draft) => {
-                        addBattleEntry(draft);
-                      }}
-                    />
-                  ) : (
-                    <LazyLaplaceVerticalEditor
-                      onSaveExtendedDraft={(draft) => {
-                        addBattleEntry(draft);
-                        setPage('battle');
-                      }}
-                    />
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                {laplaceSubTab === 'sandbox' &&
+                  !battleSessionActive &&
+                  !battleSessionQuestRef &&
+                  !laplaceQuestHandoffDismissed &&
+                  hasPreparedLaplaceParty({ formation: battleSessionFormation }) && (
+                    <div
+                      role="status"
+                      data-testid="wiki-laplace-handoff-quest-banner"
+                      className="flex flex-wrap items-center justify-between gap-2 border-b border-accent/30 bg-accent/10 px-4 py-2 text-xs text-text-primary"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <MapPin size={14} className="shrink-0 text-accent" aria-hidden="true" />
+                        <span className="truncate">
+                          {t('laplace.wiki.handoffNeedQuest', {
+                            name:
+                              (typeof battleSessionConfig?.autoskill_name === 'string' &&
+                                battleSessionConfig.autoskill_name.trim()) ||
+                              t('laplace.empty.untitledConfig'),
+                            count:
+                              battleSessionFormation?.slots.filter(
+                                (slot) => typeof slot?.svtId === 'number' && slot.svtId > 0,
+                              ).length ?? 0,
+                          })}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="wiki-laplace-handoff-pick-quest-btn"
+                          onClick={() => setLaplaceQuestPickerOpen(true)}
+                          className="accent-action inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          <MapPin size={13} aria-hidden="true" />
+                          <span>{t('laplace.wiki.handoffPickQuest')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t('laplace.common.close')}
+                          onClick={() => setLaplaceQuestHandoffDismissed(true)}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
                   )}
-                </Suspense>
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  <Suspense fallback={<WikiLazyFallback />}>
+                    {laplaceSubTab === 'search' ? (
+                      <LazyChaldeaTeamsSearchPage
+                        region={wikiRegion}
+                        onReplayTeamInVerticalEditor={() => setLaplaceSubTab('sandbox')}
+                        onImportDraftToLibrary={(draft) => {
+                          addBattleEntry(draft);
+                        }}
+                      />
+                    ) : (
+                      <LazyLaplaceVerticalEditor
+                        name={
+                          typeof battleSessionConfig?.autoskill_name === 'string' &&
+                          battleSessionConfig.autoskill_name.trim()
+                            ? battleSessionConfig.autoskill_name.trim()
+                            : undefined
+                        }
+                        region={
+                          hasPreparedLaplaceParty({ formation: battleSessionFormation })
+                            ? battleSessionRegion
+                            : wikiRegion
+                        }
+                        onOpenTeamSearch={() => setLaplaceSubTab('search')}
+                        onSaveExtendedDraft={(draft) => {
+                          addBattleEntry(draft);
+                          setPage('battle');
+                        }}
+                      />
+                    )}
+                  </Suspense>
+                </div>
+                {laplaceQuestPickerOpen && (
+                  <Suspense fallback={null}>
+                    <LazyCatalogPicker
+                      kind="quest"
+                      region={
+                        (hasPreparedLaplaceParty({ formation: battleSessionFormation })
+                          ? battleSessionRegion
+                          : wikiRegion) as ChaldeaRegion
+                      }
+                      selected={battleSessionQuestRef ? [battleSessionQuestRef.questId] : []}
+                      multiple={false}
+                      onClose={() => setLaplaceQuestPickerOpen(false)}
+                      onApply={(ids) => {
+                        setLaplaceQuestPickerOpen(false);
+                        const questId = ids[0];
+                        if (!questId) return;
+                        const activeRegion: ChaldeaRegion = hasPreparedLaplaceParty({
+                          formation: battleSessionFormation,
+                        })
+                          ? battleSessionRegion
+                          : (wikiRegion as ChaldeaRegion);
+                        const commitQuest = (nextQuestRef: BattleQuestRef) => {
+                          const cur = useBattleSessionStore.getState();
+                          let nextConfig: FgaConfig | null = cur.configuration;
+                          if (cur.configuration) {
+                            const prevChaldea: Record<string, unknown> =
+                              cur.configuration[chaldeaConfigKey] &&
+                              typeof cur.configuration[chaldeaConfigKey] === 'object'
+                                ? {
+                                    ...(cur.configuration[chaldeaConfigKey] as Record<
+                                      string,
+                                      unknown
+                                    >),
+                                  }
+                                : { version: 1, region: activeRegion };
+                            prevChaldea.quest = { id: nextQuestRef.questId, phase: nextQuestRef.phase };
+                            nextConfig = {
+                              ...cur.configuration,
+                              [chaldeaConfigKey]: prevChaldea as FgaConfig[string],
+                            };
+                          }
+                          useBattleSessionStore.setState({
+                            questRef: nextQuestRef,
+                            configuration: nextConfig,
+                          });
+                          toast.success(
+                            t('laplace.wiki.handoffQuestReadyToast', {
+                              quest: nextQuestRef.questName || `#${nextQuestRef.questId}`,
+                              phase: nextQuestRef.phase,
+                            }),
+                          );
+                        };
+                        void queryChaldeaCatalog({
+                          kind: 'quest',
+                          region: activeRegion,
+                          ids: [questId],
+                          limit: 1,
+                        })
+                          .then((res) => {
+                            const entry = res.entries[0];
+                            const phases =
+                              entry?.phasesWithEnemies && entry.phasesWithEnemies.length > 0
+                                ? entry.phasesWithEnemies
+                                : (entry?.phases ?? [1]);
+                            const phase = phases[phases.length - 1] ?? 1;
+                            commitQuest({
+                              questId,
+                              phase,
+                              enemyHash: null,
+                              ...(entry?.name ? { questName: entry.name } : {}),
+                            });
+                          })
+                          .catch(() => {
+                            commitQuest({
+                              questId,
+                              phase: 1,
+                              enemyHash: null,
+                            });
+                          });
+                      }}
+                    />
+                  </Suspense>
+                )}
               </div>
             </div>
           ) : (
@@ -2345,7 +2666,7 @@ export function ChaldeaWikiPage({
               {android && isMobileLandscape ? (
                 <div
                   data-testid="wiki-landscape-toolbar"
-                  className="relative z-20 shrink-0 space-y-1 border-b border-border bg-bg-secondary/60 px-2.5 py-1.5"
+                  className="relative z-20 shrink-0 space-y-1 border-b border-border/75 bg-bg-secondary/55 px-2.5 py-1.5"
                 >
                   {/* Row 1: Category Select + Region Select + Search + Filter + Sort + Reset + Overflow Menu */}
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -2354,7 +2675,7 @@ export function ChaldeaWikiPage({
                       aria-label={t('wiki.nav.categorySelectAria', '切换图鉴分类')}
                       value={tab}
                       onChange={(e) => handleSwitchTab(e.target.value as WikiTab)}
-                      className="h-10 max-w-[116px] shrink-0 rounded-xl border border-border bg-bg-primary px-2 text-xs font-semibold text-text-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      className="h-10 max-w-[116px] shrink-0 rounded-xl border border-transparent bg-bg-tertiary/70 px-2 text-xs font-semibold text-text-primary transition hover:bg-bg-hover focus:border-accent focus:bg-bg-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                     >
                       {navItems
                         .filter((n) => n.id !== 'laplace')
@@ -2370,7 +2691,7 @@ export function ChaldeaWikiPage({
                       aria-label={t('wiki.serverDataRegion', '数据区服')}
                       value={wikiRegion}
                       onChange={(e) => setWikiRegion(e.target.value as WikiDataRegion)}
-                      className="h-10 shrink-0 rounded-xl border border-border bg-bg-primary px-2 text-xs font-bold uppercase text-accent focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      className="h-10 shrink-0 rounded-xl border border-transparent bg-bg-tertiary/70 px-2 text-xs font-bold uppercase text-accent transition hover:bg-bg-hover focus:border-accent focus:bg-bg-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                     >
                       {ALL_WIKI_DATA_REGIONS.map((reg) => (
                         <option key={reg} value={reg}>
@@ -2393,7 +2714,7 @@ export function ChaldeaWikiPage({
                         onChange={(e) => handleSearchChange(e.target.value)}
                         placeholder={searchPlaceholder}
                         aria-label={searchPlaceholder}
-                        className="h-10 w-full rounded-xl border border-border bg-bg-primary pl-8 pr-8 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        className="h-10 w-full rounded-xl border border-transparent bg-bg-tertiary/70 pl-8 pr-8 text-xs text-text-primary placeholder:text-text-muted transition focus:border-accent/60 focus:bg-bg-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                       />
                       {search && (
                         <button
@@ -2424,19 +2745,19 @@ export function ChaldeaWikiPage({
                     />
                   </div>
 
-                  {/* Row 2 (Servants): Left horizontally scrollable Class Icons + Right reserved Rarity & NP Card */}
+                  {/* Row 2 (Servants): Left horizontally scrollable Class Icons + Right segmented Rarity & NP Card */}
                   {tab === 'servants' && (
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {classIconBarItems.length > 0 && (
                         <div
                           ref={classStripRef}
-                          className="fgaa-no-scrollbar flex min-w-[160px] flex-1 items-center gap-1 overflow-x-auto"
+                          className="fgaa-no-scrollbar flex min-w-[160px] flex-1 items-center gap-0.5 overflow-x-auto rounded-xl bg-bg-tertiary/55 p-0.5"
                         >
-                          {renderClassIconButtons(true)}
+                          {renderClassIconButtons('mobileStrip')}
                         </div>
                       )}
                       <div className="flex shrink-0 flex-wrap items-center gap-1 text-[11px]">
-                        {renderRarityAndCardButtons(true)}
+                        {renderRarityAndCardSegmented('mobileLandscape')}
                       </div>
                     </div>
                   )}
@@ -2445,38 +2766,53 @@ export function ChaldeaWikiPage({
                 </div>
               ) : (
                 <>
-                  {/* 2. Android Portrait Category Bar (Scrollable Pills + Pinned Right Region Select) */}
+                  {/* 2. Android Portrait Sleek Underline Category Bar + Pinned Right Region Select */}
                   {android && (
-                    <div className="flex shrink-0 items-center gap-2 border-b border-border bg-bg-secondary/70 px-2.5 py-1.5">
-                      <div className="fgaa-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+                    <div className="flex h-11 shrink-0 items-center gap-1.5 border-b border-border/70 bg-bg-secondary/50 px-2">
+                      <div className="fgaa-no-scrollbar flex h-full min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto">
                         {navItems
                           .filter((n) => n.id !== 'laplace')
-                          .map(({ id, shortLabel, icon: Icon }) => {
+                          .map(({ id, shortLabel }) => {
                             const selected = tab === id;
                             return (
                               <button
                                 key={id}
                                 type="button"
                                 aria-pressed={selected}
-                                onClick={() => handleSwitchTab(id)}
-                                className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                                onClick={() => {
+                                  if (selected) {
+                                    listScrollRef.current?.scrollTo({
+                                      top: 0,
+                                      behavior: 'smooth',
+                                    });
+                                  } else {
+                                    handleSwitchTab(id);
+                                  }
+                                }}
+                                className={`relative inline-flex h-full min-h-[40px] shrink-0 items-center justify-center whitespace-nowrap px-2.5 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
                                   selected
-                                    ? 'accent-action shadow-xs'
-                                    : 'bg-bg-primary/80 text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                                    ? 'font-bold text-accent'
+                                    : 'font-medium text-text-secondary hover:text-text-primary'
                                 }`}
                               >
-                                <Icon size={13} aria-hidden="true" />
                                 <span>{shortLabel}</span>
+                                {selected && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="absolute inset-x-2 bottom-0 h-[2.5px] rounded-full bg-accent"
+                                  />
+                                )}
                               </button>
                             );
                           })}
                       </div>
+                      <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border/80" />
                       <select
                         data-testid="fgaa-wiki-region-select"
                         aria-label={t('wiki.serverDataRegion', '数据区服')}
                         value={wikiRegion}
                         onChange={(e) => setWikiRegion(e.target.value as WikiDataRegion)}
-                        className="h-10 shrink-0 rounded-full border border-border bg-bg-primary px-2.5 text-xs font-bold uppercase text-accent focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        className="h-10 shrink-0 rounded-lg bg-transparent px-2 text-xs font-bold uppercase text-accent transition hover:bg-bg-hover focus:bg-bg-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                       >
                         {ALL_WIKI_DATA_REGIONS.map((reg) => (
                           <option key={reg} value={reg}>
@@ -2488,9 +2824,15 @@ export function ChaldeaWikiPage({
                   )}
 
                   {/* 3. Desktop & Android Portrait Search + Controls Toolbar */}
-                  <div className="relative z-20 shrink-0 space-y-2 border-b border-border bg-bg-secondary/40 px-2.5 py-2 sm:px-3">
+                  <div
+                    className={`relative z-20 shrink-0 border-b border-border/70 ${
+                      android
+                        ? 'space-y-1.5 bg-bg-primary/95 px-2.5 py-1.5'
+                        : 'space-y-2 bg-bg-secondary/35 px-4 py-2.5'
+                    }`}
+                  >
                     <div className={`flex flex-wrap items-center ${android ? 'gap-1' : 'gap-2'}`}>
-                      <div className={`relative flex-1 ${android ? 'min-w-[96px]' : 'min-w-[160px]'}`}>
+                      <div className={`relative flex-1 ${android ? 'min-w-[96px]' : 'min-w-[180px]'}`}>
                         <Search
                           size={15}
                           aria-hidden="true"
@@ -2504,7 +2846,7 @@ export function ChaldeaWikiPage({
                           onChange={(e) => handleSearchChange(e.target.value)}
                           placeholder={searchPlaceholder}
                           aria-label={searchPlaceholder}
-                          className={`w-full rounded-xl border border-border bg-bg-primary text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                          className={`w-full rounded-xl border border-transparent bg-bg-tertiary/70 text-xs text-text-primary placeholder:text-text-muted transition focus:border-accent/55 focus:bg-bg-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                             android ? 'h-10 pl-8 pr-8' : 'h-9 pl-9 pr-9'
                           }`}
                         />
@@ -2538,7 +2880,7 @@ export function ChaldeaWikiPage({
                               : t('wiki.view.switchToList', '切换列表视图')
                           }
                           onClick={handleToggleViewMode}
-                          className={`inline-flex ${android ? 'h-10 w-10' : 'h-9 px-2.5'} shrink-0 items-center justify-center rounded-xl border border-border bg-bg-primary text-text-primary transition hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
+                          className={`inline-flex ${android ? 'h-10 w-10' : 'h-9 px-2.5'} shrink-0 items-center justify-center rounded-xl border border-transparent bg-bg-tertiary/70 text-text-primary transition hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}
                         >
                           {viewMode === 'list' ? (
                             <Grid2x2 size={15} aria-hidden="true" />
@@ -2556,8 +2898,8 @@ export function ChaldeaWikiPage({
                         onClick={() => setLocDrawerOpen(true)}
                         className={`relative inline-flex ${android ? 'h-10 min-w-[40px] px-2' : 'h-9 px-2.5'} shrink-0 items-center justify-center gap-1 rounded-xl border text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                           locPendingUpdateCount > 0
-                            ? 'border-accent bg-accent/12 text-accent'
-                            : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover'
+                            ? 'border-accent/50 bg-accent/12 text-accent'
+                            : 'border-transparent bg-bg-tertiary/70 text-text-primary hover:bg-bg-hover'
                         }`}
                       >
                         <Globe
@@ -2584,40 +2926,20 @@ export function ChaldeaWikiPage({
                       {!android && renderResetServantButton(false)}
                     </div>
 
-                    {/* Desktop Quick Filters: side-by-side flex-wrap Class Strip + Rarity/NP Card */}
+                    {/* Desktop Quick Filters: 3 cohesive soft trays (Class Strip + Rarity + NP Card) */}
                     {!android && tab === 'servants' && (
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
                         {classIconBarItems.length > 0 && (
                           <div
                             ref={classStripRef}
-                            className="fgaa-no-scrollbar flex min-w-0 flex-1 basis-[420px] items-center gap-1 overflow-x-auto py-0.5"
+                            className="fgaa-no-scrollbar flex min-w-0 flex-1 basis-[440px] items-center gap-0.5 overflow-x-auto rounded-xl bg-bg-tertiary/55 p-1"
                           >
-                            {renderClassIconButtons(false)}
+                            {renderClassIconButtons('desktop')}
                           </div>
                         )}
                         <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[11px]">
-                          {renderRarityAndCardButtons(false)}
+                          {renderRarityAndCardSegmented('desktop')}
                         </div>
-                      </div>
-                    )}
-
-                    {/* Android Portrait Quick Filter Row 1: Class Icons */}
-                    {android && tab === 'servants' && classIconBarItems.length > 0 && (
-                      <div
-                        ref={classStripRef}
-                        className="fgaa-no-scrollbar flex items-center gap-1 overflow-x-auto"
-                      >
-                        {renderClassIconButtons(true)}
-                      </div>
-                    )}
-
-                    {/* Android Portrait Quick Filter Row 2: Rarity + NP Card + Pinned Visible Reset Button */}
-                    {android && tab === 'servants' && (
-                      <div className="flex items-center gap-1.5">
-                        <div className="fgaa-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-[11px]">
-                          {renderRarityAndCardButtons(true)}
-                        </div>
-                        {renderResetServantButton(true)}
                       </div>
                     )}
 
@@ -2648,9 +2970,51 @@ export function ChaldeaWikiPage({
                 ref={listScrollRef}
                 onScroll={handleListScroll}
                 className={`min-h-0 flex-1 overflow-y-auto ${
-                  android && isMobileLandscape ? 'px-2.5 py-2' : 'px-2.5 py-2.5 sm:px-4'
+                  android && isMobileLandscape
+                    ? 'px-2.5 py-2'
+                    : android
+                      ? 'px-2.5 py-2'
+                      : 'px-4 py-3'
                 }`}
               >
+                {/* Android Portrait Scroll-Away Quick Filter Card: 2x8 full Class Grid (no horizontal scroll) + Rarity & NP Card */}
+                {android && !isMobileLandscape && tab === 'servants' && (
+                  <div
+                    data-testid="wiki-mobile-quick-filter-card"
+                    className="mb-2.5 rounded-2xl border border-border/65 bg-bg-secondary/85 p-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+                  >
+                    {classIconBarItems.length > 0 && (
+                      <div
+                        data-testid="wiki-mobile-class-grid"
+                        className="grid grid-cols-8 gap-1"
+                      >
+                        {renderClassIconButtons('mobileGrid')}
+                      </div>
+                    )}
+
+                    <div
+                      className={`${
+                        classIconBarItems.length > 0
+                          ? 'mt-1.5 border-t border-border/50 pt-1.5'
+                          : ''
+                      } flex items-center gap-1.5 text-[11px]`}
+                    >
+                      {renderRarityAndCardSegmented('mobilePortrait')}
+                    </div>
+
+                    {hasServantFilters && (
+                      <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-border/50 pt-1.5">
+                        <span className="px-1 text-[11px] font-medium tabular-nums text-text-secondary">
+                          {t('wiki.resultCount', {
+                            defaultValue: '共 {{count}} 项',
+                            count: filteredServants.length,
+                          })}
+                        </span>
+                        {renderResetServantButton(true)}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {/* Applied Panel Condition Summary Bar (Servants) */}
                 {tab === 'servants' && appliedPanelSummary.totalCount > 0 && (
                   <div
@@ -2755,7 +3119,7 @@ export function ChaldeaWikiPage({
                               data-testid={`wiki-servant-card-${s.id}`}
                               onPointerEnter={prewarmWikiDetailViews}
                               onClick={() => openDetailFromList('servant', s.id)}
-                              className="flex w-full min-w-0 items-center gap-2.5 rounded-2xl border border-border/80 bg-bg-secondary/90 px-2.5 py-1.5 text-left transition hover:border-accent/50 hover:bg-bg-hover active:scale-[0.995] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                              className="flex w-full min-w-0 items-center gap-2.5 rounded-2xl border border-border/60 bg-bg-secondary/90 px-2.5 py-2 text-left shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition hover:border-accent/45 hover:bg-bg-hover active:scale-[0.995] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                             >
                               <div className="relative h-12 w-12 shrink-0">
                                 <FgoAssetImage
@@ -2772,7 +3136,7 @@ export function ChaldeaWikiPage({
                                   <FgoAssetImage
                                     src={s.classIcon}
                                     alt={classNameDisplay(s.className)}
-                                    className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-bg-primary/90 p-0.5 shadow-xs"
+                                    className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-bg-primary/95 p-0.5 shadow-xs"
                                   />
                                 )}
                               </div>
@@ -2805,7 +3169,7 @@ export function ChaldeaWikiPage({
                                       {npCardShortLabel(s.npCard, displayLang)} · {npTypeText}
                                     </span>
                                   ) : (
-                                    <span className="rounded-md border border-border bg-bg-primary px-1.5 py-0.2 text-[10px] font-medium text-text-muted">
+                                    <span className="rounded-md bg-bg-tertiary/80 px-1.5 py-0.2 text-[10px] font-medium text-text-muted">
                                       {npTypeText}
                                     </span>
                                   )}
@@ -2815,14 +3179,14 @@ export function ChaldeaWikiPage({
                                       return (
                                         <span
                                           key={idx}
-                                          className={`inline-flex h-4 w-4 items-center justify-center rounded text-[9px] font-bold ${cm.bg} ${cm.text}`}
+                                          className={`inline-flex h-4 w-4 items-center justify-center rounded-[4px] text-[9px] font-bold ${cm.bg} ${cm.text}`}
                                         >
                                           {cm.code}
                                         </span>
                                       );
                                     })}
                                   </div>
-                                  <span className="truncate text-[10px] text-text-muted">
+                                  <span className="truncate text-[10px] font-medium text-text-muted">
                                     {classNameDisplay(s.className)}
                                   </span>
                                 </div>
@@ -2845,8 +3209,10 @@ export function ChaldeaWikiPage({
                       </div>
                     )
                   ) : (
-                    <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
+                    <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7">
                       {filteredServants.slice(0, visibleCount).map((s) => {
+                        const hasKnownCard = s.npCard === 1 || s.npCard === 2 || s.npCard === 3;
+                        const npCm = cardMeta(s.npCard);
                         const { displayName, showCommunityBadge } = resolveServantDisplayMeta(
                           s,
                           displayLang,
@@ -2860,24 +3226,26 @@ export function ChaldeaWikiPage({
                             data-testid={`wiki-servant-grid-card-${s.id}`}
                             onPointerEnter={prewarmWikiDetailViews}
                             onClick={() => openDetailFromList('servant', s.id)}
-                            className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-1.5 text-center transition hover:border-accent/60 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            className="group flex flex-col overflow-hidden rounded-2xl border border-border/70 bg-bg-secondary/95 p-2 text-left transition hover:border-accent/55 hover:bg-bg-hover/70 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                           >
-                            <div className="relative aspect-square w-full">
+                            <div className="relative aspect-square w-full overflow-hidden rounded-xl">
                               {s.icon && (
                                 <FgoAssetImage
                                   src={s.icon}
                                   alt={displayName}
-                                  className={`h-full w-full rounded-lg border-2 object-cover ${rarityFrameClass(s.rarity)}`}
+                                  className={`h-full w-full rounded-xl border-2 object-cover transition-transform duration-150 group-hover:scale-[1.03] ${rarityFrameClass(s.rarity)}`}
                                 />
                               )}
-                              <span className="absolute left-0.5 top-0.5 rounded bg-bg-primary/85 px-1 text-[9px] font-bold text-warning">
+                              <span
+                                className={`absolute left-1 top-1 rounded-md bg-bg-primary/90 px-1.5 py-0.5 font-mono text-[9px] font-bold shadow-xs backdrop-blur-xs ${rarityTextClass(s.rarity)}`}
+                              >
                                 {s.rarity}★
                               </span>
                               {showCommunityBadge && (
                                 <span
                                   data-testid={`wiki-servant-community-badge-${s.id}`}
                                   title={t('wikiLoc.toolbar.communityBadgeTitle')}
-                                  className="absolute right-0.5 top-0.5 rounded bg-accent/90 px-1 text-[9px] font-bold text-on-accent"
+                                  className="absolute right-1 top-1 rounded-md bg-accent/90 px-1 py-0.5 text-[9px] font-bold text-on-accent shadow-xs"
                                 >
                                   {t('wikiLoc.toolbar.communityBadge')}
                                 </span>
@@ -2885,12 +3253,24 @@ export function ChaldeaWikiPage({
                               {s.classIcon && (
                                 <FgoAssetImage
                                   src={s.classIcon}
-                                  alt=""
-                                  className="absolute bottom-0.5 right-0.5 h-4 w-4 rounded-full bg-bg-primary/90 p-0.5"
+                                  alt={classNameDisplay(s.className)}
+                                  className="absolute bottom-1 right-1 h-5 w-5 rounded-full bg-bg-primary/95 p-0.5 shadow-xs"
                                 />
                               )}
                             </div>
-                            <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
+                            <div className="mt-1.5 flex items-center justify-between gap-1">
+                              <span className="font-mono text-[9px] tabular-nums text-text-muted">
+                                No.{String(s.collectionNo).padStart(3, '0')}
+                              </span>
+                              {hasKnownCard && (
+                                <span
+                                  className={`rounded px-1 text-[9px] font-bold ${npCm.bg} ${npCm.text}`}
+                                >
+                                  {npCardShortLabel(s.npCard, displayLang)}
+                                </span>
+                              )}
+                            </div>
+                            <span className="mt-0.5 line-clamp-2 w-full text-[11px] font-semibold leading-snug text-text-primary transition-colors group-hover:text-accent">
                               {displayName}
                             </span>
                           </button>
@@ -2903,7 +3283,7 @@ export function ChaldeaWikiPage({
                 {tab === 'craftEssences' &&
                   filteredCes.length > 0 &&
                   (viewMode === 'list' ? (
-                    <div className="space-y-1.5">
+                    <div className="grid gap-2 lg:grid-cols-2">
                       {filteredCes.slice(0, visibleCount).map((c) => {
                         const displayName = pickLocalizedEntityName(c, displayLang);
                         return (
@@ -2913,7 +3293,7 @@ export function ChaldeaWikiPage({
                             data-wiki-item-key={`craftEssence:${c.id}`}
                             onPointerEnter={prewarmWikiDetailViews}
                             onClick={() => openDetailFromList('craftEssence', c.id)}
-                            className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            className="group flex w-full min-w-0 items-center gap-3 rounded-2xl border border-border/70 bg-bg-secondary/95 px-3 py-2.5 text-left transition hover:border-accent/50 hover:bg-bg-hover/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                           >
                             {c.icon && (
                               <FgoAssetImage
@@ -2924,7 +3304,7 @@ export function ChaldeaWikiPage({
                             )}
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5">
-                                <span className="truncate text-sm font-bold text-text-primary">
+                                <span className="truncate text-sm font-bold text-text-primary transition-colors group-hover:text-accent">
                                   {displayName}
                                 </span>
                                 <span
@@ -2937,7 +3317,7 @@ export function ChaldeaWikiPage({
                                 {c.skillBrief || ceCategoryLabel(c.category)}
                               </p>
                             </div>
-                            <div className="shrink-0 text-right font-mono text-[10px] text-text-muted">
+                            <div className="shrink-0 text-right font-mono text-[10px] tabular-nums text-text-muted">
                               <div>No.{c.collectionNo}</div>
                               <div>COST {formatNumericStat(c.cost)}</div>
                             </div>
@@ -2946,7 +3326,7 @@ export function ChaldeaWikiPage({
                       })}
                     </div>
                   ) : (
-                    <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
+                    <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7">
                       {filteredCes.slice(0, visibleCount).map((c) => {
                         const displayName = pickLocalizedEntityName(c, displayLang);
                         return (
@@ -2956,16 +3336,16 @@ export function ChaldeaWikiPage({
                             data-wiki-item-key={`craftEssence:${c.id}`}
                             onPointerEnter={prewarmWikiDetailViews}
                             onClick={() => openDetailFromList('craftEssence', c.id)}
-                            className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-1.5 text-center hover:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            className="group flex flex-col items-center rounded-2xl border border-border/70 bg-bg-secondary/95 p-2 text-center transition hover:border-accent/55 hover:bg-bg-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                           >
                             {c.icon && (
                               <FgoAssetImage
                                 src={c.icon}
                                 alt={displayName}
-                                className={`aspect-square w-full rounded-lg border-2 object-cover ${rarityFrameClass(c.rarity)}`}
+                                className={`aspect-square w-full rounded-xl border-2 object-cover ${rarityFrameClass(c.rarity)}`}
                               />
                             )}
-                            <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
+                            <span className="mt-1.5 line-clamp-2 w-full text-[11px] font-semibold leading-snug text-text-primary group-hover:text-accent">
                               {displayName}
                             </span>
                           </button>
@@ -2978,7 +3358,7 @@ export function ChaldeaWikiPage({
                 {tab === 'items' &&
                   filteredItems.length > 0 &&
                   (viewMode === 'list' ? (
-                    <div className="grid gap-1.5 sm:grid-cols-2">
+                    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
                       {filteredItems.slice(0, visibleCount).map((i) => {
                         const displayName = pickLocalizedEntityName(i, displayLang);
                         return (
@@ -2988,7 +3368,7 @@ export function ChaldeaWikiPage({
                             data-wiki-item-key={`item:${i.id}`}
                             onPointerEnter={prewarmWikiDetailViews}
                             onClick={() => openDetailFromList('item', i.id)}
-                            className="flex items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            className="group flex items-center gap-3 rounded-2xl border border-border/70 bg-bg-secondary/95 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                           >
                             {i.icon && (
                               <FgoAssetImage
@@ -2998,7 +3378,7 @@ export function ChaldeaWikiPage({
                               />
                             )}
                             <div className="min-w-0 flex-1">
-                              <div className="truncate text-sm font-semibold text-text-primary">
+                              <div className="truncate text-sm font-semibold text-text-primary transition-colors group-hover:text-accent">
                                 {displayName}
                               </div>
                               <div className="truncate text-[11px] text-text-muted">
@@ -3008,7 +3388,7 @@ export function ChaldeaWikiPage({
                             <ChevronRight
                               size={15}
                               aria-hidden="true"
-                              className="shrink-0 text-text-muted"
+                              className="shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5"
                             />
                           </button>
                         );
@@ -3025,7 +3405,7 @@ export function ChaldeaWikiPage({
                             data-wiki-item-key={`item:${i.id}`}
                             onPointerEnter={prewarmWikiDetailViews}
                             onClick={() => openDetailFromList('item', i.id)}
-                            className="flex flex-col items-center rounded-xl border border-border/80 bg-bg-secondary p-2 text-center hover:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            className="group flex flex-col items-center rounded-2xl border border-border/70 bg-bg-secondary/95 p-2 text-center transition hover:border-accent/55 hover:bg-bg-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                           >
                             {i.icon && (
                               <FgoAssetImage
@@ -3034,7 +3414,7 @@ export function ChaldeaWikiPage({
                                 className="h-11 w-11 object-contain"
                               />
                             )}
-                            <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary">
+                            <span className="mt-1 line-clamp-2 w-full text-[10px] font-medium leading-tight text-text-primary group-hover:text-accent">
                               {displayName}
                             </span>
                           </button>
@@ -3055,25 +3435,25 @@ export function ChaldeaWikiPage({
                           data-wiki-item-key={`mysticCode:${m.id}`}
                           onPointerEnter={prewarmWikiDetailViews}
                           onClick={() => openDetailFromList('mysticCode', m.id)}
-                          className="flex items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 p-3 text-left transition hover:border-accent/50 hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          className="group flex items-center gap-3 rounded-2xl border border-border/70 bg-bg-secondary/95 p-3 text-left transition hover:border-accent/50 hover:bg-bg-hover/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                         >
                           {(m.masterFaceFemale || m.icon) && (
                             <FgoAssetImage
                               src={m.masterFaceFemale}
                               fallbackSrc={m.icon}
                               alt={displayName}
-                              className="h-14 w-14 shrink-0 rounded-xl border border-border bg-bg-primary object-cover"
+                              className="h-14 w-14 shrink-0 rounded-xl border border-border/80 bg-bg-primary object-cover"
                             />
                           )}
                           <div className="min-w-0 flex-1">
-                            <div className="truncate text-sm font-bold text-text-primary">
+                            <div className="truncate text-sm font-bold text-text-primary transition-colors group-hover:text-accent">
                               {displayName}
                             </div>
-                            <div className="mt-1 flex flex-wrap gap-1">
+                            <div className="mt-1.5 flex flex-wrap gap-1">
                               {m.skillNames.map((sn, idx) => (
                                 <span
                                   key={idx}
-                                  className="rounded-md bg-bg-primary px-1.5 py-0.5 text-[10px] text-text-secondary"
+                                  className="rounded-md bg-bg-tertiary/75 px-1.5 py-0.5 text-[10px] text-text-secondary"
                                 >
                                   {sn}
                                 </span>
@@ -3083,7 +3463,7 @@ export function ChaldeaWikiPage({
                           <ChevronRight
                             size={15}
                             aria-hidden="true"
-                            className="shrink-0 text-text-muted"
+                            className="shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5"
                           />
                         </button>
                       );
@@ -3093,7 +3473,7 @@ export function ChaldeaWikiPage({
 
                 {/* 5. Command Codes */}
                 {tab === 'commandCodes' && filteredCcs.length > 0 && (
-                  <div className="space-y-1.5">
+                  <div className="grid gap-2 lg:grid-cols-2">
                     {filteredCcs.slice(0, visibleCount).map((c) => {
                       const displayName = pickLocalizedEntityName(c, displayLang);
                       return (
@@ -3103,7 +3483,7 @@ export function ChaldeaWikiPage({
                           data-wiki-item-key={`commandCode:${c.id}`}
                           onPointerEnter={prewarmWikiDetailViews}
                           onClick={() => openDetailFromList('commandCode', c.id)}
-                          className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-bg-secondary/90 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          className="group flex w-full min-w-0 items-center gap-3 rounded-2xl border border-border/70 bg-bg-secondary/95 px-3 py-2.5 text-left transition hover:border-accent/50 hover:bg-bg-hover/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                         >
                           {c.icon && (
                             <FgoAssetImage
@@ -3114,7 +3494,7 @@ export function ChaldeaWikiPage({
                           )}
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
-                              <span className="truncate text-sm font-bold text-text-primary">
+                              <span className="truncate text-sm font-bold text-text-primary transition-colors group-hover:text-accent">
                                 {displayName}
                               </span>
                               <span
@@ -3127,7 +3507,7 @@ export function ChaldeaWikiPage({
                               {c.skillBrief || `No.${c.collectionNo}`}
                             </p>
                           </div>
-                          <div className="shrink-0 text-right font-mono text-[10px] text-text-muted">
+                          <div className="shrink-0 text-right font-mono text-[10px] tabular-nums text-text-muted">
                             No.{c.collectionNo}
                           </div>
                         </button>

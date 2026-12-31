@@ -1,4 +1,15 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+
+async function expandFineTuneCustomParams(page: Page) {
+  await expect(page.getByTestId('fine-tune-presets')).toBeVisible();
+  const toggle = page
+    .getByTestId('fine-tune-custom-params-card')
+    .getByRole('button', { name: /自定义精细参数/ });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: '操作与等待', exact: true })).toHaveCount(0);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
 
 test('FGA global settings save, reload and reject invalid numeric values', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
@@ -6,6 +17,11 @@ test('FGA global settings save, reload and reject invalid numeric values', async
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
   await page.getByRole('button', { name: /^高级/ }).click();
   await page.getByRole('button', { name: /^微调/ }).click();
+  await expect(page.getByTestId('fine-tune-preset-standard')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expandFineTuneCustomParams(page);
   await page.getByRole('button', { name: '操作与等待', exact: true }).click();
   await expect(page.getByLabel('技能等待（毫秒）', { exact: true })).toHaveCount(0);
   await expect(page.getByLabel('回合前等待（毫秒）', { exact: true })).toHaveCount(0);
@@ -21,6 +37,7 @@ test('FGA global settings save, reload and reject invalid numeric values', async
   await expect(page.getByLabel('跳过剧情', { exact: true })).toBeChecked();
   await page.getByRole('button', { name: /^高级/ }).click();
   await page.getByRole('button', { name: /^微调/ }).click();
+  await expandFineTuneCustomParams(page);
   await page.getByRole('button', { name: '操作与等待', exact: true }).click();
   await expect(page.getByLabel('等待时间倍率（%）', { exact: true })).toHaveValue('125');
   await page.getByRole('button', { name: '识别与匹配', exact: true }).click();
@@ -49,10 +66,11 @@ test('storage failure keeps edits visible and reports failure', async ({ page })
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
   await page.getByRole('button', { name: /^高级/ }).click();
   await page.getByRole('button', { name: /^微调/ }).click();
+  await expandFineTuneCustomParams(page);
   await page.getByRole('button', { name: '操作与等待', exact: true }).click();
   await page.getByLabel('等待时间倍率（%）', { exact: true }).fill('140');
   await page.getByRole('button', { name: '保存全局设置' }).click();
-  await expect(page.getByRole('status')).toHaveText('保存失败，请检查数值或存储空间。');
+  await expect(page.locator('span[role="status"]')).toHaveText('保存失败，请检查数值或存储空间。');
   await expect(page.getByLabel('等待时间倍率（%）', { exact: true })).toHaveValue('140');
 });
 
@@ -66,6 +84,7 @@ test('fine tune navigation preserves drafts across groups and subviews on mobile
   await page.locator('#settings-cat-fgaa-fga').click();
   await page.getByRole('button', { name: /^高级/ }).click();
   await page.getByRole('button', { name: /^微调/ }).click();
+  await expandFineTuneCustomParams(page);
   await page.getByRole('button', { name: '识别与匹配', exact: true }).click();
   const similarity = page.getByLabel('图像匹配相似度（%）', { exact: true });
   await similarity.fill('101');
@@ -73,7 +92,7 @@ test('fine tune navigation preserves drafts across groups and subviews on mobile
   const multiplier = page.getByLabel('等待时间倍率（%）', { exact: true });
   await multiplier.fill('135');
   await page.getByRole('button', { name: '保存全局设置' }).click();
-  await expect(page.getByRole('status')).toHaveText('保存失败，请检查数值或存储空间。');
+  await expect(page.locator('span[role="status"]')).toHaveText('保存失败，请检查数值或存储空间。');
   await page.getByRole('button', { name: '识别与匹配', exact: true }).click();
   await similarity.fill('90');
   await page.locator('#fgaa-page-settings').getByRole('button', { name: '高级', exact: true }).click();
@@ -113,6 +132,8 @@ test('fine tune sliders and resets preserve other settings and imported custom v
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
   await page.getByRole('button', { name: /^高级/ }).click();
   await page.getByRole('button', { name: /^微调/ }).click();
+  await expect(page.getByTestId('fine-tune-presets')).toContainText('当前为自定义参数组合');
+  await expandFineTuneCustomParams(page);
   await page.getByRole('button', { name: '操作与等待', exact: true }).click();
   const multiplier = page.getByLabel('等待时间倍率（%）', { exact: true });
   await expect(multiplier).toHaveValue('255');
@@ -129,20 +150,29 @@ test('fine tune sliders and resets preserve other settings and imported custom v
   await page.keyboard.press('Home');
   await page.keyboard.press('ArrowRight');
   await expect(multiplier).toHaveValue('55');
-  const info = page.getByRole('button', { name: '等待时间倍率（%）：说明与重置', exact: true });
-  await info.click();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(info).toBeFocused();
-  await expect(multiplier).toHaveValue('55');
-  await info.click();
-  await page.getByRole('button', { name: '恢复默认值', exact: true }).click();
+  const waitField = page.getByTestId('fine-tune-field-wait_multiplier');
+  await expect(waitField).toContainText('默认值：100%');
+  await expect(waitField).toContainText('按比例调整所有等待与延迟');
+  const resetWaitBtn = page.getByRole('button', {
+    name: '恢复 等待时间倍率（%） 为默认值',
+    exact: true,
+  });
+  await expect(resetWaitBtn).toBeEnabled();
+  await resetWaitBtn.click();
   await expect(multiplier).toHaveValue('100');
+  await expect(resetWaitBtn).toBeDisabled();
   await page.getByRole('button', { name: '点击', exact: true }).click();
   const duration = page.locator('input[name="click_duration"]');
   await expect(duration).toHaveValue('75');
+  await page.getByTestId('fine-tune-preset-fast').click();
+  await expect(page.getByTestId('fine-tune-preset-fast')).toHaveAttribute('aria-pressed', 'true');
+  await expect(duration).toHaveValue('35');
   await page.getByRole('button', { name: '重置全部微调设置', exact: true }).click();
   await expect(duration).toHaveValue('50');
+  await expect(page.getByTestId('fine-tune-preset-standard')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await page.getByRole('button', { name: '保存全局设置', exact: true }).click();
   expect(
     await page.evaluate(() => JSON.parse(localStorage.getItem('fgaa.global-settings.v1')!).values),
@@ -168,6 +198,13 @@ test('inventory full auto-handling settings persist cleanly without horizontal o
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
   await page.locator('#settings-cat-fgaa-fga').click();
 
+  const expandServerScope = page.getByTestId('global-settings-expand-server-scope');
+  await expect(expandServerScope).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('global-settings-server-tabs')).toHaveCount(0);
+  await expect(
+    page.getByTestId('more-battle-preferences-card').getByRole('button', { name: /更多战斗偏好/ }),
+  ).toHaveAttribute('aria-expanded', 'false');
+
   const servantSelect = page.getByLabel('满从者时的操作', { exact: true });
   const ceSelect = page.getByLabel('满礼装时的操作', { exact: true });
   const bondCeSwitch = page.getByLabel('自动将 4★ 羁绊礼装存入灵基保管室', { exact: true });
@@ -175,10 +212,13 @@ test('inventory full auto-handling settings persist cleanly without horizontal o
   await servantSelect.scrollIntoViewIfNeeded();
   await expect(servantSelect).toHaveValue('stop');
   await expect(ceSelect).toHaveValue('stop');
-  await expect(bondCeSwitch).toBeChecked();
+  // S-P1-1: 4★ bond CE archive toggle is conditionally disclosed only when CE auto-handling is active
+  await expect(bondCeSwitch).toHaveCount(0);
 
   await servantSelect.selectOption('archive_then_burn');
   await ceSelect.selectOption('burn');
+  await expect(bondCeSwitch).toBeVisible();
+  await expect(bondCeSwitch).toBeChecked();
   await page.getByRole('button', { name: '保存全局设置' }).click();
   await expect(page.getByRole('status')).toHaveText('已保存');
 
@@ -269,6 +309,14 @@ test('battle trace debug log stats and one-click clear flow work with confirm di
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: '确认清理', exact: true }).click();
   await expect(dialog).toHaveCount(0);
+  // S-P2-4: 0 B while debug_mode is off collapses to a compact single-line hint
+  await expect(page.getByTestId('battle-trace-compact-row')).toBeVisible();
+  await expect(page.getByTestId('battle-trace-compact-hint')).toContainText('未开启调试');
+  await expect(page.getByTestId('battle-trace-compact-hint')).toContainText('0 B');
+  await expect(page.getByTestId('battle-trace-log-control')).toHaveCount(0);
+
+  // Enabling debug_mode reveals full trace controls with 0 B state and disabled Clear button
+  await page.getByLabel('调试模式', { exact: true }).check();
   await expect(page.getByTestId('battle-trace-stats')).toContainText('0 B');
   await expect(clearBtn).toBeDisabled();
 
@@ -362,12 +410,15 @@ test('battle trace log retry button meets 40px touch target and ignores stale as
   // instead simulate unmount/remount or validate that clearing/remount discards stale #3.
   await page.locator('#fgaa-page-settings').getByRole('button', { name: 'FGA', exact: true }).click();
   await page.getByRole('button', { name: /^高级/ }).click();
-  await expect(page.getByTestId('battle-trace-stats')).toContainText('0 B');
+  // S-P2-4: 0 B with debug_mode off renders the compact single-line hint
+  await expect(page.getByTestId('battle-trace-compact-hint')).toContainText('0 B');
+  await expect(page.getByTestId('battle-trace-stats')).toHaveCount(0);
 
   // Now resolve the earlier slow request (#3) and confirm it does NOT overwrite the newer 0 B result.
   await page.evaluate(() => {
     (window as unknown as { __resolveSlowBattleTraceStats?: () => void }).__resolveSlowBattleTraceStats?.();
   });
   await page.waitForTimeout(100);
-  await expect(page.getByTestId('battle-trace-stats')).toContainText('0 B');
+  await expect(page.getByTestId('battle-trace-compact-hint')).toContainText('0 B');
+  await expect(page.getByTestId('battle-trace-stats')).toHaveCount(0);
 });

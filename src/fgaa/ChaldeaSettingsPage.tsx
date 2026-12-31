@@ -1,10 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  CloudDownload,
-  Globe,
-  Filter,
-  Hand,
+  Info,
   Loader2,
   RefreshCw,
   Trash2,
@@ -14,6 +11,7 @@ import {
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useSettingsNestedSubpage } from '@/components/SettingsPage';
 import {
+  SettingsCollapsibleCard,
   SettingsNavRow,
   SettingsPaneLayout,
   SettingsSectionBlock,
@@ -24,9 +22,12 @@ import {
   settingsSecondaryButtonClass,
 } from '@/components/settings/SettingsPrimitives';
 import {
-  chaldeaGroups,
+  chaldeaMirrorKeys,
+  getChaldeaMirrorSummary,
   requestChaldeaSettings,
   sendChaldeaDataAction,
+  setAllChaldeaMirrors,
+  type ChaldeaMirrorKey,
   type ChaldeaSettings,
 } from './chaldeaSettings';
 import { useChaldeaDataStore } from './chaldea/chaldeaDataStore';
@@ -37,17 +38,90 @@ import { getVoiceBridge } from './chaldea/voice/voiceBridge';
 import { ChaldeaAccountSyncModal } from './laplace/ChaldeaAccountSyncModal';
 import { chaldeaAccountStatus } from './laplace/laplaceWorkerClient';
 import type { ChaldeaAccountStatus } from './laplace/types';
+import { useShellNavigationStore } from './shellNavigationStore';
 import { setWebViewReclaimBlockToken } from '@/utils/memoryTrim';
 
-type ChaldeaGroupKey = keyof typeof chaldeaGroups;
-type ChaldeaSubGroupKey = ChaldeaGroupKey | 'voice';
+export function ChaldeaMirrorsSection({
+  values,
+  disabled,
+  defaultPerServiceOpen = false,
+  onToggleAll,
+  onToggleKey,
+}: {
+  values: ChaldeaSettings;
+  disabled?: boolean;
+  defaultPerServiceOpen?: boolean;
+  onToggleAll: (enabled: boolean) => void;
+  onToggleKey: (key: ChaldeaMirrorKey, enabled: boolean) => void;
+}) {
+  const { t } = useTranslation('fgaa');
+  const summary = getChaldeaMirrorSummary(values);
+  const masterSubtitle =
+    summary.mode === 'all'
+      ? t('chaldeaSettings.preferCnMirrorsAll', {
+          enabled: summary.enabledCount,
+          total: summary.totalCount,
+        })
+      : summary.mode === 'none'
+        ? t('chaldeaSettings.preferCnMirrorsNone', {
+            total: summary.totalCount,
+          })
+        : t('chaldeaSettings.preferCnMirrorsPartial', {
+            enabled: summary.enabledCount,
+            total: summary.totalCount,
+          });
 
-const groupIcons: Record<ChaldeaGroupKey, typeof CloudDownload> = {
-  updates: CloudDownload,
-  mirrors: Globe,
-  filters: Filter,
-  interaction: Hand,
-};
+  return (
+    <div className="space-y-3">
+      <SettingsSectionBlock
+        title={t('chaldeaSettings.mirrors')}
+        description={t('chaldeaSettings.mirrorsDetail')}
+      >
+        <SettingsSwitchRow
+          title={t('chaldeaSettings.preferCnMirrors')}
+          subtitle={masterSubtitle}
+          checked={summary.mode === 'all'}
+          disabled={disabled}
+          onChange={onToggleAll}
+        />
+        {summary.mode === 'partial' && (
+          <div
+            role="status"
+            className="flex items-start gap-2 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300"
+          >
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1 break-words">
+              {t('chaldeaSettings.mirrorsPartialNotice', {
+                enabled: summary.enabledCount,
+                total: summary.totalCount,
+              })}
+            </span>
+          </div>
+        )}
+      </SettingsSectionBlock>
+
+      <SettingsCollapsibleCard
+        title={t('chaldeaSettings.perServiceMirrors')}
+        subtitle={t('chaldeaSettings.perServiceMirrorsDetail', {
+          enabled: summary.enabledCount,
+          total: summary.totalCount,
+        })}
+        defaultOpen={defaultPerServiceOpen}
+      >
+        {chaldeaMirrorKeys.map((key) => (
+          <SettingsSwitchRow
+            key={key}
+            title={t(`chaldeaSettings.fields.${key}`)}
+            subtitle={t(`chaldeaSettings.fieldDescriptions.${key}`)}
+            checked={values[key]}
+            disabled={disabled}
+            onChange={(checked) => onToggleKey(key, checked)}
+          />
+        ))}
+      </SettingsCollapsibleCard>
+    </div>
+  );
+}
 
 export function ChaldeaSettingsPage({
   active,
@@ -58,12 +132,11 @@ export function ChaldeaSettingsPage({
 }) {
   void _embedded;
   const { t } = useTranslation('fgaa');
-  const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
   const [values, setValues] = useState<ChaldeaSettings>();
   const [status, setStatus] = useState('loading');
   const [attempt, setAttempt] = useState(0);
-  const [subGroup, setSubGroup] = useState<ChaldeaSubGroupKey | null>(null);
-  useSettingsNestedSubpage(subGroup !== null);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  useSettingsNestedSubpage(voiceOpen);
   const [voiceStatus, setVoiceStatus] = useState<VoiceAsrStatus | null>(null);
   const [accountStatus, setAccountStatus] = useState<ChaldeaAccountStatus>({ loggedIn: false });
   const [statusLoadError, setStatusLoadError] = useState<string | null>(null);
@@ -190,7 +263,7 @@ export function ChaldeaSettingsPage({
     />
   );
 
-  if (subGroup === 'voice') {
+  if (voiceOpen) {
     return (
       <SettingsPaneLayout>
         <SettingsSubpageHeader
@@ -198,45 +271,17 @@ export function ChaldeaSettingsPage({
           depth={2}
           title={t('chaldeaSettings.voice')}
           backLabel={t('globals.chaldea')}
-          onBack={() => setSubGroup(null)}
+          onBack={() => setVoiceOpen(false)}
         />
         <VoiceModelPanel
           embedded
           initialStatus={voiceStatus}
+          onOpenServantsWiki={() => {
+            setVoiceOpen(false);
+            useShellNavigationStore.getState().navigateToWikiTarget({ route: 'servants' });
+          }}
           onStatusChange={(next) => setVoiceStatus(next)}
         />
-      </SettingsPaneLayout>
-    );
-  }
-
-  if (subGroup && values) {
-    const keys = chaldeaGroups[subGroup];
-    return (
-      <SettingsPaneLayout footer={saveBar}>
-        <SettingsSubpageHeader
-          headerId="settings:chaldea-sub"
-          depth={2}
-          title={t(`chaldeaSettings.${subGroup}`)}
-          backLabel={t('globals.chaldea')}
-          onBack={() => setSubGroup(null)}
-        />
-        <SettingsSectionBlock
-          title={android ? undefined : t(`chaldeaSettings.${subGroup}`)}
-          description={t(`chaldeaSettings.${subGroup}Detail`)}
-        >
-          {keys.map((key) => (
-            <SettingsSwitchRow
-              key={key}
-              title={t(`chaldeaSettings.fields.${key}`)}
-              checked={values[key]}
-              disabled={status === 'saving' || status === 'loading'}
-              onChange={(checked) => {
-                setValues({ ...values, [key]: checked });
-                setStatus('dirty');
-              }}
-            />
-          ))}
-        </SettingsSectionBlock>
       </SettingsPaneLayout>
     );
   }
@@ -315,51 +360,20 @@ export function ChaldeaSettingsPage({
         </div>
       </SettingsSectionBlock>
 
+      {/* Active Network & Mirror Acceleration Controls (4 real mirrors) */}
       {values ? (
-        <SettingsSectionBlock title={t('chaldeaSettings.categoriesTitle')}>
-          <SettingsNavRow
-            id="chaldea-nav-account"
-            icon={UserCheck}
-            iconTone={accountStatus.loggedIn ? 'emerald' : 'accent'}
-            title={t('laplace.teams.connectAccount')}
-            subtitle={t('laplace.account.subtitle')}
-            badge={
-              accountStatus.loggedIn
-                ? accountStatus.username || t('chaldeaSettings.accountConnected')
-                : t('laplace.account.tab.login')
-            }
-            onClick={() => setAccountSyncOpen(true)}
-          />
-          <SettingsNavRow
-            id="chaldea-nav-voice"
-            icon={Volume2}
-            iconTone="accent"
-            title={t('chaldeaSettings.voice')}
-            subtitle={t('chaldeaSettings.voiceDetail')}
-            badge={
-              voiceStatus?.activeModelId
-                ? t(`voiceAsr.models.${voiceStatus.activeModelId}.title`)
-                : t('voiceAsr.status.notInstalled')
-            }
-            onClick={() => setSubGroup('voice')}
-          />
-          {(Object.keys(chaldeaGroups) as ChaldeaGroupKey[]).map((group) => {
-            const keys = chaldeaGroups[group];
-            const enabledCount = keys.filter((k) => values[k]).length;
-            return (
-              <SettingsNavRow
-                key={group}
-                id={`chaldea-nav-${group}`}
-                icon={groupIcons[group]}
-                iconTone={group === 'updates' ? 'accent' : group === 'mirrors' ? 'emerald' : 'slate'}
-                title={t(`chaldeaSettings.${group}`)}
-                subtitle={t(`chaldeaSettings.${group}Detail`)}
-                badge={`${enabledCount}/${keys.length}`}
-                onClick={() => setSubGroup(group)}
-              />
-            );
-          })}
-        </SettingsSectionBlock>
+        <ChaldeaMirrorsSection
+          values={values}
+          disabled={status === 'saving' || status === 'loading'}
+          onToggleAll={(enabled) => {
+            setValues(setAllChaldeaMirrors(values, enabled));
+            setStatus('dirty');
+          }}
+          onToggleKey={(key, checked) => {
+            setValues({ ...values, [key]: checked });
+            setStatus('dirty');
+          }}
+        />
       ) : (
         <div className="rounded-2xl border border-border bg-bg-secondary p-4 text-sm text-text-secondary space-y-2">
           {status === 'error' ? (
@@ -385,6 +399,37 @@ export function ChaldeaSettingsPage({
           )}
         </div>
       )}
+
+      {/* Account Sync & Local Voice Transcription */}
+      <SettingsSectionBlock title={t('chaldeaSettings.categoriesTitle')}>
+        <SettingsNavRow
+          id="chaldea-nav-account"
+          icon={UserCheck}
+          iconTone={accountStatus.loggedIn ? 'emerald' : 'accent'}
+          title={t('laplace.teams.connectAccount')}
+          subtitle={t('laplace.account.subtitle')}
+          badge={
+            accountStatus.loggedIn
+              ? accountStatus.username || t('chaldeaSettings.accountConnected')
+              : t('laplace.account.tab.login')
+          }
+          onClick={() => setAccountSyncOpen(true)}
+        />
+        <SettingsNavRow
+          id="chaldea-nav-voice"
+          icon={Volume2}
+          iconTone="accent"
+          title={t('chaldeaSettings.voice')}
+          subtitle={t('chaldeaSettings.voiceDetail')}
+          badge={
+            voiceStatus?.activeModelId
+              ? t(`voiceAsr.models.${voiceStatus.activeModelId}.title`)
+              : t('voiceAsr.status.notInstalled')
+          }
+          onClick={() => setVoiceOpen(true)}
+        />
+      </SettingsSectionBlock>
+
       {accountSyncOpen && (
         <ChaldeaAccountSyncModal
           onStatusChanged={setAccountStatus}

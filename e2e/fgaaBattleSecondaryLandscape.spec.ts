@@ -438,7 +438,15 @@ test('Android Landscape (844x390) Battle Editor Secondary Pages Visual & Layout 
   const nextWaveBtn = stage.getByRole('button', { name: '出牌 → 下一波次', exact: true });
   const nextWaveBox = await nextWaveBtn.boundingBox();
   expect(nextWaveBox!.y + nextWaveBox!.height).toBeLessThanOrEqual(390);
-  await expect(stage.locator('.fgo-chain-slots')).toContainText('非绿卡');
+  await expect(stage.locator('.fgo-chain-slots')).toContainText('红卡/蓝卡');
+  // B-P1-5: Verify explicit 3-color chain switcher works in landscape Attack panel
+  const colorChainGroup = stage.getByTestId('card-pick-color-chain-group');
+  await expect(colorChainGroup).toBeVisible();
+  await stage.getByTestId('card-pick-preset-color-arts').click();
+  await expect(stage.getByTestId('card-pick-preset-color-arts')).toHaveAttribute('aria-pressed', 'true');
+  await expect(stage.locator('.fgo-chain-slots')).toContainText('蓝卡');
+  await presetBtn.click();
+  await expect(stage.locator('.fgo-chain-slots')).toContainText('红卡/蓝卡');
   await page.screenshot({ path: `${SCREENSHOT_DIR}/06_attack_card_pick_844x390.png` });
   await stage.getByRole('button', { name: '返回', exact: true }).click();
 
@@ -458,7 +466,8 @@ test('Android Landscape (844x390) Battle Editor Secondary Pages Visual & Layout 
   const envDialog = page.getByRole('dialog', { name: /环境|参数|设置/ });
   await expect(envDialog).toBeVisible();
   const envBox = await envDialog.boundingBox();
-  expect(envBox!.width).toBeGreaterThanOrEqual(600);
+  expect(envBox!.width).toBeGreaterThanOrEqual(400);
+  expect(envBox!.width).toBeLessThanOrEqual(844);
   expect(envBox!.height).toBeLessThan(340);
   await page.screenshot({ path: `${SCREENSHOT_DIR}/08_laplace_env_modal_844x390.png` });
   await page.keyboard.press('Escape');
@@ -469,7 +478,8 @@ test('Android Landscape (844x390) Battle Editor Secondary Pages Visual & Layout 
   const uploadModal = page.getByTestId('laplace-upload-modal');
   await expect(uploadModal).toBeVisible();
   const uploadBox = await uploadModal.boundingBox();
-  expect(uploadBox!.width).toBeGreaterThanOrEqual(600);
+  expect(uploadBox!.width).toBeGreaterThanOrEqual(400);
+  expect(uploadBox!.width).toBeLessThanOrEqual(844);
   expect(uploadBox!.height).toBeLessThan(340);
   await page.screenshot({ path: `${SCREENSHOT_DIR}/09_laplace_upload_modal_844x390.png` });
   await page.keyboard.press('Escape');

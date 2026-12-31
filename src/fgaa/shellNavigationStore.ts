@@ -1,3 +1,4 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 
 export type ProductPage = 'chaldea' | 'automation' | 'battle' | 'assistant' | 'logs' | 'settings';
@@ -248,10 +249,28 @@ export const useShellNavigationStore = create<ShellNavigationState>((set) => ({
   openInAppWebViewer: (url, title) => {
     const trimmed = url.trim();
     if (!/^https?:\/\//i.test(trimmed)) return;
+    const cleanTitle = title?.trim() || undefined;
+    if (isTauri()) {
+      set({ drawerOpen: false });
+      void invoke('fgaa_open_in_app_web_viewer', {
+        url: trimmed,
+        title: cleanTitle ?? null,
+      }).catch(() => {
+        set({
+          inAppWebViewer: {
+            url: trimmed,
+            ...(cleanTitle ? { title: cleanTitle } : {}),
+            nonce: Date.now(),
+          },
+          drawerOpen: false,
+        });
+      });
+      return;
+    }
     set({
       inAppWebViewer: {
         url: trimmed,
-        ...(title?.trim() ? { title: title.trim() } : {}),
+        ...(cleanTitle ? { title: cleanTitle } : {}),
         nonce: Date.now(),
       },
       drawerOpen: false,

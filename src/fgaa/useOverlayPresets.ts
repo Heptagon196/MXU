@@ -21,8 +21,6 @@ import { onThemeApplied } from '@/themes';
 import { buildOverlayAppearance } from './overlayAppearance';
 import { collectOverlayPresetsWithReport } from './overlayPresets';
 import { collectOverlayLaunchersWithReport } from './overlayLaunchers';
-import { useNavigationCatalogStore } from './navigation/navigationCatalogStore';
-import type { NavigationCatalogSnapshot } from './navigation/types';
 import { fgaTaskOverride, normalizeFgaServerName, taskOptionKey } from './taskInterface';
 
 const DEFAULT_DEBOUNCE_MS = 120;
@@ -231,7 +229,6 @@ export interface OverlayPresetDeps {
   ownerId: string | null;
   activeServer: string;
   installedGames: readonly AndroidInstalledGame[];
-  navCatalogSnapshot: NavigationCatalogSnapshot | null;
 }
 
 /**
@@ -293,7 +290,6 @@ export function captureOverlayPresetDeps(prev?: OverlayPresetDeps | null): Overl
   const settingsState = useFgaaSettingsStore.getState();
   const connState = useAndroidConnectionStore.getState();
   const serverState = useAndroidServerStore.getState();
-  const navState = useNavigationCatalogStore.getState();
 
   const instances =
     prev && prev.rawInstances === appState.instances
@@ -322,7 +318,6 @@ export function captureOverlayPresetDeps(prev?: OverlayPresetDeps | null): Overl
     ownerId: effectiveOwnerId,
     activeServer: serverState.server,
     installedGames: serverState.installedGames,
-    navCatalogSnapshot: navState.snapshot,
   };
 }
 
@@ -377,7 +372,6 @@ export function areOverlayPresetDepsEqual(
     prev.globalsLoading === next.globalsLoading &&
     prev.ownerId === next.ownerId &&
     prev.activeServer === next.activeServer &&
-    prev.navCatalogSnapshot === next.navCatalogSnapshot &&
     areInstalledGamesEqual(prev.installedGames, next.installedGames) &&
     areInstanceProjectionsEqual(prev.instances, next.instances)
   );
@@ -604,7 +598,6 @@ export function useOverlayPresets() {
         params?: Record<string, string | number>,
       ) => i18n.t(key, { ns: 'fgaa', defaultValue: fallback, ...params });
 
-      const navCatalog = useNavigationCatalogStore.getState().snapshot;
       const snapshotForOverlayPreset = (
         task: SelectedTask,
         pi: ProjectInterface,
@@ -630,7 +623,6 @@ export function useOverlayPresets() {
               normalizeFgaServerName(cfgServerRaw) ?? normalizeFgaServerName(sourceResourceName);
             if (fallbackServer && fallbackServer !== activeServer) {
               const { values, serverOverrides } = snapshotGlobalsDocument();
-              const catalogRev = navCatalog?.catalogRev ?? 0;
               return fgaTaskOverride(
                 task,
                 pi,
@@ -638,8 +630,6 @@ export function useOverlayPresets() {
                 readyLibrary,
                 serverOverrides,
                 fallbackServer,
-                undefined,
-                catalogRev > 0 ? { navigation_catalog_rev: catalogRev } : undefined,
               );
             }
           }
@@ -656,7 +646,6 @@ export function useOverlayPresets() {
         {
           library: readyLibrary,
           activeServer,
-          navigationCatalog: navCatalog,
         },
       );
 
@@ -812,7 +801,6 @@ export function useOverlayPresets() {
       useFgaaSettingsStore.subscribe(handleStoreMutation),
       useAndroidConnectionStore.subscribe(handleStoreMutation),
       useAndroidServerStore.subscribe(handleStoreMutation),
-      useNavigationCatalogStore.subscribe(handleStoreMutation),
       onThemeApplied(updateAppearance),
     ];
     i18n.on('languageChanged', handleLanguageChange);

@@ -9,13 +9,39 @@ test('Desktop settings uses structured category rail with instant search', async
   const root = page.locator('#fgaa-page-settings');
   const nav = root.getByRole('navigation', { name: '设置', exact: true });
   await expect(nav).toBeVisible();
-  for (const label of ['FGA', 'AI 助手', 'Chaldea', '外观', '通用', '下载与更新', '网络与快捷工具', '关于']) {
+  const expectedTopCategories = ['FGA', 'AI 助手', 'Chaldea', '外观', '通用', '云端与协作', '下载与维护', '关于'];
+  await expect(nav.getByRole('button')).toHaveCount(expectedTopCategories.length);
+  for (const label of expectedTopCategories) {
     await expect(nav.getByRole('button', { name: label, exact: true })).toBeVisible();
   }
+
+  await nav.getByRole('button', { name: '云端与协作', exact: true }).click();
+  await expect(root.locator('#settings-sub-fgaa-sync')).toBeVisible();
+  await expect(root.locator('#settings-sub-fgaa-agent-console')).toBeVisible();
+  await expect(root.locator('#settings-sub-fgaa-ugc')).toBeVisible();
+
+  await nav.getByRole('button', { name: '下载与维护', exact: true }).click();
+  await expect(root.locator('#settings-sub-fgaa-navigation')).toBeVisible();
+  await expect(root.locator('#settings-sub-fgaa-privacy')).toBeVisible();
+  await expect(root.getByRole('button', { name: /高级网络（Web 服务）/ })).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
+  await expect(root.getByRole('button', { name: /调试/ }).first()).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
 
   await nav.getByRole('button', { name: 'FGA', exact: true }).click();
   await expect(root.getByText('战斗与停止条件')).toBeVisible();
   await expect(root.getByText('子分类与高级选项')).toBeVisible();
+  await expect(root.getByTestId('global-settings-expand-server-scope')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
+  await expect(
+    root.getByTestId('more-battle-preferences-card').getByRole('button', { name: /更多战斗偏好/ }),
+  ).toHaveAttribute('aria-expanded', 'false');
 
   await nav.getByRole('button', { name: 'Chaldea', exact: true }).click();
   await expect(root.getByText('原生图鉴数据缓存')).toBeVisible();
@@ -25,6 +51,10 @@ test('Desktop settings uses structured category rail with instant search', async
   await expect(nav.getByRole('button', { name: /微调/ }).first()).toBeVisible();
   await nav.getByRole('button', { name: /微调/ }).first().click();
   await expect(root.getByText('重置全部微调设置')).toBeVisible();
+  await expect(root.getByTestId('fine-tune-presets')).toBeVisible();
+  await expect(
+    root.getByTestId('fine-tune-custom-params-card').getByRole('button', { name: /自定义精细参数/ }),
+  ).toHaveAttribute('aria-expanded', 'false');
 
   await page.screenshot({ path: 'test-results/settings-layout-1360.png' });
 });
@@ -48,6 +78,10 @@ test('Mobile settings uses hierarchical drill-down hub and search', async ({ pag
   await expect(root.locator('#settings-cat-fgaa-fga')).toBeVisible();
   await expect(root.locator('#settings-cat-fgaa-ai')).toBeVisible();
   await expect(root.locator('#settings-cat-fgaa-chaldea')).toBeVisible();
+  await expect(root.locator('#settings-cat-fgaa-connect')).toBeVisible();
+  await expect(root.locator('#settings-cat-maintenance')).toBeVisible();
+  await expect(root.locator('#settings-cat-fgaa-navigation')).toHaveCount(0);
+  await expect(root.locator('#settings-cat-fgaa-agent-console')).toHaveCount(0);
 
   // Search jump into fine-tune nested subpage: strictly ONE topbar with Back + Reset action
   await root.locator('#fgaa-settings-search').fill('微调');

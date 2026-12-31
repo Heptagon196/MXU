@@ -7,6 +7,8 @@ import {
   ArrowDown,
   ArrowUp,
   BarChart3,
+  CheckSquare,
+  ChevronDown,
   Copy,
   Download,
   FlaskConical,
@@ -14,17 +16,20 @@ import {
   GitBranch,
   Globe,
   Layers,
+  MoreHorizontal,
   Package,
   Plus,
   Redo2,
   RefreshCw,
   Save,
+  Search,
   Share2,
   SlidersHorizontal,
   Sparkles,
   Trash2,
   Undo2,
   Upload,
+  X,
 } from 'lucide-react';
 import { SettingsStickySaveBar } from '@/components/settings/SettingsPrimitives';
 import { useAppStore } from '@/stores/appStore';
@@ -35,7 +40,7 @@ import { pickLocalizedEntityName } from './chaldea/wikiHelpers';
 import type { ChaldeaRegion } from './chaldeaConfig';
 import { summarizeConditionalBattle } from './conditionalBattleSummary';
 import { useShellNavigationStore } from './shellNavigationStore';
-import { BattleIdentity } from './BattleIdentity';
+import { formatSkillCommandSummary } from './BattleIdentity';
 import { exportFga, importFga } from './battleLibrary';
 import { useBattleStore } from './battleStore';
 import { enterSkillDisplay } from './skillDisplay';
@@ -50,15 +55,7 @@ import {
 } from './ugc/partySanitizer';
 import { ugcExportCollectionRepoBundle } from './ugc/ugcBridge';
 import type { BattleCollectionRecord, GitHubRepoRef, UgcRegion } from './ugc/types';
-import { PartyNavigationPanel } from './navigation/PartyNavigationPanel';
-import type { NavRegion } from './navigation/types';
 import { ModalDialog } from '@/components/ui/Modal';
-
-const LazyNavigationAuthoringModal = lazy(() =>
-  import('./navigation/NavigationAuthoringModal').then((m) => ({
-    default: m.NavigationAuthoringModal,
-  })),
-);
 
 const LazySkillEditor = lazy(() =>
   import('./SkillEditor').then((m) => ({ default: m.SkillEditor })),
@@ -90,7 +87,29 @@ const LazyParetoComparisonModal = lazy(() =>
 const button = formButtonClass;
 const serverOrder = ['', 'En', 'En BFGO', 'Jp', 'Jp BFGO', 'Cn', 'Tw', 'Kr'];
 
-export function BattleLibraryPage({ active: _active = true }: { active?: boolean }) {
+export type BattleLibraryOpenMenu =
+  | 'acquire'
+  | 'listMore'
+  | 'detailMore'
+  | 'collectionMore'
+  | null;
+
+const menuPanelClass =
+  'mxu-overlay-surface absolute right-0 top-full z-30 mt-1.5 rounded-xl border border-border bg-bg-secondary p-1.5 shadow-lg';
+
+const menuItemClass =
+  'flex min-h-[40px] w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-text-primary transition-colors enabled:hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45';
+
+const destructiveMenuItemClass =
+  'flex min-h-[40px] w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-error transition-colors enabled:hover:bg-error/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45';
+
+export function BattleLibraryPage({
+  active: _active = true,
+  initialOpenMenu = null,
+}: {
+  active?: boolean;
+  initialOpenMenu?: BattleLibraryOpenMenu;
+}) {
   const { t, i18n } = useTranslation('fgaa');
   const wikiIndex = useChaldeaDataStore((s) => s.wikiIndex);
   const [chaldeaTeamsOpen, setChaldeaTeamsOpen] = useState(false);
@@ -101,6 +120,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
   const battleDrawerSlot = useShellNavigationStore((s) => s.battleDrawerSlot);
   const drawerOpen = useShellNavigationStore((s) => s.drawerOpen);
   const setShellPage = useShellNavigationStore((s) => s.setPage);
+  const setDrawerOpen = useShellNavigationStore((s) => s.setDrawerOpen);
   const closeGlobalDrawer = useShellNavigationStore((s) => s.closeDrawer);
   const instances = useAppStore((s) => s.instances);
   const activeInstanceId = useAppStore((s) => s.activeInstanceId);
@@ -123,6 +143,48 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
   const [selecting, setSelecting] = useState(false);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [serverFilter, setServerFilter] = useState<string | null>(null);
+  const [listSearch, setListSearch] = useState('');
+  const [openMenu, setOpenMenu] = useState<BattleLibraryOpenMenu>(initialOpenMenu);
+  const listMenuBarRef = useRef<HTMLDivElement>(null);
+  const detailMoreRef = useRef<HTMLDivElement>(null);
+  const collectionMoreRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const activeContainer =
+      openMenu === 'acquire' || openMenu === 'listMore'
+        ? listMenuBarRef.current
+        : openMenu === 'detailMore'
+          ? detailMoreRef.current
+          : collectionMoreRef.current;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (activeContainer && event.target instanceof Node && activeContainer.contains(event.target)) {
+        return;
+      }
+      setOpenMenu(null);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpenMenu(null);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [openMenu]);
+
+  useEffect(() => {
+    if (android && !drawerOpen) {
+      setOpenMenu((current) =>
+        current === 'acquire' || current === 'listMore' ? null : current,
+      );
+    }
+  }, [android, drawerOpen]);
 
   // Phase 3 UGC collections, repo subscriptions, and plaza states
   const collectionsState = useBattleCollectionsStore();
@@ -135,26 +197,17 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
   const [deletingCollection, setDeletingCollection] = useState<BattleCollectionRecord | null>(null);
   const [repoModalState, setRepoModalState] = useState<{
     mode: 'subscribe' | 'update';
-    kind?: 'party_collection' | 'navigation_pack_collection';
     initialUrl?: string;
-    initialQuestKeyFilter?: string | null;
     discussionUrl?: string | null;
     collectionId?: string;
   } | null>(null);
   const [plazaState, setPlazaState] = useState<{
-    kind: 'party' | 'navigation';
+    kind: 'party';
     tab: 'browse' | 'publish';
     sharePartyId?: string;
     shareCollectionId?: string;
     initialQuery?: string;
-    initialQuestKey?: string | null;
     initialRegion?: UgcRegion | null;
-    initialPublishNavFilePath?: string | null;
-  } | null>(null);
-  const [navAuthoringState, setNavAuthoringState] = useState<{
-    entryMode: 'current_party' | 'chapter_batch';
-    questKey?: string;
-    region: NavRegion;
   } | null>(null);
 
   useEffect(() => {
@@ -197,9 +250,19 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
   const servers = [...new Set(sortedEntries.map(serverOf))];
   const activeServer =
     serverFilter !== null && servers.includes(serverFilter) ? serverFilter : null;
-  const visibleEntries = sortedEntries.filter(
-    (entry) => activeServer === null || serverOf(entry) === activeServer,
-  );
+  const trimmedListSearch = listSearch.trim().toLowerCase();
+  const visibleEntries = sortedEntries.filter((entry) => {
+    if (activeServer !== null && serverOf(entry) !== activeServer) return false;
+    if (!trimmedListSearch) return true;
+    const nameText = String(entry.data.autoskill_name ?? '').toLowerCase();
+    const notesText = String(entry.data.autoskill_notes ?? '').toLowerCase();
+    const cmdText = String(entry.data.autoskill_cmd ?? '').toLowerCase();
+    return (
+      nameText.includes(trimmedListSearch) ||
+      notesText.includes(trimmedListSearch) ||
+      cmdText.includes(trimmedListSearch)
+    );
+  });
   const allVisibleChecked =
     visibleEntries.length > 0 && visibleEntries.every((entry) => checkedIds.includes(entry.id));
   const serverLabel = (server: string) =>
@@ -366,96 +429,274 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
   };
 
   const closeDrawerThenOpen = (openModal: () => void) => {
+    setOpenMenu(null);
     if (android) {
       closeGlobalDrawer();
     }
     openModal();
   };
 
-  const managementActions = <>
-        <button
-          type="button"
-          className={button}
-          disabled={state.blocked}
-          onClick={() => {
-            state.add(createDefaultBattleConfig());
-            if (android) {
-              setShellPage('battle');
-              closeGlobalDrawer();
-            }
-          }}
-        >
-          <Plus size={15} />
-          {t('new')}
-        </button>
-        <button
-          type="button"
-          className={button}
-          disabled={state.blocked || importing}
-          onClick={() => {
-            if (android) {
-              setShellPage('battle');
-              closeGlobalDrawer();
-            }
-            fileInput.current?.click();
-          }}
-        >
-          <Upload size={15} />
-          {t('import')}
-        </button>
-        <button
-          type="button"
-          data-testid="battle-library-search-chaldea-teams-btn"
-          className={button}
-          onClick={() => closeDrawerThenOpen(() => setChaldeaTeamsOpen(true))}
-        >
-          <FlaskConical size={15} />
-          <span>{t('laplace.teams.title')}</span>
-        </button>
-        <button
-          type="button"
-          data-testid="battle-library-pareto-btn"
-          className={button}
-          onClick={() => closeDrawerThenOpen(() => setParetoOpen(true))}
-        >
-          <BarChart3 size={15} />
-          <span>{t('telemetry.pareto.buttonLabel')}</span>
-        </button>
-  </>;
   const navigation = (
-        <aside className={android ? "p-2" : "max-h-48 sm:max-h-none sm:w-64 shrink-0 overflow-y-auto border-b sm:border-b-0 sm:border-r border-border p-2"}>
-          <div className={android ? "mb-2 grid grid-cols-2 gap-1.5" : "mb-2 flex flex-wrap gap-2"}>
-            {android && managementActions}
+        <aside
+          className={
+            android
+              ? 'p-2'
+              : 'max-h-48 shrink-0 overflow-y-auto border-b border-border/80 bg-bg-secondary/50 p-2.5 sm:max-h-none sm:w-72 sm:border-b-0 sm:border-r'
+          }
+        >
+          {/* Converged List Top Action Bar: 2 primary entries (New + Import/Get) + compact More (...) menu */}
+          <div
+            ref={listMenuBarRef}
+            data-testid="battle-library-list-actions"
+            className="relative mb-2 flex items-center gap-1.5"
+          >
             <button
               type="button"
-              className={button}
-              disabled={
-                exporting ||
-                state.blocked ||
-                !(selecting ? checkedEntries.length : state.library.entries.length)
-              }
-              onClick={exportBatch}
-            >
-              <Download size={15} />
-              {t(selecting ? 'exportSelectedBattles' : 'exportAllBattles')}
-            </button>
-            <button
-              type="button"
-              className={button}
-              disabled={!state.library.entries.length}
-              aria-pressed={selecting}
+              data-testid="battle-library-new-btn"
+              className="accent-action inline-flex min-h-[40px] sm:min-h-[36px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-transparent px-3 py-1.5 text-xs font-semibold shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg-primary disabled:cursor-not-allowed disabled:opacity-60"
+              disabled={state.blocked}
               onClick={() => {
-                setSelecting(!selecting);
-                setCheckedIds([]);
+                setOpenMenu(null);
+                state.add(createDefaultBattleConfig());
+                if (android) {
+                  setShellPage('battle');
+                  closeGlobalDrawer();
+                }
               }}
             >
-              {t(selecting ? 'finishBattleSelection' : 'selectBattles')}
+              <Plus size={15} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">{t('new')}</span>
             </button>
-            {selecting && (
-              <>
+            <button
+              type="button"
+              data-testid="battle-library-acquire-btn"
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'acquire'}
+              aria-label={t('battleLibraryMenu.importAndGetAria')}
+              className={`inline-flex min-h-[40px] sm:min-h-[36px] min-w-0 flex-1 items-center justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                openMenu === 'acquire'
+                  ? 'border-accent/50 bg-accent/12 text-accent'
+                  : 'border-transparent bg-bg-tertiary/75 text-text-primary hover:bg-bg-hover'
+              }`}
+              onClick={() => setOpenMenu((m) => (m === 'acquire' ? null : 'acquire'))}
+            >
+              <Upload size={14} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">{t('battleLibraryMenu.importAndGet')}</span>
+              <ChevronDown size={13} className="shrink-0 opacity-70" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-testid="battle-library-list-more-btn"
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'listMore'}
+              aria-label={t('battleLibraryMenu.listMoreAria')}
+              title={t('battleLibraryMenu.listMoreAria')}
+              className={`inline-flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                openMenu === 'listMore' || selecting
+                  ? 'border-accent/50 bg-accent/12 text-accent'
+                  : 'border-transparent bg-bg-tertiary/75 text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+              }`}
+              onClick={() => setOpenMenu((m) => (m === 'listMore' ? null : 'listMore'))}
+            >
+              <MoreHorizontal size={16} aria-hidden="true" />
+            </button>
+
+            {openMenu === 'acquire' && (
+              <div
+                role="menu"
+                aria-label={t('battleLibraryMenu.importAndGetAria')}
+                data-testid="battle-library-acquire-menu"
+                className="mxu-overlay-surface absolute inset-x-0 top-full z-30 mt-1.5 rounded-xl border border-border bg-bg-secondary p-1.5 shadow-lg"
+              >
                 <button
                   type="button"
-                  className={button}
+                  role="menuitem"
+                  data-testid="battle-library-import-local-btn"
+                  disabled={state.blocked || importing}
+                  className={menuItemClass}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    if (android) {
+                      setShellPage('battle');
+                      closeGlobalDrawer();
+                    }
+                    fileInput.current?.click();
+                  }}
+                >
+                  <Upload size={15} className="shrink-0 text-text-secondary" aria-hidden="true" />
+                  <span className="truncate">{t('battleLibraryMenu.importLocal')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="battle-library-plaza-btn"
+                  className={menuItemClass}
+                  onClick={() =>
+                    closeDrawerThenOpen(() => setPlazaState({ kind: 'party', tab: 'browse' }))
+                  }
+                >
+                  <Globe size={15} className="shrink-0 text-accent" aria-hidden="true" />
+                  <span className="truncate">{t('ugc.collections.communityPlaza')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="battle-library-search-chaldea-teams-btn"
+                  className={menuItemClass}
+                  onClick={() => closeDrawerThenOpen(() => setChaldeaTeamsOpen(true))}
+                >
+                  <FlaskConical size={15} className="shrink-0 text-accent" aria-hidden="true" />
+                  <span className="truncate">{t('laplace.teams.title')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="battle-library-subscribe-repo-btn"
+                  className={menuItemClass}
+                  onClick={() => closeDrawerThenOpen(() => setRepoModalState({ mode: 'subscribe' }))}
+                >
+                  <GitBranch size={15} className="shrink-0 text-text-secondary" aria-hidden="true" />
+                  <span className="truncate">{t('ugc.collections.subscribeRepo')}</span>
+                </button>
+              </div>
+            )}
+
+            {openMenu === 'listMore' && (
+              <div
+                role="menu"
+                aria-label={t('battleLibraryMenu.listMoreAria')}
+                data-testid="battle-library-list-more-menu"
+                className="mxu-overlay-surface absolute inset-x-0 top-full z-30 mt-1.5 rounded-xl border border-border bg-bg-secondary p-1.5 shadow-lg"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="battle-library-select-mode-btn"
+                  disabled={!state.library.entries.length}
+                  className={menuItemClass}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    setSelecting(!selecting);
+                    setCheckedIds([]);
+                  }}
+                >
+                  <CheckSquare size={15} className="shrink-0 text-text-secondary" aria-hidden="true" />
+                  <span className="truncate">
+                    {t(selecting ? 'finishBattleSelection' : 'selectBattles')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="battle-library-export-all-btn"
+                  disabled={
+                    exporting ||
+                    state.blocked ||
+                    !(selecting ? checkedEntries.length : state.library.entries.length)
+                  }
+                  className={menuItemClass}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    void exportBatch();
+                  }}
+                >
+                  <Download size={15} className="shrink-0 text-text-secondary" aria-hidden="true" />
+                  <span className="truncate">
+                    {t(selecting ? 'exportSelectedBattles' : 'exportAllBattles')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="battle-library-new-collection-btn"
+                  className={menuItemClass}
+                  onClick={() =>
+                    closeDrawerThenOpen(() => {
+                      setNewCollectionName('');
+                      setNewCollectionDesc('');
+                      setShowCreateCollection(true);
+                    })
+                  }
+                >
+                  <FolderPlus size={15} className="shrink-0 text-text-secondary" aria-hidden="true" />
+                  <span className="truncate">
+                    {selecting && checkedIds.length > 0
+                      ? t('ugc.collections.createFromSelected', { count: checkedIds.length })
+                      : t('ugc.collections.newCollection')}
+                  </span>
+                </button>
+                {activeCollection && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="battle-library-manage-collection-btn"
+                    className={menuItemClass}
+                    onClick={() =>
+                      closeDrawerThenOpen(() => setManagingCollectionId(activeCollection.id))
+                    }
+                  >
+                    <SlidersHorizontal
+                      size={15}
+                      className="shrink-0 text-text-secondary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{t('ugc.collections.manageMembers')}</span>
+                  </button>
+                )}
+                {subscribedCollections.length > 0 && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="battle-library-check-updates-btn"
+                    className={menuItemClass}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      void collectionsState.checkAllSubscriptionUpdates();
+                    }}
+                  >
+                    <RefreshCw size={15} className="shrink-0 text-text-secondary" aria-hidden="true" />
+                    <span className="truncate">{t('ugc.collections.checkAllUpdates')}</span>
+                  </button>
+                )}
+                <div className="my-1 border-t border-border" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="battle-library-pareto-btn"
+                  className={menuItemClass}
+                  onClick={() => closeDrawerThenOpen(() => setParetoOpen(true))}
+                >
+                  <BarChart3 size={15} className="shrink-0 text-accent" aria-hidden="true" />
+                  <span className="truncate">{t('telemetry.pareto.buttonLabel')}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {selecting && (
+            <div
+              data-testid="battle-library-batch-bar"
+              className="mb-2 space-y-1.5 rounded-xl border border-accent/35 bg-accent/8 p-2 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-text-primary">
+                  {t('battleLibraryMenu.batchModeTitle', { count: checkedEntries.length })}
+                </span>
+                <button
+                  type="button"
+                  className="inline-flex min-h-[32px] items-center rounded-lg px-2 text-xs font-medium text-accent hover:bg-bg-hover"
+                  onClick={() => {
+                    setSelecting(false);
+                    setCheckedIds([]);
+                  }}
+                >
+                  {t('finishBattleSelection')}
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  className={`${button} min-h-[36px] px-2.5 py-1 text-xs`}
                   onClick={() =>
                     setCheckedIds((ids) =>
                       allVisibleChecked
@@ -476,7 +717,32 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                 </button>
                 <button
                   type="button"
-                  className={button}
+                  className={`${button} min-h-[36px] px-2.5 py-1 text-xs`}
+                  disabled={exporting || state.blocked || !checkedEntries.length}
+                  onClick={exportBatch}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  {t('exportSelectedBattles')}
+                </button>
+                {checkedIds.length > 0 && (
+                  <button
+                    type="button"
+                    className={`${button} min-h-[36px] px-2.5 py-1 text-xs`}
+                    onClick={() =>
+                      closeDrawerThenOpen(() => {
+                        setNewCollectionName('');
+                        setNewCollectionDesc('');
+                        setShowCreateCollection(true);
+                      })
+                    }
+                  >
+                    <FolderPlus size={13} aria-hidden="true" />
+                    {t('ugc.collections.createFromSelected', { count: checkedIds.length })}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-error/30 bg-bg-secondary px-2.5 py-1 text-xs font-medium text-error transition-colors enabled:hover:bg-error/10 disabled:cursor-not-allowed disabled:opacity-50"
                   disabled={
                     !checkedEntries.length || state.blocked || state.loading || state.saving
                   }
@@ -491,52 +757,47 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     )
                   }
                 >
+                  <Trash2 size={13} aria-hidden="true" />
                   {t('deleteSelectedBattles', { count: checkedEntries.length })}
                 </button>
-              </>
-            )}
-          </div>
-          {/* Phase 3: UGC Collections & Plaza Strip */}
-          <div className="mb-2 space-y-1.5 border-b border-border pb-2">
-            <div className={android ? "grid grid-cols-2 gap-1.5" : "flex flex-wrap gap-1"}>
-              <button
-                type="button"
-                className={`${button} text-xs ${android ? 'justify-center' : ''}`}
-                onClick={() =>
-                  closeDrawerThenOpen(() => {
-                    setNewCollectionName('');
-                    setNewCollectionDesc('');
-                    setShowCreateCollection(true);
-                  })
-                }
-              >
-                <FolderPlus size={13} />
-                <span>
-                  {selecting && checkedIds.length > 0
-                    ? t('ugc.collections.createFromSelected', { count: checkedIds.length })
-                    : t('ugc.collections.newCollection')}
-                </span>
-              </button>
-              <button
-                type="button"
-                className={`${button} text-xs ${android ? 'justify-center' : ''}`}
-                onClick={() => closeDrawerThenOpen(() => setRepoModalState({ mode: 'subscribe' }))}
-              >
-                <GitBranch size={13} />
-                <span>{t('ugc.collections.subscribeRepo')}</span>
-              </button>
-              <button
-                type="button"
-                className={`${button} text-xs ${android ? 'col-span-2 justify-center' : ''}`}
-                onClick={() =>
-                  closeDrawerThenOpen(() => setPlazaState({ kind: 'party', tab: 'browse' }))
-                }
-              >
-                <Globe size={13} />
-                <span>{t('ugc.collections.communityPlaza')}</span>
-              </button>
+              </div>
             </div>
-            {(localCollections.length > 0 || subscribedCollections.length > 0) && (
+          )}
+
+          {/* In-List Quick Search (shown when 2+ configs exist) */}
+          {state.library.entries.length >= 2 && (
+            <div className="relative mb-2">
+              <Search
+                size={13}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted"
+              />
+              <input
+                type="text"
+                inputMode="search"
+                data-testid="battle-library-search-input"
+                value={listSearch}
+                onChange={(e) => setListSearch(e.target.value)}
+                placeholder={t('battleDetail.searchConfigsPlaceholder')}
+                aria-label={t('battleDetail.searchConfigsPlaceholder')}
+                className="h-9 w-full rounded-xl border border-transparent bg-bg-tertiary/70 pl-8 pr-7 text-xs text-text-primary placeholder:text-text-muted transition focus:border-accent/55 focus:bg-bg-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+              {listSearch && (
+                <button
+                  type="button"
+                  aria-label={t('wiki.actions.clearSearch', '清空搜索')}
+                  onClick={() => setListSearch('')}
+                  className="absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-text-muted hover:text-text-primary"
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Collection Filter Strip (only shown when collections exist, keeping drawer首屏 focused on the list) */}
+          {(localCollections.length > 0 || subscribedCollections.length > 0) && (
+            <div className="mb-2 border-b border-border/65 pb-2">
               <div
                 role="group"
                 aria-label={t('battleLibrary.collectionFilterAria')}
@@ -546,7 +807,11 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                   type="button"
                   aria-pressed={activeCollection === null}
                   onClick={() => collectionsState.setActiveCollectionId(null)}
-                  className={`${button} text-xs ${activeCollection === null ? 'bg-bg-active text-accent' : ''}`}
+                  className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors ${
+                    activeCollection === null
+                      ? 'accent-action shadow-xs'
+                      : 'bg-bg-tertiary/65 text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                  }`}
                 >
                   {t('ugc.collections.allBattles')} ({state.library.entries.length})
                 </button>
@@ -556,10 +821,14 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     type="button"
                     aria-pressed={activeCollection?.id === col.id}
                     onClick={() => collectionsState.setActiveCollectionId(col.id)}
-                    className={`${button} text-xs ${activeCollection?.id === col.id ? 'bg-bg-active text-accent' : ''}`}
+                    className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors ${
+                      activeCollection?.id === col.id
+                        ? 'accent-action shadow-xs'
+                        : 'bg-bg-tertiary/65 text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                    }`}
                   >
                     <span className="max-w-[110px] truncate">{col.name}</span>
-                    <span className="text-[10px] opacity-70">({col.entryIds.length})</span>
+                    <span className="text-[10px] opacity-75">({col.entryIds.length})</span>
                   </button>
                 ))}
                 {subscribedCollections.map((col) => {
@@ -570,11 +839,18 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                       type="button"
                       aria-pressed={activeCollection?.id === col.id}
                       onClick={() => collectionsState.setActiveCollectionId(col.id)}
-                      className={`${button} text-xs ${activeCollection?.id === col.id ? 'bg-bg-active text-accent' : ''}`}
+                      className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors ${
+                        activeCollection?.id === col.id
+                          ? 'accent-action shadow-xs'
+                          : 'bg-bg-tertiary/65 text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                      }`}
                     >
-                      <GitBranch size={11} className="shrink-0 text-accent" />
+                      <GitBranch
+                        size={11}
+                        className={activeCollection?.id === col.id ? 'shrink-0' : 'shrink-0 text-accent'}
+                      />
                       <span className="max-w-[110px] truncate">{col.name}</span>
-                      <span className="text-[10px] opacity-70">({col.entryIds.length})</span>
+                      <span className="text-[10px] opacity-75">({col.entryIds.length})</span>
                       {hasUpd && (
                         <span
                           aria-label={t('ugc.collections.hasUpdates')}
@@ -587,7 +863,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                 {subscribedCollections.length > 0 && (
                   <button
                     type="button"
-                    className={`${button} text-xs`}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-bg-tertiary/65 text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
                     onClick={() => void collectionsState.checkAllSubscriptionUpdates()}
                     aria-label={t('ugc.collections.checkAllUpdates')}
                     title={t('ugc.collections.checkAllUpdates')}
@@ -596,19 +872,23 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                   </button>
                 )}
               </div>
-            )}
-          </div>
+            </div>
+          )}
           {servers.some(Boolean) && (
             <div
               role="group"
               aria-label={t('battleServerFilter')}
-              className="mb-2 flex gap-1 overflow-x-auto pb-1"
+              className="fgaa-no-scrollbar mb-2 flex gap-1 overflow-x-auto pb-0.5"
             >
               {[null, ...servers.filter(Boolean)].map((server) => (
                 <button
                   type="button"
                   key={server ?? 'all'}
-                  className={`${button} shrink-0 ${activeServer === server ? 'bg-bg-active text-accent' : ''}`}
+                  className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                    activeServer === server
+                      ? 'accent-action shadow-xs'
+                      : 'bg-bg-tertiary/65 text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                  }`}
                   aria-pressed={activeServer === server}
                   onClick={() => setServerFilter(server)}
                 >
@@ -628,25 +908,31 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
             const hasCondIssues = cond.errorCount > 0 || cond.liveUnsupportedCount > 0;
             const rawCommand = String(entry.data.autoskill_cmd ?? '');
             const hasCommand = rawCommand.trim().length > 0;
-            const subtitleText = hasCommand
-              ? rawCommand
-              : hasCondTurns
-                ? cond.hasFlowControl
-                  ? t('conditionalBattle.badgeSummary', {
-                      turns: cond.turnCount,
-                      branches: cond.branchCount,
-                    })
-                  : cond.hasCardPick
-                    ? `${t('conditionalBattle.badgeTurns', { count: cond.turnCount })} · ${t('conditionalBattle.library.cardPickBadge', { count: cond.totalCardPicks })}`
-                    : t('conditionalBattle.library.unifiedSummary')
-                : t('noCommand');
+            const readableCmdSummary = hasCommand ? formatSkillCommandSummary(rawCommand, t) : null;
+            const subtitleText = readableCmdSummary
+              ? readableCmdSummary
+              : hasCommand
+                ? rawCommand
+                : hasCondTurns
+                  ? cond.hasFlowControl
+                    ? t('conditionalBattle.badgeSummary', {
+                        turns: cond.turnCount,
+                        branches: cond.branchCount,
+                      })
+                    : cond.hasCardPick
+                      ? `${t('conditionalBattle.badgeTurns', { count: cond.turnCount })} · ${t('conditionalBattle.library.cardPickBadge', { count: cond.totalCardPicks })}`
+                      : t('conditionalBattle.library.unifiedSummary')
+                  : t('noCommand');
             const CondBadgeIcon = !cond.hasFlowControl && cond.hasCardPick ? Layers : GitBranch;
+            const isActiveItem = selecting
+              ? checkedIds.includes(entry.id)
+              : entry.id === state.selectedId;
             return (
               <Fragment key={entry.id}>
                 {activeServer === null &&
                   servers.length > 1 &&
                   (index === 0 || serverOf(visibleEntries[index - 1]) !== serverOf(entry)) && (
-                    <h2 className="sticky top-0 z-10 bg-bg-secondary px-3 py-2 text-xs font-semibold text-text-secondary">
+                    <h2 className="sticky top-0 z-10 bg-bg-secondary/95 px-2.5 py-1.5 text-[11px] font-semibold text-text-muted backdrop-blur-xs">
                       {serverLabel(serverOf(entry))}
                     </h2>
                   )}
@@ -677,10 +963,12 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                           )
                         : (state.select(entry.id), android && setShellPage('battle'), closeGlobalDrawer())
                     }
-                    aria-pressed={
-                      selecting ? checkedIds.includes(entry.id) : entry.id === state.selectedId
-                    }
-                    className={`mb-1 min-w-0 flex-1 w-full rounded-md px-3 py-3 text-left text-sm ${(selecting ? checkedIds.includes(entry.id) : entry.id === state.selectedId) ? 'bg-bg-active text-accent' : 'hover:bg-bg-hover'}`}
+                    aria-pressed={isActiveItem}
+                    className={`mb-1 min-w-0 flex-1 w-full rounded-xl px-3 py-2.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      isActiveItem
+                        ? 'bg-accent/12 font-semibold text-accent ring-1 ring-accent/35'
+                        : 'text-text-primary hover:bg-bg-hover/80'
+                    }`}
                   >
                     <span className="flex min-w-0 items-center justify-between gap-1.5">
                       <span className="min-w-0 truncate">
@@ -700,7 +988,9 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                       )}
                     </span>
                     <span
-                      className={`mt-1 block truncate text-text-muted ${hasCommand ? 'font-mono text-[10px]' : 'text-[11px]'}`}
+                      className={`mt-1 block truncate text-text-muted ${
+                        !readableCmdSummary && hasCommand ? 'font-mono text-[10px]' : 'text-[11px]'
+                      }`}
                     >
                       {subtitleText}
                     </span>
@@ -747,8 +1037,16 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
         </Suspense>
       )}
       {!android && (
-        <header className="flex flex-wrap items-center gap-2 border-b border-border bg-bg-secondary/60 px-4 py-2.5">
-          <h1 className="mr-auto text-base font-semibold">{t('battle')}</h1>
+        <header
+          data-testid="battle-library-desktop-header"
+          className="flex flex-wrap items-center gap-2 border-b border-border/75 bg-bg-secondary/45 px-4 py-2"
+        >
+          <div className="mr-auto flex items-center gap-2">
+            <h1 className="text-sm font-semibold text-text-primary">{t('battle')}</h1>
+            <span className="rounded-full bg-bg-tertiary px-2 py-0.5 font-mono text-[11px] font-medium text-text-secondary tabular-nums">
+              {state.library.entries.length}
+            </span>
+          </div>
           <span className="text-xs text-text-muted" role="status">
             {t(
               state.loading
@@ -758,7 +1056,6 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                   : 'saved',
             )}
           </span>
-          {managementActions}
           <button
             type="button"
             className={primaryButtonClass}
@@ -859,11 +1156,14 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
         </div>
       )}
       {activeCollection && (
-        <div className="mx-4 mt-2 rounded-xl border border-border bg-bg-secondary px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div
+          data-testid="battle-library-collection-banner"
+          className="mx-4 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg-secondary px-3.5 py-2.5 text-xs"
+        >
           <div className="min-w-0 flex-1 space-y-0.5">
             <div className="flex flex-wrap items-center gap-1.5 font-semibold text-text-primary">
               {activeCollection.kind === 'github_repo_subscription' && (
-                <GitBranch size={13} className="text-accent shrink-0" />
+                <GitBranch size={13} className="shrink-0 text-accent" />
               )}
               <span>{activeCollection.name}</span>
               <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] font-normal text-text-secondary">
@@ -871,21 +1171,21 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
               </span>
             </div>
             {activeCollection.description && (
-              <div className="text-text-secondary truncate">{activeCollection.description}</div>
+              <div className="truncate text-text-secondary">{activeCollection.description}</div>
             )}
             {activeCollection.originUrl && (
-              <div className="text-[11px] text-text-muted truncate">
+              <div className="truncate text-[11px] text-text-muted">
                 {t('ugc.collections.originReadonly')}：{activeCollection.originUrl}
               </div>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             {activeCollection.kind === 'github_repo_subscription' && (
               <button
                 type="button"
                 disabled={Boolean(collectionsState.checkingIds[activeCollection.id])}
                 onClick={() => void handleCheckSubscriptionUpdate(activeCollection.id)}
-                className={primaryButtonClass}
+                className="accent-action inline-flex min-h-[40px] sm:min-h-[34px] items-center justify-center gap-1.5 rounded-xl border border-transparent px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <RefreshCw
                   size={13}
@@ -898,46 +1198,98 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
             )}
             <button
               type="button"
-              className={button}
+              className="inline-flex min-h-[40px] sm:min-h-[34px] items-center justify-center gap-1.5 rounded-xl border border-border bg-bg-primary px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               onClick={() => setManagingCollectionId(activeCollection.id)}
             >
-              <SlidersHorizontal size={13} />
+              <SlidersHorizontal size={13} aria-hidden="true" />
               <span>{t('ugc.collections.manageMembers')}</span>
             </button>
-            <button
-              type="button"
-              className={button}
-              onClick={() => void exportCollectionArchiveFile(activeCollection)}
-            >
-              <Download size={13} />
-              <span>{t('ugc.collections.exportArchive')}</span>
-            </button>
-            <button
-              type="button"
-              className={button}
-              onClick={() => void exportCollectionRepoBundle(activeCollection)}
-            >
-              <Package size={13} />
-              <span>{t('ugc.collections.exportRepoBundle')}</span>
-            </button>
-            <button
-              type="button"
-              className={button}
-              onClick={() =>
-                setPlazaState({ kind: 'party', tab: 'publish', shareCollectionId: activeCollection.id })
-              }
-            >
-              <Share2 size={13} />
-              <span>{t('ugc.collections.shareCollection')}</span>
-            </button>
-            <button
-              type="button"
-              className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1 rounded-lg border border-error/30 px-2.5 py-1 text-xs text-error hover:bg-error/10"
-              onClick={() => setDeletingCollection(activeCollection)}
-            >
-              <Trash2 size={13} />
-              <span>{t('ugc.collections.deleteCollection')}</span>
-            </button>
+            <div ref={collectionMoreRef} className="relative">
+              <button
+                type="button"
+                data-testid="battle-library-collection-more-btn"
+                aria-haspopup="menu"
+                aria-expanded={openMenu === 'collectionMore'}
+                aria-label={t('battleLibraryMenu.collectionMoreAria')}
+                title={t('battleLibraryMenu.collectionMoreAria')}
+                className={`inline-flex h-10 w-10 sm:h-[34px] sm:w-[34px] items-center justify-center rounded-xl border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  openMenu === 'collectionMore'
+                    ? 'border-accent bg-accent/12 text-accent'
+                    : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                }`}
+                onClick={() =>
+                  setOpenMenu((m) => (m === 'collectionMore' ? null : 'collectionMore'))
+                }
+              >
+                <MoreHorizontal size={16} aria-hidden="true" />
+              </button>
+              {openMenu === 'collectionMore' && (
+                <div
+                  role="menu"
+                  aria-label={t('battleLibraryMenu.collectionMoreAria')}
+                  data-testid="battle-library-collection-more-menu"
+                  className={`${menuPanelClass} w-52`}
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="battle-library-collection-share-btn"
+                    className={menuItemClass}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setPlazaState({
+                        kind: 'party',
+                        tab: 'publish',
+                        shareCollectionId: activeCollection.id,
+                      });
+                    }}
+                  >
+                    <Share2 size={14} className="shrink-0 text-text-secondary" aria-hidden="true" />
+                    <span className="truncate">{t('ugc.collections.shareCollection')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="battle-library-collection-export-archive-btn"
+                    className={menuItemClass}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      void exportCollectionArchiveFile(activeCollection);
+                    }}
+                  >
+                    <Download size={14} className="shrink-0 text-text-secondary" aria-hidden="true" />
+                    <span className="truncate">{t('ugc.collections.exportArchive')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="battle-library-collection-export-repo-btn"
+                    className={menuItemClass}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      void exportCollectionRepoBundle(activeCollection);
+                    }}
+                  >
+                    <Package size={14} className="shrink-0 text-text-secondary" aria-hidden="true" />
+                    <span className="truncate">{t('ugc.collections.exportRepoBundle')}</span>
+                  </button>
+                  <div className="my-1 border-t border-border" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="battle-library-collection-delete-btn"
+                    className={destructiveMenuItemClass}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setDeletingCollection(activeCollection);
+                    }}
+                  >
+                    <Trash2 size={14} className="shrink-0" aria-hidden="true" />
+                    <span className="truncate">{t('ugc.collections.deleteCollection')}</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1032,18 +1384,47 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
             </div>
           ) : (
             <div className="mx-auto max-w-3xl space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-bg-secondary px-3 py-2">
-                <div className="min-w-0 flex-1 pl-1">
-                  <div className="truncate text-sm font-semibold text-text-primary">
-                    {field('autoskill_name') || t('newName')}
-                  </div>
-                  {android && !state.dirty && !state.recoveryDraft && (
-                    <div className="text-[11px] text-text-muted" role="status">
-                      {t(state.loading ? 'globals.loading' : 'saved')}
+              <div
+                data-testid="battle-library-detail-topbar"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border/80 bg-bg-secondary/95 px-3 py-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+              >
+                {android ? (
+                  <button
+                    type="button"
+                    data-testid="battle-library-mobile-switcher-btn"
+                    aria-label={t('battleDetail.switchConfigAria')}
+                    onClick={() => setDrawerOpen(true)}
+                    className="flex min-h-[40px] min-w-0 flex-1 items-center gap-1.5 rounded-xl px-2 py-1 text-left transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-semibold text-text-primary">
+                          {field('autoskill_name') || t('newName')}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-bg-tertiary px-1.5 py-0.2 font-mono text-[10px] font-medium text-text-secondary">
+                          {state.library.entries.length}
+                        </span>
+                        <ChevronDown
+                          size={14}
+                          className="shrink-0 text-text-muted"
+                          aria-hidden="true"
+                        />
+                      </span>
+                      {!state.dirty && !state.recoveryDraft && (
+                        <span className="block text-[11px] text-text-muted" role="status">
+                          {t(state.loading ? 'globals.loading' : 'saved')}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                ) : (
+                  <div className="min-w-0 flex-1 pl-1">
+                    <div className="truncate text-sm font-semibold text-text-primary">
+                      {field('autoskill_name') || t('newName')}
                     </div>
-                  )}
-                </div>
-                <div className="flex flex-wrap shrink-0 items-center gap-1">
+                  </div>
+                )}
+                <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
                     data-testid="battle-library-ai-diagnose-btn"
@@ -1077,91 +1458,104 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
                     <Redo2 size={16} />
                   </button>
                   <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
-                  <button
-                    type="button"
-                    aria-label={t('copy')}
-                    title={t('copy')}
-                    className="inline-flex h-10 w-10 sm:h-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary"
-                    onClick={() =>
-                      state.add({
-                        ...data,
-                        autoskill_name: `${field('autoskill_name')} (${t('copy')})`,
-                      })
-                    }
-                  >
-                    <Copy size={15} />
-                    <span className="hidden sm:inline">{t('copy')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('ugc.collections.shareParty')}
-                    title={t('ugc.collections.shareParty')}
-                    className="inline-flex h-10 w-10 sm:h-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary"
-                    onClick={() =>
-                      setPlazaState({ kind: 'party', tab: 'publish', sharePartyId: selected!.id })
-                    }
-                  >
-                    <Share2 size={15} />
-                    <span className="hidden sm:inline">{t('ugc.collections.shareParty')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('export')}
-                    title={t('export')}
-                    className="inline-flex h-10 w-10 sm:h-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-text-secondary transition-colors enabled:hover:bg-bg-hover enabled:hover:text-text-primary disabled:opacity-35"
-                    disabled={exporting}
-                    onClick={exportSelected}
-                  >
-                    <Download size={15} />
-                    <span className="hidden sm:inline">{t('export')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('deleteBattle')}
-                    title={t('deleteBattle')}
-                    className="inline-flex h-10 w-10 sm:h-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-transparent text-xs font-medium text-error transition-colors enabled:hover:bg-error/10 disabled:opacity-35"
-                    disabled={state.blocked || state.loading || state.saving}
-                    onClick={() =>
-                      setDeleting({
-                        ids: [selected!.id],
-                        name: field('autoskill_name') || t('newName'),
-                      })
-                    }
-                  >
-                    <Trash2 size={15} />
-                    <span className="hidden sm:inline">{t('deleteBattle')}</span>
-                  </button>
+                  <div ref={detailMoreRef} className="relative">
+                    <button
+                      type="button"
+                      data-testid="battle-library-detail-more-btn"
+                      aria-haspopup="menu"
+                      aria-expanded={openMenu === 'detailMore'}
+                      aria-label={t('battleLibraryMenu.detailMoreAria')}
+                      title={t('battleLibraryMenu.detailMoreAria')}
+                      className={`inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                        openMenu === 'detailMore'
+                          ? 'border-accent bg-accent/12 text-accent'
+                          : 'border-transparent text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+                      }`}
+                      onClick={() => setOpenMenu((m) => (m === 'detailMore' ? null : 'detailMore'))}
+                    >
+                      <MoreHorizontal size={16} aria-hidden="true" />
+                    </button>
+                    {openMenu === 'detailMore' && (
+                      <div
+                        role="menu"
+                        aria-label={t('battleLibraryMenu.detailMoreAria')}
+                        data-testid="battle-library-detail-more-menu"
+                        className={`${menuPanelClass} w-48`}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="battle-library-detail-copy-btn"
+                          className={menuItemClass}
+                          onClick={() => {
+                            setOpenMenu(null);
+                            state.add({
+                              ...data,
+                              autoskill_name: `${field('autoskill_name')} (${t('copy')})`,
+                            });
+                          }}
+                        >
+                          <Copy size={15} className="shrink-0 text-text-secondary" aria-hidden="true" />
+                          <span className="truncate">{t('copy')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="battle-library-detail-share-btn"
+                          className={menuItemClass}
+                          onClick={() => {
+                            setOpenMenu(null);
+                            setPlazaState({ kind: 'party', tab: 'publish', sharePartyId: selected!.id });
+                          }}
+                        >
+                          <Share2 size={15} className="shrink-0 text-text-secondary" aria-hidden="true" />
+                          <span className="truncate">{t('ugc.collections.shareParty')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="battle-library-detail-export-btn"
+                          disabled={exporting}
+                          className={menuItemClass}
+                          onClick={() => {
+                            setOpenMenu(null);
+                            void exportSelected();
+                          }}
+                        >
+                          <Download size={15} className="shrink-0 text-text-secondary" aria-hidden="true" />
+                          <span className="truncate">{t('export')}</span>
+                        </button>
+                        <div className="my-1 border-t border-border" role="separator" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="battle-library-detail-delete-btn"
+                          disabled={state.blocked || state.loading || state.saving}
+                          className={destructiveMenuItemClass}
+                          onClick={() => {
+                            setOpenMenu(null);
+                            setDeleting({
+                              ids: [selected!.id],
+                              name: field('autoskill_name') || t('newName'),
+                            });
+                          }}
+                        >
+                          <Trash2 size={15} className="shrink-0" aria-hidden="true" />
+                          <span className="truncate">{t('deleteBattle')}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
-              <BattleIdentity
-                key={selected!.id}
-                data={data}
-                onChanged={state.update}
-                onOpenSkills={openEditor}
-              />
-              <PartyNavigationPanel
-                key={`nav-${selected!.id}`}
-                entryId={selected!.id}
-                data={data}
-                onSearchPlaza={(qk, reg) =>
-                  setPlazaState({
-                    kind: 'navigation',
-                    tab: 'browse',
-                    initialQuery: qk,
-                    initialQuestKey: qk,
-                    initialRegion: reg,
-                  })
-                }
-                onOpenAuthoring={(params) =>
-                  setNavAuthoringState({
-                    entryMode: params.entryMode,
-                    questKey: params.questKey,
-                    region: params.region,
-                  })
-                }
-              />
-              <div className="space-y-4">
-                <BattleSettings key={selected!.id} data={data} onChanged={state.update} />
+              <div className="flex flex-col gap-4">
+                <BattleSettings
+                  key={`settings-${selected!.id}`}
+                  data={data}
+                  onChanged={state.update}
+                  onOpenSkills={openEditor}
+                  includeIdentityBasics
+                />
               </div>
               <p className="px-1 pb-2 text-xs text-text-muted">{t('localStorage')}</p>
             </div>
@@ -1392,9 +1786,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
         <Suspense fallback={null}>
           <LazyCollectionRepoSubscribeModal
             mode={repoModalState.mode}
-            kind={repoModalState.kind ?? 'party_collection'}
             initialUrl={repoModalState.initialUrl}
-            initialQuestKeyFilter={repoModalState.initialQuestKeyFilter}
             discussionUrl={repoModalState.discussionUrl}
             collectionId={repoModalState.collectionId}
             updatePreview={
@@ -1404,14 +1796,12 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
             }
             onClose={() => setRepoModalState(null)}
             onCompleted={(colId) => {
-              if ((repoModalState.kind ?? 'party_collection') === 'party_collection') {
-                collectionsState.setActiveCollectionId(colId);
-                setUgcStatusMessage(
-                  repoModalState.mode === 'subscribe'
-                    ? t('battleLibrary.repoSubscribed')
-                    : t('battleLibrary.repoUpdated'),
-                );
-              }
+              collectionsState.setActiveCollectionId(colId);
+              setUgcStatusMessage(
+                repoModalState.mode === 'subscribe'
+                  ? t('battleLibrary.repoSubscribed')
+                  : t('battleLibrary.repoUpdated'),
+              );
             }}
           />
         </Suspense>
@@ -1423,9 +1813,7 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
             kind={plazaState.kind}
             initialTab={plazaState.tab}
             initialQuery={plazaState.initialQuery}
-            initialQuestKey={plazaState.initialQuestKey}
             initialRegion={plazaState.initialRegion}
-            initialPublishNavFilePath={plazaState.initialPublishNavFilePath}
             initialShareParty={
               plazaState.sharePartyId
                 ? state.library.entries.find((e) => e.id === plazaState.sharePartyId) ?? null
@@ -1441,42 +1829,8 @@ export function BattleLibraryPage({ active: _active = true }: { active?: boolean
             onSubscribePartyRepo={(repoRef: GitHubRepoRef, discussionUrl: string) => {
               setRepoModalState({
                 mode: 'subscribe',
-                kind: 'party_collection',
                 initialUrl: repoRef.canonicalUrl,
                 discussionUrl,
-              });
-            }}
-            onSubscribeNavigationRepo={(repoRef: GitHubRepoRef, discussionUrl: string) => {
-              setRepoModalState({
-                mode: 'subscribe',
-                kind: 'navigation_pack_collection',
-                initialUrl: repoRef.canonicalUrl,
-                initialQuestKeyFilter: plazaState.initialQuestKey ?? null,
-                discussionUrl,
-              });
-            }}
-            onInstalledNavigationPack={() => {
-              // User Story 1: close plaza and return immediately to the SAME party ready to auto-locate!
-              setPlazaState(null);
-            }}
-          />
-        </Suspense>
-      )}
-
-      {navAuthoringState && (
-        <Suspense fallback={null}>
-          <LazyNavigationAuthoringModal
-            open={Boolean(navAuthoringState)}
-            initialEntryMode={navAuthoringState.entryMode}
-            initialRegion={navAuthoringState.region}
-            initialQuestKey={navAuthoringState.questKey ?? null}
-            onClose={() => setNavAuthoringState(null)}
-            onPublishExportedPack={(exported) => {
-              setNavAuthoringState(null);
-              setPlazaState({
-                kind: 'navigation',
-                tab: 'publish',
-                initialPublishNavFilePath: exported.outputZipPath,
               });
             }}
           />

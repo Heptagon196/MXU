@@ -1,7 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Swords, BookOpen, Sparkles, Cloud, Globe, ShieldCheck, Radio, Compass } from 'lucide-react';
-import { SettingsPage as FrameworkSettings } from '@/components/SettingsPage';
+import { Swords, BookOpen, Sparkles, Cloud, Globe, ShieldCheck, Radio } from 'lucide-react';
+import {
+  SettingsPage as FrameworkSettings,
+  useSettingsNestedSubpage,
+} from '@/components/SettingsPage';
+import {
+  SettingsNavRow,
+  SettingsPaneLayout,
+  SettingsSectionBlock,
+  SettingsSubpageHeader,
+} from '@/components/settings/SettingsPrimitives';
 import { GlobalSettingsPage, type FgaSubView } from './GlobalSettingsPage';
 import { ChaldeaSettingsPage } from './ChaldeaSettingsPage';
 import { AiSettingsSection } from './ai/AiSettingsSection';
@@ -9,17 +18,111 @@ import { WebDavSyncSettingsPage } from './sync/WebDavSyncSettingsPage';
 import { UgcSettingsSection } from './ugc/UgcSettingsSection';
 import { AndroidRuntimeStatusPanel } from './AndroidRuntimeStatusPanel';
 import { AutomationComponentPanel } from './AutomationComponentPanel';
-import {
-  NavigationOtaSettingsSection,
-  NavigationPacksSettingsPage,
-} from './NavigationOtaSettingsSection';
 import { DataPrivacySettingsSection } from './telemetry/DataPrivacySettingsSection';
 import { AgentConsoleSettingsPage } from './agentConsole/AgentConsoleSettingsPage';
 
+export type ConnectSubView = 'sync' | 'agent-console' | 'ugc';
+
+function CloudAndCollabSettingsPage({
+  requestedSubView,
+  onSubViewHandled,
+  onJumpRepairStorage,
+}: {
+  requestedSubView?: ConnectSubView | null;
+  onSubViewHandled?: () => void;
+  onJumpRepairStorage: () => void;
+}) {
+  const { t } = useTranslation('fgaa');
+  const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
+  const [subView, setSubView] = useState<ConnectSubView | null>(requestedSubView ?? null);
+  useSettingsNestedSubpage(subView !== null);
+
+  useEffect(() => {
+    if (requestedSubView === undefined) return;
+    setSubView(requestedSubView);
+    onSubViewHandled?.();
+  }, [requestedSubView, onSubViewHandled]);
+
+  if (subView) {
+    const title =
+      subView === 'sync'
+        ? t('globals.sync')
+        : subView === 'agent-console'
+          ? t('agentConsole.navLabel')
+          : t('globals.community');
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        {android ? (
+          <SettingsSubpageHeader
+            headerId="settings:connect-sub"
+            depth={2}
+            title={title}
+            backLabel={t('settingsHub.cloudCollabLabel')}
+            onBack={() => setSubView(null)}
+          />
+        ) : (
+          <div className="shrink-0 px-4 pt-4">
+            <div className="mx-auto w-full max-w-3xl">
+              <SettingsSubpageHeader
+                headerId="settings:connect-sub"
+                depth={2}
+                title={title}
+                backLabel={t('settingsHub.cloudCollabLabel')}
+                onBack={() => setSubView(null)}
+              />
+            </div>
+          </div>
+        )}
+        <div className="min-h-0 flex-1 overflow-hidden">
+          {subView === 'sync' ? (
+            <WebDavSyncSettingsPage embedded onJumpRepairStorage={onJumpRepairStorage} />
+          ) : subView === 'agent-console' ? (
+            <AgentConsoleSettingsPage />
+          ) : (
+            <UgcSettingsSection embedded />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <SettingsPaneLayout>
+      <SettingsSectionBlock title={t('settingsHub.cloudCollabGroupTitle')}>
+        <SettingsNavRow
+          id="settings-sub-fgaa-sync"
+          icon={Cloud}
+          iconTone="accent"
+          title={t('globals.sync')}
+          subtitle={t('settingsHub.syncSubtitle')}
+          onClick={() => setSubView('sync')}
+        />
+        <SettingsNavRow
+          id="settings-sub-fgaa-agent-console"
+          icon={Radio}
+          iconTone="accent"
+          title={t('agentConsole.navLabel')}
+          subtitle={t('agentConsole.navSubtitle')}
+          onClick={() => setSubView('agent-console')}
+        />
+        <SettingsNavRow
+          id="settings-sub-fgaa-ugc"
+          icon={Globe}
+          iconTone="emerald"
+          title={t('globals.community')}
+          subtitle={t('settingsHub.ugcSubtitle')}
+          onClick={() => setSubView('ugc')}
+        />
+      </SettingsSectionBlock>
+    </SettingsPaneLayout>
+  );
+}
+
 export function ProductSettingsPage({ active, onClose }: { active: boolean; onClose(): void }) {
   const { t } = useTranslation('fgaa');
-  const android = '__FGAA_ANDROID__' in window;
+  const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
   const [fgaSubView, setFgaSubView] = useState<FgaSubView | null>(null);
+  const [connectSubView, setConnectSubView] = useState<ConnectSubView | null | undefined>(undefined);
   const sections = useMemo(
     () => [
       {
@@ -56,57 +159,35 @@ export function ProductSettingsPage({ active, onClose }: { active: boolean; onCl
         content: <ChaldeaSettingsPage active={active} embedded />,
       },
       {
-        id: 'fgaa-sync',
-        labelKey: 'fgaa:globals.sync',
-        subtitle: t('settingsHub.syncSubtitle'),
+        id: 'fgaa-connect',
+        labelKey: 'fgaa:settingsHub.cloudCollabLabel',
+        subtitle: t('settingsHub.cloudCollabSubtitle'),
         icon: Cloud,
         iconTone: 'accent' as const,
         group: 'system' as const,
         content: (
-          <WebDavSyncSettingsPage
-            embedded
+          <CloudAndCollabSettingsPage
+            requestedSubView={connectSubView}
+            onSubViewHandled={() => setConnectSubView(undefined)}
             onJumpRepairStorage={() => setFgaSubView('storage')}
           />
         ),
       },
-      {
-        id: 'fgaa-ugc',
-        labelKey: 'fgaa:globals.community',
-        subtitle: t('settingsHub.ugcSubtitle'),
-        icon: Globe,
-        iconTone: 'emerald' as const,
-        group: 'system' as const,
-        content: <UgcSettingsSection embedded />,
-      },
-      {
-        id: 'fgaa-navigation',
-        labelKey: 'fgaa:nav.settings.navLabel',
-        subtitle: t('nav.settings.navSubtitle'),
-        icon: Compass,
-        iconTone: 'accent' as const,
-        group: 'system' as const,
-        content: <NavigationPacksSettingsPage />,
-      },
-      {
-        id: 'fgaa-agent-console',
-        labelKey: 'fgaa:agentConsole.navLabel',
-        subtitle: t('agentConsole.navSubtitle'),
-        icon: Radio,
-        iconTone: 'accent' as const,
-        group: 'system' as const,
-        content: <AgentConsoleSettingsPage />,
-      },
+    ],
+    [active, connectSubView, fgaSubView, t],
+  );
+  const maintenanceSubpages = useMemo(
+    () => [
       {
         id: 'fgaa-privacy',
         labelKey: 'fgaa:telemetry.privacy.navLabel',
         subtitle: t('telemetry.privacy.navSubtitle'),
         icon: ShieldCheck,
         iconTone: 'rose' as const,
-        group: 'system' as const,
         content: <DataPrivacySettingsSection />,
       },
     ],
-    [active, fgaSubView, t],
+    [t],
   );
   return (
     <div className="h-full min-h-0 flex flex-col">
@@ -118,11 +199,12 @@ export function ProductSettingsPage({ active, onClose }: { active: boolean; onCl
         maintenanceExtra={
           <>
             <AutomationComponentPanel />
-            <NavigationOtaSettingsSection />
             {android ? <AndroidRuntimeStatusPanel mode="maintenance" /> : null}
           </>
         }
+        maintenanceSubpages={maintenanceSubpages}
         onJumpFgaSubView={(sub) => setFgaSubView(sub as FgaSubView)}
+        onJumpConnectSubView={(sub) => setConnectSubView(sub as ConnectSubView | null)}
       />
     </div>
   );

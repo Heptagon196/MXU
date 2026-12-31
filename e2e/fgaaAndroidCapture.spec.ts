@@ -38,7 +38,15 @@ test('capture settings follow consent, frames, revocation and retry without savi
     } });
   });
   await page.getByRole('button', { name: /^Android 运行时与权限/ }).click();
+  await expect(page.getByTestId('android-runtime-connection-summary')).toBeVisible();
+  const diagnosticsToggle = page
+    .getByTestId('android-runtime-diagnostics-card')
+    .getByRole('button', { name: /连接排障与底层诊断/ });
   const section = page.getByRole('region', { name: '本机屏幕捕获', exact: true });
+  await expect(diagnosticsToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(section).toHaveCount(0);
+  await diagnosticsToggle.click();
+  await expect(diagnosticsToggle).toHaveAttribute('aria-expanded', 'true');
   const state = section.getByRole('status');
   const start = section.getByRole('button', { name: '请求屏幕捕获', exact: true });
   await expect(state).toHaveText('未开始捕获');

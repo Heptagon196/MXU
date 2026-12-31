@@ -47,8 +47,9 @@ test('feature tabs retain a saved FGA library and export unknown fields intact',
   await expect(page.getByRole('region', { name: '配置名称', exact: true })).toContainText(
     '素材本 · MXU',
   );
+  await page.getByTestId('battle-library-detail-more-btn').click();
   const downloaded = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出 .fga', exact: true }).click();
+  await page.getByRole('menuitem', { name: '导出 .fga', exact: true }).click();
   const download = await downloaded;
   const exported = JSON.parse(await readFile((await download.path())!, 'utf8'));
   expect(exported).toEqual({ ...original, autoskill_name: '素材本 · MXU' });
@@ -207,6 +208,9 @@ test('battle settings export original FGA types and retain inactive support valu
   await page.getByRole('button', { name: '新建配置', exact: true }).click();
   await page.getByRole('button', { name: '出战队伍', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '队伍 15', exact: true }).click();
+  const advancedToggle = page.getByTestId('advanced-battle-strategy-toggle');
+  await expect(advancedToggle).toHaveAttribute('aria-expanded', 'false');
+  await advancedToggle.click();
   await page.getByRole('button', { name: '指令卡设置', exact: true }).click();
   const cards = page.getByRole('group', { name: '指令卡优先级', exact: true });
   await cards.getByRole('button', { name: '克制 Arts', exact: true }).press('ArrowLeft');
@@ -216,10 +220,10 @@ test('battle settings export original FGA types and retain inactive support valu
   await page.getByRole('button', { name: '波次 1', exact: true }).click();
   const servants = page.getByRole('group', { name: '从者优先级', exact: true });
   await servants.getByRole('button', { name: '队伍位置 2', exact: true }).press('ArrowLeft');
-  await page.getByLabel('Brave Chain', { exact: true }).selectOption('WithNP');
-  await page.getByLabel('指令卡重排', { exact: true }).check();
+  await page.getByLabel('同从者三连（Brave Chain）', { exact: true }).selectOption('WithNP');
+  await page.getByLabel(/^指令卡重排/).check();
   await page.getByRole('button', { name: '波次 2', exact: true }).click();
-  await page.getByLabel('Brave Chain', { exact: true }).selectOption('Avoid');
+  await page.getByLabel('同从者三连（Brave Chain）', { exact: true }).selectOption('Avoid');
   await page.getByRole('button', { name: '返回', exact: true }).click();
   await page.getByLabel('洗牌条件', { exact: true }).selectOption('NoNPMatching');
   await page.getByRole('button', { name: '减少洗牌波次', exact: true }).click();
@@ -237,16 +241,15 @@ test('battle settings export original FGA types and retain inactive support valu
   await expect(skillSpam.getByLabel('技能目标', { exact: true })).toHaveValue('Self');
   await expect(skillSpam.getByRole('checkbox', { name: '波次 4', exact: true })).toBeChecked();
   await skillSpam.getByLabel('触发条件', { exact: true }).selectOption('None');
-  await page.getByRole('button', { name: '队伍位置 6', exact: true }).click();
+  await page.getByTestId('spam-slot-btn-6').click();
   await page
     .getByRole('group', { name: '宝具', exact: true })
     .getByLabel('触发条件', { exact: true })
     .selectOption('Spam');
   await page.getByRole('button', { name: '返回', exact: true }).click();
-  await page.getByRole('button', { name: '配置区服', exact: true }).click();
-  await page.getByRole('radio', { name: '国服', exact: true }).check();
-  await page.getByRole('button', { name: '返回', exact: true }).click();
-  await page.locator('summary', { hasText: '历史兼容（FGA）' }).click();
+  const serverSelect = page.getByLabel('游戏区服', { exact: true });
+  await serverSelect.selectOption('jp');
+  await serverSelect.selectOption('cn');
   await page.getByRole('button', { name: '素材统计', exact: true }).click();
   await page.getByRole('searchbox', { name: '搜索素材' }).fill('Bone');
   await page.getByRole('checkbox', { name: '凶骨', exact: true }).check();
@@ -259,29 +262,33 @@ test('battle settings export original FGA types and retain inactive support valu
   for (let i = 0; i < 4; i++)
     await page.getByRole('button', { name: '增加延时', exact: true }).click();
   await page.getByRole('button', { name: '确认', exact: true }).click();
-  await page
+  const supportCard = page.getByTestId('unified-support-card');
+  await supportCard
     .getByRole('group', { name: '助战职阶', exact: true })
     .getByRole('button', { name: '术', exact: true })
     .click();
-  await page.getByLabel('同时检查全部职阶', { exact: true }).check();
-  await page.getByRole('button', { name: '偏好助战', exact: true }).click();
-  await page.getByRole('button', { name: '从者匹配项', exact: false }).click();
+  await supportCard.getByRole('switch', { name: '同时检查全部职阶', exact: true }).check();
+  await supportCard.getByTestId('legacy-fga-support-toggle').click();
+  await supportCard.getByRole('button', { name: /从者匹配项/ }).click();
   await page.getByText('手动编辑图像引用', { exact: true }).click();
   await page.getByRole('textbox', { name: '从者匹配项', exact: true }).fill('servant-a\nservant-b\nservant-a');
-  await page.getByRole('button', { name: '应用匹配项', exact: true }).first().click();
-  await page.getByLabel('冠位从者', { exact: true }).check();
-  await page.getByRole('button', { name: '礼装匹配项', exact: false }).click();
+  await page.getByTestId('support-picker-confirm-btn').click();
+  await supportCard.getByLabel('冠位从者', { exact: true }).check();
+  await supportCard.getByRole('button', { name: /礼装匹配项/ }).click();
   await page.getByText('手动编辑图像引用', { exact: true }).click();
   await page.getByRole('textbox', { name: '礼装匹配项', exact: true }).fill('ce-a');
-  await page.getByRole('button', { name: '应用匹配项', exact: true }).click();
-  await page.getByLabel('礼装必须满破', { exact: true }).check();
-  await page.getByLabel('羁绊礼装效果', { exact: true }).selectOption('NP');
-  await page.getByRole('button', { name: '返回', exact: true }).click();
-  await page.getByLabel('助战选择方式', { exact: true }).selectOption('Manual');
-  await expect(page.getByRole('button', { name: '偏好助战', exact: true })).toHaveCount(0);
+  await page.getByTestId('support-picker-confirm-btn').click();
+  await supportCard.getByRole('switch', { name: '礼装必须满破', exact: true }).check();
+  await supportCard.getByLabel('羁绊礼装效果', { exact: true }).selectOption('NP');
+  await supportCard
+    .getByRole('group', { name: '助战选择方式', exact: true })
+    .getByRole('button', { name: '等待手动选择', exact: true })
+    .click();
+  await expect(supportCard.getByTestId('legacy-fga-support-toggle')).toHaveCount(0);
   await page.getByRole('button', { name: '保存配置库', exact: true }).click();
+  await page.getByTestId('battle-library-detail-more-btn').click();
   const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出 .fga', exact: true }).click();
+  await page.getByRole('menuitem', { name: '导出 .fga', exact: true }).click();
   const download = await downloadPromise;
   const exported = JSON.parse(await readFile((await download.path())!, 'utf8'));
   expect(exported).toMatchObject({
@@ -313,16 +320,20 @@ test('battle settings export original FGA types and retain inactive support valu
   expect(spam[1].np.spam).toBe('None');
   await page.reload();
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
+  await expect(page.getByTestId('advanced-strategy-badges')).toContainText('击退战 7s');
+  await page.getByTestId('advanced-battle-strategy-toggle').click();
   await expect(page.getByRole('button', { name: '启用 Raid 回合延时', exact: true })).toContainText(
     '7s',
   );
-  await page.getByLabel('助战选择方式', { exact: true }).selectOption('Preferred');
-  await page.getByRole('button', { name: '偏好助战', exact: true }).click();
-  await expect(page.getByRole('button', { name: '从者匹配项', exact: false })).toContainText(
-    'servant-a, servant-b',
+  await supportCard
+    .getByRole('group', { name: '助战选择方式', exact: true })
+    .getByRole('button', { name: '按条件筛选', exact: true })
+    .click();
+  await expect(supportCard.getByRole('switch', { name: '礼装必须满破', exact: true })).toBeChecked();
+  await supportCard.getByTestId('legacy-fga-support-toggle').click();
+  await expect(supportCard.getByRole('button', { name: /从者匹配项/ })).toContainText(
+    'servant-a、servant-b',
   );
-  await expect(page.getByLabel('礼装必须满破', { exact: true })).toBeChecked();
-  await page.getByRole('dialog').press('Escape');
   await page.getByRole('button', { name: '素材统计', exact: true }).click();
   await expect(page.getByRole('checkbox', { name: '凶骨', exact: true })).toBeChecked();
   await page.getByRole('searchbox', { name: '搜索素材' }).scrollIntoViewIfNeeded();
@@ -340,14 +351,16 @@ test('material selection preserves unknown imported identifiers', async ({ page 
       JSON.stringify({ autoskill_name: '未来素材', battle_config_mat: ['FutureMaterial'] }),
     ),
   });
+  await page.getByTestId('advanced-battle-strategy-toggle').click();
   await page.getByRole('button', { name: '素材统计', exact: true }).click();
   await page.getByRole('searchbox', { name: '搜索素材' }).fill('凶骨');
   await page.getByRole('checkbox', { name: '凶骨', exact: true }).check();
   await page.getByRole('searchbox', { name: '搜索素材' }).fill('');
   await expect(page.getByRole('checkbox', { name: 'FutureMaterial', exact: true })).toBeChecked();
   await page.getByRole('button', { name: '确认', exact: true }).click();
+  await page.getByTestId('battle-library-detail-more-btn').click();
   const downloaded = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出 .fga', exact: true }).click();
+  await page.getByRole('menuitem', { name: '导出 .fga', exact: true }).click();
   const download = await downloaded;
   expect(JSON.parse(await readFile((await download.path())!, 'utf8')).battle_config_mat).toEqual([
     'FutureMaterial',

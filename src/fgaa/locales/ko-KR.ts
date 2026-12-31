@@ -15,7 +15,6 @@ import { updatesKoKR } from './ko-KR/updates';
 import { stressTestKoKR } from './ko-KR/stressTest';
 import { telemetryKoKR } from './ko-KR/telemetry';
 import { agentConsoleKoKR } from './ko-KR/agentConsole';
-import { navigationKoKR } from './ko-KR/navigation';
 
 const bundles: readonly Record<string, unknown>[] = [
   base,
@@ -35,7 +34,6 @@ const bundles: readonly Record<string, unknown>[] = [
   stressTestKoKR,
   telemetryKoKR,
   agentConsoleKoKR,
-  navigationKoKR,
 ];
 
 export default bundles;

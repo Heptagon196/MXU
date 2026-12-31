@@ -33,6 +33,7 @@ export function buildAccountSnapshotData(
       name: s.name,
       level: s.level ?? 1,
       npLevel: s.npLevel ?? 1,
+      ...(s.bondLevel !== undefined ? { bondLevel: s.bondLevel } : {}),
       skills: s.skills,
       appendSkills: s.appendSkills,
       skillUpgrades: s.skillUpgrades,

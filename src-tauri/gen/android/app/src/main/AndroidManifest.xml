@@ -37,6 +37,11 @@
         </activity>
 
         <activity android:name=".RecordingPlaybackActivity" android:exported="false" />
+        <activity
+            android:name=".InAppWebViewerActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Fgaa.InAppSheet"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode" />
         <activity android:name=".CapturePermissionActivity" android:exported="false" />
         <service android:name=".LocalCaptureService" android:exported="false"
             android:foregroundServiceType="mediaProjection" />

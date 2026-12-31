@@ -1,4 +1,5 @@
 import { SwitchInput } from '@/components/FormControls';
+import clsx from 'clsx';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { FgaConfig } from './battleLibrary';
@@ -10,6 +11,28 @@ import {
   serializePriority,
   movePriority,
 } from './cardPolicy';
+
+export type CardPriorityPresetId = 'default' | 'buster' | 'arts' | 'quick';
+
+export const CARD_PRIORITY_PRESETS: readonly {
+  id: CardPriorityPresetId;
+  cards: readonly string[];
+}[] = [
+  { id: 'default', cards: ['WB', 'WA', 'WQ', 'B', 'A', 'Q', 'RB', 'RA', 'RQ'] },
+  { id: 'buster', cards: ['WB', 'B', 'WA', 'WQ', 'A', 'Q', 'RB', 'RA', 'RQ'] },
+  { id: 'arts', cards: ['WA', 'A', 'WB', 'WQ', 'B', 'Q', 'RA', 'RB', 'RQ'] },
+  { id: 'quick', cards: ['WQ', 'Q', 'WB', 'WA', 'B', 'A', 'RQ', 'RB', 'RA'] },
+];
+
+export function applyCardPriorityPreset(
+  rows: string[][],
+  wave: number,
+  presetId: CardPriorityPresetId,
+): string[][] {
+  const preset = CARD_PRIORITY_PRESETS.find((p) => p.id === presetId);
+  if (!preset) return rows;
+  return rows.map((row, idx) => (idx === wave ? [...preset.cards] : [...row]));
+}
 
 export function CardSettings({
   data,
@@ -58,6 +81,8 @@ export function CardSettings({
     Array.from({ length: count }, (_, i) => flagAtWave(rows, i, fallback));
   const braveValue = flagAtWave(brave, wave, 'None');
   const rearrangeValue = flagAtWave(rearrange, wave, 'F');
+  const activeWaveCards = cards[Math.min(wave, cards.length - 1)];
+  const activeCardsKey = activeWaveCards.join(',');
   const setFlag = (field: string, rows: string[], fallback: string, value: string) =>
     onChanged({
       [field]: expandFlags(rows, fallback)
@@ -83,7 +108,43 @@ export function CardSettings({
     setSelected(Math.min(wave, count - 2));
   };
   return (
-    <section className="fga-card-page">
+    <section className="fga-card-page space-y-3">
+      {/* One-Click Card Priority Presets */}
+      <div
+        className="rounded-2xl border border-border bg-bg-secondary p-3.5 space-y-2"
+        data-testid="card-priority-presets"
+      >
+        <div className="text-xs font-semibold text-text-secondary">{t('cards.presetsLabel')}</div>
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('cards.presetsLabel')}>
+          {CARD_PRIORITY_PRESETS.map((preset) => {
+            const active = activeCardsKey === preset.cards.join(',');
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                data-testid={`card-preset-${preset.id}`}
+                aria-pressed={active}
+                onClick={() =>
+                  onChanged({
+                    card_priority: serializePriority(
+                      applyCardPriorityPreset(expand(cards), wave, preset.id),
+                    ),
+                  })
+                }
+                className={clsx(
+                  'inline-flex min-h-[36px] items-center rounded-full px-3.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                  active
+                    ? 'accent-action'
+                    : 'border border-border bg-bg-primary text-text-secondary hover:border-accent/40 hover:bg-bg-hover hover:text-text-primary',
+                )}
+              >
+                {t(`cards.presets.${preset.id}`)}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <label className="fga-support-switch fga-config-card">
         <span>{t('cards.useServants')}</span>
         <SwitchInput
@@ -123,7 +184,7 @@ export function CardSettings({
       </div>
       <div role="group" aria-label={t('cards.priority')}>
         <PrioritySort
-          values={cards[Math.min(wave, cards.length - 1)]}
+          values={activeWaveCards}
           name={(token) => t(`cards.types.${token}`)}
           onMove={(from, to) =>
             onChanged({
@@ -132,7 +193,7 @@ export function CardSettings({
           }
         />
       </div>
-      <div className="fga-config-card fga-card-options">
+      <div className="fga-config-card fga-card-options !flex-col sm:!flex-row !items-stretch">
         <label className="fga-config-select-row">
           <span>{t('cards.brave')}</span>
           <span className="fga-config-selected-value" aria-hidden="true">
@@ -154,7 +215,12 @@ export function CardSettings({
           </select>
         </label>
         <label className="fga-support-switch">
-          <span>{t('cards.rearrange')}</span>
+          <span className="min-w-0 flex-1">
+            <span className="block">{t('cards.rearrange')}</span>
+            <small className="mt-1 block text-xs font-normal text-text-secondary">
+              {t('cards.rearrangeHint')}
+            </small>
+          </span>
           <SwitchInput
             checked={rearrangeValue === 'T'}
             onChange={(event) =>

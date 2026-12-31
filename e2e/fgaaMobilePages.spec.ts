@@ -53,7 +53,11 @@ for (const viewport of [
     await expect(drawer.locator('#fgaa-drawer-section-chaldea')).toHaveAttribute('aria-expanded', 'false');
     await expect(drawer.locator('#fgaa-drawer-section-workspace')).toHaveAttribute('aria-expanded', 'false');
     await expect(drawer.locator('#fgaa-drawer-section-settings')).toHaveAttribute('aria-expanded', 'false');
-    await expect(drawer.getByRole('button', { name: /导出全部/ })).toBeVisible();
+    await expect(drawer.getByTestId('battle-library-new-btn')).toBeVisible();
+    await expect(drawer.getByTestId('battle-library-acquire-btn')).toBeVisible();
+    await drawer.getByTestId('battle-library-list-more-btn').click();
+    await expect(drawer.getByRole('menuitem', { name: /导出全部/ })).toBeVisible();
+    await drawer.getByTestId('battle-library-list-more-btn').click();
     // User can manually expand Chaldea right from Battle page!
     await drawer.locator('#fgaa-drawer-section-chaldea').click();
     await expect(drawer.locator('#fgaa-drawer-chaldea-servants')).toBeVisible();

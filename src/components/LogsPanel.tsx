@@ -10,7 +10,16 @@ import {
   useLayoutEffect,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eraser, Copy, ChevronUp, ChevronDown, Archive, Trash2, Sparkles } from 'lucide-react';
+import {
+  AlertTriangle,
+  Archive,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Eraser,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import clsx from 'clsx';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore, type LogType } from '@/stores/appStore';
@@ -224,9 +233,17 @@ const EMPTY_LOGS: LogEntry[] = [];
 
 const uiLog = loggers.ui;
 
-type LogsPanelView = 'logs' | 'history' | 'incidents';
+type LogsPanelView = 'logs' | 'history';
 
-export function LogsPanel({ active = true }: { active?: boolean } = {}) {
+export function LogsPanel({
+  active = true,
+  initialViewForTest = 'logs',
+  defaultHistoryOnlyAnomaliesForTest = false,
+}: {
+  active?: boolean;
+  initialViewForTest?: LogsPanelView;
+  defaultHistoryOnlyAnomaliesForTest?: boolean;
+} = {}) {
   const { t, i18n } = useTranslation();
   const narrow = useIsMobile();
   const isDocumentVisible = useDocumentVisibility();
@@ -239,7 +256,10 @@ export function LogsPanel({ active = true }: { active?: boolean } = {}) {
   const [visibleLogLimit, setVisibleLogLimit] = useState(DEFAULT_VISIBLE_LOG_LIMIT);
   const [isAtTop, setIsAtTop] = useState(false);
   const [isExpandingLogs, setIsExpandingLogs] = useState(false);
-  const [view, setView] = useState<LogsPanelView>('logs');
+  const [view, setView] = useState<LogsPanelView>(initialViewForTest);
+  const [historyOnlyAnomalies, setHistoryOnlyAnomalies] = useState(
+    defaultHistoryOnlyAnomaliesForTest,
+  );
   const [showClearHistoryConfirm, setShowClearHistoryConfirm] = useState(false);
 
   const sidePanelExpanded = useAppStore((s) => s.sidePanelExpanded);
@@ -496,29 +516,23 @@ export function LogsPanel({ active = true }: { active?: boolean } = {}) {
               role="tablist"
               aria-label={t('logs.title')}
             >
-              {(['logs', 'history', 'incidents'] as const).map((tab) => (
+              {(['logs', 'history'] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
                   id={`activity-tab-${tab}`}
                   role="tab"
-                  aria-label={
-                    tab === 'logs'
-                      ? t('logs.title')
-                      : tab === 'history'
-                        ? t('logs.history.title')
-                        : t('fgaa:logsExtra.incidentsTitle')
-                  }
+                  aria-label={tab === 'logs' ? t('logs.title') : t('logs.history.title')}
                   aria-controls="activity-content"
                   tabIndex={view === tab ? 0 : -1}
                   onKeyDown={(event) => {
-                    const order = ['logs', 'history', 'incidents'] as const;
+                    const order = ['logs', 'history'] as const;
                     const idx = order.indexOf(tab);
                     const next =
                       event.key === 'Home'
                         ? 'logs'
                         : event.key === 'End'
-                          ? 'incidents'
+                          ? 'history'
                           : event.key === 'ArrowRight'
                             ? order[(idx + 1) % order.length]
                             : event.key === 'ArrowLeft'
@@ -534,23 +548,15 @@ export function LogsPanel({ active = true }: { active?: boolean } = {}) {
                   className={clsx(
                     'transition-colors',
                     view === tab
-                      ? 'bg-accent text-on-accent font-medium shadow-xs'
+                      ? 'accent-action font-medium shadow-xs'
                       : 'text-text-secondary hover:text-text-primary',
                   )}
                 >
                   <span className="log-tab-label">
-                    {tab === 'logs'
-                      ? t('logs.title')
-                      : tab === 'history'
-                        ? t('logs.history.title')
-                        : t('fgaa:logsExtra.incidentsTitle')}
+                    {tab === 'logs' ? t('logs.title') : t('logs.history.title')}
                   </span>
                   <span className="log-tab-compact">
-                    {tab === 'logs'
-                      ? t('logs.compactTitle')
-                      : tab === 'history'
-                        ? t('logs.compactHistory')
-                        : t('fgaa:logsExtra.incidentsCompact')}
+                    {tab === 'logs' ? t('logs.compactTitle') : t('logs.compactHistory')}
                   </span>
                 </button>
               ))}
@@ -561,17 +567,20 @@ export function LogsPanel({ active = true }: { active?: boolean } = {}) {
         actions={
           <>
             {view === 'history' ? (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setShowClearHistoryConfirm(true);
-                }}
-                disabled={!activeInstanceId}
-                className="p-1 rounded-md transition-colors text-text-secondary hover:bg-bg-tertiary hover:text-text-primary"
-                title={t('logs.history.clear')}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
+              !historyOnlyAnomalies ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowClearHistoryConfirm(true);
+                  }}
+                  disabled={!activeInstanceId}
+                  className="p-1 rounded-md transition-colors text-text-secondary hover:bg-bg-tertiary hover:text-text-primary"
+                  title={t('logs.history.clear')}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              ) : null
             ) : (
               <>
                 {view === 'logs' && (
@@ -656,10 +665,52 @@ export function LogsPanel({ active = true }: { active?: boolean } = {}) {
         onScroll={view === 'logs' ? handleLogsScroll : undefined}
         onContextMenu={view === 'logs' ? handleContextMenu : undefined}
       >
-        {view === 'incidents' ? (
-          <IncidentLogView />
-        ) : view === 'history' ? (
-          activeInstanceId && <RunHistoryView instanceId={activeInstanceId} />
+        {view === 'history' ? (
+          <div className="flex h-full min-h-0 flex-col font-sans">
+            <div
+              role="group"
+              aria-label={t('fgaa:logsExtra.historyFilterAria')}
+              data-testid="logs-history-filter-bar"
+              className="mb-2 flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/60 pb-2"
+            >
+              <button
+                type="button"
+                data-testid="logs-history-all-filter"
+                aria-pressed={!historyOnlyAnomalies}
+                onClick={() => setHistoryOnlyAnomalies(false)}
+                className={clsx(
+                  'inline-flex min-h-[32px] sm:min-h-[26px] items-center rounded-full px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                  !historyOnlyAnomalies
+                    ? 'accent-action'
+                    : 'border border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+                )}
+              >
+                {t('fgaa:logsExtra.historyFilterAll')}
+              </button>
+              <button
+                type="button"
+                data-testid="logs-history-anomalies-filter"
+                aria-pressed={historyOnlyAnomalies}
+                onClick={() => setHistoryOnlyAnomalies((prev) => !prev)}
+                className={clsx(
+                  'inline-flex min-h-[32px] sm:min-h-[26px] items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                  historyOnlyAnomalies
+                    ? 'accent-action'
+                    : 'border border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+                )}
+              >
+                <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{t('fgaa:logsExtra.historyFilterAnomalies')}</span>
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {historyOnlyAnomalies ? (
+                <IncidentLogView />
+              ) : (
+                activeInstanceId && <RunHistoryView instanceId={activeInstanceId} />
+              )}
+            </div>
+          </div>
         ) : visibleLogs.length === 0 ? (
           <div className="h-full flex items-center justify-center text-text-muted">
             {t('logs.noLogs')}

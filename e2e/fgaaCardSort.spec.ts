@@ -15,24 +15,26 @@ test('short imported flags inherit the final wave without changing earlier waves
   await page.getByLabel('导入 .fga', { exact: true }).setInputFiles({
     name: 'inherited.fga', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(original)),
   });
+  await page.getByTestId('advanced-battle-strategy-toggle').click();
   await page.getByRole('button', { name: '指令卡设置', exact: true }).click();
   await page.getByRole('button', { name: '波次 2', exact: true }).click();
-  await expect(page.getByLabel('Brave Chain', { exact: true })).toHaveValue('WithNP');
-  await expect(page.getByLabel('指令卡重排', { exact: true })).toBeChecked();
+  await expect(page.getByLabel('同从者三连（Brave Chain）', { exact: true })).toHaveValue('WithNP');
+  await expect(page.getByLabel(/^指令卡重排/)).toBeChecked();
   await page.getByRole('button', { name: '返回', exact: true }).click();
   async function exported() {
+    await page.getByTestId('battle-library-detail-more-btn').click();
     const pending = page.waitForEvent('download');
-    await page.getByRole('button', { name: '导出 .fga', exact: true }).click();
+    await page.getByRole('menuitem', { name: '导出 .fga', exact: true }).click();
     return JSON.parse(await readFile((await (await pending).path())!, 'utf8'));
   }
   expect(await exported()).toMatchObject(original); // Viewing must not normalize imported data.
   await page.getByRole('button', { name: '指令卡设置', exact: true }).click();
   await page.getByRole('button', { name: '波次 3', exact: true }).click();
-  await page.getByLabel('Brave Chain', { exact: true }).selectOption('Avoid');
-  await page.getByLabel('指令卡重排', { exact: true }).uncheck();
+  await page.getByLabel('同从者三连（Brave Chain）', { exact: true }).selectOption('Avoid');
+  await page.getByLabel(/^指令卡重排/).uncheck();
   await page.getByRole('button', { name: '波次 2', exact: true }).click();
-  await expect(page.getByLabel('Brave Chain', { exact: true })).toHaveValue('WithNP');
-  await expect(page.getByLabel('指令卡重排', { exact: true })).toBeChecked();
+  await expect(page.getByLabel('同从者三连（Brave Chain）', { exact: true })).toHaveValue('WithNP');
+  await expect(page.getByLabel(/^指令卡重排/)).toBeChecked();
   await page.getByRole('button', { name: '返回', exact: true }).click();
   expect(await exported()).toMatchObject({
     auto_skill_brave_chains: 'WithNP,WithNP,Avoid', auto_skill_rearrange_cards: 'T,T,F',
@@ -41,10 +43,11 @@ test('short imported flags inherit the final wave without changing earlier waves
   await expect(page.getByRole('status')).toHaveText('已保存');
   await page.reload();
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
+  await page.getByTestId('advanced-battle-strategy-toggle').click();
   await page.getByRole('button', { name: '指令卡设置', exact: true }).click();
   await page.getByRole('button', { name: '波次 3', exact: true }).click();
-  await expect(page.getByLabel('Brave Chain', { exact: true })).toHaveValue('Avoid');
-  await expect(page.getByLabel('指令卡重排', { exact: true })).not.toBeChecked();
+  await expect(page.getByLabel('同从者三连（Brave Chain）', { exact: true })).toHaveValue('Avoid');
+  await expect(page.getByLabel(/^指令卡重排/)).not.toBeChecked();
 });
 
 test.describe('touch priority editing', () => {
@@ -55,6 +58,7 @@ test.describe('touch priority editing', () => {
     await page.goto('/');
     await page.getByRole('tab', { name: '战斗配置', exact: true }).tap();
     await page.getByRole('button', { name: '新建配置', exact: true }).tap();
+    await page.getByTestId('advanced-battle-strategy-toggle').tap();
     await page.getByRole('button', { name: '指令卡设置', exact: true }).tap();
     const cards = page.getByRole('group', { name: '指令卡优先级', exact: true });
     const source = cards.getByRole('button', { name: '克制 Arts', exact: true });
@@ -76,7 +80,8 @@ test.describe('touch priority editing', () => {
       ) });
     }
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    await expect(cards.locator('.fga-priority-token').first()).toHaveText('WA');
+    await expect(cards.locator('.fga-priority-token').first()).toHaveAttribute('data-priority-token', 'WA');
+    await expect(cards.locator('.fga-priority-token').first()).toHaveText('克·蓝');
     // dnd-kit suppresses post-drag synthetic clicks for 50 ms on the document.
     await page.waitForTimeout(80);
     await page.getByRole('button', { name: '返回', exact: true }).tap();
@@ -85,8 +90,10 @@ test.describe('touch priority editing', () => {
     await expect(page.getByRole('status')).toHaveText('已保存');
     await page.reload();
     await page.getByRole('tab', { name: '战斗配置', exact: true }).tap();
+    await page.getByTestId('advanced-battle-strategy-toggle').tap();
     await page.getByRole('button', { name: '指令卡设置', exact: true }).tap();
-    await expect(cards.locator('.fga-priority-token').first()).toHaveText('WA');
+    await expect(cards.locator('.fga-priority-token').first()).toHaveAttribute('data-priority-token', 'WA');
+    await expect(cards.locator('.fga-priority-token').first()).toHaveText('克·蓝');
     await cdp.detach();
   });
 });
@@ -107,6 +114,7 @@ test('card priority supports pointer drag and keyboard reorder without losing ot
       }),
     ),
   });
+  await page.getByTestId('advanced-battle-strategy-toggle').click();
   await page.getByRole('button', { name: '指令卡设置', exact: true }).click();
   const cards = page.getByRole('group', { name: '指令卡优先级', exact: true });
   const from = await cards.getByRole('button', { name: '克制 Arts', exact: true }).boundingBox();
@@ -115,14 +123,17 @@ test('card priority supports pointer drag and keyboard reorder without losing ot
   await page.mouse.down();
   await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, { steps: 12 });
   await page.mouse.up();
-  await expect(cards.locator('.fga-priority-token').first()).toHaveText('WA');
+  await expect(cards.locator('.fga-priority-token').first()).toHaveAttribute('data-priority-token', 'WA');
+  await expect(cards.locator('.fga-priority-token').first()).toHaveText('克·蓝');
   const first = cards.getByRole('button', { name: '克制 Arts', exact: true });
   await first.press('ArrowRight');
   await expect(first).toBeFocused();
-  await expect(cards.locator('.fga-priority-token').first()).toHaveText('WB');
+  await expect(cards.locator('.fga-priority-token').first()).toHaveAttribute('data-priority-token', 'WB');
+  await expect(cards.locator('.fga-priority-token').first()).toHaveText('克·红');
   await first.press('ArrowLeft');
   await page.getByRole('button', { name: '波次 2', exact: true }).press('Enter');
-  await expect(cards.locator('.fga-priority-token').first()).toHaveText('RQ');
+  await expect(cards.locator('.fga-priority-token').first()).toHaveAttribute('data-priority-token', 'RQ');
+  await expect(cards.locator('.fga-priority-token').first()).toHaveText('抗·绿');
   await page.setViewportSize({ width: 390, height: 844 });
   await cards.scrollIntoViewIfNeeded();
   for (const token of await cards.locator('.fga-priority-token').all()) {
@@ -136,8 +147,9 @@ test('card priority supports pointer drag and keyboard reorder without losing ot
   }
   await page.screenshot({ path: 'test-results/fga-card-sort-mobile.png', animations: 'disabled' });
   await page.getByRole('button', { name: '返回', exact: true }).click();
+  await page.getByTestId('battle-library-detail-more-btn').click();
   const pending = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出 .fga', exact: true }).click();
+  await page.getByRole('menuitem', { name: '导出 .fga', exact: true }).click();
   const download = await pending;
   const result = JSON.parse(await readFile((await download.path())!, 'utf8'));
   expect(result.card_priority).toBe('WA,WB,WQ,B,A,Q,RB,RA,RQ\nRQ,RA,RB,Q,A,B,WQ,WA,WB');
@@ -163,23 +175,24 @@ test('one wave selector coordinates card, servant and flags without rewriting im
       }),
     ),
   });
+  await page.getByTestId('advanced-battle-strategy-toggle').click();
   await page.getByRole('button', { name: '指令卡设置', exact: true }).click();
   const waves = page.getByRole('group', { name: '选择波次', exact: true });
   await expect(waves.getByRole('button', { name: '波次 2', exact: true })).toBeVisible();
   await waves.getByRole('button', { name: '波次 2', exact: true }).click();
-  await expect(page.getByLabel('Brave Chain', { exact: true })).toHaveValue('FutureBrave');
+  await expect(page.getByLabel('同从者三连（Brave Chain）', { exact: true })).toHaveValue('FutureBrave');
   await expect(page.getByText('FutureFlag', { exact: true })).toBeVisible();
   await waves.getByRole('button', { name: '新增波次', exact: true }).click();
   await expect(waves.getByRole('button', { name: '新增波次', exact: true })).toHaveCount(0);
-  await expect(page.getByLabel('Brave Chain', { exact: true })).toHaveValue('None');
-  await expect(page.getByLabel('指令卡重排', { exact: true })).not.toBeChecked();
+  await expect(page.getByLabel('同从者三连（Brave Chain）', { exact: true })).toHaveValue('None');
+  await expect(page.getByLabel(/^指令卡重排/)).not.toBeChecked();
   const servants = page.getByRole('group', { name: '从者优先级', exact: true });
   await expect(servants.locator('.fga-priority-token').first()).toHaveText('6');
   await servants.getByRole('button', { name: '队伍位置 5', exact: true }).press('ArrowLeft');
   await waves.getByRole('button', { name: '波次 1', exact: true }).press('Enter');
   await expect(servants.locator('.fga-priority-token').first()).toHaveText('6');
-  await expect(page.getByLabel('Brave Chain', { exact: true })).toHaveValue('WithNP');
-  await expect(page.getByLabel('指令卡重排', { exact: true })).toBeChecked();
+  await expect(page.getByLabel('同从者三连（Brave Chain）', { exact: true })).toHaveValue('WithNP');
+  await expect(page.getByLabel(/^指令卡重排/)).toBeChecked();
   await page.getByLabel('启用从者选卡优先级', { exact: true }).uncheck();
   await expect(servants).toHaveCount(0);
   await page.getByLabel('启用从者选卡优先级', { exact: true }).check();
@@ -189,8 +202,9 @@ test('one wave selector coordinates card, servant and flags without rewriting im
   await waves.getByRole('button', { name: '删除波次', exact: true }).click();
   await expect(waves.getByRole('button', { name: '波次 3', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '返回', exact: true }).click();
+  await page.getByTestId('battle-library-detail-more-btn').click();
   const pending = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出 .fga', exact: true }).click();
+  await page.getByRole('menuitem', { name: '导出 .fga', exact: true }).click();
   const download = await pending;
   const result = JSON.parse(await readFile((await download.path())!, 'utf8'));
   expect(result.auto_skill_brave_chains).toBe('WithNP,FutureBrave');

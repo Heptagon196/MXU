@@ -8,17 +8,27 @@ test('framework settings share MXU state and preserve unsaved FGA fields across 
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
   await page.getByRole('button', { name: /^高级/ }).click();
   await page.getByRole('button', { name: /^微调/ }).click();
+  const fineTuneToggle = page
+    .getByTestId('fine-tune-custom-params-card')
+    .getByRole('button', { name: /自定义精细参数/ });
+  await expect(fineTuneToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: '操作与等待', exact: true })).toHaveCount(0);
+  await fineTuneToggle.click();
+  await expect(fineTuneToggle).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('button', { name: '操作与等待', exact: true }).click();
   await page.getByLabel('等待时间倍率（%）', { exact: true }).fill('130');
   await page.locator('#fgaa-page-settings').getByRole('button', { name: '高级', exact: true }).click();
   await page.locator('#fgaa-page-settings').getByRole('button', { name: 'FGA', exact: true }).last().click();
   await page.getByRole('button', { name: /^存储/ }).click();
   const storage = page.getByRole('region', { name: '存储', exact: true });
-  await expect(storage.getByRole('button', { name: /提取内置助战图片/ })).toBeDisabled();
+  await expect(storage).toContainText('数据目录');
   await expect(storage).toContainText('图片目录选择需要在 PC 或 Android 应用中使用');
+  await expect(storage.getByTestId('legacy-support-images-card')).toHaveCount(0);
   await page.locator('#fgaa-page-settings').getByRole('button', { name: 'FGA', exact: true }).last().click();
   await page.getByRole('button', { name: /^高级/ }).click();
   await page.getByRole('button', { name: /^微调/ }).click();
+  await expect(fineTuneToggle).toHaveAttribute('aria-expanded', 'false');
+  await fineTuneToggle.click();
   await page.getByRole('button', { name: '操作与等待', exact: true }).click();
   await expect(page.getByLabel('等待时间倍率（%）', { exact: true })).toHaveValue('130');
 

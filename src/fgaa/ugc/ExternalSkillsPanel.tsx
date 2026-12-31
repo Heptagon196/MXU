@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import {
   AlertTriangle,
   Blocks,
+  ChevronDown,
+  ChevronRight,
   GitBranch,
   Globe,
   Loader2,
+  MoreHorizontal,
   RefreshCw,
   Share2,
   ShieldAlert,
@@ -47,6 +51,86 @@ import type {
   SkillUpdateCheckResult,
 } from './types';
 
+/** Maps internal English AI tool IDs to existing player-friendly localized labels in `aiTools.ts`. */
+export const AI_TOOL_FRIENDLY_LABEL_KEYS: Readonly<Record<string, string>> = {
+  'memory.read': 'ai.tools.acct.memoryReadLabel',
+  'memory.propose': 'ai.tools.acct.memoryProposeLabel',
+  'constraints.resolve': 'ai.tools.acct.constraintsLabel',
+  'account.coverage': 'ai.tools.acct.coverageLabel',
+  'roster.search': 'ai.tools.acct.rosterLabel',
+  'inventory.items': 'ai.tools.acct.inventoryLabel',
+  'equipment.search': 'ai.tools.acct.equipLabel',
+  'boards.inspect': 'ai.tools.acct.boardsLabel',
+  'scan.propose': 'ai.tools.acct.scanProposeLabel',
+  'web.search': 'ai.tools.web.searchLabel',
+  'web.read': 'ai.tools.web.readLabel',
+  'web.find': 'ai.tools.web.findLabel',
+  'web.browser': 'ai.tools.web.browserLabel',
+  'route.capabilities': 'ai.tools.daily.routeCapLabel',
+  'task.preview': 'ai.tools.daily.taskPreviewLabel',
+  'runs.review': 'ai.tools.daily.runsReviewLabel',
+  'boards.compare': 'ai.tools.battle.boardsCompareLabel',
+  'battle.validate': 'ai.tools.battle.validateLabel',
+  'battle.simulate': 'ai.tools.battle.simulateLabel',
+  'battle.explain': 'ai.tools.battle.explainLabel',
+  'battle.traceDiff': 'ai.tools.rec.traceDiffLabel',
+  'game.capture': 'ai.tools.rec.captureToolLabel',
+  'game.click': 'ai.tools.rec.clickToolLabel',
+  'calendar.search': 'ai.tools.plan.calendarLabel',
+  'sources.search': 'ai.tools.plan.sourcesLabel',
+  'quest.inspect': 'ai.tools.plan.questInspectLabel',
+  'growth.cost': 'ai.tools.plan.growthCostLabel',
+  'inventory.allocate': 'ai.tools.plan.invAllocLabel',
+  'plans.conflicts': 'ai.tools.plan.conflictsLabel',
+  'events.exchange': 'ai.tools.plan.exchangeLabel',
+  'materials.sources': 'ai.tools.plan.matSourcesLabel',
+  'farm.optimize': 'ai.tools.plan.farmOptimizeLabel',
+  'farm.compare': 'ai.tools.plan.farmCompareLabel',
+  'plans.list': 'ai.tools.plan.plansListLabel',
+  'plans.read': 'ai.tools.plan.plansReadLabel',
+  'plans.draft': 'ai.tools.plan.plansDraftLabel',
+  'reminders.preview': 'ai.tools.plan.remindersPreviewLabel',
+  'plans.recalculate': 'ai.tools.plan.recalcLabel',
+  'schedule.list': 'ai.tools.plan.schedListLabel',
+  'schedule.upsert': 'ai.tools.plan.schedUpsertLabel',
+  'schedule.toggle': 'ai.tools.plan.schedToggleLabel',
+  'schedule.delete': 'ai.tools.plan.schedDeleteLabel',
+  'catalog.resolve': 'ai.tools.gen.resolveLabel',
+  'catalog.effects': 'ai.tools.gen.effectsLabel',
+  'guide.extract': 'ai.tools.gen.guideExtractLabel',
+  'teams.search': 'ai.tools.gen.teamsSearchLabel',
+  'teams.get': 'ai.tools.gen.teamsGetLabel',
+  'teams.match': 'ai.tools.gen.teamsMatchLabel',
+  'teams.substitute': 'ai.tools.gen.substituteLabel',
+  'support.derive': 'ai.tools.gen.supportDeriveLabel',
+  'battle.draft': 'ai.tools.gen.draftLabel',
+  'battle.patch': 'ai.tools.gen.patchLabel',
+  'battle.optimize': 'ai.tools.gen.optimizeLabel',
+  'growth.breakpoint': 'ai.tools.gen.breakpointLabel',
+  'wiki.traits': 'ai.tools.wiki.traitsLabel',
+  'wiki.filter': 'ai.tools.wiki.filterLabel',
+  'skills.find': 'ai.tools.extra.skillsFindLabel',
+  'skills.open': 'ai.tools.extra.skillsOpenLabel',
+  'user.ask': 'ai.tools.extra.userAskLabel',
+  'permission.request': 'ai.tools.extra.permissionRequestLabel',
+  'battle.rankCardOrders': 'ai.tools.extra.rankCardOrdersLabel',
+  'battle.stressTest': 'ai.tools.extra.stressTestLabel',
+  'battle.synthesizeGuard': 'ai.tools.extra.synthesizeGuardLabel',
+  'recovery.recordEvent': 'ai.tools.extra.recoveryRecordLabel',
+  'nav.seed': 'ai.tools.extra.navAuthoringLabel',
+  'nav.inspectProjectFrame': 'ai.tools.extra.navAuthoringLabel',
+  'nav.captureSessionFrame': 'ai.tools.extra.navAuthoringLabel',
+  'nav.bind': 'ai.tools.extra.navAuthoringLabel',
+  'nav.replay': 'ai.tools.extra.navAuthoringLabel',
+  'nav.export': 'ai.tools.extra.navAuthoringLabel',
+};
+
+export function getFriendlyAiToolLabel(toolKey: string, t: TFunction): string {
+  const i18nKey = AI_TOOL_FRIENDLY_LABEL_KEYS[toolKey];
+  if (!i18nKey) return toolKey;
+  return t(i18nKey, { defaultValue: toolKey });
+}
+
 interface PendingSkillAudit {
   mode: 'install' | 'update';
   qualifiedId: string;
@@ -83,8 +167,11 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
   const [selectedSubpaths, setSelectedSubpaths] = useState<string[]>([]);
   const [repoFetching, setRepoFetching] = useState(false);
 
-  // Plaza modal state
+  // Plaza modal & progressive-disclosure UI state
   const [plazaTab, setPlazaTab] = useState<'browse' | 'publish' | null>(null);
+  const [builtinExpanded, setBuiltinExpanded] = useState(false);
+  const [moreInstallOpen, setMoreInstallOpen] = useState(false);
+  const moreInstallRef = useRef<HTMLDivElement | null>(null);
 
   // Permission audit modal & multi-skill sequential audit queue state
   const [audit, setAudit] = useState<PendingSkillAudit | null>(null);
@@ -114,6 +201,28 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
   useEffect(() => {
     void reloadExternal();
   }, []);
+
+  useEffect(() => {
+    if (!moreInstallOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (moreInstallRef.current && !moreInstallRef.current.contains(event.target as Node)) {
+        setMoreInstallOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setMoreInstallOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreInstallOpen]);
 
   const openAuditModal = (
     next: PendingSkillAudit,
@@ -417,51 +526,88 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
               </button>
             )}
           </div>
-          <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              data-testid="external-skills-plaza-btn"
               onClick={() => setPlazaTab('browse')}
-              className={`${formButtonClass} justify-center`}
+              className={`${primaryButtonClass} min-h-[40px] sm:min-h-0 justify-center`}
             >
               <Globe size={14} className="shrink-0" />
               <span className="truncate">{t('ugc.skills.openPlaza')}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setRepoUrl('');
-                setRepoDiscussionUrl(null);
-                setRepoInspect(null);
-                setShowRepoModal(true);
-              }}
-              className={`${formButtonClass} justify-center`}
-            >
-              <GitBranch size={14} className="shrink-0" />
-              <span className="truncate">{t('ugc.skills.installFromRepo')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className={`${formButtonClass} justify-center`}
-            >
-              <Upload size={14} className="shrink-0" />
-              <span className="truncate">{t('ugc.skills.importLocal')}</span>
-            </button>
-            <button
-              type="button"
-              disabled={externalSkills.length === 0}
-              onClick={() => setPlazaTab('publish')}
-              className={`${formButtonClass} justify-center`}
-            >
-              <Share2 size={14} className="shrink-0" />
-              <span className="truncate">{t('ugc.skills.shareSkill')}</span>
-            </button>
+
+            <div ref={moreInstallRef} className="relative">
+              <button
+                type="button"
+                data-testid="external-skills-more-install-btn"
+                aria-haspopup="menu"
+                aria-expanded={moreInstallOpen}
+                onClick={() => setMoreInstallOpen((prev) => !prev)}
+                className={`${formButtonClass} min-h-[40px] sm:min-h-0 justify-center`}
+              >
+                <MoreHorizontal size={14} className="shrink-0" />
+                <span>{t('ugc.skills.moreInstallMethods')}</span>
+                <ChevronDown size={13} className="shrink-0 text-text-muted" />
+              </button>
+              {moreInstallOpen && (
+                <div
+                  role="menu"
+                  data-testid="external-skills-more-install-menu"
+                  className="mxu-overlay-surface absolute left-0 top-full z-30 mt-1.5 w-60 rounded-xl border border-border bg-bg-secondary p-1.5 shadow-lg space-y-0.5 text-xs"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="external-skills-install-repo-item"
+                    onClick={() => {
+                      setMoreInstallOpen(false);
+                      setRepoUrl('');
+                      setRepoDiscussionUrl(null);
+                      setRepoInspect(null);
+                      setShowRepoModal(true);
+                    }}
+                    className="flex min-h-[38px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-text-primary hover:bg-bg-hover"
+                  >
+                    <GitBranch size={14} className="shrink-0 text-text-secondary" />
+                    <span>{t('ugc.skills.installFromRepo')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="external-skills-import-local-item"
+                    onClick={() => {
+                      setMoreInstallOpen(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="flex min-h-[38px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-text-primary hover:bg-bg-hover"
+                  >
+                    <Upload size={14} className="shrink-0 text-text-secondary" />
+                    <span>{t('ugc.skills.importLocal')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={externalSkills.length === 0}
+                    onClick={() => {
+                      setMoreInstallOpen(false);
+                      setPlazaTab('publish');
+                    }}
+                    className="flex min-h-[38px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-text-primary hover:bg-bg-hover disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
+                    <Share2 size={14} className="shrink-0 text-text-secondary" />
+                    <span>{t('ugc.skills.shareSkill')}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
             {repoTrackedCount > 0 && (
               <button
                 type="button"
                 disabled={checkingAll}
                 onClick={() => void handleCheckAllUpdates()}
-                className={`${formButtonClass} col-span-2 justify-center sm:col-span-1`}
+                className={`${formButtonClass} min-h-[40px] sm:min-h-0 justify-center`}
               >
                 <RefreshCw size={14} className={checkingAll ? 'animate-spin shrink-0' : 'shrink-0'} />
                 <span>{t('ugc.skills.checkAllUpdates')}</span>
@@ -518,23 +664,10 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                 <button
                   type="button"
                   onClick={() => setPlazaTab('browse')}
-                  className={formButtonClass}
+                  className={primaryButtonClass}
                 >
                   <Globe size={14} />
                   <span>{t('ugc.skills.openPlaza')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRepoUrl('');
-                    setRepoDiscussionUrl(null);
-                    setRepoInspect(null);
-                    setShowRepoModal(true);
-                  }}
-                  className={formButtonClass}
-                >
-                  <GitBranch size={14} />
-                  <span>{t('ugc.skills.installFromRepo')}</span>
                 </button>
               </div>
             </div>
@@ -557,8 +690,8 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                           <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
                             {t('ugc.skills.externalBadge')}
                           </span>
-                          <span className="font-mono text-[11px] text-text-muted">
-                            {record.qualifiedId} v{record.version}
+                          <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[11px] text-text-secondary">
+                            v{record.version}
                           </span>
                           <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[11px] text-text-secondary">
                             {isGitHubRepo
@@ -567,28 +700,50 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                           </span>
                         </div>
                         <p className="text-text-secondary">{pkg.manifest.when}</p>
-                        {record.originUrl && (
-                          <div className="text-[11px] text-text-muted break-all">
-                            {t('ugc.skills.sourcePrefix', { url: record.originUrl })}
-                          </div>
-                        )}
                         <div className="flex flex-wrap gap-1 pt-0.5">
                           {record.approvedTools.map((tool) => (
                             <span
                               key={tool}
-                              className="rounded border border-border bg-bg-primary px-1.5 py-0.5 font-mono text-[11px] text-text-secondary"
+                              title={tool}
+                              className="rounded border border-border bg-bg-primary px-1.5 py-0.5 text-[11px] text-text-secondary"
                             >
-                              {tool}
+                              {getFriendlyAiToolLabel(tool, t)}
                             </span>
                           ))}
                         </div>
                         {unsupportedTools.length > 0 && (
                           <div className="text-[11px] text-amber-600 dark:text-amber-300">
                             {t('ugc.skills.unsupportedToolsWarning', {
-                              tools: unsupportedTools.join(', '),
+                              tools: unsupportedTools
+                                .map((tool) => getFriendlyAiToolLabel(tool, t))
+                                .join('、'),
                             })}
                           </div>
                         )}
+                        <details
+                          data-testid={`external-skill-tech-${record.qualifiedId}`}
+                          className="pt-0.5 text-[11px] text-text-muted"
+                        >
+                          <summary className="cursor-pointer select-none hover:text-text-primary">
+                            {t('ugc.skills.techDetails')}
+                          </summary>
+                          <div className="mt-1 space-y-0.5 font-mono text-[10px] break-all">
+                            <div>
+                              {t('ugc.skills.idVersionLabel', {
+                                id: record.qualifiedId,
+                                version: record.version,
+                              })}
+                            </div>
+                            {record.originUrl && (
+                              <div>{t('ugc.skills.sourcePrefix', { url: record.originUrl })}</div>
+                            )}
+                            {record.approvedTools.length > 0 && (
+                              <div>
+                                {t('ugc.skills.rawToolsLabel')}: {record.approvedTools.join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        </details>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -676,43 +831,65 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
           )}
         </section>
 
-        {/* Built-in skills section (read-only) */}
-        <section className="space-y-2.5">
-          <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-text-secondary">
-            <span>{t('ugc.skills.builtinSection')}</span>
-            <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-medium text-text-secondary">
-              {builtinSkills.length}
+        {/* Built-in skills section (read-only, collapsed by default) */}
+        <section className="rounded-xl border border-border bg-bg-secondary/50">
+          <button
+            type="button"
+            data-testid="external-skills-builtin-toggle"
+            aria-expanded={builtinExpanded}
+            onClick={() => setBuiltinExpanded((prev) => !prev)}
+            className="flex min-h-[44px] w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-bg-hover/60 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <div className="min-w-0 flex items-center gap-2">
+              {builtinExpanded ? (
+                <ChevronDown size={15} className="shrink-0 text-text-secondary" />
+              ) : (
+                <ChevronRight size={15} className="shrink-0 text-text-secondary" />
+              )}
+              <span className="text-xs font-semibold text-text-primary">
+                {t('ugc.skills.builtinSection')}
+              </span>
+              <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-medium text-text-secondary">
+                {builtinSkills.length}
+              </span>
+            </div>
+            <span className="hidden sm:inline text-[11px] text-text-muted truncate">
+              {t('ugc.skills.builtinCollapsedHint')}
             </span>
-          </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {builtinSkills.map((skill) => (
-              <div
-                key={skill.id}
-                className="rounded-xl border border-border bg-bg-secondary/60 p-3 space-y-1 text-xs"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-text-primary">{skill.title}</span>
-                  <span className="font-mono text-[11px] text-text-muted">
-                    {skill.id} v{skill.version}
-                  </span>
+          </button>
+          {builtinExpanded && (
+            <div
+              data-testid="external-skills-builtin-list"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-border p-3"
+            >
+              {builtinSkills.map((skill) => (
+                <div
+                  key={skill.id}
+                  className="rounded-xl border border-border bg-bg-primary/70 p-3 space-y-1 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-text-primary">{skill.title}</span>
+                    <span className="font-mono text-[11px] text-text-muted">v{skill.version}</span>
+                  </div>
+                  <p className="text-text-secondary line-clamp-2">{skill.when}</p>
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {skill.tools.slice(0, 5).map((tool) => (
+                      <span
+                        key={tool}
+                        title={tool}
+                        className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[11px] text-text-secondary"
+                      >
+                        {getFriendlyAiToolLabel(tool, t)}
+                      </span>
+                    ))}
+                    {skill.tools.length > 5 && (
+                      <span className="text-[11px] text-text-muted">+{skill.tools.length - 5}</span>
+                    )}
+                  </div>
                 </div>
-                <p className="text-text-secondary line-clamp-2">{skill.when}</p>
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  {skill.tools.slice(0, 5).map((tool) => (
-                    <span
-                      key={tool}
-                      className="rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[11px] text-text-secondary"
-                    >
-                      {tool}
-                    </span>
-                  ))}
-                  {skill.tools.length > 5 && (
-                    <span className="text-[11px] text-text-muted">+{skill.tools.length - 5}</span>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
       </div>
 
@@ -856,14 +1033,13 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
             </div>
 
             <div className="rounded-xl border border-border bg-bg-secondary p-3 space-y-1">
-              <div className="font-semibold text-sm text-text-primary">
-                {audit.pkg.manifest.title}
-              </div>
-              <div className="font-mono text-[11px] text-text-muted">
-                {t('ugc.skills.idVersionLabel', {
-                  id: audit.qualifiedId,
-                  version: audit.pkg.manifest.version,
-                })}
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-sm text-text-primary">
+                  {audit.pkg.manifest.title}
+                </span>
+                <span className="rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[11px] text-text-secondary">
+                  v{audit.pkg.manifest.version}
+                </span>
               </div>
               <p className="text-text-secondary">{audit.pkg.manifest.when}</p>
             </div>
@@ -888,7 +1064,9 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                     {audit.updateCheck.preview.addedTools.length > 0 && (
                       <div>
                         {t('ugc.skills.addedTools', {
-                          tools: audit.updateCheck.preview.addedTools.join(', '),
+                          tools: audit.updateCheck.preview.addedTools
+                            .map((tool) => getFriendlyAiToolLabel(tool, t))
+                            .join('、'),
                         })}
                       </div>
                     )}
@@ -909,9 +1087,14 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                   </div>
                 )}
                 {audit.updateCheck.preview.instructionsDiff && (
-                  <pre className="max-h-40 overflow-auto rounded border border-border bg-bg-primary p-2 font-mono text-[11px] whitespace-pre-wrap">
-                    {audit.updateCheck.preview.instructionsDiff}
-                  </pre>
+                  <details className="rounded-lg border border-border bg-bg-primary px-2.5 py-1.5">
+                    <summary className="cursor-pointer select-none text-[11px] font-medium text-text-secondary hover:text-text-primary">
+                      {t('ugc.skills.techDetails')}
+                    </summary>
+                    <pre className="mt-1.5 max-h-40 overflow-auto font-mono text-[11px] whitespace-pre-wrap">
+                      {audit.updateCheck.preview.instructionsDiff}
+                    </pre>
+                  </details>
                 )}
               </div>
             )}
@@ -927,7 +1110,8 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                   return (
                     <label
                       key={tool}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono ${
+                      title={tool}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 ${
                         blocked
                           ? 'border-error/30 bg-error/5 text-error line-through'
                           : 'border-border bg-bg-secondary text-text-primary'
@@ -942,7 +1126,7 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
                           )
                         }
                       />
-                      <span>{tool}</span>
+                      <span>{getFriendlyAiToolLabel(tool, t)}</span>
                     </label>
                   );
                 })}
@@ -950,21 +1134,44 @@ export function ExternalSkillsPanel({ onClose }: { onClose?: () => void }) {
               {audit.unsupportedTools.length > 0 && (
                 <div className="text-amber-600 dark:text-amber-300">
                   {t('ugc.skills.unsupportedToolsWarning', {
-                    tools: audit.unsupportedTools.join(', '),
+                    tools: audit.unsupportedTools
+                      .map((tool) => getFriendlyAiToolLabel(tool, t))
+                      .join('、'),
                   })}
                 </div>
               )}
             </div>
 
-            <div className="space-y-1">
-              <div className="font-medium text-text-primary inline-flex items-center gap-1">
-                <ShieldCheck size={13} className="text-emerald-500" />
-                <span>{t('ugc.skills.instructionsPreview')}</span>
+            <details
+              data-testid="external-skill-audit-tech-details"
+              className="rounded-xl border border-border bg-bg-secondary px-3 py-2 space-y-2"
+            >
+              <summary className="cursor-pointer select-none font-medium text-text-secondary hover:text-text-primary inline-flex items-center gap-1.5">
+                <ShieldCheck size={13} className="text-emerald-500 shrink-0" />
+                <span>{t('ugc.skills.auditTechDetails')}</span>
+              </summary>
+              <div className="mt-2 space-y-2 border-t border-border/70 pt-2">
+                <div className="font-mono text-[11px] text-text-muted break-all">
+                  {t('ugc.skills.idVersionLabel', {
+                    id: audit.qualifiedId,
+                    version: audit.pkg.manifest.version,
+                  })}
+                </div>
+                {audit.pkg.manifest.tools.length > 0 && (
+                  <div className="font-mono text-[11px] text-text-muted break-all">
+                    {t('ugc.skills.rawToolsLabel')}: {audit.pkg.manifest.tools.join(', ')}
+                  </div>
+                )}
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium text-text-secondary">
+                    {t('ugc.skills.instructionsPreview')}
+                  </div>
+                  <pre className="max-h-48 overflow-auto rounded-lg border border-border bg-bg-primary p-2.5 font-mono text-[11px] whitespace-pre-wrap">
+                    {audit.pkg.instructions}
+                  </pre>
+                </div>
               </div>
-              <pre className="max-h-48 overflow-auto rounded-lg border border-border bg-bg-primary p-2.5 font-mono text-[11px] whitespace-pre-wrap">
-                {audit.pkg.instructions}
-              </pre>
-            </div>
+            </details>
 
             {audit.mode === 'install' && (
               <label className="inline-flex items-center gap-2">

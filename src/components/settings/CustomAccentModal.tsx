@@ -1,6 +1,7 @@
 import { useState, useEffect, useId, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Palette, AlertCircle } from 'lucide-react';
+import { Palette, AlertCircle, ChevronDown } from 'lucide-react';
+import clsx from 'clsx';
 
 import type { CustomAccent } from '@/themes';
 import { textOnFill } from '@/themes/contrast';
@@ -13,6 +14,7 @@ interface CustomAccentModalProps {
   editingAccent: CustomAccent | null;
   onClose: () => void;
   onSave: (accent: CustomAccent) => void;
+  defaultDerivedOpenForTest?: boolean;
 }
 
 export function CustomAccentModal({
@@ -20,6 +22,7 @@ export function CustomAccentModal({
   editingAccent,
   onClose,
   onSave,
+  defaultDerivedOpenForTest = false,
 }: CustomAccentModalProps) {
   const { t, i18n } = useTranslation();
   const modalRef = useRef<HTMLDivElement>(null);
@@ -33,6 +36,7 @@ export function CustomAccentModal({
   const [accentLightColor, setAccentLightColor] = useState('#746B7D');
   const [accentLightDarkColor, setAccentLightDarkColor] = useState('#413647');
   const [nameError, setNameError] = useState<string | null>(null);
+  const [derivedOpen, setDerivedOpen] = useState(defaultDerivedOpenForTest);
 
   const buildAutoAccentName = useCallback(
     (hex: string) => t('settings.autoAccentName', { hex: hex.toUpperCase() }),
@@ -92,7 +96,8 @@ export function CustomAccentModal({
       setAccentLightDarkColor('#413647');
     }
     setNameError(null);
-  }, [isOpen, editingAccent, buildAutoAccentName, i18n.language]);
+    setDerivedOpen(defaultDerivedOpenForTest);
+  }, [isOpen, editingAccent, buildAutoAccentName, i18n.language, defaultDerivedOpenForTest]);
 
   const handleEscape = useCallback(() => {
     // 取色器自己处理 Escape，先收起取色器，保留正在编辑的内容。
@@ -191,91 +196,26 @@ export function CustomAccentModal({
           )}
         </div>
 
-        {/* 颜色选择器 */}
+        {/* 主色选择器 */}
         <div className="space-y-4">
-          <label className="block text-sm font-medium text-text-primary">
-            {t('settings.accentColorConfig')}
-          </label>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {/* 主色 */}
-            <div className="space-y-2">
-              <label className="block text-xs font-medium text-text-secondary">
-                {t('settings.accentMainColor')}
-              </label>
-              <div className="flex items-center gap-2">
-                <ColorPickerPopover
-                  value={accentMainColor}
-                  onChange={(c) => handleMainColorChange(c)}
-                  label={t('settings.accentMainColor')}
-                />
-                <HexColorTextInput
-                  value={accentMainColor}
-                  onCommit={(normalized) => handleMainColorChange(normalized)}
-                  className="min-w-0 flex-1 rounded-lg border border-border bg-bg-tertiary px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted transition-all focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/50"
-                  placeholder="#4F46E5"
-                />
-              </div>
+          <div className="space-y-2">
+            <label className="block text-sm font-medium text-text-primary">
+              {t('settings.accentMainColor')}
+            </label>
+            <div className="flex items-center gap-2">
+              <ColorPickerPopover
+                value={accentMainColor}
+                onChange={(c) => handleMainColorChange(c)}
+                label={t('settings.accentMainColor')}
+              />
+              <HexColorTextInput
+                value={accentMainColor}
+                onCommit={(normalized) => handleMainColorChange(normalized)}
+                className="min-w-0 flex-1 rounded-lg border border-border bg-bg-tertiary px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted transition-all focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/50"
+                placeholder="#4F46E5"
+              />
             </div>
-
-            {/* 悬停色 */}
-            <div className="space-y-2">
-              <label className="block text-xs font-medium text-text-secondary">
-                {t('settings.accentHoverColor')}
-              </label>
-              <div className="flex items-center gap-2">
-                <ColorPickerPopover
-                  value={accentHoverColor}
-                  onChange={(c) => setAccentHoverColor(c)}
-                  label={t('settings.accentHoverColor')}
-                />
-                <HexColorTextInput
-                  value={accentHoverColor}
-                  onCommit={(normalized) => setAccentHoverColor(normalized)}
-                  className="min-w-0 flex-1 rounded-lg border border-border bg-bg-tertiary px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted transition-all focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/50"
-                  placeholder="#4F46E5"
-                />
-              </div>
-            </div>
-
-            {/* 浅色背景 */}
-            <div className="space-y-2">
-              <label className="block text-xs font-medium text-text-secondary">
-                {t('settings.accentLightColor')}
-              </label>
-              <div className="flex items-center gap-2">
-                <ColorPickerPopover
-                  value={accentLightColor}
-                  onChange={(c) => setAccentLightColor(c)}
-                  label={t('settings.accentLightColor')}
-                />
-                <HexColorTextInput
-                  value={accentLightColor}
-                  onCommit={(normalized) => setAccentLightColor(normalized)}
-                  className="min-w-0 flex-1 rounded-lg border border-border bg-bg-tertiary px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted transition-all focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/50"
-                  placeholder="#4F46E5"
-                />
-              </div>
-            </div>
-
-            {/* 深色背景 */}
-            <div className="space-y-2">
-              <label className="block text-xs font-medium text-text-secondary">
-                {t('settings.accentLightDarkColor')}
-              </label>
-              <div className="flex items-center gap-2">
-                <ColorPickerPopover
-                  value={accentLightDarkColor}
-                  onChange={(c) => setAccentLightDarkColor(c)}
-                  label={t('settings.accentLightDarkColor')}
-                />
-                <HexColorTextInput
-                  value={accentLightDarkColor}
-                  onCommit={(normalized) => setAccentLightDarkColor(normalized)}
-                  className="min-w-0 flex-1 rounded-lg border border-border bg-bg-tertiary px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted transition-all focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/50"
-                  placeholder="#4F46E5"
-                />
-              </div>
-            </div>
+            <p className="text-xs text-text-muted">{t('settings.accentDerivedAutoHint')}</p>
           </div>
 
           {/* 颜色预览 */}
@@ -323,6 +263,96 @@ export function CustomAccentModal({
                 {t('settings.accentPreviewDarkBg')}
               </div>
             </div>
+          </div>
+
+          {/* 默认折叠的衍生色微调（保留 4 色完整独立微调能力） */}
+          <div
+            data-testid="custom-accent-derived-section"
+            className="overflow-hidden rounded-xl border border-border bg-bg-primary/60"
+          >
+            <button
+              type="button"
+              data-testid="custom-accent-derived-toggle"
+              aria-expanded={derivedOpen}
+              onClick={() => setDerivedOpen((prev) => !prev)}
+              className="flex min-h-[44px] w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <span>{t('settings.accentDerivedColors')}</span>
+              <ChevronDown
+                className={clsx(
+                  'h-4 w-4 shrink-0 text-text-secondary transition-transform duration-150',
+                  derivedOpen && 'rotate-180',
+                )}
+                aria-hidden="true"
+              />
+            </button>
+
+            {derivedOpen && (
+              <div
+                data-testid="custom-accent-derived-panel"
+                className="grid grid-cols-1 gap-4 border-t border-border p-3.5 sm:grid-cols-2"
+              >
+                {/* 悬停色 */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-medium text-text-secondary">
+                    {t('settings.accentHoverColor')}
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <ColorPickerPopover
+                      value={accentHoverColor}
+                      onChange={(c) => setAccentHoverColor(c)}
+                      label={t('settings.accentHoverColor')}
+                    />
+                    <HexColorTextInput
+                      value={accentHoverColor}
+                      onCommit={(normalized) => setAccentHoverColor(normalized)}
+                      className="min-w-0 flex-1 rounded-lg border border-border bg-bg-tertiary px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted transition-all focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/50"
+                      placeholder="#4F46E5"
+                    />
+                  </div>
+                </div>
+
+                {/* 浅色背景 */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-medium text-text-secondary">
+                    {t('settings.accentLightColor')}
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <ColorPickerPopover
+                      value={accentLightColor}
+                      onChange={(c) => setAccentLightColor(c)}
+                      label={t('settings.accentLightColor')}
+                    />
+                    <HexColorTextInput
+                      value={accentLightColor}
+                      onCommit={(normalized) => setAccentLightColor(normalized)}
+                      className="min-w-0 flex-1 rounded-lg border border-border bg-bg-tertiary px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted transition-all focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/50"
+                      placeholder="#4F46E5"
+                    />
+                  </div>
+                </div>
+
+                {/* 深色背景 */}
+                <div className="space-y-2 sm:col-span-2">
+                  <label className="block text-xs font-medium text-text-secondary">
+                    {t('settings.accentLightDarkColor')}
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <ColorPickerPopover
+                      value={accentLightDarkColor}
+                      onChange={(c) => setAccentLightDarkColor(c)}
+                      label={t('settings.accentLightDarkColor')}
+                    />
+                    <HexColorTextInput
+                      value={accentLightDarkColor}
+                      onCommit={(normalized) => setAccentLightDarkColor(normalized)}
+                      className="min-w-0 flex-1 rounded-lg border border-border bg-bg-tertiary px-3 py-2 font-mono text-xs text-text-primary placeholder:text-text-muted transition-all focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/50"
+                      placeholder="#4F46E5"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </ModalBody>

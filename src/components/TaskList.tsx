@@ -37,7 +37,7 @@ import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
 import type { SavedTask } from '@/types/config';
 import type { PresetItem, SelectedTask } from '@/types/interface';
 import { getInterfaceLangKey } from '@/i18n';
-import { useResolvedContent } from '@/services/contentResolver';
+import { detectContentType, useResolvedContent } from '@/services/contentResolver';
 import {
   exportWithToast,
   exportFileWithToast,
@@ -64,13 +64,29 @@ import { BuiltinSkinDecor } from './skins/BuiltinSkinDecor';
 /** 单个预设卡片 */
 function PresetCard({ preset, onApply }: { preset: PresetItem; onApply: () => void }) {
   const { resolveI18nText, language, basePath, interfaceTranslations } = useAppStore();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const langKey = getInterfaceLangKey(language);
   const translations = interfaceTranslations[langKey];
 
-  const label = resolveI18nText(preset.label, langKey) || preset.name;
+  const resolvePresetText = (text: string | undefined) => {
+    if (!text) return '';
+    if (text.startsWith('$')) {
+      const key = text.slice(1);
+      const fromInterface = translations?.[key];
+      if (fromInterface) return fromInterface;
+      if (i18n.exists(key, { ns: 'fgaa' })) {
+        return t(key, { ns: 'fgaa' });
+      }
+    }
+    return resolveI18nText(text, langKey);
+  };
+
+  const label = resolvePresetText(preset.label) || preset.name;
+  const resolvedDescriptionText = preset.description
+    ? resolvePresetText(preset.description)
+    : undefined;
   const resolvedDescription = useResolvedContent(
-    preset.description ? resolveI18nText(preset.description, langKey) : undefined,
+    resolvedDescriptionText,
     basePath,
     translations,
   );
@@ -81,6 +97,7 @@ function PresetCard({ preset, onApply }: { preset: PresetItem; onApply: () => vo
 
   return (
     <button
+      type="button"
       onClick={onApply}
       className={clsx(
         'w-full text-left p-4 rounded-lg border border-border',
@@ -107,6 +124,8 @@ function PresetCard({ preset, onApply }: { preset: PresetItem; onApply: () => vo
         <div className="flex items-center gap-1 text-xs text-text-muted">
           <Loader2 className="w-3 h-3 animate-spin" />
         </div>
+      ) : resolvedDescriptionText && detectContentType(resolvedDescriptionText) === 'text' ? (
+        <p className="text-xs text-text-secondary line-clamp-2">{resolvedDescriptionText}</p>
       ) : null}
     </button>
   );

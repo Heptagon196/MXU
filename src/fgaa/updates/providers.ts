@@ -37,19 +37,72 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 
 export const AVATAR_VISION_OTA_PROGRESS_EVENT = 'avatar-vision-ota-progress';
+export const ATLAS_MAP_DATA_PROGRESS_EVENT = 'atlas-map-data-progress';
 export const AVATAR_VISION_SUMMARY_MODEL_AND_INDEX = 'avatar_vision_model_and_index';
 export const AVATAR_VISION_SUMMARY_INDEX_ONLY = 'avatar_vision_index_only';
 
+export const SUMMARY_PREFIX_PENDING_FILES = 'chaldea_pending_files:';
+export const SUMMARY_PREFIX_ATLAS_MAP_COUNTS = 'atlas_map_counts:';
+export const SUMMARY_PREFIX_ATLAS_MAP_PENDING = 'atlas_map_pending:';
+export const SUMMARY_PREFIX_MODELS_CATALOG_COUNTS = 'models_catalog_counts:';
+export const SUMMARY_PREFIX_UGC_COLLECTIONS_PENDING = 'ugc_collections_pending:';
+export const SUMMARY_PREFIX_UGC_COLLECTIONS_APPLIED = 'ugc_collections_applied:';
+export const SUMMARY_PREFIX_UGC_SKILLS_PENDING = 'ugc_skills_pending:';
+export const SUMMARY_PREFIX_UGC_SKILLS_APPLIED = 'ugc_skills_applied:';
+export const SUMMARY_PREFIX_WIKI_LOC_PENDING = 'wiki_loc_pending:';
+export const SUMMARY_PREFIX_WIKI_LOC_PENDING_REPOS = 'wiki_loc_pending_repos:';
+export const SUMMARY_PREFIX_WIKI_LOC_APPLIED = 'wiki_loc_applied:';
+
 export const PROVIDER_COOLDOWN_MS: Record<BackgroundUpdateProviderId, number> = {
   chaldea_data: 30 * MINUTE_MS,
+  atlas_map_data: 6 * HOUR_MS,
   automation_component: 60 * MINUTE_MS,
   avatar_vision: 6 * HOUR_MS,
   models_dev: 24 * HOUR_MS,
   ugc_collections: 30 * MINUTE_MS,
   ugc_skills: 30 * MINUTE_MS,
   wiki_localization: 30 * MINUTE_MS,
-  navigation_ota: 6 * HOUR_MS,
 };
+
+export interface AtlasMapCheckResponse {
+  ok: boolean;
+  region: string;
+  hasUpdate: boolean;
+  hasLocalData: boolean;
+  currentHash?: string | null;
+  availableHash?: string | null;
+  remoteTimestamp?: number | null;
+  estimatedBytes?: number | null;
+  warCount: number;
+  questCount: number;
+  syncedRegions?: number;
+  totalRegions?: number;
+  pendingRegions?: string[];
+  message?: string | null;
+}
+
+export interface AtlasMapUpdateResponse {
+  ok: boolean;
+  updated: boolean;
+  region: string;
+  hash?: string | null;
+  warCount: number;
+  questCount: number;
+  bytesWritten: number;
+  syncedRegions?: number;
+  totalRegions?: number;
+  updatedRegions?: string[];
+  message?: string | null;
+}
+
+export interface AtlasMapProgressEvent {
+  region: string;
+  phase: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number | null;
+  detail: string;
+}
 
 interface ChaldeaUpdateCheckResponse {
   ok?: boolean;
@@ -82,31 +135,6 @@ interface ModelsCatalogUpdateResponse {
   modelCount?: number;
   catalog?: AiModelsDevCatalog | null;
   message?: string | null;
-}
-
-interface NavigationOtaCheckOnlyResponse {
-  configured: boolean;
-  hasUpdate: boolean;
-  currentVersion: string | null;
-  availableVersion: string | null;
-  fileCount: number;
-  estimatedBytes: number | null;
-  manifestUrl: string | null;
-  reason: string | null;
-  message: string;
-}
-
-interface NavigationOtaStatusResponse {
-  activeVersion: string | null;
-  manifestUrl: string | null;
-}
-
-interface NavigationOtaInstallResponse {
-  status: 'installed' | 'up_to_date' | 'rejected';
-  activeVersion: string | null;
-  previousVersion: string | null;
-  reason: string | null;
-  message: string;
 }
 
 export interface AvatarVisionOtaStatusResponse {
@@ -188,7 +216,10 @@ function createChaldeaDataProvider(): BackgroundUpdateProvider {
         currentVersion: res.localVersion > 0 ? `v${res.localVersion}` : undefined,
         availableVersion: res.remoteVersion > 0 ? `v${res.remoteVersion}` : undefined,
         estimatedBytes: res.estimatedBytes > 0 ? res.estimatedBytes : undefined,
-        summary: res.pendingFiles > 0 ? `${res.pendingFiles} files` : undefined,
+        summary:
+          res.pendingFiles > 0
+            ? `${SUMMARY_PREFIX_PENDING_FILES}${res.pendingFiles}`
+            : undefined,
       };
     },
     async apply(onProgress): Promise<BackgroundUpdateApplyResult> {
@@ -379,7 +410,7 @@ function createModelsDevProvider(): BackgroundUpdateProvider {
       const currentVersion = res.catalog?.generatedAt ?? getModelsDevCatalog().generatedAt ?? null;
       const summary =
         typeof res.providerCount === 'number' && typeof res.modelCount === 'number'
-          ? `${res.providerCount} / ${res.modelCount}`
+          ? `${SUMMARY_PREFIX_MODELS_CATALOG_COUNTS}${res.providerCount}:${res.modelCount}`
           : (res.message ?? null);
       return {
         updated: Boolean(res.updated || res.catalog),
@@ -454,7 +485,7 @@ function createUgcCollectionsProvider(): BackgroundUpdateProvider {
         hasUpdate: true,
         requiresManualReview: hasConflicts,
         itemCount: pending.length,
-        summary: `${pending.length} (${totalChanges})`,
+        summary: `${SUMMARY_PREFIX_UGC_COLLECTIONS_PENDING}${pending.length}:${totalChanges}`,
         reviewReason: hasConflicts ? 'collection_conflicts' : null,
       };
     },
@@ -516,7 +547,7 @@ function createUgcCollectionsProvider(): BackgroundUpdateProvider {
 
       return {
         updated: appliedCount > 0,
-        summary: `${appliedCount}`,
+        summary: `${SUMMARY_PREFIX_UGC_COLLECTIONS_APPLIED}${appliedCount}`,
       };
     },
   };
@@ -572,7 +603,7 @@ function createUgcSkillsProvider(): BackgroundUpdateProvider {
         hasUpdate: true,
         requiresManualReview: requiresReview,
         itemCount: pending.length,
-        summary: `${pending.length}`,
+        summary: `${SUMMARY_PREFIX_UGC_SKILLS_PENDING}${pending.length}`,
         reviewReason: requiresReview ? 'skill_permission_reapproval' : null,
       };
     },
@@ -636,7 +667,7 @@ function createUgcSkillsProvider(): BackgroundUpdateProvider {
 
       return {
         updated: appliedCount > 0,
-        summary: `${appliedCount}`,
+        summary: `${SUMMARY_PREFIX_UGC_SKILLS_APPLIED}${appliedCount}`,
       };
     },
   };
@@ -713,7 +744,10 @@ function createWikiLocalizationProvider(): BackgroundUpdateProvider {
         hasUpdate: true,
         requiresManualReview: hasNotifyOnly,
         itemCount: pending.length,
-        summary: changedServants > 0 ? `${pending.length} (${changedServants})` : `${pending.length}`,
+        summary:
+          changedServants > 0
+            ? `${SUMMARY_PREFIX_WIKI_LOC_PENDING}${pending.length}:${changedServants}`
+            : `${SUMMARY_PREFIX_WIKI_LOC_PENDING_REPOS}${pending.length}`,
         reviewReason: hasNotifyOnly ? 'wiki_loc_notify_only' : null,
       };
     },
@@ -769,84 +803,7 @@ function createWikiLocalizationProvider(): BackgroundUpdateProvider {
 
       return {
         updated: updatedCount > 0,
-        summary: `${updatedCount}`,
-      };
-    },
-  };
-}
-
-function createNavigationOtaProvider(): BackgroundUpdateProvider {
-  let cachedManifestUrl: string | null = null;
-
-  return {
-    id: 'navigation_ota',
-    group: 'extension',
-    cooldownMs: PROVIDER_COOLDOWN_MS.navigation_ota,
-    async check(): Promise<BackgroundUpdateCheckResult> {
-      if (!isTauri()) {
-        return { hasUpdate: false };
-      }
-
-      const res = await invoke<NavigationOtaCheckOnlyResponse>('navigation_ota_check_only', {
-        manifestUrl: null,
-      });
-
-      if (!res.configured) {
-        cachedManifestUrl = null;
-        return {
-          hasUpdate: false,
-          currentVersion: res.currentVersion,
-        };
-      }
-
-      cachedManifestUrl = res.manifestUrl;
-
-      if (!res.hasUpdate && res.reason) {
-        throw new Error(res.message || res.reason);
-      }
-
-      if (!res.hasUpdate) {
-        return {
-          hasUpdate: false,
-          currentVersion: res.currentVersion,
-        };
-      }
-
-      return {
-        hasUpdate: true,
-        currentVersion: res.currentVersion,
-        availableVersion: res.availableVersion,
-        itemCount: res.fileCount > 0 ? res.fileCount : null,
-        estimatedBytes: res.estimatedBytes,
-        summary: res.availableVersion ?? res.message ?? null,
-      };
-    },
-    async apply(onProgress): Promise<BackgroundUpdateApplyResult> {
-      if (!isTauri()) {
-        return { updated: false };
-      }
-
-      let manifestUrl = cachedManifestUrl;
-      if (!manifestUrl) {
-        const status = await invoke<NavigationOtaStatusResponse>('navigation_ota_status');
-        manifestUrl = status.manifestUrl;
-      }
-      if (!manifestUrl) {
-        throw new Error('Navigation OTA manifest URL is not configured');
-      }
-
-      onProgress({ progress: 20 });
-      const res = await invoke<NavigationOtaInstallResponse>('navigation_ota_check_and_install', {
-        manifestUrl,
-      });
-      if (res.status === 'rejected') {
-        throw new Error(res.message || res.reason || 'Navigation OTA update rejected');
-      }
-      onProgress({ progress: 100 });
-      return {
-        updated: res.status === 'installed',
-        currentVersion: res.activeVersion,
-        summary: res.activeVersion ?? res.message,
+        summary: `${SUMMARY_PREFIX_WIKI_LOC_APPLIED}${updatedCount}`,
       };
     },
   };
@@ -954,10 +911,107 @@ export function createAvatarVisionProvider(): BackgroundUpdateProvider {
         }
 
         onProgress({ progress: 100, detail: res.message || undefined });
+        const installedVersion = res.activeVersion ?? res.indexVersion ?? null;
         return {
           updated: res.status === 'installed',
-          currentVersion: res.activeVersion ?? res.indexVersion ?? null,
-          summary: res.indexVersion ?? res.activeVersion ?? res.message ?? null,
+          currentVersion: installedVersion,
+          summary: installedVersion ? null : (res.message ?? null),
+        };
+      } finally {
+        if (unlisten) {
+          unlisten();
+        }
+      }
+    },
+  };
+}
+
+export function createAtlasMapDataProvider(): BackgroundUpdateProvider {
+  return {
+    id: 'atlas_map_data',
+    group: 'core',
+    cooldownMs: PROVIDER_COOLDOWN_MS.atlas_map_data,
+    async check(): Promise<BackgroundUpdateCheckResult> {
+      if (!isTauriRuntime()) {
+        return { hasUpdate: false };
+      }
+
+      // Sync all 5 FGO regions (JP/CN/NA/TW/KR) — ~6.5 MB total first-time, ~1.3 MB incremental
+      const res = await invoke<AtlasMapCheckResponse>('fgaa_atlas_map_check_update', {
+        region: null,
+      });
+      if (!res.ok) {
+        throw new Error(res.message || 'Failed to check Atlas map data update');
+      }
+
+      const pendingCount = res.pendingRegions?.length ?? 0;
+      const totalRegions = res.totalRegions ?? 5;
+      const syncedRegions = res.syncedRegions ?? 0;
+      const currentVersion = res.currentHash || null;
+      const availableVersion = res.hasUpdate ? res.availableHash || null : null;
+      const summary =
+        res.hasUpdate && pendingCount > 0
+          ? `${SUMMARY_PREFIX_ATLAS_MAP_PENDING}${pendingCount}:${totalRegions}`
+          : res.warCount > 0 && res.questCount > 0
+            ? `${SUMMARY_PREFIX_ATLAS_MAP_COUNTS}${syncedRegions}/${totalRegions}:${res.warCount}:${res.questCount}`
+            : null;
+
+      return {
+        hasUpdate: Boolean(res.hasUpdate),
+        currentVersion,
+        availableVersion,
+        itemCount: pendingCount > 0 ? pendingCount : null,
+        estimatedBytes:
+          typeof res.estimatedBytes === 'number' &&
+          Number.isFinite(res.estimatedBytes) &&
+          res.estimatedBytes > 0
+            ? res.estimatedBytes
+            : null,
+        summary,
+      };
+    },
+    async apply(onProgress): Promise<BackgroundUpdateApplyResult> {
+      if (!isTauriRuntime()) {
+        return { updated: false };
+      }
+
+      let unlisten: UnlistenFn | null = null;
+      try {
+        unlisten = await listen<AtlasMapProgressEvent>(
+          ATLAS_MAP_DATA_PROGRESS_EVENT,
+          (event) => {
+            const payload = event.payload;
+            if (!payload) return;
+            const pct =
+              typeof payload.percent === 'number' && Number.isFinite(payload.percent)
+                ? Math.round(Math.max(0, Math.min(100, payload.percent)))
+                : null;
+            onProgress({
+              progress: pct,
+              detail: payload.detail || payload.phase || undefined,
+            });
+          },
+        );
+
+        const res = await invoke<AtlasMapUpdateResponse>('fgaa_atlas_map_update', {
+          region: null,
+        });
+        if (!res.ok) {
+          throw new Error(res.message || 'Failed to update Atlas map data');
+        }
+
+        const totalRegions = res.totalRegions ?? 5;
+        const syncedRegions = res.syncedRegions ?? totalRegions;
+        const currentVersion = res.hash || `${syncedRegions}/${totalRegions}`;
+        const summary =
+          res.warCount > 0 && res.questCount > 0
+            ? `${SUMMARY_PREFIX_ATLAS_MAP_COUNTS}${syncedRegions}/${totalRegions}:${res.warCount}:${res.questCount}`
+            : null;
+        onProgress({ progress: 100, detail: res.message || undefined });
+        return {
+          updated: Boolean(res.updated),
+          currentVersion,
+          summary,
         };
       } finally {
         if (unlisten) {
@@ -973,13 +1027,13 @@ let defaultProvidersSingleton: BackgroundUpdateProvider[] | null = null;
 export function createDefaultBackgroundUpdateProviders(): BackgroundUpdateProvider[] {
   return [
     createChaldeaDataProvider(),
+    createAtlasMapDataProvider(),
     createAutomationComponentProvider(),
     createAvatarVisionProvider(),
     createModelsDevProvider(),
     createUgcCollectionsProvider(),
     createUgcSkillsProvider(),
     createWikiLocalizationProvider(),
-    createNavigationOtaProvider(),
   ];
 }
 

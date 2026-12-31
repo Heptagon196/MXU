@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import {
+  SettingsCollapsibleCard,
   SettingsControlRow,
   SettingsPaneLayout,
   SettingsSectionBlock,
@@ -35,11 +36,12 @@ import {
 } from '@/components/settings/SettingsPrimitives';
 import { getSharedSyncCoordinator } from './syncCoordinator';
 import { normalizeWebDavLinkedScopes } from './webdavBridge';
-import type {
-  ConflictResolutionChoice,
-  SaveWebDavConfigInput,
-  WebDavProfileScope,
-  WebDavSyncScopes,
+import {
+  DEFAULT_WEBDAV_SYNC_SCOPES,
+  type ConflictResolutionChoice,
+  type SaveWebDavConfigInput,
+  type WebDavProfileScope,
+  type WebDavSyncScopes,
 } from './types';
 
 function formatBytes(bytes: number): string {
@@ -48,6 +50,47 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
+
+export type WebDavScopePresetId = 'core_only' | 'full_personal';
+export type WebDavScopePresetMatch = WebDavScopePresetId | 'custom';
+
+export const WEBDAV_SCOPE_PRESETS: Record<WebDavScopePresetId, WebDavSyncScopes> = {
+  core_only: { ...DEFAULT_WEBDAV_SYNC_SCOPES },
+  full_personal: {
+    ...DEFAULT_WEBDAV_SYNC_SCOPES,
+    accountProfile: true,
+    aiChats: true,
+    attachments: true,
+  },
+};
+
+const ALL_SYNC_SCOPE_KEYS = Object.keys(DEFAULT_WEBDAV_SYNC_SCOPES) as Array<
+  keyof WebDavSyncScopes
+>;
+
+export function detectWebDavScopePreset(scopes: WebDavSyncScopes): WebDavScopePresetMatch {
+  for (const presetId of ['core_only', 'full_personal'] as const) {
+    const preset = WEBDAV_SCOPE_PRESETS[presetId];
+    if (ALL_SYNC_SCOPE_KEYS.every((key) => Boolean(scopes[key]) === Boolean(preset[key]))) {
+      return presetId;
+    }
+  }
+  return 'custom';
+}
+
+export function countEnabledSyncSwitches(
+  scopes: WebDavSyncScopes,
+  wifiOnlyAttachments: boolean,
+): number {
+  return (
+    ALL_SYNC_SCOPE_KEYS.filter((key) => Boolean(scopes[key])).length +
+    (wifiOnlyAttachments ? 1 : 0)
+  );
+}
+
+type SyncCoordinatorSnapshot = ReturnType<
+  ReturnType<typeof getSharedSyncCoordinator>['getSnapshot']
+>;
 
 type PendingSyncConfirm =
   | { kind: 'clearPassword' }
@@ -59,17 +102,42 @@ type PendingSyncConfirm =
 export function WebDavSyncSettingsPage({
   embedded = false,
   onJumpRepairStorage,
+  snapshotOverrideForTest,
+  defaultLinkedScopesOpenForTest = false,
+  defaultScopesCustomOpenForTest = false,
+  defaultRecoveryOpenForTest = false,
+  defaultDangerOpenForTest = false,
 }: {
   embedded?: boolean;
   onJumpRepairStorage?: () => void;
+  snapshotOverrideForTest?: Partial<SyncCoordinatorSnapshot>;
+  defaultLinkedScopesOpenForTest?: boolean;
+  defaultScopesCustomOpenForTest?: boolean;
+  defaultRecoveryOpenForTest?: boolean;
+  defaultDangerOpenForTest?: boolean;
 }) {
   const { t } = useTranslation('fgaa');
   const coordinator = getSharedSyncCoordinator();
-  const snap = useSyncExternalStore(
+  const liveSnap = useSyncExternalStore(
     coordinator.subscribe,
     coordinator.getSnapshot,
     coordinator.getSnapshot,
   );
+  const snap: SyncCoordinatorSnapshot = snapshotOverrideForTest
+    ? {
+        ...liveSnap,
+        ...snapshotOverrideForTest,
+        config: {
+          ...liveSnap.config,
+          ...(snapshotOverrideForTest.config ?? {}),
+          scopes: {
+            ...liveSnap.config.scopes,
+            ...(snapshotOverrideForTest.config?.scopes ?? {}),
+          },
+        },
+        missingAssets: snapshotOverrideForTest.missingAssets ?? liveSnap.missingAssets,
+      }
+    : liveSnap;
 
   // Local editable form state mirrored from coordinator config
   const [baseUrl, setBaseUrl] = useState(snap.config.baseUrl);
@@ -101,6 +169,7 @@ export function WebDavSyncSettingsPage({
   const [pendingConfirm, setPendingConfirm] = useState<PendingSyncConfirm | null>(null);
 
   useEffect(() => {
+    if (snapshotOverrideForTest) return;
     let alive = true;
     void coordinator
       .initialize()
@@ -126,7 +195,7 @@ export function WebDavSyncSettingsPage({
     return () => {
       alive = false;
     };
-  }, [coordinator]);
+  }, [coordinator, snapshotOverrideForTest]);
 
   useEffect(() => {
     // Initialize default strategies whenever conflicts arrive
@@ -150,6 +219,9 @@ export function WebDavSyncSettingsPage({
 
   const normalizedScopes = normalizeWebDavLinkedScopes(linkedScopes, 'default', 'CN');
   const primaryScope = normalizedScopes[0];
+  const linkedScopesSummary = normalizedScopes
+    .map((sc) => `${sc.profileId} (${sc.region})`)
+    .join(' · ');
 
   const handleAddScope = () => {
     const pid = newScopeProfileId.trim() || 'default';
@@ -232,6 +304,18 @@ export function WebDavSyncSettingsPage({
     }
   };
 
+  const handleApplyScopePreset = async (presetId: WebDavScopePresetId) => {
+    setBusy(true);
+    try {
+      await coordinator.saveConfig({ scopes: { ...WEBDAV_SCOPE_PRESETS[presetId] } });
+      showNotice(t('sync.actions.saved'));
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleTestConnection = async () => {
     setTesting(true);
     setStatusMessage(null);
@@ -246,7 +330,7 @@ export function WebDavSyncSettingsPage({
       if (!res.ok) {
         showNotice(res.error ?? t('sync.errors.connectionTestFailed'), true);
       } else if (!res.supportsConditionalWrite) {
-        showNotice(res.degradedReason ?? t('sync.connection.degradedWarning'), true);
+        showNotice(t('sync.connection.degradedWarning'), true);
       } else {
         showNotice(
           `${t('sync.connection.capConditional')}: ${t('sync.connection.supported')}`,
@@ -406,6 +490,13 @@ export function WebDavSyncSettingsPage({
 
   const visibleConflicts = snap.firstSyncPreview?.conflicts ?? snap.activeConflicts;
   const degraded = snap.config.supportsConditionalWrite === false;
+  const isConnected = Boolean(snap.config.spaceId) || Boolean(snap.connectionTest?.ok);
+  const showConnectedSections = snap.config.enabled && isConnected;
+  const activeScopePreset = detectWebDavScopePreset(snap.config.scopes);
+  const enabledSwitchCount = countEnabledSyncSwitches(
+    snap.config.scopes,
+    snap.config.wifiOnlyAttachments,
+  );
 
   return (
     <SettingsPaneLayout footer={saveBar}>
@@ -416,7 +507,7 @@ export function WebDavSyncSettingsPage({
         </div>
       )}
 
-      {/* 1. Master Switch & Live Status Bar */}
+      {/* 1. Master Switch (& Live Status Bar only once enabled and connected) */}
       <SettingsSectionBlock>
         <SettingsSwitchRow
           title={t('sync.enableTitle')}
@@ -425,77 +516,97 @@ export function WebDavSyncSettingsPage({
           disabled={busy}
           onChange={(checked) => void handleToggleEnabled(checked)}
         />
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-            {snap.online ? (
-              <Cloud className="h-4 w-4 shrink-0 text-accent" />
-            ) : (
-              <CloudOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            )}
-            <span className="font-medium text-text-primary">
-              {t(`sync.status.${snap.state}`)}
-            </span>
-            <span className="text-text-muted">·</span>
-            <span className="text-text-secondary">
-              {snap.lastSyncedAt
-                ? t('sync.status.lastSynced', { time: snap.lastSyncedAt })
-                : t('sync.status.neverSynced')}
-            </span>
-            {snap.pendingDirtyCategories.length > 0 && (
-              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300">
-                {t('sync.status.pendingUploads', { count: snap.pendingDirtyCategories.length })}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={busy || !snap.config.enabled || !snap.config.spaceId || degraded}
-              onClick={() => void handleSyncNow()}
-              className={settingsPrimaryButtonClass}
-            >
-              <RefreshCw className={clsx('h-4 w-4', snap.state === 'syncing' && 'animate-spin')} />
-              <span>{t('sync.actions.syncNow')}</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy || !snap.config.enabled}
-              onClick={() => void coordinator.setPaused(!snap.config.paused)}
-              className={settingsSecondaryButtonClass}
-            >
-              {snap.config.paused ? (
-                <>
-                  <Play className="h-4 w-4" />
-                  <span>{t('sync.actions.resume')}</span>
-                </>
-              ) : (
-                <>
-                  <Pause className="h-4 w-4" />
-                  <span>{t('sync.actions.pause')}</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-        {!snap.online && (
+
+        {snap.config.enabled && !isConnected && (
           <div
             role="status"
-            className="px-4 py-2.5 text-xs text-amber-600 dark:text-amber-300 bg-amber-500/10"
+            data-testid="sync-connect-first-hint"
+            className="px-4 py-2.5 text-xs text-text-secondary bg-bg-tertiary/40"
           >
-            {t('sync.status.offlineNotice')}
+            {t('sync.connection.testFirstHint')}
           </div>
         )}
-        {snap.lastError && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 px-4 py-2.5 text-xs text-error bg-error/10"
-          >
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-            <span className="min-w-0 break-words">
-              {snap.lastErrorCode ? `[${snap.lastErrorCode}] ` : ''}
-              {snap.lastError}
-            </span>
-          </div>
+
+        {showConnectedSections && (
+          <>
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+              data-testid="sync-live-status-bar"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+                {snap.online ? (
+                  <Cloud className="h-4 w-4 shrink-0 text-accent" />
+                ) : (
+                  <CloudOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                )}
+                <span className="font-medium text-text-primary">
+                  {t(`sync.status.${snap.state}`)}
+                </span>
+                <span className="text-text-muted">·</span>
+                <span className="text-text-secondary">
+                  {snap.lastSyncedAt
+                    ? t('sync.status.lastSynced', { time: snap.lastSyncedAt })
+                    : t('sync.status.neverSynced')}
+                </span>
+                {snap.pendingDirtyCategories.length > 0 && (
+                  <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300">
+                    {t('sync.status.pendingUploads', { count: snap.pendingDirtyCategories.length })}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy || !snap.config.enabled || !snap.config.spaceId || degraded}
+                  onClick={() => void handleSyncNow()}
+                  className={settingsPrimaryButtonClass}
+                >
+                  <RefreshCw
+                    className={clsx('h-4 w-4', snap.state === 'syncing' && 'animate-spin')}
+                  />
+                  <span>{t('sync.actions.syncNow')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || !snap.config.enabled}
+                  onClick={() => void coordinator.setPaused(!snap.config.paused)}
+                  className={settingsSecondaryButtonClass}
+                >
+                  {snap.config.paused ? (
+                    <>
+                      <Play className="h-4 w-4" />
+                      <span>{t('sync.actions.resume')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="h-4 w-4" />
+                      <span>{t('sync.actions.pause')}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+            {!snap.online && (
+              <div
+                role="status"
+                className="px-4 py-2.5 text-xs text-amber-600 dark:text-amber-300 bg-amber-500/10"
+              >
+                {t('sync.status.offlineNotice')}
+              </div>
+            )}
+            {snap.lastError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 px-4 py-2.5 text-xs text-error bg-error/10"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span className="min-w-0 break-words">
+                  {snap.lastErrorCode ? `[${snap.lastErrorCode}] ` : ''}
+                  {snap.lastError}
+                </span>
+              </div>
+            )}
+          </>
         )}
       </SettingsSectionBlock>
 
@@ -693,589 +804,675 @@ export function WebDavSyncSettingsPage({
         </SettingsSectionBlock>
       )}
 
-      {/* 2. WebDAV Connection & Client Encryption */}
-      <SettingsSectionBlock
-        title={t('sync.connection.sectionTitle')}
-        description={t('sync.connection.sectionDesc')}
-      >
-        <SettingsControlRow
-          stacked
-          title={t('sync.connection.baseUrl')}
-          control={
-            <input
-              type="url"
-              className={settingsInputClass}
-              value={baseUrl}
-              placeholder={t('sync.connection.baseUrlPlaceholder')}
-              onChange={(e) => {
-                setBaseUrl(e.target.value);
-                setDirty(true);
-              }}
-            />
-          }
-        />
-        <SettingsControlRow
-          stacked
-          title={t('sync.connection.username')}
-          control={
-            <input
-              type="text"
-              className={settingsInputClass}
-              value={username}
-              placeholder={t('sync.connection.usernamePlaceholder')}
-              onChange={(e) => {
-                setUsername(e.target.value);
-                setDirty(true);
-              }}
-            />
-          }
-        />
-        <SettingsControlRow
-          stacked
-          title={t('sync.connection.password')}
-          subtitle={
-            snap.config.hasPassword
-              ? t('sync.connection.passwordSaved', { hint: snap.config.passwordHint ?? '****' })
-              : undefined
-          }
-          control={
-            <div className="flex min-w-0 items-center gap-2">
+      {/* 2. WebDAV Connection & Client Encryption (always available to configure/test) */}
+      <div data-testid="sync-connection-section">
+        <SettingsSectionBlock
+          title={t('sync.connection.sectionTitle')}
+          description={t('sync.connection.sectionDesc')}
+        >
+          <SettingsControlRow
+            stacked
+            title={t('sync.connection.baseUrl')}
+            control={
               <input
-                type="password"
-                className={clsx(settingsInputClass, 'min-w-0 flex-1')}
-                value={passwordDraft}
-                placeholder={t('sync.connection.passwordPlaceholder')}
-                onChange={(e) => setPasswordDraft(e.target.value)}
+                type="url"
+                className={settingsInputClass}
+                value={baseUrl}
+                placeholder={t('sync.connection.baseUrlPlaceholder')}
+                onChange={(e) => {
+                  setBaseUrl(e.target.value);
+                  setDirty(true);
+                }}
               />
-              {snap.config.hasPassword && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setPendingConfirm({ kind: 'clearPassword' })}
-                  className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
-                >
-                  {t('sync.connection.clearPassword')}
-                </button>
-              )}
-            </div>
-          }
-        />
-        <SettingsControlRow
-          stacked
-          title={t('sync.connection.remoteDir')}
-          control={
-            <input
-              type="text"
-              className={settingsInputClass}
-              value={remoteDir}
-              placeholder={t('sync.connection.remoteDirPlaceholder')}
-              onChange={(e) => {
-                setRemoteDir(e.target.value);
-                setDirty(true);
-              }}
-            />
-          }
-        />
-        <SettingsControlRow
-          stacked
-          title={t('sync.connection.passphrase')}
-          subtitle={
-            snap.config.hasPassphrase
-              ? t('sync.connection.passphraseSaved', {
-                  hint: snap.config.passphraseHint ?? '****',
-                })
-              : undefined
-          }
-          control={
-            <div className="flex min-w-0 items-center gap-2">
-              <KeyRound className="h-4 w-4 shrink-0 text-text-muted" />
+            }
+          />
+          <SettingsControlRow
+            stacked
+            title={t('sync.connection.username')}
+            control={
               <input
-                type="password"
-                className={clsx(settingsInputClass, 'min-w-0 flex-1')}
-                value={passphraseDraft}
-                placeholder={t('sync.connection.passphrasePlaceholder')}
-                onChange={(e) => setPassphraseDraft(e.target.value)}
+                type="text"
+                className={settingsInputClass}
+                value={username}
+                placeholder={t('sync.connection.usernamePlaceholder')}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  setDirty(true);
+                }}
               />
-              {snap.config.hasPassphrase && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setPendingConfirm({ kind: 'clearPassphrase' })}
-                  className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
-                >
-                  {t('sync.connection.clearPassphrase')}
-                </button>
-              )}
-            </div>
-          }
-        />
-        <div className="px-4 py-3 space-y-2.5">
-          <button
-            type="button"
-            disabled={testing || busy}
-            onClick={() => void handleTestConnection()}
-            className={settingsSecondaryButtonClass}
-          >
-            <RefreshCw className={clsx('h-4 w-4', testing && 'animate-spin')} />
-            <span>
-              {testing ? t('sync.actions.testing') : t('sync.actions.testConnection')}
-            </span>
-          </button>
-
-          {snap.connectionTest && (
-            <div className="flex flex-wrap gap-2 text-xs">
-              {(
-                [
-                  ['capRead', snap.connectionTest.canRead],
-                  ['capWrite', snap.connectionTest.canWrite],
-                  ['capConditional', snap.connectionTest.supportsConditionalWrite],
-                  ['capCleanup', snap.connectionTest.canCleanup],
-                ] as const
-              ).map(([labelKey, ok]) => (
-                <span
-                  key={labelKey}
-                  className={clsx(
-                    'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium',
-                    ok
-                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                      : 'bg-error/15 text-error',
-                  )}
-                >
-                  {ok ? (
-                    <CheckCircle2 className="h-3 w-3" />
-                  ) : (
-                    <AlertTriangle className="h-3 w-3" />
-                  )}
-                  {t(`sync.connection.${labelKey}`)}:{' '}
-                  {ok ? t('sync.connection.supported') : t('sync.connection.unsupported')}
-                </span>
-              ))}
-            </div>
-          )}
-
-          {degraded && (
-            <div
-              role="alert"
-              className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300"
+            }
+          />
+          <SettingsControlRow
+            stacked
+            title={t('sync.connection.password')}
+            subtitle={
+              snap.config.hasPassword
+                ? t('sync.connection.passwordSaved', { hint: snap.config.passwordHint ?? '****' })
+                : undefined
+            }
+            control={
+              <div className="flex min-w-0 items-center gap-2">
+                <input
+                  type="password"
+                  className={clsx(settingsInputClass, 'min-w-0 flex-1')}
+                  value={passwordDraft}
+                  placeholder={t('sync.connection.passwordPlaceholder')}
+                  onChange={(e) => setPasswordDraft(e.target.value)}
+                />
+                {snap.config.hasPassword && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setPendingConfirm({ kind: 'clearPassword' })}
+                    className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
+                  >
+                    {t('sync.connection.clearPassword')}
+                  </button>
+                )}
+              </div>
+            }
+          />
+          <SettingsControlRow
+            stacked
+            title={t('sync.connection.remoteDir')}
+            control={
+              <input
+                type="text"
+                className={settingsInputClass}
+                value={remoteDir}
+                placeholder={t('sync.connection.remoteDirPlaceholder')}
+                onChange={(e) => {
+                  setRemoteDir(e.target.value);
+                  setDirty(true);
+                }}
+              />
+            }
+          />
+          <SettingsControlRow
+            stacked
+            title={t('sync.connection.passphrase')}
+            subtitle={
+              snap.config.hasPassphrase
+                ? t('sync.connection.passphraseSaved', {
+                    hint: snap.config.passphraseHint ?? '****',
+                  })
+                : undefined
+            }
+            control={
+              <div className="flex min-w-0 items-center gap-2">
+                <KeyRound className="h-4 w-4 shrink-0 text-text-muted" />
+                <input
+                  type="password"
+                  className={clsx(settingsInputClass, 'min-w-0 flex-1')}
+                  value={passphraseDraft}
+                  placeholder={t('sync.connection.passphrasePlaceholder')}
+                  onChange={(e) => setPassphraseDraft(e.target.value)}
+                />
+                {snap.config.hasPassphrase && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setPendingConfirm({ kind: 'clearPassphrase' })}
+                    className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
+                  >
+                    {t('sync.connection.clearPassphrase')}
+                  </button>
+                )}
+              </div>
+            }
+          />
+          <div className="px-4 py-3 space-y-2.5">
+            <button
+              type="button"
+              disabled={testing || busy}
+              onClick={() => void handleTestConnection()}
+              className={settingsSecondaryButtonClass}
             >
-              {t('sync.connection.degradedWarning')}
-            </div>
-          )}
-        </div>
-      </SettingsSectionBlock>
+              <RefreshCw className={clsx('h-4 w-4', testing && 'animate-spin')} />
+              <span>
+                {testing ? t('sync.actions.testing') : t('sync.actions.testConnection')}
+              </span>
+            </button>
 
-      {/* 3. Space & Device Identity */}
-      <SettingsSectionBlock
-        title={t('sync.space.sectionTitle')}
-        description={t('sync.space.sectionDesc')}
-      >
-        <SettingsControlRow
-          stacked
-          title={t('sync.space.deviceName')}
-          subtitle={`${t('sync.space.deviceId')}: ${snap.config.deviceId}`}
-          control={
-            <input
-              type="text"
-              className={settingsInputClass}
-              value={deviceName}
-              onChange={(e) => {
-                setDeviceName(e.target.value);
-                setDirty(true);
-              }}
-            />
-          }
-        />
-        <SettingsControlRow
-          stacked
-          title={t('sync.space.linkedScopesTitle')}
-          subtitle={t('sync.space.linkedScopesDesc')}
-          control={
-            <div className="space-y-2.5" data-testid="fgaa-sync-linked-scopes">
-              <div className="flex flex-wrap gap-2">
-                {normalizedScopes.map((sc, idx) => (
-                  <div
-                    key={`${sc.profileId}:${sc.region}`}
+            {snap.connectionTest && (
+              <div className="flex flex-wrap gap-2 text-xs">
+                {(
+                  [
+                    ['capRead', snap.connectionTest.canRead],
+                    ['capWrite', snap.connectionTest.canWrite],
+                    ['capConditional', snap.connectionTest.supportsConditionalWrite],
+                    ['capCleanup', snap.connectionTest.canCleanup],
+                  ] as const
+                ).map(([labelKey, ok]) => (
+                  <span
+                    key={labelKey}
                     className={clsx(
-                      'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-border bg-bg-primary pl-2.5 text-xs',
-                      normalizedScopes.length > 1 ? 'pr-0.5' : 'pr-2.5',
+                      'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium',
+                      ok
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-error/15 text-error',
                     )}
                   >
-                    <span className="font-mono font-medium text-text-primary">{sc.profileId}</span>
-                    <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
-                      {sc.region}
-                    </span>
-                    {idx === 0 && (
-                      <span className="text-[10px] text-text-muted">
-                        ({t('sync.space.primaryScopeBadge')})
-                      </span>
+                    {ok ? (
+                      <CheckCircle2 className="h-3 w-3" />
+                    ) : (
+                      <AlertTriangle className="h-3 w-3" />
                     )}
-                    {normalizedScopes.length > 1 && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleRemoveScope(idx)}
-                        className="ml-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-bg-hover hover:text-error"
-                        aria-label={t('sync.space.removeScope')}
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    )}
-                  </div>
+                    {t(`sync.connection.${labelKey}`)}:{' '}
+                    {ok ? t('sync.connection.supported') : t('sync.connection.unsupported')}
+                  </span>
                 ))}
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  className={clsx(settingsInputClass, 'w-40')}
-                  value={newScopeProfileId}
-                  placeholder={t('sync.space.profilePlaceholder')}
-                  onChange={(e) => setNewScopeProfileId(e.target.value)}
-                />
-                <select
-                  aria-label={t('sync.space.regionSelectAria')}
-                  className={settingsSelectClass}
-                  value={newScopeRegion}
-                  onChange={(e) => setNewScopeRegion(e.target.value)}
-                >
-                  {(['CN', 'JP', 'NA', 'TW', 'KR'] as const).map((r) => (
-                    <option key={r} value={r}>
-                      {t(`sync.regions.${r}`)}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleAddScope}
-                  className={settingsSecondaryButtonClass}
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>{t('sync.space.addScope')}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleDetectLocalScopes()}
-                  className={settingsSecondaryButtonClass}
-                >
-                  <Sparkles className="h-4 w-4" />
-                  <span>{t('sync.space.detectLocalScopes')}</span>
-                </button>
-              </div>
-            </div>
-          }
-        />
-        <div className="px-4 py-3 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="shrink-0 text-text-secondary">{t('sync.space.currentSpace')}</span>
-            <span className="min-w-0 break-all font-mono text-text-primary">
-              {snap.config.spaceId ?? t('sync.space.noSpace')}
-            </span>
-          </div>
+            )}
 
-          {snap.connectionTest && snap.connectionTest.spaces.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-text-secondary">
-                {t('sync.space.discoveredSpaces')}
+            {degraded && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300"
+              >
+                {t('sync.connection.degradedWarning')}
               </div>
-              <div className="space-y-1.5">
-                {snap.connectionTest.spaces.map((sp) => (
-                  <div
-                    key={sp.spaceId}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-mono font-medium text-text-primary">
-                        {sp.spaceId}
-                      </div>
-                      <div className="text-text-muted">
-                        v{sp.schemaVersion ?? '?'} ·{' '}
-                        {t('sync.space.devicesCount', { count: sp.devicesCount ?? 0 })}
-                      </div>
+            )}
+          </div>
+        </SettingsSectionBlock>
+      </div>
+
+      {/* Connected-only sections: Space, Scopes, Recovery, Danger */}
+      {showConnectedSections && (
+        <>
+          {/* 3. Space & Device Identity */}
+          <div data-testid="sync-space-section" className="space-y-4">
+            <SettingsSectionBlock
+              title={t('sync.space.sectionTitle')}
+              description={t('sync.space.sectionDesc')}
+            >
+              <SettingsControlRow
+                stacked
+                title={t('sync.space.deviceName')}
+                subtitle={`${t('sync.space.deviceId')}: ${snap.config.deviceId}`}
+                control={
+                  <input
+                    type="text"
+                    className={settingsInputClass}
+                    value={deviceName}
+                    onChange={(e) => {
+                      setDeviceName(e.target.value);
+                      setDirty(true);
+                    }}
+                  />
+                }
+              />
+              <div className="px-4 py-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="shrink-0 text-text-secondary">
+                    {t('sync.space.currentSpace')}
+                  </span>
+                  <span className="min-w-0 break-all font-mono text-text-primary">
+                    {snap.config.spaceId ?? t('sync.space.noSpace')}
+                  </span>
+                </div>
+
+                {snap.connectionTest && snap.connectionTest.spaces.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-text-secondary">
+                      {t('sync.space.discoveredSpaces')}
                     </div>
+                    <div className="space-y-1.5">
+                      {snap.connectionTest.spaces.map((sp) => (
+                        <div
+                          key={sp.spaceId}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-mono font-medium text-text-primary">
+                              {sp.spaceId}
+                            </div>
+                            <div className="text-text-muted">
+                              v{sp.schemaVersion ?? '?'} ·{' '}
+                              {t('sync.space.devicesCount', { count: sp.devicesCount ?? 0 })}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleInitOrJoin('join', sp.spaceId)}
+                            className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
+                          >
+                            {t('sync.actions.joinSpace')}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleInitOrJoin('create')}
+                    className={settingsPrimaryButtonClass}
+                  >
+                    {t('sync.actions.createSpace')}
+                  </button>
+                  <input
+                    type="text"
+                    className={clsx(settingsInputClass, 'max-w-[220px]')}
+                    value={joinSpaceId}
+                    placeholder={t('sync.space.manualSpacePlaceholder')}
+                    onChange={(e) => setJoinSpaceId(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || !joinSpaceId.trim()}
+                    onClick={() => void handleInitOrJoin('join')}
+                    className={settingsSecondaryButtonClass}
+                  >
+                    {t('sync.actions.joinSpace')}
+                  </button>
+                </div>
+              </div>
+            </SettingsSectionBlock>
+
+            {/* Collapsed multi-region profile ID editor */}
+            <div data-testid="sync-linked-scopes-card">
+              <SettingsCollapsibleCard
+                title={t('sync.space.linkedScopesTitle')}
+                subtitle={t('sync.space.linkedScopesCollapsedSubtitle', {
+                  summary: linkedScopesSummary,
+                })}
+                defaultOpen={defaultLinkedScopesOpenForTest}
+              >
+                <div className="space-y-2.5 p-4" data-testid="fgaa-sync-linked-scopes">
+                  <p className="text-xs text-text-secondary">{t('sync.space.linkedScopesDesc')}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {normalizedScopes.map((sc, idx) => (
+                      <div
+                        key={`${sc.profileId}:${sc.region}`}
+                        className={clsx(
+                          'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-border bg-bg-primary pl-2.5 text-xs',
+                          normalizedScopes.length > 1 ? 'pr-0.5' : 'pr-2.5',
+                        )}
+                      >
+                        <span className="font-mono font-medium text-text-primary">
+                          {sc.profileId}
+                        </span>
+                        <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                          {sc.region}
+                        </span>
+                        {idx === 0 && (
+                          <span className="text-[10px] text-text-muted">
+                            ({t('sync.space.primaryScopeBadge')})
+                          </span>
+                        )}
+                        {normalizedScopes.length > 1 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleRemoveScope(idx)}
+                            className="ml-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-bg-hover hover:text-error"
+                            aria-label={t('sync.space.removeScope')}
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      className={clsx(settingsInputClass, 'w-40')}
+                      value={newScopeProfileId}
+                      placeholder={t('sync.space.profilePlaceholder')}
+                      onChange={(e) => setNewScopeProfileId(e.target.value)}
+                    />
+                    <select
+                      aria-label={t('sync.space.regionSelectAria')}
+                      className={settingsSelectClass}
+                      value={newScopeRegion}
+                      onChange={(e) => setNewScopeRegion(e.target.value)}
+                    >
+                      {(['CN', 'JP', 'NA', 'TW', 'KR'] as const).map((r) => (
+                        <option key={r} value={r}>
+                          {t(`sync.regions.${r}`)}
+                        </option>
+                      ))}
+                    </select>
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void handleInitOrJoin('join', sp.spaceId)}
-                      className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
+                      onClick={handleAddScope}
+                      className={settingsSecondaryButtonClass}
                     >
-                      {t('sync.actions.joinSpace')}
+                      <Plus className="h-4 w-4" />
+                      <span>{t('sync.space.addScope')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDetectLocalScopes()}
+                      className={settingsSecondaryButtonClass}
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      <span>{t('sync.space.detectLocalScopes')}</span>
                     </button>
                   </div>
-                ))}
-              </div>
+                </div>
+              </SettingsCollapsibleCard>
             </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleInitOrJoin('create')}
-              className={settingsPrimaryButtonClass}
-            >
-              {t('sync.actions.createSpace')}
-            </button>
-            <input
-              type="text"
-              className={clsx(settingsInputClass, 'max-w-[220px]')}
-              value={joinSpaceId}
-              placeholder={t('sync.space.manualSpacePlaceholder')}
-              onChange={(e) => setJoinSpaceId(e.target.value)}
-            />
-            <button
-              type="button"
-              disabled={busy || !joinSpaceId.trim()}
-              onClick={() => void handleInitOrJoin('join')}
-              className={settingsSecondaryButtonClass}
-            >
-              {t('sync.actions.joinSpace')}
-            </button>
-          </div>
-        </div>
-      </SettingsSectionBlock>
-
-      {/* 4. Sync Scope & Attachment Granularity */}
-      <SettingsSectionBlock
-        title={t('sync.scopes.sectionTitle')}
-        description={t('sync.scopes.sectionDesc')}
-      >
-        <SettingsSwitchRow
-          title={t('sync.scopes.battles')}
-          subtitle={t('sync.scopes.battlesDesc')}
-          checked={snap.config.scopes.battles}
-          disabled={busy}
-          onChange={(v) => void handleToggleScope('battles', v)}
-        />
-        <SettingsSwitchRow
-          title={t('sync.scopes.customSupportImages')}
-          subtitle={t('sync.scopes.customSupportImagesDesc')}
-          checked={snap.config.scopes.customSupportImages}
-          disabled={busy || !snap.config.scopes.battles}
-          onChange={(v) => void handleToggleScope('customSupportImages', v)}
-        />
-        <SettingsSwitchRow
-          title={t('sync.scopes.globalSettings')}
-          subtitle={t('sync.scopes.globalSettingsDesc')}
-          checked={snap.config.scopes.globalSettings}
-          disabled={busy}
-          onChange={(v) => void handleToggleScope('globalSettings', v)}
-        />
-        <SettingsSwitchRow
-          title={t('sync.scopes.accountProfile')}
-          subtitle={t('sync.scopes.accountProfileDesc')}
-          checked={snap.config.scopes.accountProfile}
-          disabled={busy}
-          onChange={(v) => void handleToggleScope('accountProfile', v)}
-        />
-        <SettingsSwitchRow
-          title={t('sync.scopes.aiChats')}
-          subtitle={t('sync.scopes.aiChatsDesc')}
-          checked={snap.config.scopes.aiChats}
-          disabled={busy}
-          onChange={(v) => void handleToggleScope('aiChats', v)}
-        />
-        <SettingsSwitchRow
-          title={t('sync.scopes.attachments')}
-          subtitle={t('sync.scopes.attachmentsDesc')}
-          checked={snap.config.scopes.attachments}
-          disabled={busy}
-          onChange={(v) => void handleToggleScope('attachments', v)}
-        />
-        <SettingsSwitchRow
-          title={t('sync.scopes.screenshots')}
-          subtitle={t('sync.scopes.screenshotsDesc')}
-          checked={snap.config.scopes.screenshots}
-          disabled={busy || !snap.config.scopes.attachments}
-          onChange={(v) => void handleToggleScope('screenshots', v)}
-        />
-        <SettingsSwitchRow
-          title={t('sync.scopes.personalReports')}
-          subtitle={t('sync.scopes.personalReportsDesc')}
-          checked={snap.config.scopes.personalReports}
-          disabled={busy}
-          onChange={(v) => void handleToggleScope('personalReports', v)}
-        />
-        <SettingsSwitchRow
-          title={t('sync.scopes.schedules')}
-          subtitle={t('sync.scopes.schedulesDesc')}
-          checked={snap.config.scopes.schedules}
-          disabled={busy}
-          onChange={(v) => void handleToggleScope('schedules', v)}
-        />
-        <SettingsSwitchRow
-          title={t('sync.scopes.longTermPlans')}
-          subtitle={t('sync.scopes.longTermPlansDesc')}
-          checked={snap.config.scopes.longTermPlans}
-          disabled={busy}
-          onChange={(v) => void handleToggleScope('longTermPlans', v)}
-        />
-        <SettingsSwitchRow
-          title={t('sync.scopes.wifiOnlyAttachments')}
-          subtitle={t('sync.scopes.wifiOnlyAttachmentsDesc')}
-          checked={snap.config.wifiOnlyAttachments}
-          disabled={busy}
-          onChange={(v) => void handleSave({ wifiOnlyAttachments: v })}
-        />
-        <div className="flex items-start gap-2 px-4 py-3 text-xs text-text-secondary bg-bg-tertiary/40">
-          <HardDrive className="h-4 w-4 shrink-0 text-text-muted mt-0.5" />
-          <span>{t('sync.scopes.longTaskBoundary')}</span>
-        </div>
-      </SettingsSectionBlock>
-
-      {/* 5. Local Recovery Points & One-Way Backups */}
-      <SettingsSectionBlock
-        title={t('sync.recovery.sectionTitle')}
-        description={t('sync.recovery.sectionDesc')}
-      >
-        <div className="px-4 py-3 space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void coordinator.refreshRecoveryPoints()}
-              className={settingsSecondaryButtonClass}
-            >
-              <History className="h-4 w-4" />
-              <span>{t('sync.actions.refreshRecovery')}</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy || !snap.config.baseUrl}
-              onClick={() => void handleUploadBackup()}
-              className={settingsSecondaryButtonClass}
-            >
-              <Upload className="h-4 w-4" />
-              <span>{t('sync.actions.uploadBackup')}</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy || !snap.config.baseUrl}
-              onClick={() => void coordinator.refreshBackupSnapshots()}
-              className={settingsSecondaryButtonClass}
-            >
-              <Download className="h-4 w-4" />
-              <span>{t('sync.recovery.backupSnapshotsTitle')}</span>
-            </button>
           </div>
 
-          {snap.recoveryPoints.length === 0 ? (
-            <p className="text-xs text-text-muted">{t('sync.recovery.empty')}</p>
-          ) : (
-            <div className="space-y-1.5">
-              {snap.recoveryPoints.map((pt) => (
-                <div
-                  key={pt.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="font-medium text-text-primary truncate">{pt.summary ?? pt.reason}</div>
-                    <div className="text-text-muted">
-                      {pt.createdAt} · {pt.reason} · {formatBytes(pt.sizeBytes)}
-                    </div>
-                  </div>
+          {/* 4. Sync Scope Presets + Expandable 11-Switch Granularity */}
+          <div data-testid="sync-scopes-section" className="space-y-4">
+            <SettingsSectionBlock
+              title={t('sync.scopes.sectionTitle')}
+              description={t('sync.scopes.presetsDesc')}
+            >
+              <div className="space-y-3 p-4" data-testid="sync-scope-presets">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {(
+                    [
+                      ['core_only', 'presetCoreTitle', 'presetCoreDesc'],
+                      ['full_personal', 'presetFullTitle', 'presetFullDesc'],
+                    ] as const
+                  ).map(([presetId, titleKey, descKey]) => {
+                    const selected = activeScopePreset === presetId;
+                    return (
+                      <button
+                        key={presetId}
+                        type="button"
+                        aria-pressed={selected}
+                        disabled={busy}
+                        data-testid={`sync-scope-preset-${presetId}`}
+                        onClick={() => void handleApplyScopePreset(presetId)}
+                        className={clsx(
+                          'flex min-h-[68px] flex-col items-start justify-center gap-1 rounded-xl border px-3.5 py-2.5 text-left transition-colors disabled:opacity-50',
+                          selected
+                            ? 'border-accent accent-action'
+                            : 'border-border bg-bg-primary text-text-primary hover:bg-bg-hover',
+                        )}
+                      >
+                        <span className="text-xs font-semibold">
+                          {t(`sync.scopes.${titleKey}`)}
+                        </span>
+                        <span
+                          className={clsx(
+                            'text-[11px] leading-snug',
+                            selected ? 'text-on-accent/85' : 'text-text-secondary',
+                          )}
+                        >
+                          {t(`sync.scopes.${descKey}`)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {activeScopePreset === 'custom' && (
+                  <p role="status" className="text-xs text-text-secondary">
+                    {t('sync.scopes.presetCustomNotice', { enabled: enabledSwitchCount })}
+                  </p>
+                )}
+              </div>
+            </SettingsSectionBlock>
+
+            <div data-testid="sync-scopes-custom-card">
+              <SettingsCollapsibleCard
+                title={t('sync.scopes.customDetailsTitle')}
+                subtitle={t('sync.scopes.customDetailsSubtitle', { enabled: enabledSwitchCount })}
+                defaultOpen={defaultScopesCustomOpenForTest}
+              >
+                <SettingsSwitchRow
+                  title={t('sync.scopes.battles')}
+                  subtitle={t('sync.scopes.battlesDesc')}
+                  checked={snap.config.scopes.battles}
+                  disabled={busy}
+                  onChange={(v) => void handleToggleScope('battles', v)}
+                />
+                <SettingsSwitchRow
+                  title={t('sync.scopes.customSupportImages')}
+                  subtitle={t('sync.scopes.customSupportImagesDesc')}
+                  checked={snap.config.scopes.customSupportImages}
+                  disabled={busy || !snap.config.scopes.battles}
+                  onChange={(v) => void handleToggleScope('customSupportImages', v)}
+                />
+                <SettingsSwitchRow
+                  title={t('sync.scopes.globalSettings')}
+                  subtitle={t('sync.scopes.globalSettingsDesc')}
+                  checked={snap.config.scopes.globalSettings}
+                  disabled={busy}
+                  onChange={(v) => void handleToggleScope('globalSettings', v)}
+                />
+                <SettingsSwitchRow
+                  title={t('sync.scopes.accountProfile')}
+                  subtitle={t('sync.scopes.accountProfileDesc')}
+                  checked={snap.config.scopes.accountProfile}
+                  disabled={busy}
+                  onChange={(v) => void handleToggleScope('accountProfile', v)}
+                />
+                <SettingsSwitchRow
+                  title={t('sync.scopes.aiChats')}
+                  subtitle={t('sync.scopes.aiChatsDesc')}
+                  checked={snap.config.scopes.aiChats}
+                  disabled={busy}
+                  onChange={(v) => void handleToggleScope('aiChats', v)}
+                />
+                <SettingsSwitchRow
+                  title={t('sync.scopes.attachments')}
+                  subtitle={t('sync.scopes.attachmentsDesc')}
+                  checked={snap.config.scopes.attachments}
+                  disabled={busy}
+                  onChange={(v) => void handleToggleScope('attachments', v)}
+                />
+                <SettingsSwitchRow
+                  title={t('sync.scopes.screenshots')}
+                  subtitle={t('sync.scopes.screenshotsDesc')}
+                  checked={snap.config.scopes.screenshots}
+                  disabled={busy || !snap.config.scopes.attachments}
+                  onChange={(v) => void handleToggleScope('screenshots', v)}
+                />
+                <SettingsSwitchRow
+                  title={t('sync.scopes.personalReports')}
+                  subtitle={t('sync.scopes.personalReportsDesc')}
+                  checked={snap.config.scopes.personalReports}
+                  disabled={busy}
+                  onChange={(v) => void handleToggleScope('personalReports', v)}
+                />
+                <SettingsSwitchRow
+                  title={t('sync.scopes.schedules')}
+                  subtitle={t('sync.scopes.schedulesDesc')}
+                  checked={snap.config.scopes.schedules}
+                  disabled={busy}
+                  onChange={(v) => void handleToggleScope('schedules', v)}
+                />
+                <SettingsSwitchRow
+                  title={t('sync.scopes.longTermPlans')}
+                  subtitle={t('sync.scopes.longTermPlansDesc')}
+                  checked={snap.config.scopes.longTermPlans}
+                  disabled={busy}
+                  onChange={(v) => void handleToggleScope('longTermPlans', v)}
+                />
+                <SettingsSwitchRow
+                  title={t('sync.scopes.wifiOnlyAttachments')}
+                  subtitle={t('sync.scopes.wifiOnlyAttachmentsDesc')}
+                  checked={snap.config.wifiOnlyAttachments}
+                  disabled={busy}
+                  onChange={(v) => void handleSave({ wifiOnlyAttachments: v })}
+                />
+                <div className="flex items-start gap-2 px-4 py-3 text-xs text-text-secondary bg-bg-tertiary/40">
+                  <HardDrive className="h-4 w-4 shrink-0 text-text-muted mt-0.5" />
+                  <span>{t('sync.scopes.longTaskBoundary')}</span>
+                </div>
+              </SettingsCollapsibleCard>
+            </div>
+          </div>
+
+          {/* 5. Local Recovery Points & One-Way Backups (collapsed by default) */}
+          <div data-testid="sync-recovery-card">
+            <SettingsCollapsibleCard
+              title={t('sync.recovery.sectionTitle')}
+              subtitle={t('sync.recovery.sectionDesc')}
+              defaultOpen={defaultRecoveryOpenForTest}
+            >
+              <div className="px-4 py-3 space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() =>
-                      setPendingConfirm({
-                        kind: 'restorePoint',
-                        pointId: pt.id,
-                        label: pt.summary ?? pt.reason,
-                      })
-                    }
-                    className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
+                    onClick={() => void coordinator.refreshRecoveryPoints()}
+                    className={settingsSecondaryButtonClass}
                   >
-                    {t('sync.actions.restorePoint')}
+                    <History className="h-4 w-4" />
+                    <span>{t('sync.actions.refreshRecovery')}</span>
                   </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {snap.backupSnapshots.length > 0 && (
-            <div className="space-y-1.5 border-t border-border pt-3">
-              <div className="text-xs font-medium text-text-secondary">
-                {t('sync.recovery.backupSnapshotsTitle')}
-              </div>
-              {snap.backupSnapshots.map((bk) => (
-                <div
-                  key={bk.snapshotId}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="font-medium text-text-primary truncate">
-                      {bk.label || bk.snapshotId}
-                    </div>
-                    <div className="text-text-muted">
-                      {bk.createdAt} · {formatBytes(bk.sizeBytes)}
-                    </div>
-                  </div>
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      setPendingConfirm({
-                        kind: 'importBackup',
-                        snapshotId: bk.snapshotId,
-                        label: bk.label || bk.snapshotId,
-                      })
-                    }
-                    className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
+                    disabled={busy || !snap.config.baseUrl}
+                    onClick={() => void handleUploadBackup()}
+                    className={settingsSecondaryButtonClass}
                   >
-                    {t('sync.actions.importBackup')}
+                    <Upload className="h-4 w-4" />
+                    <span>{t('sync.actions.uploadBackup')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || !snap.config.baseUrl}
+                    onClick={() => void coordinator.refreshBackupSnapshots()}
+                    className={settingsSecondaryButtonClass}
+                  >
+                    <Download className="h-4 w-4" />
+                    <span>{t('sync.recovery.backupSnapshotsTitle')}</span>
                   </button>
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </SettingsSectionBlock>
 
-      {/* 6. Danger Zone: Unbind (keeps data) & Clear Remote (separate secondary confirmation) */}
-      <SettingsSectionBlock title={t('sync.danger.sectionTitle')}>
-        <div className="px-4 py-3 space-y-2">
-          <p className="text-xs text-text-secondary">{t('sync.danger.unbindDesc')}</p>
-          <button
-            type="button"
-            disabled={busy || (!snap.config.spaceId && !snap.config.baseUrl)}
-            onClick={() => setPendingConfirm({ kind: 'unbind' })}
-            className={settingsSecondaryButtonClass}
-          >
-            <Unlink className="h-4 w-4" />
-            <span>{t('sync.actions.unbind')}</span>
-          </button>
-        </div>
+                {snap.recoveryPoints.length === 0 ? (
+                  <p className="text-xs text-text-muted">{t('sync.recovery.empty')}</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {snap.recoveryPoints.map((pt) => (
+                      <div
+                        key={pt.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium text-text-primary truncate">
+                            {pt.summary ?? pt.reason}
+                          </div>
+                          <div className="text-text-muted">
+                            {pt.createdAt} · {pt.reason} · {formatBytes(pt.sizeBytes)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            setPendingConfirm({
+                              kind: 'restorePoint',
+                              pointId: pt.id,
+                              label: pt.summary ?? pt.reason,
+                            })
+                          }
+                          className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
+                        >
+                          {t('sync.actions.restorePoint')}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
-        {snap.config.spaceId && (
-          <div className="px-4 py-3 space-y-2.5 bg-error/5">
-            <p className="text-xs text-error">
-              {t('sync.danger.clearRemoteDesc', { spaceId: snap.config.spaceId })}
-            </p>
-            <input
-              type="text"
-              className={settingsInputClass}
-              value={clearConfirmInput}
-              placeholder={t('sync.danger.confirmClearPrompt', {
-                spaceId: snap.config.spaceId,
-              })}
-              onChange={(e) => setClearConfirmInput(e.target.value)}
-            />
-            <button
-              type="button"
-              disabled={busy || clearConfirmInput.trim() !== snap.config.spaceId}
-              onClick={() => void handleUnbind(true)}
-              className={clsx(
-                settingsSecondaryButtonClass,
-                'border-error/50 text-error hover:bg-error/10',
+                {snap.backupSnapshots.length > 0 && (
+                  <div className="space-y-1.5 border-t border-border pt-3">
+                    <div className="text-xs font-medium text-text-secondary">
+                      {t('sync.recovery.backupSnapshotsTitle')}
+                    </div>
+                    {snap.backupSnapshots.map((bk) => (
+                      <div
+                        key={bk.snapshotId}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium text-text-primary truncate">
+                            {bk.label || bk.snapshotId}
+                          </div>
+                          <div className="text-text-muted">
+                            {bk.createdAt} · {formatBytes(bk.sizeBytes)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            setPendingConfirm({
+                              kind: 'importBackup',
+                              snapshotId: bk.snapshotId,
+                              label: bk.label || bk.snapshotId,
+                            })
+                          }
+                          className={clsx(settingsSecondaryButtonClass, 'shrink-0')}
+                        >
+                          {t('sync.actions.importBackup')}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </SettingsCollapsibleCard>
+          </div>
+
+          {/* 6. Danger Zone: Unbind & Clear Remote (collapsed by default) */}
+          <div data-testid="sync-danger-card">
+            <SettingsCollapsibleCard
+              title={t('sync.danger.sectionTitle')}
+              subtitle={t('sync.danger.sectionSubtitle')}
+              defaultOpen={defaultDangerOpenForTest}
+            >
+              <div className="px-4 py-3 space-y-2">
+                <p className="text-xs text-text-secondary">{t('sync.danger.unbindDesc')}</p>
+                <button
+                  type="button"
+                  disabled={busy || (!snap.config.spaceId && !snap.config.baseUrl)}
+                  onClick={() => setPendingConfirm({ kind: 'unbind' })}
+                  className={settingsSecondaryButtonClass}
+                >
+                  <Unlink className="h-4 w-4" />
+                  <span>{t('sync.actions.unbind')}</span>
+                </button>
+              </div>
+
+              {snap.config.spaceId && (
+                <div className="px-4 py-3 space-y-2.5 bg-error/5">
+                  <p className="text-xs text-error">
+                    {t('sync.danger.clearRemoteDesc', { spaceId: snap.config.spaceId })}
+                  </p>
+                  <input
+                    type="text"
+                    className={settingsInputClass}
+                    value={clearConfirmInput}
+                    placeholder={t('sync.danger.confirmClearPrompt', {
+                      spaceId: snap.config.spaceId,
+                    })}
+                    onChange={(e) => setClearConfirmInput(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || clearConfirmInput.trim() !== snap.config.spaceId}
+                    onClick={() => void handleUnbind(true)}
+                    className={clsx(
+                      settingsSecondaryButtonClass,
+                      'border-error/50 text-error hover:bg-error/10',
+                    )}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    <span>{t('sync.actions.clearRemote')}</span>
+                  </button>
+                </div>
               )}
-            >
-              <Trash2 className="h-4 w-4" />
-              <span>{t('sync.actions.clearRemote')}</span>
-            </button>
+            </SettingsCollapsibleCard>
           </div>
-        )}
-      </SettingsSectionBlock>
+        </>
+      )}
 
       <ConfirmDialog
         open={pendingConfirm !== null}

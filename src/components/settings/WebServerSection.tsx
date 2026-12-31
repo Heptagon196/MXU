@@ -6,7 +6,7 @@ import { useAppStore } from '@/stores/appStore.ts';
 import { SwitchButton } from '@/components/FormControls.tsx';
 import clsx from 'clsx';
 
-export function WebServerSection() {
+export function WebServerSection({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useTranslation();
   const {
     allowLanAccess,
@@ -113,16 +113,19 @@ export function WebServerSection() {
 
   return (
     <section id="section-webserver" className="space-y-4 scroll-mt-4">
-      <h2 className="text-sm font-semibold text-text-primary uppercase tracking-wider flex items-center gap-2">
-        <Globe className="w-4 h-4" />
-        {t('webserver.title')}
-      </h2>
+      {!embedded && (
+        <h2 className="text-sm font-semibold text-text-primary uppercase tracking-wider flex items-center gap-2">
+          <Globe className="w-4 h-4" />
+          {t('webserver.title')}
+        </h2>
+      )}
       <div className="bg-bg-secondary rounded-xl p-4 border border-border space-y-4">
         {webServerAddress && (
           <div className="text-sm text-text-secondary space-y-1">
             <p>
               {t('webserver.address')}:{' '}
               <button
+                type="button"
                 onClick={handleOpenWebServer}
                 className="inline-flex items-center gap-1 font-mono text-accent hover:underline transition-colors"
               >
@@ -182,7 +185,7 @@ export function WebServerSection() {
                   {t('webserver.allowLanAccess')}
                 </span>
                 <p className="text-xs text-text-muted mt-0.5">
-                  {t('webserver.allowLanAccessHint')}
+                  {t('fgaa:settingsHub.webServerLanRiskHint')}
                 </p>
               </div>
             </div>
@@ -195,12 +198,14 @@ export function WebServerSection() {
               <span className="text-text-secondary">{t('webserver.restartMessage')}</span>
               <div className="flex items-center gap-2 ml-4 shrink-0">
                 <button
+                  type="button"
                   onClick={() => setShowRestartPrompt(false)}
                   className="px-3 py-1 text-text-muted hover:text-text-primary rounded transition-colors"
                 >
                   {t('webserver.restartLater')}
                 </button>
                 <button
+                  type="button"
                   onClick={handleRestart}
                   className="px-3 py-1 accent-action rounded transition-colors"
                 >

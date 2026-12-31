@@ -1,11 +1,5 @@
 import type { RuntimeRun } from '../runtimeEvents';
 import {
-  toRouteCapabilityInfo,
-  type NavCatalogEntryStatus,
-  type NavVerificationTier,
-  type NavigationCatalogSnapshot,
-} from '../navigation/types';
-import {
   summarizeRunTelemetry,
   type TelemetryStore,
 } from '../telemetry/telemetryStore';
@@ -101,12 +95,6 @@ export interface RouteCapabilityInfo {
   autoNavSupported: boolean;
   expired?: boolean;
   apCost: number;
-  status?: NavCatalogEntryStatus;
-  verificationTier?: NavVerificationTier;
-  verifiedStarts?: string[];
-  winningPackId?: string;
-  halfApAllowed?: boolean;
-  hasConflict?: boolean;
   note?: string;
 }
 
@@ -274,9 +262,6 @@ function round4(value: number): number {
  */
 export class DailyAutomationManager {
   private readonly routes = new Map<string, RouteCapabilityInfo>();
-  private readonly defaultSeededRouteKeys = new Set<string>();
-  private catalogSnapshot: NavigationCatalogSnapshot | null = null;
-  private catalogProvider?: () => NavigationCatalogSnapshot | null;
   private readonly authorizations = new Map<string, DailyBatchAuthorization>();
   private readonly settledBattleIds = new Set<string>();
   private readonly runLogs: BattleRunLogRecord[] = [];
@@ -290,7 +275,6 @@ export class DailyAutomationManager {
   constructor(options?: {
     telemetryStore?: Pick<TelemetryStore, 'getRuns'>;
     telemetryRunsProvider?: (filter?: RunTelemetryFilter) => RunBreakdownRecord[];
-    navigationCatalogProvider?: () => NavigationCatalogSnapshot | null;
   }) {
     if (options?.telemetryRunsProvider) {
       this.telemetryRunsProvider = options.telemetryRunsProvider;
@@ -298,56 +282,19 @@ export class DailyAutomationManager {
       const store = options.telemetryStore;
       this.telemetryRunsProvider = (filter) => store.getRuns(filter);
     }
-    if (options?.navigationCatalogProvider) {
-      this.catalogProvider = options.navigationCatalogProvider;
-    }
   }
 
   attachTelemetryStore(store: Pick<TelemetryStore, 'getRuns'> | null): void {
     this.telemetryRunsProvider = store ? (filter) => store.getRuns(filter) : undefined;
   }
 
-  attachNavigationCatalogProvider(
-    provider: (() => NavigationCatalogSnapshot | null) | null,
-  ): void {
-    this.catalogProvider = provider ?? undefined;
-  }
-
-  /**
-   * Synchronizes route capabilities from the unified runtime `NavigationCatalogSnapshot`.
-   * Once synced, hardcoded `DEFAULT_MAPPED_NAVIGATION_ROUTES` are superseded so disabled,
-   * removed, expired, or incompatible packs disappear immediately across UI/AI/runtime.
-   */
-  syncFromNavigationCatalog(snapshot: NavigationCatalogSnapshot | null): void {
-    this.catalogSnapshot = snapshot ? structuredClone(snapshot) : null;
-    if (snapshot) {
-      for (const key of this.defaultSeededRouteKeys) {
-        this.routes.delete(key);
-      }
-      this.defaultSeededRouteKeys.clear();
-    }
-  }
-
-  private getActiveCatalogSnapshot(): NavigationCatalogSnapshot | null {
-    const fromProvider = this.catalogProvider?.() ?? null;
-    if (fromProvider) return fromProvider;
-    return this.catalogSnapshot;
-  }
-
   registerRoute(route: RouteCapabilityInfo): void {
-    this.defaultSeededRouteKeys.delete(route.questKey);
     this.routes.set(route.questKey, structuredClone(route));
   }
 
   registerMappedRoutes(routes: readonly RouteCapabilityInfo[] = DEFAULT_MAPPED_NAVIGATION_ROUTES): number {
-    const isDefaultSeed = routes === DEFAULT_MAPPED_NAVIGATION_ROUTES;
     for (const route of routes) {
       this.routes.set(route.questKey, structuredClone(route));
-      if (isDefaultSeed) {
-        this.defaultSeededRouteKeys.add(route.questKey);
-      } else {
-        this.defaultSeededRouteKeys.delete(route.questKey);
-      }
     }
     return routes.length;
   }
@@ -389,37 +336,11 @@ export class DailyAutomationManager {
     return added;
   }
 
-  listRoutes(nowEpochMs?: number): RouteCapabilityInfo[] {
-    const snap = this.getActiveCatalogSnapshot();
-    if (snap) {
-      const merged = new Map<string, RouteCapabilityInfo>();
-      for (const [k, v] of this.routes.entries()) {
-        if (!this.defaultSeededRouteKeys.has(k)) {
-          merged.set(k, structuredClone(v));
-        }
-      }
-      for (const entry of snap.entries) {
-        merged.set(entry.questKey, toRouteCapabilityInfo(entry, nowEpochMs));
-      }
-      return [...merged.values()];
-    }
+  listRoutes(): RouteCapabilityInfo[] {
     return [...this.routes.values()].map((r) => structuredClone(r));
   }
 
-  getRoute(questKey: string, nowEpochMs?: number): RouteCapabilityInfo | null {
-    const snap = this.getActiveCatalogSnapshot();
-    if (snap) {
-      const normalized = questKey.trim().toUpperCase();
-      const entry = snap.entries.find((e) => e.questKey.toUpperCase() === normalized);
-      if (entry) {
-        return toRouteCapabilityInfo(entry, nowEpochMs);
-      }
-      if (!this.defaultSeededRouteKeys.has(questKey)) {
-        const manual = this.routes.get(questKey);
-        if (manual) return structuredClone(manual);
-      }
-      return null;
-    }
+  getRoute(questKey: string): RouteCapabilityInfo | null {
     const r = this.routes.get(questKey);
     return r ? structuredClone(r) : null;
   }
@@ -725,7 +646,7 @@ export class DailyAutomationManager {
     }
 
     // 5. Route live validity & AP check
-    const route = this.getRoute(params.questKey, Date.parse(params.nowIso) || Date.now());
+    const route = this.getRoute(params.questKey);
     if (!route || !route.autoNavSupported || route.expired) {
       return {
         allowed: false,

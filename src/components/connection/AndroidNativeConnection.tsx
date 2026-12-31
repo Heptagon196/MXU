@@ -592,8 +592,8 @@ export function AndroidNativeConnection({
     }, AUTO_CLOSE_MS);
   };
 
-  const handlePrimaryAction = () => {
-    void perform(async () => {
+  const runPrimaryConnect = (): Promise<boolean> =>
+    perform(async () => {
       const onStep = (step: AndroidOrchestrationStep) => {
         if (alive.current) setActiveStep(step);
       };
@@ -642,14 +642,17 @@ export function AndroidNativeConnection({
         scheduleAutoClose();
       }
     });
+
+  const handlePrimaryAction = () => {
+    void runPrimaryConnect();
   };
 
-  const handleDisconnect = () => {
-    if (running) return;
+  const runDisconnect = (): Promise<boolean> => {
+    if (running) return Promise.resolve(false);
     disconnectEpoch.current += 1;
     clearSettleRetry();
     persistedSessionMemory.set(instanceId, INITIAL_ANDROID_CONNECTION_MEMORY);
-    void perform(async () => {
+    return perform(async () => {
       const activeBackend = resolveActiveAndroidBackend({ virtual, localShizuku, capture });
       if (activeBackend === 'VIRTUAL_SHIZUKU' || source === 'virtual') {
         await invoke('fgaa_android_virtual_disconnect');
@@ -666,6 +669,10 @@ export function AndroidNativeConnection({
       }
       setConnection(instanceId, 'Disconnected');
     }, 'disconnecting');
+  };
+
+  const handleDisconnect = () => {
+    void runDisconnect();
   };
 
   const handleRequestShizuku = () => {
@@ -767,13 +774,68 @@ export function AndroidNativeConnection({
       : classifiedError.fallbackText
     : '';
 
+  const permissionsReady =
+    source === 'virtual'
+      ? shizukuGrantedReady
+      : effectiveLocalBackend === 'shizuku'
+        ? shizukuGrantedReady && overlayGranted
+        : Boolean(input?.enabled && !input.fault);
+
+  const runPrimaryConnectRef = useRef(runPrimaryConnect);
+  runPrimaryConnectRef.current = runPrimaryConnect;
+  const runDisconnectRef = useRef(runDisconnect);
+  runDisconnectRef.current = runDisconnect;
+
+  useEffect(() => {
+    useAndroidConnectionStore.setState({
+      source,
+      localBackend: effectiveLocalBackend,
+      activeBackend,
+      connected,
+      busy,
+      activeStep,
+      overlayShowing: Boolean(localShizuku?.overlayShowing),
+      permissionsReady,
+      hasError: Boolean(displayedBannerError),
+      triggerConnect: () => runPrimaryConnectRef.current(),
+      triggerDisconnect: () => runDisconnectRef.current(),
+      openConnectionModal: (highlight?: boolean) => {
+        setHighlightError(Boolean(highlight));
+        setModalOpen(true);
+      },
+    });
+  }, [
+    source,
+    effectiveLocalBackend,
+    activeBackend,
+    connected,
+    busy,
+    activeStep,
+    localShizuku?.overlayShowing,
+    permissionsReady,
+    displayedBannerError,
+  ]);
+
+  useEffect(
+    () => () => {
+      useAndroidConnectionStore.setState({
+        triggerConnect: null,
+        triggerDisconnect: null,
+        openConnectionModal: null,
+      });
+    },
+    [],
+  );
+
+  const showTapToConnectCta = !connected && !busy && !displayedBannerError;
+
   const statusDotClass = connected
     ? 'bg-success'
     : displayedBannerError
       ? 'bg-error'
       : ready
         ? 'bg-amber-500'
-        : 'bg-text-muted/40';
+        : 'bg-accent';
 
   const modeShortLabel =
     source === 'virtual' ? t('connectionBar.virtualShort') : t('connectionBar.localShort');
@@ -784,9 +846,7 @@ export function AndroidNativeConnection({
       ? t('connectionBar.connectingBadge')
       : displayedBannerError
         ? t('connectionBar.authLost')
-        : ready
-          ? t('connectionBar.readyBadge')
-          : t('connectionBar.disconnected');
+        : t('connectionBar.tapToConnect');
 
   return (
     <section className="space-y-2" aria-label={t('nativeConnection.title')}>
@@ -795,7 +855,7 @@ export function AndroidNativeConnection({
         data-testid="android-control-card"
         className="divide-y divide-border/70 overflow-hidden rounded-2xl border border-border bg-bg-secondary"
       >
-        {/* Row 1: Mode Segmented Control + Borderless Status & Config Trigger */}
+        {/* Row 1: Mode Segmented Control + Status / One-Tap Connect Capsule */}
         <div className="flex min-h-[50px] flex-nowrap items-center justify-between gap-2 px-3 py-1.5">
           <div
             role="group"
@@ -844,6 +904,7 @@ export function AndroidNativeConnection({
             type="button"
             id="fgaa-connection-capsule"
             data-testid="android-connection-capsule"
+            data-cta={showTapToConnectCta ? 'tap-to-connect' : 'status'}
             aria-label={`${modeShortLabel} · ${capsuleStatusLabel} · ${t('connectionBar.configureAndConnect')}`}
             aria-haspopup="dialog"
             aria-expanded={modalOpen}
@@ -851,29 +912,45 @@ export function AndroidNativeConnection({
               setHighlightError(false);
               setModalOpen(true);
             }}
-            className="inline-flex min-h-[40px] min-w-0 flex-1 items-center justify-end gap-1.5 rounded-xl px-2 text-xs transition-colors hover:bg-bg-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="inline-flex min-h-[40px] min-w-0 flex-1 items-center justify-end rounded-xl text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             <span
-              data-testid="connection-capsule-dot"
-              className={clsx('h-2 w-2 shrink-0 rounded-full', statusDotClass)}
-              aria-hidden="true"
-            />
-            <span
-              data-testid="connection-capsule-status"
               className={clsx(
-                'truncate font-medium',
-                connected
-                  ? 'text-success'
-                  : displayedBannerError
-                    ? 'text-error'
-                    : ready
-                      ? 'text-amber-600 dark:text-amber-400'
-                      : 'text-text-secondary',
+                'inline-flex max-w-full items-center gap-1.5 transition-colors',
+                showTapToConnectCta
+                  ? 'rounded-full border border-accent/25 bg-accent/12 px-2.5 py-1.5 text-accent hover:bg-accent/18'
+                  : 'rounded-xl px-2 py-1 hover:bg-bg-hover/70',
               )}
             >
-              {capsuleStatusLabel}
+              <span
+                data-testid="connection-capsule-dot"
+                className={clsx('h-2 w-2 shrink-0 rounded-full', statusDotClass)}
+                aria-hidden="true"
+              />
+              <span
+                data-testid="connection-capsule-status"
+                className={clsx(
+                  'truncate font-medium',
+                  connected
+                    ? 'text-success'
+                    : displayedBannerError
+                      ? 'text-error'
+                      : showTapToConnectCta
+                        ? 'text-accent'
+                        : 'text-text-secondary',
+                )}
+              >
+                {capsuleStatusLabel}
+              </span>
+              <ChevronRight
+                size={15}
+                className={clsx(
+                  'shrink-0',
+                  showTapToConnectCta ? 'text-accent' : 'text-text-muted',
+                )}
+                aria-hidden="true"
+              />
             </span>
-            <ChevronRight size={15} className="shrink-0 text-text-muted" aria-hidden="true" />
           </button>
         </div>
 

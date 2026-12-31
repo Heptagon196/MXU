@@ -4,6 +4,130 @@ import io.github.heptagon196.fgaa.OverlayDetectionOrigin
 import io.github.heptagon196.fgaa.OverlayRunOutcome
 import io.github.heptagon196.fgaa.OverlayStrings
 
+/** Pure JVM-testable visibility policy for the workbench top tab bar & empty preset message (O-P1-3). */
+internal object OverlayTabBarPolicy {
+    /** Hide top dual-tab bar when 0 saved presets exist so single-mode workbench reclaims ~52dp. */
+    fun shouldShowTabs(presetCount: Int): Boolean = presetCount > 0
+
+    /** Distinguish connected empty presets (`暂无预设任务`) from disconnected state (`请先在 FGAA 首页连接设备…`). */
+    fun emptyPresetsMessage(canDetect: Boolean, strings: OverlayStrings): String =
+        if (canDetect) strings.noSavedPresets else strings.noPresets
+}
+
+/** Pure JVM-testable server & detail badge deduplication policy for Saved Presets (O-P1-3). */
+internal object OverlayPresetBadgePolicy {
+    /**
+     * Show per-row server badge in the sidebar ONLY when cross-server mismatched or when
+     * presets span multiple distinct servers; single-server normal mode shows server once (right top bar).
+     */
+    fun shouldShowSidebarServerBadge(
+        presetServer: String?,
+        mismatched: Boolean,
+        distinctPresetServerCount: Int,
+    ): Boolean {
+        if (presetServer.isNullOrBlank()) return false
+        return mismatched || distinctPresetServerCount > 1
+    }
+
+    /**
+     * Builds preset detail badges excluding duplicate server tags (already shown in the right header)
+     * and any badge already present verbatim in the subtitle.
+     */
+    fun buildDetailBadges(
+        isRecent: Boolean,
+        recentTag: String,
+        modeDisplayName: String?,
+        rawBadges: List<String>,
+        presetServerDisplay: String?,
+        subtitle: String?,
+    ): List<String> {
+        val subtitleTrimmed = subtitle?.trim().orEmpty()
+        val subtitleParts = if (subtitleTrimmed.isEmpty()) {
+            emptySet()
+        } else {
+            subtitleTrimmed.split("·").map { it.trim() }.filter { it.isNotEmpty() }.toSet() + subtitleTrimmed
+        }
+        return buildList {
+            if (isRecent && recentTag.isNotBlank()) add(recentTag)
+            modeDisplayName?.trim()?.takeIf { it.isNotEmpty() && it !in this }?.let(::add)
+            for (raw in rawBadges) {
+                val clean = raw.trim()
+                if (clean.isEmpty()) continue
+                if (!presetServerDisplay.isNullOrBlank() && clean == presetServerDisplay.trim()) continue
+                if (clean in subtitleParts) continue
+                if (clean !in this) add(clean)
+            }
+        }
+    }
+}
+
+/** Pure JVM-testable visibility policy for the left-pane detection status strip (O-P0-2). */
+internal object OverlayDetectionStripPolicy {
+    /**
+     * Show the status strip ONLY for explicit mode recognition (`EXPLICIT_MODE`) or unsupported
+     * screens (`UNSUPPORTED_MODE`). Hide on `FALLBACK_BATTLE` and `NONE` (failure/cancel/timeout)
+     * to avoid duplicate `"Current Page"` noise and free vertical space for battle configs.
+     */
+    fun shouldShow(
+        detectionOrigin: OverlayDetectionOrigin,
+        detectedMode: String?,
+        unsupportedMode: String? = null,
+    ): Boolean = when (detectionOrigin) {
+        OverlayDetectionOrigin.EXPLICIT_MODE -> !detectedMode.isNullOrBlank()
+        OverlayDetectionOrigin.UNSUPPORTED_MODE -> true
+        OverlayDetectionOrigin.FALLBACK_BATTLE,
+        OverlayDetectionOrigin.TIMED_OUT,
+        OverlayDetectionOrigin.FAILED,
+        OverlayDetectionOrigin.CANCELLED,
+        OverlayDetectionOrigin.NONE,
+        -> false
+    }
+}
+
+/** Pure JVM-testable ordering & initial-panel policy for the left-pane utility list (O-P0-2). */
+internal object OverlayUtilityListPolicy {
+    val UTILITY_MODE_ORDER: List<String> = listOf(
+        "FP",
+        "Lottery",
+        "PresentBox",
+        "CEBomb",
+        "ServantLevel",
+        "SupportImageMaker",
+    )
+
+    fun sortRank(mode: String): Int {
+        if (mode == "SupportImageMaker") return Int.MAX_VALUE
+        val idx = UTILITY_MODE_ORDER.indexOf(mode)
+        return if (idx >= 0) idx else UTILITY_MODE_ORDER.size
+    }
+
+    fun <T> orderUtilities(items: List<T>, modeOf: (T) -> String): List<T> =
+        items.sortedBy { sortRank(modeOf(it)) }
+
+    /**
+     * Keeps the utility list collapsed behind the single-row footer entry by default so Battle
+     * configs get maximum list height, while automatically opening utilities when `EXPLICIT_MODE`
+     * (or an explicit utility selection) targets a non-Battle tool, or when no Battle configs exist.
+     */
+    fun shouldOpenUtilityPanelInitially(
+        detectionOrigin: OverlayDetectionOrigin,
+        selectedTemplateMode: String?,
+        hasBattleConfigs: Boolean,
+        hasUtilityTemplates: Boolean,
+    ): Boolean {
+        if (!hasUtilityTemplates) return false
+        val normalizedMode = selectedTemplateMode?.trim().orEmpty()
+        if (normalizedMode.isNotEmpty() && normalizedMode != "Battle") return true
+        if (detectionOrigin == OverlayDetectionOrigin.EXPLICIT_MODE &&
+            normalizedMode.isNotEmpty() &&
+            normalizedMode != "Battle"
+        ) {
+            return true
+        }
+        return !hasBattleConfigs
+    }
+}
+
 /**
  * Pure JVM-testable session state for the Landscape Split-Pane Workbench (Astra P1 #10/#11/#12 & P2 #18/#21/#23).
  *
@@ -23,6 +147,7 @@ internal class OverlayWorkbenchState {
      * rescans, and rotations.
      */
     private val drafts = linkedMapOf<DraftKey, LinkedHashMap<String, Any>>()
+    private val moreConditionsExpandedOverrides = linkedMapOf<DraftKey, Boolean>()
 
     private fun draftKey(server: String, mode: String, presetId: String? = null): DraftKey {
         val normalizedMode = mode.trim()
@@ -42,6 +167,7 @@ internal class OverlayWorkbenchState {
     var selectedTemplateId: String? = null
     var selectedPresetIndex: Int = -1
     var battleSearchQuery: String = ""
+    var utilityPanelExpanded: Boolean = false
     var detectionOrigin: OverlayDetectionOrigin = OverlayDetectionOrigin.NONE
     var detectedMode: String? = null
     var unsupportedMode: String? = null
@@ -67,11 +193,37 @@ internal class OverlayWorkbenchState {
         foregroundServer = nextForegroundServer
         if (serverChanged) {
             drafts.clear()
+            moreConditionsExpandedOverrides.clear()
             battleSearchQuery = ""
+            utilityPanelExpanded = false
             sqConfirmed = false
             serverMismatchConfirmedPresetId = null
             inlineErrorBanner = null
         }
+    }
+
+    fun syncInitialUtilityPanelState(
+        selectedTemplateMode: String?,
+        hasBattleConfigs: Boolean,
+        hasUtilityTemplates: Boolean,
+    ) {
+        utilityPanelExpanded = OverlayUtilityListPolicy.shouldOpenUtilityPanelInitially(
+            detectionOrigin = detectionOrigin,
+            selectedTemplateMode = selectedTemplateMode,
+            hasBattleConfigs = hasBattleConfigs,
+            hasUtilityTemplates = hasUtilityTemplates,
+        )
+    }
+
+    fun moreConditionsExpandedOverride(server: String, presetId: String? = null): Boolean? =
+        moreConditionsExpandedOverrides[draftKey(server, "Battle", presetId)]
+
+    fun setMoreConditionsExpandedOverride(
+        server: String,
+        expanded: Boolean,
+        presetId: String? = null,
+    ) {
+        moreConditionsExpandedOverrides[draftKey(server, "Battle", presetId)] = expanded
     }
 
     /** Returns the merged draft for `(server, mode, presetId)`, seeding from [hydratedBaseline] on first visit. */
@@ -126,11 +278,15 @@ internal class OverlayWorkbenchState {
     }
 
     fun clearDraft(server: String, mode: String, presetId: String? = null) {
-        drafts.remove(draftKey(server, mode, presetId))
+        val key = draftKey(server, mode, presetId)
+        drafts.remove(key)
+        moreConditionsExpandedOverrides.remove(key)
     }
 
     fun clearAllDrafts() {
         drafts.clear()
+        moreConditionsExpandedOverrides.clear()
+        utilityPanelExpanded = false
         sqConfirmed = false
         serverMismatchConfirmedPresetId = null
     }
@@ -171,13 +327,18 @@ internal class OverlayWorkbenchState {
         return true
     }
 
-    /** Formats the dynamic Start button label (e.g. `开始 · 10 局` when run limit is active — Astra P2 #18). */
+    /**
+     * Formats the dynamic Start button label:
+     * - Shows `准备中…` while timed-out detection cleanup is still in flight (O-P1-5).
+     * - Shows `开始 · N 局` when Battle run limit is active (Astra P2 #18).
+     */
     fun formatStartButtonLabel(
         strings: OverlayStrings,
         server: String,
         mode: String,
         presetId: String? = null,
     ): String {
+        if (detectionCleanupInFlight) return strings.preparing
         if (mode == "Battle") {
             val map = drafts[draftKey(server, mode, presetId)]
             val limitEnabled = map?.get("should_limit_runs") == true
@@ -188,6 +349,10 @@ internal class OverlayWorkbenchState {
         }
         return strings.start
     }
+
+    /** Formats the Saved Presets Start button label, surfacing `准备中…` while detection cleanup is in flight (O-P1-5). */
+    fun formatPresetStartButtonLabel(strings: OverlayStrings): String =
+        if (detectionCleanupInFlight) strings.preparing else strings.start
 
     fun shouldShowAbnormalOutcome(outcome: OverlayRunOutcome?): Boolean {
         if (outcome == null || !outcome.abnormal) return false

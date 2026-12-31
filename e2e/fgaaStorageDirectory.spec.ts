@@ -3,12 +3,20 @@ import { test, expect } from '@playwright/test';
 test('data directory selection handles cancel, failure, change and default restoration', async ({
   page,
 }) => {
-  await page.addInitScript(() => localStorage.setItem('mxu-language', 'zh-CN'));
+  await page.addInitScript(() => {
+    localStorage.setItem('mxu-language', 'zh-CN');
+    Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
+  });
   await page.goto('/');
-  await page.getByRole('tab', { name: '全局设置', exact: true }).click();
+  const skipBtn = page.locator('#fgaa-chaldea-startup-skip');
+  if (await skipBtn.isVisible().catch(() => false)) await skipBtn.click();
+  await page.locator('#fgaa-mobile-menu-button').click();
+  await page.locator('#fgaa-drawer-section-settings').click();
+  await page.locator('#fgaa-drawer-settings').click();
+  await page.locator('#settings-cat-fgaa-fga').click();
+  await expect(page.getByRole('button', { name: /^存储/ })).toBeVisible();
   await page.evaluate(() => {
     Object.defineProperty(window, 'isTauri', { value: true });
-    Object.defineProperty(window, '__FGAA_ANDROID__', { value: true });
     let root = '/private/data/fga';
     let picks = 0;
     Object.defineProperty(window, '__TAURI_INTERNALS__', {
@@ -46,7 +54,13 @@ test('data directory selection handles cancel, failure, change and default resto
     });
   });
   await page.getByRole('button', { name: /^存储/ }).click();
+  await expect(page.locator('header.fgaa-mobile-topbar')).toHaveCount(1);
   const storage = page.getByRole('region', { name: '存储', exact: true });
+  await expect(
+    storage
+      .getByTestId('legacy-support-images-card')
+      .getByRole('button', { name: /高级：旧版助战图片管理（FGA 兼容）/ }),
+  ).toHaveAttribute('aria-expanded', 'false');
   const choose = storage.getByRole('button', { name: '更换数据目录', exact: true });
   await expect(storage.getByText('/private/data/fga', { exact: true })).toBeVisible();
   await choose.click();

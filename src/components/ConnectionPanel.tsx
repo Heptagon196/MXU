@@ -17,6 +17,7 @@ import {
   Wifi,
   WifiOff,
   CheckCircle,
+  Globe,
   Settings2,
   History,
 } from 'lucide-react';
@@ -102,7 +103,7 @@ export function ConnectionPanel({
     addLog,
   } = useAppStore();
   const ownerId = useAndroidConnectionStore(state => state.ownerId);
-  const activeInstanceId = '__FGAA_ANDROID__' in window && ownerId && useAppStore.getState().instances.some(item => item.id === ownerId) ? ownerId : selectedInstanceId;
+  const activeInstanceId = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window && ownerId && useAppStore.getState().instances.some(item => item.id === ownerId) ? ownerId : selectedInstanceId;
 
   // 获取当前活动实例
   const activeInstance = instances.find((i) => i.id === activeInstanceId);
@@ -144,6 +145,7 @@ export function ConnectionPanel({
 
   // 记录已加载的资源名称，避免重复加载
   const lastLoadedResourceRef = useRef<string | null>(null);
+  const autoLoadedResourceKeyRef = useRef<string | null>(null);
 
   // 下拉框触发按钮和菜单的 ref
   const deviceDropdownRef = useRef<HTMLButtonElement>(null);
@@ -270,6 +272,7 @@ export function ConnectionPanel({
     parseLinuxInputMethod(currentController?.linux?.input) === LinuxInputMethod.UInput;
 
   // 获取资源列表
+  const isFgaaProject = projectInterface?.name === 'FGAA';
   const allResources = projectInterface?.resource || [];
 
   // 检查资源是否与当前控制器兼容
@@ -313,6 +316,7 @@ export function ConnectionPanel({
     setIsResourceLoaded(isInstanceResourceLoaded);
 
     // 重置临时状态
+    autoLoadedResourceKeyRef.current = null;
     setIsSearching(false);
     setIsLoadingResource(false);
     setDeviceError(null);
@@ -766,6 +770,10 @@ export function ConnectionPanel({
     setResourceError(null);
 
     try {
+      const initialized = await ensureMaaInitialized();
+      if (!initialized) {
+        throw new Error(t('maa.initFailed'));
+      }
       await maaService.createInstance(instanceId).catch(() => {});
       await startGlobalCallbackListener();
       // 计算完整的资源路径（包括 controller.attach_resource_path）
@@ -855,6 +863,7 @@ export function ConnectionPanel({
     }
 
     // 更新选中状态
+    autoLoadedResourceKeyRef.current = `${instanceId}:${resource.name}`;
     setSelectedResource(instanceId, resource.name);
 
     // 如果之前已加载过资源，需要先销毁再加载
@@ -865,6 +874,41 @@ export function ConnectionPanel({
       await loadResourceInternal(resource);
     }
   };
+
+  // FGAA 桌面端：连接设备后自动静默加载当前选中的游戏区服资源，无需用户再次点选下拉框
+  useEffect(() => {
+    if (!isFgaaProject || nativeAndroid || !instanceId) return;
+    if (!isConnected) {
+      autoLoadedResourceKeyRef.current = null;
+      return;
+    }
+    if (isResourceLoaded || isLoadingResource || isRunning || resourceError || !currentResource) {
+      return;
+    }
+    if (getResourceCompatibility(currentResource).isIncompatible) {
+      return;
+    }
+    const key = `${instanceId}:${currentResource.name}`;
+    if (autoLoadedResourceKeyRef.current === key) return;
+    autoLoadedResourceKeyRef.current = key;
+    if (!selectedResource[instanceId]) {
+      setSelectedResource(instanceId, currentResource.name);
+    }
+    void loadResourceInternal(currentResource);
+  }, [
+    isFgaaProject,
+    nativeAndroid,
+    instanceId,
+    isConnected,
+    isResourceLoaded,
+    isLoadingResource,
+    isRunning,
+    resourceError,
+    currentResource,
+    getResourceCompatibility,
+    selectedResource,
+    setSelectedResource,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 获取控制器图标
   const getControllerIcon = (type?: string) => {
@@ -1889,9 +1933,22 @@ export function ConnectionPanel({
             {/* 分隔线 */}
             <div className="border-t border-border" />
 
-            {/* 资源选择 - 选中即自动加载 */}
+            {/* 资源 / 游戏区服选择 - 选中即自动加载 */}
             <div className="relative">
-              {/* 资源下拉框 */}
+              {isFgaaProject && (
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-text-secondary">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Globe className="w-3.5 h-3.5 text-text-muted flex-shrink-0" aria-hidden="true" />
+                    <span>{t('fgaa:desktopConnection.serverLabel')}</span>
+                  </span>
+                  {isLoadingResource && (
+                    <span className="text-[11px] text-text-muted">
+                      {t('fgaa:desktopConnection.serverLoading')}
+                    </span>
+                  )}
+                </div>
+              )}
+              {/* 资源 / 游戏区服下拉框 */}
               {(() => {
                 const selectedResourceCompatibility = currentResource
                   ? getResourceCompatibility(currentResource)
@@ -1900,7 +1957,14 @@ export function ConnectionPanel({
 
                 return (
                   <button
+                    type="button"
                     data-inspector-field="resource"
+                    data-testid={isFgaaProject ? 'connection-server-select' : undefined}
+                    aria-label={
+                      isFgaaProject
+                        ? t('fgaa:desktopConnection.serverLabel')
+                        : t('resource.title')
+                    }
                     ref={resourceDropdownRef}
                     onClick={() => {
                       if (resourceSwitchDisabled) return;
@@ -1938,7 +2002,9 @@ export function ConnectionPanel({
                       >
                         {currentResource
                           ? getResourceDisplayName(currentResource)
-                          : t('resource.selectResource')}
+                          : isFgaaProject
+                            ? t('fgaa:desktopConnection.selectServer')
+                            : t('resource.selectResource')}
                       </span>
                       {isLoadingResource && (
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-accent flex-shrink-0" />

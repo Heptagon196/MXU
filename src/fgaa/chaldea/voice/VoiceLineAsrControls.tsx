@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { CheckboxInput } from '@/components/FormControls';
+import { SettingsCollapsibleCard, SettingsSwitchRow } from '@/components/settings/SettingsPrimitives';
 import { ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import type { LongTaskRecord } from '../../ai/types';
 import {
@@ -50,8 +51,8 @@ import { planVoiceBatch } from './voiceBatchRunner';
 
 export interface VoiceAsrTopBarProps {
   status: VoiceAsrStatus;
-  useInitialPrompt: boolean;
-  onToggleInitialPrompt: (enabled: boolean) => void;
+  useInitialPrompt?: boolean;
+  onToggleInitialPrompt?: (enabled: boolean) => void;
   onOpenModelPanel: () => void;
   onOpenBatchModal: () => void;
   onOpenCommunityDownload?: () => void;
@@ -65,8 +66,6 @@ export interface VoiceAsrTopBarProps {
 
 export function VoiceAsrTopBar({
   status,
-  useInitialPrompt,
-  onToggleInitialPrompt,
   onOpenModelPanel,
   onOpenBatchModal,
   onOpenCommunityDownload,
@@ -128,13 +127,6 @@ export function VoiceAsrTopBar({
               </span>
             </button>
           )}
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-text-secondary select-none">
-            <CheckboxInput
-              checked={useInitialPrompt}
-              onChange={(e) => onToggleInitialPrompt(e.target.checked)}
-            />
-            <span>{t('voiceAsr.line.promptShort', '专有名词提示词')}</span>
-          </label>
           <button
             type="button"
             onClick={onOpenBatchModal}
@@ -149,25 +141,19 @@ export function VoiceAsrTopBar({
         </div>
       </div>
 
-      {/* Highlighted Community Shortcut Hint when Whisper model is not downloaded yet (§8 #3) */}
+      {/* Concise Community Hint when Whisper model is not downloaded yet (single CTA stays in top row) */}
       {onOpenCommunityDownload && !hasAnyModelInstalled && missingJpCount > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent/8 px-3 py-1.5 text-[11px] text-text-secondary">
-          <span className="flex items-center gap-1.5">
-            <Info size={12} className="shrink-0 text-accent" />
-            <span>
-              {t(
-                'voiceAsr.line.importCommunityHintNoModel',
-                '可先直接从社区下载他人已转写台词，无需下载本地 Whisper 模型',
-              )}
-            </span>
+        <div
+          data-testid="voice-import-community-hint"
+          className="flex items-center gap-1.5 rounded-xl border border-accent/30 bg-accent/8 px-3 py-1.5 text-[11px] text-text-secondary"
+        >
+          <Info size={12} className="shrink-0 text-accent" aria-hidden="true" />
+          <span>
+            {t(
+              'voiceAsr.line.importCommunityHintNoModel',
+              '可先直接从社区下载他人已转写台词，无需下载本地 Whisper 模型',
+            )}
           </span>
-          <button
-            type="button"
-            onClick={onOpenCommunityDownload}
-            className="shrink-0 font-semibold text-accent hover:underline"
-          >
-            {t('voiceAsr.line.importCommunityShortcut', '导入本从者语音转写 / 汉化')}
-          </button>
         </div>
       )}
 
@@ -1023,6 +1009,8 @@ export interface VoiceBatchModalProps {
   existingTranscripts: Record<string, VoiceTranscriptRecord>;
   communityVoiceKeys?: ReadonlySet<string> | readonly string[] | null;
   status: VoiceAsrStatus;
+  useInitialPrompt?: boolean;
+  onToggleInitialPrompt?: (enabled: boolean) => void;
   resumableTask: LongTaskRecord | null;
   onStartBatch: (selectedLineKeys: string[]) => void;
   onResumeBatch: (taskId: string) => void;
@@ -1036,6 +1024,8 @@ export function VoiceBatchModal({
   existingTranscripts,
   communityVoiceKeys,
   status,
+  useInitialPrompt = true,
+  onToggleInitialPrompt,
   resumableTask,
   onStartBatch,
   onResumeBatch,
@@ -1161,6 +1151,28 @@ export function VoiceBatchModal({
                 {' '}({plan.communitySkippedItems.length})
               </span>
             </label>
+          )}
+
+          {/* Advanced Batch Options (proper-noun initial prompt tucked away, default enabled) */}
+          {onToggleInitialPrompt && (
+            <div data-testid="voice-batch-advanced-options">
+              <SettingsCollapsibleCard
+                title={t('voiceAsr.batch.advancedOptions')}
+                subtitle={
+                  useInitialPrompt
+                    ? t('voiceAsr.batch.advancedOptionsSubtitleOn')
+                    : t('voiceAsr.batch.advancedOptionsSubtitleOff')
+                }
+                defaultOpen={false}
+              >
+                <SettingsSwitchRow
+                  title={t('voiceAsr.line.promptShort')}
+                  subtitle={t('voiceAsr.advanced.promptOptionSubtitle')}
+                  checked={useInitialPrompt}
+                  onChange={onToggleInitialPrompt}
+                />
+              </SettingsCollapsibleCard>
+            </div>
           )}
 
           {/* Quick Selection Toolbar */}

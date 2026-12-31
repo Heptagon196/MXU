@@ -135,6 +135,8 @@ export default {
     accentHoverColor: '懸停色',
     accentLightColor: '淺色背景',
     accentLightDarkColor: '深色背景',
+    accentDerivedColors: '自訂衍生色',
+    accentDerivedAutoHint: '懸停色與淺/深底色將依主色自動產生，需要時可展開微調',
     accentColorConfig: '顏色配置',
     accentPreview: '預覽效果',
     accentPreviewMainButton: '主要按鈕',
@@ -178,6 +180,10 @@ export default {
     resetWindowLayoutHint: '將視窗大小恢復為預設值，並置中顯示',
     autoClearLogsOnLaunch: '自動清理運行日誌',
     autoClearLogsOnLaunchHint: '每次啟動項目時，自動清理運行日誌與除錯檔案',
+    generalStartupGroup: '啟動與視窗匣',
+    generalBehaviorGroup: '日常行為與安全',
+    generalAdvancedTitle: '介面預覽、影格率與視窗',
+    generalAdvancedSubtitle: '任務選項預覽、即時截圖影格率、多開偵測與視窗版面重置',
   },
 
   // 特殊任務
@@ -552,6 +558,7 @@ export default {
       fps1: '每秒 1 幀',
       every5s: '5 秒一幀',
       every30s: '30 秒一幀',
+      compactHint: '僅影響畫面預覽流暢度，不影響刷本速度',
     },
   },
 
@@ -729,7 +736,7 @@ export default {
   // 新用戶引導
   onboarding: {
     title: '連接裝置',
-    message: '在右側「連接設定」面板中選擇裝置並載入資源，完成後即可開始執行任務。',
+    message: '在右側「連接設定」面板中選擇裝置並確認遊戲區服，完成後即可開始執行任務。',
     addTaskTitle: '新增任務',
     addTaskMessage: '點擊這裡瀏覽可用任務，將需要執行的任務新增到列表中。',
     tabBarTitle: '管理多個配置',
@@ -766,6 +773,9 @@ export default {
     alignRight: '靠右排列',
     zoomIn: '放大',
     zoomOut: '縮小',
+    viewOptions: '檢視選項',
+    zoomLabel: '卡片縮放',
+    zoomReset: '重設',
   },
 
   // 最近關閉

@@ -138,6 +138,8 @@ export default {
     accentHoverColor: 'ホバーカラー',
     accentLightColor: 'ライト背景',
     accentLightDarkColor: 'ダーク背景',
+    accentDerivedColors: '派生カラーをカスタマイズ',
+    accentDerivedAutoHint: 'ホバー色と背景色はメインカラーから自動生成されます。必要に応じて展開して微調整できます',
     accentColorConfig: 'カラー設定',
     accentPreview: 'プレビュー',
     accentPreviewMainButton: 'メインボタン',
@@ -187,6 +189,11 @@ export default {
     autoClearLogsOnLaunch: '実行ログの自動クリア',
     autoClearLogsOnLaunchHint:
       'プロジェクトの起動時に実行ログとデバッグファイルを自動でクリアします',
+    generalStartupGroup: '起動とトレイ',
+    generalBehaviorGroup: '日常動作と安全確認',
+    generalAdvancedTitle: '表示プレビュー・FPS・ウィンドウ',
+    generalAdvancedSubtitle:
+      'タスクオプションプレビュー、スクリーンショット FPS、多重起動防止、ウィンドウ配置リセット',
   },
 
   // 特殊タスク
@@ -585,6 +592,7 @@ export default {
       fps1: '1 FPS',
       every5s: '5秒ごと',
       every30s: '30秒ごと',
+      compactHint: 'プレビューの滑らかさのみに影響し、周回速度には影響しません',
     },
   },
 
@@ -777,7 +785,7 @@ export default {
   onboarding: {
     title: 'デバイスを接続',
     message:
-      '右側の「接続設定」パネルでデバイスを選択し、リソースを読み込めば、タスクを実行する準備が整います。',
+      '右側の「接続設定」パネルでデバイスを選択し、ゲームサーバーを確認すれば、タスクを実行する準備が整います。',
     addTaskTitle: 'タスクを追加',
     addTaskMessage:
       'ここをクリックして利用可能なタスクを確認し、必要なタスクをリストに追加しましょう。',
@@ -815,6 +823,9 @@ export default {
     alignRight: '右寄せ',
     zoomIn: '拡大',
     zoomOut: '縮小',
+    viewOptions: '表示オプション',
+    zoomLabel: 'カード倍率',
+    zoomReset: 'リセット',
   },
 
   // 最近閉じたタブ

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import {
   Award,
   BarChart3,
+  ChevronDown,
   Clock,
   Info,
   Loader2,
@@ -99,11 +100,13 @@ export function ParetoComparisonModal({
   onClose,
   entries,
   store = sharedTelemetryStore,
+  defaultChartOpen = false,
 }: {
   open: boolean;
   onClose: () => void;
   entries: BattleEntry[];
   store?: TelemetryStore;
+  defaultChartOpen?: boolean;
 }) {
   const { t } = useTranslation('fgaa');
   const [loading, setLoading] = useState(false);
@@ -114,6 +117,7 @@ export function ParetoComparisonModal({
   const [sprintHours, setSprintHours] = useState<number>(2);
   const [planAId, setPlanAId] = useState<string>('');
   const [planBId, setPlanBId] = useState<string>('');
+  const [chartOpen, setChartOpen] = useState(defaultChartOpen);
 
   const hydrate = useCallback(
     async (force = false) => {
@@ -133,10 +137,11 @@ export function ParetoComparisonModal({
 
   useEffect(() => {
     if (!open) return;
+    setChartOpen(defaultChartOpen);
     void hydrate(false);
     const unsub = store.subscribe(() => setRevision((r) => r + 1));
     return unsub;
-  }, [open, hydrate, store]);
+  }, [open, hydrate, store, defaultChartOpen]);
 
   const rawPlanInputs = useMemo(() => {
     void revision;
@@ -555,11 +560,17 @@ export function ParetoComparisonModal({
                               </span>
                             </div>
                             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
-                              <span className="text-text-secondary">
+                              <span
+                                className="text-text-secondary"
+                                title={t('telemetry.pareto.dropPerApDefinition')}
+                              >
                                 {t('telemetry.pareto.colDropPerAp')}:{' '}
                                 <strong className="text-text-primary">
                                   {(plan.dropPerAp * 100).toFixed(2)}
-                                </strong>
+                                </strong>{' '}
+                                <span className="text-[11px] text-text-muted">
+                                  {t('telemetry.pareto.dropPerApUnit')}
+                                </span>
                               </span>
                               <span className="font-semibold text-success">
                                 {t('telemetry.pareto.sprintRunsBoxes', {
@@ -577,77 +588,110 @@ export function ParetoComparisonModal({
               </section>
             )}
 
-            {/* Pareto Frontier Scatter Plot (pure theme-token SVG) */}
+            {/* Collapsible Pareto Frontier Scatter Plot (collapsed by default) */}
             {chartData && evals.length >= 2 && (
-              <section className="rounded-2xl border border-border bg-bg-secondary p-4 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                    {t('telemetry.pareto.chartTitle')}
-                  </h3>
-                  <div className="flex items-center gap-3 text-[11px] text-text-muted">
-                    <span>{t('telemetry.pareto.chartXAxis')}</span>
-                    <span>·</span>
-                    <span>{t('telemetry.pareto.chartYAxis')}</span>
-                  </div>
-                </div>
-                <div className="w-full overflow-x-auto">
-                  <svg
-                    viewBox={`0 0 ${chartData.width} ${chartData.height}`}
-                    role="img"
-                    aria-label={t('telemetry.pareto.chartTitle')}
-                    className="h-44 w-full min-w-[300px]"
+              <section
+                data-testid="pareto-chart-section"
+                className="overflow-hidden rounded-2xl border border-border bg-bg-secondary"
+              >
+                <button
+                  type="button"
+                  data-testid="pareto-chart-toggle"
+                  aria-expanded={chartOpen}
+                  onClick={() => setChartOpen((prev) => !prev)}
+                  className="flex min-h-[44px] sm:min-h-[40px] w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                >
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <TrendingUp className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+                    <span className="truncate text-xs font-semibold text-text-primary">
+                      {chartOpen
+                        ? t('telemetry.pareto.hideChart')
+                        : t('telemetry.pareto.viewChart')}
+                    </span>
+                    <span className="hidden sm:inline truncate text-[11px] text-text-muted">
+                      {t('telemetry.pareto.chartTitle')}
+                    </span>
+                  </span>
+                  <ChevronDown
+                    className={`h-4 w-4 shrink-0 text-text-secondary transition-transform duration-150 ${chartOpen ? 'rotate-180' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+                {chartOpen && (
+                  <div
+                    data-testid="pareto-chart-body"
+                    className="space-y-2 border-t border-border px-4 pb-4 pt-3"
                   >
-                    {/* Grid border */}
-                    <rect
-                      x={chartData.padX}
-                      y={chartData.padY}
-                      width={chartData.plotW}
-                      height={chartData.plotH}
-                      fill="none"
-                      stroke="var(--color-border)"
-                      strokeWidth="1"
-                      rx="6"
-                    />
-                    {/* Frontier polyline */}
-                    {chartData.frontierPoints.length >= 2 && (
-                      <polyline
-                        fill="none"
-                        stroke="var(--color-accent)"
-                        strokeWidth="2"
-                        strokeDasharray="4 4"
-                        points={chartData.frontierPoints
-                          .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
-                          .join(' ')}
-                      />
-                    )}
-                    {/* Plan points */}
-                    {chartData.points.map((pt) => (
-                      <g key={pt.ev.planId}>
-                        <circle
-                          cx={pt.x}
-                          cy={pt.y}
-                          r={pt.ev.isParetoFrontier ? 6 : 4.5}
-                          fill={
-                            pt.ev.isParetoFrontier
-                              ? 'var(--color-accent)'
-                              : 'var(--color-text-muted)'
-                          }
-                          stroke="var(--color-bg-secondary)"
-                          strokeWidth="2"
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+                        {t('telemetry.pareto.chartTitle')}
+                      </h3>
+                      <div className="flex items-center gap-3 text-[11px] text-text-muted">
+                        <span>{t('telemetry.pareto.chartXAxis')}</span>
+                        <span>·</span>
+                        <span>{t('telemetry.pareto.chartYAxis')}</span>
+                      </div>
+                    </div>
+                    <div className="w-full overflow-x-auto">
+                      <svg
+                        viewBox={`0 0 ${chartData.width} ${chartData.height}`}
+                        role="img"
+                        aria-label={t('telemetry.pareto.chartTitle')}
+                        className="h-44 w-full min-w-[300px]"
+                      >
+                        {/* Grid border */}
+                        <rect
+                          x={chartData.padX}
+                          y={chartData.padY}
+                          width={chartData.plotW}
+                          height={chartData.plotH}
+                          fill="none"
+                          stroke="var(--color-border)"
+                          strokeWidth="1"
+                          rx="6"
                         />
-                        <text
-                          x={pt.x}
-                          y={pt.y - 10}
-                          textAnchor="middle"
-                          fontSize="10"
-                          fill="var(--color-text-primary)"
-                        >
-                          {pt.ev.name.length > 14 ? `${pt.ev.name.slice(0, 13)}…` : pt.ev.name}
-                        </text>
-                      </g>
-                    ))}
-                  </svg>
-                </div>
+                        {/* Frontier polyline */}
+                        {chartData.frontierPoints.length >= 2 && (
+                          <polyline
+                            fill="none"
+                            stroke="var(--color-accent)"
+                            strokeWidth="2"
+                            strokeDasharray="4 4"
+                            points={chartData.frontierPoints
+                              .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+                              .join(' ')}
+                          />
+                        )}
+                        {/* Plan points */}
+                        {chartData.points.map((pt) => (
+                          <g key={pt.ev.planId}>
+                            <circle
+                              cx={pt.x}
+                              cy={pt.y}
+                              r={pt.ev.isParetoFrontier ? 6 : 4.5}
+                              fill={
+                                pt.ev.isParetoFrontier
+                                  ? 'var(--color-accent)'
+                                  : 'var(--color-text-muted)'
+                              }
+                              stroke="var(--color-bg-secondary)"
+                              strokeWidth="2"
+                            />
+                            <text
+                              x={pt.x}
+                              y={pt.y - 10}
+                              textAnchor="middle"
+                              fontSize="10"
+                              fill="var(--color-text-primary)"
+                            >
+                              {pt.ev.name.length > 14 ? `${pt.ev.name.slice(0, 13)}…` : pt.ev.name}
+                            </text>
+                          </g>
+                        ))}
+                      </svg>
+                    </div>
+                  </div>
+                )}
               </section>
             )}
 
@@ -660,8 +704,14 @@ export function ParetoComparisonModal({
                     <th className="px-3 py-2.5 font-semibold text-right">
                       {t('telemetry.pareto.colDuration')}
                     </th>
-                    <th className="px-3 py-2.5 font-semibold text-right">
-                      {t('telemetry.pareto.colDropPerAp')}
+                    <th
+                      className="px-3 py-2.5 font-semibold text-right"
+                      title={t('telemetry.pareto.dropPerApDefinition')}
+                    >
+                      <span className="inline-flex items-center justify-end gap-1">
+                        <span>{t('telemetry.pareto.colDropPerApWithUnit')}</span>
+                        <Info className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+                      </span>
                     </th>
                     <th className="px-3 py-2.5 font-semibold text-right">
                       {t('telemetry.pareto.colThroughput')}
@@ -707,8 +757,16 @@ export function ParetoComparisonModal({
                             })}
                           </div>
                         </td>
-                        <td className="px-3 py-3 text-right align-top font-mono tabular-nums font-semibold text-text-primary">
-                          {(ev.dropPerAp * 100).toFixed(2)}
+                        <td
+                          className="px-3 py-3 text-right align-top font-mono tabular-nums"
+                          title={t('telemetry.pareto.dropPerApDefinition')}
+                        >
+                          <div className="font-semibold text-text-primary">
+                            {(ev.dropPerAp * 100).toFixed(2)}
+                          </div>
+                          <div className="text-[11px] text-text-muted">
+                            {t('telemetry.pareto.dropPerApUnit')}
+                          </div>
                         </td>
                         <td className="px-3 py-3 text-right align-top font-mono tabular-nums">
                           <div className="font-semibold text-text-primary">
@@ -774,12 +832,18 @@ export function ParetoComparisonModal({
                           {Math.round(ev.effectiveDurationSec)}s
                         </dd>
                       </div>
-                      <div className="rounded-xl border border-border/70 bg-bg-primary p-2">
+                      <div
+                        className="rounded-xl border border-border/70 bg-bg-primary p-2"
+                        title={t('telemetry.pareto.dropPerApDefinition')}
+                      >
                         <dt className="font-sans text-[11px] text-text-secondary">
-                          {t('telemetry.pareto.colDropPerAp')}
+                          {t('telemetry.pareto.colDropPerApWithUnit')}
                         </dt>
                         <dd className="mt-0.5 font-semibold text-text-primary">
-                          {(ev.dropPerAp * 100).toFixed(2)}
+                          {(ev.dropPerAp * 100).toFixed(2)}{' '}
+                          <span className="text-[10px] font-normal text-text-muted">
+                            {t('telemetry.pareto.dropPerApUnit')}
+                          </span>
                         </dd>
                       </div>
                       <div className="rounded-xl border border-border/70 bg-bg-primary p-2">

@@ -19,9 +19,17 @@ import {
   Users,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
+import type { FgaConfig } from '../battleLibrary';
 import { useBattleStore } from '../battleStore';
-import { chaldeaRegions, type ChaldeaRegion } from '../chaldeaConfig';
+import { queryChaldeaCatalog, type CatalogQuery, type CatalogResult } from '../chaldeaCatalog';
+import {
+  chaldeaConfigKey,
+  chaldeaRegions,
+  readChaldeaConfig,
+  type ChaldeaRegion,
+} from '../chaldeaConfig';
 import { FgoAssetImage } from '../FgoAssetImage';
+import type { Formation } from '../formation';
 import {
   useChaldeaDataStore,
   type WikiCeSummary,
@@ -30,13 +38,17 @@ import {
   type WikiServantSummary,
 } from '../chaldea/chaldeaDataStore';
 import { pickLocalizedEntityName } from '../chaldea/wikiHelpers';
+import { useBattleSessionStore } from '../laplace/useBattleSessionStore';
+import type { BattleQuestRef } from '../laplace/types';
 import { useShellNavigationStore } from '../shellNavigationStore';
 import { resolveActiveProfileScope } from './profileScopeResolver';
 import {
+  PARTY_WIDGET_CATALOG_TIMEOUT_MS,
   appendUniqueReminderPolicy,
   buildBattleDraftFromPartyWidget,
   buildReminderSchedulePolicy,
   isReminderAlreadyScheduled,
+  resolvePartyWidgetQuestRefCore,
   type AiMaterialsWidgetData,
   type AiPartyWidgetData,
   type AiReminderItem,
@@ -111,6 +123,104 @@ function useEnsureWikiSections(sections: readonly WikiIndexSection[]) {
 const PARTY_SECTIONS: readonly WikiIndexSection[] = ['core', 'craftEssences', 'misc'];
 const ITEM_SECTIONS: readonly WikiIndexSection[] = ['items'];
 
+export interface PartyWidgetLaplaceHandoff {
+  region: ChaldeaRegion;
+  draft: FgaConfig;
+  formation: Formation | null;
+  questRef: BattleQuestRef | null;
+  hasServants: boolean;
+  needsQuest: boolean;
+  title: string;
+}
+
+export { PARTY_WIDGET_CATALOG_TIMEOUT_MS };
+
+export async function resolvePartyWidgetQuestRef(
+  data: Pick<AiPartyWidgetData, 'questId' | 'questName'>,
+  region: ChaldeaRegion,
+  catalogQuery: (
+    query: CatalogQuery,
+    signal?: AbortSignal,
+  ) => Promise<CatalogResult> = queryChaldeaCatalog,
+  timeoutMs: number = PARTY_WIDGET_CATALOG_TIMEOUT_MS,
+): Promise<BattleQuestRef | null> {
+  return resolvePartyWidgetQuestRefCore(data, region, catalogQuery, timeoutMs);
+}
+
+export function buildLaplaceHandoffFromPartyWidget(
+  data: AiPartyWidgetData,
+  options: {
+    region: ChaldeaRegion;
+    resolvedSlots?: ReadonlyArray<{ servantId?: number | null; ceId?: number | null }>;
+    resolvedMysticCodeId?: number | null;
+    questRef?: BattleQuestRef | null;
+  },
+): PartyWidgetLaplaceHandoff {
+  const draft = buildBattleDraftFromPartyWidget(data, {
+    region: options.region,
+    resolvedSlots: options.resolvedSlots,
+    resolvedMysticCodeId: options.resolvedMysticCodeId,
+    draftNamePrefix: '',
+  });
+
+  const questRef = options.questRef ?? null;
+  if (questRef) {
+    const existingChaldea: Record<string, unknown> =
+      draft[chaldeaConfigKey] && typeof draft[chaldeaConfigKey] === 'object'
+        ? { ...(draft[chaldeaConfigKey] as Record<string, unknown>) }
+        : { version: 1, region: options.region };
+    existingChaldea.quest = {
+      id: questRef.questId,
+      phase: questRef.phase,
+      ...(questRef.enemyHash ? { enemyHash: questRef.enemyHash } : {}),
+    };
+    draft[chaldeaConfigKey] = existingChaldea as FgaConfig[string];
+  }
+
+  const parsed = readChaldeaConfig(draft);
+  const formation = parsed.kind === 'ready' ? (parsed.value.formation ?? null) : null;
+  const hasServants = Boolean(
+    formation?.slots.some((slot) => typeof slot?.svtId === 'number' && slot.svtId > 0),
+  );
+
+  return {
+    region: options.region,
+    draft,
+    formation,
+    questRef,
+    hasServants,
+    needsQuest: hasServants && !questRef,
+    title: data.title,
+  };
+}
+
+export function applyPartyWidgetHandoffToBattleSession(handoff: PartyWidgetLaplaceHandoff): void {
+  const prev = useBattleSessionStore.getState();
+  if (prev.active || prev.sessionId) {
+    void prev.dispose().catch(() => {});
+  }
+  useBattleSessionStore.setState({
+    sessionId: null,
+    active: false,
+    busy: false,
+    error: null,
+    inputFingerprint: null,
+    region: handoff.region,
+    configuration: handoff.draft,
+    formation: handoff.formation,
+    questRef: handoff.questRef,
+    bundle: null,
+    snapshot: null,
+    trace: [],
+    traceLength: 0,
+    exportData: null,
+    replayLogs: [],
+    replayWarnings: [],
+    convertedPlan: null,
+    counterexampleHighlight: null,
+  });
+}
+
 function PartyPreviewWidget({ data }: { data: AiPartyWidgetData }) {
   const { t, i18n } = useTranslation('fgaa');
   const displayLang = i18n.language;
@@ -122,6 +232,7 @@ function PartyPreviewWidget({ data }: { data: AiPartyWidgetData }) {
 
   const [savedDraftName, setSavedDraftName] = useState<string | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [openingLaplace, setOpeningLaplace] = useState(false);
 
   const resolvedSlots = useMemo(() => {
     return data.slots.map((slot) => {
@@ -155,9 +266,50 @@ function PartyPreviewWidget({ data }: { data: AiPartyWidgetData }) {
     );
   }, [wikiIndex, data.mysticCode, data.mysticCodeId]);
 
-  const handleOpenLaplace = () => {
-    navigateToWikiTarget({ route: 'laplace' });
-    toast.info(t('ai.widgets.party.laplaceOpenedToast', { title: data.title }));
+  const handleOpenLaplace = async () => {
+    if (openingLaplace) return;
+    setOpeningLaplace(true);
+    try {
+      const detected = resolveActiveProfileScope({
+        instances,
+        activeInstanceId,
+      }).detectedRegion.toLowerCase();
+      const fallbackWikiRegion = useChaldeaDataStore.getState().wikiRegion;
+      const region: ChaldeaRegion = chaldeaRegions.includes(detected as ChaldeaRegion)
+        ? (detected as ChaldeaRegion)
+        : chaldeaRegions.includes(fallbackWikiRegion as ChaldeaRegion)
+          ? (fallbackWikiRegion as ChaldeaRegion)
+          : 'cn';
+
+      const questRef = await resolvePartyWidgetQuestRef(data, region);
+      const handoff = buildLaplaceHandoffFromPartyWidget(data, {
+        region,
+        resolvedSlots: resolvedSlots.map((r) => ({
+          servantId: r.servant?.id ?? r.slot.servantId ?? null,
+          ceId: r.ce?.id ?? r.slot.ceId ?? null,
+        })),
+        resolvedMysticCodeId: resolvedMc?.id ?? data.mysticCodeId ?? null,
+        questRef,
+      });
+
+      applyPartyWidgetHandoffToBattleSession(handoff);
+      navigateToWikiTarget({ route: 'laplace' });
+
+      if (handoff.hasServants && handoff.questRef) {
+        toast.success(
+          t('ai.widgets.party.laplaceReadyToast', {
+            title: data.title,
+            quest: handoff.questRef.questName || `#${handoff.questRef.questId}`,
+          }),
+        );
+      } else if (handoff.hasServants) {
+        toast.info(t('ai.widgets.party.laplacePickQuestToast', { title: data.title }));
+      } else {
+        toast.info(t('ai.widgets.party.laplaceOpenedToast', { title: data.title }));
+      }
+    } finally {
+      setOpeningLaplace(false);
+    }
   };
 
   const handleSaveBattleDraft = async () => {
@@ -397,10 +549,16 @@ function PartyPreviewWidget({ data }: { data: AiPartyWidgetData }) {
       <div className="flex flex-wrap items-center gap-2 border-t border-border/80 bg-bg-tertiary/30 px-3.5 py-2.5">
         <button
           type="button"
-          onClick={handleOpenLaplace}
-          className="accent-action inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:flex-none"
+          data-testid="ai-party-try-laplace-btn"
+          disabled={openingLaplace}
+          onClick={() => void handleOpenLaplace()}
+          className="accent-action inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60 sm:flex-none"
         >
-          <FlaskConical className="h-4 w-4 shrink-0" aria-hidden="true" />
+          {openingLaplace ? (
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+          ) : (
+            <FlaskConical className="h-4 w-4 shrink-0" aria-hidden="true" />
+          )}
           <span className="truncate">{t('ai.widgets.party.tryInLaplace')}</span>
         </button>
 

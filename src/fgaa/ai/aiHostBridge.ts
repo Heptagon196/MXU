@@ -31,10 +31,6 @@ import {
   useChaldeaDataStore,
   type WikiIndexSection,
 } from '../chaldea/chaldeaDataStore';
-import {
-  subscribeNavigationCatalog,
-  useNavigationCatalogStore,
-} from '../navigation/navigationCatalogStore';
 import { notifySyncDirty } from '../sync/syncCoordinator';
 import { useBattleStore } from '../battleStore';
 import { useBattleCollectionsStore } from '../ugc/battleCollectionsStore';
@@ -48,6 +44,7 @@ import type { OnlinePartyMeta } from '../ugc/types';
 import {
   AccountScanReviewStore,
   buildAccountScanPipelineTasks,
+  getAccountScanScopeLabelKey,
   type AccountScanDraft,
   type AccountScanScope,
   type AccountScanTaskParamPayload,
@@ -1075,7 +1072,6 @@ function createLiveCommunityTeamsProvider(): CommunityTeamsProvider {
 
 let sharedRuntime: FgaaAiRuntimeBundle | null = null;
 let runtimeStoreUnsubscribe: (() => void) | null = null;
-let navCatalogUnsubscribe: (() => void) | null = null;
 
 function syncAccountScanLongTaskFromRun(run: RuntimeRun, staged: AccountScanDraft): void {
   const activeScanTasks = sharedLongTaskCenter
@@ -1097,6 +1093,7 @@ function syncAccountScanLongTaskFromRun(run: RuntimeRun, staged: AccountScanDraf
     const nextCompleted = Math.min(task.total ?? 1, (task.completed ?? 0) + 1);
     const total = task.total ?? Math.max(1, expectedIds.length || 1);
     const isFinished = nextCompleted >= total;
+    const scopeLabel = tai(getAccountScanScopeLabelKey(staged.scope), staged.scope);
     sharedLongTaskCenter.emitProgress({
       taskId: task.taskId,
       stepId: `scan_${staged.scope}`,
@@ -1104,7 +1101,7 @@ function syncAccountScanLongTaskFromRun(run: RuntimeRun, staged: AccountScanDraf
       seq: (task.lastEventSeq ?? 0) + 1,
       timestamp: staged.capturedAt,
       skillId: 'account_scan',
-      stageLabel: staged.scope,
+      stageLabel: scopeLabel,
       status: isFinished ? 'completed' : 'running',
       completed: nextCompleted,
       total,
@@ -1113,7 +1110,7 @@ function syncAccountScanLongTaskFromRun(run: RuntimeRun, staged: AccountScanDraf
         'ai.accountScan.longTaskCompletedSummary',
         '已完成 {{scope}} 扫描（{{verified}} 项已验证 · {{pending}} 项待确认）',
         {
-          scope: staged.scope,
+          scope: scopeLabel,
           verified: staged.verifiedRows.length,
           pending: staged.pendingReviewRows.length,
         },
@@ -1230,18 +1227,6 @@ export function getSharedAiRuntime(): FgaaAiRuntimeBundle {
     });
     sharedRuntime.memoryStore.attachPersistence(sharedAiPersistence);
     sharedRuntime.snapshotStore.attachPersistence(sharedAiPersistence);
-    sharedRuntime.dailyManager.attachNavigationCatalogProvider(
-      () => useNavigationCatalogStore.getState().snapshot,
-    );
-    const existingCatalog = useNavigationCatalogStore.getState().snapshot;
-    if (existingCatalog) {
-      sharedRuntime.dailyManager.syncFromNavigationCatalog(existingCatalog);
-    }
-    if (!navCatalogUnsubscribe) {
-      navCatalogUnsubscribe = subscribeNavigationCatalog((snapshot) => {
-        sharedRuntime?.dailyManager.syncFromNavigationCatalog(snapshot);
-      });
-    }
     ensureRuntimeEventSubscriptions(sharedRuntime);
     void syncExternalSkillsToCatalog(sharedRuntime.orchestrator.catalog);
   }

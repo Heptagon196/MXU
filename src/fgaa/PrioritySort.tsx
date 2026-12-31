@@ -8,7 +8,10 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext, useSortable, rectSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
+
+const CARD_PRIORITY_TOKENS = new Set(['WB', 'B', 'RB', 'WA', 'A', 'RA', 'WQ', 'Q', 'RQ']);
 
 const colors: Record<string, string> = {
   WB: '#c81f1f',
@@ -27,9 +30,18 @@ const colors: Record<string, string> = {
   '5': '#7cb342',
   '6': '#f57c00',
 };
+
+export function formatPriorityTokenShortLabel(token: string, t: TFunction<'fgaa'>): string {
+  if (CARD_PRIORITY_TOKENS.has(token)) {
+    return t(`cards.shortTypes.${token}`, { defaultValue: token });
+  }
+  return token;
+}
+
 function Item({
   id,
   token,
+  displayText,
   name,
   index,
   count,
@@ -37,6 +49,7 @@ function Item({
 }: {
   id: string;
   token: string;
+  displayText: string;
   name: string;
   index: number;
   count: number;
@@ -51,8 +64,10 @@ function Item({
       ref={setNodeRef}
       {...attributes}
       {...listeners}
-      className="fga-priority-token"
+      className="fga-priority-token !min-h-[38px] !min-w-[44px] !rounded-lg !px-2.5 !py-2 !text-xs sm:!text-sm !font-semibold whitespace-nowrap"
       aria-label={name}
+      title={name}
+      data-priority-token={token}
       style={{
         background: colors[token],
         transform: CSS.Transform.toString(transform),
@@ -67,17 +82,19 @@ function Item({
         }
       }}
     >
-      {token}
+      {displayText}
     </button>
   );
 }
 export function PrioritySort({
   values,
   name,
+  displayLabel,
   onMove,
 }: {
   values: string[];
   name(token: string): string;
+  displayLabel?: (token: string) => string;
   onMove(from: number, to: number): void;
 }) {
   const { t } = useTranslation('fgaa');
@@ -103,12 +120,15 @@ export function PrioritySort({
         }}
       >
         <SortableContext items={ids} strategy={rectSortingStrategy}>
-          <div className="fga-priority-tokens">
+          <div className="fga-priority-tokens !gap-1.5 !justify-start sm:!justify-center">
             {values.map((token, i) => (
               <Item
                 key={ids[i]}
                 id={ids[i]}
                 token={token}
+                displayText={
+                  displayLabel ? displayLabel(token) : formatPriorityTokenShortLabel(token, t)
+                }
                 name={name(token)}
                 index={i}
                 count={values.length}

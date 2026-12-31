@@ -172,9 +172,18 @@ function EnemyTraitModal({
   );
 }
 
+export function resolveTraitEditorInitialExpanded(
+  initialEditorExpanded: boolean | undefined,
+  initialExpr: TraitExprNode | null | undefined,
+): boolean {
+  if (typeof initialEditorExpanded === 'boolean') return initialEditorExpanded;
+  return countExprTerms(normalizeToRootGroup(initialExpr)) !== 1;
+}
+
 export function WikiTraitFilterView({
   initialExpr,
   initialTitle,
+  initialEditorExpanded,
   backLabel,
   omittedFilters,
   onOpenServant,
@@ -184,6 +193,7 @@ export function WikiTraitFilterView({
 }: {
   initialExpr?: TraitExprNode | null;
   initialTitle?: string;
+  initialEditorExpanded?: boolean;
   backLabel?: string;
   omittedFilters?: Array<{ key: string; label: string; value: string }>;
   onOpenServant: (id: number) => void;
@@ -213,7 +223,9 @@ export function WikiTraitFilterView({
     normalizeToRootGroup(initialExpr),
   );
   const [isDirty, setIsDirty] = useState(false);
-  const [editorExpanded, setEditorExpanded] = useState<boolean>(true);
+  const [editorExpanded, setEditorExpanded] = useState<boolean>(() =>
+    resolveTraitEditorInitialExpanded(initialEditorExpanded, initialExpr),
+  );
   const [pickerOpen, setPickerOpen] = useState<boolean>(false);
   const [resultTab, setResultTab] = useState<'servants' | 'enemies'>('servants');
   const [userPickedTab, setUserPickedTab] = useState(false);
@@ -230,12 +242,12 @@ export function WikiTraitFilterView({
     setCursor(nextTokens.length);
     setLastValidExpr(normalizeToRootGroup(initialExpr));
     setIsDirty(false);
-    setEditorExpanded(true);
+    setEditorExpanded(resolveTraitEditorInitialExpanded(initialEditorExpanded, initialExpr));
     setPickerOpen(false);
     setUserPickedTab(false);
     setFieldRole('all');
     setVisibleCount(PAGE_STEP);
-  }, [initialExpr]);
+  }, [initialExpr, initialEditorExpanded]);
 
   const parseResult = useMemo(() => parseTokensToExpr(tokens), [tokens]);
 
@@ -463,6 +475,7 @@ export function WikiTraitFilterView({
     setTokens(nextTokens);
     setCursor(nextTokens.length);
     setIsDirty(true);
+    setEditorExpanded(false);
     setUserPickedTab(false);
   }, []);
 

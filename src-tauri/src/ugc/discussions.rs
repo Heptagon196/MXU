@@ -26,7 +26,6 @@ use url::Url;
 pub const INLINE_LIMIT: usize = 50_000;
 pub const COMMENT_PART_LIMIT: usize = 50_000;
 pub const MAX_COMMENT_PARTS: usize = 30;
-pub const MAX_INLINE_DISCUSSION_NAV_PACK_BYTES: usize = 153_600; // 150 KiB (§7.2)
 const BASE64_WRAP_COLS: usize = 76;
 
 pub const MARKER_PARTY: &str = "<!-- fgaa-ugc-party -->";
@@ -34,7 +33,6 @@ pub const MARKER_COLLECTION: &str = "<!-- fgaa-ugc-collection -->";
 pub const MARKER_SKILL: &str = "<!-- fgaa-ugc-skill -->";
 pub const MARKER_SERVANT_LOCALIZATION: &str = "<!-- fgaa-ugc-servant-loc -->";
 pub const MARKER_LOCALIZATION_REPO: &str = "<!-- fgaa-ugc-localization-repo -->";
-pub const MARKER_NAVIGATION_PACK: &str = "<!-- fgaa-ugc-navigation-pack -->";
 
 const META_BEGIN: &str = "FGAA-META-BEGIN";
 const META_END: &str = "FGAA-META-END";
@@ -624,15 +622,12 @@ fn marker_comment_for(marker: &str) -> Result<&'static str, String> {
         "skill" => Ok(MARKER_SKILL),
         "servant_localization" => Ok(MARKER_SERVANT_LOCALIZATION),
         "localization_repo" => Ok(MARKER_LOCALIZATION_REPO),
-        "navigation_pack" => Ok(MARKER_NAVIGATION_PACK),
         other => Err(format!("UGC_INVALID_MARKER: Unsupported marker '{other}'")),
     }
 }
 
 fn detect_marker(body: &str) -> Option<&'static str> {
-    if body.contains(MARKER_NAVIGATION_PACK) {
-        Some("navigation_pack")
-    } else if body.contains(MARKER_LOCALIZATION_REPO) {
+    if body.contains(MARKER_LOCALIZATION_REPO) {
         Some("localization_repo")
     } else if body.contains(MARKER_SERVANT_LOCALIZATION) {
         Some("servant_localization")
@@ -847,7 +842,6 @@ pub fn encode_submission_plan(
             .unwrap_or(match payload.marker.as_str() {
                 "skill" => "ai_skill_single",
                 "localization_repo" => "wiki_localization_repo",
-                "navigation_pack" => "navigation_pack_collection",
                 _ => "party_collection",
             })
             .to_string();
@@ -857,7 +851,6 @@ pub fn encode_submission_plan(
                 | "ai_skill_single"
                 | "ai_skill_directory"
                 | "wiki_localization_repo"
-                | "navigation_pack_collection"
         ) {
             return Err(format!(
                 "UGC_INVALID_REPO_KIND: Unsupported expectedKind '{expected_kind}'"
@@ -899,24 +892,8 @@ pub fn encode_submission_plan(
     }
     let raw_sha256 = sha256_hex(raw_bytes);
 
-    // §7.2: navigation_pack Discussions data MUST conform to the `fgaa.navigationPackPayload` envelope
-    // (<= 150 KiB raw .fgaanav) and always encode via CompressedInline / CompressedComments (never plain Inline).
-    if payload.marker == "navigation_pack" {
-        let decoded = crate::ugc::navigation::extract_verified_nav_pack_bytes_from_envelope(
-            data,
-            Some(&sanitized_meta),
-        )?;
-        if decoded.len() > MAX_INLINE_DISCUSSION_NAV_PACK_BYTES {
-            return Err(format!(
-                "UGC_NAV_PACK_TOO_LARGE_FOR_DISCUSSION: .fgaanav size {} exceeds 150 KiB ({} bytes)",
-                decoded.len(),
-                MAX_INLINE_DISCUSSION_NAV_PACK_BYTES
-            ));
-        }
-    }
-
-    // Tier 1: inline (skipped for binary navigation_pack envelopes per §7.2)
-    if payload.marker != "navigation_pack" && raw_json.len() <= INLINE_LIMIT {
+    // Tier 1: inline
+    if raw_json.len() <= INLINE_LIMIT {
         let manifest = UgcStorageManifest::Inline {
             revision: 1,
             sha256: raw_sha256,
@@ -1159,7 +1136,6 @@ fn extract_introduction(body: &str) -> String {
         body.find(MARKER_SKILL),
         body.find(MARKER_SERVANT_LOCALIZATION),
         body.find(MARKER_LOCALIZATION_REPO),
-        body.find(MARKER_NAVIGATION_PACK),
         body.find("<details>"),
         body.find(META_BEGIN),
     ]
@@ -1186,7 +1162,6 @@ pub fn parse_title_hints(title: &str, fallback_kind: &str) -> (String, Option<St
     let mut item_type = match fallback_kind {
         "skill" => "skill".to_string(),
         "localization" => "servant_localization".to_string(),
-        "navigation" => "navigation_pack".to_string(),
         _ => "party".to_string(),
     };
     let mut region = None;
@@ -1204,8 +1179,6 @@ pub fn parse_title_hints(title: &str, fallback_kind: &str) -> (String, Option<St
             item_type = "localization_repo".into();
         } else if token == "汉化" || lower == "servant_localization" || lower == "localization" {
             item_type = "servant_localization".into();
-        } else if token == "导航" || token == "导航适配" || lower == "nav" || lower == "navigation_pack" {
-            item_type = "navigation_pack".into();
         } else if matches!(lower.as_str(), "cn" | "jp" | "tw" | "na" | "kr") {
             region = Some(lower);
         } else {
@@ -1336,7 +1309,6 @@ pub async fn decode_discussion_payload(
             Some("fgaa.onlineAiSkill") => "skill",
             Some("fgaa.onlineServantLocalization") => "servant_localization",
             Some("fgaa.onlineLocalizationRepo") => "localization_repo",
-            Some("fgaa.navigationPack") => "navigation_pack",
             _ => "party",
         })
         .to_string();
@@ -1456,18 +1428,6 @@ pub async fn decode_discussion_payload(
             }
             let payload: serde_json::Value = serde_json::from_slice(&raw_bytes)
                 .map_err(|e| format!("UGC_INVALID_PAYLOAD_JSON: {e}"))?;
-            if marker == "navigation_pack" {
-                let decoded = crate::ugc::navigation::extract_verified_nav_pack_bytes_from_envelope(
-                    &payload,
-                    Some(&meta),
-                )?;
-                if decoded.len() > MAX_INLINE_DISCUSSION_NAV_PACK_BYTES {
-                    return Err(format!(
-                        "UGC_NAV_PACK_TOO_LARGE_FOR_DISCUSSION: Decoded .fgaanav exceeds 150 KiB ({} bytes)",
-                        MAX_INLINE_DISCUSSION_NAV_PACK_BYTES
-                    ));
-                }
-            }
             Ok(UgcLoadedDiscussion {
                 mode: mode.into(),
                 kind: kind.into(),
@@ -1570,18 +1530,6 @@ pub async fn decode_discussion_payload(
             }
             let payload: serde_json::Value = serde_json::from_slice(&raw_bytes)
                 .map_err(|e| format!("UGC_INVALID_PAYLOAD_JSON: {e}"))?;
-            if marker == "navigation_pack" {
-                let decoded = crate::ugc::navigation::extract_verified_nav_pack_bytes_from_envelope(
-                    &payload,
-                    Some(&meta),
-                )?;
-                if decoded.len() > MAX_INLINE_DISCUSSION_NAV_PACK_BYTES {
-                    return Err(format!(
-                        "UGC_NAV_PACK_TOO_LARGE_FOR_DISCUSSION: Decoded .fgaanav exceeds 150 KiB ({} bytes)",
-                        MAX_INLINE_DISCUSSION_NAV_PACK_BYTES
-                    ));
-                }
-            }
             Ok(UgcLoadedDiscussion {
                 mode: mode.into(),
                 kind: kind.into(),
@@ -1609,61 +1557,6 @@ pub async fn decode_discussion_payload(
             ..
         } => {
             validate_attachment_url(attachment_url, client.endpoints.allow_insecure_loopback)?;
-            // §7.2: For `MARKER_NAVIGATION_PACK`, Attachment mode fetches raw `.fgaanav` ZIP bytes
-            // directly verified against `manifest.sha256 == meta.packSha256` (NEVER `unzip_first_json_limited`).
-            if marker == "navigation_pack" {
-                let raw_fgaanav = client
-                    .fetch_attachment_bytes_limited(
-                        attachment_url,
-                        crate::navigation_packs::staging::MAX_ARCHIVE_BYTES,
-                    )
-                    .await?;
-                let actual_sha = sha256_hex(&raw_fgaanav);
-                if !actual_sha.eq_ignore_ascii_case(sha256) {
-                    return Err(format!(
-                        "UGC_CHECKSUM_MISMATCH: Navigation pack attachment SHA-256 mismatch (expected {sha256}, actual {actual_sha})"
-                    ));
-                }
-                if let Some(meta_sha) = meta
-                    .get("packSha256")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                {
-                    if !actual_sha.eq_ignore_ascii_case(meta_sha) {
-                        return Err(format!(
-                            "UGC_CHECKSUM_MISMATCH: Navigation pack attachment SHA-256 ({actual_sha}) != meta.packSha256 ({meta_sha})"
-                        ));
-                    }
-                }
-                let pack_b64 = base64::engine::general_purpose::STANDARD.encode(&raw_fgaanav);
-                let payload = serde_json::json!({
-                    "schemaVersion": 1,
-                    "kind": "fgaa.navigationPackPayload",
-                    "encoding": "base64",
-                    "packSha256": actual_sha,
-                    "byteLength": raw_fgaanav.len(),
-                    "packBase64": pack_b64,
-                });
-                return Ok(UgcLoadedDiscussion {
-                    mode: mode.into(),
-                    kind: kind.into(),
-                    id,
-                    number,
-                    title,
-                    url,
-                    author_login,
-                    created_at,
-                    updated_at,
-                    introduction,
-                    marker,
-                    meta,
-                    manifest,
-                    payload: Some(payload),
-                    repo_ref: None,
-                    expected_repo_kind: None,
-                    is_subscribable: false,
-                });
-            }
             let raw_downloaded = client.fetch_attachment_bytes(attachment_url).await?;
             let decoded_bytes = match compression.as_str() {
                 "none" => raw_downloaded,
@@ -1892,10 +1785,7 @@ pub fn parse_public_discussion_detail_html(html: &str) -> Result<ParsedPublicDis
         let raw_html = el.inner_html();
         let plain_text = el.text().collect::<Vec<_>>().join("");
         let mut combined = String::new();
-        if raw_html.contains(MARKER_NAVIGATION_PACK) {
-            combined.push_str(MARKER_NAVIGATION_PACK);
-            combined.push('\n');
-        } else if raw_html.contains(MARKER_LOCALIZATION_REPO) {
+        if raw_html.contains(MARKER_LOCALIZATION_REPO) {
             combined.push_str(MARKER_LOCALIZATION_REPO);
             combined.push('\n');
         } else if raw_html.contains(MARKER_SERVANT_LOCALIZATION) {
@@ -1973,7 +1863,6 @@ pub async fn list_discussions_service(
         "party" => source.party_category.as_str(),
         "skill" => source.skill_category.as_str(),
         "localization" => source.localization_category.as_str(),
-        "navigation" => source.navigation_category.as_str(),
         other => return Err(format!("UGC_INVALID_KIND: Unknown kind '{other}'")),
     };
     let client = GitHubClient::from_root(root, inherited_proxy, endpoints)?;
@@ -2483,7 +2372,6 @@ pub async fn publish_discussion_service(
         "party" => source.party_category.as_str(),
         "skill" => source.skill_category.as_str(),
         "localization" => source.localization_category.as_str(),
-        "navigation" => source.navigation_category.as_str(),
         other => return Err(format!("UGC_INVALID_KIND: Unknown kind '{other}'")),
     };
     let client = GitHubClient::from_root(root, inherited_proxy, endpoints)?;

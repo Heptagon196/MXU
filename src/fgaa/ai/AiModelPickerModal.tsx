@@ -45,6 +45,22 @@ interface MergedModelRow {
   ownedBy?: string | null;
 }
 
+/**
+ * When a provider does not have a default model configured yet, checking the
+ * first model should automatically promote it to the default model in one step
+ * while preserving full multi-model toggling and manual default switching.
+ */
+export function shouldPromoteToggledModelToDefault(
+  provider: Pick<AiProviderConfig, 'model' | 'models'>,
+  modelId: string,
+): boolean {
+  const trimmed = modelId.trim();
+  if (!trimmed) return false;
+  const enabled = getProviderEnabledModels(provider);
+  if (enabled.includes(trimmed)) return false;
+  return provider.model.trim().length === 0;
+}
+
 export function AiModelPickerModal({
   open,
   provider,
@@ -178,6 +194,14 @@ export function AiModelPickerModal({
     setCustomId('');
   };
 
+  const handleSelectModelRow = (modelId: string) => {
+    if (provider && shouldPromoteToggledModelToDefault(provider, modelId)) {
+      onSetDefaultModel(modelId);
+      return;
+    }
+    onToggleModel(modelId);
+  };
+
   const renderModelRow = (row: MergedModelRow) => {
     if (!provider) return null;
     const isEnabled = enabledSet.has(row.id);
@@ -188,7 +212,7 @@ export function AiModelPickerModal({
       <Command.Item
         key={`${row.source}:${row.id}`}
         value={`${row.id} ${row.name}`}
-        onSelect={() => onToggleModel(row.id)}
+        onSelect={() => handleSelectModelRow(row.id)}
         className={clsx(
           'flex min-h-[54px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors',
           isDefault
@@ -457,7 +481,7 @@ export function AiModelPickerModal({
                       heading={
                         <div className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-text-secondary">
                           {t('ai.settings.presetModelsGroup', {
-                            provider: preset?.name ?? 'models.dev',
+                            provider: preset?.name ?? t('ai.settings.builtinPresetFallback'),
                           })}
                         </div>
                       }

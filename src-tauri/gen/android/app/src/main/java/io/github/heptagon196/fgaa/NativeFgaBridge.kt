@@ -30,7 +30,6 @@ import io.github.fgaa.host.ControlCommandResult
 import io.github.fgaa.host.FgaRunAction
 import io.github.fgaa.host.MaaActionDispatcher
 import io.github.fgaa.host.MaaRuntime
-import io.github.fgaa.host.NavigationRpcHandler
 import io.github.fgaa.host.QuestNavigationTarget
 import io.github.fgaa.host.RunPreferences
 import io.github.fgaa.host.ScriptStopReasons
@@ -52,6 +51,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -1841,31 +1841,6 @@ object NativeFgaBridge {
     fun validateBattlePatchDirectJson(payload: String): String =
         runHostValidatorOperation("validateBattlePatch", payload)
 
-    /** Direct JNI Phase 4 P4-6c Navigation Pack & Authoring RPCs via `NavigationRpcHandler` in `host-android-core.jar`. */
-    @Suppress("unused")
-    fun validateNavPacksDirectJson(payload: String): String =
-        NavigationRpcHandler.handleDirectJson("validateNavPacks", payload)
-
-    @Suppress("unused")
-    fun buildNavCatalogDirectJson(payload: String): String =
-        NavigationRpcHandler.handleDirectJson("buildNavCatalog", payload)
-
-    @Suppress("unused")
-    fun navAuthoringSeedDirectJson(payload: String): String =
-        NavigationRpcHandler.handleDirectJson("navAuthoringSeed", payload)
-
-    @Suppress("unused")
-    fun navAuthoringCalibrateDirectJson(payload: String): String =
-        NavigationRpcHandler.handleDirectJson("navAuthoringCalibrate", payload)
-
-    @Suppress("unused")
-    fun navAuthoringReplayDirectJson(payload: String): String =
-        NavigationRpcHandler.handleDirectJson("navAuthoringReplay", payload)
-
-    @Suppress("unused")
-    fun navAuthoringExportDirectJson(payload: String): String =
-        NavigationRpcHandler.handleDirectJson("navAuthoringExport", payload)
-
     /**
      * Validates directly against `BattlePreferences`, `RunPreferences`, `QuestNavigationTarget`,
      * and `BattlePatchValidator` (all packaged in `host-android-core.jar`, unlike desktop `MainKt`).
@@ -1950,7 +1925,17 @@ object NativeFgaBridge {
                 "validateRun" -> {
                     val snapshot = (raw["snapshot"] as? JsonObject) ?: raw
                     if ((snapshot["mode"] as? JsonPrimitive)?.contentOrNull == "Navigate") {
-                        NavigationRpcHandler.validateNavigateRun(snapshot)
+                        val target = QuestNavigationTarget.fromSnapshot(snapshot)
+                        buildJsonObject {
+                            put("valid", true)
+                            put("taskId", snapshot.getValue("taskId").jsonPrimitive.content)
+                            put("mode", "Navigate")
+                            put("server", snapshot.getValue("server").jsonPrimitive.content)
+                            put("region", target.region)
+                            put("questId", target.questId)
+                            put("phase", target.phase)
+                            put("gameExecution", false)
+                        }
                     } else {
                         val prefs = RunPreferences(snapshot)
                         val partyEditor = (prefs.selectedBattleConfig as? BattlePreferences)?.partyEditorConfig
@@ -2660,7 +2645,8 @@ object NativeFgaBridge {
                     BattleMemoryLifecycleRuntime.onGuardStateChanged()
                     throw error
                 }
-            }, navigationRoot = File(applicationContext.filesDir, "data/fgaa/navigation").toPath(),
+            }, chaldeaDataDir = File(applicationContext.filesDir, "chaldea-data").toPath(),
+                atlasMapDataDir = File(applicationContext.filesDir, "atlas-map-data").toPath(),
                 battleDeviceFactory = {
                     val identity = checkNotNull(battleIdentitySnapshot)
                     NativeBattleDevice.open(

@@ -30,14 +30,17 @@ export interface ServantInstanceRecord {
   servantId: number;
   name: string;
   level: number | null;
+  maxLevel?: number | null;
   ascension?: number | null;
   npLevel: number | null;
+  bondLevel?: number | null;
   skills: [number | null, number | null, number | null];
   appendSkills: [number | null, number | null, number | null, number | null, number | null];
   skillUpgrades?: Record<number, number>;
   npUpgraded?: boolean;
   fouAtk?: number;
   fouHp?: number;
+  locked?: boolean;
   isGrand?: boolean;
   hiddenFromSkillList?: boolean;
   meta: ObservationMeta;
@@ -48,8 +51,10 @@ export interface CraftEssenceInstanceRecord {
   ceId: number;
   name: string;
   level: number | null;
+  maxLevel?: number | null;
   mlb: boolean | null;
   count: number;
+  locked?: boolean;
   bondConversion?: boolean;
   meta: ObservationMeta;
 }
@@ -65,7 +70,10 @@ export interface ClassBoardSnapshot {
   boardKind: 'class' | 'grand';
   boardKey: string;
   grandServantId?: number;
+  grandServantLevel?: number | null;
   visibleTotalScore?: number | null;
+  unlockedCount?: number | null;
+  totalCount?: number | null;
   nodes: ClassBoardNodeState[];
   coverage: FieldCoverageState;
   meta: ObservationMeta;
@@ -275,7 +283,11 @@ export class AccountSnapshotStore {
           });
           continue;
         }
-        if (existing?.meta.manuallyCorrected && existing.quantity !== item.quantity) {
+        if (
+          existing?.meta.manuallyCorrected &&
+          !item.meta.manuallyCorrected &&
+          existing.quantity !== item.quantity
+        ) {
           this.pushReview(snap, {
             entityType: 'inventory',
             entityKey: item.itemId,
@@ -288,6 +300,7 @@ export class AccountSnapshotStore {
           continue;
         }
         if (
+          !item.meta.manuallyCorrected &&
           existing &&
           existing.quantity !== null &&
           item.quantity !== null &&
@@ -337,31 +350,94 @@ export class AccountSnapshotStore {
           });
           continue;
         }
-        if (existing?.meta.manuallyCorrected) {
-          const sameSkills =
-            JSON.stringify(existing.skills) === JSON.stringify(svt.skills) &&
-            existing.level === svt.level;
-          if (!sameSkills) {
+        if (existing?.meta.manuallyCorrected && !svt.meta.manuallyCorrected) {
+          const levelConflict =
+            svt.level !== null && existing.level !== null && existing.level !== svt.level;
+          const skillsConflict = svt.skills.some(
+            (v, idx) => v !== null && existing.skills[idx] !== null && existing.skills[idx] !== v,
+          );
+          const appendConflict = svt.appendSkills.some(
+            (v, idx) =>
+              v !== null &&
+              existing.appendSkills[idx] !== null &&
+              existing.appendSkills[idx] !== v,
+          );
+          const npConflict =
+            svt.npLevel !== null && existing.npLevel !== null && existing.npLevel !== svt.npLevel;
+          const bondConflict =
+            svt.bondLevel != null &&
+            existing.bondLevel != null &&
+            existing.bondLevel !== svt.bondLevel;
+          if (levelConflict || skillsConflict || appendConflict || npConflict || bondConflict) {
             this.pushReview(snap, {
               entityType: 'servant',
               entityKey: svt.instanceId,
               field: 'growth',
               reason: 'manual_correction_conflict',
-              previousValue: { level: existing.level, skills: existing.skills },
-              observedValue: { level: svt.level, skills: svt.skills },
+              previousValue: {
+                level: existing.level,
+                npLevel: existing.npLevel,
+                bondLevel: existing.bondLevel ?? null,
+                skills: existing.skills,
+                appendSkills: existing.appendSkills,
+              },
+              observedValue: {
+                level: svt.level,
+                npLevel: svt.npLevel,
+                bondLevel: svt.bondLevel ?? null,
+                skills: svt.skills,
+                appendSkills: svt.appendSkills,
+              },
               confidence: svt.meta.confidence,
             });
             continue;
           }
         }
+        const isPlaceholderName = (name?: string | null): boolean =>
+          !name || /^(?:servant_tile_|svt_tile_|servant_s\d+_r\d+|svt_\d+$)/i.test(name.trim());
+        const mergedSkills: ServantInstanceRecord['skills'] = [
+          svt.skills[0] ?? existing?.skills[0] ?? null,
+          svt.skills[1] ?? existing?.skills[1] ?? null,
+          svt.skills[2] ?? existing?.skills[2] ?? null,
+        ];
+        const mergedAppendSkills: ServantInstanceRecord['appendSkills'] = [
+          svt.appendSkills[0] ?? existing?.appendSkills[0] ?? null,
+          svt.appendSkills[1] ?? existing?.appendSkills[1] ?? null,
+          svt.appendSkills[2] ?? existing?.appendSkills[2] ?? null,
+          svt.appendSkills[3] ?? existing?.appendSkills[3] ?? null,
+          svt.appendSkills[4] ?? existing?.appendSkills[4] ?? null,
+        ];
+        const mergedBond =
+          svt.bondLevel !== undefined && svt.bondLevel !== null
+            ? svt.bondLevel
+            : existing?.bondLevel;
+        const mergedMaxLevel =
+          svt.maxLevel !== undefined && svt.maxLevel !== null
+            ? svt.maxLevel
+            : existing?.maxLevel;
+        const mergedAscension =
+          svt.ascension !== undefined && svt.ascension !== null
+            ? svt.ascension
+            : existing?.ascension;
+        const mergedLocked = svt.locked !== undefined ? svt.locked : existing?.locked;
+        const mergedIsGrand = svt.isGrand !== undefined ? svt.isGrand : existing?.isGrand;
         snap.servants[svt.instanceId] = structuredClone({
           ...existing,
           ...svt,
-          // Preserve known NP/append details if this partial scan came only from the skill list
+          name: !isPlaceholderName(svt.name) ? svt.name : existing?.name || svt.name,
+          // Preserve known fields across multi-pass partial scans (roster / bond / NP / skills / append)
+          level: svt.level ?? existing?.level ?? null,
+          ...(mergedMaxLevel !== undefined ? { maxLevel: mergedMaxLevel } : {}),
+          ...(mergedAscension !== undefined ? { ascension: mergedAscension } : {}),
           npLevel: svt.npLevel ?? existing?.npLevel ?? null,
-          appendSkills: svt.appendSkills.map((v, idx) =>
-            v !== null ? v : (existing?.appendSkills[idx] ?? null),
-          ) as ServantInstanceRecord['appendSkills'],
+          ...(mergedBond !== undefined ? { bondLevel: mergedBond } : {}),
+          skills: mergedSkills,
+          appendSkills: mergedAppendSkills,
+          ...(mergedLocked !== undefined ? { locked: mergedLocked } : {}),
+          ...(mergedIsGrand !== undefined ? { isGrand: mergedIsGrand } : {}),
+          meta: existing?.meta.manuallyCorrected && !svt.meta.manuallyCorrected
+            ? { ...svt.meta, manuallyCorrected: true }
+            : svt.meta,
         });
       }
       if (patch.fromSkillEnhanceListOnly) {
@@ -377,10 +453,37 @@ export class AccountSnapshotStore {
       }
     }
 
-    // 3. Craft Essences (preserve single-copy instances & counts)
+    // 3. Craft Essences (preserve single-copy instances, counts, and existing known fields)
     if (patch.craftEssences && patch.craftEssences.length > 0) {
+      const isPlaceholderCeName = (name?: string | null): boolean =>
+        !name || /^(?:ce_tile_|ce_s\d+_r\d+|ce_\d+$)/i.test(name.trim());
       for (const ce of patch.craftEssences) {
-        snap.craftEssences[ce.instanceId] = structuredClone(ce);
+        const existing = snap.craftEssences[ce.instanceId];
+        if (ce.meta.confidence < 0.75 && !ce.meta.manuallyCorrected) {
+          this.pushReview(snap, {
+            entityType: 'ce',
+            entityKey: ce.instanceId,
+            field: 'level',
+            reason: 'low_confidence',
+            previousValue: existing?.level ?? null,
+            observedValue: ce.level,
+            confidence: ce.meta.confidence,
+          });
+          continue;
+        }
+        const mergedMaxLevel =
+          ce.maxLevel !== undefined && ce.maxLevel !== null ? ce.maxLevel : existing?.maxLevel;
+        const mergedLocked = ce.locked !== undefined ? ce.locked : existing?.locked;
+        snap.craftEssences[ce.instanceId] = structuredClone({
+          ...existing,
+          ...ce,
+          name: !isPlaceholderCeName(ce.name) ? ce.name : existing?.name || ce.name,
+          level: ce.level ?? existing?.level ?? null,
+          ...(mergedMaxLevel !== undefined ? { maxLevel: mergedMaxLevel } : {}),
+          mlb: ce.mlb !== null ? ce.mlb : (existing?.mlb ?? null),
+          count: ce.count > 0 ? ce.count : (existing?.count ?? 1),
+          ...(mergedLocked !== undefined ? { locked: mergedLocked } : {}),
+        });
       }
       snap.coverageByDomain.craft_essences = {
         state: 'confirmed',
@@ -421,6 +524,7 @@ export class AccountSnapshotStore {
 
     snap.version += 1;
     snap.updatedAt = patch.observedAt;
+    this.persistScope(scope);
     return structuredClone(snap);
   }
 

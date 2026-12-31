@@ -47,8 +47,9 @@ test('Android drawer batch-delete opens unobstructed ConfirmDialog, focuses Canc
   expect(await drawer.evaluate((el) => el.tagName)).not.toBe('DIALOG');
   await expect(drawer).toHaveAttribute('data-modal-z-index', '40');
 
-  // Multi-select two entries and click Batch Delete inside the drawer
-  await drawer.getByRole('button', { name: '批量选择', exact: true }).click();
+  // Multi-select two entries via converged list More (...) menu and click Batch Delete inside the drawer
+  await drawer.getByTestId('battle-library-list-more-btn').click();
+  await drawer.getByRole('menuitem', { name: '批量选择', exact: true }).click();
   await drawer.getByRole('checkbox', { name: '选择配置：批次甲', exact: true }).check();
   await drawer.getByRole('checkbox', { name: '选择配置：批次丙', exact: true }).check();
   await drawer.getByRole('button', { name: '删除所选（2）', exact: true }).click();

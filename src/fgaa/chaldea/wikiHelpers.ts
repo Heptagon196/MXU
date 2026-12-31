@@ -317,8 +317,24 @@ export function classNameDisplay(className: string): string {
     アルターエゴ: 'Alterego',
     フォーリナー: 'Foreigner',
     プリテンダー: 'Pretender',
+    saber: 'Saber',
+    archer: 'Archer',
+    lancer: 'Lancer',
+    rider: 'Rider',
+    caster: 'Caster',
+    assassin: 'Assassin',
+    berserker: 'Berserker',
+    shielder: 'Shielder',
+    ruler: 'Ruler',
+    avenger: 'Avenger',
+    mooncancer: 'MoonCancer',
+    alterego: 'Alterego',
+    foreigner: 'Foreigner',
+    pretender: 'Pretender',
+    beast: 'Beast',
+    unbeast: 'Unbeast',
   };
-  return map[trimmed] ?? trimmed;
+  return map[trimmed] ?? map[trimmed.toLowerCase()] ?? trimmed;
 }
 
 export function normalizeCompareName(name?: string | null): string {

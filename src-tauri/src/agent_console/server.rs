@@ -47,6 +47,7 @@ use super::batch::{
     ValidatedBatchLaunchPlan,
 };
 use super::budget::{validate_external_sq_update, BudgetError, RefillResource, TaskResourceBudget};
+use super::cli::{render_cli_script, sanitize_origin_base_url, CLI_FILENAME};
 use super::l10n::{resolve_request_locale, ConsoleLocale};
 use super::launcher_options::{
     get_battle_preset_detail, list_battle_presets_with_options, load_preset_options,
@@ -1026,6 +1027,7 @@ pub fn build_agent_console_router(
         .route("/agent/s/:token/", get(handle_url_console_home))
         .route("/agent/s/:token/manual", get(handle_url_manual))
         .route("/agent/s/:token/openapi.json", get(handle_url_openapi))
+        .route("/agent/s/:token/cli/fgaa-cli.py", get(handle_url_cli_script))
         .route("/agent/s/:token/actions/:action", post(handle_url_form_action))
         .route("/agent/s/:token/api/v1/status", get(handle_url_status))
         .route("/agent/s/:token/api/v1/diagnostics/runtime", get(handle_url_diagnostics_runtime))
@@ -1091,13 +1093,10 @@ pub fn build_agent_console_router(
         .route("/agent/s/:token/api/v1/batches/start", post(handle_url_start_batch))
         .route("/agent/s/:token/api/v1/batches/active/adjust", post(handle_url_adjust_active_batch))
         .route("/agent/s/:token/api/v1/ledger", get(handle_url_ledger))
-        .route(
-            "/agent/s/:token/api/v1/navigation/catalog",
-            get(handle_url_navigation_catalog),
-        )
         // ---- Authorization: Bearer / Cookie / Bound-IP Short API routes (`/agent/api/v1/*`) ----
         .route("/agent/manual", get(handle_bearer_manual))
         .route("/agent/openapi.json", get(handle_bearer_openapi))
+        .route("/agent/cli/fgaa-cli.py", get(handle_bearer_cli_script))
         .route("/agent/api/v1/status", get(handle_bearer_status))
         .route("/agent/api/v1/diagnostics/runtime", get(handle_bearer_diagnostics_runtime))
         .route("/agent/api/v1/settings/global", get(handle_bearer_settings_global))
@@ -1162,10 +1161,6 @@ pub fn build_agent_console_router(
         .route("/agent/api/v1/batches/start", post(handle_bearer_start_batch))
         .route("/agent/api/v1/batches/active/adjust", post(handle_bearer_adjust_active_batch))
         .route("/agent/api/v1/ledger", get(handle_bearer_ledger))
-        .route(
-            "/agent/api/v1/navigation/catalog",
-            get(handle_bearer_navigation_catalog),
-        )
         // ---- Peer pairing routes (FGAA <-> FGAA LAN 6-digit verify code) ----
         .route("/agent/peer/pair-request", post(handle_peer_pair_request))
         .route("/agent/peer/pair-status/:challenge_id", get(handle_peer_pair_status))
@@ -5124,6 +5119,7 @@ async fn handle_agent_connect(
     };
     let status_url = format!("{short_base_url}/api/v1/status");
     let manual_url = format!("{short_base_url}/manual");
+    let cli_url = format!("{short_base_url}/cli/{CLI_FILENAME}");
 
     let cookie_val = format!(
         "{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/agent"
@@ -5148,7 +5144,8 @@ async fn handle_agent_connect(
                 "networkLabel": fp.label,
                 "shortBaseUrl": short_base_url,
                 "statusUrl": status_url,
-                "manualUrl": manual_url
+                "manualUrl": manual_url,
+                "cliUrl": cli_url
             })),
         )
             .into_response()
@@ -5205,6 +5202,72 @@ async fn handle_url_console_home(
     serve_console_home(&state, session, &token, &session_base, query, &headers)
 }
 
+fn request_origin_base_url(headers: &HeaderMap, bound_port: u16) -> String {
+    let from_host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|h| format!("http://{h}"));
+    match from_host {
+        Some(origin) => sanitize_origin_base_url(Some(&origin)),
+        None => sanitize_origin_base_url(Some(&format!("http://127.0.0.1:{bound_port}"))),
+    }
+}
+
+fn serve_cli_script(
+    state: &ServerState,
+    session: &AuthenticatedSession,
+    headers: &HeaderMap,
+) -> Response {
+    if let Err(err) = state.runtime.rate_limiter.check_read(&session.session_id) {
+        return auth_err_json(err).into_response();
+    }
+    state
+        .runtime
+        .audit
+        .record_read_hit(&session.session_id, "/cli/fgaa-cli.py");
+    let origin = request_origin_base_url(headers, state.config.bound_port);
+    let script = render_cli_script(Some(&origin));
+    let mut resp = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/x-python; charset=utf-8")],
+        script,
+    )
+        .into_response();
+    if let Ok(disposition) =
+        HeaderValue::from_str(&format!("attachment; filename=\"{CLI_FILENAME}\""))
+    {
+        resp.headers_mut()
+            .insert(header::CONTENT_DISPOSITION, disposition);
+    }
+    resp
+}
+
+async fn handle_url_cli_script(
+    State(state): State<ServerState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match authenticate_token(&state, &token, "url") {
+        Ok(s) => s,
+        Err(resp) => return resp.into_response(),
+    };
+    serve_cli_script(&state, &session, &headers)
+}
+
+async fn handle_bearer_cli_script(
+    State(state): State<ServerState>,
+    auth_meta: ShortAuthMeta,
+    headers: HeaderMap,
+) -> Response {
+    let (session, _) = match authenticate_short_request(&state, &headers, &auth_meta) {
+        Ok(pair) => pair,
+        Err(resp) => return resp.into_response(),
+    };
+    serve_cli_script(&state, &session, &headers)
+}
+
 fn serve_console_home(
     state: &ServerState,
     session: AuthenticatedSession,
@@ -5231,6 +5294,7 @@ fn serve_console_home(
         .as_deref()
         .and_then(ConsoleLocale::from_tag)
         .map(ConsoleLocale::bcp47_tag);
+    let origin_base_url = request_origin_base_url(headers, state.config.bound_port);
 
     // Content negotiation: `Accept: text/markdown` returns dynamic Markdown manual directly.
     if headers
@@ -5242,6 +5306,7 @@ fn serve_console_home(
             locale,
             &session,
             &format!("{session_base}/api/v1"),
+            Some(&origin_base_url),
             &snap,
             screenshot_enabled,
             fallback_input_enabled,
@@ -5273,6 +5338,7 @@ fn serve_console_home(
         explicit_lang_query,
         session: &session,
         session_base,
+        origin_base_url: &origin_base_url,
         csrf_token: &csrf,
         snapshot: &snap,
         available_presets: &available_presets,
@@ -5302,10 +5368,12 @@ async fn handle_url_manual(
     let instance_id = state.resolve_instance_id(query.instance_id.as_deref());
     let (snap, _, _) = build_live_snapshot(&state.runtime, state.dispatcher.as_ref(), &instance_id);
     let locale = resolve_request_locale(&state.runtime, query.lang.as_deref(), &headers);
+    let origin_base_url = request_origin_base_url(&headers, state.config.bound_port);
     let md = render_manual_markdown(
         locale,
         &session,
         &format!("/agent/s/{token}/api/v1"),
+        Some(&origin_base_url),
         &snap,
         state.runtime.get_screenshot_settings().enabled,
         state.runtime.is_fallback_input_enabled(),
@@ -5909,11 +5977,13 @@ async fn serve_form_action(
     let explicit_lang_query = explicit_lang
         .and_then(ConsoleLocale::from_tag)
         .map(ConsoleLocale::bcp47_tag);
+    let origin_base_url = request_origin_base_url(&headers, state.config.bound_port);
     let html = render_console_html(&SsrConsoleContext {
         locale,
         explicit_lang_query,
         session: &session,
         session_base,
+        origin_base_url: &origin_base_url,
         csrf_token: &csrf,
         snapshot: &snap,
         available_presets: &available_presets,
@@ -6134,10 +6204,6 @@ fn serve_status(state: &ServerState, session: &AuthenticatedSession, query: Inst
         .map(|b| b.snapshot());
     let sq_policy = state.runtime.get_sq_policy();
     let active_batch_policy = state.runtime.active_batch_policy(&instance_id);
-    let nav_root = crate::navigation_packs::nav_root_from_app_data(&state.runtime.paths.storage_root);
-    let nav_catalog = crate::navigation_packs::catalog::read_active_catalog_from_disk(&nav_root)
-        .unwrap_or_else(|| crate::navigation_packs::NavigationCatalogSnapshot::empty(None));
-    let nav_projection = crate::navigation_packs::project_catalog_for_agent_console(&nav_catalog);
     Json(json!({
         "instanceId": instance_id,
         "connected": live_current.as_ref().map(|i| i.connected).or(snap.connected.value),
@@ -6153,7 +6219,6 @@ fn serve_status(state: &ServerState, session: &AuthenticatedSession, query: Inst
         "sqPolicy": sq_policy,
         "fallbackInputEnabled": state.runtime.is_fallback_input_enabled(),
         "activeBatchPolicy": active_batch_policy,
-        "navigationCatalog": nav_projection,
         "role": session.role,
         "capabilities": session.capabilities
     }))
@@ -6173,10 +6238,12 @@ async fn handle_bearer_manual(
     let instance_id = state.resolve_instance_id(query.instance_id.as_deref());
     let (snap, _, _) = build_live_snapshot(&state.runtime, state.dispatcher.as_ref(), &instance_id);
     let locale = resolve_request_locale(&state.runtime, query.lang.as_deref(), &headers);
+    let origin_base_url = request_origin_base_url(&headers, state.config.bound_port);
     let md = render_manual_markdown(
         locale,
         &session,
         "/agent/api/v1",
+        Some(&origin_base_url),
         &snap,
         state.runtime.get_screenshot_settings().enabled,
         state.runtime.is_fallback_input_enabled(),
@@ -7982,43 +8049,6 @@ async fn handle_bearer_skip_story(
     match execute_skip_story(&state.runtime, &state.dispatcher, &session, &instance_id).await {
         Ok((st, val)) | Err((st, val)) => (st, Json(val)).into_response(),
     }
-}
-
-async fn handle_url_navigation_catalog(
-    State(state): State<ServerState>,
-    Path(token): Path<String>,
-) -> Response {
-    let session = match authenticate_token(&state, &token, "url-api") {
-        Ok(s) => s,
-        Err(resp) => return resp.into_response(),
-    };
-    serve_navigation_catalog(&state, &session)
-}
-
-async fn handle_bearer_navigation_catalog(
-    State(state): State<ServerState>,
-    auth_meta: ShortAuthMeta,
-    headers: HeaderMap,
-) -> Response {
-    let (session, _) = match authenticate_short_request(&state, &headers, &auth_meta) {
-        Ok(pair) => pair,
-        Err(resp) => return resp.into_response(),
-    };
-    serve_navigation_catalog(&state, &session)
-}
-
-fn serve_navigation_catalog(state: &ServerState, session: &AuthenticatedSession) -> Response {
-    if let Err(err) = state.runtime.rate_limiter.check_read(&session.session_id) {
-        return auth_err_json(err).into_response();
-    }
-    state
-        .runtime
-        .audit
-        .record_read_hit(&session.session_id, "/api/v1/navigation/catalog");
-    let nav_root = crate::navigation_packs::nav_root_from_app_data(&state.runtime.paths.storage_root);
-    let snap = crate::navigation_packs::catalog::read_active_catalog_from_disk(&nav_root)
-        .unwrap_or_else(|| crate::navigation_packs::NavigationCatalogSnapshot::empty(None));
-    Json(crate::navigation_packs::project_catalog_for_agent_console(&snap)).into_response()
 }
 
 async fn handle_url_switch_preverified(
@@ -10964,209 +10994,6 @@ mod tests {
         assert!(sec_events
             .iter()
             .any(|e| e.action == "launch_game" && e.outcome == "invalid"));
-
-        srv.handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn p4_6c_agent_console_exposes_unified_nav_catalog_and_enforces_mcp_frame_isolation() {
-        let srv = spawn_test_server().await;
-        let observer = srv
-            .rt
-            .auth
-            .create_session(
-                "obs",
-                SessionRole::Observer,
-                SessionCapabilities::default(),
-                SessionTtl::UntilAppExit,
-            )
-            .unwrap();
-        let mcp_client = srv
-            .rt
-            .auth
-            .create_mcp_client(
-                "mcp-obs",
-                SessionRole::Observer,
-                SessionCapabilities::default(),
-                vec!["fgaa.navigation".into()],
-                None,
-            )
-            .unwrap();
-
-        // 1. Install a verified navigation pack into this runtime's storage_root
-        let nav_root =
-            crate::navigation_packs::nav_root_from_app_data(&srv.rt.paths.storage_root);
-        let backend = crate::navigation_packs::catalog::test_backend::MockKotlinNavBackend;
-        let xb_bytes =
-            crate::navigation_packs::staging::test_helpers::build_valid_fuyuki_xb_pack_bytes(
-                "cn-fuyuki-xb",
-                "1.0.0",
-            );
-        let inst = crate::navigation_packs::catalog::install_pack_bytes(
-            &nav_root,
-            &backend,
-            &xb_bytes,
-            crate::navigation_packs::PackOriginRecord {
-                kind: "local_file".into(),
-                r#ref: "xb.fgaanav".into(),
-                url: None,
-                subscription_id: None,
-            },
-            "community",
-            true,
-            None,
-        )
-        .unwrap();
-        assert_eq!(inst.status, "installed");
-
-        // 2. REST `/api/v1/status` and `/api/v1/navigation/catalog` reflect CN/93000002/3
-        let status_body: Value = srv
-            .client
-            .get(format!("{}/agent/api/v1/status", srv.base_url))
-            .bearer_auth(&observer.plaintext_token)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(status_body["navigationCatalog"]["catalogRev"], 1);
-        assert_eq!(
-            status_body["navigationCatalog"]["routes"][0]["questKey"],
-            "CN/93000002/3"
-        );
-
-        let nav_body: Value = srv
-            .client
-            .get(format!("{}/agent/api/v1/navigation/catalog", srv.base_url))
-            .bearer_auth(&observer.plaintext_token)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(nav_body["routes"][0]["winningPackId"], "cn-fuyuki-xb");
-
-        // 3. MCP `fgaa.navigation.get_catalog` returns the exact same catalog
-        let mcp_cat: Value = srv
-            .client
-            .post(format!("{}/agent/mcp", srv.base_url))
-            .bearer_auth(&mcp_client.plaintext_token)
-            .json(&json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": { "name": "fgaa.navigation.get_catalog", "arguments": {} }
-            }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(mcp_cat["result"]["isError"], false);
-        assert_eq!(
-            mcp_cat["result"]["structuredContent"]["routes"][0]["questKey"],
-            "CN/93000002/3"
-        );
-
-        // 4. MCP `nav.captureSessionFrame` is permanently blocked (privileged_game_read)
-        let mcp_cap: Value = srv
-            .client
-            .post(format!("{}/agent/mcp", srv.base_url))
-            .bearer_auth(&mcp_client.plaintext_token)
-            .json(&json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": { "name": "nav.captureSessionFrame", "arguments": {} }
-            }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(mcp_cap["result"]["isError"], true);
-        assert!(mcp_cap["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or("")
-            .contains("PRIVILEGED_GAME_READ_FORBIDDEN_ON_MCP"));
-
-        // 5. MCP `fgaa.navigation.inspect_project_frame` blocks unsanitized frames and allows sanitized ones
-        let proj = crate::navigation_packs::authoring::create_project(
-            &nav_root,
-            "Test Project",
-            "cn",
-            Some("CN/93000002/3"),
-        )
-        .unwrap();
-        let png = crate::navigation_packs::png_check::encode_solid_rgba_png(
-            32,
-            32,
-            [10, 20, 30, 255],
-        );
-        let frame = crate::navigation_packs::authoring::save_captured_frame_bytes(
-            &nav_root,
-            &proj.project_id,
-            &png,
-            Some("quest_list".into()),
-        )
-        .unwrap();
-
-        let mcp_unsanitized: Value = srv
-            .client
-            .post(format!("{}/agent/mcp", srv.base_url))
-            .bearer_auth(&mcp_client.plaintext_token)
-            .json(&json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "fgaa.navigation.inspect_project_frame",
-                    "arguments": { "projectId": proj.project_id, "frameId": frame.frame_id }
-                }
-            }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(mcp_unsanitized["result"]["isError"], true);
-
-        // Calibrating clears privacy issues -> now MCP inspect succeeds!
-        let _ = crate::navigation_packs::authoring::run_authoring_calibrate(
-            &nav_root,
-            &backend,
-            &proj.project_id,
-            json!({ "questKey": "CN/93000002/3" }),
-            None,
-            false,
-        )
-        .unwrap();
-        let mcp_sanitized: Value = srv
-            .client
-            .post(format!("{}/agent/mcp", srv.base_url))
-            .bearer_auth(&mcp_client.plaintext_token)
-            .json(&json!({
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "fgaa.navigation.inspect_project_frame",
-                    "arguments": { "projectId": proj.project_id, "frameId": frame.frame_id }
-                }
-            }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(mcp_sanitized["result"]["isError"], false);
-        assert_eq!(mcp_sanitized["result"]["structuredContent"]["sanitized"], true);
 
         srv.handle.shutdown().await;
     }
@@ -14328,6 +14155,249 @@ mod tests {
         assert_eq!(mcp_resp["result"]["isError"], false);
         assert_eq!(mcp_resp["result"]["structuredContent"]["frameAgeMs"], 15_000);
         assert_eq!(mcp_resp["result"]["structuredContent"]["frameSequence"], 505);
+
+        srv.handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn downloadable_python_cli_requires_auth_prepopulates_origin_without_token_and_executes_end_to_end() {
+        let srv = spawn_test_server().await;
+
+        // 1. Unauthenticated download MUST fail with 401 JSON (never leak script anonymously).
+        let unauth = srv
+            .client
+            .get(format!("{}/agent/cli/fgaa-cli.py", srv.base_url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status().as_u16(), 401);
+
+        let obs = srv
+            .rt
+            .auth
+            .create_session(
+                "obs-cli",
+                SessionRole::Observer,
+                SessionCapabilities::default(),
+                SessionTtl::UntilAppExit,
+            )
+            .unwrap();
+        let tuner = srv
+            .rt
+            .auth
+            .create_session(
+                "tuner-cli",
+                SessionRole::Tuner,
+                SessionCapabilities::default(),
+                SessionTtl::UntilAppExit,
+            )
+            .unwrap();
+
+        // 2. Authenticated download via both Bearer short route and URL-token route.
+        let dl_bearer = srv
+            .client
+            .get(format!("{}/agent/cli/fgaa-cli.py", srv.base_url))
+            .bearer_auth(&tuner.plaintext_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dl_bearer.status().as_u16(), 200);
+        assert_eq!(
+            dl_bearer
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/x-python; charset=utf-8")
+        );
+        assert_eq!(
+            dl_bearer
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok()),
+            Some("attachment; filename=\"fgaa-cli.py\"")
+        );
+        assert_eq!(
+            dl_bearer
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let script = dl_bearer.text().await.unwrap();
+        assert!(script.starts_with("#!/usr/bin/env python3\n"));
+        assert!(script.contains(&format!("DEFAULT_BASE_URL = \"{}\"", srv.base_url)));
+        assert!(
+            !script.contains(&tuner.plaintext_token),
+            "Downloaded CLI script must NEVER embed plaintext session tokens"
+        );
+
+        let dl_url = srv
+            .client
+            .get(format!(
+                "{}/agent/s/{}/cli/fgaa-cli.py",
+                srv.base_url, obs.plaintext_token
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dl_url.status().as_u16(), 200);
+        let url_script = dl_url.text().await.unwrap();
+        assert!(!url_script.contains(&obs.plaintext_token));
+
+        // 3. SSR webpage & Markdown manual expose CLI download link and recommend CLI usage
+        //    across locales while strictly preserving zero-JS & observer permission trimming.
+        let obs_html = srv
+            .client
+            .get(format!("{}/agent/s/{}/", srv.base_url, obs.plaintext_token))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!obs_html.contains("<script"));
+        assert!(!obs_html.contains("<!--"));
+        assert!(obs_html.contains("id=\"link-cli-download\""));
+        assert!(obs_html.contains("id=\"btn-download-cli\""));
+        assert!(obs_html.contains("/cli/fgaa-cli.py"));
+        assert!(!obs_html.contains("fgaa-cli.py pause"));
+
+        let obs_md = srv
+            .client
+            .get(format!(
+                "{}/agent/s/{}/manual?lang=zh-CN",
+                srv.base_url, obs.plaintext_token
+            ))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(obs_md.contains("fgaa-cli.py"));
+        assert!(obs_md.contains("推荐调用方式"));
+        assert!(!obs_md.contains("fgaa-cli.py pause"));
+        assert!(!obs_md.contains("actions/pause"));
+
+        let tuner_md_en = srv
+            .client
+            .get(format!("{}/agent/manual?lang=en-US", srv.base_url))
+            .bearer_auth(&tuner.plaintext_token)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(tuner_md_en.contains("Recommended Calling Method"));
+        assert!(tuner_md_en.contains("GET /agent/cli/fgaa-cli.py"));
+        assert!(tuner_md_en.contains("python fgaa-cli.py pause --wait"));
+
+        // 4. Connect JSON includes cliUrl.
+        let conn: Value = srv
+            .client
+            .get(format!(
+                "{}/agent/connect?token={}",
+                srv.base_url, tuner.plaintext_token
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(conn["cliUrl"], format!("{}/agent/cli/fgaa-cli.py", srv.base_url));
+
+        // 5. Execute the downloaded Python CLI script end-to-end against the live test server
+        //    (when python / python3 is installed in the test environment).
+        let python_bin = ["python", "python3"].into_iter().find(|bin| {
+            std::process::Command::new(bin)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        });
+        if let Some(py) = python_bin {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let cli_path = tmp.path().join("fgaa-cli.py");
+            std::fs::write(&cli_path, &script).unwrap();
+
+            let run_cli = |args: Vec<String>| {
+                let py_bin = py.to_string();
+                let script_file = cli_path.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        std::process::Command::new(py_bin)
+                            .arg(script_file)
+                            .args(args)
+                            .output()
+                            .unwrap()
+                    })
+                    .await
+                    .unwrap()
+                }
+            };
+
+            // `status --json` using pre-filled DEFAULT_BASE_URL + --token
+            let out = run_cli(vec![
+                "--token".into(),
+                tuner.plaintext_token.clone(),
+                "status".into(),
+                "--json".into(),
+            ])
+            .await;
+            assert!(
+                out.status.success(),
+                "CLI status failed: stdout={} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(parsed["role"], "tuner");
+            assert_eq!(parsed["instanceId"], "inst-1");
+
+            // `presets --json` with flag after subcommand
+            let out_presets = run_cli(vec![
+                "presets".into(),
+                "--json".into(),
+                "--token".into(),
+                tuner.plaintext_token.clone(),
+            ])
+            .await;
+            assert!(
+                out_presets.status.success(),
+                "CLI presets failed: stderr={}",
+                String::from_utf8_lossy(&out_presets.stderr)
+            );
+
+            // `patch validate` auto-fetching epochs from /status
+            let out_val = run_cli(vec![
+                "patch".into(),
+                "validate".into(),
+                "--patch".into(),
+                "{\"auto_choose_target\":false}".into(),
+                "--token".into(),
+                tuner.plaintext_token.clone(),
+            ])
+            .await;
+            assert!(
+                out_val.status.success(),
+                "CLI patch validate failed: stdout={} stderr={}",
+                String::from_utf8_lossy(&out_val.stdout),
+                String::from_utf8_lossy(&out_val.stderr)
+            );
+            let val_json: Value = serde_json::from_slice(&out_val.stdout).unwrap();
+            assert!(val_json["validationId"].as_str().is_some());
+
+            // Unauthorized call returns exit code 2
+            let out_unauth = run_cli(vec![
+                "--token".into(),
+                "invalid-token-xyz".into(),
+                "status".into(),
+                "--json".into(),
+            ])
+            .await;
+            assert_eq!(out_unauth.status.code(), Some(2));
+        }
 
         srv.handle.shutdown().await;
     }

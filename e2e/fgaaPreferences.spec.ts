@@ -38,6 +38,7 @@ test('shuffle card matches FGA visibility and preserves the chosen wave while di
   await page.goto('/');
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
   await page.getByRole('button', { name: '新建配置', exact: true }).click();
+  await page.getByTestId('advanced-battle-strategy-toggle').click();
   const card = page.getByRole('region', { name: '洗牌', exact: true });
   const condition = card.getByLabel('洗牌条件', { exact: true });
   await expect(card.getByRole('group', { name: '洗牌波次', exact: true })).toHaveCount(0);
@@ -55,6 +56,8 @@ test('shuffle card matches FGA visibility and preserves the chosen wave while di
   await page.getByRole('button', { name: '保存配置库', exact: true }).click();
   await page.reload();
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
+  await expect(page.getByTestId('advanced-strategy-badges')).toContainText('W1');
+  await page.getByTestId('advanced-battle-strategy-toggle').click();
   await expect(condition).toHaveValue('NoNPMatching');
   await expect(card.locator('output')).toHaveText('1');
   await card.scrollIntoViewIfNeeded();
@@ -88,42 +91,62 @@ test('support preferences follow FGA conditional layout and right-click returns 
       }),
     ),
   });
-  const card = page.getByRole('region', { name: '助战选择', exact: true });
+  const card = page.getByTestId('unified-support-card');
   const caster = card.getByRole('button', { name: '术', exact: true });
   await expect(caster).toHaveAttribute('aria-pressed', 'true');
-  await expect(card.getByLabel('同时检查全部职阶', { exact: true })).toBeChecked();
+  await expect(card.getByRole('switch', { name: '同时检查全部职阶', exact: true })).toBeChecked();
   await caster.click();
   await expect(caster).toHaveAttribute('aria-pressed', 'false');
-  await expect(card.getByLabel('同时检查全部职阶', { exact: true })).toHaveCount(0);
+  await expect(card.getByRole('switch', { name: '同时检查全部职阶', exact: true })).toHaveCount(0);
   await caster.click();
-  await expect(card.getByLabel('同时检查全部职阶', { exact: true })).toBeChecked();
+  await expect(card.getByRole('switch', { name: '同时检查全部职阶', exact: true })).toBeChecked();
+  await expect(card.getByRole('switch', { name: '礼装必须满破', exact: true })).toBeChecked();
   await card.scrollIntoViewIfNeeded();
   await page.screenshot({ path: 'test-results/fga-support-mobile.png' });
-  await card.getByRole('button', { name: '偏好助战', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '偏好助战', exact: true });
-  await expect(dialog.getByLabel('礼装必须满破', { exact: true })).toBeChecked();
-  await expect(dialog.getByLabel('羁绊礼装效果', { exact: true })).toHaveValue('NP');
-  await dialog.getByLabel('冠位从者', { exact: true }).uncheck();
-  await expect(dialog.getByLabel('羁绊礼装效果', { exact: true })).toHaveCount(0);
-  await dialog.getByLabel('冠位从者', { exact: true }).check();
-  await expect(dialog.getByLabel('羁绊礼装效果', { exact: true })).toHaveValue('NP');
-  await dialog.getByRole('button', { name: '技能 2 必须满级', exact: true }).click();
+  await card.getByTestId('legacy-fga-support-toggle').click();
+  await expect(card.getByLabel('羁绊礼装效果', { exact: true })).toHaveValue('NP');
+  await card.getByLabel('冠位从者', { exact: true }).uncheck();
+  await expect(card.getByLabel('羁绊礼装效果', { exact: true })).toHaveCount(0);
+  await card.getByLabel('冠位从者', { exact: true }).check();
+  await expect(card.getByLabel('羁绊礼装效果', { exact: true })).toHaveValue('NP');
+  await card.getByRole('button', { name: '技能 2 必须满级', exact: true }).click();
+  await expect(card.getByRole('button', { name: '技能 2 必须满级', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await page.screenshot({ path: 'test-results/fga-support-preferred-mobile.png' });
-  await dialog.locator('h1').click({ button: 'right' });
-  await expect(dialog).toHaveCount(0);
-  await expect(card.getByRole('button', { name: '偏好助战', exact: true })).toBeFocused();
-  await card.getByLabel('助战选择方式', { exact: true }).selectOption('Manual');
-  await expect(card.getByLabel('未找到助战时', { exact: true })).toHaveCount(0);
+  const servantTrigger = card.getByRole('button', { name: /从者匹配项/ });
+  await servantTrigger.click();
+  const picker = page.getByRole('dialog', { name: '从者匹配项', exact: true });
+  await picker.locator('h1').click({ button: 'right' });
+  await expect(picker).toHaveCount(0);
+  await expect(servantTrigger).toBeFocused();
+  await card
+    .getByRole('group', { name: '助战选择方式', exact: true })
+    .getByRole('button', { name: '等待手动选择', exact: true })
+    .click();
+  await expect(card.getByRole('group', { name: '未找到助战时', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '保存配置库', exact: true }).click();
   await page.reload();
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
-  await card.getByLabel('助战选择方式', { exact: true }).selectOption('Preferred');
-  await expect(card.getByRole('button', { name: '偏好助战', exact: true })).toContainText(
-    '10/10/x',
+  await card
+    .getByRole('group', { name: '助战选择方式', exact: true })
+    .getByRole('button', { name: '按条件筛选', exact: true })
+    .click();
+  await expect(card.getByRole('switch', { name: '礼装必须满破', exact: true })).toBeChecked();
+  await card.getByTestId('legacy-fga-support-toggle').click();
+  await expect(card.getByRole('button', { name: '技能 1 必须满级', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
   );
-  await card.getByRole('button', { name: '偏好助战', exact: true }).click();
-  await expect(dialog.getByLabel('礼装必须满破', { exact: true })).toBeChecked();
-  await dialog.press('Escape');
+  await expect(card.getByRole('button', { name: '技能 2 必须满级', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(card.getByRole('button', { name: '技能 3 必须满级', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
@@ -146,16 +169,22 @@ test('FGA summary shows imported values and RAID edits require confirmation', as
       }),
     ),
   });
-  const summary = page.getByRole('region', { name: '区服与战斗', exact: true });
-  await expect(page.locator('details').getByRole('button', { name: '素材统计', exact: true })).toContainText(
+  const basics = page.getByTestId('battle-basics-card');
+  const advancedCard = page.getByTestId('advanced-battle-strategy-card');
+  await expect(basics.getByRole('button', { name: '出战队伍', exact: true })).toContainText('15');
+  await expect(basics.getByLabel('游戏区服', { exact: true })).toHaveValue('cn');
+  await expect(advancedCard.getByTestId('advanced-strategy-badges')).toContainText('指令卡自定义');
+  await expect(advancedCard.getByTestId('advanced-strategy-badges')).toContainText('击退战 7s');
+  await expect(advancedCard.getByTestId('advanced-strategy-badges')).toContainText('素材统计 2 项');
+  await page.getByTestId('advanced-battle-strategy-toggle').click();
+  await expect(advancedCard.getByRole('button', { name: '素材统计', exact: true })).toContainText(
     'FutureMaterial',
   );
-  await expect(summary.getByRole('button', { name: '出战队伍', exact: true })).toContainText('15');
-  await expect(summary.getByRole('button', { name: '指令卡设置', exact: true })).toContainText(
+  await expect(advancedCard.getByRole('button', { name: '指令卡设置', exact: true })).toContainText(
     'WA, WB, WQ',
   );
   await page.screenshot({ path: 'test-results/fga-summary-desktop.png' });
-  const raid = summary.getByRole('button', { name: '启用 Raid 回合延时', exact: true });
+  const raid = advancedCard.getByRole('button', { name: '启用 Raid 回合延时', exact: true });
   await raid.click();
   let dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: '增加延时', exact: true }).click();
@@ -173,10 +202,12 @@ test('FGA summary shows imported values and RAID edits require confirmation', as
   await page.getByRole('button', { name: '保存配置库', exact: true }).click();
   await page.reload();
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
+  await expect(advancedCard.getByTestId('advanced-strategy-badges')).toContainText('击退战 8s');
+  await page.getByTestId('advanced-battle-strategy-toggle').click();
   await expect(raid).toContainText('8s');
   await page.setViewportSize({ width: 390, height: 844 });
-  await summary.scrollIntoViewIfNeeded();
-  for (const button of await summary.locator('.fga-summary-cell').all()) {
+  await advancedCard.scrollIntoViewIfNeeded();
+  for (const button of await advancedCard.getByRole('button').all()) {
     const box = await button.boundingBox();
     expect(box!.x).toBeGreaterThanOrEqual(0);
     expect(box!.x + box!.width).toBeLessThanOrEqual(390);
@@ -201,6 +232,7 @@ test('material dialog keeps edits local until confirmed and uses the pinned FGA 
       }),
     ),
   });
+  await page.getByTestId('advanced-battle-strategy-toggle').click();
   const trigger = page.getByRole('button', { name: '素材统计', exact: true });
   await trigger.click();
   const dialog = page.getByRole('dialog', { name: '素材统计', exact: true });
@@ -227,6 +259,7 @@ test('material dialog keeps edits local until confirmed and uses the pinned FGA 
   await page.reload();
   await page.getByRole('tab', { name: '战斗配置', exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByTestId('advanced-battle-strategy-toggle').click();
   await trigger.click();
   await expect(dialog.getByRole('checkbox', { name: '凶骨', exact: true })).toBeChecked();
   await expect(dialog.getByRole('checkbox', { name: '英雄之证', exact: true })).toBeChecked();
@@ -253,35 +286,35 @@ test('support image picker cancels locally, retains missing references and retur
       }),
     ),
   });
-  await page.getByRole('button', { name: '偏好助战', exact: true }).click();
-  const preferred = page.getByRole('dialog', { name: '偏好助战', exact: true });
-  await preferred.getByRole('button', { name: /从者匹配项/ }).click();
+  const legacySection = page.getByTestId('legacy-fga-support-compat');
+  await legacySection.getByTestId('legacy-fga-support-toggle').click();
+  await legacySection.getByRole('button', { name: /从者匹配项/ }).click();
   const picker = page.getByRole('dialog', { name: '从者匹配项', exact: true });
   await picker.getByRole('checkbox', { name: /missing-a/ }).uncheck();
   await picker.locator('h1').click({ button: 'right' });
   await expect(picker).toHaveCount(0);
-  await expect(preferred).toBeVisible();
-  await expect(preferred.getByRole('button', { name: /从者匹配项/ })).toContainText(
-    'missing-a, missing-b',
+  await expect(legacySection).toBeVisible();
+  await expect(legacySection.getByRole('button', { name: /从者匹配项/ })).toContainText(
+    'missing-a、missing-b',
   );
-  await preferred.getByRole('button', { name: /从者匹配项/ }).click();
+  await legacySection.getByRole('button', { name: /从者匹配项/ }).click();
   await expect(picker.getByRole('checkbox', { name: /missing-a/ })).toBeChecked();
   await picker.getByRole('checkbox', { name: /missing-a/ }).uncheck();
-  await picker.getByRole('button', { name: '应用匹配项', exact: true }).click();
-  await expect(preferred.getByRole('button', { name: /从者匹配项/ })).toContainText('missing-b');
-  await preferred.getByRole('button', { name: /从者匹配项/ }).click();
+  await picker.getByTestId('support-picker-confirm-btn').click();
+  await expect(legacySection.getByRole('button', { name: /从者匹配项/ })).toContainText('missing-b');
+  await legacySection.getByRole('button', { name: /从者匹配项/ }).click();
   await picker.getByText('手动编辑图像引用', { exact: true }).click();
   await picker
     .getByRole('textbox', { name: '从者匹配项', exact: true })
     .fill('missing-b\ncustom.png');
-  await picker.getByRole('button', { name: '应用匹配项', exact: true }).click();
-  await expect(preferred.getByRole('button', { name: /从者匹配项/ })).toContainText(
-    'missing-b, custom.png',
+  await picker.getByTestId('support-picker-confirm-btn').click();
+  await expect(legacySection.getByRole('button', { name: /从者匹配项/ })).toContainText(
+    'missing-b、custom.png',
   );
-  await preferred.getByRole('button', { name: /从者匹配项/ }).click();
+  await legacySection.getByRole('button', { name: /从者匹配项/ }).click();
   await page.keyboard.press('Escape');
   await expect(picker).toHaveCount(0);
-  await expect(preferred).toBeVisible();
+  await expect(legacySection).toBeVisible();
 });
 
 test('localized support labels never replace runtime image references', async ({ page }) => {
@@ -299,16 +332,15 @@ test('localized support labels never replace runtime image references', async ({
       }),
     ),
   });
-  await page.getByRole('button', { name: '偏好助战', exact: true }).click();
-  const preferred = page.getByRole('dialog', { name: '偏好助战', exact: true });
-  await expect(preferred.getByRole('button', { name: /从者匹配项/ })).toContainText(
-    '阿尔托莉雅(Caster), custom-servant',
+  const legacySection = page.getByTestId('legacy-fga-support-compat');
+  await legacySection.getByTestId('legacy-fga-support-toggle').click();
+  await expect(legacySection.getByRole('button', { name: /从者匹配项/ })).toContainText(
+    '阿尔托莉雅(Caster)、custom-servant',
   );
-  await preferred.getByRole('button', { name: /从者匹配项/ }).click();
+  await legacySection.getByRole('button', { name: /从者匹配项/ }).click();
   const picker = page.getByRole('dialog', { name: '从者匹配项', exact: true });
   await expect(picker.getByRole('checkbox', { name: /阿尔托莉雅/ })).toBeChecked();
-  await picker.getByRole('button', { name: '应用匹配项', exact: true }).click();
-  await preferred.press('Escape');
+  await picker.getByTestId('support-picker-confirm-btn').click();
   await page.getByRole('button', { name: '保存配置库', exact: true }).click();
   const library = await page.evaluate(() =>
     JSON.parse(localStorage.getItem('fgaa.battle-library.v1')!),
@@ -333,13 +365,11 @@ test('support picker actions stay visible while a long list scrolls', async ({ p
       }),
     ),
   });
-  await page.getByRole('button', { name: '偏好助战', exact: true }).click();
-  await page
-    .getByRole('dialog', { name: '偏好助战', exact: true })
-    .getByRole('button', { name: /从者匹配项/ })
-    .click();
+  const legacySection = page.getByTestId('legacy-fga-support-compat');
+  await legacySection.getByTestId('legacy-fga-support-toggle').click();
+  await legacySection.getByRole('button', { name: /从者匹配项/ }).click();
   const picker = page.getByRole('dialog', { name: '从者匹配项', exact: true });
-  for (const name of ['清空', '取消', '应用匹配项']) {
+  for (const name of ['清空', '取消', '确认选择']) {
     const box = await picker.getByRole('button', { name, exact: true }).boundingBox();
     expect(box).not.toBeNull();
     expect(box!.y).toBeGreaterThanOrEqual(0);

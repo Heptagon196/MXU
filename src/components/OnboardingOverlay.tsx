@@ -130,12 +130,17 @@ export function OnboardingOverlay() {
 
     startedRef.current = true;
 
+    const connectDescription =
+      projectInterface?.name === 'FGAA'
+        ? t('fgaa:onboarding.connectMessage', { defaultValue: t('onboarding.message') })
+        : t('onboarding.message');
+
     const steps: DriveStep[] = [
       {
         element: '#connection-panel',
         popover: {
           title: t('onboarding.title'),
-          description: t('onboarding.message'),
+          description: connectDescription,
           side: 'left',
           align: 'start',
           showButtons: ['next'],

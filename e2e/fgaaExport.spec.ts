@@ -38,13 +38,17 @@ test('batch export snapshots all or checked configurations and reports per-file 
       },
     });
   });
-  const all = page.getByRole('button', { name: '导出全部配置', exact: true });
-  await all.click();
-  await expect(all).toBeEnabled();
+  const listMoreBtn = page.getByTestId('battle-library-list-more-btn');
+  await listMoreBtn.click();
+  await page.getByRole('menuitem', { name: '导出全部配置', exact: true }).click();
   await expect(page.getByRole('alert')).toHaveCount(0);
+  await listMoreBtn.click();
+  const all = page.getByRole('menuitem', { name: '导出全部配置', exact: true });
+  await expect(all).toBeEnabled();
   await all.click();
   await expect(page.getByRole('alert')).toContainText('已导出 1 个配置，1 个失败。');
-  await page.getByRole('button', { name: '批量选择', exact: true }).click();
+  await listMoreBtn.click();
+  await page.getByRole('menuitem', { name: '批量选择', exact: true }).click();
   const selected = page.getByRole('button', { name: '导出所选配置', exact: true });
   await expect(selected).toBeDisabled();
   await page.getByRole('checkbox', { name: '选择配置：保留', exact: true }).check();
@@ -91,14 +95,18 @@ test('native export handles cancellation and write failure, preserving FGA conte
       },
     });
   });
-  const exportButton = page.getByRole('button', { name: '导出 .fga', exact: true });
-  await exportButton.click();
-  await expect(exportButton).toBeEnabled();
+  const detailMoreBtn = page.getByTestId('battle-library-detail-more-btn');
+  await detailMoreBtn.click();
+  await page.getByRole('menuitem', { name: '导出 .fga', exact: true }).click();
   await expect(page.getByText('战斗配置已导出。')).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveCount(0);
-  await exportButton.click();
+  await detailMoreBtn.click();
+  const exportItem = page.getByRole('menuitem', { name: '导出 .fga', exact: true });
+  await expect(exportItem).toBeEnabled();
+  await exportItem.click();
   await expect(page.getByRole('alert')).toContainText('导出失败');
-  await exportButton.click();
+  await detailMoreBtn.click();
+  await page.getByRole('menuitem', { name: '导出 .fga', exact: true }).click();
   await expect(page.getByText('战斗配置已导出。')).toBeVisible();
   const writes = await page.evaluate(() => Reflect.get(window, 'exportWrites') as string[]);
   expect(writes).toHaveLength(1);

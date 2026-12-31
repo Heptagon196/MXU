@@ -764,7 +764,8 @@ async function openRemoteControlSettings(page: Page) {
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
   const settingsRoot = page.locator('#fgaa-page-settings');
   const nav = settingsRoot.getByRole('navigation', { name: '设置', exact: true });
-  await nav.getByRole('button', { name: '远程控制', exact: true }).click();
+  await nav.getByRole('button', { name: '云端与协作', exact: true }).click();
+  await settingsRoot.locator('#settings-sub-fgaa-agent-console').click();
   const consolePage = page.getByTestId('agent-console-settings-page');
   await expect(consolePage).toBeVisible();
   return consolePage;
@@ -1162,7 +1163,8 @@ test.describe('Radically Simplified Remote Control E2E', () => {
       await pearlBtn.click();
     }
 
-    await nav.getByRole('button', { name: '远程控制', exact: true }).click();
+    await nav.getByRole('button', { name: '云端与协作', exact: true }).click();
+    await settingsRoot.locator('#settings-sub-fgaa-agent-console').click();
     await expect(page.getByTestId('agent-console-settings-page')).toBeVisible();
 
     const pearlContrast = await page.evaluate(() => {
@@ -1181,7 +1183,8 @@ test.describe('Radically Simplified Remote Control E2E', () => {
     await nav.getByRole('button', { name: '外观', exact: true }).click();
     await settingsRoot.getByRole('button', { name: '深色', exact: true }).click();
     await expect(page.locator('html')).toHaveClass(/dark/);
-    await nav.getByRole('button', { name: '远程控制', exact: true }).click();
+    await nav.getByRole('button', { name: '云端与协作', exact: true }).click();
+    await settingsRoot.locator('#settings-sub-fgaa-agent-console').click();
     await expect(page.getByTestId('agent-console-settings-page')).toBeVisible();
     await assertNoHorizontalOverflow(page, 'dark-1280x720');
     await maybeCaptureScreenshot(page, 'state-b-on-dark.png');
@@ -1207,7 +1210,8 @@ test.describe('Radically Simplified Remote Control E2E', () => {
     await page.locator('#fgaa-mobile-menu-button').click();
     await page.locator('#fgaa-drawer-section-settings').click();
     await page.locator('#fgaa-drawer-settings').click();
-    await page.locator('#settings-cat-fgaa-agent-console').click();
+    await page.locator('#settings-cat-fgaa-connect').click();
+    await page.locator('#settings-sub-fgaa-agent-console').click();
     await expect(page.getByTestId('agent-console-settings-page')).toBeVisible();
     await expect(page.locator('header.fgaa-mobile-topbar')).toHaveCount(1);
     await assertNoHorizontalOverflow(page, 'mobile-portrait-390x844');

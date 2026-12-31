@@ -718,3 +718,147 @@ export function buildBattleDraftFromPartyWidget(
     fgaa_chaldea: chaldeaConfig as FgaConfig[string],
   });
 }
+
+export const PARTY_WIDGET_CATALOG_TIMEOUT_MS = 1500;
+
+export interface PartyWidgetQuestLookupEntry {
+  id: number;
+  name: string;
+  originalName?: string;
+  aliases?: string[];
+  phases?: number[];
+  phasesWithEnemies?: number[];
+}
+
+export interface PartyWidgetQuestLookupQuery {
+  kind: 'quest';
+  region: ChaldeaRegion;
+  ids?: number[];
+  search?: string;
+  limit: number;
+}
+
+export interface PartyWidgetQuestLookupResult {
+  entries: PartyWidgetQuestLookupEntry[];
+}
+
+export interface PartyWidgetResolvedQuestRef {
+  questId: number;
+  phase: number;
+  enemyHash: null;
+  questName?: string;
+}
+
+function normalizeQuestNameLookup(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\-_:：·・･[\]()（）【】「」『』]/g, '');
+}
+
+/**
+ * Resolves a party widget's quest metadata with a strict short timeout (`AbortController` + race)
+ * so offline/browser-preview sessions without a Chaldea catalog backend never freeze the
+ * "Try in Laplace Simulator" button for 30s and always fall back cleanly.
+ */
+export async function resolvePartyWidgetQuestRefCore(
+  data: Pick<AiPartyWidgetData, 'questId' | 'questName'>,
+  region: ChaldeaRegion,
+  catalogQuery: (
+    query: PartyWidgetQuestLookupQuery,
+    signal?: AbortSignal,
+  ) => Promise<PartyWidgetQuestLookupResult>,
+  timeoutMs: number = PARTY_WIDGET_CATALOG_TIMEOUT_MS,
+): Promise<PartyWidgetResolvedQuestRef | null> {
+  const queryWithTimeout = async (
+    query: PartyWidgetQuestLookupQuery,
+  ): Promise<PartyWidgetQuestLookupResult> => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller?.abort();
+        reject(new Error('catalog_lookup_timeout'));
+      }, timeoutMs);
+    });
+    try {
+      return await Promise.race([
+        catalogQuery(query, controller?.signal),
+        timeoutPromise,
+      ]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  };
+
+  if (typeof data.questId === 'number' && Number.isSafeInteger(data.questId) && data.questId > 0) {
+    try {
+      const res = await queryWithTimeout({
+        kind: 'quest',
+        region,
+        ids: [data.questId],
+        limit: 1,
+      });
+      const entry = res.entries[0];
+      if (entry) {
+        const phases =
+          entry.phasesWithEnemies && entry.phasesWithEnemies.length > 0
+            ? entry.phasesWithEnemies
+            : (entry.phases ?? [1]);
+        const phase = phases[phases.length - 1] ?? 1;
+        return {
+          questId: entry.id,
+          phase,
+          enemyHash: null,
+          questName: entry.name || data.questName,
+        };
+      }
+    } catch {
+      // Offline, timed out, or catalog unavailable: fall back to phase 1 with the explicit questId.
+    }
+    return {
+      questId: data.questId,
+      phase: 1,
+      enemyHash: null,
+      ...(data.questName ? { questName: data.questName } : {}),
+    };
+  }
+
+  const questName = data.questName?.trim();
+  if (questName) {
+    const needle = normalizeQuestNameLookup(questName);
+    if (needle) {
+      try {
+        const res = await queryWithTimeout({
+          kind: 'quest',
+          region,
+          search: questName,
+          limit: 5,
+        });
+        const exact = res.entries.find((entry) => {
+          const candidates = [entry.name, entry.originalName, ...(entry.aliases ?? [])];
+          return candidates.some(
+            (c) => typeof c === 'string' && normalizeQuestNameLookup(c) === needle,
+          );
+        });
+        if (exact) {
+          const phases =
+            exact.phasesWithEnemies && exact.phasesWithEnemies.length > 0
+              ? exact.phasesWithEnemies
+              : (exact.phases ?? [1]);
+          const phase = phases[phases.length - 1] ?? 1;
+          return {
+            questId: exact.id,
+            phase,
+            enemyHash: null,
+            questName: exact.name || questName,
+          };
+        }
+      } catch {
+        // Ignore lookup error and let the simulator guide quest picking.
+      }
+    }
+  }
+
+  return null;
+}

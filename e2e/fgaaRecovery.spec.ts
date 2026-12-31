@@ -17,11 +17,17 @@ test('global settings can reload after a failed save and restore the previous dr
   await page.getByRole('tab', { name: '全局设置', exact: true }).click();
   await page.getByRole('button', { name: /^高级/ }).click();
   await page.getByRole('button', { name: /^微调/ }).click();
+  const fineTuneToggle = page
+    .getByTestId('fine-tune-custom-params-card')
+    .getByRole('button', { name: /自定义精细参数/ });
+  await expect(fineTuneToggle).toHaveAttribute('aria-expanded', 'false');
+  await fineTuneToggle.click();
+  await expect(fineTuneToggle).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('button', { name: '操作与等待', exact: true }).click();
   const multiplier = page.getByLabel('等待时间倍率（%）', { exact: true });
   await multiplier.fill('145');
   await page.getByRole('button', { name: '保存全局设置' }).click();
-  await expect(page.getByRole('status')).toContainText('保存失败');
+  await expect(page.locator('span[role="status"]')).toContainText('保存失败');
   await page.evaluate(() => {
     sessionStorage.removeItem('fail-settings-write');
     localStorage.setItem(
@@ -34,7 +40,7 @@ test('global settings can reload after a failed save and restore the previous dr
   await page.getByRole('button', { name: '恢复设置草稿', exact: true }).click();
   await expect(multiplier).toHaveValue('145');
   await page.getByRole('button', { name: '保存全局设置' }).click();
-  await expect(page.getByRole('status')).toHaveText('已保存');
+  await expect(page.locator('span[role="status"]')).toHaveText('已保存');
   expect(
     await page.evaluate(
       () => JSON.parse(localStorage.getItem('fgaa.global-settings.v1')!).values.wait_multiplier,

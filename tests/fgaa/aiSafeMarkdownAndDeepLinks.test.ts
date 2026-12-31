@@ -10,7 +10,11 @@ import {
   parseAiRichWidget,
   parseAiRichWidgetData,
 } from '../../src/fgaa/ai/aiRichWidgetsCore';
-import { isAllowedMarkdownHref, parseFgaaDeepLink } from '../../src/fgaa/ai/fgaaDeepLinks';
+import {
+  formatEntityMarkdownLink,
+  isAllowedMarkdownHref,
+  parseFgaaDeepLink,
+} from '../../src/fgaa/ai/fgaaDeepLinks';
 import { resolveAndSortMaterialsByRarity } from '../../src/fgaa/ai/materialStripCore';
 import { renderSafeMarkdownHtml } from '../../src/fgaa/ai/safeMarkdownCore';
 import { validateFga } from '../../src/fgaa/battleLibrary';
@@ -476,4 +480,112 @@ test('resolveAndSortMaterialsByRarity sorts gold -> silver -> bronze -> common a
     sorted.map((s) => `${s.name}:${s.rarityTier}`),
     ['混沌之爪:gold', '蛮神心脏:gold', '世界树之种:silver', '凶骨:bronze'],
   );
+});
+
+test('resolvePartyWidgetQuestRefCore aborts stalled catalog lookups within timeout and falls back cleanly', async () => {
+  const { resolvePartyWidgetQuestRefCore, PARTY_WIDGET_CATALOG_TIMEOUT_MS } = await import(
+    '../../src/fgaa/ai/aiRichWidgetsCore.ts'
+  );
+  assert.ok(PARTY_WIDGET_CATALOG_TIMEOUT_MS > 0 && PARTY_WIDGET_CATALOG_TIMEOUT_MS <= 3000);
+
+  // 1. Explicit questId + stalled catalog lookup -> aborts signal and falls back to phase 1
+  let abortedForId = false;
+  const startedAt = Date.now();
+  const fallbackRef = await resolvePartyWidgetQuestRefCore(
+    { questId: 94095012, questName: '安条克击退战 90++' },
+    'cn',
+    (_query, signal) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener(
+          'abort',
+          () => {
+            abortedForId = true;
+            reject(new DOMException('Aborted', 'AbortError'));
+          },
+          { once: true },
+        );
+      }),
+    40,
+  );
+  assert.equal(abortedForId, true, 'timeout must abort underlying catalog lookup signal');
+  assert.ok(Date.now() - startedAt < 1000, 'fallback must resolve promptly after timeout');
+  assert.deepEqual(fallbackRef, {
+    questId: 94095012,
+    phase: 1,
+    enemyHash: null,
+    questName: '安条克击退战 90++',
+  });
+
+  // 2. Quest name only + stalled lookup -> aborts signal and returns null without hanging
+  let abortedForName = false;
+  const nameRef = await resolvePartyWidgetQuestRefCore(
+    { questName: '冬木 X-C' },
+    'cn',
+    (_query, signal) =>
+      new Promise(() => {
+        signal?.addEventListener(
+          'abort',
+          () => {
+            abortedForName = true;
+          },
+          { once: true },
+        );
+      }),
+    40,
+  );
+  assert.equal(abortedForName, true);
+  assert.equal(nameRef, null);
+
+  // 3. Fast catalog response -> preserves resolved phase from catalog
+  const resolved = await resolvePartyWidgetQuestRefCore(
+    { questId: 94095012, questName: '安条克击退战 90++' },
+    'cn',
+    async () => ({
+      entries: [
+        {
+          id: 94095012,
+          name: '安条克击退战 90++',
+          originalName: '安条克击退战 90++',
+          aliases: [],
+          phases: [1, 2, 3],
+          phasesWithEnemies: [1, 3],
+        },
+      ],
+    }),
+    500,
+  );
+  assert.deepEqual(resolved, {
+    questId: 94095012,
+    phase: 3,
+    enemyHash: null,
+    questName: '安条克击退战 90++',
+  });
+});
+
+test('formatEntityMarkdownLink formats valid fgaa:// entity links and escapes brackets', () => {
+  assert.equal(
+    formatEntityMarkdownLink('servant', 504500, '阿尔托莉雅·卡斯特'),
+    '[阿尔托莉雅·卡斯特](fgaa://servant/504500)',
+  );
+  assert.equal(
+    formatEntityMarkdownLink('craftEssence', 48, '黑之圣杯'),
+    '[黑之圣杯](fgaa://ce/48)',
+  );
+  assert.equal(
+    formatEntityMarkdownLink('item', 6516, '凶骨'),
+    '[凶骨](fgaa://item/6516)',
+  );
+  assert.equal(
+    formatEntityMarkdownLink('mysticCode', 100, '决战用迦勒底制服'),
+    '[决战用迦勒底制服](fgaa://mc/100)',
+  );
+  assert.equal(
+    formatEntityMarkdownLink('commandCode', 840001, '白蔷薇的新娘'),
+    '[白蔷薇的新娘](fgaa://cc/840001)',
+  );
+  assert.equal(
+    formatEntityMarkdownLink('servant', 100100, '阿尔托莉雅[Alter]'),
+    '[阿尔托莉雅〔Alter〕](fgaa://servant/100100)',
+  );
+  assert.equal(formatEntityMarkdownLink('quest', 94095012, '90++'), null);
 });

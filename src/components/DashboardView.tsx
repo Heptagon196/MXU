@@ -15,9 +15,7 @@ import {
   CheckCircle,
   Loader2,
   StopCircle,
-  AlignLeft,
-  AlignCenter,
-  AlignRight,
+  SlidersHorizontal,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -857,16 +855,44 @@ function InstanceCard({
 
 export function DashboardView({
   automationVisible = true,
+  defaultViewOptionsOpenForTest = false,
 }: {
   automationVisible?: boolean;
+  defaultViewOptionsOpenForTest?: boolean;
 } = {}) {
   const { t } = useTranslation();
   const { instances, activeInstanceId, openInstance } = useAppStore();
 
-  // 实例网格对齐方式：left / center / right
-  const [align, setAlign] = useState<'left' | 'center' | 'right'>('center');
   // 实例网格缩放
   const [zoom, setZoom] = useState(1);
+  const [viewOptionsOpen, setViewOptionsOpen] = useState(defaultViewOptionsOpenForTest);
+  const viewOptionsContainerRef = useRef<HTMLDivElement>(null);
+  const viewOptionsTriggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!viewOptionsOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        viewOptionsContainerRef.current &&
+        !viewOptionsContainerRef.current.contains(event.target as Node)
+      ) {
+        setViewOptionsOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setViewOptionsOpen(false);
+        viewOptionsTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [viewOptionsOpen]);
 
   const handleZoom = (delta: number) => {
     setZoom((prev) => {
@@ -877,107 +903,116 @@ export function DashboardView({
 
   return (
     <div className="h-full flex flex-col bg-bg-primary overflow-hidden">
-      {/* 中控台标题和视图工具 */}
+      {/* 中控台标题和右上角视图选项 */}
       <header className="dashboard-heading">
-        <div className="flex items-center gap-3">
-          <LayoutGrid className="w-5 h-5 text-accent" />
-          <h1 className="text-xl font-semibold tracking-tight text-text-primary">
+        <div className="flex items-center gap-3 min-w-0">
+          <LayoutGrid className="w-5 h-5 text-accent shrink-0" />
+          <h1 className="text-xl font-semibold tracking-tight text-text-primary truncate">
             {t('dashboard.title')}
           </h1>
-          <span className="text-sm text-text-secondary tabular-nums">
+          <span className="text-sm text-text-secondary tabular-nums shrink-0">
             {instances.length} {t('dashboard.instances')}
           </span>
         </div>
 
-        {/* 排列和缩放 */}
-        <div className="flex items-center flex-wrap gap-2">
-          {/* 对齐方式切换 */}
-          <div className="flex items-center gap-1 bg-bg-tertiary rounded-md px-1.5 py-1">
-            <button
-              type="button"
-              aria-pressed={align === 'left'}
-              onClick={() => setAlign('left')}
-              className={clsx(
-                'p-1.5 rounded-md text-xs flex items-center justify-center',
-                align === 'left'
-                  ? 'bg-bg-secondary text-text-primary shadow-sm'
-                  : 'text-text-secondary hover:bg-bg-hover',
-              )}
-              title={t('dashboard.alignLeft')}
-            >
-              <AlignLeft className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              aria-pressed={align === 'center'}
-              onClick={() => setAlign('center')}
-              className={clsx(
-                'p-1.5 rounded-md text-xs flex items-center justify-center',
-                align === 'center'
-                  ? 'bg-bg-secondary text-text-primary shadow-sm'
-                  : 'text-text-secondary hover:bg-bg-hover',
-              )}
-              title={t('dashboard.alignCenter')}
-            >
-              <AlignCenter className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              aria-pressed={align === 'right'}
-              onClick={() => setAlign('right')}
-              className={clsx(
-                'p-1.5 rounded-md text-xs flex items-center justify-center',
-                align === 'right'
-                  ? 'bg-bg-secondary text-text-primary shadow-sm'
-                  : 'text-text-secondary hover:bg-bg-hover',
-              )}
-              title={t('dashboard.alignRight')}
-            >
-              <AlignRight className="w-4 h-4" />
-            </button>
-          </div>
+        {/* 右上角视图选项弹出菜单（收敛缩放与预览帧率） */}
+        <div ref={viewOptionsContainerRef} className="relative shrink-0">
+          <button
+            ref={viewOptionsTriggerRef}
+            type="button"
+            data-testid="dashboard-view-options-btn"
+            aria-haspopup="dialog"
+            aria-expanded={viewOptionsOpen}
+            aria-controls="dashboard-view-options-popover"
+            onClick={() => setViewOptionsOpen((prev) => !prev)}
+            className={clsx(
+              'inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+              viewOptionsOpen
+                ? 'border-accent/50 bg-accent/12 text-accent'
+                : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover',
+            )}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{t('dashboard.viewOptions')}</span>
+            {zoom !== 1 && (
+              <span className="rounded-full bg-bg-tertiary px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-text-secondary">
+                {Math.round(zoom * 100)}%
+              </span>
+            )}
+          </button>
 
-          {/* 缩放调整 */}
-          <div className="flex items-center gap-1 bg-bg-tertiary rounded-md px-1.5 py-1">
-            <button
-              type="button"
-              onClick={() => handleZoom(-0.1)}
-              className="p-1.5 rounded-md text-xs flex items-center justify-center text-text-secondary hover:bg-bg-hover"
-              title={t('dashboard.zoomOut')}
+          {viewOptionsOpen && (
+            <div
+              id="dashboard-view-options-popover"
+              role="dialog"
+              aria-label={t('dashboard.viewOptions')}
+              data-testid="dashboard-view-options-popover"
+              className="mxu-overlay-surface absolute right-0 top-full z-20 mt-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-bg-secondary p-3.5 shadow-lg space-y-3.5"
             >
-              <ZoomOut className="w-4 h-4" />
-            </button>
-            <span className="px-1 text-xs text-text-secondary w-10 text-center select-none">
-              {Math.round(zoom * 100)}%
-            </span>
-            <button
-              type="button"
-              onClick={() => handleZoom(0.1)}
-              className="p-1.5 rounded-md text-xs flex items-center justify-center text-text-secondary hover:bg-bg-hover"
-              title={t('dashboard.zoomIn')}
-            >
-              <ZoomIn className="w-4 h-4" />
-            </button>
-          </div>
+              {/* 缩放调整 */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-text-secondary">
+                    {t('dashboard.zoomLabel')}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {zoom !== 1 && (
+                      <button
+                        type="button"
+                        data-testid="dashboard-zoom-reset-btn"
+                        onClick={() => setZoom(1)}
+                        className="rounded-md px-1.5 py-1 text-[11px] font-medium text-accent hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        {t('dashboard.zoomReset')}
+                      </button>
+                    )}
+                    <div className="flex items-center gap-1 rounded-md bg-bg-tertiary px-1 py-0.5">
+                      <button
+                        type="button"
+                        data-testid="dashboard-zoom-out-btn"
+                        aria-label={t('dashboard.zoomOut')}
+                        title={t('dashboard.zoomOut')}
+                        onClick={() => handleZoom(-0.1)}
+                        className="flex items-center justify-center rounded-md p-1 text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                      <span
+                        data-testid="dashboard-zoom-value"
+                        className="w-10 select-none text-center font-mono text-xs tabular-nums text-text-primary"
+                      >
+                        {Math.round(zoom * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="dashboard-zoom-in-btn"
+                        aria-label={t('dashboard.zoomIn')}
+                        title={t('dashboard.zoomIn')}
+                        onClick={() => handleZoom(0.1)}
+                        className="flex items-center justify-center rounded-md p-1 text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t border-border/70 pt-3">
+                <FrameRateSelector compact />
+              </div>
+            </div>
+          )}
         </div>
-
-        <FrameRateSelector compact />
       </header>
-      {/* 实例网格 */}
+      {/* 实例网格（统一居中自适应） */}
       <div className="flex-1 min-h-0 overflow-auto p-3 sm:p-5 lg:p-6">
         {instances.length === 0 ? (
           <div className="h-full flex items-center justify-center text-text-muted">
             <p>{t('dashboard.noInstances')}</p>
           </div>
         ) : (
-          <div
-            className={clsx(
-              'w-full flex',
-              align === 'left' && 'justify-start',
-              align === 'center' && 'justify-center',
-              align === 'right' && 'justify-end',
-            )}
-          >
+          <div className="w-full flex justify-center">
             <div
               className={clsx(
                 'grid w-full gap-4',
@@ -992,8 +1027,7 @@ export function DashboardView({
               style={
                 {
                   transform: `scale(${zoom})`,
-                  transformOrigin:
-                    align === 'left' ? 'top left' : align === 'right' ? 'top right' : 'top center',
+                  transformOrigin: 'top center',
                 } as CSSProperties
               }
             >

@@ -15,7 +15,6 @@ import { updatesEnUS } from './en-US/updates';
 import { stressTestEnUS } from './en-US/stressTest';
 import { telemetryEnUS } from './en-US/telemetry';
 import { agentConsoleEnUS } from './en-US/agentConsole';
-import { navigationEnUS } from './en-US/navigation';
 
 const bundles: readonly Record<string, unknown>[] = [
   base,
@@ -35,7 +34,6 @@ const bundles: readonly Record<string, unknown>[] = [
   stressTestEnUS,
   telemetryEnUS,
   agentConsoleEnUS,
-  navigationEnUS,
 ];
 
 export default bundles;

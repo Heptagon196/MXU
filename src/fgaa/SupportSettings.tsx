@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { SwitchInput } from '@/components/FormControls';
+import clsx from 'clsx';
 import { useTranslation } from 'react-i18next';
-import { Crown, CreditCard, Users } from 'lucide-react';
+import { Crown, CreditCard, Info, Users } from 'lucide-react';
 import type { FgaConfig } from './battleLibrary';
 import { ConfigSubpage } from './ConfigSubpage';
 import './battlePreferences.css';
@@ -21,6 +22,20 @@ const classes = [
   'Extra',
   'Mix',
 ];
+
+function LegacyPositioningNotice() {
+  const { t } = useTranslation('fgaa');
+  return (
+    <div
+      role="note"
+      data-testid="legacy-support-positioning-notice"
+      className="mx-4 mt-3 flex items-start gap-2 rounded-xl border border-border bg-bg-primary/80 px-3 py-2 text-xs text-text-secondary"
+    >
+      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+      <span className="min-w-0 break-words">{t('supportLegacy.positioningNotice')}</span>
+    </div>
+  );
+}
 
 function PreferenceChoice({
   data,
@@ -100,13 +115,21 @@ function References({ data, onChanged, field }: Props & { field: string }) {
   );
 }
 
-function PreferredSupport({ data, onChanged, onClose }: Props & { onClose(): void }) {
+export function PreferredSupport({ data, onChanged, onClose }: Props & { onClose(): void }) {
   const { t } = useTranslation('fgaa');
   const props = { data, onChanged };
   const servants = (data.support_pref_servant_list ?? []) as string[];
   const ces = (data.support_pref_ce_list ?? []) as string[];
   return (
     <ConfigSubpage title={t('settings.preferred')} onClose={onClose}>
+      <div
+        role="note"
+        data-testid="legacy-preferred-positioning-notice"
+        className="mx-auto mb-3 flex max-w-[900px] items-start gap-2 rounded-xl border border-border bg-bg-secondary px-3.5 py-2.5 text-xs text-text-secondary"
+      >
+        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+        <span className="min-w-0 break-words">{t('supportLegacy.positioningNotice')}</span>
+      </div>
       <section className="fga-config-card fga-support-card">
         <h2>{t('settings.support_pref_servant_list')}</h2>
         <References {...props} field="support_pref_servant_list" />
@@ -114,24 +137,38 @@ function PreferredSupport({ data, onChanged, onClose }: Props & { onClose(): voi
           <>
             <PreferenceSwitch {...props} field="support_max_ascended" />
             <PreferenceSwitch {...props} field="support_grand_servant" />
-            <div className="fga-support-skills">
-              <span>{t('settings.maxSkills')}</span>
-              {[1, 2, 3].map((index) => (
-                <button
-                  type="button"
-                  key={index}
-                  aria-label={t(`settings.support_skill_max_${index}`)}
-                  aria-pressed={data[`support_skill_max_${index}`] === true}
-                  onClick={() =>
-                    onChanged({
-                      [`support_skill_max_${index}`]:
-                        data[`support_skill_max_${index}`] !== true,
-                    })
-                  }
-                >
-                  {data[`support_skill_max_${index}`] === true ? '10' : 'x'}
-                </button>
-              ))}
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
+              data-testid="support-max-skills-group"
+            >
+              <span className="text-text-primary">{t('settings.maxSkills')}</span>
+              <div className="flex items-center gap-2">
+                {[1, 2, 3].map((index) => {
+                  const pressed = data[`support_skill_max_${index}`] === true;
+                  return (
+                    <button
+                      type="button"
+                      key={index}
+                      data-testid={`support-skill-max-${index}`}
+                      aria-label={t(`settings.support_skill_max_${index}`)}
+                      aria-pressed={pressed}
+                      onClick={() =>
+                        onChanged({
+                          [`support_skill_max_${index}`]: !pressed,
+                        })
+                      }
+                      className={clsx(
+                        'inline-flex min-h-[36px] min-w-[54px] items-center justify-center rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                        pressed
+                          ? 'accent-action'
+                          : 'border border-border bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+                      )}
+                    >
+                      {t('supportLegacy.skillShort', { index })}: {pressed ? '10' : '×'}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </>
         )}
@@ -184,24 +221,44 @@ export function SupportSettings({ data, onChanged }: Props) {
     <>
       <section className="fga-config-card fga-support-card" aria-label={t('settings.support')}>
         <h2>{t('settings.support')}</h2>
+        <LegacyPositioningNotice />
         <div
-          className="fga-support-classes"
+          className="fga-support-classes !gap-1.5 !justify-start sm:!justify-between"
           role="group"
           aria-label={t('settings.autoskill_support_class')}
         >
-          {classes.map((item) => (
-            <button
-              type="button"
-              key={item}
-              aria-label={t(`settings.options.${item}`)}
-              aria-pressed={selectedClass === item}
-              onClick={() =>
-                onChanged({ autoskill_support_class: selectedClass === item ? 'None' : item })
-              }
-            >
-              <img src={`/fga/support/${item.toLowerCase()}.png`} alt="" />
-            </button>
-          ))}
+          {classes.map((item) => {
+            const label = t(`settings.options.${item}`);
+            const pressed = selectedClass === item;
+            return (
+              <button
+                type="button"
+                key={item}
+                data-testid={`support-class-btn-${item}`}
+                aria-label={label}
+                title={label}
+                aria-pressed={pressed}
+                onClick={() =>
+                  onChanged({ autoskill_support_class: pressed ? 'None' : item })
+                }
+                className={clsx(
+                  '!flex !flex-none !w-auto !h-auto min-w-[44px] min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-lg border px-1.5 py-1 transition-colors',
+                  pressed
+                    ? '!opacity-100 border-accent bg-accent/12 text-accent'
+                    : 'border-transparent bg-bg-primary/60 text-text-secondary hover:!opacity-90 hover:bg-bg-hover',
+                )}
+              >
+                <img
+                  src={`/fga/support/${item.toLowerCase()}.png`}
+                  alt=""
+                  className="!h-5 !w-5 object-contain"
+                />
+                <span className="text-[11px] font-medium leading-tight whitespace-nowrap">
+                  {label}
+                </span>
+              </button>
+            );
+          })}
         </div>
         {!['None', ...classes].includes(selectedClass) && (
           <p className="fga-config-value">{t('unknownParty', { value: selectedClass })}</p>
@@ -253,10 +310,13 @@ export function SupportSettings({ data, onChanged }: Props) {
               <span className="fga-support-summary">
                 <Crown size={20} />
                 <span>{summary('support_pref_servant_list')}</span>
-                <span>
+                <span className="font-mono text-xs">
                   {[1, 2, 3]
-                    .map((index) => (data[`support_skill_max_${index}`] === true ? '10' : 'x'))
-                    .join('/')}
+                    .map(
+                      (index) =>
+                        `${t('supportLegacy.skillShort', { index })}:${data[`support_skill_max_${index}`] === true ? '10' : '×'}`,
+                    )
+                    .join(' / ')}
                 </span>
               </span>
               <span className="fga-support-summary">

@@ -9,28 +9,93 @@ import {
 import { getStartupBootId, markStartup, recordChaldeaMetric } from './startupMetrics';
 import { useChaldeaDataStore } from './chaldea/chaldeaDataStore';
 
-export const chaldeaGroups = {
-  updates: [
-    'autoUpdateData',
-    'updateDataBeforeStart',
-    'checkDataHash',
-    'forceOnline',
-    'alertUploadUserData',
-  ],
-  mirrors: ['api', 'worker', 'data', 'atlasApi', 'atlasAsset'],
-  filters: ['autoResetFilter'],
-  interaction: ['enableMouseDrag', 'globalSelection', 'forceEdgeSwipePopGesture'],
+export const chaldeaDefaults = {
+  autoUpdateData: true,
+  updateDataBeforeStart: true,
+  checkDataHash: true,
+  forceOnline: false,
+  alertUploadUserData: false,
+  api: true,
+  worker: true,
+  data: true,
+  atlasApi: true,
+  atlasAsset: true,
+  autoResetFilter: false,
+  enableMouseDrag: true,
+  globalSelection: true,
+  forceEdgeSwipePopGesture: false,
 } as const;
-export type ChaldeaKey = (typeof chaldeaGroups)[keyof typeof chaldeaGroups][number];
+
+export type ChaldeaKey = keyof typeof chaldeaDefaults;
 export type ChaldeaSettings = Record<ChaldeaKey, boolean>;
-const keys = Object.values(chaldeaGroups).flat();
+export const chaldeaKeys = Object.keys(chaldeaDefaults) as ChaldeaKey[];
+
+/**
+ * Active mirror settings actually consumed by the native Rust backend
+ * (`chaldea_data.rs`, `atlas_cache.rs`, `chaldea_account.rs`).
+ */
+export const chaldeaMirrorKeys = [
+  'data',
+  'atlasApi',
+  'atlasAsset',
+  'api',
+] as const satisfies readonly ChaldeaKey[];
+export type ChaldeaMirrorKey = (typeof chaldeaMirrorKeys)[number];
+
+/**
+ * Legacy Flutter-era keys kept in JSON defaults, wire validation, and WebDAV sync
+ * for backwards compatibility, but hidden from the user-facing Chaldea Settings UI
+ * because the native engine no longer reads them.
+ */
+export const hiddenChaldeaKeys = [
+  'autoUpdateData',
+  'updateDataBeforeStart',
+  'checkDataHash',
+  'forceOnline',
+  'alertUploadUserData',
+  'worker',
+  'autoResetFilter',
+  'enableMouseDrag',
+  'globalSelection',
+  'forceEdgeSwipePopGesture',
+] as const satisfies readonly ChaldeaKey[];
+
+/** User-facing Chaldea settings groups (also consumed by settings search indexing). */
+export const chaldeaGroups = {
+  mirrors: chaldeaMirrorKeys,
+} as const;
+
+export type ChaldeaMirrorSummary = {
+  enabledCount: number;
+  totalCount: number;
+  mode: 'all' | 'partial' | 'none';
+};
+
+export function getChaldeaMirrorSummary(values: ChaldeaSettings): ChaldeaMirrorSummary {
+  const totalCount = chaldeaMirrorKeys.length;
+  const enabledCount = chaldeaMirrorKeys.filter((key) => values[key]).length;
+  const mode = enabledCount === totalCount ? 'all' : enabledCount === 0 ? 'none' : 'partial';
+  return { enabledCount, totalCount, mode };
+}
+
+export function setAllChaldeaMirrors(
+  values: ChaldeaSettings,
+  enabled: boolean,
+): ChaldeaSettings {
+  const next = { ...values };
+  for (const key of chaldeaMirrorKeys) {
+    next[key] = enabled;
+  }
+  return next;
+}
+
 export function validateChaldeaSettings(value: unknown): ChaldeaSettings {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('Invalid settings');
   const data = value as Record<string, unknown>;
   if (
-    Object.keys(data).length !== keys.length ||
-    keys.some((key) => typeof data[key] !== 'boolean')
+    Object.keys(data).length !== chaldeaKeys.length ||
+    chaldeaKeys.some((key) => typeof data[key] !== 'boolean')
   )
     throw new Error('Invalid settings');
   return data as ChaldeaSettings;

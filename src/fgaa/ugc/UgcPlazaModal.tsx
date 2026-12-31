@@ -1,20 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   ArrowUpDown,
   CheckCircle2,
-  CloudOff,
-  Compass,
   Copy,
   Download,
   ExternalLink,
+  Filter,
   GitBranch,
   Link2,
   Loader2,
   Lock,
+  MoreHorizontal,
   Play,
-  RotateCcw,
   Search,
   Send,
   ShieldAlert,
@@ -30,6 +29,7 @@ import {
   formInputClass,
   primaryButtonClass,
 } from '@/components/FormControls';
+import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/Modal';
 import { SelectInput } from '@/components/ui/SelectInput';
 import { useAppStore } from '@/stores/appStore';
 import { validateFga, type BattleEntry, type FgaConfig } from '../battleLibrary';
@@ -127,27 +127,51 @@ import {
   type ServantLocalizationPack,
 } from '../chaldea/localization/types';
 import { useWikiLocalizationStore } from '../chaldea/localization/useWikiLocalizationStore';
-import { NavigationVerificationBadge } from '../navigation/NavigationVerificationBadge';
-import { useNavigationCatalogStore } from '../navigation/navigationCatalogStore';
-import {
-  ugcNavCollectionInspect,
-  ugcNavPackInstallFromDiscussion,
-  ugcNavPackPublishFile,
-} from '../navigation/navigationPackBridge';
-import {
-  HOST_NAV_PACK_CAPABILITY_VERSION,
-  isEventWindowExpired,
-  type NavPackInstallResult,
-  type OnlineNavigationPackMeta,
-} from '../navigation/types';
 
 const UGC_REGION_OPTIONS: ReadonlyArray<'ALL' | UgcRegion> = ['ALL', 'cn', 'jp', 'na', 'tw', 'kr'];
 const PLAZA_SORT_MODES: ReadonlyArray<PlazaSortMode> = [
-  'default',
   'box_smart',
+  'default',
   'stability',
   'efficiency',
 ];
+
+/** Hides the community source dropdown when only the built-in official source is active. */
+export function shouldShowSourceSelector(
+  sources: ReadonlyArray<{ id: string; enabled?: boolean }>,
+): boolean {
+  const active = sources.filter((s) => s.enabled !== false);
+  if (active.length > 1) return true;
+  if (active.length === 1 && active[0].id !== 'official') return true;
+  return false;
+}
+
+/** Defaults party plaza sorting to "My Box First" when a local Box snapshot exists. */
+export function resolveDefaultPlazaSortMode(hasLocalBox: boolean): PlazaSortMode {
+  return hasLocalBox ? 'box_smart' : 'default';
+}
+
+/** Counts active secondary filters stored inside the plaza Filter sheet modal. */
+export function countActivePlazaFilters(params: {
+  kind: UgcDiscussionKind;
+  plazaFilters?: PlazaFilterOptions;
+  mineOnly?: boolean;
+  isLoggedIn?: boolean;
+  locModuleFilter?: LocalizationModule | null;
+}): number {
+  let count = 0;
+  if (params.isLoggedIn && params.mineOnly) count += 1;
+  if (params.kind === 'party' && params.plazaFilters) {
+    if (params.plazaFilters.minPassRate95) count += 1;
+    if (params.plazaFilters.excludeCritLuck) count += 1;
+    if (params.plazaFilters.excludeMismatch) count += 1;
+    if (params.plazaFilters.hideWaivedUnverified) count += 1;
+  }
+  if (params.kind === 'localization' && params.locModuleFilter) {
+    count += 1;
+  }
+  return count;
+}
 
 function formatCompactPercent(rate: number | null | undefined): string {
   if (typeof rate !== 'number' || !Number.isFinite(rate)) return '—';
@@ -218,9 +242,7 @@ export interface UgcPlazaModalProps {
   embedded?: boolean;
   initialTab?: 'browse' | 'publish';
   initialQuery?: string;
-  initialQuestKey?: string | null;
   initialRegion?: UgcRegion | null;
-  initialPublishNavFilePath?: string | null;
   initialShareParty?: BattleEntry | null;
   initialShareCollection?: BattleCollectionRecord | null;
   onClose(): void;
@@ -234,10 +256,6 @@ export interface UgcPlazaModalProps {
   onSubscribeLocalizationRepo?(repoRef: GitHubRepoRef, discussionUrl: string): void;
   /** Called after a single-servant localization pack is installed from the plaza. */
   onInstalledLocalizationPack?(svtId: number): void;
-  /** Called after a `.fgaanav` navigation pack is installed from the plaza via the unified installer. */
-  onInstalledNavigationPack?(result: NavPackInstallResult): void;
-  /** Called when a GitHub navigation pack collection repo post is selected for inspection/subscription. */
-  onSubscribeNavigationRepo?(repoRef: GitHubRepoRef, discussionUrl: string): void;
 }
 
 export { buildUgcPartyAdaptPrompt };
@@ -391,9 +409,7 @@ export function UgcPlazaModal({
   embedded = false,
   initialTab = 'browse',
   initialQuery = '',
-  initialQuestKey = null,
   initialRegion = null,
-  initialPublishNavFilePath = null,
   initialShareParty = null,
   initialShareCollection = null,
   onClose,
@@ -402,8 +418,6 @@ export function UgcPlazaModal({
   onInspectSkillRepo,
   onSubscribeLocalizationRepo,
   onInstalledLocalizationPack,
-  onInstalledNavigationPack,
-  onSubscribeNavigationRepo,
 }: UgcPlazaModalProps) {
   const { t } = useTranslation('fgaa');
   const battleEntries = useBattleStore((s) => s.library.entries);
@@ -445,6 +459,7 @@ export function UgcPlazaModal({
 
   // Local Smart Sort & Filter State (Browse tab, party plaza)
   const [sortMode, setSortMode] = useState<PlazaSortMode>('default');
+  const userSelectedSortRef = useRef(false);
   const [plazaFilters, setPlazaFilters] = useState<PlazaFilterOptions>({
     minPassRate95: false,
     excludeCritLuck: false,
@@ -452,24 +467,21 @@ export function UgcPlazaModal({
     hideWaivedUnverified: false,
   });
 
+  // Progressive-disclosure menus & sheet modals
+  const [filterModalOpen, setFilterModalOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const [importUrlModalOpen, setImportUrlModalOpen] = useState(false);
+
   // Detail verification state
   const [verifyingDetail, setVerifyingDetail] = useState(false);
   const [verifyDetailError, setVerifyDetailError] = useState<string | null>(null);
 
   // Browse state
-  const [query, setQuery] = useState(initialQuery || initialQuestKey || '');
+  const [query, setQuery] = useState(initialQuery);
   const [regionFilter, setRegionFilter] = useState<'ALL' | UgcRegion>(initialRegion ?? 'ALL');
   const [locTypeFilter, setLocTypeFilter] = useState<'all' | 'single_pack' | 'repo'>('all');
   const [locModuleFilter, setLocModuleFilter] = useState<LocalizationModule | null>(null);
-  // Navigation Pack browse filters (Milestone 4)
-  const [navQuestKeyFilter, setNavQuestKeyFilter] = useState(initialQuestKey ?? '');
-  const [navStartFilter, setNavStartFilter] = useState<'all' | 'terminal' | 'map' | 'quest_list'>('all');
-  const [navCompatibleOnly, setNavCompatibleOnly] = useState(false);
-  const [navHideExpired, setNavHideExpired] = useState(false);
-  const [navPublishFilePath, setNavPublishFilePath] = useState(initialPublishNavFilePath ?? '');
-  const navCanRollback = useNavigationCatalogStore((s) => Boolean(s.snapshot?.canRollback));
-  const navRollback = useNavigationCatalogStore((s) => s.rollback);
-  const navApplySnapshot = useNavigationCatalogStore((s) => s.applySnapshot);
   const [mineOnly, setMineOnly] = useState(false);
   const [directUrl, setDirectUrl] = useState('');
   const [listMode, setListMode] = useState<'graphql' | 'public_html' | null>(null);
@@ -494,10 +506,7 @@ export function UgcPlazaModal({
     | 'single_skill'
     | 'skill_repo'
     | 'localization_repo'
-    | 'navigation_pack_file'
-    | 'navigation_pack_repo'
   >(() => {
-    if (kind === 'navigation') return 'navigation_pack_file';
     if (kind === 'localization') return 'localization_repo';
     if (kind === 'skill') return 'single_skill';
     if (initialShareCollection) {
@@ -576,6 +585,47 @@ export function UgcPlazaModal({
     [localAccountSnapshot],
   );
 
+  // Automatically default party sorting to "My Box First" whenever a local Box snapshot exists
+  useEffect(() => {
+    if (kind !== 'party' || userSelectedSortRef.current) return;
+    setSortMode(resolveDefaultPlazaSortMode(hasLocalBox));
+  }, [kind, hasLocalBox]);
+
+  // Close top-right More menu on outside click or Escape
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(event.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setMoreMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreMenuOpen]);
+
+  const isLoggedIn = Boolean(tokenStatus.configured && tokenStatus.enabled);
+  const showSourceDropdown = shouldShowSourceSelector(enabledSources);
+  const activeFilterCount = countActivePlazaFilters({
+    kind,
+    plazaFilters,
+    mineOnly,
+    isLoggedIn,
+    locModuleFilter,
+  });
+  const hasFilterSheetOptions =
+    kind === 'party' || kind === 'localization' || isLoggedIn;
+
   const visibleItems = useMemo(() => {
     if (kind === 'party') {
       return items.filter((item) => matchesUgcRegionFilter(item, regionFilter));
@@ -585,33 +635,6 @@ export function UgcPlazaModal({
         matchesLocalizationFilters(item, locTypeFilter, locModuleFilter),
       );
     }
-    if (kind === 'navigation') {
-      const targetQk = navQuestKeyFilter.trim().toUpperCase();
-      return items.filter((item) => {
-        if (!matchesUgcRegionFilter(item, regionFilter)) return false;
-        const meta =
-          item.meta && typeof item.meta === 'object'
-            ? (item.meta as Partial<OnlineNavigationPackMeta>)
-            : null;
-        if (targetQk) {
-          const keys = Array.isArray(meta?.questKeys) ? meta!.questKeys : [];
-          const matchesMeta = keys.some((k) => k.toUpperCase() === targetQk || k.toUpperCase().includes(targetQk));
-          const matchesTitle = item.title.toUpperCase().includes(targetQk);
-          if (!matchesMeta && !matchesTitle) return false;
-        }
-        if (navCompatibleOnly && meta && typeof meta.minHostCapabilityVersion === 'number') {
-          if (meta.minHostCapabilityVersion > HOST_NAV_PACK_CAPABILITY_VERSION) return false;
-        }
-        if (navHideExpired && meta?.eventWindow && isEventWindowExpired(meta.eventWindow)) {
-          return false;
-        }
-        if (navStartFilter !== 'all' && meta?.verifiedStartsByQuest) {
-          const allStarts = Object.values(meta.verifiedStartsByQuest).flat();
-          if (!allStarts.includes(navStartFilter)) return false;
-        }
-        return true;
-      });
-    }
     return items;
   }, [
     items,
@@ -619,10 +642,6 @@ export function UgcPlazaModal({
     regionFilter,
     locTypeFilter,
     locModuleFilter,
-    navQuestKeyFilter,
-    navStartFilter,
-    navCompatibleOnly,
-    navHideExpired,
   ]);
 
   const rankedPartyItems = useMemo(() => {
@@ -734,6 +753,7 @@ export function UgcPlazaModal({
     try {
       const loaded = await ugcLoadDiscussionByUrl({ kind, url: trimmed });
       setSelectedDetail(loaded);
+      setImportUrlModalOpen(false);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -937,31 +957,6 @@ export function UgcPlazaModal({
           );
           return;
         }
-      } else if (kind === 'navigation') {
-        if (selectedDetail.isSubscribable && selectedDetail.repoRef) {
-          onSubscribeNavigationRepo?.(selectedDetail.repoRef, selectedDetail.url);
-          onClose();
-          return;
-        }
-        const installRes = await ugcNavPackInstallFromDiscussion(
-          sourceId,
-          selectedDetail.number,
-          selectedDetail.id,
-        );
-        if (installRes.catalog) {
-          navApplySnapshot(installRes.catalog);
-        }
-        if (installRes.status === 'rejected') {
-          setErrorMessage(installRes.message || t('nav.settings.installRejected'));
-          return;
-        }
-        const installedMsg = t('nav.ugc.installedFromPlaza', {
-          pack: installRes.packId || selectedDetail.title,
-        });
-        setStatusMessage(installedMsg);
-        toast.success(installedMsg);
-        onInstalledNavigationPack?.(installRes);
-        return;
       } else {
         if (selectedDetail.isSubscribable && selectedDetail.repoRef) {
           onInspectSkillRepo?.(selectedDetail.repoRef, selectedDetail.url);
@@ -1155,25 +1150,6 @@ export function UgcPlazaModal({
     setInspectingPublishRepo(true);
     setErrorMessage(null);
     try {
-      if (publishMode === 'navigation_pack_repo') {
-        const navInspect = await ugcNavCollectionInspect(publishRepoUrl.trim());
-        setPublishRepoInspect({
-          repoRef: navInspect.repoRef,
-          resolvedRef: navInspect.resolvedRef,
-          commitSha: navInspect.commitSha,
-          treeSha: '',
-          subtreeFingerprint: '',
-          detectedKind: 'navigation_pack_collection',
-          collectionSummary: null,
-          skillItems: [],
-          navigationCollectionIndex: navInspect.index,
-          warnings: [],
-        });
-        if (!publishTitle.trim()) {
-          setPublishTitle(`[NavPack] ${navInspect.index.name}`);
-        }
-        return;
-      }
       const res = await ugcInspectGitHubRepo({
         url: publishRepoUrl.trim(),
         expectedKind:
@@ -1379,46 +1355,6 @@ export function UgcPlazaModal({
       };
     }
 
-    if (publishMode === 'navigation_pack_repo') {
-      if (!publishRepoInspect?.navigationCollectionIndex) {
-        throw new Error(t('nav.ugc.errInspectNavRepo'));
-      }
-      const idx = publishRepoInspect.navigationCollectionIndex;
-      const meta = {
-        schemaVersion: 1,
-        kind: 'fgaa.navigationPack',
-        packId: idx.collectionId,
-        packVersion: '1.0.0',
-        packSha256: '',
-        byteLength: 0,
-        displayName: idx.name,
-        description: publishIntro.trim() || idx.description,
-        region: (idx.packs[0]?.region as UgcRegion) || 'cn',
-        locale: idx.packs[0]?.locale || 'zh-CN',
-        scopeKind: 'chapter',
-        minHostCapabilityVersion: idx.minHostCapabilityVersion,
-        questKeys: Object.keys(idx.byQuestKey),
-        verifiedStartsByQuest: Object.fromEntries(
-          idx.packs.flatMap((p) => Object.entries(p.verifiedStartsByQuest)),
-        ),
-        verificationTier: 'rules_replayed',
-        eventWindow: null,
-        tags,
-        isRepoSubscription: true,
-        createdAt: now,
-        updatedAt: now,
-      };
-      return {
-        title: publishTitle.trim() || `[NavCollection] ${idx.name}`,
-        payload: {
-          marker: 'navigation_pack',
-          meta,
-          repoRef: publishRepoInspect.repoRef,
-          expectedRepoKind: 'navigation_pack_collection',
-        },
-      };
-    }
-
     if (publishMode === 'single_skill') {
       const skill = installedSkills.find((s) => s.record.qualifiedId === selectedSkillId);
       if (!skill) throw new Error(t('ugc.plaza.errSelectSkill'));
@@ -1486,25 +1422,6 @@ export function UgcPlazaModal({
     setPublishedUrl(null);
     setManualSubmission(null);
     try {
-      if (publishMode === 'navigation_pack_file') {
-        const trimmedPath = navPublishFilePath.trim();
-        if (!trimmedPath) {
-          throw new Error(t('nav.settings.filePathRequired'));
-        }
-        const tags = publishTags
-          .split(/[,，\s]+/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-        const res = await ugcNavPackPublishFile({
-          sourceId,
-          title: publishTitle.trim() || trimmedPath.split(/[\\/]/).pop() || 'Navigation Pack',
-          introduction: publishIntro.trim(),
-          filePath: trimmedPath,
-          tags,
-        });
-        setPublishedUrl(res.url);
-        return;
-      }
       const { title, payload } = buildPublishInput();
       if (manualOnly || !tokenStatus.configured || !tokenStatus.enabled) {
         const manual = await ugcBuildManualSubmission({
@@ -1544,13 +1461,11 @@ export function UgcPlazaModal({
       ? t('ugc.plaza.titleParty')
       : kind === 'localization'
         ? t('wikiLoc.plaza.titleLocalization')
-        : kind === 'navigation'
-          ? t('nav.ugc.plazaTitle')
-          : t('ugc.plaza.titleSkill');
+        : t('ugc.plaza.titleSkill');
 
   const bodyContent = (
       <div className={embedded ? 'space-y-4 text-sm' : 'p-4 max-w-4xl mx-auto space-y-4 text-sm'}>
-        {/* Top bar: tabs + source selector */}
+        {/* Top bar: tabs + conditional source selector + More menu */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
           <div role="tablist" aria-label={modalTitle} className="flex items-center gap-1.5">
             <button
@@ -1573,24 +1488,63 @@ export function UgcPlazaModal({
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <SelectInput
-              aria-label={t('ugc.plaza.sourceSelectorLabel')}
-              value={sourceId}
-              onValueChange={setSourceId}
-              className="min-w-[160px]"
-            >
-              {enabledSources.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.id === 'official' ? t('ugc.settings.officialSourceName') : s.displayName}
-                </option>
-              ))}
-            </SelectInput>
+            {showSourceDropdown && (
+              <SelectInput
+                aria-label={t('ugc.plaza.sourceSelectorLabel')}
+                value={sourceId}
+                onValueChange={setSourceId}
+                className="min-w-[160px]"
+              >
+                {enabledSources.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.id === 'official' ? t('ugc.settings.officialSourceName') : s.displayName}
+                  </option>
+                ))}
+              </SelectInput>
+            )}
             {listMode && (
               <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] text-text-secondary">
                 {listMode === 'graphql'
                   ? t('ugc.plaza.modeGraphql')
                   : t('ugc.plaza.modePublicHtml')}
               </span>
+            )}
+            {tab === 'browse' && (
+              <div ref={moreMenuRef} className="relative">
+                <button
+                  type="button"
+                  data-testid="ugc-plaza-more-menu-btn"
+                  aria-haspopup="menu"
+                  aria-expanded={moreMenuOpen}
+                  aria-label={t('ugc.plaza.moreMenuAria')}
+                  title={t('ugc.plaza.moreMenuAria')}
+                  onClick={() => setMoreMenuOpen((prev) => !prev)}
+                  className={`${formButtonClass} min-h-[40px] min-w-[40px] sm:min-h-[32px] sm:min-w-[32px] justify-center px-2`}
+                >
+                  <MoreHorizontal size={15} aria-hidden="true" />
+                </button>
+                {moreMenuOpen && (
+                  <div
+                    role="menu"
+                    data-testid="ugc-plaza-more-menu"
+                    className="mxu-overlay-surface absolute right-0 top-full z-30 mt-1.5 w-56 rounded-xl border border-border bg-bg-secondary p-1.5 shadow-lg space-y-0.5 text-xs"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="ugc-plaza-import-url-menu-item"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setImportUrlModalOpen(true);
+                      }}
+                      className="flex min-h-[38px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-text-primary hover:bg-bg-hover"
+                    >
+                      <Link2 size={14} className="shrink-0 text-text-secondary" aria-hidden="true" />
+                      <span>{t('ugc.plaza.importByUrlMenuItem')}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -1614,10 +1568,10 @@ export function UgcPlazaModal({
 
         {/* BROWSE TAB */}
         {tab === 'browse' && (
-          <div className="space-y-3">
-            {/* Search & direct URL import */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-              <div className="flex min-w-0 flex-wrap gap-1.5">
+          <div className="space-y-2.5">
+            {/* Row 1: Compact Search + Filter Sheet trigger */}
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <input
                   type="text"
                   aria-label={t('ugc.plaza.searchButtonAria')}
@@ -1627,7 +1581,7 @@ export function UgcPlazaModal({
                     if (e.key === 'Enter') void fetchList(false);
                   }}
                   placeholder={t('ugc.plaza.searchPlaceholder')}
-                  className={`${formInputClass} min-w-0 flex-1 rounded-lg bg-bg-primary text-xs`}
+                  className={`${formInputClass} min-h-[40px] sm:min-h-[34px] min-w-0 flex-1 rounded-xl bg-bg-primary text-xs`}
                 />
                 <button
                   type="button"
@@ -1635,68 +1589,120 @@ export function UgcPlazaModal({
                   title={t('ugc.plaza.searchButtonAria')}
                   disabled={loadingList}
                   onClick={() => void fetchList(false)}
-                  className={formButtonClass}
+                  className={`${formButtonClass} min-h-[40px] sm:min-h-[34px] shrink-0`}
                 >
                   <Search size={14} />
                 </button>
               </div>
-              <div className="flex min-w-0 flex-wrap gap-1.5">
-                <input
-                  type="url"
-                  aria-label={t('ugc.plaza.importByUrl')}
-                  value={directUrl}
-                  onChange={(e) => setDirectUrl(e.target.value)}
-                  placeholder={t('ugc.plaza.importByUrlPlaceholder')}
-                  className={`${formInputClass} min-w-0 flex-1 rounded-lg bg-bg-primary text-xs`}
-                />
+
+              {hasFilterSheetOptions && (
                 <button
                   type="button"
-                  disabled={!directUrl.trim() || loadingDetail}
-                  onClick={() => void handleLoadByUrl()}
-                  className={formButtonClass}
+                  data-testid="ugc-plaza-open-filters-btn"
+                  onClick={() => setFilterModalOpen(true)}
+                  className={`${formButtonClass} min-h-[40px] sm:min-h-[34px] shrink-0 ${
+                    activeFilterCount > 0
+                      ? 'border-accent/50 bg-accent/12 text-[var(--color-accent-text)]'
+                      : ''
+                  }`}
                 >
-                  {loadingDetail ? <Loader2 size={14} className="animate-spin text-accent" /> : <Link2 size={14} />}
-                  <span>{t('ugc.plaza.importByUrl')}</span>
+                  <Filter size={14} aria-hidden="true" />
+                  <span>{t('ugc.plaza.filterBtn')}</span>
+                  {activeFilterCount > 0 && (
+                    <span
+                      data-testid="ugc-plaza-filter-badge"
+                      className="rounded-full bg-accent px-1.5 py-0.2 text-[10px] font-bold text-on-accent"
+                    >
+                      {activeFilterCount}
+                    </span>
+                  )}
                 </button>
-              </div>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              {(kind === 'party' || kind === 'navigation') && (
-                <div
-                  className="flex flex-wrap items-center gap-1"
-                  data-testid="fgaa-ugc-region-filter"
-                  role="group"
-                  aria-label={t('ugc.plaza.regionGroupAria')}
-                >
-                  <span className="text-text-secondary mr-1">
-                    {t('ugc.plaza.regionFilterLabel')}
-                  </span>
-                  {UGC_REGION_OPTIONS.map((reg) => {
-                    const active = regionFilter === reg;
-                    return (
-                      <button
-                        key={reg}
-                        type="button"
-                        aria-pressed={active}
-                        data-testid={`fgaa-ugc-region-btn-${reg.toLowerCase()}`}
-                        onClick={() => setRegionFilter(reg)}
-                        className={`min-h-[40px] sm:min-h-0 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                          active
-                            ? 'border-accent bg-accent/15 text-accent'
-                            : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
-                        }`}
-                      >
-                        {reg === 'ALL' ? t('ugc.plaza.regionAll') : reg.toUpperCase()}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {kind === 'localization' && (
-                <div className="flex flex-wrap items-center gap-2">
+            {/* Row 2: Compact single-line strip for Region + Sort (Party) or Type (Localization) */}
+            {(kind === 'party' || kind === 'localization') && (
+              <div className="fgaa-no-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5 text-xs">
+                {kind === 'party' && (
                   <div
-                    className="flex flex-wrap items-center gap-1"
+                    className="flex shrink-0 items-center gap-1"
+                    data-testid="fgaa-ugc-region-filter"
+                    role="group"
+                    aria-label={t('ugc.plaza.regionGroupAria')}
+                  >
+                    {UGC_REGION_OPTIONS.map((reg) => {
+                      const active = regionFilter === reg;
+                      return (
+                        <button
+                          key={reg}
+                          type="button"
+                          aria-pressed={active}
+                          data-testid={`fgaa-ugc-region-btn-${reg.toLowerCase()}`}
+                          onClick={() => setRegionFilter(reg)}
+                          className={`min-h-[34px] sm:min-h-0 shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                            active
+                              ? 'border-accent bg-accent/15 text-accent'
+                              : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+                          }`}
+                        >
+                          {reg === 'ALL' ? t('ugc.plaza.regionAll') : reg.toUpperCase()}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {kind === 'party' && (
+                  <>
+                    <span className="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+                    <div
+                      data-testid="ugc-plaza-smart-sort-bar"
+                      role="group"
+                      aria-label={t('ugc.smartSort.sortGroupAria')}
+                      className="flex shrink-0 items-center gap-1"
+                    >
+                      <ArrowUpDown
+                        size={12}
+                        className="shrink-0 text-text-muted mr-0.5"
+                        aria-hidden="true"
+                      />
+                      {PLAZA_SORT_MODES.map((mode) => {
+                        const active = sortMode === mode;
+                        const labelKey =
+                          mode === 'box_smart'
+                            ? 'ugc.smartSort.sortBoxSmart'
+                            : mode === 'stability'
+                              ? 'ugc.smartSort.sortStability'
+                              : mode === 'efficiency'
+                                ? 'ugc.smartSort.sortEfficiency'
+                                : 'ugc.smartSort.sortDefault';
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            aria-pressed={active}
+                            data-testid={`ugc-plaza-sort-${mode}`}
+                            onClick={() => {
+                              userSelectedSortRef.current = true;
+                              setSortMode(mode);
+                            }}
+                            className={`min-h-[34px] sm:min-h-0 shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                              active
+                                ? 'accent-action border-transparent font-semibold'
+                                : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+                            }`}
+                          >
+                            {t(labelKey)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+
+                {kind === 'localization' && (
+                  <div
+                    className="flex shrink-0 items-center gap-1"
                     data-testid="fgaa-ugc-loc-type-filter"
                     role="group"
                     aria-label={t('ugc.plaza.typeGroupAria')}
@@ -1714,7 +1720,7 @@ export function UgcPlazaModal({
                         aria-pressed={locTypeFilter === typeKey}
                         data-testid={`fgaa-ugc-loc-type-${typeKey}`}
                         onClick={() => setLocTypeFilter(typeKey)}
-                        className={`min-h-[40px] sm:min-h-0 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                        className={`min-h-[34px] sm:min-h-0 shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                           locTypeFilter === typeKey
                             ? 'border-accent bg-accent/15 text-accent'
                             : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
@@ -1724,239 +1730,7 @@ export function UgcPlazaModal({
                       </button>
                     ))}
                   </div>
-                  <div
-                    className="flex flex-wrap items-center gap-1"
-                    data-testid="fgaa-ugc-loc-module-filter"
-                    role="group"
-                    aria-label={t('ugc.plaza.moduleGroupAria')}
-                  >
-                    <span className="text-text-secondary">{t('wikiLoc.plaza.moduleFilterLabel')}</span>
-                    {ALL_LOCALIZATION_MODULES.map((mod) => {
-                      const active = locModuleFilter === mod;
-                      return (
-                        <button
-                          key={mod}
-                          type="button"
-                          aria-pressed={active}
-                          data-testid={`fgaa-ugc-loc-mod-${mod}`}
-                          onClick={() => setLocModuleFilter(active ? null : mod)}
-                          className={`min-h-[40px] sm:min-h-0 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                            active
-                              ? 'border-accent bg-accent/15 text-accent'
-                              : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
-                          }`}
-                        >
-                          {t(`wikiLoc.module.${mod}`)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-              <label
-                className={`inline-flex items-center gap-1.5 ${
-                  tokenStatus.configured && tokenStatus.enabled
-                    ? 'text-text-primary'
-                    : 'text-text-muted opacity-60'
-                }`}
-                title={
-                  tokenStatus.configured && tokenStatus.enabled
-                    ? undefined
-                    : t('ugc.plaza.mineOnlyNeedToken')
-                }
-              >
-                <CheckboxInput
-                  disabled={!tokenStatus.configured || !tokenStatus.enabled}
-                  checked={mineOnly}
-                  onChange={(e) => setMineOnly(e.target.checked)}
-                />
-                <span>{t('ugc.plaza.mineOnly')}</span>
-              </label>
-            </div>
-
-            {/* Navigation Pack Filter Bar (Milestone 4) */}
-            {kind === 'navigation' && (
-              <div
-                data-testid="ugc-nav-filter-bar"
-                className="rounded-xl border border-border bg-bg-secondary/80 p-3 space-y-2.5 text-xs"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    data-testid="ugc-nav-questkey-filter"
-                    aria-label={t('nav.ugc.filterQuestKeyLabel')}
-                    value={navQuestKeyFilter}
-                    onChange={(e) => setNavQuestKeyFilter(e.target.value)}
-                    placeholder={t('nav.ugc.filterQuestKeyPlaceholder')}
-                    className={`${formInputClass} min-w-[180px] flex-1 rounded-lg bg-bg-primary text-xs font-mono`}
-                  />
-                  <div
-                    role="group"
-                    aria-label={t('nav.ugc.startFilterAria')}
-                    className="flex flex-wrap items-center gap-1"
-                  >
-                    {(['all', 'terminal', 'map', 'quest_list'] as const).map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        aria-pressed={navStartFilter === st}
-                        data-testid={`ugc-nav-start-filter-${st}`}
-                        onClick={() => setNavStartFilter(st)}
-                        className={`min-h-[36px] sm:min-h-0 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
-                          navStartFilter === st
-                            ? 'accent-action border-transparent'
-                            : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
-                        }`}
-                      >
-                        {st === 'all'
-                          ? t('ugc.plaza.regionAll')
-                          : t(`nav.starts.${st}`, { defaultValue: st })}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-text-secondary">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <CheckboxInput
-                        data-testid="ugc-nav-filter-compatible"
-                        checked={navCompatibleOnly}
-                        onChange={(e) => setNavCompatibleOnly(e.target.checked)}
-                      />
-                      <span>{t('nav.ugc.compatibleOnly')}</span>
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <CheckboxInput
-                        data-testid="ugc-nav-filter-hide-expired"
-                        checked={navHideExpired}
-                        onChange={(e) => setNavHideExpired(e.target.checked)}
-                      />
-                      <span>{t('nav.ugc.hideExpired')}</span>
-                    </label>
-                  </div>
-                  {navCanRollback && (
-                    <button
-                      type="button"
-                      data-testid="ugc-nav-quick-rollback"
-                      onClick={() =>
-                        void navRollback().then(() => {
-                          toast.success(t('nav.settings.rollbackSuccess'));
-                        })
-                      }
-                      className={formButtonClass}
-                    >
-                      <RotateCcw size={13} />
-                      <span>{t('nav.settings.rollbackCatalog')}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Local Smart Sort & Filter Bar (Party Plaza, 100% Client-Side) */}
-            {kind === 'party' && (
-              <div
-                data-testid="ugc-plaza-smart-sort-bar"
-                className="rounded-xl border border-border bg-bg-secondary/80 p-2.5 space-y-2 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div
-                    role="group"
-                    aria-label={t('ugc.smartSort.sortGroupAria')}
-                    className="flex flex-wrap items-center gap-1"
-                  >
-                    <span className="inline-flex items-center gap-1 text-text-secondary mr-1">
-                      <ArrowUpDown size={12} aria-hidden="true" />
-                      <span>{t('ugc.smartSort.sortLabel')}</span>
-                    </span>
-                    {PLAZA_SORT_MODES.map((mode) => {
-                      const active = sortMode === mode;
-                      const labelKey =
-                        mode === 'box_smart'
-                          ? 'ugc.smartSort.sortBoxSmart'
-                          : mode === 'stability'
-                            ? 'ugc.smartSort.sortStability'
-                            : mode === 'efficiency'
-                              ? 'ugc.smartSort.sortEfficiency'
-                              : 'ugc.smartSort.sortDefault';
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          aria-pressed={active}
-                          data-testid={`ugc-plaza-sort-${mode}`}
-                          onClick={() => setSortMode(mode)}
-                          className={`min-h-[40px] sm:min-h-0 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                            active
-                              ? 'accent-action border-transparent font-semibold'
-                              : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
-                          }`}
-                        >
-                          {t(labelKey)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <span
-                    data-testid="ugc-plaza-local-privacy-badge"
-                    className="inline-flex items-center gap-1 rounded-full border border-border bg-bg-primary px-2 py-0.5 text-[11px] text-text-secondary"
-                  >
-                    <Lock size={11} className="shrink-0 text-success" aria-hidden="true" />
-                    <span>{t('ugc.smartSort.localOnlyPrivacyBadge')}</span>
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3 text-[11px] text-text-secondary">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <CheckboxInput
-                      data-testid="ugc-plaza-filter-min95"
-                      checked={Boolean(plazaFilters.minPassRate95)}
-                      onChange={(e) =>
-                        setPlazaFilters((prev) => ({ ...prev, minPassRate95: e.target.checked }))
-                      }
-                    />
-                    <span>{t('ugc.smartSort.filterMinPass95')}</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <CheckboxInput
-                      data-testid="ugc-plaza-filter-nocrit"
-                      checked={Boolean(plazaFilters.excludeCritLuck)}
-                      onChange={(e) =>
-                        setPlazaFilters((prev) => ({
-                          ...prev,
-                          excludeCritLuck: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>{t('ugc.smartSort.filterExcludeCrit')}</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <CheckboxInput
-                      data-testid="ugc-plaza-filter-nomismatch"
-                      checked={Boolean(plazaFilters.excludeMismatch)}
-                      onChange={(e) =>
-                        setPlazaFilters((prev) => ({
-                          ...prev,
-                          excludeMismatch: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>{t('ugc.smartSort.filterHideMismatch')}</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <CheckboxInput
-                      data-testid="ugc-plaza-filter-nowaived"
-                      checked={Boolean(plazaFilters.hideWaivedUnverified)}
-                      onChange={(e) =>
-                        setPlazaFilters((prev) => ({
-                          ...prev,
-                          hideWaivedUnverified: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>{t('ugc.smartSort.filterHideWaived')}</span>
-                  </label>
-                </div>
+                )}
               </div>
             )}
 
@@ -1973,10 +1747,6 @@ export function UgcPlazaModal({
                     </div>
                     <div className="mt-0.5 text-xs text-text-secondary flex flex-wrap items-center gap-2">
                       <span>@{selectedDetail.authorLogin}</span>
-                      <span>·</span>
-                      <span>
-                        {t('ugc.plaza.storageMode', { mode: selectedDetail.manifest.mode })}
-                      </span>
                       {selectedDetail.isSubscribable ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] text-[var(--color-accent-text)]">
                           <GitBranch size={11} />
@@ -2033,13 +1803,9 @@ export function UgcPlazaModal({
                             ? selectedDetail.isSubscribable
                               ? t('wikiLoc.plaza.subscribeLocRepo')
                               : t('wikiLoc.plaza.downloadSinglePack')
-                            : kind === 'navigation'
-                              ? selectedDetail.isSubscribable
-                                ? t('nav.ugc.inspectAndSubscribeCollection')
-                                : t('nav.ugc.installNavPack')
-                              : selectedDetail.isSubscribable
-                                ? t('ugc.plaza.inspectRepoSkill')
-                                : t('ugc.plaza.importSingleSkill')}
+                            : selectedDetail.isSubscribable
+                              ? t('ugc.plaza.inspectRepoSkill')
+                              : t('ugc.plaza.importSingleSkill')}
                       </span>
                     </button>
                   </div>
@@ -2064,84 +1830,6 @@ export function UgcPlazaModal({
                     }
                   />
                 )}
-                {kind === 'navigation' && (() => {
-                  const navMeta =
-                    selectedDetail.meta && typeof selectedDetail.meta === 'object'
-                      ? (selectedDetail.meta as Partial<OnlineNavigationPackMeta>)
-                      : null;
-                  if (!navMeta) return null;
-                  const expired = isEventWindowExpired(navMeta.eventWindow);
-                  const compatible =
-                    typeof navMeta.minHostCapabilityVersion !== 'number' ||
-                    navMeta.minHostCapabilityVersion <= HOST_NAV_PACK_CAPABILITY_VERSION;
-                  const startsMap = navMeta.verifiedStartsByQuest ?? {};
-                  const gapsMap = navMeta.missingGapsByQuest ?? {};
-                  return (
-                    <div
-                      data-testid="ugc-nav-detail-preview"
-                      className="rounded-xl border border-border bg-bg-primary p-3 space-y-2.5 text-xs"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-mono font-medium text-text-primary">
-                          {navMeta.packId} · v{navMeta.packVersion ?? '1.0.0'}
-                          {typeof navMeta.byteLength === 'number' && navMeta.byteLength > 0
-                            ? ` · ${(navMeta.byteLength / 1024).toFixed(1)} KiB`
-                            : ''}
-                        </span>
-                        <NavigationVerificationBadge
-                          badgeKind={
-                            !compatible
-                              ? 'incompatible'
-                              : expired
-                                ? 'expired'
-                                : navMeta.verificationTier === 'author_reported_device'
-                                  ? 'author_reported_device'
-                                  : 'rules_replayed'
-                          }
-                          compact
-                        />
-                      </div>
-                      {Array.isArray(navMeta.questKeys) && navMeta.questKeys.length > 0 && (
-                        <div className="space-y-1.5">
-                          {navMeta.questKeys.map((qk) => {
-                            const starts = startsMap[qk] ?? [];
-                            const gaps = gapsMap[qk] ?? [];
-                            return (
-                              <div
-                                key={qk}
-                                className="rounded-lg border border-border bg-bg-secondary px-2.5 py-2 space-y-1"
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                  <span className="font-mono font-medium text-text-primary">{qk}</span>
-                                  <div className="flex flex-wrap items-center gap-1">
-                                    {starts.map((st) => (
-                                      <span
-                                        key={st}
-                                        className="inline-flex items-center gap-1 rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] text-text-primary"
-                                      >
-                                        <Compass className="h-3 w-3 text-accent" aria-hidden="true" />
-                                        {t(`nav.starts.${st}`, { defaultValue: st })}
-                                      </span>
-                                    ))}
-                                  </div>
-                                </div>
-                                {gaps.length > 0 && (
-                                  <div className="text-[11px] text-amber-700 dark:text-amber-300">
-                                    {t('nav.ugc.missingGapsPrefix')}: {gaps.join(' · ')}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                      <div className="flex items-start gap-1.5 text-[11px] text-text-muted">
-                        <CloudOff className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>{t('nav.webdavLocalOnlyNotice')}</span>
-                      </div>
-                    </div>
-                  );
-                })()}
                 {selectedDetail.introduction && (
                   <p className="rounded-lg border border-border bg-bg-primary/60 p-2.5 text-xs text-text-secondary whitespace-pre-wrap break-words">
                     {selectedDetail.introduction}
@@ -2210,11 +1898,6 @@ export function UgcPlazaModal({
                             {t('ugc.plaza.githubRepoBadge')}
                           </span>
                         )}
-                        {itemRegion && (
-                          <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[11px] text-text-secondary">
-                            {itemRegion.toUpperCase()}
-                          </span>
-                        )}
                       </div>
                       {ranked && (
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -2240,75 +1923,27 @@ export function UgcPlazaModal({
                                     })}
                             </span>
                           )}
-                          {ranked.medianDurationSec !== null && (
-                            <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-mono tabular-nums text-text-secondary">
-                              {t('ugc.smartSort.medianDurationShort', {
-                                sec: Math.round(ranked.medianDurationSec),
-                              })}
-                            </span>
-                          )}
-                          {ranked.supportHitRate !== null && (
-                            <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] font-mono tabular-nums text-text-secondary">
-                              {t('ugc.smartSort.supportHitRate', {
-                                rate: formatCompactPercent(ranked.supportHitRate),
-                              })}
-                            </span>
-                          )}
                         </div>
                       )}
-                      {kind === 'navigation' && (() => {
-                        const navMeta =
-                          item.meta && typeof item.meta === 'object'
-                            ? (item.meta as Partial<OnlineNavigationPackMeta>)
-                            : null;
-                        if (!navMeta) return null;
-                        const expired = isEventWindowExpired(navMeta.eventWindow);
-                        const compatible =
-                          typeof navMeta.minHostCapabilityVersion !== 'number' ||
-                          navMeta.minHostCapabilityVersion <= HOST_NAV_PACK_CAPABILITY_VERSION;
-                        const allStarts = [
-                          ...new Set(Object.values(navMeta.verifiedStartsByQuest ?? {}).flat()),
-                        ];
-                        return (
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                            <NavigationVerificationBadge
-                              badgeKind={
-                                !compatible
-                                  ? 'incompatible'
-                                  : expired
-                                    ? 'expired'
-                                    : !allStarts.includes('terminal') && allStarts.length > 0
-                                      ? 'partial_start_only'
-                                      : navMeta.verificationTier === 'author_reported_device'
-                                        ? 'author_reported_device'
-                                        : 'rules_replayed'
-                              }
-                              compact
-                              data-testid={`ugc-nav-card-badge-${item.id}`}
-                            />
-                            {Array.isArray(navMeta.questKeys) &&
-                              navMeta.questKeys.slice(0, 3).map((qk) => (
-                                <span
-                                  key={qk}
-                                  className="rounded-full bg-bg-tertiary px-2 py-0.5 font-mono text-[11px] text-text-secondary"
-                                >
-                                  {qk}
-                                </span>
-                              ))}
-                            {allStarts.map((st) => (
-                              <span
-                                key={st}
-                                className="rounded-full border border-border bg-bg-primary px-2 py-0.5 text-[11px] text-text-secondary"
-                              >
-                                {t(`nav.starts.${st}`, { defaultValue: st })}
-                              </span>
-                            ))}
-                          </div>
-                        );
-                      })()}
                       <div className="mt-1 text-[11px] text-text-secondary truncate">
-                        @{item.authorLogin} · #{item.number} · {item.updatedAt.slice(0, 10)}
-                        {item.tags.length > 0 ? ` · ${item.tags.join(' / ')}` : ''}
+                        {[
+                          itemRegion ? itemRegion.toUpperCase() : null,
+                          `@${item.authorLogin}`,
+                          ranked?.medianDurationSec !== null && ranked?.medianDurationSec !== undefined
+                            ? t('ugc.smartSort.medianDurationShort', {
+                                sec: Math.round(ranked.medianDurationSec),
+                              })
+                            : null,
+                          ranked?.supportHitRate !== null && ranked?.supportHitRate !== undefined
+                            ? t('ugc.smartSort.supportHitRate', {
+                                rate: formatCompactPercent(ranked.supportHitRate),
+                              })
+                            : null,
+                          item.updatedAt.slice(0, 10),
+                          item.tags.length > 0 ? item.tags.slice(0, 3).join(' / ') : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </div>
                     </button>
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -2404,25 +2039,6 @@ export function UgcPlazaModal({
                 >
                   {t('wikiLoc.plaza.modeLocRepo')}
                 </button>
-              ) : kind === 'navigation' ? (
-                <>
-                  {(
-                    [
-                      ['navigation_pack_file', t('nav.ugc.modeSingleNavPack')],
-                      ['navigation_pack_repo', t('nav.ugc.modeNavCollectionRepo')],
-                    ] as const
-                  ).map(([m, label]) => (
-                    <button
-                      key={m}
-                      type="button"
-                      aria-pressed={publishMode === m}
-                      onClick={() => setPublishMode(m)}
-                      className={`${formButtonClass} ${publishMode === m ? 'bg-accent/15 text-accent border-accent/40' : ''}`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </>
               ) : (
                 <>
                   {(
@@ -2488,26 +2104,9 @@ export function UgcPlazaModal({
               </div>
             )}
 
-            {publishMode === 'navigation_pack_file' && (
-              <div className="space-y-2">
-                <label className="block text-xs font-medium text-text-secondary">
-                  {t('nav.settings.localFilePathLabel')}
-                </label>
-                <input
-                  type="text"
-                  value={navPublishFilePath}
-                  onChange={(e) => setNavPublishFilePath(e.target.value)}
-                  placeholder={t('nav.settings.localFilePathPlaceholder')}
-                  className={`${formInputClass} w-full rounded-lg bg-bg-primary py-2 text-xs`}
-                />
-                <p className="text-[11px] text-text-muted">{t('nav.ugc.publishSizeHint')}</p>
-              </div>
-            )}
-
             {(publishMode === 'collection_repo' ||
               publishMode === 'skill_repo' ||
-              publishMode === 'localization_repo' ||
-              publishMode === 'navigation_pack_repo') && (
+              publishMode === 'localization_repo') && (
               <div className="space-y-2">
                 <label className="block text-xs font-medium text-text-secondary">
                   {t('ugc.plaza.repoUrlInputLabel')}
@@ -2533,12 +2132,7 @@ export function UgcPlazaModal({
                 </div>
                 {publishRepoInspect && (
                   <div className="rounded-lg border border-success/30 bg-success/12 p-2.5 text-xs text-success">
-                    {publishRepoInspect.navigationCollectionIndex
-                      ? t('nav.ugc.repoInspectPassedNav', {
-                          url: publishRepoInspect.repoRef.canonicalUrl,
-                          count: publishRepoInspect.navigationCollectionIndex.packs.length,
-                        })
-                      : publishRepoInspect.localizationRepoSummary
+                    {publishRepoInspect.localizationRepoSummary
                         ? t('wikiLoc.plaza.repoInspectPassedLoc', {
                             url: publishRepoInspect.repoRef.canonicalUrl,
                             count: publishRepoInspect.localizationRepoSummary.servantCount,
@@ -2857,7 +2451,7 @@ export function UgcPlazaModal({
             {manualSubmission && (
               <div className="rounded-xl border border-border bg-bg-secondary p-3.5 space-y-2.5 text-xs">
                 <div className="font-medium text-text-primary">
-                  {t('ugc.plaza.manualPackGenerated', { mode: manualSubmission.storageMode })}
+                  {t('ugc.plaza.manualPackGenerated')}
                 </div>
                 <p className="text-text-secondary whitespace-pre-wrap">
                   {manualSubmission.instructions}
@@ -2902,6 +2496,211 @@ export function UgcPlazaModal({
             )}
           </div>
         )}
+
+        {/* Secondary Filters Sheet Modal (4 party checkboxes / nav filters / loc modules / logged-in mineOnly) */}
+        <ModalDialog
+          open={filterModalOpen}
+          onClose={() => setFilterModalOpen(false)}
+          ariaLabel={t('ugc.plaza.filterModalTitle')}
+          zIndexClass="z-[150]"
+          mobileVariant="sheet"
+          panelClassName="max-w-md text-xs"
+          data-testid="ugc-plaza-filter-modal"
+        >
+          <ModalHeader
+            title={t('ugc.plaza.filterModalTitle')}
+            onClose={() => setFilterModalOpen(false)}
+            closeLabel={t('skill.cancel')}
+          />
+          <ModalBody className="space-y-3.5">
+            {kind === 'party' && (
+              <div className="space-y-2.5">
+                <div className="space-y-2">
+                  <label className="flex min-h-[38px] items-center gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 cursor-pointer">
+                    <CheckboxInput
+                      data-testid="ugc-plaza-filter-min95"
+                      checked={Boolean(plazaFilters.minPassRate95)}
+                      onChange={(e) =>
+                        setPlazaFilters((prev) => ({ ...prev, minPassRate95: e.target.checked }))
+                      }
+                    />
+                    <span className="text-text-primary">{t('ugc.smartSort.filterMinPass95')}</span>
+                  </label>
+                  <label className="flex min-h-[38px] items-center gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 cursor-pointer">
+                    <CheckboxInput
+                      data-testid="ugc-plaza-filter-nocrit"
+                      checked={Boolean(plazaFilters.excludeCritLuck)}
+                      onChange={(e) =>
+                        setPlazaFilters((prev) => ({
+                          ...prev,
+                          excludeCritLuck: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span className="text-text-primary">{t('ugc.smartSort.filterExcludeCrit')}</span>
+                  </label>
+                  <label className="flex min-h-[38px] items-center gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 cursor-pointer">
+                    <CheckboxInput
+                      data-testid="ugc-plaza-filter-nomismatch"
+                      checked={Boolean(plazaFilters.excludeMismatch)}
+                      onChange={(e) =>
+                        setPlazaFilters((prev) => ({
+                          ...prev,
+                          excludeMismatch: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span className="text-text-primary">{t('ugc.smartSort.filterHideMismatch')}</span>
+                  </label>
+                  <label className="flex min-h-[38px] items-center gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 cursor-pointer">
+                    <CheckboxInput
+                      data-testid="ugc-plaza-filter-nowaived"
+                      checked={Boolean(plazaFilters.hideWaivedUnverified)}
+                      onChange={(e) =>
+                        setPlazaFilters((prev) => ({
+                          ...prev,
+                          hideWaivedUnverified: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span className="text-text-primary">{t('ugc.smartSort.filterHideWaived')}</span>
+                  </label>
+                </div>
+                <div
+                  data-testid="ugc-plaza-local-privacy-badge"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg-primary px-2.5 py-1 text-[11px] text-text-secondary"
+                >
+                  <Lock size={11} className="shrink-0 text-success" aria-hidden="true" />
+                  <span>{t('ugc.smartSort.localOnlyPrivacyBadge')}</span>
+                </div>
+              </div>
+            )}
+
+            {kind === 'localization' && (
+              <div className="space-y-1.5">
+                <div className="font-medium text-text-secondary">
+                  {t('wikiLoc.plaza.moduleFilterLabel')}
+                </div>
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  data-testid="fgaa-ugc-loc-module-filter"
+                  role="group"
+                  aria-label={t('ugc.plaza.moduleGroupAria')}
+                >
+                  {ALL_LOCALIZATION_MODULES.map((mod) => {
+                    const active = locModuleFilter === mod;
+                    return (
+                      <button
+                        key={mod}
+                        type="button"
+                        aria-pressed={active}
+                        data-testid={`fgaa-ugc-loc-mod-${mod}`}
+                        onClick={() => setLocModuleFilter(active ? null : mod)}
+                        className={`min-h-[36px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                          active
+                            ? 'border-accent bg-accent/15 text-accent'
+                            : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-hover'
+                        }`}
+                      >
+                        {t(`wikiLoc.module.${mod}`)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {isLoggedIn && (
+              <label className="flex min-h-[38px] items-center gap-2 rounded-xl border border-border bg-bg-primary px-3 py-2 cursor-pointer">
+                <CheckboxInput
+                  data-testid="ugc-plaza-filter-mine"
+                  checked={mineOnly}
+                  onChange={(e) => setMineOnly(e.target.checked)}
+                />
+                <span className="text-text-primary">{t('ugc.plaza.mineOnly')}</span>
+              </label>
+            )}
+          </ModalBody>
+          <ModalFooter align="between">
+            <button
+              type="button"
+              onClick={() => {
+                setPlazaFilters({
+                  minPassRate95: false,
+                  excludeCritLuck: false,
+                  excludeMismatch: false,
+                  hideWaivedUnverified: false,
+                });
+                setLocModuleFilter(null);
+                setMineOnly(false);
+              }}
+              className={formButtonClass}
+            >
+              {t('ugc.plaza.filterReset')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterModalOpen(false)}
+              className={primaryButtonClass}
+            >
+              {t('ugc.plaza.filterDone')}
+            </button>
+          </ModalFooter>
+        </ModalDialog>
+
+        {/* Import by URL Sheet Modal (opened from top-right More menu) */}
+        <ModalDialog
+          open={importUrlModalOpen}
+          onClose={() => setImportUrlModalOpen(false)}
+          ariaLabel={t('ugc.plaza.importByUrlModalTitle')}
+          zIndexClass="z-[150]"
+          mobileVariant="sheet"
+          panelClassName="max-w-md text-xs"
+          data-testid="ugc-plaza-import-url-modal"
+        >
+          <ModalHeader
+            title={t('ugc.plaza.importByUrlModalTitle')}
+            onClose={() => setImportUrlModalOpen(false)}
+            closeLabel={t('skill.cancel')}
+          />
+          <ModalBody className="space-y-3">
+            <input
+              type="url"
+              aria-label={t('ugc.plaza.importByUrl')}
+              value={directUrl}
+              onChange={(e) => setDirectUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && directUrl.trim() && !loadingDetail) {
+                  void handleLoadByUrl();
+                }
+              }}
+              placeholder={t('ugc.plaza.importByUrlPlaceholder')}
+              className={`${formInputClass} min-h-[40px] w-full rounded-xl bg-bg-primary text-xs`}
+            />
+          </ModalBody>
+          <ModalFooter>
+            <button
+              type="button"
+              onClick={() => setImportUrlModalOpen(false)}
+              className={formButtonClass}
+            >
+              {t('skill.cancel')}
+            </button>
+            <button
+              type="button"
+              disabled={!directUrl.trim() || loadingDetail}
+              onClick={() => void handleLoadByUrl()}
+              className={primaryButtonClass}
+            >
+              {loadingDetail ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Link2 size={14} />
+              )}
+              <span>{t('ugc.plaza.importByUrl')}</span>
+            </button>
+          </ModalFooter>
+        </ModalDialog>
 
         <ConfirmDialog
           open={Boolean(pendingDeleteItem)}

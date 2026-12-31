@@ -1,12 +1,8 @@
 import type { BattleEntry, FgaConfig } from '../battleLibrary';
 import type { LocalizationModule, LocalizationQuality } from '../chaldea/localization/types';
-import type {
-  NavCollectionIndex,
-  OnlineNavigationPackMeta,
-} from '../navigation/types';
 import type { UgcTelemetrySummary } from '../telemetry/types';
 
-export type { OnlineNavigationPackMeta, UgcTelemetrySummary };
+export type { UgcTelemetrySummary };
 
 export type UgcRegion = 'cn' | 'jp' | 'tw' | 'na' | 'kr';
 
@@ -22,8 +18,7 @@ export type UgcExpectedRepoKind =
   | 'party_collection'
   | 'ai_skill_single'
   | 'ai_skill_directory'
-  | 'wiki_localization_repo'
-  | 'navigation_pack_collection';
+  | 'wiki_localization_repo';
 
 export type UgcStorageManifest =
   | {
@@ -80,7 +75,6 @@ export interface UgcSourceConfig {
   partyCategory: string;
   skillCategory: string;
   localizationCategory?: string;
-  navigationCategory?: string;
   enabled: boolean;
   readonly: boolean;
 }
@@ -108,14 +102,13 @@ export interface UgcTestSourceResult {
   categoryFound: boolean;
 }
 
-export type UgcDiscussionKind = 'party' | 'skill' | 'localization' | 'navigation';
+export type UgcDiscussionKind = 'party' | 'skill' | 'localization';
 export type UgcMarkerKind =
   | 'party'
   | 'collection'
   | 'skill'
   | 'servant_localization'
-  | 'localization_repo'
-  | 'navigation_pack';
+  | 'localization_repo';
 
 export interface OnlineServantLocalizationMeta {
   schemaVersion: 1;
@@ -359,8 +352,6 @@ export interface UgcDiscussionSummary {
     | 'skill'
     | 'servant_localization'
     | 'localization_repo'
-    | 'navigation_pack'
-    | 'navigation_collection'
     | 'unknown';
   region: string | null;
   tags: string[];
@@ -504,12 +495,10 @@ export interface GitHubRepoInspectResult {
     | 'ai_skill_single'
     | 'ai_skill_directory'
     | 'wiki_localization_repo'
-    | 'navigation_pack_collection'
     | string;
   collectionSummary: GitHubRepoCollectionSummary | null;
   skillItems: GitHubRepoSkillInspectItem[];
   localizationRepoSummary?: GitHubRepoLocalizationSummary | null;
-  navigationCollectionIndex?: NavCollectionIndex | null;
   warnings: string[];
 }
 

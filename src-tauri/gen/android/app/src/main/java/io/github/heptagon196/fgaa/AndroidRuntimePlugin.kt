@@ -18,6 +18,12 @@ class RecordingNameArgs { var name = "" }
 class SkillValidationArgs { var command = "" }
 
 @InvokeArg
+class InAppWebViewerArgs {
+    var url = ""
+    var title: String? = null
+}
+
+@InvokeArg
 class FgaPauseArgs {
     var instanceId = ""
     var nativeTaskId = 0L
@@ -275,48 +281,6 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
         } catch (error: Exception) { invoke.reject(error.message) }
     }
     @Command
-    fun validateNavPacks(invoke: Invoke) {
-        try {
-            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
-            invoke.resolve(JSObject(NativeFgaBridge.validateNavPacksDirectJson(args.payloadJson)))
-        } catch (error: Exception) { invoke.reject(error.message) }
-    }
-    @Command
-    fun buildNavCatalog(invoke: Invoke) {
-        try {
-            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
-            invoke.resolve(JSObject(NativeFgaBridge.buildNavCatalogDirectJson(args.payloadJson)))
-        } catch (error: Exception) { invoke.reject(error.message) }
-    }
-    @Command
-    fun navAuthoringSeed(invoke: Invoke) {
-        try {
-            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
-            invoke.resolve(JSObject(NativeFgaBridge.navAuthoringSeedDirectJson(args.payloadJson)))
-        } catch (error: Exception) { invoke.reject(error.message) }
-    }
-    @Command
-    fun navAuthoringCalibrate(invoke: Invoke) {
-        try {
-            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
-            invoke.resolve(JSObject(NativeFgaBridge.navAuthoringCalibrateDirectJson(args.payloadJson)))
-        } catch (error: Exception) { invoke.reject(error.message) }
-    }
-    @Command
-    fun navAuthoringReplay(invoke: Invoke) {
-        try {
-            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
-            invoke.resolve(JSObject(NativeFgaBridge.navAuthoringReplayDirectJson(args.payloadJson)))
-        } catch (error: Exception) { invoke.reject(error.message) }
-    }
-    @Command
-    fun navAuthoringExport(invoke: Invoke) {
-        try {
-            val args = invoke.parseArgs(RawJsonPayloadArgs::class.java)
-            invoke.resolve(JSObject(NativeFgaBridge.navAuthoringExportDirectJson(args.payloadJson)))
-        } catch (error: Exception) { invoke.reject(error.message) }
-    }
-    @Command
     fun startLanDiscoveryWindow(invoke: Invoke) {
         try {
             val args = invoke.parseArgs(LanDiscoveryWindowArgs::class.java)
@@ -368,7 +332,28 @@ class AndroidRuntimePlugin(private val activity: Activity) : Plugin(activity) {
             activity.startActivity(Intent(activity, RecordingPlaybackActivity::class.java).putExtra("recording", name))
             invoke.resolve()
         } catch (error: Exception) { invoke.reject(error.message) }
-    }    @Command
+    }
+
+    @Command
+    fun openInAppWebViewer(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(InAppWebViewerArgs::class.java)
+            val validated = InAppWebViewerActivity.validateHttpUrl(args.url)
+                ?: throw IllegalArgumentException("Unsupported or invalid web URL")
+            val intent = Intent(activity, InAppWebViewerActivity::class.java)
+                .putExtra(InAppWebViewerActivity.EXTRA_URL, validated.toString())
+            args.title?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                intent.putExtra(InAppWebViewerActivity.EXTRA_TITLE, it)
+            }
+            val options = android.app.ActivityOptions.makeCustomAnimation(activity, 0, 0).toBundle()
+            activity.startActivity(intent, options)
+            invoke.resolve()
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Failed to open in-app web viewer")
+        }
+    }
+
+    @Command
     fun virtualGames(invoke: Invoke) {
         Thread { try {
             val games = org.json.JSONArray()

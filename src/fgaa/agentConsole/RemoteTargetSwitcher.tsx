@@ -18,11 +18,26 @@ import type { ProfileScope } from '../ai/types';
 import {
   evaluateRemoteProfileAlignment,
   useRemoteTargetStore,
+  type PiExecutionTarget,
 } from './remotePiTools';
+import type { OutboundRemotePeerRecord } from './types';
 
 export interface RemoteTargetSwitcherProps {
   localScope: ProfileScope;
   onOpenConsoleSettings?: () => void;
+}
+
+/**
+ * Only show the persistent LAN target bar when at least one peer is paired or a remote peer
+ * is currently active. When running purely locally with zero paired peers, hide the bar to
+ * avoid wasting 1-2 lines of chrome at the top of AI chat (pairing lives in the AI header menu
+ * and Remote Control settings).
+ */
+export function shouldShowRemoteTargetSwitcher(
+  target: PiExecutionTarget,
+  remotePeers: readonly OutboundRemotePeerRecord[],
+): boolean {
+  return target.kind === 'remote_peer' || remotePeers.length > 0;
 }
 
 export function RemoteTargetSwitcher({
@@ -37,7 +52,6 @@ export function RemoteTargetSwitcher({
     [rawRemotePeers],
   );
   const remoteSnapshot = useRemoteTargetStore((s) => s.remoteSnapshot);
-  const loadingPeers = useRemoteTargetStore((s) => s.loadingPeers);
   const loadingSnapshot = useRemoteTargetStore((s) => s.loadingSnapshot);
   const lastError = useRemoteTargetStore((s) => s.lastError);
   const selectLocal = useRemoteTargetStore((s) => s.selectLocal);
@@ -75,6 +89,10 @@ export function RemoteTargetSwitcher({
     if (target.kind !== 'remote_peer') return null;
     return evaluateRemoteProfileAlignment(localScope, remoteProfileCandidate);
   }, [target.kind, localScope, remoteProfileCandidate]);
+
+  if (!shouldShowRemoteTargetSwitcher(target, remotePeers)) {
+    return null;
+  }
 
   const isProfileMismatch =
     target.kind === 'remote_peer' && alignment?.code === 'PROFILE_REGION_MISMATCH';
@@ -157,12 +175,6 @@ export function RemoteTargetSwitcher({
                 })}
               </span>
             </div>
-          )}
-
-          {target.kind === 'local' && remotePeers.length === 0 && !loadingPeers && (
-            <span className="text-[11px] text-text-muted truncate">
-              {t('agentConsole.remoteTarget.noPairedPeers')}
-            </span>
           )}
         </div>
 

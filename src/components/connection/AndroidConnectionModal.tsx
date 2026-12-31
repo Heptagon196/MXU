@@ -91,6 +91,7 @@ export interface AndroidConnectionModalProps {
   onSelectResource?: (name: string) => void;
   resourceError?: string | null;
   resourceDisabled?: boolean;
+  defaultAdvancedOpen?: boolean;
 }
 
 export function AndroidConnectionModal({
@@ -129,17 +130,13 @@ export function AndroidConnectionModal({
   onOpenAccessibilitySettings,
   onPrimaryAction,
   onDisconnect,
-  resources = [],
-  currentResourceName,
-  onSelectResource,
-  resourceError,
-  resourceDisabled = false,
+  defaultAdvancedOpen = false,
 }: AndroidConnectionModalProps) {
   const { t } = useTranslation('fgaa');
   const titleId = useId();
   const virtualResolutionSelectId = useId();
   const closeBtnRef = useRef<HTMLButtonElement>(null);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(defaultAdvancedOpen);
 
   const games = useAndroidServerStore((s) => s.installedGames);
   const selectedPackage = useAndroidServerStore((s) => s.packageName);
@@ -308,9 +305,7 @@ export function AndroidConnectionModal({
   })();
 
   const showAdvancedSection =
-    source === 'virtual' ||
-    (source === 'local' && localBackend === 'shizuku') ||
-    resources.length > 0;
+    source === 'virtual' || (source === 'local' && localBackend === 'shizuku');
 
   const renderShizukuRow = () => {
     const isChecking = shizuku === null;
@@ -841,54 +836,6 @@ export function AndroidConnectionModal({
                             </div>
                           )}
                         </div>
-                        <div className="space-y-2 px-3 py-2.5" data-testid="virtual-resolution-row">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <Monitor
-                                className="h-4 w-4 shrink-0 text-text-secondary"
-                                aria-hidden="true"
-                              />
-                              <label
-                                htmlFor={virtualResolutionSelectId}
-                                className="truncate text-xs font-medium text-text-primary"
-                              >
-                                {t('virtualConnection.resolution')}
-                              </label>
-                            </div>
-                            <span className="shrink-0 font-mono text-[11px] text-text-muted">
-                              {normalizedResolution === 'auto'
-                                ? t('virtualConnection.matchDeviceShort')
-                                : normalizedResolution.replace('x', ' × ')}
-                            </span>
-                          </div>
-                          <div className="space-y-1 pl-6">
-                            <select
-                              id={virtualResolutionSelectId}
-                              aria-label={t('virtualConnection.resolution')}
-                              data-testid="virtual-resolution-select"
-                              className={`${formInputClass} w-full text-xs`}
-                              value={normalizedResolution}
-                              disabled={busy || running}
-                              onChange={(event) => onChangeResolution(event.target.value)}
-                            >
-                              <option value="1280x720">
-                                {t('virtualConnection.resolutionPreset720p')}
-                              </option>
-                              <option value="1920x1080">
-                                {t('virtualConnection.resolutionPreset1080p')}
-                              </option>
-                              <option value="auto">{t('virtualConnection.matchDevice')}</option>
-                              {isCustomResolution && (
-                                <option value={normalizedResolution}>
-                                  {normalizedResolution.replace('x', ' × ')}
-                                </option>
-                              )}
-                            </select>
-                            <p className="text-[11px] leading-snug text-text-muted">
-                              {t('virtualConnection.resolutionHint')}
-                            </p>
-                          </div>
-                        </div>
                       </>
                     )}
                   </div>
@@ -941,24 +888,78 @@ export function AndroidConnectionModal({
                       )}
                     </button>
                     {advancedOpen && (
-                      <div className="space-y-3 border-t border-border px-3 py-2.5 text-xs">
+                      <div
+                        data-testid="modal-advanced-panel"
+                        className="space-y-3 border-t border-border px-3 py-2.5 text-xs"
+                      >
                         {source === 'virtual' && (
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0">
-                              <div className="font-medium text-text-primary">
-                                {t('connectionModal.compatibleFocusLabel')}
+                          <>
+                            <div className="space-y-2" data-testid="virtual-resolution-row">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <Monitor
+                                    className="h-4 w-4 shrink-0 text-text-secondary"
+                                    aria-hidden="true"
+                                  />
+                                  <label
+                                    htmlFor={virtualResolutionSelectId}
+                                    className="truncate text-xs font-medium text-text-primary"
+                                  >
+                                    {t('virtualConnection.resolution')}
+                                  </label>
+                                </div>
+                                <span className="shrink-0 font-mono text-[11px] text-text-muted">
+                                  {normalizedResolution === 'auto'
+                                    ? t('virtualConnection.matchDeviceShort')
+                                    : normalizedResolution.replace('x', ' × ')}
+                                </span>
                               </div>
-                              <p className="text-[11px] text-text-muted">
-                                {t('connectionModal.compatibleFocusHint')}
-                              </p>
+                              <div className="space-y-1">
+                                <select
+                                  id={virtualResolutionSelectId}
+                                  aria-label={t('virtualConnection.resolution')}
+                                  data-testid="virtual-resolution-select"
+                                  className={`${formInputClass} w-full text-xs`}
+                                  value={normalizedResolution}
+                                  disabled={busy || running}
+                                  onChange={(event) => onChangeResolution(event.target.value)}
+                                >
+                                  <option value="1280x720">
+                                    {t('virtualConnection.resolutionPreset720p')}
+                                  </option>
+                                  <option value="1920x1080">
+                                    {t('virtualConnection.resolutionPreset1080p')}
+                                  </option>
+                                  <option value="auto">{t('virtualConnection.matchDevice')}</option>
+                                  {isCustomResolution && (
+                                    <option value={normalizedResolution}>
+                                      {normalizedResolution.replace('x', ' × ')}
+                                    </option>
+                                  )}
+                                </select>
+                                <p className="text-[11px] leading-snug text-text-muted">
+                                  {t('virtualConnection.resolutionHint')}
+                                </p>
+                              </div>
                             </div>
-                            <SwitchButton
-                              value={compatibleFocusOnly}
-                              onChange={onChangeCompatibleFocusOnly}
-                              disabled={busy || running}
-                              aria-label={t('connectionModal.compatibleFocusLabel')}
-                            />
-                          </div>
+
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="font-medium text-text-primary">
+                                  {t('connectionModal.compatibleFocusLabel')}
+                                </div>
+                                <p className="text-[11px] text-text-muted">
+                                  {t('connectionModal.compatibleFocusHint')}
+                                </p>
+                              </div>
+                              <SwitchButton
+                                value={compatibleFocusOnly}
+                                onChange={onChangeCompatibleFocusOnly}
+                                disabled={busy || running}
+                                aria-label={t('connectionModal.compatibleFocusLabel')}
+                              />
+                            </div>
+                          </>
                         )}
 
                         {source === 'local' && localBackend === 'shizuku' && (
@@ -977,36 +978,6 @@ export function AndroidConnectionModal({
                               disabled={busy || running}
                               aria-label={t('connectionModal.foregroundGuardLabel')}
                             />
-                          </div>
-                        )}
-
-                        {resources.length > 0 && (
-                          <div className="space-y-1">
-                            <label className="block space-y-1 text-text-primary">
-                              <span className="text-text-secondary">
-                                {t('connectionModal.resourcePackLabel')}
-                              </span>
-                              <select
-                                aria-label={t('connectionModal.resourcePackLabel')}
-                                className={`${formInputClass} w-full text-xs`}
-                                value={currentResourceName ?? resources[0]?.name ?? ''}
-                                disabled={busy || running || resourceDisabled || !onSelectResource}
-                                onChange={(event) => onSelectResource?.(event.target.value)}
-                              >
-                                {resources.map((item) => (
-                                  <option
-                                    key={item.name}
-                                    value={item.name}
-                                    disabled={item.disabled}
-                                  >
-                                    {item.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
-                            {resourceError && (
-                              <p className="text-[11px] text-error">{resourceError}</p>
-                            )}
                           </div>
                         )}
                       </div>

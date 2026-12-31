@@ -1,16 +1,93 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RefreshCw, Sparkles } from 'lucide-react';
+import { BarChart3, ChevronDown, ChevronUp, RefreshCw, Sparkles } from 'lucide-react';
 import catalog from '@/i18n/locales/fgaa-materials.json';
 import { useAppStore } from '@/stores/appStore';
 import { useFgaaRuntimeStore } from '@/stores/fgaaRuntimeStore';
+import type { SelectedTask } from '@/types/interface';
 import { useBattleStore } from './battleStore';
+import type { BattleEntry } from './battleLibrary';
 import { useShellNavigationStore } from './shellNavigationStore';
 import { sharedIncidentRecorder } from './ai/aiHostBridge';
 import { sanitizeIncidentText } from './ai/incidentRecorder';
 import type { RuntimeRun } from './runtimeEvents';
 import { pickLocalizedLookup, type LocalizedLookupEntry } from './supportNames';
+import { taskOptionKey } from './taskInterface';
 import { RunBreakdownFlameBar } from './telemetry/RunBreakdownFlameBar';
+
+const UUID_OR_OPAQUE_TASK_ID_RE =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:task|run|inst|cfg)[-_][0-9a-zA-Z_-]{6,})$/i;
+
+export function isOpaqueRuntimeTaskId(value: string): boolean {
+  return UUID_OR_OPAQUE_TASK_ID_RE.test(value.trim());
+}
+
+/**
+ * Resolves a player-readable configuration or task name for runtime status bars & reports,
+ * replacing raw internal task/config IDs with the battle configuration name or task custom name.
+ */
+export function resolveRuntimeDisplayName(params: {
+  run: RuntimeRun | null | undefined;
+  battleEntries?: ReadonlyArray<Pick<BattleEntry, 'id' | 'data'>>;
+  selectedTasks?: ReadonlyArray<SelectedTask>;
+  configNameProp?: string | null;
+  fallbackLabel: string;
+}): string {
+  const { run, battleEntries = [], selectedTasks = [], configNameProp, fallbackLabel } = params;
+  if (typeof configNameProp === 'string' && configNameProp.trim()) {
+    return configNameProp.trim();
+  }
+  const battle =
+    run?.details?.battle &&
+    typeof run.details.battle === 'object' &&
+    !Array.isArray(run.details.battle)
+      ? (run.details.battle as Record<string, unknown>)
+      : null;
+
+  const explicitName =
+    (typeof battle?.configName === 'string' && battle.configName.trim()) ||
+    (typeof battle?.battleName === 'string' && battle.battleName.trim()) ||
+    (typeof run?.details?.configName === 'string' && run.details.configName.trim()) ||
+    '';
+  if (explicitName) return explicitName;
+
+  const lookupBattleName = (idOrName: string): string => {
+    const matched = battleEntries.find(
+      (entry) =>
+        entry.id === idOrName ||
+        entry.data.autoskill_name === idOrName ||
+        entry.data.name === idOrName,
+    );
+    if (!matched) return '';
+    const autoName =
+      typeof matched.data.autoskill_name === 'string' ? matched.data.autoskill_name.trim() : '';
+    if (autoName) return autoName;
+    const altName = typeof matched.data.name === 'string' ? matched.data.name.trim() : '';
+    return altName;
+  };
+
+  const rawTaskId = typeof run?.taskId === 'string' ? run.taskId.trim() : '';
+  if (rawTaskId) {
+    const byBattleEntry = lookupBattleName(rawTaskId);
+    if (byBattleEntry) return byBattleEntry;
+
+    const matchedTask = selectedTasks.find((item) => item.id === rawTaskId);
+    if (matchedTask) {
+      if (matchedTask.customName?.trim()) return matchedTask.customName.trim();
+      const battleOpt = matchedTask.optionValues?.[taskOptionKey('Battle', 'battle_config')];
+      if (battleOpt?.type === 'select' && battleOpt.caseName) {
+        const fromTaskBattle = lookupBattleName(battleOpt.caseName);
+        if (fromTaskBattle) return fromTaskBattle;
+      }
+    }
+
+    if (!isOpaqueRuntimeTaskId(rawTaskId)) {
+      return rawTaskId;
+    }
+  }
+
+  return fallbackLabel;
+}
 
 const materials = catalog as Record<string, LocalizedLookupEntry>;
 const numeric = (value: unknown): value is number =>
@@ -234,13 +311,24 @@ export function BattleRunStatistics({
   value,
   run: runProp,
   configName: configNameProp,
+  embeddedInReport = false,
+  defaultExpanded = false,
 }: {
   value: unknown;
   run?: RuntimeRun | null;
   configName?: string | null;
+  /** When hosted inside RuntimeStatus's unified report panel, render body directly without double-folding. */
+  embeddedInReport?: boolean;
+  /** Only applies in standalone mode (when embeddedInReport is false); defaults to collapsed. */
+  defaultExpanded?: boolean;
 }) {
   const { t, i18n } = useTranslation('fgaa');
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const activeInstanceId = useAppStore((state) => state.activeInstanceId);
+  const selectedTasks = useAppStore((state) => {
+    const inst = state.instances.find((i) => i.id === state.activeInstanceId);
+    return inst?.selectedTasks;
+  });
   const storeRun = useFgaaRuntimeStore((state) => {
     const runs = activeInstanceId ? state.instances[activeInstanceId] : undefined;
     if (!runs || runs.length === 0) return undefined;
@@ -253,15 +341,18 @@ export function BattleRunStatistics({
 
   const activeRun = runProp ?? storeRun ?? null;
   const resolvedConfigName = useMemo(() => {
-    if (configNameProp && configNameProp.trim()) return configNameProp.trim();
-    const taskId = activeRun?.taskId;
-    if (!taskId) return null;
-    const matched = battleEntries.find(
-      (entry) => entry.id === taskId || entry.data.name === taskId,
-    );
-    const matchedName = typeof matched?.data.name === 'string' ? matched.data.name.trim() : '';
-    return matchedName || taskId;
-  }, [activeRun?.taskId, battleEntries, configNameProp]);
+    const fallbackLabel = activeRun?.mode
+      ? t(`tasks.modes.${activeRun.mode}`, { defaultValue: activeRun.mode })
+      : t('runtime.unknownTask');
+    const resolved = resolveRuntimeDisplayName({
+      run: activeRun,
+      battleEntries,
+      selectedTasks,
+      configNameProp,
+      fallbackLabel,
+    });
+    return resolved || null;
+  }, [activeRun, battleEntries, selectedTasks, configNameProp, t]);
 
   const matchedIncident = useMemo(() => {
     if (!activeRun?.runId) return null;
@@ -320,39 +411,36 @@ export function BattleRunStatistics({
     useShellNavigationStore.getState().openAiWithPrompt(prompt, { autoSend: true });
   };
 
-  return (
-    <div className="mt-1.5 space-y-2" data-testid="fgaa-battle-run-statistics">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <details className="min-w-0 flex-1">
-          <summary className="cursor-pointer text-text-secondary">
-            {t('runtime.statistics.title')}
-          </summary>
-          <div className="mt-2 max-h-56 overflow-auto rounded-lg border border-border bg-bg-primary p-3">
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3 lg:grid-cols-5">
-              {rows.map(([key, val]) => (
-                <div key={key} className="min-w-0">
-                  <dt className="text-xs text-text-secondary">{t(`runtime.statistics.${key}`)}</dt>
-                  <dd className="break-words tabular-nums text-text-primary">{val}</dd>
-                </div>
-              ))}
-            </dl>
-            <h3 className="mt-3 text-xs text-text-secondary">{t('runtime.statistics.materials')}</h3>
-            {drops.length ? (
-              <dl className="mt-1 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-                {drops.map(([id, amount]) => (
-                  <div key={id} className="flex min-w-0 justify-between gap-2">
-                    <dt className="break-words">
-                      {pickLocalizedLookup(materials[id], i18n.language, id)}
-                    </dt>
-                    <dd className="shrink-0 tabular-nums">{count(amount)}</dd>
-                  </div>
-                ))}
-              </dl>
-            ) : (
-              <p className="mt-1 text-text-secondary">{t('runtime.statistics.noMaterials')}</p>
-            )}
-          </div>
-        </details>
+  const reportBody = (
+    <div className="space-y-3" data-testid="fgaa-battle-run-report-body">
+      <div className="max-h-56 overflow-auto rounded-xl border border-border bg-bg-secondary/60 p-3">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3 lg:grid-cols-5">
+          {rows.map(([key, val]) => (
+            <div key={key} className="min-w-0">
+              <dt className="text-xs text-text-secondary">{t(`runtime.statistics.${key}`)}</dt>
+              <dd className="break-words font-mono text-sm tabular-nums text-text-primary">{val}</dd>
+            </div>
+          ))}
+        </dl>
+        <h3 className="mt-3 text-xs font-medium text-text-secondary">
+          {t('runtime.statistics.materials')}
+        </h3>
+        {drops.length ? (
+          <dl className="mt-1 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3 lg:grid-cols-5">
+            {drops.map(([id, amount]) => (
+              <div key={id} className="flex min-w-0 justify-between gap-2">
+                <dt className="break-words text-text-secondary">
+                  {pickLocalizedLookup(materials[id], i18n.language, id)}
+                </dt>
+                <dd className="shrink-0 font-mono tabular-nums text-text-primary">
+                  {count(amount)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        ) : (
+          <p className="mt-1 text-xs text-text-muted">{t('runtime.statistics.noMaterials')}</p>
+        )}
       </div>
 
       <RunBreakdownFlameBar
@@ -369,13 +457,13 @@ export function BattleRunStatistics({
           type="button"
           data-testid="fgaa-stats-ai-review-btn"
           onClick={handleReviewFailure}
-          className={`inline-flex min-h-[40px] sm:min-h-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          className={`inline-flex min-h-[40px] sm:min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
             hasAnomaly
               ? 'border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
-              : 'border border-border bg-bg-primary text-text-primary hover:bg-bg-hover hover:border-accent/50'
+              : 'border border-border bg-bg-secondary text-text-primary hover:bg-bg-hover hover:border-accent/50'
           }`}
         >
-          <Sparkles className="h-3.5 w-3.5 shrink-0" />
+          <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{t('automationAiLoop.reviewFailureBtn')}</span>
         </button>
 
@@ -383,12 +471,43 @@ export function BattleRunStatistics({
           type="button"
           data-testid="fgaa-stats-ai-sync-plan-btn"
           onClick={handleSyncToPlan}
-          className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1.5 rounded-lg accent-action px-2.5 py-1.5 text-xs font-medium transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="inline-flex min-h-[40px] sm:min-h-[34px] items-center gap-1.5 rounded-lg accent-action px-2.5 py-1.5 text-xs font-medium transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
-          <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+          <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{t('automationAiLoop.syncToPlanBtn')}</span>
         </button>
       </div>
+    </div>
+  );
+
+  if (embeddedInReport) {
+    return (
+      <div className="space-y-3" data-testid="fgaa-battle-run-statistics">
+        {reportBody}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-1.5" data-testid="fgaa-battle-run-statistics">
+      <button
+        type="button"
+        data-testid="fgaa-battle-report-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((prev) => !prev)}
+        className="inline-flex min-h-[36px] sm:min-h-[30px] items-center gap-1.5 rounded-lg border border-border bg-bg-primary px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        <BarChart3 className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+        <span>
+          {expanded ? t('runtimeExtra.hideReport') : t('runtimeExtra.viewReport')}
+        </span>
+        {expanded ? (
+          <ChevronUp className="h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+        ) : (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+        )}
+      </button>
+      {expanded && <div className="mt-2">{reportBody}</div>}
     </div>
   );
 }

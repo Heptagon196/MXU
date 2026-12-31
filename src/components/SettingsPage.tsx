@@ -39,6 +39,7 @@ import {
   SettingsSectionBlock,
   SettingsSubpageHeader,
   settingsInputClass,
+  settingsSecondaryButtonClass,
 } from './settings/SettingsPrimitives';
 
 import { useAppStore } from '@/stores/appStore';
@@ -58,8 +59,9 @@ import {
   CustomAccentModal,
   WebServerSection,
 } from './settings';
+import { QuickExportLogsSection } from './settings/DebugSection';
 
-interface ExtraSection {
+export interface ExtraSection {
   id: string;
   labelKey: string;
   subtitle?: string;
@@ -75,7 +77,9 @@ interface SettingsPageProps {
   onClose?: () => void;
   extraSections?: ExtraSection[];
   maintenanceExtra?: ReactNode;
+  maintenanceSubpages?: ExtraSection[];
   onJumpFgaSubView?: (subView: string) => void;
+  onJumpConnectSubView?: (subView: string | null) => void;
   mobileNavSlot?: HTMLElement | null;
 }
 
@@ -119,6 +123,8 @@ interface SearchHit {
   path: string;
   categoryId: string;
   fgaSubView?: string;
+  connectSubView?: string;
+  maintenanceSubView?: string;
   icon: LucideIcon;
   iconTone: 'accent' | 'emerald' | 'amber' | 'slate' | 'rose';
 }
@@ -223,10 +229,65 @@ function TaskSettingsSection({
   );
 }
 
-function normalizeTargetSection(target: string): string {
-  if (target === 'update' || target === 'debug') return 'maintenance';
-  if (target === 'hotkeys' || target === 'webserver') return 'connectivity';
-  return target;
+function MaintenanceSubpageShell({
+  title,
+  backLabel,
+  onBack,
+  children,
+}: {
+  title: string;
+  backLabel: string;
+  onBack: () => void;
+  children: ReactNode;
+}) {
+  const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
+  useSettingsNestedSubpage(true);
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {android ? (
+        <SettingsSubpageHeader
+          headerId="settings:maintenance-sub"
+          depth={2}
+          title={title}
+          backLabel={backLabel}
+          onBack={onBack}
+        />
+      ) : (
+        <div className="shrink-0 px-4 pt-4">
+          <div className="mx-auto w-full max-w-3xl">
+            <SettingsSubpageHeader
+              headerId="settings:maintenance-sub"
+              depth={2}
+              title={title}
+              backLabel={backLabel}
+              onBack={onBack}
+            />
+          </div>
+        </div>
+      )}
+      <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
+    </div>
+  );
+}
+
+export function normalizeTargetSection(target: string): {
+  categoryId: string;
+  connectSubView?: string | null;
+  maintenanceSubView?: string | null;
+} {
+  if (target === 'hotkeys') return { categoryId: 'general' };
+  if (target === 'update' || target === 'debug' || target === 'webserver' || target === 'connectivity') {
+    return { categoryId: 'maintenance', maintenanceSubView: null };
+  }
+  if (target === 'fgaa-privacy') {
+    return { categoryId: 'maintenance', maintenanceSubView: target };
+  }
+  if (target === 'fgaa-sync') return { categoryId: 'fgaa-connect', connectSubView: 'sync' };
+  if (target === 'fgaa-ugc') return { categoryId: 'fgaa-connect', connectSubView: 'ugc' };
+  if (target === 'fgaa-agent-console') {
+    return { categoryId: 'fgaa-connect', connectSubView: 'agent-console' };
+  }
+  return { categoryId: target };
 }
 
 export function SettingsPage({
@@ -235,7 +296,9 @@ export function SettingsPage({
   active = true,
   extraSections = NO_EXTRA_SECTIONS,
   maintenanceExtra,
+  maintenanceSubpages = NO_EXTRA_SECTIONS,
   onJumpFgaSubView,
+  onJumpConnectSubView,
   mobileNavSlot,
 }: SettingsPageProps) {
   const { t } = useTranslation();
@@ -356,7 +419,7 @@ export function SettingsPage({
   }, [projectInterface?.setting, interfaceTranslations, langKey]);
 
   const narrow = useIsMobile();
-  const android = '__FGAA_ANDROID__' in window;
+  const android = typeof window !== 'undefined' && '__FGAA_ANDROID__' in window;
   const isMobile = android || !!mobileNavSlot || narrow;
 
   // Build structured hierarchical categories
@@ -390,8 +453,21 @@ export function SettingsPage({
       label: t('settings.general'),
       subtitle: android
         ? t('fgaa:settingsHub.generalSubtitleAndroid')
-        : t('fgaa:settingsHub.generalSubtitleDesktop'),
-      keywords: [t('settings.general'), 'general', 'cutout', 'burn-in', 'oled', 'overlay', '烧屏', 'fps', 'startup', 'log'],
+        : t('fgaa:settingsHub.generalDesktopWithHotkeysSubtitle'),
+      keywords: android
+        ? [t('settings.general'), 'general', 'cutout', 'burn-in', 'oled', 'overlay', '烧屏', 'fps', 'startup', 'log']
+        : [
+            t('settings.general'),
+            t('settings.hotkeys'),
+            'general',
+            'hotkey',
+            'hotkeys',
+            'shortcut',
+            '快捷键',
+            'fps',
+            'startup',
+            'log',
+          ],
     });
     if (settingsSections.length > 0) {
       list.push({
@@ -409,11 +485,17 @@ export function SettingsPage({
       group: 'system',
       icon: Activity,
       iconTone: 'amber',
-      label: t('fgaa:settingsHub.maintenanceLabel'),
-      subtitle: t('fgaa:settingsHub.maintenanceSubtitle'),
+      label: t('fgaa:settingsHub.systemMaintenanceLabel'),
+      subtitle: t('fgaa:settingsHub.systemMaintenanceSubtitle'),
       keywords: [
+        t('fgaa:settingsHub.systemMaintenanceLabel'),
+        t('fgaa:settingsHub.systemMaintenanceSubtitle'),
         t('fgaa:settingsHub.maintenanceLabel'),
-        t('fgaa:settingsHub.maintenanceSubtitle'),
+        t('fgaa:settingsHub.advancedNetworkTitle'),
+        t('webserver.title'),
+        'web',
+        'webserver',
+        '12701',
         'maa',
         'maaframework',
         'ocr',
@@ -424,20 +506,11 @@ export function SettingsPage({
         'debug',
         'diagnostics',
         'repair',
+        'logs',
+        '导出日志',
+        '高级网络',
+        ...maintenanceSubpages.flatMap((sub) => [t(sub.labelKey), sub.subtitle ?? '', sub.id]),
       ],
-    });
-    list.push({
-      id: 'connectivity',
-      group: 'system',
-      icon: Globe,
-      iconTone: 'slate',
-      label: android ? t('webserver.title') : t('fgaa:settingsHub.connectivityLabel'),
-      subtitle: android
-        ? t('fgaa:settingsHub.webServerSubtitle')
-        : `${t('webserver.title')} · ${t('settings.hotkeys')}`,
-      keywords: android
-        ? ['web', 'webserver', t('webserver.title')]
-        : ['web', 'hotkey', 'webserver', t('webserver.title'), t('settings.hotkeys')],
     });
     list.push({
       id: 'about',
@@ -449,12 +522,13 @@ export function SettingsPage({
       keywords: [t('about.title'), 'about', 'license', 'version'],
     });
     return list;
-  }, [extraSections, settingsSections, t]);
+  }, [extraSections, maintenanceSubpages, settingsSections, t, android]);
 
   // Mobile defaults to Level 1 Hub (null); Desktop defaults to first category
   const [selectedCategory, setSelectedCategory] = useState<string | null>(() =>
     isMobile ? null : categories[0]?.id ?? 'appearance',
   );
+  const [maintenanceSubView, setMaintenanceSubView] = useState<string | null>(null);
   const [mountedExtraIds, setMountedExtraIds] = useState<string[]>(() =>
     !isMobile && categories[0] && extraSections.some((e) => e.id === categories[0].id)
       ? [categories[0].id]
@@ -477,12 +551,18 @@ export function SettingsPage({
 
   useEffect(() => {
     if (!settingsTargetSection) return;
-    const normalized = normalizeTargetSection(settingsTargetSection);
-    if (categories.some((c) => c.id === normalized)) {
-      setSelectedCategory(normalized);
+    const resolved = normalizeTargetSection(settingsTargetSection);
+    if (categories.some((c) => c.id === resolved.categoryId)) {
+      setSelectedCategory(resolved.categoryId);
+      if (resolved.categoryId === 'maintenance') {
+        setMaintenanceSubView(resolved.maintenanceSubView ?? null);
+      }
+      if (resolved.categoryId === 'fgaa-connect' && resolved.connectSubView !== undefined) {
+        onJumpConnectSubView?.(resolved.connectSubView);
+      }
     }
     setSettingsTargetSection(null);
-  }, [settingsTargetSection, setSettingsTargetSection, categories]);
+  }, [settingsTargetSection, setSettingsTargetSection, categories, onJumpConnectSubView]);
 
   // Search index covering categories, nested subcategories, FGA fields & Chaldea fields
   const searchHits = useMemo<SearchHit[]>(() => {
@@ -587,9 +667,16 @@ export function SettingsPage({
       }
     }
 
-    const syncCat = categories.find((c) => c.id === 'fgaa-sync');
+    const connectCat = categories.find((c) => c.id === 'fgaa-connect');
+    const syncCat = categories.find((c) => c.id === 'fgaa-sync') ?? connectCat;
     if (syncCat) {
+      const syncTitle = t('fgaa:globals.sync');
       const syncKeywords = [
+        {
+          key: 'root',
+          title: syncTitle,
+          kw: 'webdav sync backup cloud encryption passphrase 同步 备份 网盘',
+        },
         {
           key: 'webdav',
           title: t('fgaa:sync.connection.sectionTitle'),
@@ -611,8 +698,9 @@ export function SettingsPage({
           hits.push({
             key: `sync-sub:${item.key}`,
             title: item.title,
-            path: `${syncCat.label}`,
-            categoryId: 'fgaa-sync',
+            path: syncCat.id === 'fgaa-connect' ? `${syncCat.label} → ${syncTitle}` : syncCat.label,
+            categoryId: syncCat.id,
+            connectSubView: syncCat.id === 'fgaa-connect' ? 'sync' : undefined,
             icon: syncCat.icon,
             iconTone: syncCat.iconTone,
           });
@@ -620,9 +708,15 @@ export function SettingsPage({
       }
     }
 
-    const ugcCat = categories.find((c) => c.id === 'fgaa-ugc');
+    const ugcCat = categories.find((c) => c.id === 'fgaa-ugc') ?? connectCat;
     if (ugcCat) {
+      const ugcTitle = t('fgaa:globals.community');
       const ugcKeywords = [
+        {
+          key: 'root',
+          title: ugcTitle,
+          kw: 'github discussions ugc community subscription collection plaza 社区 订阅 汉化',
+        },
         {
           key: 'sources',
           title: t('fgaa:ugc.settings.sourcesSection'),
@@ -644,8 +738,9 @@ export function SettingsPage({
           hits.push({
             key: `ugc-sub:${item.key}`,
             title: item.title,
-            path: `${ugcCat.label}`,
-            categoryId: 'fgaa-ugc',
+            path: ugcCat.id === 'fgaa-connect' ? `${ugcCat.label} → ${ugcTitle}` : ugcCat.label,
+            categoryId: ugcCat.id,
+            connectSubView: ugcCat.id === 'fgaa-connect' ? 'ugc' : undefined,
             icon: ugcCat.icon,
             iconTone: ugcCat.iconTone,
           });
@@ -653,9 +748,15 @@ export function SettingsPage({
       }
     }
 
-    const agentConsoleCat = categories.find((c) => c.id === 'fgaa-agent-console');
+    const agentConsoleCat = categories.find((c) => c.id === 'fgaa-agent-console') ?? connectCat;
     if (agentConsoleCat) {
+      const remoteTitle = t('fgaa:agentConsole.navLabel');
       const agentConsoleKeywords = [
+        {
+          key: 'root',
+          title: remoteTitle,
+          kw: 'remote control agent console lan bridge http 12702 token qr mcp pair 远程控制 局域网 外部 控制台 配对 令牌 二维码',
+        },
         {
           key: 'listener',
           title: t('fgaa:agentConsole.listener.sectionTitle'),
@@ -682,12 +783,78 @@ export function SettingsPage({
           hits.push({
             key: `agent-console-sub:${item.key}`,
             title: item.title,
-            path: `${agentConsoleCat.label}`,
-            categoryId: 'fgaa-agent-console',
+            path:
+              agentConsoleCat.id === 'fgaa-connect'
+                ? `${agentConsoleCat.label} → ${remoteTitle}`
+                : agentConsoleCat.label,
+            categoryId: agentConsoleCat.id,
+            connectSubView: agentConsoleCat.id === 'fgaa-connect' ? 'agent-console' : undefined,
             icon: agentConsoleCat.icon,
             iconTone: agentConsoleCat.iconTone,
           });
         }
+      }
+    }
+
+    const maintenanceCat = categories.find((c) => c.id === 'maintenance');
+    const generalCat = categories.find((c) => c.id === 'general');
+
+    if (generalCat && !android) {
+      const hotkeyTitle = t('settings.hotkeys');
+      if (`${hotkeyTitle} ${t('fgaa:settingsHub.hotkeysSubtitle')} hotkey shortcut 快捷键`.toLowerCase().includes(q)) {
+        hits.push({
+          key: 'general-sub:hotkeys',
+          title: hotkeyTitle,
+          path: `${generalCat.label} → ${hotkeyTitle}`,
+          categoryId: 'general',
+          icon: generalCat.icon,
+          iconTone: generalCat.iconTone,
+        });
+      }
+    }
+
+    if (maintenanceCat) {
+      for (const sub of maintenanceSubpages) {
+        const subTitle = t(sub.labelKey);
+        const subKw =
+          sub.id === 'fgaa-privacy'
+            ? 'telemetry privacy clear runs breakdown liquidity support 遥测 隐私 数据与隐私 清空 好友池 画像'
+            : '';
+        if (`${subTitle} ${sub.subtitle ?? ''} ${subKw}`.toLowerCase().includes(q)) {
+          hits.push({
+            key: `maintenance-sub:${sub.id}`,
+            title: subTitle,
+            path: `${maintenanceCat.label} → ${subTitle}`,
+            categoryId: 'maintenance',
+            maintenanceSubView: sub.id,
+            icon: sub.icon,
+            iconTone: sub.iconTone ?? 'accent',
+          });
+        }
+      }
+
+      const webTitle = t('fgaa:settingsHub.advancedNetworkTitle');
+      if (`${webTitle} ${t('webserver.title')} webserver lan 12701 web服务 高级网络`.toLowerCase().includes(q)) {
+        hits.push({
+          key: 'maintenance-sub:webserver',
+          title: webTitle,
+          path: `${maintenanceCat.label} → ${webTitle}`,
+          categoryId: 'maintenance',
+          icon: Globe,
+          iconTone: 'slate',
+        });
+      }
+
+      const debugTitle = t('debug.title');
+      if (`${debugTitle} ${t('fgaa:settingsHub.exportProblemLogsTitle')} debug log export 调试 日志 导出`.toLowerCase().includes(q)) {
+        hits.push({
+          key: 'maintenance-sub:debug',
+          title: debugTitle,
+          path: `${maintenanceCat.label} → ${debugTitle}`,
+          categoryId: 'maintenance',
+          icon: maintenanceCat.icon,
+          iconTone: maintenanceCat.iconTone,
+        });
       }
     }
 
@@ -731,20 +898,31 @@ export function SettingsPage({
         return score(a) - score(b);
       })
       .slice(0, 24);
-  }, [searchQuery, categories, t, android]);
+  }, [searchQuery, categories, maintenanceSubpages, t, android]);
 
   const openCategory = useCallback(
-    (categoryId: string, fgaSubView?: string) => {
+    (
+      categoryId: string,
+      opts?: { fgaSubView?: string; connectSubView?: string | null; maintenanceSubView?: string | null },
+    ) => {
       setSelectedCategory(categoryId);
       setSearchQuery('');
-      if (categoryId === 'fgaa-fga' && fgaSubView) {
-        onJumpFgaSubView?.(fgaSubView);
+      if (categoryId === 'maintenance') {
+        setMaintenanceSubView(opts?.maintenanceSubView ?? null);
+      } else {
+        setMaintenanceSubView(null);
+      }
+      if (categoryId === 'fgaa-fga' && opts?.fgaSubView) {
+        onJumpFgaSubView?.(opts.fgaSubView);
+      }
+      if (categoryId === 'fgaa-connect') {
+        onJumpConnectSubView?.(opts?.connectSubView ?? null);
       }
       if (android) setShellPage('settings');
       setDrawerOpen(false);
       closeGlobalDrawer();
     },
-    [onJumpFgaSubView, android, setShellPage, closeGlobalDrawer],
+    [onJumpFgaSubView, onJumpConnectSubView, android, setShellPage, closeGlobalDrawer],
   );
 
   const groupMeta: { id: 'core' | 'app' | 'system'; title: string }[] = [
@@ -769,7 +947,12 @@ export function SettingsPage({
         );
         break;
       case 'general':
-        body = <GeneralSection />;
+        body = (
+          <div className="space-y-4">
+            <GeneralSection />
+            {!android && <HotkeySection />}
+          </div>
+        );
         break;
       case 'task-settings':
         body = (
@@ -784,15 +967,77 @@ export function SettingsPage({
           </div>
         );
         break;
-      case 'maintenance':
+      case 'maintenance': {
+        const activeSubpage = maintenanceSubView
+          ? maintenanceSubpages.find((sub) => sub.id === maintenanceSubView)
+          : undefined;
+        if (activeSubpage) {
+          return (
+            <MaintenanceSubpageShell
+              title={t(activeSubpage.labelKey)}
+              backLabel={t('fgaa:settingsHub.systemMaintenanceLabel')}
+              onBack={() => setMaintenanceSubView(null)}
+            >
+              {activeSubpage.content}
+            </MaintenanceSubpageShell>
+          );
+        }
+        const canJumpRemote = categories.some(
+          (c) => c.id === 'fgaa-connect' || c.id === 'fgaa-agent-console',
+        );
         body = (
           <div className="space-y-4">
             {projectInterface?.mirrorchyan_rid && <UpdateSection />}
             {maintenanceExtra}
+            {!android && <QuickExportLogsSection />}
+            {maintenanceSubpages.length > 0 && (
+              <SettingsSectionBlock title={t('fgaa:settingsHub.maintenanceSubpagesTitle')}>
+                {maintenanceSubpages.map((sub) => (
+                  <SettingsNavRow
+                    key={sub.id}
+                    id={`settings-sub-${sub.id}`}
+                    icon={sub.icon}
+                    iconTone={sub.iconTone ?? 'accent'}
+                    title={t(sub.labelKey)}
+                    subtitle={sub.subtitle}
+                    onClick={() => setMaintenanceSubView(sub.id)}
+                  />
+                ))}
+              </SettingsSectionBlock>
+            )}
+            <SettingsCollapsibleCard
+              title={t('fgaa:settingsHub.advancedNetworkTitle')}
+              subtitle={t('fgaa:settingsHub.advancedNetworkSubtitle')}
+              defaultOpen={false}
+            >
+              <div className="space-y-4 p-4" data-testid="advanced-network-webserver-panel">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg-primary px-3.5 py-2.5 text-xs text-text-secondary">
+                  <span className="min-w-0 flex-1 leading-relaxed">
+                    {t('fgaa:settingsHub.webServerRemoteGuide')}
+                  </span>
+                  {canJumpRemote && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (categories.some((c) => c.id === 'fgaa-agent-console')) {
+                          openCategory('fgaa-agent-console');
+                        } else {
+                          openCategory('fgaa-connect', { connectSubView: 'agent-console' });
+                        }
+                      }}
+                      className={settingsSecondaryButtonClass}
+                    >
+                      {t('fgaa:settingsHub.webServerGoRemote')}
+                    </button>
+                  )}
+                </div>
+                <WebServerSection embedded />
+              </div>
+            </SettingsCollapsibleCard>
             <SettingsCollapsibleCard
               title={t('debug.title')}
               subtitle={t('fgaa:settingsHub.debugSubtitle')}
-              defaultOpen={!android}
+              defaultOpen={false}
             >
               <div className="p-4">
                 <DebugSection />
@@ -801,32 +1046,7 @@ export function SettingsPage({
           </div>
         );
         break;
-      case 'connectivity':
-        body = (
-          <div className="space-y-4">
-            <SettingsCollapsibleCard
-              title={t('webserver.title')}
-              subtitle={t('fgaa:settingsHub.webServerSubtitle')}
-              defaultOpen
-            >
-              <div className="p-4">
-                <WebServerSection />
-              </div>
-            </SettingsCollapsibleCard>
-            {!android && (
-              <SettingsCollapsibleCard
-                title={t('settings.hotkeys')}
-                subtitle={t('fgaa:settingsHub.hotkeysSubtitle')}
-                defaultOpen
-              >
-                <div className="p-4">
-                  <HotkeySection />
-                </div>
-              </SettingsCollapsibleCard>
-            )}
-          </div>
-        );
-        break;
+      }
       case 'about':
         body = <AboutSection />;
         break;
@@ -976,7 +1196,13 @@ export function SettingsPage({
                       <button
                         key={hit.key}
                         type="button"
-                        onClick={() => openCategory(hit.categoryId, hit.fgaSubView)}
+                        onClick={() =>
+                          openCategory(hit.categoryId, {
+                            fgaSubView: hit.fgaSubView,
+                            connectSubView: hit.connectSubView,
+                            maintenanceSubView: hit.maintenanceSubView,
+                          })
+                        }
                         className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-bg-hover transition-colors"
                       >
                         <HitIcon className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
@@ -1054,7 +1280,13 @@ export function SettingsPage({
                           iconTone={hit.iconTone}
                           title={hit.title}
                           subtitle={hit.path}
-                          onClick={() => openCategory(hit.categoryId, hit.fgaSubView)}
+                          onClick={() =>
+                            openCategory(hit.categoryId, {
+                              fgaSubView: hit.fgaSubView,
+                              connectSubView: hit.connectSubView,
+                              maintenanceSubView: hit.maintenanceSubView,
+                            })
+                          }
                         />
                       ))
                     )}

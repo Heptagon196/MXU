@@ -555,7 +555,6 @@ async fn ugc_pat_isolation_log_redaction_and_settings_persistence() {
         party_category: "Parties".into(),
         skill_category: "Skills".into(),
         localization_category: "图鉴汉化".into(),
-        navigation_category: "导航适配".into(),
         enabled: true,
         readonly: false,
     }];

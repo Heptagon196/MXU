@@ -26,7 +26,15 @@ test('Shizuku access is explicit and clears permission after service loss', asyn
     } });
   });
   await page.getByRole('button', { name: /^Android 运行时与权限/ }).click();
+  await expect(page.getByTestId('android-runtime-connection-summary')).toBeVisible();
+  const diagnosticsToggle = page
+    .getByTestId('android-runtime-diagnostics-card')
+    .getByRole('button', { name: /连接排障与底层诊断/ });
   const section = page.getByRole('region', { name: '后台运行权限（Shizuku）', exact: true });
+  await expect(diagnosticsToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(section).toHaveCount(0);
+  await diagnosticsToggle.click();
+  await expect(diagnosticsToggle).toHaveAttribute('aria-expanded', 'true');
   const request = section.getByRole('button', { name: '请求 Shizuku 授权' });
   await expect(section.getByRole('status')).toContainText('服务未连接');
   await expect(request).toBeDisabled();

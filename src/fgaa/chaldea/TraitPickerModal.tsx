@@ -56,6 +56,8 @@ export interface TraitPickerModalProps {
   targetLabel?: string;
   existingTraitIds?: ReadonlySet<number>;
   allowPresetGroups?: boolean;
+  /** Optional z-index override when opened atop high-z modals such as CatalogPicker (z-[1300]). */
+  zIndexClass?: string;
   onConfirmTraits: (items: Array<{ id: number; name: string }>) => void;
   onSelectPresetGroup?: (terms: Array<{ id: number; name: string }>, op: 'and' | 'or') => void;
   onClose: () => void;
@@ -66,6 +68,7 @@ export function TraitPickerModal({
   targetLabel,
   existingTraitIds,
   allowPresetGroups = false,
+  zIndexClass,
   onConfirmTraits,
   onSelectPresetGroup,
   onClose,
@@ -126,6 +129,7 @@ export function TraitPickerModal({
       open
       onClose={onClose}
       ariaLabel={t('wiki.traitFilter.addTraitAria', '添加特性条件')}
+      zIndexClass={zIndexClass}
       mobileVariant="sheet"
       surface="primary"
       size="2xl"

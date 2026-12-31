@@ -320,6 +320,17 @@ export const aiToolsEnUS = {
         filterMcsSummary: 'Wiki Mystic Code filter matched {{total}} Mystic Code(s) (showing {{from}}–{{to}})',
         filterCcsSummary: 'Wiki Command Code filter matched {{total}} Command Code(s) (showing {{from}}–{{to}})',
       },
+      extra: {
+        skillsFindLabel: 'Search built-in & external skills',
+        skillsOpenLabel: 'Read skill workflow instructions',
+        userAskLabel: 'Ask player for clarification',
+        permissionRequestLabel: 'Request approval for sensitive action',
+        rankCardOrdersLabel: 'Compare and rank card orders',
+        stressTestLabel: 'Run batch stability stress test',
+        synthesizeGuardLabel: 'Generate anti-fail fallback branches',
+        recoveryRecordLabel: 'Record battle anomaly & recovery log',
+        navAuthoringLabel: 'Author and test quest auto-navigation',
+      },
     },
   },
 } as const;
